@@ -124,7 +124,7 @@ use crate::{
     client::{Client, Updates},
     config::{Config, Environment},
     credit,
-    intent::{AboutField, Intent, Secret},
+    intent::{AboutField, ConnectHow, Intent, Secret},
     platform::{
         BoxFuture, DEVICE_SECRET, HttpRequest, HttpResponse, Kept, KeptData,
         Lease, Method, Platform, PlatformError, SealedCopy, SeedKept, Socket,
@@ -139,8 +139,8 @@ use crate::{
         ConnectionState, CreditKind, DeletionState, DepositView, EmailChange,
         ErrorKind, ErrorView, Grant, HomeConnectView, HomeState, LinkPurpose,
         MissedView, NextComputer, NotKeptReason, NwcWallet, PairingState,
-        PayMethod, PaymentState, PlanAction, PlanRenewal, PortalView,
-        RecoveryChange, RenewalView, RenewsBy, RunView, ScheduleView, SendMode,
+        PayMethod, PayWith, PaymentState, PlanStanding, PortalView,
+        RecoveryChange, RenewalView, RunView, ScheduleView, SendMode,
         SessionStep, SessionTask, SessionView, SignupPolicy, SyncState,
         TurnOutcome, WaitingView, WakeStep, WalletKind, WalletStanding,
         WalletView, WhyOut,
@@ -397,10 +397,10 @@ struct Servers {
     /// The connection strings pasted, and why to refuse the next, if set.
     pasted: Vec<NwcPasteRequest>,
     refuse_paste: Option<String>,
-    /// Refuses to disconnect the wallet, as a server out of service would,
-    /// and counts the asks.
-    refuse_disconnect: bool,
-    disconnects: u32,
+    /// Refuses to remove a wallet, as a server out of service would, and
+    /// counts the asks.
+    refuse_removal: bool,
+    removals: u32,
     /// The account's payments, the first numbered 1.
     payments: Vec<Payment>,
     /// Each request of the routes that pay, or that change the plan or
@@ -535,9 +535,8 @@ struct Epochs {
 /// A flow that connects a wallet: by NWC, in `nwc`, or else by LexeConnect.
 struct FakeFlow {
     nwc: Option<WireNwcWallet>,
-    /// Started at the routes of several wallets, connecting again the one it
-    /// `replaces`, if any.
-    wallets: Option<Option<i64>>,
+    /// Connecting again the wallet it `replaces`, if any.
+    replaces: Option<i64>,
     flow: ConnectFlow,
     /// How many times it was read, and the approvals its page returned.
     reads: u32,
@@ -733,25 +732,16 @@ impl Servers {
                 self.set_plan_method(bearer, &body),
             (Method::Post, "/v1/plan/retry") => self.retry_plan(bearer, now),
             (Method::Post, "/v1/card") => self.save_card(bearer, &body, now),
-            (Method::Post, "/v1/wallet/lexe/start") =>
-                self.start_flow(bearer, None, None),
-            (Method::Post, "/v1/wallet/nwc/start") =>
-                parse::<NwcStartRequest>(&body).and_then(|start| {
-                    self.start_flow(bearer, Some(start.wallet), None)
-                }),
-            (Method::Post, "/v1/wallet/nwc") =>
-                self.paste_wallet(bearer, &body, false),
             (Method::Post, "/v1/wallets/lexe/start") =>
                 parse::<LexeStartRequest>(&body).and_then(|start| {
-                    self.start_flow(bearer, None, Some(start.replaces))
+                    self.start_flow(bearer, None, start.replaces)
                 }),
             (Method::Post, "/v1/wallets/nwc/start") =>
                 parse::<NwcStartRequest>(&body).and_then(|start| {
-                    let replaces = Some(start.replaces);
-                    self.start_flow(bearer, Some(start.wallet), replaces)
+                    self.start_flow(bearer, Some(start.wallet), start.replaces)
                 }),
             (Method::Post, "/v1/wallets/nwc") =>
-                self.paste_wallet(bearer, &body, true),
+                self.paste_wallet(bearer, &body),
             (Method::Delete, path) if path.starts_with("/v1/wallets/") =>
                 self.remove_wallet(bearer, path),
             (Method::Post, path)
@@ -759,7 +749,6 @@ impl Servers {
                 self.complete_flow(bearer, path, &body),
             (Method::Get, path) if path.starts_with("/v1/wallet/flows/") =>
                 self.read_flow(bearer, path),
-            (Method::Delete, "/v1/wallet") => self.disconnect_wallet(bearer),
             (Method::Put, "/v1/account/password") =>
                 self.set_password(token.as_deref(), bearer, &body),
             (Method::Put, "/v1/account/recovery") =>
@@ -2185,14 +2174,13 @@ impl Servers {
 
     /// Starts a flow that connects a wallet, by NWC as `nwc`, or else by
     /// LexeConnect, which waits until [`Servers::grant`] or its page's
-    /// approval: at the routes of several `wallets`, connecting again the
-    /// one it replaces, if set, else at those before. Its link resolves to
-    /// nothing: `.invalid` never does.
+    /// approval, connecting again the one it `replaces`, if set. Its link
+    /// resolves to nothing: `.invalid` never does.
     fn start_flow(
         &mut self,
         bearer: Option<Bearer>,
         nwc: Option<WireNwcWallet>,
-        wallets: Option<Option<i64>>,
+        replaces: Option<i64>,
     ) -> Answer {
         bot_account(bearer)?;
         self.started_flows += 1;
@@ -2205,7 +2193,7 @@ impl Servers {
         };
         let flow = FakeFlow {
             nwc,
-            wallets,
+            replaces,
             flow: ConnectFlow {
                 state: FlowState::Pending,
                 detail: None,
@@ -2257,28 +2245,17 @@ impl Servers {
     fn grant(&mut self, id: &str) {
         let flow = self.flows.get_mut(id).unwrap();
         flow.flow.state = FlowState::Granted;
-        let (nwc, wallets) = (flow.nwc, flow.wallets);
+        let (nwc, replaces) = (flow.nwc, flow.replaces);
         let wallet = match nwc {
             Some(_) => connected_wallet(WireWalletKind::Nwc, "Alby Hub"),
             None => connected_wallet(WireWalletKind::Lexe, "Lexe"),
         };
-        match wallets {
-            Some(replaces) => {
-                self.connect_wallet(wallet, replaces);
-            }
-            None => self.wallet = Some(wallet),
-        }
+        self.connect_wallet(wallet, replaces);
     }
 
     /// Connects the wallet a pasted connection string names, unless told to
-    /// refuse it, with words that don't echo it: among several `wallets`,
-    /// or else as the one a request naming none means.
-    fn paste_wallet(
-        &mut self,
-        bearer: Option<Bearer>,
-        body: &[u8],
-        wallets: bool,
-    ) -> Answer {
+    /// refuse it, with words that don't echo it.
+    fn paste_wallet(&mut self, bearer: Option<Bearer>, body: &[u8]) -> Answer {
         bot_account(bearer)?;
         let pasted = parse::<NwcPasteRequest>(body)?;
         let replaces = pasted.replaces;
@@ -2287,14 +2264,7 @@ impl Servers {
             return Err(refused(400, BotErrorKind::Rejection, &why));
         }
         let wallet = connected_wallet(WireWalletKind::Nwc, "Alby Hub");
-        let wallet = match wallets {
-            true => self.connect_wallet(wallet, replaces),
-            false => {
-                self.wallet = Some(wallet.clone());
-                wallet
-            }
-        };
-        Ok(json!(wallet))
+        Ok(json!(self.connect_wallet(wallet, replaces)))
     }
 
     /// Connects `wallet` among the account's as the server does: in the
@@ -2331,6 +2301,10 @@ impl Servers {
     /// Removes the wallet `path` names, and the picks that name it.
     fn remove_wallet(&mut self, bearer: Option<Bearer>, path: &str) -> Answer {
         bot_account(bearer)?;
+        self.removals += 1;
+        if self.refuse_removal {
+            return Err(refused(503, BotErrorKind::AtCapacity, "Down"));
+        }
         let id = path
             .trim_start_matches("/v1/wallets/")
             .parse::<i64>()
@@ -2403,17 +2377,6 @@ impl Servers {
             wallet: None,
         });
         Ok(json!(self.payments[id as usize - 1]))
-    }
-
-    fn disconnect_wallet(&mut self, bearer: Option<Bearer>) -> Answer {
-        bot_account(bearer)?;
-        self.disconnects += 1;
-        if self.refuse_disconnect {
-            return Err(refused(503, BotErrorKind::AtCapacity, "Down"));
-        }
-        let gone = refused(404, BotErrorKind::NotFound, "No wallet");
-        self.wallet.take().ok_or(gone)?;
-        Ok(json!({}))
     }
 
     fn read_log(&mut self, bearer: Option<Bearer>, query: &str) -> Answer {
@@ -5506,11 +5469,8 @@ async fn acts_on_a_deletion_whichever_request_learns_it() {
         vec![Intent::Lock, Intent::Unlock { password }]
     };
     let top_up: Trigger = |_| {
-        let method = PayMethod::Invoice;
-        vec![Intent::TopUp {
-            cents: 2_500,
-            method,
-        }]
+        let by = PayWith::Invoice;
+        vec![Intent::BuyCredits { cents: 2_500, by }]
     };
     let cases: [(&str, Trigger); 12] = [
         ("/v1/auth", relock),
@@ -5541,7 +5501,7 @@ async fn acts_on_a_deletion_whichever_request_learns_it() {
         ("/v1/topups", top_up),
         ("/v1/payments/", top_up),
         ("/v1/plan/portal", |_| vec![Intent::OpenPortal]),
-        ("/v1/wallet/", |_| vec![Intent::ConnectLexe]),
+        ("/v1/wallets/", |_| vec![connect_by(ConnectHow::Lexe)]),
     ];
     let refused = cases.map(async |(route, trigger)| {
         let (client, platform, mut watch) = signed_up_to_top_up().await;
@@ -8482,9 +8442,9 @@ async fn shows_the_accounts_credit() {
     assert_eq!(watch.errors, []);
 }
 
-/// The connected wallet shows as the server says it, and follows it: one
+/// A connected wallet shows as the server says it, and follows it: one
 /// that pays, one whose renewal of the plan failed and is tried again, and
-/// one revoked; and the plan says what renews it.
+/// one revoked; and the plan says what pays for it.
 #[tokio::test]
 async fn shows_the_connected_wallet() {
     let (client, platform) = client();
@@ -8497,17 +8457,22 @@ async fn shows_the_connected_wallet() {
             card_saved: false,
             ..active_plan(true)
         });
-        servers.wallet = Some(WalletStatus {
+        servers.methods.wallets = vec![WalletStatus {
             id: 1,
             kind: WireWalletKind::Nwc,
             name: "Alby Hub".to_owned(),
             connected_at: 1_799_000_000,
             expires_at: Some(1_830_536_000),
             standing: WireStanding::Ready,
+        }];
+        servers.methods.plan = Some(MethodPick {
+            method: WirePayMethod::Wallet,
+            wallet: Some(1),
         });
     }
     sign_up(&client, &mut watch).await;
-    let wallet = |w: &Watch| w.credits.as_ref()?.wallet.clone();
+    let wallet =
+        |w: &Watch| w.credits.as_ref()?.methods.wallets.first().cloned();
     let standing = |standing: WalletStanding| {
         move |w: &Watch| wallet(w).map(|w| w.standing) == Some(standing.clone())
     };
@@ -8522,15 +8487,19 @@ async fn shows_the_connected_wallet() {
         pays: true,
     };
     assert_eq!(wallet(&watch), Some(shown));
-    let renews_by = |w: &Watch| w.credits.as_ref()?.plan.as_ref()?.renews_by;
-    assert_eq!(renews_by(&watch), Some(RenewsBy::Wallet));
+    let pays = |w: &Watch| w.credits.as_ref()?.methods.plan;
+    assert_eq!(pays(&watch), Some(PayWith::Wallet { id: 1 }));
+    let renews = |w: &Watch| match w.credits.as_ref()?.plan.as_ref()?.standing {
+        PlanStanding::Active { renews, .. } => Some(renews),
+        _ => None,
+    };
+    assert_eq!(renews(&watch), Some(true));
 
     let why = "The wallet has too little to pay $25";
-    platform.servers().wallet.as_mut().unwrap().standing =
-        WireStanding::Retrying {
-            problem: why.to_owned(),
-            next_attempt_at: 1_802_620_800,
-        };
+    platform.servers().methods.wallets[0].standing = WireStanding::Retrying {
+        problem: why.to_owned(),
+        next_attempt_at: 1_802_620_800,
+    };
     let retrying = WalletStanding::Retrying {
         why: why.to_owned(),
         at: 1_802_620_800,
@@ -8541,8 +8510,7 @@ async fn shows_the_connected_wallet() {
     let why = "The connection was revoked in the wallet";
     {
         let mut servers = platform.servers();
-        let wallet = servers.wallet.as_mut().unwrap();
-        wallet.standing = WireStanding::Revoked {
+        servers.methods.wallets[0].standing = WireStanding::Revoked {
             problem: why.to_owned(),
         };
         let plan = servers.plan.as_mut().unwrap();
@@ -8553,7 +8521,9 @@ async fn shows_the_connected_wallet() {
         why: why.to_owned(),
     };
     watch.until("revoked", standing(revoked)).await;
-    watch.until("no renewal", |w| renews_by(w).is_none()).await;
+    watch
+        .until("no renewal", |w| renews(w) == Some(false))
+        .await;
 
     // Past its expiry, read alone, or in a state this version doesn't know,
     // it shows what the server said, and no more.
@@ -8562,11 +8532,11 @@ async fn shows_the_connected_wallet() {
         (WireStanding::ReadOnly, WalletStanding::ReadOnly),
         (WireStanding::Unknown, WalletStanding::Unknown),
     ] {
-        platform.servers().wallet.as_mut().unwrap().standing = wire;
+        platform.servers().methods.wallets[0].standing = wire;
         watch.until("its standing", standing(shown)).await;
     }
 
-    platform.servers().wallet = None;
+    platform.servers().methods.wallets.clear();
     watch.until("disconnected", |w| wallet(w).is_none()).await;
 }
 
@@ -8588,6 +8558,20 @@ fn connect_open(w: &Watch) -> bool {
     )
 }
 
+/// Connects a new wallet `how` the user chose.
+fn connect_by(how: ConnectHow) -> Intent {
+    Intent::ConnectWallet {
+        how,
+        replaces: None,
+    }
+}
+
+/// The name of the wallet connected last, if any.
+fn newest_wallet(w: &Watch) -> Option<&str> {
+    let wallets = &w.credits.as_ref()?.methods.wallets;
+    wallets.last().map(|wallet| wallet.name.as_str())
+}
+
 /// A device signed up, with its credit read.
 async fn signed_up_with_credit() -> (Client, Arc<TestPlatform>, Watch) {
     let (client, platform, mut watch) = signed_up().await;
@@ -8600,7 +8584,7 @@ async fn signed_up_with_credit() -> (Client, Arc<TestPlatform>, Watch) {
 #[tokio::test]
 async fn connects_by_lexe_connect() {
     let (client, platform, mut watch) = signed_up_with_credit().await;
-    client.dispatch(Intent::ConnectLexe);
+    client.dispatch(connect_by(ConnectHow::Lexe));
     watch.until("the link", connect_open).await;
     let connect = connect(&watch).unwrap().clone();
     assert_eq!(connect.by, ConnectBy::Lexe);
@@ -8615,8 +8599,7 @@ async fn connects_by_lexe_connect() {
     watch
         .until("connected", connect_is(ConnectState::Connected))
         .await;
-    let wallet = watch.credits.as_ref().unwrap().wallet.as_ref();
-    assert_eq!(wallet.map(|w| w.name.as_str()), Some("Lexe"));
+    assert_eq!(newest_wallet(&watch), Some("Lexe"));
     let reads = platform.servers().flows["flow-1"].reads;
     tokio::time::sleep(Duration::from_millis(600)).await;
     assert_eq!(platform.servers().flows["flow-1"].reads, reads);
@@ -8629,9 +8612,9 @@ async fn connects_by_lexe_connect() {
 #[tokio::test]
 async fn completes_a_flow_a_wallets_page_returned() {
     let (client, platform, mut watch) = signed_up_with_credit().await;
-    client.dispatch(Intent::ConnectNwc {
+    client.dispatch(connect_by(ConnectHow::Nwc {
         wallet: NwcWallet::Alby,
-    });
+    }));
     watch.until("the page", connect_open).await;
     let alby = ConnectBy::Nwc {
         wallet: Some(NwcWallet::Alby),
@@ -8658,9 +8641,9 @@ async fn completes_a_flow_a_wallets_page_returned() {
     assert_eq!(completed, [approval]);
 
     // Another page's flow, which this one doesn't show.
-    client.dispatch(Intent::ConnectNwc {
+    client.dispatch(connect_by(ConnectHow::Nwc {
         wallet: NwcWallet::Coinos,
-    });
+    }));
     watch.until("another page", connect_open).await;
     client.dispatch(Intent::DismissConnect);
     watch.until("dismissed", |w| connect(w).is_none()).await;
@@ -8711,7 +8694,7 @@ async fn ends_a_flow_as_the_server_says() {
         (FlowState::Expired, None, ConnectState::Expired),
     ];
     for (n, (state, detail, shown)) in ends.into_iter().enumerate() {
-        client.dispatch(Intent::ConnectLexe);
+        client.dispatch(connect_by(ConnectHow::Lexe));
         let id = format!("flow-{}", n + 1);
         servers_hold(&platform, "the flow", |s| s.flows.contains_key(&id))
             .await;
@@ -8724,7 +8707,7 @@ async fn ends_a_flow_as_the_server_says() {
         watch.until("ended", connect_is(shown)).await;
     }
 
-    client.dispatch(Intent::ConnectLexe);
+    client.dispatch(connect_by(ConnectHow::Lexe));
     watch.until("open", connect_open).await;
     platform.servers().flows.remove("flow-3");
     watch
@@ -8736,7 +8719,7 @@ async fn ends_a_flow_as_the_server_says() {
         .await;
 
     platform.servers().refuse_flow_reads = 2;
-    client.dispatch(Intent::ConnectLexe);
+    client.dispatch(connect_by(ConnectHow::Lexe));
     watch.until("open", connect_open).await;
     servers_hold(&platform, "refused reads", |s| s.refuse_flow_reads == 0)
         .await;
@@ -8754,12 +8737,12 @@ async fn ends_a_flow_as_the_server_says() {
 async fn follows_one_flow_at_a_time() {
     let (client, platform, mut watch) = signed_up_with_credit().await;
     let reads = |id: &str| platform.servers().flows[id].reads;
-    client.dispatch(Intent::ConnectLexe);
+    client.dispatch(connect_by(ConnectHow::Lexe));
     watch.until("the first", connect_open).await;
     servers_hold(&platform, "a read", |s| s.flows["flow-1"].reads > 0).await;
-    client.dispatch(Intent::ConnectNwc {
+    client.dispatch(connect_by(ConnectHow::Nwc {
         wallet: NwcWallet::Zeus,
-    });
+    }));
     watch
         .until("the second", |w| {
             let link = match connect(w).map(|c| &c.state) {
@@ -8792,10 +8775,10 @@ async fn pastes_a_connection_string_and_keeps_it_nowhere() {
     );
     let (client, platform, mut watch) = signed_up_with_credit().await;
     let mut updates = client.subscribe();
-    let paste = Intent::PasteWallet {
+    let paste = connect_by(ConnectHow::Pasted {
         uri: Secret::new(uri.clone()),
         wallet: Some(NwcWallet::Alby),
-    };
+    });
     assert!(!format!("{paste:?}").contains(SECRET));
 
     let why = "Invalid connection string: no relay answers";
@@ -8812,8 +8795,7 @@ async fn pastes_a_connection_string_and_keeps_it_nowhere() {
     watch
         .until("connected", connect_is(ConnectState::Connected))
         .await;
-    let wallet = watch.credits.as_ref().unwrap().wallet.as_ref();
-    assert_eq!(wallet.map(|w| w.name.as_str()), Some("Alby Hub"));
+    assert_eq!(newest_wallet(&watch), Some("Alby Hub"));
     let pasted = platform.servers().pasted.clone();
     assert!(pasted.iter().all(|p| p.uri == uri));
     assert_eq!(pasted[0].wallet, Some(WireNwcWallet::Alby));
@@ -8937,29 +8919,29 @@ fn holds(bytes: &[u8], secret: &str) -> bool {
     bytes.windows(secret.len()).any(|window| window == secret)
 }
 
-/// Disconnecting deletes the wallet, which then shows gone; a wallet gone
+/// Removing deletes the wallet, which then shows gone; a wallet gone
 /// already is no error, and a failure shows once.
 #[tokio::test]
-async fn disconnects_the_wallet() {
+async fn removes_the_wallet() {
     let (client, platform, mut watch) = signed_up_with_credit().await;
-    let wallet = |w: &Watch| w.credits.as_ref()?.wallet.clone();
     {
         let mut servers = platform.servers();
-        servers.refuse_disconnect = true;
-        let lexe = connected_wallet(WireWalletKind::Lexe, "Lexe");
-        servers.wallet = Some(lexe);
+        servers.refuse_removal = true;
+        connect_lexe(&mut servers);
     }
-    watch.until("the wallet", |w| wallet(w).is_some()).await;
-    client.dispatch(Intent::DisconnectWallet);
+    watch
+        .until("the wallet", |w| newest_wallet(w).is_some())
+        .await;
+    client.dispatch(Intent::RemoveWallet { id: 1 });
     watch.until("the failure", |w| !w.errors.is_empty()).await;
-    assert!(wallet(&watch).is_some());
+    assert!(newest_wallet(&watch).is_some());
 
-    platform.servers().refuse_disconnect = false;
-    client.dispatch(Intent::DisconnectWallet);
-    watch.until("disconnected", |w| wallet(w).is_none()).await;
-    assert!(platform.servers().wallet.is_none());
-    client.dispatch(Intent::DisconnectWallet);
-    servers_hold(&platform, "the third ask", |s| s.disconnects == 3).await;
+    platform.servers().refuse_removal = false;
+    client.dispatch(Intent::RemoveWallet { id: 1 });
+    watch.until("removed", |w| newest_wallet(w).is_none()).await;
+    assert!(platform.servers().methods.wallets.is_empty());
+    client.dispatch(Intent::RemoveWallet { id: 1 });
+    servers_hold(&platform, "the third ask", |s| s.removals == 3).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     while let Some(Some(update)) = watch.updates.next().now_or_never() {
         assert!(!matches!(update, Update::Error { .. }), "{update:?}");
@@ -9418,9 +9400,7 @@ async fn pays_for_the_plan() {
         })
         .await;
 
-    client.dispatch(Intent::PlanCheckout {
-        method: PayMethod::Card,
-    });
+    client.dispatch(Intent::PayPlan { by: PayWith::Card });
     watch.until("the page", ready_to_pay).await;
     let Some(PaymentState::Ready { url, .. }) = payment(&watch) else {
         unreachable!("Ready");
@@ -9460,9 +9440,11 @@ async fn pays_for_the_plan() {
     assert!(checked.elapsed() < Ctx::PAYMENT_POLL);
     watch
         .until("the plan", |w| {
-            w.credits
-                .as_ref()
-                .is_some_and(|c| c.can.plan == PlanAction::Manage)
+            w.credits.as_ref().is_some_and(|c| {
+                c.plan.as_ref().is_some_and(|plan| {
+                    matches!(plan.standing, PlanStanding::Active { .. })
+                })
+            })
         })
         .await;
     watch
@@ -9487,9 +9469,7 @@ async fn shows_a_failed_or_expired_payment() {
     let cases: [(_, &dyn Fn(&Watch) -> bool); 2] =
         [(WireState::Failed, &failed), (WireState::Expired, &expired)];
     for (n, (settled, shown)) in cases.into_iter().enumerate() {
-        client.dispatch(Intent::PlanCheckout {
-            method: PayMethod::Card,
-        });
+        client.dispatch(Intent::PayPlan { by: PayWith::Card });
         watch.until("the page", ready_to_pay).await;
         platform.servers().payments[n].state = settled;
         watch.until("settled", shown).await;
@@ -9501,9 +9481,7 @@ async fn shows_a_failed_or_expired_payment() {
 async fn expires_a_payment_past_its_page() {
     let (client, platform, mut watch) = signed_up().await;
     platform.servers().page_secs = Some(0);
-    client.dispatch(Intent::PlanCheckout {
-        method: PayMethod::Card,
-    });
+    client.dispatch(Intent::PayPlan { by: PayWith::Card });
     watch.until("the page", ready_to_pay).await;
 
     tokio::time::sleep(Ctx::PAYMENT_GRACE + Duration::from_millis(100)).await;
@@ -9513,47 +9491,12 @@ async fn expires_a_payment_past_its_page() {
     assert_eq!(platform.servers().payment_reads, 0);
 }
 
-/// A checkout refused because a card subscription renews the plan says to
-/// manage it, as the plan's actions then offer.
-#[tokio::test]
-async fn sends_a_card_subscription_to_the_portal() {
-    let (client, platform) = client();
-    let mut watch = Watch::new(&client);
-    {
-        let mut servers = platform.servers();
-        servers.plan = Some(active_plan(false));
-        servers.card_subscription = true;
-    }
-    sign_up(&client, &mut watch).await;
-    let can_plan = |w: &Watch| w.credits.as_ref().map(|c| c.can.plan);
-    watch
-        .until("add a card", |w| can_plan(w) == Some(PlanAction::AddCard))
-        .await;
-
-    client.dispatch(Intent::PlanCheckout {
-        method: PayMethod::Card,
-    });
-    let words = ErrorView::card_subscription().message;
-    watch
-        .until("refused", |w| {
-            matches!(
-                payment(w),
-                Some(PaymentState::Failed { error, .. }) if error.message == words
-            )
-        })
-        .await;
-    assert_eq!(can_plan(&watch), Some(PlanAction::Manage));
-    assert!(platform.servers().payments.is_empty());
-}
-
 /// A read refused for the server's limit leaves the payment ready, and the
 /// next waits out the limit, whatever the checks.
 #[tokio::test]
 async fn waits_out_the_payment_limit() {
     let (client, platform, mut watch) = signed_up().await;
-    client.dispatch(Intent::PlanCheckout {
-        method: PayMethod::Card,
-    });
+    client.dispatch(Intent::PayPlan { by: PayWith::Card });
     watch.until("the page", ready_to_pay).await;
     platform.servers().limit_payment_reads = 1;
     client.dispatch(Intent::CheckPayment);
@@ -9580,9 +9523,7 @@ async fn waits_out_the_payment_limit() {
 #[tokio::test]
 async fn reads_a_payment_once_for_many_checks() {
     let (client, platform, mut watch) = signed_up().await;
-    client.dispatch(Intent::PlanCheckout {
-        method: PayMethod::Card,
-    });
+    client.dispatch(Intent::PayPlan { by: PayWith::Card });
     watch.until("the page", ready_to_pay).await;
 
     for _ in 0..10 {
@@ -9598,9 +9539,7 @@ async fn reads_a_payment_once_for_many_checks() {
 #[tokio::test]
 async fn stops_reading_a_dismissed_payment() {
     let (client, platform, mut watch) = signed_up().await;
-    client.dispatch(Intent::PlanCheckout {
-        method: PayMethod::Card,
-    });
+    client.dispatch(Intent::PayPlan { by: PayWith::Card });
     watch.until("the page", ready_to_pay).await;
     client.dispatch(Intent::DismissPayment);
     watch.until("dismissed", |w| payment(w).is_none()).await;
@@ -9626,9 +9565,9 @@ async fn refuses_a_top_up_it_cant_send() {
             )
         }
     };
-    client.dispatch(Intent::TopUp {
+    client.dispatch(Intent::BuyCredits {
         cents: 2_500,
-        method: PayMethod::Card,
+        by: PayWith::Card,
     });
     watch
         .until("no plan", failed("Extra credits need an active plan."))
@@ -9639,16 +9578,14 @@ async fn refuses_a_top_up_it_cant_send() {
     client.dispatch(Intent::CheckPayment);
     watch
         .until("the plan", |w| {
-            w.credits
-                .as_ref()
-                .is_some_and(|c| !c.can.top_up_by.is_empty())
+            w.credits.as_ref().is_some_and(|c| c.plan.is_some())
         })
         .await;
     for cents in [999, 100_001] {
         client.dispatch(Intent::DismissPayment);
-        client.dispatch(Intent::TopUp {
+        client.dispatch(Intent::BuyCredits {
             cents,
-            method: PayMethod::Card,
+            by: PayWith::Card,
         });
         watch
             .until(
@@ -9669,24 +9606,29 @@ async fn signed_up_with_wallet(
     {
         let mut servers = platform.servers();
         servers.plan = plan;
-        let wallet = connected_wallet(WireWalletKind::Lexe, "Lexe");
-        servers.wallet = Some(wallet);
+        connect_lexe(&mut servers);
     }
     let mut watch = Watch::new(&client);
     sign_up(&client, &mut watch).await;
     watch
-        .until("the wallet", |w| {
-            w.credits.as_ref().is_some_and(|c| c.wallet.is_some())
-        })
+        .until("the wallet", |w| newest_wallet(w).is_some())
         .await;
     (client, platform, watch)
 }
 
-/// Asks to top up $25 by the wallet.
+/// Connects a Lexe wallet that pays, wallet 1, which is also the one a
+/// request naming none means.
+fn connect_lexe(servers: &mut Servers) {
+    let wallet = connected_wallet(WireWalletKind::Lexe, "Lexe");
+    servers.methods.wallets = vec![wallet.clone()];
+    servers.wallet = Some(wallet);
+}
+
+/// Asks for $25 of extra credits by wallet 1.
 fn top_up_by_wallet(client: &Client) {
-    client.dispatch(Intent::TopUp {
+    client.dispatch(Intent::BuyCredits {
         cents: 2_500,
-        method: PayMethod::Wallet,
+        by: PayWith::Wallet { id: 1 },
     });
 }
 
@@ -9701,18 +9643,14 @@ async fn kept_top_up(platform: &TestPlatform) -> Option<TopUpRequest> {
     kept.map(|kept| kept.unwrap().top_up)
 }
 
-/// The wallet pays for the plan, which it then renews, and for a top-up,
+/// The wallet pays for the plan, which then renews, and for a top-up,
 /// each charge answered paid; the credit is read again each time, and the
 /// top-up's key is kept only until its answer.
 #[tokio::test]
 async fn pays_by_the_connected_wallet() {
     let (client, platform, mut watch) = signed_up_with_wallet(None).await;
-    let can = |w: &Watch| w.credits.as_ref().unwrap().can.clone();
-    assert_eq!(can(&watch).plan_by, [PayMethod::Card, PayMethod::Wallet]);
-    assert!(can(&watch).top_up_by.is_empty());
-
-    client.dispatch(Intent::PlanCheckout {
-        method: PayMethod::Wallet,
+    client.dispatch(Intent::PayPlan {
+        by: PayWith::Wallet { id: 1 },
     });
     watch.until("the plan paid", paid).await;
     let shown = watch.credits.as_ref().unwrap().payment.clone().unwrap();
@@ -9720,10 +9658,18 @@ async fn pays_by_the_connected_wallet() {
     assert_eq!(shown.sats, Some(25_000));
     let paid_until = platform.servers().payments[0].period.map(|p| p.to);
     assert_eq!(shown.state, PaymentState::Paid { paid_until });
-    // The wallet renews the plan now, which a card may still pay for.
-    let all = [PayMethod::Card, PayMethod::Wallet, PayMethod::Invoice];
-    watch.until("the plan", |w| can(w).top_up_by == all).await;
-    assert_eq!(can(&watch).plan_by, [PayMethod::Card]);
+    // The plan renews now.
+    watch
+        .until("the plan", |w| {
+            let plan = w.credits.as_ref().unwrap().plan.as_ref();
+            plan.is_some_and(|plan| {
+                matches!(
+                    plan.standing,
+                    PlanStanding::Active { renews: true, .. }
+                )
+            })
+        })
+        .await;
 
     client.dispatch(Intent::DismissPayment);
     let before = watch.credits.as_ref().unwrap().balance_micro;
@@ -9852,8 +9798,7 @@ async fn drops_a_top_up_kept_for_another_account() {
     {
         let mut servers = platform.servers();
         servers.plan = Some(active_plan(true));
-        let wallet = connected_wallet(WireWalletKind::Lexe, "Lexe");
-        servers.wallet = Some(wallet);
+        connect_lexe(&mut servers);
     }
     let mut watch = Watch::new(&client);
 
@@ -9874,9 +9819,7 @@ async fn drops_a_top_up_kept_for_another_account() {
         .find(|a| *a != other)
         .unwrap();
     watch
-        .until("the wallet", |w| {
-            w.credits.as_ref().is_some_and(|c| c.wallet.is_some())
-        })
+        .until("the wallet", |w| newest_wallet(w).is_some())
         .await;
     platform.servers().lose_payment_answers = 3;
     top_up_by_wallet(&client);
@@ -9921,9 +9864,9 @@ async fn follows_the_charge_a_refusal_names() {
     client.dispatch(Intent::DismissPayment);
     watch.until("dismissed", |w| payment(w).is_none()).await;
 
-    client.dispatch(Intent::TopUp {
+    client.dispatch(Intent::BuyCredits {
         cents: 5_000,
-        method: PayMethod::Wallet,
+        by: PayWith::Wallet { id: 1 },
     });
     watch
         .until("the charge named", |w| {
@@ -9967,18 +9910,17 @@ async fn signed_up_to_top_up() -> (Client, Arc<TestPlatform>, Watch) {
     sign_up(&client, &mut watch).await;
     watch
         .until("the offer", |w| {
-            let can = w.credits.as_ref().map(|c| &c.can.top_up_by);
-            can.is_some_and(|by| by.contains(&PayMethod::Invoice))
+            w.credits.as_ref().is_some_and(|c| c.can.invoice)
         })
         .await;
     (client, platform, watch)
 }
 
-/// Asks to top up `cents` by invoice.
+/// Asks for `cents` of extra credits by invoice.
 fn top_up_by_invoice(client: &Client, cents: i64) {
-    client.dispatch(Intent::TopUp {
+    client.dispatch(Intent::BuyCredits {
         cents,
-        method: PayMethod::Invoice,
+        by: PayWith::Invoice,
     });
 }
 
@@ -10118,15 +10060,17 @@ async fn opens_the_portal() {
 #[tokio::test]
 async fn stops_and_resumes_the_renewal() {
     let (client, platform, mut watch) = signed_up().await;
-    let renewal = |w: &Watch| w.credits.as_ref()?.plan.as_ref()?.renewal;
-    let (renews, ends) = (Some(PlanRenewal::Renews), Some(PlanRenewal::Ends));
+    let renews = |w: &Watch| match w.credits.as_ref()?.plan.as_ref()?.standing {
+        PlanStanding::Active { renews, .. } => Some(renews),
+        _ => None,
+    };
 
     platform.servers().plan = Some(active_plan(true));
     client.dispatch(Intent::SetRenewal { renews: false });
-    watch.until("stopped", |w| renewal(w) == ends).await;
+    watch.until("stopped", |w| renews(w) == Some(false)).await;
     assert!(!platform.servers().plan.as_ref().unwrap().renews);
     client.dispatch(Intent::SetRenewal { renews: true });
-    watch.until("resumed", |w| renewal(w) == renews).await;
+    watch.until("resumed", |w| renews(w) == Some(true)).await;
     assert_eq!(watch.errors, []);
 
     // A plan with no card, and no wallet to renew it.
@@ -10135,7 +10079,7 @@ async fn stops_and_resumes_the_renewal() {
     watch.until("the refusal", |w| !w.errors.is_empty()).await;
     let kinds = watch.errors.iter().map(|e| e.kind).collect::<Vec<_>>();
     assert_eq!(kinds, [ErrorKind::NothingToResume]);
-    watch.until("no control", |w| renewal(w).is_none()).await;
+    watch.until("still off", |w| renews(w) == Some(false)).await;
 }
 
 /// While the plan has lapsed, focus asks no wake. Once it is paid, the cloud

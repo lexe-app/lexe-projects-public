@@ -22,13 +22,7 @@ const home = (
 
 const plan = (standing: PlanView["standing"]): PlanView => ({
   name: "lexe.bot",
-  state: "active",
-  paid_until: DEC_4,
-  renews_by: null,
-  renewal: null,
-  method: "card",
   allowance: null,
-  comeback: null,
   standing,
 });
 

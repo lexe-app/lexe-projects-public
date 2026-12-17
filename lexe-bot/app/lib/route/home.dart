@@ -5,7 +5,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart' as rs;
 import 'package:flutter/material.dart';
 import 'package:lexe_bot/credits.dart' show checksOnReturn;
 import 'package:lexe_bot/route/chat.dart' show ChatPane;
-import 'package:lexe_bot/route/credits.dart' show PlanPrompt, openCredits;
+import 'package:lexe_bot/route/credits.dart' show openCredits;
 import 'package:lexe_bot/route/files.dart' show openFilesPage;
 import 'package:lexe_bot/route/menus.dart' show AppMenus, HomeCommands;
 import 'package:lexe_bot/route/routines.dart' show openRoutines;
@@ -18,6 +18,7 @@ import 'package:lexe_bot/widget/chats.dart'
     show ChatsList, CreditsLabel, FreeTimeEnding;
 import 'package:lexe_bot/widget/components.dart'
     show LxLogo, Spinner, isApple, isDesktop;
+import 'package:lexe_bot/widget/plan.dart' show PlanWelcome;
 import 'package:lexe_bot/widget/sync.dart'
     show SyncNote, SyncOfflineLine, SyncRefusedBanner;
 
@@ -292,7 +293,7 @@ class _NarrowHome extends StatelessWidget {
                   onChat: openChat,
                   homeOf: home,
                 ),
-                plan: PlanPrompt(store: store),
+                plan: PlanWelcome(store: store),
               ),
             ),
           ],

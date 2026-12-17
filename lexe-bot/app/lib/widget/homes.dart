@@ -34,7 +34,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:lexe_bot/connections.dart' show sentence;
-import 'package:lexe_bot/credits.dart' show planWanted, whyOutWords;
+import 'package:lexe_bot/credits.dart' show needsPlan, outLabel, standing;
 import 'package:lexe_bot/date_format.dart' as date_format;
 import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/style.dart'
@@ -86,10 +86,10 @@ String homeStatus(HomeView home, CreditsView? credits) {
 /// otherwise only while asleep.
 String? outOfCreditLine(HomeView home, CreditsView? credits) =>
     switch (credits) {
-      CreditsView(outOfCredit: true, :final whyOut)
+      CreditsView(outOfCredit: true)
           when home.kind == HomeKind.cloud &&
-              (home.state is AsleepHomeState || planWanted(credits) != null) =>
-        whyOutWords(whyOut) ?? "Out of credit",
+              (home.state is AsleepHomeState || needsPlan(standing(credits))) =>
+        outLabel(credits),
       _ => null,
     };
 

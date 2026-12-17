@@ -375,6 +375,7 @@ final class LxIcons {
     _ => Symbols.arrow_back_rounded,
   };
   static const IconData calendar = Symbols.calendar_month_rounded;
+  static const IconData card = Symbols.credit_card_rounded;
   static const IconData check = Symbols.check_rounded;
   static const IconData chevronDown = Symbols.expand_more_rounded;
   static const IconData chevronUp = Symbols.expand_less_rounded;
@@ -433,6 +434,7 @@ final class LxIcons {
   static const IconData upload = Symbols.upload_rounded;
   static const IconData visibility = Symbols.visibility_rounded;
   static const IconData visibilityOff = Symbols.visibility_off_rounded;
+  static const IconData wallet = Symbols.account_balance_wallet_rounded;
   static const IconData warning = Symbols.warning_rounded;
   static const IconData wrap = Symbols.wrap_text_rounded;
 }
@@ -687,6 +689,21 @@ final class LxTheme {
         decoration: BoxDecoration(
           color: p.foreground,
           borderRadius: BorderRadius.circular(LxRadius.r200),
+        ),
+      ),
+      // Material's, off, is too faint to see on our backgrounds. Apple's keeps
+      // its own colors.
+      switchTheme: SwitchThemeData(
+        thumbColor: WidgetStateProperty.resolveWith(
+          (states) => states.contains(WidgetState.selected)
+              ? null
+              : states.contains(WidgetState.disabled)
+              ? p.fgTertiary
+              : p.fgSecondary,
+        ),
+        trackOutlineColor: WidgetStateProperty.resolveWith(
+          (states) =>
+              states.contains(WidgetState.selected) ? null : p.fgTertiary,
         ),
       ),
       checkboxTheme: CheckboxThemeData(

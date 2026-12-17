@@ -1,0 +1,1067 @@
+// The Plan panel, with its extra credits, and the new chat's page while the
+// plan can't run, as the web's `credits/PlanPanel.svelte`,
+// `credits/ExtraCredits.svelte` and `credits/PlanWelcome.svelte` show them.
+// Where the app takes no payment, as on iOS, the panel keeps its facts, and
+// in place of what would pay or arrange a payment says where the plan and
+// extra credits are sold.
+
+import 'dart:async' show unawaited;
+
+import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
+    show
+        ActivePlanStanding,
+        AllowanceView,
+        BuyCreditsIntent,
+        CheckPaymentIntent,
+        CreditsView,
+        DuePlanStanding,
+        EndedPlanStanding,
+        FailedPaymentState,
+        OfferView,
+        PayPlanIntent,
+        PaymentPurpose,
+        PaymentView,
+        PlanMethodCreditsChange,
+        RenewalCreditsChange,
+        RetryPlanIntent,
+        SetPlanMethodIntent,
+        SetRenewalIntent,
+        dollarWords,
+        topUpCreditWords;
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
+import 'package:flutter/material.dart';
+import 'package:lexe_bot/credits.dart'
+    show
+        Choice,
+        PlanKind,
+        Standing,
+        allowanceLine,
+        allowed,
+        cantPay,
+        centsOf,
+        chooserRows,
+        dueCard,
+        endNow,
+        endedWords,
+        extraAbout,
+        extraActive,
+        extraLabel,
+        headline,
+        keyOf,
+        lacking,
+        lastPlanLine,
+        methodHint,
+        methodOf,
+        onWebLine,
+        opensStripe,
+        payLabel,
+        payWith,
+        planKind,
+        planOffer,
+        planPayer,
+        renewalEnds,
+        renewalLine,
+        renews,
+        restartHint,
+        showsExtra,
+        standing,
+        startingDollars,
+        termsLine,
+        unknownPlan,
+        useLabel;
+import 'package:lexe_bot/places.dart' show Place, Places, placesOf;
+import 'package:lexe_bot/store.dart' show ClientStore;
+import 'package:lexe_bot/storefront.dart' as storefront;
+import 'package:lexe_bot/style.dart'
+    show Fonts, LxIcons, LxPalette, LxRadius, Space;
+import 'package:lexe_bot/widget/chooser.dart'
+    show Chooser, ChooserState, LegendAs;
+import 'package:lexe_bot/widget/components.dart'
+    show Balanced, Spinner, UsageBar, confirmForGood, takesPayment;
+import 'package:lexe_bot/widget/homes.dart' show computerDeleted;
+import 'package:lexe_bot/widget/markdown.dart' show openLink;
+import 'package:lexe_bot/widget/payment.dart'
+    show
+        Beside,
+        Callout,
+        Checks,
+        CreditButton,
+        KeepFocus,
+        Look,
+        PaymentPanel,
+        ShowFocus,
+        onPage;
+
+/// The plan. Not subscribed, its offer and a way to start it; subscribed,
+/// where it stands and this week's subscription credits, then the extra
+/// credits, then its payment method and its renewal; ended, when its
+/// computer goes and a way to restart it. Without the plan, the extra
+/// credits left, if any are. `full` says, once a plan broke, when its
+/// computer was deleted, as the new chat's page says it in its lead.
+class PlanPanel extends StatefulWidget {
+  const PlanPanel({
+    super.key,
+    required this.store,
+    required this.credits,
+    this.full = true,
+  });
+
+  final ClientStore store;
+  final CreditsView credits;
+  final bool full;
+
+  @override
+  State<PlanPanel> createState() => _PlanPanelState();
+}
+
+class _PlanPanelState extends State<PlanPanel> {
+  /// The button that acted last here, which takes focus back as what it
+  /// opened closes.
+  FocusNode? opener;
+
+  /// The chooser opened by a tap here, which then takes focus.
+  bool opened = false;
+
+  final FocusNode top = FocusNode(skipTraversal: true);
+  final FocusNode startButton = FocusNode();
+  final FocusNode changeButton = FocusNode();
+  final FocusNode retryButton = FocusNode();
+  final FocusNode retryPayment = FocusNode(skipTraversal: true);
+
+  Places get places => placesOf(this.widget.store);
+
+  @override
+  void dispose() {
+    for (final node in [
+      this.top,
+      this.startButton,
+      this.changeButton,
+      this.retryButton,
+      this.retryPayment,
+    ]) {
+      node.dispose();
+    }
+    super.dispose();
+  }
+
+  void open(FocusNode from) {
+    this.opener = from;
+    this.opened = true;
+    this.places.openChooser(Place.plan);
+  }
+
+  void start(Choice choice) =>
+      this.places.startPayment(Place.plan, PayPlanIntent(by: payWith(choice)));
+
+  /// Pays what is due with `choice`, or else makes it the plan's method; the
+  /// same method again changes nothing, but on a free plan, whose renewal it
+  /// turns on.
+  void changeMethod(Choice choice) {
+    final credits = this.widget.credits;
+    final by = payWith(choice);
+    final standing = credits.plan?.standing;
+    if (standing is DuePlanStanding) {
+      return this.places.startPayment(Place.plan, PayPlanIntent(by: by));
+    }
+    final free = standing is ActivePlanStanding && standing.free;
+    final picked = credits.methods.plan;
+    if (picked != null && keyOf(picked) == keyOf(by) && !free) {
+      return this.places.close(Place.plan);
+    }
+    final intent = SetPlanMethodIntent(by: by);
+    if (opensStripe(intent, credits)) {
+      this.places.startPayment(Place.plan, intent);
+    } else {
+      this.places.setPlanMethod(by);
+    }
+  }
+
+  void retry() {
+    this.opener = this.retryButton;
+    this.places.startPayment(Place.retry, const RetryPlanIntent());
+  }
+
+  /// Turns renewal on or off; off once the paid time is over ends the plan,
+  /// once confirmed.
+  Future<void> switchRenewal(bool on) async {
+    this.opener = null;
+    final due = this.widget.credits.plan?.standing is DuePlanStanding;
+    if (!on && due) {
+      final sure = await confirmForGood(
+        this.context,
+        title: endNow.title,
+        body: endNow.body,
+        action: endNow.confirmLabel,
+      );
+      if (!sure) return;
+    }
+    this.widget.store.dispatch(SetRenewalIntent(renews: on));
+  }
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: this.places,
+    builder: (context, _) => this.panel(context),
+  );
+
+  Widget panel(BuildContext context) {
+    final p = LxPalette.of(context);
+    final credits = this.widget.credits;
+    final places = this.places;
+    final kind = planKind(credits);
+    // Nothing here pays where the app takes no payment.
+    final choosing =
+        takesPayment &&
+        kind != PlanKind.unknown &&
+        places.isOpen(Place.plan, credits);
+    // Without anything to pay by, no chooser opens.
+    final canPay = chooserRows(credits).isNotEmpty;
+    final retrying = places.paymentIn(Place.retry, credits);
+
+    final text = Fonts.fontUI.copyWith(color: p.foreground, height: 1.4);
+    final soft = text.copyWith(color: p.fgSecondary);
+
+    Widget payChooser(String? hint, String price) => Chooser(
+      places: places,
+      credits: credits,
+      place: Place.plan,
+      legend: "How do you want to pay?",
+      picked: credits.methods.plan,
+      hint: hint,
+      label: (choice) => payLabel(choice, price),
+      focus: this.opened,
+      act: this.start,
+      onCancel: () => places.close(Place.plan),
+    );
+
+    // Where the app takes no payment, where the web sells the plan.
+    Widget? startButton(String label, {required bool wide}) => !canPay
+        ? null
+        : takesPayment
+        ? CreditButton(
+            label: label,
+            onPressed: () => this.open(this.startButton),
+            look: Look.primary,
+            wide: wide,
+            focusNode: this.startButton,
+          )
+        : OnTheWeb(
+            purpose: PaymentPurpose.plan,
+            offer: credits.offer,
+            web: this.widget.store.server.web,
+          );
+
+    final extra = ExtraCredits(store: this.widget.store, credits: credits);
+    final List<Widget> children = switch (kind) {
+      PlanKind.unknown => [Text(unknownPlan, style: text)],
+      PlanKind.none => [
+        if (lastPlanLine(
+              credits,
+              this.widget.store.homes.value,
+              full: this.widget.full,
+            )
+            case final last?)
+          Padding(
+            padding: const EdgeInsets.only(bottom: Space.s200),
+            child: Text(last, style: soft),
+          ),
+        _Offer(offer: credits.offer),
+        if (choosing)
+          Padding(
+            padding: const EdgeInsets.only(top: Space.s200),
+            child: payChooser(null, credits.offer.planPrice),
+          )
+        else
+          ?startButton("Start the plan", wide: true),
+        extra,
+      ],
+      PlanKind.ended => [
+        if (credits.plan?.standing case final EndedPlanStanding ended) ...[
+          _Stands(
+            children: [
+              _Headline(endedWords(ended).headline),
+              if (endedWords(ended).why case final why?) Text(why, style: soft),
+            ],
+          ),
+          const SizedBox(height: Space.s300),
+          Callout(lines: [endedWords(ended).deleted], bad: false, alert: false),
+          const SizedBox(height: Space.s300),
+          if (choosing)
+            payChooser(
+              restartHint(ended.comeback, credits.offer, ended.on_),
+              ended.comeback.price,
+            )
+          else if (startButton("Restart the plan", wide: false)
+              case final button?)
+            Align(alignment: Alignment.centerLeft, child: button),
+          extra,
+        ],
+      ],
+      PlanKind.subscribed => [
+        this.stands(context, credits, retrying: retrying, canPay: canPay),
+        extra,
+        this.settings(context, credits, choosing: choosing, canPay: canPay),
+      ],
+    };
+
+    // Focus that went with what closed goes to the button that acted, or,
+    // once that went as the plan changed, to the panel's top; "Retry now"'s
+    // goes to its payment. An open chooser keeps it, as extra credits do
+    // theirs.
+    return KeepFocus(
+      watch: (credits, choosing),
+      target: () {
+        if (choosing) return null;
+        return onPage(this.retryPayment) ?? onPage(this.opener) ?? this.top;
+      },
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: Space.s400),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          // Its top takes focus where nothing else can.
+          children: [
+            Focus(focusNode: this.top, child: children.first),
+            ...children.skip(1),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Where a subscribed plan stands: its headline, a payment that is due,
+  /// the terms and the week's subscription credits, as one group.
+  Widget stands(
+    BuildContext context,
+    CreditsView credits, {
+    required PaymentView? retrying,
+    required bool canPay,
+  }) {
+    final p = LxPalette.of(context);
+    final soft = Fonts.fontUI.copyWith(color: p.fgSecondary, height: 1.4);
+    final due = switch (credits.plan?.standing) {
+      DuePlanStanding(:final due) => due,
+      _ => null,
+    };
+    final card = due == null ? null : dueCard(due, tried: this.places.tried);
+    final allowance = credits.plan?.allowance;
+    return _Stands(
+      children: [
+        _Headline(headline(credits)),
+        if (card != null)
+          Padding(
+            padding: const EdgeInsets.only(top: Space.s200, bottom: Space.s100),
+            child: Callout(
+              title: card.heading,
+              lines: card.said,
+              after: card.after,
+              bad: card.bad,
+              children: [
+                if (retrying != null)
+                  Focus(
+                    focusNode: this.retryPayment,
+                    child: PaymentPanel(
+                      payment: retrying,
+                      onCheck: () => this.widget.store.dispatch(
+                        const CheckPaymentIntent(),
+                      ),
+                      onDismiss: this.places.dismissPayment,
+                      onAgain: () => this.places.payAgain(Place.retry),
+                    ),
+                  )
+                else if (!takesPayment && canPay)
+                  OnTheWeb(
+                    purpose: PaymentPurpose.plan,
+                    offer: credits.offer,
+                    web: this.widget.store.server.web,
+                  )
+                else if (planPayer(credits) != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: Space.s100),
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: CreditButton(
+                        label: "Retry now",
+                        onPressed: this.retry,
+                        small: true,
+                        focusNode: this.retryButton,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        Balanced(child: Text(termsLine(credits.offer), style: soft)),
+        if (allowance != null) _Allowance(allowance: allowance),
+      ],
+    );
+  }
+
+  /// A subscribed plan's two settings, under one rule: its payment method,
+  /// which a chooser in place changes, and its renewal's switch.
+  Widget settings(
+    BuildContext context,
+    CreditsView credits, {
+    required bool choosing,
+    required bool canPay,
+  }) {
+    final p = LxPalette.of(context);
+    final places = this.places;
+    final method = methodOf(credits, credits.methods.plan);
+    final payer = planPayer(credits);
+    final due = switch (credits.plan?.standing) {
+      DuePlanStanding(:final due) => due,
+      _ => null,
+    };
+    final change = credits.changing;
+    final renewal = renewalLine(credits);
+    final ends = renewalEnds(credits);
+    final name = Fonts.fontUI.copyWith(
+      color: p.foreground,
+      fontVariations: [Fonts.weightMedium],
+    );
+    final hint = Fonts.fontUI.copyWith(
+      color: p.fgSecondary,
+      fontSize: Fonts.size200,
+      height: 1.4,
+    );
+    final why = method?.wallet == null ? null : cantPay(method!.wallet!);
+
+    final methodSetting = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      spacing: Space.s300,
+      children: [
+        Beside(
+          words: MergeSemantics(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              spacing: Space.s100,
+              children: [
+                Text("Payment method", style: name),
+                if (!choosing) ...[
+                  if (method != null)
+                    Row(
+                      children: [
+                        ExcludeSemantics(
+                          child: Icon(
+                            method.wallet == null
+                                ? LxIcons.card
+                                : LxIcons.wallet,
+                            size: 16,
+                            color: p.fgSecondary,
+                          ),
+                        ),
+                        const SizedBox(width: Space.s200),
+                        Flexible(
+                          child: Text(
+                            method.name,
+                            style: Fonts.fontUI.copyWith(color: p.fgSecondary),
+                          ),
+                        ),
+                      ],
+                    )
+                  else
+                    Text(
+                      "None yet",
+                      style: Fonts.fontUI.copyWith(color: p.fgSecondary),
+                    ),
+                  if (why != null)
+                    Text(why, style: hint.copyWith(color: p.warning)),
+                ],
+              ],
+            ),
+          ),
+          action: !choosing && canPay && takesPayment
+              ? CreditButton(
+                  label: method == null ? "Choose" : "Change",
+                  onPressed: () => this.open(this.changeButton),
+                  small: true,
+                  focusNode: this.changeButton,
+                )
+              : null,
+        ),
+        if (choosing)
+          Chooser(
+            places: places,
+            credits: credits,
+            place: Place.plan,
+            legend: "Payment method",
+            legendAs: LegendAs.hidden,
+            picked: credits.methods.plan,
+            hint: methodHint(credits),
+            label: (choice) =>
+                due != null ? payLabel(choice, due.price) : useLabel(choice),
+            busy: change is PlanMethodCreditsChange ? "Saving…" : null,
+            focus: this.opened,
+            act: this.changeMethod,
+            onCancel: () => places.close(Place.plan),
+          ),
+      ],
+    );
+
+    final switching = change is RenewalCreditsChange;
+    // Where the app takes no payment, a renewal that is off can't be turned
+    // on: its day stands in the switch's place.
+    final showsSwitch = takesPayment || renews(credits);
+    final renewalSetting = MergeSemantics(
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              spacing: Space.s100,
+              children: [
+                Text("Renew automatically", style: name),
+                if (!showsSwitch && ends != null)
+                  Text(
+                    ends,
+                    style: Fonts.fontUI.copyWith(color: p.fgSecondary),
+                  ),
+                if (renewal != null)
+                  Balanced(child: Text(renewal, style: hint)),
+              ],
+            ),
+          ),
+          if (showsSwitch) ...[
+            const SizedBox(width: Space.s400),
+            if (switching) ...[
+              const Spinner(),
+              const SizedBox(width: Space.s200),
+            ],
+            // While its change is under way, it looks disabled but keeps focus.
+            Opacity(
+              opacity: switching ? 0.5 : 1,
+              child: Switch.adaptive(
+                padding: EdgeInsets.zero,
+                value: renews(credits),
+                onChanged: payer == null
+                    ? null
+                    : (on) {
+                        if (!switching) unawaited(this.switchRenewal(on));
+                      },
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+
+    return Container(
+      margin: const EdgeInsets.only(top: Space.s300),
+      padding: const EdgeInsets.only(top: Space.s450),
+      decoration: BoxDecoration(
+        border: Border(top: BorderSide(color: p.border)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: Space.s450,
+        children: [
+          methodSetting,
+          // Due, with nothing to pay it: no switch, and no day it ends.
+          if (showsSwitch || ends != null) renewalSetting,
+        ],
+      ),
+    );
+  }
+}
+
+/// Where a plan stands, first, and what goes with it, close together.
+class _Stands extends StatelessWidget {
+  const _Stands({required this.children});
+
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    spacing: Space.s100,
+    children: this.children,
+  );
+}
+
+/// The line that says where a plan stands, large.
+class _Headline extends StatelessWidget {
+  const _Headline(this.text);
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    header: true,
+    child: Text(
+      this.text,
+      style: Fonts.fontUI.copyWith(
+        color: LxPalette.of(context).foreground,
+        fontSize: 22,
+        height: 1.25,
+        letterSpacing: -0.3,
+        fontVariations: [Fonts.weightSemiBold],
+      ),
+    ),
+  );
+}
+
+/// The plan on offer: its price, large, with what that covers beside it,
+/// what is paid after, then under a rule what the plan includes.
+class _Offer extends StatelessWidget {
+  const _Offer({required this.offer});
+
+  final OfferView offer;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    final (:price, :covers, :after, :includes) = planOffer(this.offer);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      spacing: Space.s100,
+      children: [
+        // One text, so that a screen reader says it as one: "$25 a month".
+        Text.rich(
+          TextSpan(
+            children: [
+              TextSpan(
+                text: price,
+                style: const TextStyle(
+                  fontSize: Fonts.size800,
+                  height: 1.15,
+                  letterSpacing: -1.0,
+                  fontVariations: [Fonts.weightSemiBold],
+                ),
+              ),
+              TextSpan(text: " $covers"),
+            ],
+          ),
+          style: Fonts.fontUI.copyWith(
+            color: p.foreground,
+            fontSize: Fonts.size400,
+          ),
+        ),
+        if (after != null)
+          Text(
+            after,
+            style: Fonts.fontUI.copyWith(
+              color: p.fgSecondary,
+              fontSize: Fonts.size200,
+            ),
+          ),
+        Container(
+          margin: const EdgeInsets.symmetric(vertical: Space.s400),
+          padding: const EdgeInsets.only(top: Space.s400),
+          decoration: BoxDecoration(
+            border: Border(top: BorderSide(color: p.border)),
+          ),
+          child: Checks(lines: includes, spacing: Space.s300),
+        ),
+      ],
+    );
+  }
+}
+
+/// This week's subscription credits: a bar filled to the share used, in
+/// the warning color once they are used up, and when they reset.
+class _Allowance extends StatelessWidget {
+  const _Allowance({required this.allowance});
+
+  final AllowanceView allowance;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    final allowance = this.allowance;
+    return Padding(
+      padding: const EdgeInsets.only(top: Space.s300),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: Space.s200,
+        children: [
+          UsageBar(
+            value: allowance.percentUsed / 100,
+            label: "This week's subscription credits",
+            warn: allowance.usedUp,
+          ),
+          Text(
+            allowanceLine(allowance),
+            style: Fonts.fontUI.copyWith(
+              color: p.fgSecondary,
+              fontSize: Fonts.size200,
+              height: 1.4,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// The Plan panel's extra credits, bought once, used once the week's
+/// subscription credits run out, never expiring. While the plan is active,
+/// a form in place buys more, paid by a method, a new card, or an invoice;
+/// else only those left show, if any are. None left, and none to buy
+/// without the plan: nothing at all.
+class ExtraCredits extends StatefulWidget {
+  const ExtraCredits({super.key, required this.store, required this.credits});
+
+  final ClientStore store;
+  final CreditsView credits;
+
+  @override
+  State<ExtraCredits> createState() => _ExtraCreditsState();
+}
+
+class _ExtraCreditsState extends State<ExtraCredits> {
+  final TextEditingController dollars = TextEditingController();
+  final FocusNode amount = FocusNode();
+  final FocusNode buyButton = FocusNode();
+  final GlobalKey<ChooserState> chooser = GlobalKey();
+
+  Places get places => placesOf(this.widget.store);
+
+  @override
+  void initState() {
+    super.initState();
+    this.dollars.text = this.places.dollars ?? "";
+    this.dollars.addListener(this.typed);
+  }
+
+  @override
+  void dispose() {
+    this.dollars.dispose();
+    this.amount.dispose();
+    this.buyButton.dispose();
+    super.dispose();
+  }
+
+  /// Keeps what is typed, which leaving the page keeps.
+  void typed() {
+    if (this.places.dollars != null &&
+        this.places.dollars != this.dollars.text) {
+      this.places.setDollars(this.dollars.text);
+    }
+  }
+
+  void open() {
+    final starting = startingDollars(this.widget.credits.offer);
+    this.places.setDollars(starting);
+    this.dollars.text = starting;
+    this.places.openChooser(Place.extra);
+    // Once the form is built.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!this.mounted) return;
+      this.amount.requestFocus();
+      this.dollars.selection = TextSelection(
+        baseOffset: 0,
+        extentOffset: this.dollars.text.length,
+      );
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: Listenable.merge([this.places, this.dollars]),
+    builder: (context, _) => this.extra(context),
+  );
+
+  Widget extra(BuildContext context) {
+    final p = LxPalette.of(context);
+    final credits = this.widget.credits;
+    final places = this.places;
+    if (!showsExtra(credits)) return const SizedBox.shrink();
+    final offer = credits.offer;
+    final active = extraActive(credits);
+    final open = takesPayment && active && places.isOpen(Place.extra, credits);
+    final payment = places.paymentIn(Place.extra, credits);
+    // The amount holds while its payment is under way.
+    final paying = payment != null && payment.state is! FailedPaymentState;
+
+    // Open for a payment this page didn't start, as after a restart, the
+    // amount is the payment's.
+    if (open && places.dollars == null) {
+      final dollars =
+          payment?.price?.replaceAll(RegExp(r"[$,]"), "") ??
+          startingDollars(offer);
+      places.dollars = dollars;
+      this.dollars.text = dollars;
+    }
+    final cents = places.dollars == null ? null : centsOf(this.dollars.text);
+    final ok = allowed(cents, offer);
+    final price = ok ? dollarWords(cents: cents!) : null;
+    final hint = Fonts.fontUI.copyWith(
+      color: p.fgSecondary,
+      fontSize: Fonts.size200,
+      height: 1.4,
+    );
+
+    // Focus that went with the form goes to the button that opens it.
+    return KeepFocus(
+      watch: (open, credits),
+      target: () => open ? null : this.buyButton,
+      child: Container(
+        margin: const EdgeInsets.only(top: Space.s300),
+        padding: const EdgeInsets.only(top: Space.s450),
+        decoration: BoxDecoration(
+          border: Border(top: BorderSide(color: p.border)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          spacing: Space.s100,
+          children: [
+            Beside(
+              words: MergeSemantics(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  spacing: Space.s100,
+                  children: [
+                    Semantics(
+                      header: true,
+                      child: Text(
+                        "Extra credits",
+                        style: Fonts.fontUI.copyWith(
+                          color: p.foreground,
+                          fontVariations: [Fonts.weightMedium],
+                        ),
+                      ),
+                    ),
+                    Text(
+                      credits.balance,
+                      style: Fonts.fontUI.copyWith(
+                        color: lacking(credits) ? p.error : p.fgSecondary,
+                        fontFeatures: [Fonts.featTabularNumbers],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              action: active && !open && takesPayment
+                  ? CreditButton(
+                      label: "Buy extra credits",
+                      onPressed: this.open,
+                      small: true,
+                      focusNode: this.buyButton,
+                    )
+                  : null,
+            ),
+            Balanced(child: Text(extraAbout(credits), style: hint)),
+            if (active &&
+                !takesPayment &&
+                chooserRows(credits, invoice: true).isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: Space.s200),
+                child: OnTheWeb(
+                  purpose: PaymentPurpose.topUp,
+                  offer: offer,
+                  web: this.widget.store.server.web,
+                ),
+              ),
+            if (open && places.dollars != null)
+              Padding(
+                padding: const EdgeInsets.only(top: Space.s400),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  spacing: Space.s400,
+                  children: [
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: SizedBox(
+                        width: 240,
+                        child: TextField(
+                          controller: this.dollars,
+                          focusNode: this.amount,
+                          readOnly: paying,
+                          keyboardType: const TextInputType.numberWithOptions(
+                            decimal: true,
+                          ),
+                          textInputAction: TextInputAction.done,
+                          onSubmitted: (_) => this.chooser.currentState?.go(),
+                          decoration: InputDecoration(
+                            labelText: "Amount",
+                            prefixText: r"$ ",
+                            helperText:
+                                "From ${offer.topUpMin} to ${offer.topUpMax}",
+                          ),
+                        ),
+                      ),
+                    ),
+                    Semantics(
+                      liveRegion: true,
+                      child: Text(
+                        ok ? topUpCreditWords(cents: cents!) : "",
+                        style: Fonts.fontUI.copyWith(
+                          color: p.foreground,
+                          fontVariations: [Fonts.weightMedium],
+                        ),
+                      ),
+                    ),
+                    Chooser(
+                      key: this.chooser,
+                      places: places,
+                      credits: credits,
+                      place: Place.extra,
+                      legend: "Pay with",
+                      legendAs: LegendAs.label,
+                      invoice: true,
+                      picked: credits.methods.topUp ?? credits.methods.plan,
+                      disabled: !ok,
+                      label: (choice) => extraLabel(choice, price),
+                      act: (choice) {
+                        if (!ok) return;
+                        places.startPayment(
+                          Place.extra,
+                          BuyCreditsIntent(cents: cents!, by: payWith(choice)),
+                        );
+                      },
+                      onCancel: () => places.close(Place.extra),
+                    ),
+                  ],
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// What stands in the buttons that pay for `purpose` where the app takes no
+/// payment: in the App Store's United States storefront, what the web sells
+/// and a link to its credit page in the system browser; anywhere else, as in
+/// the builds for Google Play and the Mac App Store, a line alone. Nothing
+/// until the storefront, read on iOS as this is first drawn, answers.
+class OnTheWeb extends StatefulWidget {
+  const OnTheWeb({
+    super.key,
+    required this.purpose,
+    required this.offer,
+    required this.web,
+  });
+
+  final PaymentPurpose purpose;
+  final OfferView offer;
+
+  /// The web app's origin.
+  final String web;
+
+  @override
+  State<OnTheWeb> createState() => _OnTheWebState();
+}
+
+class _OnTheWebState extends State<OnTheWeb> {
+  /// Whether the app may link to the web.
+  final Future<bool> linked = defaultTargetPlatform == TargetPlatform.iOS
+      ? storefront.inUnitedStates()
+      : Future.value(false);
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder(
+    future: this.linked,
+    builder: (context, answer) {
+      final linked = answer.data;
+      if (linked == null) return const SizedBox.shrink();
+      final web = this.widget.web;
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        spacing: Space.s200,
+        children: [
+          Text(
+            onWebLine(this.widget.purpose, this.widget.offer, linked: linked),
+            style: Fonts.fontUI.copyWith(
+              color: LxPalette.of(context).fgSecondary,
+              fontSize: Fonts.size200,
+              height: 1.4,
+            ),
+          ),
+          if (linked)
+            CreditButton(
+              label: "Open ${Uri.parse(web).authority}",
+              onPressed: () => unawaited(openLink("$web/credits")),
+              small: true,
+            ),
+        ],
+      );
+    },
+  );
+}
+
+/// A new chat's page while the plan can't run: its heading, which says what
+/// to do where the app takes payment, then the plan as the Plan panel shows
+/// it, whose chooser pays by card or wallet alike. Nothing while the account
+/// has its plan, or its credit is unread.
+class PlanWelcome extends StatelessWidget {
+  const PlanWelcome({super.key, required this.store, this.centered = false});
+
+  final ClientStore store;
+
+  /// Its heading centered, as on the new chat.
+  final bool centered;
+
+  @override
+  Widget build(BuildContext context) => ShowFocus(
+    child: ListenableBuilder(
+      listenable: Listenable.merge([this.store.credits, this.store.homes]),
+      builder: (context, _) {
+        final p = LxPalette.of(context);
+        final credits = this.store.readCredit;
+        final at = standing(credits);
+        if (credits == null ||
+            !(at == Standing.start || at == Standing.comeBack)) {
+          return const SizedBox.shrink();
+        }
+        // That the new chat's home's computer was deleted, in place of the
+        // empty chat's lead.
+        final home = this.store.selectedHome;
+        final lead = home == null ? null : computerDeleted(home);
+        final textAlign = this.centered ? TextAlign.center : TextAlign.start;
+        return Column(
+          crossAxisAlignment: this.centered
+              ? CrossAxisAlignment.center
+              : CrossAxisAlignment.start,
+          children: [
+            Semantics(
+              header: true,
+              child: Text(
+                switch (at) {
+                  // The credit line says there is none.
+                  Standing.start when !takesPayment => "Plan",
+                  Standing.start => "Start your plan",
+                  _ => "Your plan has lapsed",
+                },
+                textAlign: textAlign,
+                style: Fonts.fontHeadline.copyWith(
+                  color: p.foreground,
+                  fontSize: Fonts.size600,
+                ),
+              ),
+            ),
+            if (lead != null) ...[
+              const SizedBox(height: Space.s200),
+              Balanced(
+                child: Text(
+                  lead,
+                  textAlign: textAlign,
+                  style: Fonts.fontUI.copyWith(
+                    color: p.fgSecondary,
+                    height: 1.4,
+                  ),
+                ),
+              ),
+            ],
+            const SizedBox(height: Space.s400),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(vertical: Space.s400),
+              decoration: BoxDecoration(
+                color: p.surface,
+                borderRadius: BorderRadius.circular(LxRadius.r300),
+                border: Border.all(color: p.border),
+              ),
+              child: PlanPanel(
+                store: this.store,
+                credits: credits,
+                full: false,
+              ),
+            ),
+          ],
+        );
+      },
+    ),
+  );
+}

@@ -757,12 +757,6 @@ impl ErrorView {
         Self::new(ErrorKind::Other, format!("{title}. {body}"))
     }
 
-    /// A checkout refused, as a Stripe subscription pays for the plan.
-    pub(crate) fn card_subscription() -> Self {
-        let message = "Your plan already renews on Stripe. Manage it there.";
-        Self::new(ErrorKind::Other, message)
-    }
-
     /// A computer asked to be added by a `lexebot` too old to take its
     /// home's keys.
     pub(crate) fn lexebot_outdated() -> Self {
@@ -2385,10 +2379,6 @@ pub struct CreditsView {
     pub why_out_message: Option<String>,
     /// Its monthly plan, if it has one.
     pub plan: Option<PlanView>,
-    /// The wallet that an intent naming none pays by: the plan's if a
-    /// wallet pays for it, else the top-ups', else the oldest.
-    // TODO(ai): Remove once both UIs use `methods`.
-    pub wallet: Option<WalletView>,
     /// Its card and wallets, and which of them pays for what.
     pub methods: MethodsView,
     /// The flow this device follows that connects a wallet, until
@@ -2541,26 +2531,8 @@ impl WhyOut {
 #[cfg_attr(feature = "ts", derive(TS))]
 pub struct PlanView {
     pub name: String,
-    // TODO(ai): Remove once both UIs use `standing`.
-    pub state: PlanState,
-    /// When the months paid for end, in unix seconds.
-    // TODO(ai): Remove once both UIs use `standing`.
-    pub paid_until: u64,
-    /// What pays for the next month then. If none, the plan lapses then.
-    // TODO(ai): Remove once both UIs use `standing` and `methods.plan`.
-    pub renews_by: Option<RenewsBy>,
-    /// What its card says of the renewal, with the control that changes it;
-    /// none where neither applies.
-    // TODO(ai): Remove once both UIs use `standing` and `methods.plan`.
-    pub renewal: Option<PlanRenewal>,
-    /// How the last month was paid for.
-    // TODO(ai): Remove once both UIs use `standing`.
-    pub method: PayMethod,
     /// While active, this week's subscription credits.
     pub allowance: Option<AllowanceView>,
-    /// While lapsed, what coming back costs.
-    // TODO(ai): Remove once both UIs use `standing`.
-    pub comeback: Option<ComebackView>,
     pub standing: PlanStanding,
 }
 
@@ -2637,53 +2609,6 @@ pub struct PlanFailureView {
     /// When it is tried again by itself, in unix seconds; none if it isn't.
     /// `retry_plan` tries at once.
     pub next_attempt_at: Option<u64>,
-}
-
-/// Where a plan stands.
-// TODO(ai): Remove once both UIs use `PlanStanding`.
-#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-#[cfg_attr(feature = "ts", derive(TS))]
-#[serde(rename_all = "snake_case")]
-pub enum PlanState {
-    /// Paid for, or a renewal is due and within its grace: the account may
-    /// spend.
-    Active,
-    /// Its months ended: the account spends nothing until it pays for each
-    /// month since.
-    Lapsed,
-    /// Lapsed 45 days: the next payment starts afresh, owing nothing.
-    Broken,
-    /// A state this version doesn't know.
-    Unknown,
-}
-
-/// A plan's renewal, as its card shows it, with `set_renewal`'s control.
-// TODO(ai): Remove once both UIs use `PlanStanding`.
-#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-#[cfg_attr(feature = "ts", derive(TS))]
-#[serde(rename_all = "snake_case")]
-pub enum PlanRenewal {
-    /// "Renews on" `paid_until`, with "Stop renewal".
-    Renews,
-    /// "Ends on" `paid_until`, with "Resume renewal": the plan is active,
-    /// and a card or the connected wallet can renew it.
-    Ends,
-}
-
-/// What pays for a plan's next month.
-// TODO(ai): Remove once both UIs use `methods.plan`.
-#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-#[cfg_attr(feature = "ts", derive(TS))]
-#[serde(rename_all = "snake_case")]
-pub enum RenewsBy {
-    /// A card, by its subscription at Stripe.
-    Card,
-    /// The connected wallet, which lexe.bot charges as the months paid for
-    /// end.
-    Wallet,
 }
 
 /// How a plan or a payment is paid.
@@ -2865,13 +2790,13 @@ pub enum ConnectState {
 }
 
 /// The NWC wallets the user may pick, each of which a UI connects the one
-/// way it can:
-/// - Alby Hub and Coinos by `connect_nwc`: the user approves on the wallet's
-///   page, which returns them to `/connect/nwc/return`.
-/// - Alby Go by `connect_nwc`: the user approves in its app, which opens the
-///   link, a `nostr+walletauth` URI, and the server hears of it.
-/// - Zeus, Primal and any other by `paste_wallet`: the wallet makes a
-///   connection string that the user pastes, and the pick only names it.
+/// way it can, by `connect_wallet`:
+/// - Alby Hub and Coinos by `nwc`: the user approves on the wallet's page,
+///   which returns them to `/connect/nwc/return`.
+/// - Alby Go by `nwc`: the user approves in its app, which opens the link, a
+///   `nostr+walletauth` URI, and the server hears of it.
+/// - Zeus, Primal and any other by `pasted`: the wallet makes a connection
+///   string that the user pastes, and the pick only names it.
 ///
 /// The server gives a link for any of them, but only these three approve
 /// by one.
@@ -2895,19 +2820,6 @@ pub enum NwcWallet {
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[cfg_attr(feature = "ts", derive(TS))]
 pub struct CanView {
-    // TODO(ai): Remove once both UIs use `plan.standing`.
-    pub plan: PlanAction,
-    /// How `plan_checkout` may pay now, of the offer's methods: `card`
-    /// unless the card is managed at Stripe, and `wallet` while the
-    /// connected one is `ready` or `retrying`, unless it renews the active
-    /// plan already.
-    // TODO(ai): Remove once both UIs use `methods` and `pay_plan`.
-    pub plan_by: Vec<PayMethod>,
-    /// How `top_up` may pay now, of the offer's methods: none without an
-    /// active plan, and `wallet` only while the connected one is `ready` or
-    /// `retrying`.
-    // TODO(ai): Remove once both UIs use `methods` and `buy_credits`.
-    pub top_up_by: Vec<PayMethod>,
     /// Connect a wallet, as the offer takes one, for the plan or extra
     /// credits.
     pub connect_wallet: bool,
@@ -2915,23 +2827,6 @@ pub struct CanView {
     pub add_card: bool,
     /// Buy extra credits by an invoice, as the offer takes one.
     pub invoice: bool,
-}
-
-/// What the user may do about the plan.
-// TODO(ai): Remove once both UIs use `PlanStanding`.
-#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-#[cfg_attr(feature = "ts", derive(TS))]
-#[serde(rename_all = "snake_case")]
-pub enum PlanAction {
-    /// Pay for a first month, without a plan or once it broke.
-    Start,
-    /// Pay every month owed, while lapsed.
-    ComeBack,
-    /// Save a card for the renewals, while active without one.
-    AddCard,
-    /// Change the card or the renewal at Stripe, where they are.
-    Manage,
 }
 
 /// What lexe.bot offers: its plan, and top-ups of credit. Each amount is in

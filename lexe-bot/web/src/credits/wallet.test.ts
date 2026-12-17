@@ -45,13 +45,9 @@ function credits(change: Partial<CreditsView> = {}): CreditsView {
     why_out: null,
     why_out_message: null,
     plan: null,
-    wallet: null,
     methods: { card: null, wallets: [], plan: null, top_up: null },
     connect: null,
     can: {
-      plan: "start",
-      plan_by: ["card"],
-      top_up_by: [],
       connect_wallet: true,
       add_card: false,
       invoice: false,

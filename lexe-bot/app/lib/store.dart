@@ -250,7 +250,6 @@ class ClientStore {
   final StreamController<ErrorView> _errors = StreamController.broadcast();
   final StreamController<PasswordChangedUpdate> _passwordChanged =
       StreamController.broadcast(sync: true);
-  final StreamController<void> _resumeRefused = StreamController.broadcast();
 
   /// Text the client put in a composer's draft: a rewound message's, or a
   /// refused send's.
@@ -258,11 +257,6 @@ class ClientStore {
 
   /// Failures that no view shows, for a moment's notice.
   Stream<ErrorView> get errors => this._errors.stream;
-
-  /// Each refusal to resume the plan's renewal, as nothing could renew it.
-  /// The plan's section says it in place, and with none showing, [errors]
-  /// does.
-  Stream<void> get resumeRefused => this._resumeRefused.stream;
 
   /// How each `change_password` ended.
   Stream<PasswordChangedUpdate> get passwordChanged =>
@@ -502,7 +496,6 @@ class ClientStore {
     unawaited(this._composer.close());
     unawaited(this._errors.close());
     unawaited(this._passwordChanged.close());
-    unawaited(this._resumeRefused.close());
   }
 
   /// Applies each batch that `nextUpdates` returns, in order, until it
@@ -593,10 +586,6 @@ class ClientStore {
             (this.drafts[draft]?.isEmpty ?? true) &&
             this._filesOf(draft).value.isEmpty;
         if (empty) this._fillComposer(draft, text, attachments);
-      case ErrorUpdate(:final error)
-          when error.kind == ErrorKind.nothingToResume &&
-              this._resumeRefused.hasListener:
-        this._resumeRefused.add(null);
       case ErrorUpdate(:final error):
         this._errors.add(error);
     }

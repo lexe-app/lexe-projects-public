@@ -6,14 +6,15 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
         AccountDeletion,
         AccountView,
-        ActivePlanStanding,
         AsleepHomeState,
-        CanView,
+        CardPayWith,
+        ComebackView,
         CreditsUpdate,
         CreditsView,
         DeleteAccountIntent,
         DeletingAccountDeletion,
         DismissAccountDeletionIntent,
+        EndedPlanStanding,
         ErrorKind,
         ErrorView,
         FileCache,
@@ -23,25 +24,18 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         HomeSecretsView,
         HomeView,
         MemoryView,
-        MethodsView,
         NeedsCodePairingState,
         NextComputer,
         NoComputerHomeState,
-        OfferView,
-        PayMethod,
-        PlanAction,
-        PlanState,
         PlanView,
         ReadySessionView,
-        ReadyWalletStanding,
         RefusedAccountDeletion,
-        RenewsBy,
         SessionUpdate,
         SignedOutSessionView,
         StretchingAccountDeletion,
         UnpairedHomeState,
         WalletKind,
-        WalletView;
+        WalletPayWith;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_test/flutter_test.dart';
@@ -53,6 +47,7 @@ import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/style.dart' show LxIcons, LxPalette, LxTheme;
 import 'package:lexe_bot/widget/components.dart' show AccountNumber;
 
+import 'credit_views.dart';
 import 'fake.dart';
 import 'fixtures.dart';
 
@@ -98,58 +93,14 @@ HomeView home(String id, HomeKind kind, {bool computer = true}) => HomeView(
   },
 );
 
-CreditsView credits({
-  int balanceMicro = 12340000,
-  PlanState? plan = PlanState.active,
-  RenewsBy? renewsBy = RenewsBy.card,
-  bool connected = false,
-}) => CreditsView(
-  balanceMicro: balanceMicro,
-  balance: "12,340 credits",
-  spendable: "17,340 credits",
-  outOfCredit: false,
-  plan: plan == null
-      ? null
-      : PlanView(
-          name: "lexe.bot",
-          state: plan,
-          paidUntil: dec4,
-          renewsBy: renewsBy,
-          method: PayMethod.card,
-          standing: ActivePlanStanding(until: dec4, renews: true, free: false),
-        ),
-  wallet: connected
-      ? const WalletView(
-          kind: WalletKind.lexe,
-          name: "Lexe",
-          connectedAt: 0,
-          standing: ReadyWalletStanding(),
-          id: 1,
-          pays: true,
-        )
-      : null,
-  can: const CanView(
-    plan: PlanAction.manage,
-    planBy: [],
-    topUpBy: [PayMethod.card],
-    connectWallet: true,
-    addCard: false,
-    invoice: false,
-  ),
-  offer: const OfferView(
-    planPrice: r"$25",
-    allowance: "5,000 credits",
-    topUpMinCents: 1000,
-    topUpMin: r"$10",
-    topUpDefaultCents: 2500,
-    topUpDefault: r"$25",
-    topUpMaxCents: 100000,
-    topUpMax: r"$1,000",
-    lexeReadOnly: false,
-    planFreeMonths: 0,
-    weekly: "5,000 subscription credits",
-  ),
-  methods: MethodsView(wallets: []),
+/// The credit, 12,345 credits, and a plan paid until Dec 4 that the Visa
+/// renews, with a Lexe wallet `connected`.
+CreditsView credits({bool connected = false}) => creditsView(
+  null,
+  plan: activePlan(dec4),
+  card: visa,
+  wallets: [if (connected) walletView(1, kind: WalletKind.lexe, name: "Lexe")],
+  planWith: const CardPayWith(),
 );
 
 /// `t`'s account, with its deletion `deletion`.
@@ -203,9 +154,11 @@ void main() {
   group("what is deleted", () {
     List<String> lines(List<HomeView> homes, CreditsView? credits) =>
         deletedLines(homes, credits, now: now);
+    const rest = "The rest of your plan, paid until Dec 4. It is not refunded.";
 
     test("always the chats and routines", () {
       expect(lines(const [], null), [always]);
+      expect(lines(const [], creditsView(null, balanceMicro: 0)), [always]);
     });
 
     test("a cloud home's computer, while it has one", () {
@@ -223,35 +176,75 @@ void main() {
     });
 
     test("the credit above zero, as the credit page says it", () {
-      const credit = "Your balance of 12,340 credits. It is not refunded.";
-      final none = credits(plan: null);
-      expect(lines(const [], none), [always, credit]);
-      expect(lines(const [], credits(balanceMicro: 0, plan: null)), [always]);
-      expect(lines(const [], credits(balanceMicro: -420000, plan: null)), [
+      const credit = "Your balance of 12,345 credits. It is not refunded.";
+      expect(lines(const [], creditsView(null, balanceMicro: 1)), [
+        always,
+        credit,
+      ]);
+      expect(lines(const [], creditsView(null, balanceMicro: -420000)), [
         always,
       ]);
     });
 
-    test("the rest of an active plan, and the card that renews it", () {
-      const rest =
-          "The rest of your plan, paid until Dec 4. It is not refunded.";
-      final byCard = credits(balanceMicro: 0);
-      expect(lines(const [], byCard), [always, rest, card]);
-      final byWallet = credits(balanceMicro: 0, renewsBy: RenewsBy.wallet);
-      expect(lines(const [], byWallet), [always, rest]);
-      final cancelled = credits(balanceMicro: 0, renewsBy: null);
-      expect(lines(const [], cancelled), [always, rest]);
-      final lapsed = credits(
+    test("the rest of an active plan, and its renewal by card", () {
+      CreditsView byCard(PlanView plan) => creditsView(
+        null,
         balanceMicro: 0,
-        plan: PlanState.lapsed,
-        renewsBy: null,
+        plan: plan,
+        card: visa,
+        planWith: const CardPayWith(),
       );
-      expect(lines(const [], lapsed), [always]);
+      expect(lines(const [], byCard(activePlan(dec4))), [always, rest, card]);
+      // A card that renews nothing, as renewal is off, is saved all the same.
+      expect(lines(const [], byCard(activePlan(dec4, renews: false))), [
+        always,
+        rest,
+        "Your saved payment method.",
+      ]);
+      final byWallet = creditsView(
+        null,
+        balanceMicro: 0,
+        plan: activePlan(dec4),
+        wallets: [walletView(1)],
+        planWith: const WalletPayWith(id: 1),
+      );
+      expect(lines(const [], byWallet), [always, rest, wallet]);
+
+      // Not paid for: ended, or due.
+      final ended = planView(
+        const EndedPlanStanding(
+          on_: 0,
+          free: false,
+          comeback: ComebackView(
+            months: 1,
+            price: r"$25",
+            paidUntil: 0,
+            breaksAt: 0,
+          ),
+        ),
+      );
+      final due = duePlan(dec4);
+      for (final plan in [ended, due]) {
+        expect(
+          lines(const [], creditsView(null, balanceMicro: 0, plan: plan)),
+          [always],
+        );
+      }
     });
 
-    test("a connected wallet", () {
-      final connected = credits(balanceMicro: 0, plan: null, connected: true);
-      expect(lines(const [], connected), [always, wallet]);
+    test("the connection to each wallet", () {
+      final one = creditsView(null, balanceMicro: 0, wallets: [walletView(1)]);
+      expect(lines(const [], one), [always, wallet]);
+      final two = creditsView(
+        null,
+        balanceMicro: 0,
+        wallets: [walletView(1), walletView(2)],
+      );
+      expect(lines(const [], two), [
+        always,
+        "lexe.bot's connections to your wallets. Revoke them in your wallets "
+            "too.",
+      ]);
     });
 
     test("all of them, in order", () {
@@ -263,8 +256,8 @@ void main() {
         always,
         cloud,
         machine,
-        "Your balance of 12,340 credits. It is not refunded.",
-        "The rest of your plan, paid until Dec 4. It is not refunded.",
+        "Your balance of 12,345 credits. It is not refunded.",
+        rest,
         card,
         wallet,
       ]);
@@ -327,6 +320,8 @@ void main() {
 
     testWidgets("says what is deleted and what Lexe keeps", (tester) async {
       final t = await open(tester);
+      t.apply(CreditsUpdate(credits: credits()));
+      await tester.pump();
       expect(find.text(lead), findsOneWidget);
       expect(find.text("What is deleted"), findsOneWidget);
       final lines = deletedLines(t.store.homes.value, t.store.credits.value);

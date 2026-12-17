@@ -25,6 +25,7 @@ import 'package:flutter/gestures.dart' show GestureBinding;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show HardwareKeyboard;
 import 'package:lexe_bot/appearance.dart' show Appearance, AppearanceScope;
+import 'package:lexe_bot/places.dart' show placesOf;
 import 'package:lexe_bot/route/home.dart' show HomeShell;
 import 'package:lexe_bot/route/signed_out.dart'
     show
@@ -146,6 +147,10 @@ class SessionGate extends StatefulWidget {
 class _SessionGateState extends State<SessionGate> {
   ClientStore get store => this.widget.store;
   late final StreamSubscription<ErrorView> errors;
+
+  /// What the credit's places say for a moment: a payment paid, a method
+  /// changed.
+  late final StreamSubscription<String> said;
   bool wasReady = false;
 
   /// The account number of the last lock, for the unlock that follows it.
@@ -158,6 +163,7 @@ class _SessionGateState extends State<SessionGate> {
     super.initState();
     this.store.session.addListener(this.onSession);
     this.errors = this.store.errors.listen(this.showError);
+    this.said = placesOf(this.store).said.listen(this.showSaid);
     this.tellZone();
     this.lifecycle = AppLifecycleListener(onResume: this.tellZone);
   }
@@ -167,6 +173,7 @@ class _SessionGateState extends State<SessionGate> {
     this.lifecycle.dispose();
     this.store.session.removeListener(this.onSession);
     this.errors.cancel().ignore();
+    this.said.cancel().ignore();
     super.dispose();
   }
 
@@ -183,9 +190,11 @@ class _SessionGateState extends State<SessionGate> {
     this.wasReady = ready;
   }
 
-  void showError(ErrorView error) {
+  void showError(ErrorView error) => this.showSaid(error.message);
+
+  void showSaid(String message) {
     ScaffoldMessenger.of(this.context).showSnackBar(
-      SnackBar(content: Text(error.message), width: isDesktop ? 420 : null),
+      SnackBar(content: Text(message), width: isDesktop ? 420 : null),
     );
   }
 

@@ -15,7 +15,7 @@ import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:lexe_bot/credits.dart'
-    show creditLine, freeTimeEnding, planWanted;
+    show creditLine, freeTimeEnding, needsPlan, standing;
 import 'package:lexe_bot/date_format.dart' as date_format;
 import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/style.dart'
@@ -81,7 +81,7 @@ class ChatsList extends StatelessWidget {
         final erases = erasesDeleted(store.session.value);
         final homes = store.homes.value;
         final credits = store.readCredit;
-        final plan = planWanted(credits) == null ? null : this.plan;
+        final plan = needsPlan(standing(credits)) ? this.plan : null;
         // Each chat names its home only when there is more than one.
         final homeNames = homes.length > 1
             ? {for (final home in homes) home.id: home.name}
@@ -779,7 +779,7 @@ class FreeTimeEnding extends StatelessWidget {
     return ValueListenableBuilder(
       valueListenable: this.credits,
       builder: (context, credits, _) {
-        final words = freeTimeEnding(credits?.plan);
+        final words = freeTimeEnding(credits);
         if (words == null) return const SizedBox.shrink();
         return Align(
           alignment: Alignment.centerLeft,

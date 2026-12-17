@@ -57,7 +57,7 @@ use crate::{
         ChatExportView, ChatSummary, ChatView, CodeTask, ConnectBy,
         ConnectState, CreditHistoryView, CreditsChange, CreditsView,
         EmailChange, ErrorKind, ErrorView, HomeView, LinkView, ModelView,
-        NwcWallet, PayMethod, PayWith, PaymentState, PictureView, PortalView,
+        NwcWallet, PayWith, PaymentState, PictureView, PortalView,
         RecoveryChange, RenewalView, RoutineView, ScheduleView, SearchView,
         SendMode, SessionStep, SessionTask, SessionView, SettingsView,
         SignupPolicy,
@@ -140,11 +140,12 @@ pub(crate) enum Effect {
         id: i64,
     },
     /// Starts flow `n`, which connects a wallet by NWC, picked as `nwc`, or
-    /// else by LexeConnect, as `to` says, and reads it until it ends.
+    /// else by LexeConnect, new or in the place of the one it `replaces`,
+    /// and reads it until it ends.
     Connect {
         n: u64,
         nwc: Option<api::NwcWallet>,
-        to: ConnectTo,
+        replaces: Option<i64>,
     },
     /// Completes flow `n`, the server's `flow_id`, with the approval its
     /// wallet's page returned, then reads it until it ends.
@@ -154,16 +155,14 @@ pub(crate) enum Effect {
         approval: NwcCompleteRequest,
     },
     /// Connects, as flow `n`, the wallet whose connection string `uri` the
-    /// user pasted, from `wallet` if they said.
+    /// user pasted, from `wallet` if they said, new or in the place of the
+    /// one it `replaces`.
     PasteWallet {
         n: u64,
         uri: Secret,
         wallet: Option<api::NwcWallet>,
-        to: ConnectTo,
+        replaces: Option<i64>,
     },
-    /// Disconnects the wallet that a request naming none means.
-    // TODO(ai): Remove once both UIs use `remove_wallet`.
-    Disconnect,
     /// Reads what the computer of flow `n` asks, from its link's `secret`.
     OpenAttach {
         n: u64,
@@ -275,27 +274,6 @@ pub(crate) enum Effect {
         host: DesktopHost,
         answer: DesktopAnswer<DesktopStream>,
     },
-}
-
-/// What a flow connects a wallet as.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub(crate) enum ConnectTo {
-    /// The wallet that a request naming none means, which it replaces, by
-    /// the routes before several wallets.
-    // TODO(ai): Remove once both UIs use `connect_wallet`.
-    Default,
-    /// A new wallet, or the one it `replaces`, connected again.
-    Wallets { replaces: Option<i64> },
-}
-
-impl ConnectTo {
-    /// The wallet it connects again, if it names one.
-    pub fn replaces(self) -> Option<i64> {
-        match self {
-            Self::Default => None,
-            Self::Wallets { replaces } => replaces,
-        }
-    }
 }
 
 /// A file to attach to a message.
@@ -1749,10 +1727,6 @@ impl Account {
                 });
                 return Ok(more.collect());
             }
-            Intent::PlanCheckout { method } =>
-                return Ok(state.start_payment(None, method)),
-            Intent::TopUp { cents, method } =>
-                return Ok(state.start_payment(Some(cents), method)),
             Intent::PayPlan { by } => {
                 let refusal = state.pay_plan_refusal(by);
                 let (method, wallet) = by.wire();
@@ -1826,29 +1800,20 @@ impl Account {
             }
             Intent::CheckPayment => return Ok(state.check_payment()),
             Intent::DismissPayment => return Ok(state.dismiss_payment()),
-            Intent::ConnectLexe =>
-                return Ok(state.connect(None, ConnectTo::Default)),
-            Intent::ConnectNwc { wallet } =>
-                return Ok(state.connect(Some(wallet), ConnectTo::Default)),
-            Intent::PasteWallet { uri, wallet } =>
-                return Ok(state.paste_wallet(uri, wallet, ConnectTo::Default)),
-            Intent::ConnectWallet { how, replaces } => {
-                let to = ConnectTo::Wallets { replaces };
+            Intent::ConnectWallet { how, replaces } =>
                 return Ok(match how {
-                    ConnectHow::Lexe => state.connect(None, to),
+                    ConnectHow::Lexe => state.connect(None, replaces),
                     ConnectHow::Nwc { wallet } =>
-                        state.connect(Some(wallet), to),
+                        state.connect(Some(wallet), replaces),
                     ConnectHow::Pasted { uri, wallet } =>
-                        state.paste_wallet(uri, wallet, to),
-                });
-            }
+                        state.paste_wallet(uri, wallet, replaces),
+                }),
             Intent::WalletReturned { query } =>
                 return Ok(state.wallet_returned(&query)),
             Intent::DismissConnect => {
                 state.connecting = None;
                 return Ok(Vec::new());
             }
-            Intent::DisconnectWallet => return Ok(vec![Effect::Disconnect]),
             Intent::RemoveWallet { id } => {
                 let change = CreditsChange::RemoveWallet { id };
                 let effect = Effect::RemoveWallet { id };
@@ -2155,32 +2120,6 @@ impl Account {
 }
 
 impl AccountState {
-    /// Starts a payment by `method`, for the plan or a `top_up` of cents,
-    /// unless one is under way. One the server would refuse fails here.
-    // TODO(ai): Remove once both UIs use `pay_plan` and `buy_credits`.
-    fn start_payment(
-        &mut self,
-        top_up: Option<i64>,
-        method: PayMethod,
-    ) -> Vec<Effect> {
-        let refusal = self.payment_refusal(top_up, method);
-        let method = helpers::wire_pay_method(method);
-        let purchase = match top_up {
-            None => Purchase::Checkout(PlanCheckoutRequest {
-                method,
-                wallet: None,
-            }),
-            Some(cents) => Purchase::TopUp(TopUpRequest {
-                cents,
-                method,
-                idempotency_key: (method == api::PayMethod::Wallet)
-                    .then(helpers::idempotency_key),
-                wallet: None,
-            }),
-        };
-        self.start_purchase(purchase, refusal)
-    }
-
     /// Starts payment `purchase`, unless one is under way, or shows it
     /// failed as `refusal` says, if the server would refuse it. A charge of
     /// a wallet for a top-up has the idempotency key that each of its asks
@@ -2264,11 +2203,11 @@ impl AccountState {
     }
 
     /// Starts a flow that connects a wallet by NWC, picked as `nwc`, or
-    /// else by LexeConnect, as `to` says.
+    /// else by LexeConnect, new or in the place of the one it `replaces`.
     fn connect(
         &mut self,
         nwc: Option<NwcWallet>,
-        to: ConnectTo,
+        replaces: Option<i64>,
     ) -> Vec<Effect> {
         let by = match nwc {
             Some(wallet) => ConnectBy::Nwc {
@@ -2277,41 +2216,47 @@ impl AccountState {
             None => ConnectBy::Lexe,
         };
         let starting = ConnectState::Starting;
-        let n = self.start_connect(by, to, None, starting);
+        let n = self.start_connect(by, replaces, None, starting);
         let nwc = nwc.map(helpers::nwc_wallet);
-        vec![Effect::Connect { n, nwc, to }]
+        vec![Effect::Connect { n, nwc, replaces }]
     }
 
     /// Connects the wallet whose connection string the user pasted, `uri`,
-    /// from `wallet` if they said, as `to` says.
+    /// from `wallet` if they said, new or in the place of the one it
+    /// `replaces`.
     fn paste_wallet(
         &mut self,
         uri: Secret,
         wallet: Option<NwcWallet>,
-        to: ConnectTo,
+        replaces: Option<i64>,
     ) -> Vec<Effect> {
         let by = ConnectBy::Pasted;
         let starting = ConnectState::Starting;
-        let n = self.start_connect(by, to, None, starting);
+        let n = self.start_connect(by, replaces, None, starting);
         let wallet = wallet.map(helpers::nwc_wallet);
-        vec![Effect::PasteWallet { n, uri, wallet, to }]
+        vec![Effect::PasteWallet {
+            n,
+            uri,
+            wallet,
+            replaces,
+        }]
     }
 
     /// Completes the flow that an NWC wallet's page returned to, with
     /// `query`, the page's query string: the flow shown, or else another,
-    /// which replaces it.
+    /// a new wallet's, which replaces it.
     fn wallet_returned(&mut self, query: &str) -> Vec<Effect> {
         let (flow_id, approval) = helpers::nwc_approval(query);
-        let (by, to) = match &self.connecting {
+        let (by, replaces) = match &self.connecting {
             Some(c) if flow_id.is_some() && c.flow_id == flow_id =>
-                (c.by.clone(), c.to),
-            _ => (ConnectBy::Nwc { wallet: None }, ConnectTo::Default),
+                (c.by.clone(), c.replaces),
+            _ => (ConnectBy::Nwc { wallet: None }, None),
         };
         match (flow_id, approval) {
             (Some(flow_id), Some(approval)) => {
                 let completing = ConnectState::Completing;
                 let flow = Some(flow_id.clone());
-                let n = self.start_connect(by, to, flow, completing);
+                let n = self.start_connect(by, replaces, flow, completing);
                 vec![Effect::CompleteConnect {
                     n,
                     flow_id,
@@ -2322,7 +2267,7 @@ impl AccountState {
                 let error = "The wallet's page gave no approval. Try again.";
                 let error = ErrorView::new(ErrorKind::Other, error);
                 let failed = ConnectState::Failed { error };
-                self.start_connect(by, to, flow_id, failed);
+                self.start_connect(by, replaces, flow_id, failed);
                 Vec::new()
             }
         }
@@ -2500,18 +2445,6 @@ mod helpers {
     /// A new idempotency key: 16 random bytes, in hex.
     pub(super) fn idempotency_key() -> String {
         lexe_hex::hex::encode(&SysRng::new().gen_bytes::<16>())
-    }
-
-    /// `method`, as the server names it.
-    pub(super) fn wire_pay_method(method: PayMethod) -> api::PayMethod {
-        match method {
-            PayMethod::Card => api::PayMethod::Card,
-            PayMethod::Comp => api::PayMethod::Comp,
-            PayMethod::Dev => api::PayMethod::Dev,
-            PayMethod::Invoice => api::PayMethod::Invoice,
-            PayMethod::Wallet => api::PayMethod::Wallet,
-            PayMethod::Other => api::PayMethod::Unknown,
-        }
     }
 
     /// `wallet`, as the server names it.

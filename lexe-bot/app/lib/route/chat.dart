@@ -25,8 +25,8 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         UnreachableHomeState,
         WakingHomeState;
 import 'package:flutter/material.dart';
-import 'package:lexe_bot/credits.dart' show freeTimeLine, planWanted;
-import 'package:lexe_bot/route/credits.dart' show PlanPrompt, openCredits;
+import 'package:lexe_bot/credits.dart' show freeTimeLine, needsPlan, standing;
+import 'package:lexe_bot/route/credits.dart' show openCredits;
 import 'package:lexe_bot/route/files.dart' show openFilesPage;
 import 'package:lexe_bot/route/live_view.dart' show openLiveView;
 import 'package:lexe_bot/route/settings.dart' show openSettings;
@@ -55,6 +55,7 @@ import 'package:lexe_bot/widget/homes.dart'
         newChatLead,
         unreachableWords,
         waitedFor;
+import 'package:lexe_bot/widget/plan.dart' show PlanWelcome;
 import 'package:lexe_bot/widget/sync.dart'
     show SyncRefusedBanner, erasesDeleted, inFirstSync, syncOf;
 import 'package:lexe_bot/widget/verified.dart' show VerifiedLine, verifiedCheck;
@@ -186,7 +187,7 @@ class _ChatPaneState extends State<ChatPane> {
                 // place, and nothing is taken.
                 final composes =
                     credits != null &&
-                    (chat != null || planWanted(credits) == null);
+                    (chat != null || !needsPlan(standing(credits)));
                 if (wait == null && unreachable == null && !composes) {
                   return const SizedBox.shrink();
                 }
@@ -691,7 +692,7 @@ class _NewChatWelcomeState extends State<NewChatWelcome> {
   void initState() {
     super.initState();
     final store = this.widget.store;
-    this.plan = planWanted(store.readCredit) != null;
+    this.plan = needsPlan(standing(store.readCredit));
     store.credits.addListener(this.onCredits);
   }
 
@@ -702,7 +703,7 @@ class _NewChatWelcomeState extends State<NewChatWelcome> {
   }
 
   void onCredits() {
-    final plan = planWanted(this.widget.store.readCredit) != null;
+    final plan = needsPlan(standing(this.widget.store.readCredit));
     if (this.plan && !plan) {
       this.setState(() => this.paid = true);
       announce(this.context, heading);
@@ -735,10 +736,10 @@ class _NewChatWelcomeState extends State<NewChatWelcome> {
           );
         }
         final Widget body;
-        if (planWanted(credits) != null) {
+        if (needsPlan(standing(credits))) {
           body = ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 440),
-            child: PlanPrompt(store: store, centered: true),
+            child: PlanWelcome(store: store, centered: true),
           );
         } else {
           final out = credits.whyOutMessage;
@@ -753,7 +754,7 @@ class _NewChatWelcomeState extends State<NewChatWelcome> {
           // A first sync lists only the chats made here until it ends.
           final free = inFirstSync(store.session.value)
               ? null
-              : freeTimeLine(credits.plan, store.chats.value.length);
+              : freeTimeLine(credits, store.chats.value.length);
           body = Column(
             mainAxisSize: MainAxisSize.min,
             children: [

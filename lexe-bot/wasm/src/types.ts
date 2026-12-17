@@ -397,20 +397,7 @@ index: number, count: number, previous: string | null, next: string | null, };
 /**
  * What the user may do now.
  */
-export type CanView = { plan: PlanAction, 
-/**
- * How `plan_checkout` may pay now, of the offer's methods: `card`
- * unless the card is managed at Stripe, and `wallet` while the
- * connected one is `ready` or `retrying`, unless it renews the active
- * plan already.
- */
-plan_by: Array<PayMethod>, 
-/**
- * How `top_up` may pay now, of the offer's methods: none without an
- * active plan, and `wallet` only while the connected one is `ready` or
- * `retrying`.
- */
-top_up_by: Array<PayMethod>, 
+export type CanView = { 
 /**
  * Connect a wallet, as the offer takes one, for the plan or extra
  * credits.
@@ -854,11 +841,6 @@ why_out_message: string | null,
  * Its monthly plan, if it has one.
  */
 plan: PlanView | null, 
-/**
- * The wallet that an intent naming none pays by: the plan's if a
- * wallet pays for it, else the top-ups', else the oldest.
- */
-wallet: WalletView | null, 
 /**
  * Its card and wallets, and which of them pays for what.
  */
@@ -1487,7 +1469,7 @@ model: string | null,
  * or a `composer` update shows it: at most `MAX_ATTACHMENTS`. A
  * message with files may have no text.
  */
-attachments?: Array<AttachmentView>, } | { "kind": "set_time_zone", tz: string | null, } | { "kind": "stop", chat: string, } | { "kind": "rewind", chat: string, node: string, } | { "kind": "edit", chat: string, node: string, text: string, } | { "kind": "regenerate", chat: string, node: string, } | { "kind": "show_branch", chat: string, node: string, } | { "kind": "fork", chat: string, node: string | null, } | { "kind": "rename", chat: string, title: string, } | { "kind": "set_model", chat: string, model: string, } | { "kind": "delete", chat: string, } | { "kind": "approve", chat: string, call: string, allow: boolean, } | { "kind": "search", query: string, } | { "kind": "focus", chat: string | null, } | { "kind": "typing", chat: string | null, } | { "kind": "tap", chat: string | null, } | { "kind": "select_home", home: string, } | { "kind": "wake", home: string, } | { "kind": "start_over", home: string, } | { "kind": "update_lexebot", home: string, } | { "kind": "pair", home: string, code: Secret, } | { "kind": "delete_home", home: string, name: string, } | { "kind": "open_attach", link: Secret, } | { "kind": "approve_attach" } | { "kind": "cancel_attach" } | { "kind": "open_credits" } | { "kind": "more_credits" } | { "kind": "refresh_credits" } | { "kind": "plan_checkout", method: PayMethod, } | { "kind": "top_up", cents: number, method: PayMethod, } | { "kind": "pay_plan", by: PayWith, } | { "kind": "buy_credits", cents: number, by: PayWith, } | { "kind": "set_plan_method", by: PayWith, } | { "kind": "retry_plan" } | { "kind": "add_card" } | { "kind": "open_portal" } | { "kind": "set_renewal", renews: boolean, } | { "kind": "check_payment" } | { "kind": "dismiss_payment" } | { "kind": "connect_lexe" } | { "kind": "connect_nwc", wallet: NwcWallet, } | { "kind": "paste_wallet", uri: Secret, wallet: NwcWallet | null, } | { "kind": "connect_wallet", how: ConnectHow, replaces: number | null, } | { "kind": "wallet_returned", query: string, } | { "kind": "dismiss_connect" } | { "kind": "disconnect_wallet" } | { "kind": "remove_wallet", id: number, } | { "kind": "set_settings", model: string | null, mode: ApprovalMode, send: SendMode, memory: boolean, } | { "kind": "set_memory", home: string, text: string, } | { "kind": "set_about", field: AboutField, } | { "kind": "save_routine", id: string | null, home: string, schedule: ScheduleView, prompt: string, name: string | null, chat: string | null, enabled: boolean, auto: boolean, } | { "kind": "delete_routine", id: string, } | { "kind": "run_routine", id: string, } | { "kind": "connect", home: string, provider: ConnectionProvider, grants: Array<Grant>, } | { "kind": "dismiss_connection", home: string, } | { "kind": "disconnect", home: string, connection: string, } | { "kind": "list_files", home: string, path: string, } | { "kind": "read_file", home: string, path: string, } | { "kind": "close_file", home: string, } | { "kind": "put_secret", home: string, name: string, value: Secret, uses: Array<SecretUseView>, sites: string, } | { "kind": "delete_secret", home: string, name: string, } | { "kind": "dismiss_secret_change", home: string, };
+attachments?: Array<AttachmentView>, } | { "kind": "set_time_zone", tz: string | null, } | { "kind": "stop", chat: string, } | { "kind": "rewind", chat: string, node: string, } | { "kind": "edit", chat: string, node: string, text: string, } | { "kind": "regenerate", chat: string, node: string, } | { "kind": "show_branch", chat: string, node: string, } | { "kind": "fork", chat: string, node: string | null, } | { "kind": "rename", chat: string, title: string, } | { "kind": "set_model", chat: string, model: string, } | { "kind": "delete", chat: string, } | { "kind": "approve", chat: string, call: string, allow: boolean, } | { "kind": "search", query: string, } | { "kind": "focus", chat: string | null, } | { "kind": "typing", chat: string | null, } | { "kind": "tap", chat: string | null, } | { "kind": "select_home", home: string, } | { "kind": "wake", home: string, } | { "kind": "start_over", home: string, } | { "kind": "update_lexebot", home: string, } | { "kind": "pair", home: string, code: Secret, } | { "kind": "delete_home", home: string, name: string, } | { "kind": "open_attach", link: Secret, } | { "kind": "approve_attach" } | { "kind": "cancel_attach" } | { "kind": "open_credits" } | { "kind": "more_credits" } | { "kind": "refresh_credits" } | { "kind": "pay_plan", by: PayWith, } | { "kind": "buy_credits", cents: number, by: PayWith, } | { "kind": "set_plan_method", by: PayWith, } | { "kind": "retry_plan" } | { "kind": "add_card" } | { "kind": "open_portal" } | { "kind": "set_renewal", renews: boolean, } | { "kind": "check_payment" } | { "kind": "dismiss_payment" } | { "kind": "connect_wallet", how: ConnectHow, replaces: number | null, } | { "kind": "wallet_returned", query: string, } | { "kind": "dismiss_connect" } | { "kind": "remove_wallet", id: number, } | { "kind": "set_settings", model: string | null, mode: ApprovalMode, send: SendMode, memory: boolean, } | { "kind": "set_memory", home: string, text: string, } | { "kind": "set_about", field: AboutField, } | { "kind": "save_routine", id: string | null, home: string, schedule: ScheduleView, prompt: string, name: string | null, chat: string | null, enabled: boolean, auto: boolean, } | { "kind": "delete_routine", id: string, } | { "kind": "run_routine", id: string, } | { "kind": "connect", home: string, provider: ConnectionProvider, grants: Array<Grant>, } | { "kind": "dismiss_connection", home: string, } | { "kind": "disconnect", home: string, connection: string, } | { "kind": "list_files", home: string, path: string, } | { "kind": "read_file", home: string, path: string, } | { "kind": "close_file", home: string, } | { "kind": "put_secret", home: string, name: string, value: Secret, uses: Array<SecretUseView>, sites: string, } | { "kind": "delete_secret", home: string, name: string, } | { "kind": "dismiss_secret_change", home: string, };
 
 /**
  * What a mailed link does.
@@ -1720,13 +1702,13 @@ export type NotKeptReason = { "kind": "never_opened" } | { "kind": "failed", err
 
 /**
  * The NWC wallets the user may pick, each of which a UI connects the one
- * way it can:
- * - Alby Hub and Coinos by `connect_nwc`: the user approves on the wallet's
- *   page, which returns them to `/connect/nwc/return`.
- * - Alby Go by `connect_nwc`: the user approves in its app, which opens the
- *   link, a `nostr+walletauth` URI, and the server hears of it.
- * - Zeus, Primal and any other by `paste_wallet`: the wallet makes a
- *   connection string that the user pastes, and the pick only names it.
+ * way it can, by `connect_wallet`:
+ * - Alby Hub and Coinos by `nwc`: the user approves on the wallet's page,
+ *   which returns them to `/connect/nwc/return`.
+ * - Alby Go by `nwc`: the user approves in its app, which opens the link, a
+ *   `nostr+walletauth` URI, and the server hears of it.
+ * - Zeus, Primal and any other by `pasted`: the wallet makes a connection
+ *   string that the user pastes, and the pick only names it.
  *
  * The server gives a link for any of them, but only these three approve
  * by one.
@@ -1947,11 +1929,6 @@ export type PlaceView = { name: string,
 zone: string, };
 
 /**
- * What the user may do about the plan.
- */
-export type PlanAction = "start" | "come_back" | "add_card" | "manage";
-
-/**
  * A failed try to pay what a plan owes.
  */
 export type PlanFailureView = { 
@@ -1979,50 +1956,19 @@ why: string | null,
 next_attempt_at: number | null, };
 
 /**
- * A plan's renewal, as its card shows it, with `set_renewal`'s control.
- */
-export type PlanRenewal = "renews" | "ends";
-
-/**
  * Where a plan stands, and what its user may do about it, tagged by its
  * `kind`. Times are in unix seconds.
  */
 export type PlanStanding = { "kind": "active", until: number, renews: boolean, free: boolean, breaks_at: number | null, } | { "kind": "due", due: DueView, } | { "kind": "ended", on: number, free: boolean, comeback: ComebackView, } | { "kind": "broken", on: number, } | { "kind": "unknown" };
 
 /**
- * Where a plan stands.
- */
-export type PlanState = "active" | "lapsed" | "broken" | "unknown";
-
-/**
  * An account's monthly plan.
  */
-export type PlanView = { name: string, state: PlanState, 
-/**
- * When the months paid for end, in unix seconds.
- */
-paid_until: number, 
-/**
- * What pays for the next month then. If none, the plan lapses then.
- */
-renews_by: RenewsBy | null, 
-/**
- * What its card says of the renewal, with the control that changes it;
- * none where neither applies.
- */
-renewal: PlanRenewal | null, 
-/**
- * How the last month was paid for.
- */
-method: PayMethod, 
+export type PlanView = { name: string, 
 /**
  * While active, this week's subscription credits.
  */
-allowance: AllowanceView | null, 
-/**
- * While lapsed, what coming back costs.
- */
-comeback: ComebackView | null, standing: PlanStanding, };
+allowance: AllowanceView | null, standing: PlanStanding, };
 
 /**
  * Stripe's page for the card and the renewal, tagged by its `kind`.
@@ -2163,11 +2109,6 @@ renews: boolean,
  * had a plan.
  */
 paid_until: number | null, };
-
-/**
- * What pays for a plan's next month.
- */
-export type RenewsBy = "card" | "wallet";
 
 /**
  * A routine, as a message its run sent names it.

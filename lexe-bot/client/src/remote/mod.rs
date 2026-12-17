@@ -541,9 +541,11 @@ impl Backend for Remote {
                 let ctx = ctx.clone();
                 Box::pin(async move { ctx.open_portal().await })
             }
-            Effect::Connect { n, nwc, to } => {
+            Effect::Connect { n, nwc, replaces } => {
                 let ctx = ctx.clone();
-                Box::pin(async move { ctx.connect_wallet(n, nwc, to).await })
+                Box::pin(
+                    async move { ctx.connect_wallet(n, nwc, replaces).await },
+                )
             }
             Effect::CompleteConnect {
                 n,
@@ -555,15 +557,16 @@ impl Backend for Remote {
                     ctx.complete_connect(n, flow_id, approval).await
                 })
             }
-            Effect::PasteWallet { n, uri, wallet, to } => {
+            Effect::PasteWallet {
+                n,
+                uri,
+                wallet,
+                replaces,
+            } => {
                 let ctx = ctx.clone();
-                Box::pin(
-                    async move { ctx.paste_wallet(n, uri, wallet, to).await },
-                )
-            }
-            Effect::Disconnect => {
-                let ctx = ctx.clone();
-                Box::pin(async move { ctx.disconnect_wallet().await })
+                Box::pin(async move {
+                    ctx.paste_wallet(n, uri, wallet, replaces).await
+                })
             }
             Effect::OpenAttach { n, secret } => {
                 let ctx = ctx.clone();

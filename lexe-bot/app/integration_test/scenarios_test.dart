@@ -14,13 +14,14 @@
 // away and what this device checked of its hosts, a routine that waits for
 // a device, a routine's run that waits for you, from its line to its chat, a
 // machine home without a sandbox, with approvals on auto, a machine home's
-// update restarted into or refused, a wallet connected or refused, a payment
-// by wallet or invoice, the plan's renewal resumed, stopped or refused, the
-// account deleted here, refused or deleted elsewhere, the account reset
-// elsewhere, and mail and calendar offered in a chat, connected, skipped,
-// broken and connected again, refused or disconnected, in the chat and in
-// Settings, a call that asks first because its chat read mail, the chats
-// searched, and a chat's export menus.
+// update restarted into or refused, a wallet connected, refused, left open or
+// disconnected, the plan started, due, paused or ended, its method and its
+// renewal changed or refused, extra credits bought, each by card, wallet or
+// invoice, the account deleted here, refused or deleted elsewhere, the
+// account reset elsewhere, and mail and calendar offered in a chat, connected,
+// skipped, broken and connected again, refused or disconnected, in the chat
+// and in Settings, a call that asks first because its chat read mail, the
+// chats searched, and a chat's export menus.
 // It screenshots each, in light and in dark.
 //
 // `just run-design <scenario>` runs the app in one.
@@ -31,7 +32,6 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         ChatView,
         ConnectingHomeState,
         DiskView,
-        FailedPaymentState,
         HomeKind,
         HomeView,
         OnlineHomeState,
@@ -113,7 +113,7 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
 
     // The credit page, and its history's next page.
     await t.openCredits();
-    await h.until(find.text("Refresh"));
+    await historyRead(t);
     await h.shoot("72-credits");
     await t.scrollPageTo<CreditsPage>(find.text("Load more"));
     await h.shoot("73-credits-end");
@@ -128,34 +128,34 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     );
     await h.shoot("73-credits-more");
 
-    // Stripe's portal, for the card and the renewal, which opens itself.
-    await t.scrollPageTo<CreditsPage>(find.text("Manage on Stripe"), up: true);
-    await h.tap(find.text("Manage on Stripe"));
+    // Stripe's portal, for the saved card, which opens itself.
+    await pressCredits(t, "Manage on Stripe");
     await h.until(find.widgetWithText(FilledButton, "Manage on Stripe"));
     expect(h.launcher.opened, ["https://portal.invalid/"]);
-    await t.scrollPageTo<CreditsPage>(find.text("PLAN"), up: true);
-    await h.shoot("85-portal-ready");
-    await h.tap(find.text("Close"));
+    await shootCreditsFrom(t, "PAYMENT METHODS", "85-portal-ready");
+    await pressCredits(t, "Close");
 
     // A wallet connected by Lexe: the options, Zeus's empty paste, the
     // flow's QR code, then the wallet once the fake approves it.
-    await topOfWallet(t);
-    await h.shoot("44-wallet-options");
-    await h.tap(find.widgetWithText(OutlinedButton, "Zeus"));
+    await pressCredits(t, "Add a payment method");
+    await shootCreditsFrom(t, "PAYMENT METHODS", "44-wallet-options");
+    await pressCredits(t, "Zeus");
     await h.until(find.text("Connection string"));
-    await h.shoot("44-wallet-paste");
-    await h.tap(find.widgetWithText(OutlinedButton, "Lexe"));
-    await h.until(find.text("Open in Lexe"));
-    await h.shoot("44-wallet-open", settle: Duration.zero);
+    await shootCreditsFrom(t, "PAYMENT METHODS", "44-wallet-paste");
+    await pressCredits(t, "Lexe");
+    await h.until(find.text("Continue in Lexe"));
+    await shootCreditsFrom(t, "PAYMENT METHODS", "44-wallet-open");
     await h.until(find.text("Disconnect"));
-    await topOfWallet(t);
-    await h.shoot("44-wallet-connected");
+    await shootCreditsFrom(t, "PAYMENT METHODS", "44-wallet-connected");
 
-    // The plan, which the wallet may now take over from the card.
-    await t.scrollPageTo<CreditsPage>(find.text("PLAN"), up: true);
-    await h.until(find.text("Renew from wallet instead"));
-    await h.shoot("44-wallet-plan");
+    // The plan, which the wallet then renews in the card's place.
+    await pressCredits(t, "Change");
+    await pick(t, "Lexe");
+    await shootCreditsFrom(t, "Payment method", "44-wallet-plan");
+    await pressCredits(t, "Use Lexe");
+    await h.until(find.text("Payment method changed"));
     await h.tap(within<CreditsPage>(t.button("Close")));
+    await h.untilGone(find.byType(CreditsPage));
 
     // Removing the machine home, once its name is typed.
     await openRemoval(t);
@@ -590,19 +590,25 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await h.tap(within<CreditsPage>(t.button("Close")));
     await h.untilGone(find.byType(CreditsPage));
 
-    // On a new chat, the wait for Stripe's page, then paying in bitcoin:
-    // the wallets in the plan's place, and once Lexe's connects, the plan
-    // from it.
+    // On a new chat, the wait for Stripe's page, then a wallet connected in
+    // its place, which is then picked and pays for the plan.
     await ready(t);
-    await h.tap(find.text("Start the plan"));
+    await t.press(find.text("Start the plan"));
+    await h.shoot("76-plan-none-choose");
+    await t.press(find.text("Continue to Stripe"));
     await h.until(find.text("Waiting for Stripe…"));
     await h.shoot("76-plan-none-waiting", settle: Duration.zero);
-    await h.tap(find.text("Cancel"));
-    await h.tap(find.text("Pay with Bitcoin instead"));
-    await h.shoot("76-plan-none-bitcoin");
-    await h.tap(find.text("Lexe"));
-    await h.until(find.text("Start the plan from wallet"));
+    await t.press(find.text("Cancel"));
+    await h.until(find.text("Continue to Stripe"));
+    await t.press(find.text("Connect a wallet"));
+    await h.shoot("76-plan-none-wallets");
+    await t.press(find.widgetWithText(OutlinedButton, "Lexe"));
+    await h.until(find.text(r"Pay $25 with Lexe"));
     await h.shoot("76-plan-none-wallet");
+    await t.press(find.text(r"Pay $25 with Lexe"));
+    await h.until(t.text("Paid. The plan is paid until"));
+    await h.until(find.text("What should we do?"));
+    await h.shoot("76-plan-none-started");
   },
   "plan_used_up": (t) async {
     await shootNewChat(t, "77-plan-used-up-new-chat");
@@ -616,28 +622,23 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     final h = t.h;
     await shootCredits(t, "79-plan-cancelled");
 
-    // The renewal resumed, then stopped again once confirmed.
-    await h.tap(find.text("Resume renewal"));
-    await h.until(find.text("Stop renewal"));
+    // Its renewal turned on, then off again, which asks nothing while its
+    // months last.
+    await pressSwitch(t);
+    await h.until(t.text("Renews on"));
     await h.shoot("79-plan-resumed");
-    await h.tap(find.text("Stop renewal"));
-    await h.until(find.byType(AlertDialog));
-    await h.shoot("79-stop-renewal");
-    await h.tap(find.widgetWithText(FilledButton, "Stop renewal"));
-    await h.until(find.text("Resume renewal"));
+    await pressSwitch(t);
+    await h.until(t.text("The plan ends on"));
+    expect(find.byType(AlertDialog), findsNothing);
   },
   "resume_refused": (t) async {
     final h = t.h;
     await openCredits(t);
-    // Refused, the plan's card says how to keep it, in place of the button.
-    await h.tap(find.text("Resume renewal"));
-    await h.until(
-      find.text(
-        "Nothing can renew the plan now. To keep it, set up a way to pay "
-        "below.",
-      ),
-    );
-    await h.untilGone(find.text("Resume renewal"));
+    // Refused, as the card went elsewhere: an error says why, and the switch
+    // has nothing to renew the plan with.
+    await pressSwitch(t);
+    await h.until(t.text("Nothing can renew this plan"));
+    await h.until(find.text("None yet"));
     await h.shoot("79-resume-refused");
   },
   "delete_fails": (t) async {
@@ -686,14 +687,12 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
         matching: find.text("See your credit"),
       ),
     );
-    await h.until(find.text("Refresh"));
+    await historyRead(t);
     await h.shoot("91-no-credit-page");
 
-    // Its server takes cards alone: no wallet between credits and history.
-    await t.tester.ensureVisible(
-      within<CreditsPage>(find.text("ADDED CREDITS")),
-    );
-    await h.shoot("91-no-credit-no-wallet");
+    // Its server takes cards alone, and one is saved: nothing to add.
+    await shootCreditsFrom(t, "PAYMENT METHODS", "91-no-credit-no-wallet");
+    expect(find.text("Add a payment method"), findsNothing);
   },
   "plan_comped": (t) => shootCredits(t, "80-plan-comped"),
   "checkout_paid": (t) async {
@@ -701,29 +700,23 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await checkout(t, starting: "81-checkout-starting");
     await h.shoot("81-checkout-ready");
     await h.until(t.text("Paid. The plan is paid until"));
+    await h.until(t.text("Renews on"));
     await h.shoot("82-checkout-paid");
-    await h.tap(find.text("Done"));
-    await h.until(t.text("Renews"));
 
-    // Credits, once the plan is paid, for an amount typed in a small form.
-    await t.scrollPageTo<CreditsPage>(find.text("Add credits"));
-    await h.tap(find.text("Add credits"));
-    await t.tester.enterText(within<CreditsPage>(find.byType(TextField)), "40");
-    await h.until(find.text(r"Pay $40"));
-    final credits = find.text("ADDED CREDITS");
-    await t.scrollPageTo<CreditsPage>(credits, up: true);
-    await h.shoot("86-top-up-form");
-    await h.tap(find.text(r"Pay $40"));
+    // Extra credits, once the plan is paid, for an amount typed.
+    await pressCredits(t, "Buy extra credits");
+    await t.type(t.field("Amount"), "40");
+    await shootCreditsFrom(t, "Extra credits", "86-extra-form");
+    await pressCredits(t, "Continue to Stripe");
     await h.until(find.text("Continue on Stripe"));
     expect(h.launcher.opened.last, startsWith("https://checkout.invalid/pay/"));
-    await t.scrollPageTo<CreditsPage>(credits, up: true);
-    await h.shoot("87-top-up-ready");
+    await shootCreditsFrom(t, "Extra credits", "87-extra-ready");
     await h.until(find.text("Paid. 40,000 credits added."));
-    await h.shoot("88-top-up-paid");
+    await shootCreditsFrom(t, "Extra credits", "88-extra-paid");
   },
   "checkout_fails": (t) async {
     await checkout(t);
-    await t.h.until(find.text("Try again"));
+    await t.h.until(find.text(r"Your $25 card payment didn't go through."));
     await t.h.shoot("83-checkout-failed");
   },
   "checkout_expires": (t) async {
@@ -765,8 +758,7 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
   "wallet_connected": (t) async {
     final h = t.h;
     await shootWallet(t, "46-wallet-ready", "Disconnect");
-    await t.scrollPageTo<CreditsPage>(find.text("PLAN"), up: true);
-    await h.shoot("46-wallet-plan");
+    await shootCreditsFrom(t, "PLAN", "46-wallet-plan");
     await h.tap(within<CreditsPage>(t.button("Close")));
     await h.untilGone(find.byType(CreditsPage));
 
@@ -802,7 +794,7 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
   "wallet_expired": (t) =>
       shootWallet(t, "46-wallet-expired", "This connection ended"),
   "connect_rejected": (t) =>
-      shootConnect(t, "45-connect-rejected", "Couldn't connect the wallet"),
+      shootConnect(t, "45-connect-rejected", "declined the request"),
   "connect_expires": (t) =>
       shootConnect(t, "45-connect-expired", "The request timed out"),
   "wallet_charge_slow": (t) async {
@@ -810,9 +802,9 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     // The plan, paid from the wallet on a new chat, which then becomes the
     // welcome as the cloud home wakes with no tap.
     await ready(t);
-    await h.until(find.text("Start the plan from wallet"));
+    await t.press(find.text("Start the plan"));
     await h.shoot("47-wallet-plan");
-    await h.tap(find.text("Start the plan from wallet"));
+    await t.press(find.text(r"Pay $25 with Lexe"));
     await h.until(find.text("Charging your wallet…"));
     await h.shoot("47-wallet-charging", settle: Duration.zero);
     await h.until(find.text("What should we do?"));
@@ -822,33 +814,186 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     );
     await h.shoot("47-wallet-paid-new-chat");
 
-    // The credit page says what it paid.
+    // The credit page shows it paid.
     await t.back();
     await t.openCredits();
-    await h.until(t.text("The plan is paid until"));
+    await h.until(t.text("Renews on"));
     await h.shoot("47-wallet-paid");
   },
   "wallet_charge_fails": (t) async {
     final h = t.h;
     await openCredits(t);
-    await h.tap(within<CreditsPage>(find.text("Start the plan from wallet")));
-    await h.untilThat(
-      "the charge refused",
-      () => h.store.credits.value?.payment?.state is FailedPaymentState,
-    );
-    await h.shoot("47-wallet-charge-failed");
+    await pressCredits(t, "Start the plan");
+    await pressCredits(t, r"Pay $25 with Lexe");
+    await h.until(find.text(r"Your $25 payment from Lexe didn't go through."));
+    await shootCreditsFrom(t, "PLAN", "47-wallet-charge-failed");
   },
   "invoice_paid": (t) async {
     final h = t.h;
     await payInvoice(t);
     await h.shoot("48-invoice", settle: Duration.zero);
-    await h.until(t.text("credits added"));
+    await h.until(find.text("Paid. 25,000 credits added."));
     await h.shoot("48-invoice-paid");
   },
   "invoice_expires": (t) async {
     await payInvoice(t);
     await t.h.until(find.text("This invoice expired unpaid."));
     await t.h.shoot("48-invoice-expired");
+  },
+  "methods": (t) async {
+    final h = t.h;
+    await shootCredits(t, "111-methods");
+    await shootCreditsFrom(t, "PAYMENT METHODS", "111-methods-list");
+
+    // The plan's method, changed to the saved card, then back to a wallet.
+    await pressCredits(t, "Change");
+    await pick(t, "Visa ending in 4242");
+    await shootCreditsFrom(t, "Payment method", "111-methods-change");
+    await pressCredits(t, "Use Visa ending in 4242");
+    await h.until(find.text("Payment method changed"));
+    await shootCreditsFrom(t, "Payment method", "111-methods-changed");
+    await pressCredits(t, "Change");
+    await pick(t, "Alby Hub");
+    await pressCredits(t, "Use Alby Hub");
+    await h.untilGone(find.text("Use Alby Hub"));
+    await showCredits(t, t.text(r"Alby Hub pays $25"));
+
+    // Extra credits, from the wallet picked for them.
+    await pressCredits(t, "Buy extra credits");
+    await shootCreditsFrom(t, "Extra credits", "111-methods-extra");
+    await pressCredits(t, r"Pay $25 with Coinos");
+    await h.until(find.text("Paid. 25,000 credits added."));
+    await showCredits(t, find.text("37,345 credits"));
+
+    // The plan's wallet disconnected: nothing renews the plan.
+    await pressCredits(t, "Disconnect");
+    await h.until(find.text("Disconnect Alby Hub?"));
+    await h.shoot("111-methods-disconnect");
+    await h.tap(find.widgetWithText(FilledButton, "Disconnect"));
+    await showCredits(t, t.text("Paid until"));
+    await shootCreditsFrom(t, "PLAN", "111-methods-disconnected");
+  },
+  "methods_no_plan": (t) async {
+    final h = t.h;
+    await shootCredits(t, "112-methods-no-plan");
+
+    // The plan, started from the wallet connected before.
+    await pressCredits(t, "Start the plan");
+    await shootCreditsFrom(
+      t,
+      "How do you want to pay?",
+      "112-methods-no-plan-choose",
+    );
+    await pressCredits(t, r"Pay $25 with Alby Hub");
+    await h.until(t.text("Paid. The plan is paid until"));
+    await h.until(t.text("Renews on"));
+    await shootCreditsFrom(t, "PLAN", "112-methods-no-plan-started");
+  },
+  "plan_extra_in_use": (t) => shootCredits(t, "113-plan-extra-in-use"),
+  "plan_renewal_off": (t) async {
+    final h = t.h;
+    await shootCredits(t, "114-plan-renewal-off");
+
+    // The wallet whose connection ended, connected again by a string pasted
+    // in its row.
+    await shootCreditsFrom(t, "PAYMENT METHODS", "114-wallet-ended");
+    await pressCredits(t, "Connect again");
+    await pressCredits(t, "Zeus");
+    await t.type(
+      t.field("Connection string"),
+      "nostr+walletconnect://wallet.invalid",
+    );
+    await shootCreditsFrom(t, "PAYMENT METHODS", "114-wallet-paste");
+    await pressCredits(t, "Connect");
+    await h.untilGone(t.text("This connection ended"));
+    expect(t.field("Connection string"), findsNothing);
+    await shootCreditsFrom(t, "PAYMENT METHODS", "114-wallet-again");
+  },
+  "plan_due": (t) async {
+    final h = t.h;
+    await shootCredits(t, "115-plan-due");
+
+    // Turning its renewal off now ends it, which it asks first.
+    await pressSwitch(t);
+    await h.until(find.text("End the plan now?"));
+    await h.shoot("115-plan-due-end");
+    await h.tap(find.text("Cancel"));
+    await h.untilGone(find.byType(AlertDialog));
+
+    // Tried again now, and paid.
+    await pressCredits(t, "Retry now");
+    await h.until(find.text("Charging your wallet…"));
+    await h.shoot("115-plan-due-charging", settle: Duration.zero);
+    await h.until(t.text("Paid. The plan is paid until"));
+    await h.until(t.text("Renews on"));
+    await h.shoot("115-plan-due-paid");
+  },
+  "plan_due_card": (t) async {
+    final h = t.h;
+    await shootCredits(t, "116-plan-due-card");
+
+    // Paid at once by the card, with no page of Stripe's.
+    await pressCredits(t, "Retry now");
+    await h.until(t.text("Paid. The plan is paid until"));
+    expect(h.launcher.opened, isEmpty);
+  },
+  "plan_paused": (t) async {
+    final h = t.h;
+    await shootNewChat(t, "117-plan-paused-new-chat");
+    await shootCredits(t, "117-plan-paused");
+
+    // What is due, paid by another wallet.
+    await pressCredits(t, "Change");
+    await pick(t, "Coinos");
+    await shootCreditsFrom(t, "Payment method", "117-plan-paused-change");
+    await pressCredits(t, r"Pay $25 with Coinos");
+    await h.until(t.text("Paid. The plan is paid until"));
+  },
+  "plan_retry_fails": (t) async {
+    final h = t.h;
+    await openCredits(t);
+    await pressCredits(t, "Retry now");
+    await h.until(find.text("Tried just now."));
+    await h.until(find.text("Retry now"));
+    await shootCreditsFrom(t, "PLAN", "118-plan-retry-failed");
+  },
+  "plan_ended": (t) async {
+    final h = t.h;
+    await shootNewChat(t, "119-plan-ended-new-chat");
+    await shootCredits(t, "119-plan-ended");
+
+    // Restarted from the wallet that can pay; the plan's can't.
+    await pressCredits(t, "Restart the plan");
+    await shootCreditsFrom(t, "PLAN", "119-plan-ended-choose");
+    await pressCredits(t, r"Pay $25 with Coinos");
+    await h.until(t.text("Paid. The plan is paid until"));
+    await h.until(t.text("Renews on"));
+  },
+  "wallet_waits": (t) async {
+    final h = t.h;
+    await openCredits(t);
+
+    // A wallet's flow, left open: coming back shows it in its place, and so
+    // does the new chat's page.
+    await pressCredits(t, "Start the plan");
+    await pick(t, "Connect a wallet");
+    await pressCredits(t, "Lexe");
+    await h.until(find.text("Continue in Lexe"));
+    await shootCreditsFrom(t, "Connect a wallet", "121-wallet-waits");
+    await h.tap(within<CreditsPage>(t.button("Close")));
+    await h.untilGone(find.byType(CreditsPage));
+    await ready(t);
+    expect(within<NewChatWelcome>(find.text("Continue in Lexe")), findsOne);
+    await h.shoot("121-wallet-waits-new-chat");
+    await t.back();
+    await t.openCredits();
+    expect(within<CreditsPage>(find.text("Continue in Lexe")), findsOneWidget);
+
+    // "Cancel" ends the flow, then closes the chooser.
+    await pressCredits(t, "Cancel");
+    await h.untilGone(within<CreditsPage>(find.text("Continue in Lexe")));
+    await pressCredits(t, "Cancel");
+    await showCredits(t, find.text("Start the plan"));
   },
   "sandbox_in_force": (t) async {
     await homesWith(t, "are sandboxed");
@@ -1148,16 +1293,19 @@ Future<void> shootNewChat(Tour t, String name) async {
   await t.back();
 }
 
-/// Opens the credit page, with its history read. Its rows can be below the
-/// page's fold, unbuilt, so the store says so.
+/// Waits for the credit page's history. Its rows can be below the page's
+/// fold, unbuilt, so the store says so.
+Future<void> historyRead(Tour t) => t.h.untilThat(
+  "the history",
+  () => t.h.store.creditHistory.value?.loading == false,
+);
+
+/// Opens the credit page, with its history read.
 Future<void> openCredits(Tour t) async {
   await ready(t);
   await t.back();
   await t.openCredits();
-  await t.h.untilThat(
-    "the history",
-    () => t.h.store.creditHistory.value?.loading == false,
-  );
+  await historyRead(t);
 }
 
 /// Shoots the credit page as `name`.
@@ -1166,12 +1314,72 @@ Future<void> shootCredits(Tour t, String name) async {
   await t.h.shoot(name);
 }
 
-/// Starts the plan from the credit page: "Opening Stripe…", shot as
+/// Scrolls the credit page to the first of `finder`, from its top, once it
+/// is there.
+Future<void> showCredits(Tour t, Finder finder) async {
+  final list = within<CreditsPage>(find.byType(Scrollable)).first;
+  final position = t.tester.state<ScrollableState>(list).position;
+  final found = within<CreditsPage>(finder);
+  position.jumpTo(0);
+  await t.h.settle(const Duration(milliseconds: 100));
+  // What is past the fold isn't built.
+  await t.h.untilThat("$finder on the credit page", () {
+    if (found.evaluate().isNotEmpty) return true;
+    final end = position.pixels >= position.maxScrollExtent;
+    position.jumpTo(end ? 0 : position.pixels + 200);
+    return false;
+  });
+  await Scrollable.ensureVisible(t.tester.element(found.first));
+  await t.h.settle(const Duration(milliseconds: 200));
+}
+
+/// Shoots the credit page from `label` down, as `name`.
+Future<void> shootCreditsFrom(Tour t, String label, String name) async {
+  await showCredits(t, find.text(label));
+  await t.h.shoot(name);
+}
+
+/// Presses the credit page's first button labelled `label`.
+Future<void> pressCredits(Tour t, String label) async {
+  final button = find.ancestor(
+    of: find.text(label),
+    matching: find.bySubtype<ButtonStyleButton>(),
+  );
+  await showCredits(t, button);
+  await t.h.tap(within<CreditsPage>(button));
+}
+
+/// Turns the plan's renewal on or off, on the credit page.
+Future<void> pressSwitch(Tour t) async {
+  await showCredits(t, find.byType(Switch));
+  await t.h.tap(within<CreditsPage>(find.byType(Switch)));
+  await showCredits(t, find.text("PLAN"));
+}
+
+/// Picks the row `name` in the credit page's open chooser.
+Future<void> pick(Tour t, String name) async {
+  final row = find.descendant(
+    of: find.byType(RadioGroup<String>),
+    matching: find.text(name),
+  );
+  await showCredits(t, row);
+  // Not the new chat's, which a wide window shows beside the page.
+  await t.h.tap(within<CreditsPage>(row));
+}
+
+/// Starts the plan by card from the credit page: "Opening Stripe…", shot as
 /// `starting` if given, then Stripe's page, which opens itself.
 Future<void> checkout(Tour t, {String? starting}) async {
   final h = t.h;
   await openCredits(t);
-  await t.tester.tap(within<CreditsPage>(find.text("Start the plan")));
+  await pressCredits(t, "Start the plan");
+  // Pressed without settling, so as to find the page still opening.
+  final pay = find.ancestor(
+    of: find.text("Continue to Stripe"),
+    matching: find.bySubtype<ButtonStyleButton>(),
+  );
+  await showCredits(t, pay);
+  await t.tester.tap(within<CreditsPage>(pay).first);
   await h.until(find.text("Opening Stripe…"));
   if (starting != null) await h.shoot(starting, settle: Duration.zero);
   await h.until(find.text("Continue on Stripe"));
@@ -1242,42 +1450,32 @@ Future<void> shootUpdate(Tour t, String name) async {
   await h.shoot("$name-settings");
 }
 
-/// Scrolls the credit page to its wallet card's top.
-Future<void> topOfWallet(Tour t) async {
-  await t.tester.ensureVisible(
-    within<CreditsPage>(find.text("BITCOIN WALLET")),
-  );
-  await t.h.settle(const Duration(milliseconds: 200));
-}
-
-/// Shoots, as `name`, the wallet card once it says `line`.
+/// Shoots, as `name`, the payment methods once a wallet's row says `line`.
 Future<void> shootWallet(Tour t, String name, String line) async {
   await openCredits(t);
-  await t.h.until(t.text(line));
-  await topOfWallet(t);
-  await t.h.shoot(name);
+  await showCredits(t, t.text(line));
+  await shootCreditsFrom(t, "PAYMENT METHODS", name);
 }
 
 /// Connects a wallet by Lexe, and shoots, as `name`, how the flow ended
 /// once it says `line`.
 Future<void> shootConnect(Tour t, String name, String line) async {
   await openCredits(t);
-  await topOfWallet(t);
-  await t.h.tap(find.widgetWithText(OutlinedButton, "Lexe"));
-  await t.h.until(t.text(line));
-  await topOfWallet(t);
-  await t.h.shoot(name);
+  await pressCredits(t, "Add a payment method");
+  await pressCredits(t, "Lexe");
+  await showCredits(t, t.text(line));
+  await shootCreditsFrom(t, "PAYMENT METHODS", name);
 }
 
-/// Asks for a Lightning invoice for the suggested top-up, and shows it.
+/// Asks for a Lightning invoice for the suggested extra credits, and shows
+/// it.
 Future<void> payInvoice(Tour t) async {
-  final h = t.h;
   await openCredits(t);
-  await h.tap(find.text("Add credits"));
-  await h.tap(find.text("Pay a Lightning invoice"));
-  await h.until(find.text("Copy invoice"));
-  await t.tester.ensureVisible(within<CreditsPage>(find.text("ADDED CREDITS")));
-  await h.settle(const Duration(milliseconds: 200));
+  await pressCredits(t, "Buy extra credits");
+  await pick(t, "Pay an invoice");
+  await pressCredits(t, "Show the invoice");
+  await t.h.until(find.text("Copy invoice"));
+  await showCredits(t, find.text("Pay an invoice"));
 }
 
 /// Opens Settings, and the dialog that removes the machine home.

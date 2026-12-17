@@ -13,7 +13,7 @@ use crate::{
     secrets::SecretUseView,
     view::{
         ApprovalMode, AttachmentView, CodeTask, ConnectionProvider, Grant,
-        NwcWallet, PayMethod, PayWith, ScheduleView, SendMode,
+        NwcWallet, PayWith, ScheduleView, SendMode,
     },
 };
 
@@ -325,22 +325,6 @@ pub enum Intent {
     RefreshCredits,
 
     // --- Paying --- //
-    /// Pays for the plan by `method`, one of `can.plan_by`, as
-    /// `credits.payment` shows: a first month, every month owed, or what
-    /// renews it, as the plan stands. By card, on Stripe's page; by the
-    /// connected wallet, which then renews the plan, in a card's stead.
-    /// Nothing while a payment is under way.
-    // TODO(ai): Remove once both UIs use `pay_plan`.
-    PlanCheckout {
-        method: PayMethod,
-    },
-    /// Buys `cents` USD cents of credit by `method`, one of `can.top_up_by`,
-    /// within the offer's bounds. Nothing while a payment is under way.
-    // TODO(ai): Remove once both UIs use `buy_credits`.
-    TopUp {
-        cents: i64,
-        method: PayMethod,
-    },
     /// Pays for the plan `by` the card or a wallet, as `credits.payment`
     /// shows: its first month, a restart, or what is due. Once paid, `by`
     /// pays for the plan, and its renewal is on. By card, on Stripe's page;
@@ -390,26 +374,6 @@ pub enum Intent {
     DismissPayment,
 
     // --- Wallet --- //
-    /// Connects a Lexe wallet by LexeConnect: `credits.connect` shows the
-    /// flow, whose link the user opens in it or scans. It replaces the flow
-    /// shown.
-    // TODO(ai): Remove once both UIs use `connect_wallet`.
-    ConnectLexe,
-    /// Connects `wallet` by Nostr Wallet Connect, as `connect_lexe` does:
-    /// the user approves on its page or in its app. Only some wallets
-    /// approve so, as `NwcWallet` says.
-    // TODO(ai): Remove once both UIs use `connect_wallet`.
-    ConnectNwc {
-        wallet: NwcWallet,
-    },
-    /// Connects the NWC connection string `uri` the user pasted, which came
-    /// from `wallet` if they said. It goes to the server, and stays nowhere
-    /// on this device. It replaces the flow shown.
-    // TODO(ai): Remove once both UIs use `connect_wallet`.
-    PasteWallet {
-        uri: Secret,
-        wallet: Option<NwcWallet>,
-    },
     /// Connects a wallet `how` the user chose, as `credits.connect` shows,
     /// in the place of the flow shown, which stops. A new one is a wallet
     /// of its own, unless it `replaces` one, by its id, which it connects
@@ -427,9 +391,6 @@ pub enum Intent {
     /// Forgets the flow shown, which stops its reads. A wallet approved in
     /// it later still connects.
     DismissConnect,
-    /// Disconnects the wallet, which then pays and renews nothing.
-    // TODO(ai): Remove once both UIs use `remove_wallet`.
-    DisconnectWallet,
     /// Disconnects wallet `id`, which then pays for nothing: a change,
     /// which `changing` shows. If it paid for the plan, renewal goes off.
     /// One already gone is no error.

@@ -5,12 +5,11 @@ import type {
   ChatSummary,
   ChatView,
   HomeView,
-  PlanView,
   SessionView,
 } from "../../wasm/lexe_bot_wasm.js";
 import { views } from "../lib/views.svelte";
 import { computerDeleted } from "../main/homes";
-import { creditsView } from "../test/credits";
+import { activePlan, creditsView } from "../test/credits";
 import { render } from "../test/mount.svelte";
 import ChatPage from "./ChatPage.svelte";
 
@@ -176,23 +175,8 @@ describe("a plan Lexe gave", () => {
     vi.setSystemTime(Date.UTC(2026, 11, 5, 12));
   });
   afterEach(() => vi.useRealTimers());
-  const plan = (method: PlanView["method"]): PlanView => ({
-    name: "lexe.bot",
-    state: "active",
-    paid_until: JAN_5,
-    renews_by: null,
-    renewal: null,
-    method,
-    allowance: null,
-    comeback: null,
-    standing: {
-      kind: "active",
-      until: JAN_5,
-      renews: true,
-      free: method === "comp",
-      breaks_at: null,
-    },
-  });
+  /** Free, as Lexe gave it, or paid for. */
+  const plan = (free: boolean) => activePlan(JAN_5, { free });
   const chat: ChatSummary = {
     id: "c",
     home: "h",
@@ -205,7 +189,7 @@ describe("a plan Lexe gave", () => {
 
   it("says it is free by the greeting until the account has a chat", () => {
     views.homes = [cloud];
-    views.credits = creditsView(null, { plan: plan("comp") });
+    views.credits = creditsView(null, { plan: plan(true) });
     const { target, text } = render(ChatPage, {});
     expect(text()).toMatch(/lexe\.bot is free for you until Jan 5\b/);
 
@@ -215,7 +199,7 @@ describe("a plan Lexe gave", () => {
 
     // A paid month says nothing of it.
     views.chats = [];
-    views.credits = creditsView(null, { plan: plan("card") });
+    views.credits = creditsView(null, { plan: plan(false) });
     flushSync();
     expect(text()).not.toContain("is free for you");
     expect(target.querySelector("h2")?.textContent).toBe("What should we do?");
@@ -229,7 +213,7 @@ describe("a plan Lexe gave", () => {
       }) as SessionView;
     views.session = session(true, "connecting");
     views.homes = [cloud];
-    views.credits = creditsView(null, { plan: plan("comp") });
+    views.credits = creditsView(null, { plan: plan(true) });
     const { text } = render(ChatPage, {});
     expect(text()).toContain("What should we do?");
     expect(text()).not.toContain("is free for you");
@@ -242,7 +226,7 @@ describe("a plan Lexe gave", () => {
   it("says it is ending in its last days, in place of that", () => {
     vi.setSystemTime(Date.UTC(2027, 0, 1, 12));
     views.homes = [cloud];
-    views.credits = creditsView(null, { plan: plan("comp") });
+    views.credits = creditsView(null, { plan: plan(true) });
     const { text } = render(ChatPage, {});
     expect(text()).toContain(
       "Your free time ends Jan 5. Add a payment method to keep going.",

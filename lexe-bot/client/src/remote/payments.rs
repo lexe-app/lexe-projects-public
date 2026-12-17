@@ -128,15 +128,6 @@ impl Ctx {
                 });
                 self.follow_payment(n, id, None, checks).await;
             }
-            Err(TaskError::Api(e))
-                if e.bot_kind() == Some(BotErrorKind::CardSubscription)
-                    && matches!(purchase, Purchase::Checkout(_)) =>
-            {
-                self.update_account(|account| {
-                    account.state.card_subscription(n);
-                });
-                self.refresh_credit();
-            }
             // It may have gone through: only the server can say.
             Err(_) if unanswered && purchase.method() == PayMethod::Wallet => {
                 let unconfirmed =
@@ -183,7 +174,7 @@ impl Ctx {
                 }
                 let token = self.token().await?;
                 let payment = match purchase {
-                    Purchase::Checkout(plan) | Purchase::Plan(plan) =>
+                    Purchase::Plan(plan) =>
                         self.bot
                             .post("/plan/checkout", plan, Some(&token))
                             .await?,

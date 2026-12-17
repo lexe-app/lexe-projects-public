@@ -2884,16 +2884,10 @@ class FfiConverterBranches {
 }
 
 class CanView {
-  final PlanAction plan;
-  final List<PayMethod> planBy;
-  final List<PayMethod> topUpBy;
   final bool connectWallet;
   final bool addCard;
   final bool invoice;
   const CanView({
-    required this.plan,
-    required this.planBy,
-    required this.topUpBy,
     required this.connectWallet,
     required this.addCard,
     required this.invoice,
@@ -2902,21 +2896,11 @@ class CanView {
   operator ==(other) =>
       identical(this, other) ||
       other is CanView &&
-          plan == other.plan &&
-          _uniffiDeepEquals(planBy, other.planBy) &&
-          _uniffiDeepEquals(topUpBy, other.topUpBy) &&
           connectWallet == other.connectWallet &&
           addCard == other.addCard &&
           invoice == other.invoice;
   @override
-  get hashCode => (
-    plan,
-    _uniffiDeepHash(planBy),
-    _uniffiDeepHash(topUpBy),
-    connectWallet,
-    addCard,
-    invoice,
-  ).hashCode;
+  get hashCode => (connectWallet, addCard, invoice).hashCode;
 }
 
 class FfiConverterCanView {
@@ -2926,21 +2910,6 @@ class FfiConverterCanView {
 
   static LiftRetVal<CanView> read(Uint8List buf) {
     int new_offset = buf.offsetInBytes;
-    final plan_lifted = FfiConverterPlanAction.read(
-      Uint8List.view(buf.buffer, new_offset),
-    );
-    final plan = plan_lifted.value;
-    new_offset += plan_lifted.bytesRead;
-    final planBy_lifted = FfiConverterSequencePayMethod.read(
-      Uint8List.view(buf.buffer, new_offset),
-    );
-    final planBy = planBy_lifted.value;
-    new_offset += planBy_lifted.bytesRead;
-    final topUpBy_lifted = FfiConverterSequencePayMethod.read(
-      Uint8List.view(buf.buffer, new_offset),
-    );
-    final topUpBy = topUpBy_lifted.value;
-    new_offset += topUpBy_lifted.bytesRead;
     final connectWallet_lifted = FfiConverterBool.read(
       Uint8List.view(buf.buffer, new_offset),
     );
@@ -2957,23 +2926,13 @@ class FfiConverterCanView {
     final invoice = invoice_lifted.value;
     new_offset += invoice_lifted.bytesRead;
     return LiftRetVal(
-      CanView(
-        plan: plan,
-        planBy: planBy,
-        topUpBy: topUpBy,
-        connectWallet: connectWallet,
-        addCard: addCard,
-        invoice: invoice,
-      ),
+      CanView(connectWallet: connectWallet, addCard: addCard, invoice: invoice),
       new_offset - buf.offsetInBytes,
     );
   }
 
   static RustBuffer lower(CanView value) {
     final total_length =
-        FfiConverterPlanAction.allocationSize(value.plan) +
-        FfiConverterSequencePayMethod.allocationSize(value.planBy) +
-        FfiConverterSequencePayMethod.allocationSize(value.topUpBy) +
         FfiConverterBool.allocationSize(value.connectWallet) +
         FfiConverterBool.allocationSize(value.addCard) +
         FfiConverterBool.allocationSize(value.invoice) +
@@ -2985,18 +2944,6 @@ class FfiConverterCanView {
 
   static int write(CanView value, Uint8List buf) {
     int new_offset = buf.offsetInBytes;
-    new_offset += FfiConverterPlanAction.write(
-      value.plan,
-      Uint8List.view(buf.buffer, new_offset),
-    );
-    new_offset += FfiConverterSequencePayMethod.write(
-      value.planBy,
-      Uint8List.view(buf.buffer, new_offset),
-    );
-    new_offset += FfiConverterSequencePayMethod.write(
-      value.topUpBy,
-      Uint8List.view(buf.buffer, new_offset),
-    );
     new_offset += FfiConverterBool.write(
       value.connectWallet,
       Uint8List.view(buf.buffer, new_offset),
@@ -3013,10 +2960,7 @@ class FfiConverterCanView {
   }
 
   static int allocationSize(CanView value) {
-    return FfiConverterPlanAction.allocationSize(value.plan) +
-        FfiConverterSequencePayMethod.allocationSize(value.planBy) +
-        FfiConverterSequencePayMethod.allocationSize(value.topUpBy) +
-        FfiConverterBool.allocationSize(value.connectWallet) +
+    return FfiConverterBool.allocationSize(value.connectWallet) +
         FfiConverterBool.allocationSize(value.addCard) +
         FfiConverterBool.allocationSize(value.invoice) +
         0;
@@ -4400,7 +4344,6 @@ class CreditsView {
   final WhyOut? whyOut;
   final String? whyOutMessage;
   final PlanView? plan;
-  final WalletView? wallet;
   final MethodsView methods;
   final ConnectView? connect;
   final CanView can;
@@ -4417,7 +4360,6 @@ class CreditsView {
     this.whyOut,
     this.whyOutMessage,
     this.plan,
-    this.wallet,
     required this.methods,
     this.connect,
     required this.can,
@@ -4438,7 +4380,6 @@ class CreditsView {
           whyOut == other.whyOut &&
           whyOutMessage == other.whyOutMessage &&
           plan == other.plan &&
-          wallet == other.wallet &&
           methods == other.methods &&
           connect == other.connect &&
           can == other.can &&
@@ -4456,7 +4397,6 @@ class CreditsView {
     whyOut,
     whyOutMessage,
     plan,
-    wallet,
     methods,
     connect,
     can,
@@ -4514,11 +4454,6 @@ class FfiConverterCreditsView {
     );
     final plan = plan_lifted.value;
     new_offset += plan_lifted.bytesRead;
-    final wallet_lifted = FfiConverterOptionalWalletView.read(
-      Uint8List.view(buf.buffer, new_offset),
-    );
-    final wallet = wallet_lifted.value;
-    new_offset += wallet_lifted.bytesRead;
     final methods_lifted = FfiConverterMethodsView.read(
       Uint8List.view(buf.buffer, new_offset),
     );
@@ -4564,7 +4499,6 @@ class FfiConverterCreditsView {
         whyOut: whyOut,
         whyOutMessage: whyOutMessage,
         plan: plan,
-        wallet: wallet,
         methods: methods,
         connect: connect,
         can: can,
@@ -4587,7 +4521,6 @@ class FfiConverterCreditsView {
         FfiConverterOptionalWhyOut.allocationSize(value.whyOut) +
         FfiConverterOptionalString.allocationSize(value.whyOutMessage) +
         FfiConverterOptionalPlanView.allocationSize(value.plan) +
-        FfiConverterOptionalWalletView.allocationSize(value.wallet) +
         FfiConverterMethodsView.allocationSize(value.methods) +
         FfiConverterOptionalConnectView.allocationSize(value.connect) +
         FfiConverterCanView.allocationSize(value.can) +
@@ -4635,10 +4568,6 @@ class FfiConverterCreditsView {
       value.plan,
       Uint8List.view(buf.buffer, new_offset),
     );
-    new_offset += FfiConverterOptionalWalletView.write(
-      value.wallet,
-      Uint8List.view(buf.buffer, new_offset),
-    );
     new_offset += FfiConverterMethodsView.write(
       value.methods,
       Uint8List.view(buf.buffer, new_offset),
@@ -4679,7 +4608,6 @@ class FfiConverterCreditsView {
         FfiConverterOptionalWhyOut.allocationSize(value.whyOut) +
         FfiConverterOptionalString.allocationSize(value.whyOutMessage) +
         FfiConverterOptionalPlanView.allocationSize(value.plan) +
-        FfiConverterOptionalWalletView.allocationSize(value.wallet) +
         FfiConverterMethodsView.allocationSize(value.methods) +
         FfiConverterOptionalConnectView.allocationSize(value.connect) +
         FfiConverterCanView.allocationSize(value.can) +
@@ -7119,50 +7047,18 @@ class FfiConverterPlanFailureView {
 
 class PlanView {
   final String name;
-  final PlanState state;
-  final int paidUntil;
-  final RenewsBy? renewsBy;
-  final PlanRenewal? renewal;
-  final PayMethod method;
   final AllowanceView? allowance;
-  final ComebackView? comeback;
   final PlanStanding standing;
-  const PlanView({
-    required this.name,
-    required this.state,
-    required this.paidUntil,
-    this.renewsBy,
-    this.renewal,
-    required this.method,
-    this.allowance,
-    this.comeback,
-    required this.standing,
-  });
+  const PlanView({required this.name, this.allowance, required this.standing});
   @override
   operator ==(other) =>
       identical(this, other) ||
       other is PlanView &&
           name == other.name &&
-          state == other.state &&
-          paidUntil == other.paidUntil &&
-          renewsBy == other.renewsBy &&
-          renewal == other.renewal &&
-          method == other.method &&
           allowance == other.allowance &&
-          comeback == other.comeback &&
           standing == other.standing;
   @override
-  get hashCode => (
-    name,
-    state,
-    paidUntil,
-    renewsBy,
-    renewal,
-    method,
-    allowance,
-    comeback,
-    standing,
-  ).hashCode;
+  get hashCode => (name, allowance, standing).hashCode;
 }
 
 class FfiConverterPlanView {
@@ -7177,58 +7073,18 @@ class FfiConverterPlanView {
     );
     final name = name_lifted.value;
     new_offset += name_lifted.bytesRead;
-    final state_lifted = FfiConverterPlanState.read(
-      Uint8List.view(buf.buffer, new_offset),
-    );
-    final state = state_lifted.value;
-    new_offset += state_lifted.bytesRead;
-    final paidUntil_lifted = FfiConverterUInt64.read(
-      Uint8List.view(buf.buffer, new_offset),
-    );
-    final paidUntil = paidUntil_lifted.value;
-    new_offset += paidUntil_lifted.bytesRead;
-    final renewsBy_lifted = FfiConverterOptionalRenewsBy.read(
-      Uint8List.view(buf.buffer, new_offset),
-    );
-    final renewsBy = renewsBy_lifted.value;
-    new_offset += renewsBy_lifted.bytesRead;
-    final renewal_lifted = FfiConverterOptionalPlanRenewal.read(
-      Uint8List.view(buf.buffer, new_offset),
-    );
-    final renewal = renewal_lifted.value;
-    new_offset += renewal_lifted.bytesRead;
-    final method_lifted = FfiConverterPayMethod.read(
-      Uint8List.view(buf.buffer, new_offset),
-    );
-    final method = method_lifted.value;
-    new_offset += method_lifted.bytesRead;
     final allowance_lifted = FfiConverterOptionalAllowanceView.read(
       Uint8List.view(buf.buffer, new_offset),
     );
     final allowance = allowance_lifted.value;
     new_offset += allowance_lifted.bytesRead;
-    final comeback_lifted = FfiConverterOptionalComebackView.read(
-      Uint8List.view(buf.buffer, new_offset),
-    );
-    final comeback = comeback_lifted.value;
-    new_offset += comeback_lifted.bytesRead;
     final standing_lifted = FfiConverterPlanStanding.read(
       Uint8List.view(buf.buffer, new_offset),
     );
     final standing = standing_lifted.value;
     new_offset += standing_lifted.bytesRead;
     return LiftRetVal(
-      PlanView(
-        name: name,
-        state: state,
-        paidUntil: paidUntil,
-        renewsBy: renewsBy,
-        renewal: renewal,
-        method: method,
-        allowance: allowance,
-        comeback: comeback,
-        standing: standing,
-      ),
+      PlanView(name: name, allowance: allowance, standing: standing),
       new_offset - buf.offsetInBytes,
     );
   }
@@ -7236,13 +7092,7 @@ class FfiConverterPlanView {
   static RustBuffer lower(PlanView value) {
     final total_length =
         FfiConverterString.allocationSize(value.name) +
-        FfiConverterPlanState.allocationSize(value.state) +
-        FfiConverterUInt64.allocationSize(value.paidUntil) +
-        FfiConverterOptionalRenewsBy.allocationSize(value.renewsBy) +
-        FfiConverterOptionalPlanRenewal.allocationSize(value.renewal) +
-        FfiConverterPayMethod.allocationSize(value.method) +
         FfiConverterOptionalAllowanceView.allocationSize(value.allowance) +
-        FfiConverterOptionalComebackView.allocationSize(value.comeback) +
         FfiConverterPlanStanding.allocationSize(value.standing) +
         0;
     final buf = Uint8List(total_length);
@@ -7256,32 +7106,8 @@ class FfiConverterPlanView {
       value.name,
       Uint8List.view(buf.buffer, new_offset),
     );
-    new_offset += FfiConverterPlanState.write(
-      value.state,
-      Uint8List.view(buf.buffer, new_offset),
-    );
-    new_offset += FfiConverterUInt64.write(
-      value.paidUntil,
-      Uint8List.view(buf.buffer, new_offset),
-    );
-    new_offset += FfiConverterOptionalRenewsBy.write(
-      value.renewsBy,
-      Uint8List.view(buf.buffer, new_offset),
-    );
-    new_offset += FfiConverterOptionalPlanRenewal.write(
-      value.renewal,
-      Uint8List.view(buf.buffer, new_offset),
-    );
-    new_offset += FfiConverterPayMethod.write(
-      value.method,
-      Uint8List.view(buf.buffer, new_offset),
-    );
     new_offset += FfiConverterOptionalAllowanceView.write(
       value.allowance,
-      Uint8List.view(buf.buffer, new_offset),
-    );
-    new_offset += FfiConverterOptionalComebackView.write(
-      value.comeback,
       Uint8List.view(buf.buffer, new_offset),
     );
     new_offset += FfiConverterPlanStanding.write(
@@ -7293,13 +7119,7 @@ class FfiConverterPlanView {
 
   static int allocationSize(PlanView value) {
     return FfiConverterString.allocationSize(value.name) +
-        FfiConverterPlanState.allocationSize(value.state) +
-        FfiConverterUInt64.allocationSize(value.paidUntil) +
-        FfiConverterOptionalRenewsBy.allocationSize(value.renewsBy) +
-        FfiConverterOptionalPlanRenewal.allocationSize(value.renewal) +
-        FfiConverterPayMethod.allocationSize(value.method) +
         FfiConverterOptionalAllowanceView.allocationSize(value.allowance) +
-        FfiConverterOptionalComebackView.allocationSize(value.comeback) +
         FfiConverterPlanStanding.allocationSize(value.standing) +
         0;
   }
@@ -10183,204 +10003,168 @@ class FfiConverterIntent {
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 57:
-        final lifted = PlanCheckoutIntent.read(subview);
-        return LiftRetVal<Intent>(
-          lifted.value,
-          lifted.bytesRead - subview.offsetInBytes + 4,
-        );
-      case 58:
-        final lifted = TopUpIntent.read(subview);
-        return LiftRetVal<Intent>(
-          lifted.value,
-          lifted.bytesRead - subview.offsetInBytes + 4,
-        );
-      case 59:
         final lifted = PayPlanIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
-      case 60:
+      case 58:
         final lifted = BuyCreditsIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
-      case 61:
+      case 59:
         final lifted = SetPlanMethodIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
-      case 62:
+      case 60:
         final lifted = RetryPlanIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
-      case 63:
+      case 61:
         final lifted = AddCardIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
-      case 64:
+      case 62:
         final lifted = OpenPortalIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
-      case 65:
+      case 63:
         final lifted = SetRenewalIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
-      case 66:
+      case 64:
         final lifted = CheckPaymentIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
-      case 67:
+      case 65:
         final lifted = DismissPaymentIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
-      case 68:
-        final lifted = ConnectLexeIntent.read(subview);
-        return LiftRetVal<Intent>(
-          lifted.value,
-          lifted.bytesRead - subview.offsetInBytes + 4,
-        );
-      case 69:
-        final lifted = ConnectNwcIntent.read(subview);
-        return LiftRetVal<Intent>(
-          lifted.value,
-          lifted.bytesRead - subview.offsetInBytes + 4,
-        );
-      case 70:
-        final lifted = PasteWalletIntent.read(subview);
-        return LiftRetVal<Intent>(
-          lifted.value,
-          lifted.bytesRead - subview.offsetInBytes + 4,
-        );
-      case 71:
+      case 66:
         final lifted = ConnectWalletIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
-      case 72:
+      case 67:
         final lifted = WalletReturnedIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
-      case 73:
+      case 68:
         final lifted = DismissConnectIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
-      case 74:
-        final lifted = DisconnectWalletIntent.read(subview);
-        return LiftRetVal<Intent>(
-          lifted.value,
-          lifted.bytesRead - subview.offsetInBytes + 4,
-        );
-      case 75:
+      case 69:
         final lifted = RemoveWalletIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
-      case 76:
+      case 70:
         final lifted = SetSettingsIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
-      case 77:
+      case 71:
         final lifted = SetMemoryIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
-      case 78:
+      case 72:
         final lifted = SetAboutIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
-      case 79:
+      case 73:
         final lifted = SaveRoutineIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
-      case 80:
+      case 74:
         final lifted = DeleteRoutineIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
-      case 81:
+      case 75:
         final lifted = RunRoutineIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
-      case 82:
+      case 76:
         final lifted = ConnectIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
-      case 83:
+      case 77:
         final lifted = DismissConnectionIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
-      case 84:
+      case 78:
         final lifted = DisconnectIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
-      case 85:
+      case 79:
         final lifted = ListFilesIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
-      case 86:
+      case 80:
         final lifted = ReadFileIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
-      case 87:
+      case 81:
         final lifted = CloseFileIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
-      case 88:
+      case 82:
         final lifted = PutSecretIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
-      case 89:
+      case 83:
         final lifted = DeleteSecretIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
-      case 90:
+      case 84:
         final lifted = DismissSecretChangeIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
@@ -13116,110 +12900,6 @@ class RefreshCreditsIntent extends Intent {
   get hashCode => 0;
 }
 
-class PlanCheckoutIntent extends Intent {
-  final PayMethod method;
-  const PlanCheckoutIntent({required this.method});
-  PlanCheckoutIntent._(PayMethod this.method);
-  static LiftRetVal<PlanCheckoutIntent> read(Uint8List buf) {
-    int new_offset = buf.offsetInBytes;
-    final method_int = buf.buffer.asByteData(new_offset).getInt32(0);
-    final method = FfiConverterPayMethod.lift(
-      toRustBuffer(createUint8ListFromInt(method_int)),
-    );
-    new_offset += 4;
-    return LiftRetVal(PlanCheckoutIntent._(method), new_offset);
-  }
-
-  @override
-  RustBuffer lower() {
-    final buf = Uint8List(allocationSize());
-    write(buf);
-    return toRustBuffer(buf);
-  }
-
-  @override
-  int allocationSize() {
-    return 4 + 4;
-  }
-
-  @override
-  int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 57);
-    int new_offset = buf.offsetInBytes + 4;
-    final method_buffer = FfiConverterPayMethod.lower(method);
-    final method_int = method_buffer.asUint8List().buffer.asByteData().getInt32(
-      0,
-    );
-    buf.buffer.asByteData(new_offset).setInt32(0, method_int);
-    new_offset += 4;
-    return new_offset;
-  }
-
-  @override
-  operator ==(other) =>
-      identical(this, other) ||
-      other is PlanCheckoutIntent && method == other.method;
-  @override
-  get hashCode => method.hashCode;
-}
-
-class TopUpIntent extends Intent {
-  final int cents;
-  final PayMethod method;
-  const TopUpIntent({required this.cents, required this.method});
-  TopUpIntent._(int this.cents, PayMethod this.method);
-  static LiftRetVal<TopUpIntent> read(Uint8List buf) {
-    int new_offset = buf.offsetInBytes;
-    final cents_lifted = FfiConverterInt64.read(
-      Uint8List.view(buf.buffer, new_offset),
-    );
-    final cents = cents_lifted.value;
-    new_offset += cents_lifted.bytesRead;
-    final method_int = buf.buffer.asByteData(new_offset).getInt32(0);
-    final method = FfiConverterPayMethod.lift(
-      toRustBuffer(createUint8ListFromInt(method_int)),
-    );
-    new_offset += 4;
-    return LiftRetVal(TopUpIntent._(cents, method), new_offset);
-  }
-
-  @override
-  RustBuffer lower() {
-    final buf = Uint8List(allocationSize());
-    write(buf);
-    return toRustBuffer(buf);
-  }
-
-  @override
-  int allocationSize() {
-    return FfiConverterInt64.allocationSize(cents) + 4 + 4;
-  }
-
-  @override
-  int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 58);
-    int new_offset = buf.offsetInBytes + 4;
-    new_offset += FfiConverterInt64.write(
-      cents,
-      Uint8List.view(buf.buffer, new_offset),
-    );
-    final method_buffer = FfiConverterPayMethod.lower(method);
-    final method_int = method_buffer.asUint8List().buffer.asByteData().getInt32(
-      0,
-    );
-    buf.buffer.asByteData(new_offset).setInt32(0, method_int);
-    new_offset += 4;
-    return new_offset;
-  }
-
-  @override
-  operator ==(other) =>
-      identical(this, other) ||
-      other is TopUpIntent && cents == other.cents && method == other.method;
-  @override
-  get hashCode => (cents, method).hashCode;
-}
-
 class PayPlanIntent extends Intent {
   final PayWith by;
   const PayPlanIntent({required this.by});
@@ -13248,7 +12928,7 @@ class PayPlanIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 59);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 57);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterPayWith.write(
       by,
@@ -13300,7 +12980,7 @@ class BuyCreditsIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 60);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 58);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterInt64.write(
       cents,
@@ -13349,7 +13029,7 @@ class SetPlanMethodIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 61);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 59);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterPayWith.write(
       by,
@@ -13387,7 +13067,7 @@ class RetryPlanIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 62);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 60);
     int new_offset = buf.offsetInBytes + 4;
     return new_offset;
   }
@@ -13420,7 +13100,7 @@ class AddCardIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 63);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 61);
     int new_offset = buf.offsetInBytes + 4;
     return new_offset;
   }
@@ -13453,7 +13133,7 @@ class OpenPortalIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 64);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 62);
     int new_offset = buf.offsetInBytes + 4;
     return new_offset;
   }
@@ -13492,7 +13172,7 @@ class SetRenewalIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 65);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 63);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterBool.write(
       renews,
@@ -13531,7 +13211,7 @@ class CheckPaymentIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 66);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 64);
     int new_offset = buf.offsetInBytes + 4;
     return new_offset;
   }
@@ -13564,7 +13244,7 @@ class DismissPaymentIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 67);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 65);
     int new_offset = buf.offsetInBytes + 4;
     return new_offset;
   }
@@ -13573,143 +13253,6 @@ class DismissPaymentIntent extends Intent {
   operator ==(other) => identical(this, other) || other is DismissPaymentIntent;
   @override
   get hashCode => 0;
-}
-
-class ConnectLexeIntent extends Intent {
-  const ConnectLexeIntent();
-  ConnectLexeIntent._();
-  static LiftRetVal<ConnectLexeIntent> read(Uint8List buf) {
-    int new_offset = buf.offsetInBytes;
-    return LiftRetVal(ConnectLexeIntent._(), new_offset);
-  }
-
-  @override
-  RustBuffer lower() {
-    final buf = Uint8List(allocationSize());
-    write(buf);
-    return toRustBuffer(buf);
-  }
-
-  @override
-  int allocationSize() {
-    return 4;
-  }
-
-  @override
-  int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 68);
-    int new_offset = buf.offsetInBytes + 4;
-    return new_offset;
-  }
-
-  @override
-  operator ==(other) => identical(this, other) || other is ConnectLexeIntent;
-  @override
-  get hashCode => 0;
-}
-
-class ConnectNwcIntent extends Intent {
-  final NwcWallet wallet;
-  const ConnectNwcIntent({required this.wallet});
-  ConnectNwcIntent._(NwcWallet this.wallet);
-  static LiftRetVal<ConnectNwcIntent> read(Uint8List buf) {
-    int new_offset = buf.offsetInBytes;
-    final wallet_int = buf.buffer.asByteData(new_offset).getInt32(0);
-    final wallet = FfiConverterNwcWallet.lift(
-      toRustBuffer(createUint8ListFromInt(wallet_int)),
-    );
-    new_offset += 4;
-    return LiftRetVal(ConnectNwcIntent._(wallet), new_offset);
-  }
-
-  @override
-  RustBuffer lower() {
-    final buf = Uint8List(allocationSize());
-    write(buf);
-    return toRustBuffer(buf);
-  }
-
-  @override
-  int allocationSize() {
-    return 4 + 4;
-  }
-
-  @override
-  int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 69);
-    int new_offset = buf.offsetInBytes + 4;
-    final wallet_buffer = FfiConverterNwcWallet.lower(wallet);
-    final wallet_int = wallet_buffer.asUint8List().buffer.asByteData().getInt32(
-      0,
-    );
-    buf.buffer.asByteData(new_offset).setInt32(0, wallet_int);
-    new_offset += 4;
-    return new_offset;
-  }
-
-  @override
-  operator ==(other) =>
-      identical(this, other) ||
-      other is ConnectNwcIntent && wallet == other.wallet;
-  @override
-  get hashCode => wallet.hashCode;
-}
-
-class PasteWalletIntent extends Intent {
-  final Secret uri;
-  final NwcWallet? wallet;
-  const PasteWalletIntent({required this.uri, this.wallet});
-  PasteWalletIntent._(Secret this.uri, NwcWallet? this.wallet);
-  static LiftRetVal<PasteWalletIntent> read(Uint8List buf) {
-    int new_offset = buf.offsetInBytes;
-    final uri_lifted = FfiConverterSecret.read(
-      Uint8List.view(buf.buffer, new_offset),
-    );
-    final uri = uri_lifted.value;
-    new_offset += uri_lifted.bytesRead;
-    final wallet_lifted = FfiConverterOptionalNwcWallet.read(
-      Uint8List.view(buf.buffer, new_offset),
-    );
-    final wallet = wallet_lifted.value;
-    new_offset += wallet_lifted.bytesRead;
-    return LiftRetVal(PasteWalletIntent._(uri, wallet), new_offset);
-  }
-
-  @override
-  RustBuffer lower() {
-    final buf = Uint8List(allocationSize());
-    write(buf);
-    return toRustBuffer(buf);
-  }
-
-  @override
-  int allocationSize() {
-    return FfiConverterSecret.allocationSize(uri) +
-        FfiConverterOptionalNwcWallet.allocationSize(wallet) +
-        4;
-  }
-
-  @override
-  int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 70);
-    int new_offset = buf.offsetInBytes + 4;
-    new_offset += FfiConverterSecret.write(
-      uri,
-      Uint8List.view(buf.buffer, new_offset),
-    );
-    new_offset += FfiConverterOptionalNwcWallet.write(
-      wallet,
-      Uint8List.view(buf.buffer, new_offset),
-    );
-    return new_offset;
-  }
-
-  @override
-  operator ==(other) =>
-      identical(this, other) ||
-      other is PasteWalletIntent && uri == other.uri && wallet == other.wallet;
-  @override
-  get hashCode => (uri, wallet).hashCode;
 }
 
 class ConnectWalletIntent extends Intent {
@@ -13748,7 +13291,7 @@ class ConnectWalletIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 71);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 66);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterConnectHow.write(
       how,
@@ -13799,7 +13342,7 @@ class WalletReturnedIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 72);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 67);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       query,
@@ -13838,47 +13381,13 @@ class DismissConnectIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 73);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 68);
     int new_offset = buf.offsetInBytes + 4;
     return new_offset;
   }
 
   @override
   operator ==(other) => identical(this, other) || other is DismissConnectIntent;
-  @override
-  get hashCode => 0;
-}
-
-class DisconnectWalletIntent extends Intent {
-  const DisconnectWalletIntent();
-  DisconnectWalletIntent._();
-  static LiftRetVal<DisconnectWalletIntent> read(Uint8List buf) {
-    int new_offset = buf.offsetInBytes;
-    return LiftRetVal(DisconnectWalletIntent._(), new_offset);
-  }
-
-  @override
-  RustBuffer lower() {
-    final buf = Uint8List(allocationSize());
-    write(buf);
-    return toRustBuffer(buf);
-  }
-
-  @override
-  int allocationSize() {
-    return 4;
-  }
-
-  @override
-  int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 74);
-    int new_offset = buf.offsetInBytes + 4;
-    return new_offset;
-  }
-
-  @override
-  operator ==(other) =>
-      identical(this, other) || other is DisconnectWalletIntent;
   @override
   get hashCode => 0;
 }
@@ -13911,7 +13420,7 @@ class RemoveWalletIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 75);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 69);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterInt64.write(
       id,
@@ -13990,7 +13499,7 @@ class SetSettingsIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 76);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 70);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterOptionalString.write(
       model,
@@ -14059,7 +13568,7 @@ class SetMemoryIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 77);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 71);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       home,
@@ -14108,7 +13617,7 @@ class SetAboutIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 78);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 72);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterAboutField.write(
       field,
@@ -14232,7 +13741,7 @@ class SaveRoutineIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 79);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 73);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterOptionalString.write(
       id,
@@ -14314,7 +13823,7 @@ class DeleteRoutineIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 80);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 74);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       id,
@@ -14358,7 +13867,7 @@ class RunRoutineIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 81);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 75);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       id,
@@ -14425,7 +13934,7 @@ class ConnectIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 82);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 76);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       home,
@@ -14485,7 +13994,7 @@ class DismissConnectionIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 83);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 77);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       home,
@@ -14538,7 +14047,7 @@ class DisconnectIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 84);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 78);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       home,
@@ -14597,7 +14106,7 @@ class ListFilesIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 85);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 79);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       home,
@@ -14654,7 +14163,7 @@ class ReadFileIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 86);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 80);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       home,
@@ -14703,7 +14212,7 @@ class CloseFileIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 87);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 81);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       home,
@@ -14791,7 +14300,7 @@ class PutSecretIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 88);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 82);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       home,
@@ -14865,7 +14374,7 @@ class DeleteSecretIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 89);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 83);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       home,
@@ -14914,7 +14423,7 @@ class DismissSecretChangeIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 90);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 84);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       home,
@@ -25679,82 +25188,6 @@ class ExpiredPaymentState extends PaymentState {
   get hashCode => 0;
 }
 
-enum PlanAction { start, comeBack, addCard, manage }
-
-class FfiConverterPlanAction {
-  static LiftRetVal<PlanAction> read(Uint8List buf) {
-    final index = buf.buffer.asByteData(buf.offsetInBytes).getInt32(0);
-    switch (index) {
-      case 1:
-        return LiftRetVal(PlanAction.start, 4);
-      case 2:
-        return LiftRetVal(PlanAction.comeBack, 4);
-      case 3:
-        return LiftRetVal(PlanAction.addCard, 4);
-      case 4:
-        return LiftRetVal(PlanAction.manage, 4);
-      default:
-        throw UniffiInternalError(
-          UniffiInternalError.unexpectedEnumCase,
-          "Unable to determine enum variant",
-        );
-    }
-  }
-
-  static PlanAction lift(RustBuffer buffer) {
-    return FfiConverterPlanAction.read(buffer.asUint8List()).value;
-  }
-
-  static RustBuffer lower(PlanAction input) {
-    return toRustBuffer(createUint8ListFromInt(input.index + 1));
-  }
-
-  static int allocationSize(PlanAction _value) {
-    return 4;
-  }
-
-  static int write(PlanAction value, Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, value.index + 1);
-    return 4;
-  }
-}
-
-enum PlanRenewal { renews, ends }
-
-class FfiConverterPlanRenewal {
-  static LiftRetVal<PlanRenewal> read(Uint8List buf) {
-    final index = buf.buffer.asByteData(buf.offsetInBytes).getInt32(0);
-    switch (index) {
-      case 1:
-        return LiftRetVal(PlanRenewal.renews, 4);
-      case 2:
-        return LiftRetVal(PlanRenewal.ends, 4);
-      default:
-        throw UniffiInternalError(
-          UniffiInternalError.unexpectedEnumCase,
-          "Unable to determine enum variant",
-        );
-    }
-  }
-
-  static PlanRenewal lift(RustBuffer buffer) {
-    return FfiConverterPlanRenewal.read(buffer.asUint8List()).value;
-  }
-
-  static RustBuffer lower(PlanRenewal input) {
-    return toRustBuffer(createUint8ListFromInt(input.index + 1));
-  }
-
-  static int allocationSize(PlanRenewal _value) {
-    return 4;
-  }
-
-  static int write(PlanRenewal value, Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, value.index + 1);
-    return 4;
-  }
-}
-
 sealed class PlanStanding {
   const PlanStanding();
   RustBuffer lower();
@@ -26112,46 +25545,6 @@ class UnknownPlanStanding extends PlanStanding {
   operator ==(other) => identical(this, other) || other is UnknownPlanStanding;
   @override
   get hashCode => 0;
-}
-
-enum PlanState { active, lapsed, broken, unknown }
-
-class FfiConverterPlanState {
-  static LiftRetVal<PlanState> read(Uint8List buf) {
-    final index = buf.buffer.asByteData(buf.offsetInBytes).getInt32(0);
-    switch (index) {
-      case 1:
-        return LiftRetVal(PlanState.active, 4);
-      case 2:
-        return LiftRetVal(PlanState.lapsed, 4);
-      case 3:
-        return LiftRetVal(PlanState.broken, 4);
-      case 4:
-        return LiftRetVal(PlanState.unknown, 4);
-      default:
-        throw UniffiInternalError(
-          UniffiInternalError.unexpectedEnumCase,
-          "Unable to determine enum variant",
-        );
-    }
-  }
-
-  static PlanState lift(RustBuffer buffer) {
-    return FfiConverterPlanState.read(buffer.asUint8List()).value;
-  }
-
-  static RustBuffer lower(PlanState input) {
-    return toRustBuffer(createUint8ListFromInt(input.index + 1));
-  }
-
-  static int allocationSize(PlanState _value) {
-    return 4;
-  }
-
-  static int write(PlanState value, Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, value.index + 1);
-    return 4;
-  }
 }
 
 sealed class PortalView {
@@ -26723,42 +26116,6 @@ class RefusedRecoveryChange extends RecoveryChange {
       other is RefusedRecoveryChange && error == other.error;
   @override
   get hashCode => error.hashCode;
-}
-
-enum RenewsBy { card, wallet }
-
-class FfiConverterRenewsBy {
-  static LiftRetVal<RenewsBy> read(Uint8List buf) {
-    final index = buf.buffer.asByteData(buf.offsetInBytes).getInt32(0);
-    switch (index) {
-      case 1:
-        return LiftRetVal(RenewsBy.card, 4);
-      case 2:
-        return LiftRetVal(RenewsBy.wallet, 4);
-      default:
-        throw UniffiInternalError(
-          UniffiInternalError.unexpectedEnumCase,
-          "Unable to determine enum variant",
-        );
-    }
-  }
-
-  static RenewsBy lift(RustBuffer buffer) {
-    return FfiConverterRenewsBy.read(buffer.asUint8List()).value;
-  }
-
-  static RustBuffer lower(RenewsBy input) {
-    return toRustBuffer(createUint8ListFromInt(input.index + 1));
-  }
-
-  static int allocationSize(RenewsBy _value) {
-    return 4;
-  }
-
-  static int write(RenewsBy value, Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, value.index + 1);
-    return 4;
-  }
 }
 
 enum RunView { idle, queued, thinking, tool, waitingApproval, waking, halted }
@@ -30290,56 +29647,6 @@ class FfiConverterOptionalChatView {
   }
 }
 
-class FfiConverterOptionalComebackView {
-  static ComebackView? lift(RustBuffer buf) {
-    return FfiConverterOptionalComebackView.read(buf.asUint8List()).value;
-  }
-
-  static LiftRetVal<ComebackView?> read(Uint8List buf) {
-    if (ByteData.view(buf.buffer, buf.offsetInBytes).getInt8(0) == 0) {
-      return LiftRetVal(null, 1);
-    }
-    final result = FfiConverterComebackView.read(
-      Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
-    );
-    return LiftRetVal<ComebackView?>(result.value, result.bytesRead + 1);
-  }
-
-  static int allocationSize([ComebackView? value]) {
-    if (value == null) {
-      return 1;
-    }
-    return FfiConverterComebackView.allocationSize(value) + 1;
-  }
-
-  static RustBuffer lower(ComebackView? value) {
-    if (value == null) {
-      return toRustBuffer(Uint8List.fromList([0]));
-    }
-    final length = FfiConverterOptionalComebackView.allocationSize(value);
-    final Pointer<Uint8> frameData = calloc<Uint8>(length);
-    final buf = frameData.asTypedList(length);
-    FfiConverterOptionalComebackView.write(value, buf);
-    final bytes = calloc<ForeignBytes>();
-    bytes.ref.len = length;
-    bytes.ref.data = frameData;
-    return RustBuffer.fromBytes(bytes.ref);
-  }
-
-  static int write(ComebackView? value, Uint8List buf) {
-    if (value == null) {
-      buf[0] = 0;
-      return 1;
-    }
-    buf[0] = 1;
-    return FfiConverterComebackView.write(
-          value,
-          Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
-        ) +
-        1;
-  }
-}
-
 class FfiConverterOptionalConnectFlowView {
   static ConnectFlowView? lift(RustBuffer buf) {
     return FfiConverterOptionalConnectFlowView.read(buf.asUint8List()).value;
@@ -31990,56 +31297,6 @@ class FfiConverterOptionalPlanFailureView {
   }
 }
 
-class FfiConverterOptionalPlanRenewal {
-  static PlanRenewal? lift(RustBuffer buf) {
-    return FfiConverterOptionalPlanRenewal.read(buf.asUint8List()).value;
-  }
-
-  static LiftRetVal<PlanRenewal?> read(Uint8List buf) {
-    if (ByteData.view(buf.buffer, buf.offsetInBytes).getInt8(0) == 0) {
-      return LiftRetVal(null, 1);
-    }
-    final result = FfiConverterPlanRenewal.read(
-      Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
-    );
-    return LiftRetVal<PlanRenewal?>(result.value, result.bytesRead + 1);
-  }
-
-  static int allocationSize([PlanRenewal? value]) {
-    if (value == null) {
-      return 1;
-    }
-    return FfiConverterPlanRenewal.allocationSize(value) + 1;
-  }
-
-  static RustBuffer lower(PlanRenewal? value) {
-    if (value == null) {
-      return toRustBuffer(Uint8List.fromList([0]));
-    }
-    final length = FfiConverterOptionalPlanRenewal.allocationSize(value);
-    final Pointer<Uint8> frameData = calloc<Uint8>(length);
-    final buf = frameData.asTypedList(length);
-    FfiConverterOptionalPlanRenewal.write(value, buf);
-    final bytes = calloc<ForeignBytes>();
-    bytes.ref.len = length;
-    bytes.ref.data = frameData;
-    return RustBuffer.fromBytes(bytes.ref);
-  }
-
-  static int write(PlanRenewal? value, Uint8List buf) {
-    if (value == null) {
-      buf[0] = 0;
-      return 1;
-    }
-    buf[0] = 1;
-    return FfiConverterPlanRenewal.write(
-          value,
-          Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
-        ) +
-        1;
-  }
-}
-
 class FfiConverterOptionalPlanView {
   static PlanView? lift(RustBuffer buf) {
     return FfiConverterOptionalPlanView.read(buf.asUint8List()).value;
@@ -32383,56 +31640,6 @@ class FfiConverterOptionalReleaseView {
     }
     buf[0] = 1;
     return FfiConverterReleaseView.write(
-          value,
-          Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
-        ) +
-        1;
-  }
-}
-
-class FfiConverterOptionalRenewsBy {
-  static RenewsBy? lift(RustBuffer buf) {
-    return FfiConverterOptionalRenewsBy.read(buf.asUint8List()).value;
-  }
-
-  static LiftRetVal<RenewsBy?> read(Uint8List buf) {
-    if (ByteData.view(buf.buffer, buf.offsetInBytes).getInt8(0) == 0) {
-      return LiftRetVal(null, 1);
-    }
-    final result = FfiConverterRenewsBy.read(
-      Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
-    );
-    return LiftRetVal<RenewsBy?>(result.value, result.bytesRead + 1);
-  }
-
-  static int allocationSize([RenewsBy? value]) {
-    if (value == null) {
-      return 1;
-    }
-    return FfiConverterRenewsBy.allocationSize(value) + 1;
-  }
-
-  static RustBuffer lower(RenewsBy? value) {
-    if (value == null) {
-      return toRustBuffer(Uint8List.fromList([0]));
-    }
-    final length = FfiConverterOptionalRenewsBy.allocationSize(value);
-    final Pointer<Uint8> frameData = calloc<Uint8>(length);
-    final buf = frameData.asTypedList(length);
-    FfiConverterOptionalRenewsBy.write(value, buf);
-    final bytes = calloc<ForeignBytes>();
-    bytes.ref.len = length;
-    bytes.ref.data = frameData;
-    return RustBuffer.fromBytes(bytes.ref);
-  }
-
-  static int write(RenewsBy? value, Uint8List buf) {
-    if (value == null) {
-      buf[0] = 0;
-      return 1;
-    }
-    buf[0] = 1;
-    return FfiConverterRenewsBy.write(
           value,
           Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
         ) +
@@ -33087,56 +32294,6 @@ class FfiConverterOptionalWaitingView {
     }
     buf[0] = 1;
     return FfiConverterWaitingView.write(
-          value,
-          Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
-        ) +
-        1;
-  }
-}
-
-class FfiConverterOptionalWalletView {
-  static WalletView? lift(RustBuffer buf) {
-    return FfiConverterOptionalWalletView.read(buf.asUint8List()).value;
-  }
-
-  static LiftRetVal<WalletView?> read(Uint8List buf) {
-    if (ByteData.view(buf.buffer, buf.offsetInBytes).getInt8(0) == 0) {
-      return LiftRetVal(null, 1);
-    }
-    final result = FfiConverterWalletView.read(
-      Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
-    );
-    return LiftRetVal<WalletView?>(result.value, result.bytesRead + 1);
-  }
-
-  static int allocationSize([WalletView? value]) {
-    if (value == null) {
-      return 1;
-    }
-    return FfiConverterWalletView.allocationSize(value) + 1;
-  }
-
-  static RustBuffer lower(WalletView? value) {
-    if (value == null) {
-      return toRustBuffer(Uint8List.fromList([0]));
-    }
-    final length = FfiConverterOptionalWalletView.allocationSize(value);
-    final Pointer<Uint8> frameData = calloc<Uint8>(length);
-    final buf = frameData.asTypedList(length);
-    FfiConverterOptionalWalletView.write(value, buf);
-    final bytes = calloc<ForeignBytes>();
-    bytes.ref.len = length;
-    bytes.ref.data = frameData;
-    return RustBuffer.fromBytes(bytes.ref);
-  }
-
-  static int write(WalletView? value, Uint8List buf) {
-    if (value == null) {
-      buf[0] = 0;
-      return 1;
-    }
-    buf[0] = 1;
-    return FfiConverterWalletView.write(
           value,
           Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
         ) +
@@ -34127,51 +33284,6 @@ class FfiConverterSequenceOutputPart {
   }
 
   static RustBuffer lower(List<OutputPart> value) {
-    final buf = Uint8List(allocationSize(value));
-    write(value, buf);
-    return toRustBuffer(buf);
-  }
-}
-
-class FfiConverterSequencePayMethod {
-  static List<PayMethod> lift(RustBuffer buf) {
-    return FfiConverterSequencePayMethod.read(buf.asUint8List()).value;
-  }
-
-  static LiftRetVal<List<PayMethod>> read(Uint8List buf) {
-    List<PayMethod> res = [];
-    final length = buf.buffer.asByteData(buf.offsetInBytes).getInt32(0);
-    int offset = buf.offsetInBytes + 4;
-    for (var i = 0; i < length; i++) {
-      final ret = FfiConverterPayMethod.read(
-        Uint8List.view(buf.buffer, offset),
-      );
-      offset += ret.bytesRead;
-      res.add(ret.value);
-    }
-    return LiftRetVal(res, offset - buf.offsetInBytes);
-  }
-
-  static int write(List<PayMethod> value, Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, value.length);
-    int offset = buf.offsetInBytes + 4;
-    for (var i = 0; i < value.length; i++) {
-      offset += FfiConverterPayMethod.write(
-        value[i],
-        Uint8List.view(buf.buffer, offset),
-      );
-    }
-    return offset - buf.offsetInBytes;
-  }
-
-  static int allocationSize(List<PayMethod> value) {
-    return value
-            .map((l) => FfiConverterPayMethod.allocationSize(l))
-            .fold(0, (a, b) => a + b) +
-        4;
-  }
-
-  static RustBuffer lower(List<PayMethod> value) {
     final buf = Uint8List(allocationSize(value));
     write(value, buf);
     return toRustBuffer(buf);

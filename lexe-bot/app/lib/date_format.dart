@@ -103,6 +103,19 @@ String formatDayAndTime(int unixMs, {DateTime? now, String? locale}) {
   return _withTime(day, locale).format(when);
 }
 
+/// `formatDay`, kept on one line: "Jan 5, 2027", its spaces unbreakable.
+String formatDayOnOneLine(int unixMs, {DateTime? now, String? locale}) =>
+    formatDay(unixMs, now: now, locale: locale).replaceAll(" ", "\u00a0");
+
+/// `formatDayAndTime`, its day and its time each kept on one line:
+/// "Dec 17, 9:00 AM" breaks only after the comma.
+String formatDayAndTimeOnOneLine(int unixMs, {DateTime? now, String? locale}) =>
+    formatDayAndTime(
+      unixMs,
+      now: now,
+      locale: locale,
+    ).replaceAll(RegExp("(?<!,) "), "\u00a0");
+
 /// The format of `when`'s day, which names the year only if it isn't
 /// `now`'s, taken in `when`'s zone.
 DateFormat _dayFormat(DateTime when, {DateTime? now, String? locale}) {

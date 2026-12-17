@@ -1,0 +1,726 @@
+// A payment in its button's place, as it goes, and the small parts the
+// Plan and Payment methods panels share: their buttons, callouts, lines
+// that wait, and lists of checks. The web's `credits/PaymentPanel.svelte`.
+
+import 'dart:async' show Timer, unawaited;
+
+import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
+    show
+        ChargingPaymentState,
+        ExpiredPaymentState,
+        FailedPaymentState,
+        FailedPortalView,
+        InvoicePaymentState,
+        PaidPaymentState,
+        PayMethod,
+        PaymentView,
+        PortalView,
+        ReadyPaymentState,
+        ReadyPortalView,
+        StartingPaymentState,
+        StartingPortalView,
+        UnconfirmedPaymentState;
+import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart' show SchedulerBinding, SchedulerPhase;
+import 'package:lexe_bot/credits.dart'
+    show
+        chargingLines,
+        expiredLine,
+        invoiceAmount,
+        paidWords,
+        startingLine,
+        stripeLink,
+        timeLeft,
+        unconfirmedLines;
+import 'package:lexe_bot/style.dart'
+    show Fonts, LxIcons, LxPalette, LxRadius, Space;
+import 'package:lexe_bot/widget/components.dart'
+    show Balanced, Spinner, copyText;
+import 'package:lexe_bot/widget/markdown.dart' show openLink;
+import 'package:lexe_bot/widget/qr.dart' show QrCode;
+
+/// How a [CreditButton] looks: filled, outlined, or its words alone.
+enum Look { primary, secondary, ghost }
+
+/// A button of the credit panels: `small` beside a line, or else as tall as
+/// a tap wants; `wide` across its column; with a spinner beside its label
+/// while `busy`, when it takes no presses.
+class CreditButton extends StatelessWidget {
+  const CreditButton({
+    super.key,
+    required this.label,
+    required this.onPressed,
+    this.look = Look.secondary,
+    this.small = false,
+    this.wide = false,
+    this.busy = false,
+    this.icon,
+    this.focusNode,
+  });
+
+  final String label;
+  final VoidCallback? onPressed;
+  final Look look;
+  final bool small;
+  final bool wide;
+  final bool busy;
+
+  /// An icon before the label.
+  final IconData? icon;
+  final FocusNode? focusNode;
+
+  @override
+  Widget build(BuildContext context) {
+    final onPressed = this.busy ? null : this.onPressed;
+    final size = Size(this.wide ? double.infinity : 0, this.small ? 32 : 44);
+    final padding = EdgeInsets.symmetric(
+      horizontal: this.small ? Space.s300 : Space.s400,
+    );
+    final text = this.small
+        ? Fonts.fontButton.copyWith(fontSize: Fonts.size200)
+        : Fonts.fontButton.copyWith(fontSize: Fonts.size250);
+    final child = Row(
+      mainAxisSize: this.wide ? MainAxisSize.max : MainAxisSize.min,
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        if (this.busy) ...[
+          Spinner(size: this.small ? 12 : 14),
+          const SizedBox(width: 6),
+        ] else if (this.icon case final icon?) ...[
+          Icon(icon, size: 18),
+          const SizedBox(width: 6),
+        ],
+        // Wraps where there is no room, as with large text on a phone.
+        Flexible(child: Text(this.label, textAlign: TextAlign.center)),
+      ],
+    );
+    return switch (this.look) {
+      Look.primary => FilledButton(
+        onPressed: onPressed,
+        focusNode: this.focusNode,
+        style: FilledButton.styleFrom(
+          minimumSize: size,
+          padding: padding,
+          textStyle: text,
+        ),
+        child: child,
+      ),
+      Look.secondary => OutlinedButton(
+        onPressed: onPressed,
+        focusNode: this.focusNode,
+        style: OutlinedButton.styleFrom(
+          minimumSize: size,
+          padding: padding,
+          textStyle: text,
+        ),
+        child: child,
+      ),
+      Look.ghost => TextButton(
+        onPressed: onPressed,
+        focusNode: this.focusNode,
+        style: TextButton.styleFrom(
+          minimumSize: size,
+          padding: padding,
+          textStyle: text,
+        ),
+        child: child,
+      ),
+    };
+  }
+}
+
+/// Buttons in a row, wrapping onto more where there is no room.
+class Buttons extends StatelessWidget {
+  const Buttons({
+    super.key,
+    required this.children,
+    this.alignment = WrapAlignment.start,
+  });
+
+  final List<Widget> children;
+  final WrapAlignment alignment;
+
+  @override
+  Widget build(BuildContext context) {
+    final buttons = Wrap(
+      alignment: this.alignment,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      spacing: Space.s200,
+      runSpacing: Space.s200,
+      children: this.children,
+    );
+    // A borderless button by the edge has its words there, as a bordered
+    // button's border is.
+    final edge = switch (this.alignment) {
+      WrapAlignment.start => this.children.firstOrNull,
+      WrapAlignment.end => this.children.lastOrNull,
+      _ => null,
+    };
+    return switch (edge) {
+      CreditButton(look: Look.ghost, :final small) => Transform.translate(
+        offset: Offset(
+          (small ? Space.s300 : Space.s400) *
+              (this.alignment == WrapAlignment.end ? 1 : -1),
+          0,
+        ),
+        child: buttons,
+      ),
+      _ => buttons,
+    };
+  }
+}
+
+/// `words`, and at their right what may be done about them, if anything,
+/// which wraps its own words, as with large text on a phone, past three
+/// fifths of the width.
+class Beside extends StatelessWidget {
+  const Beside({super.key, required this.words, required this.action});
+
+  final Widget words;
+  final Widget? action;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) => Row(
+      children: [
+        Expanded(child: this.words),
+        if (this.action case final action?) ...[
+          const SizedBox(width: Space.s400),
+          ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: constraints.maxWidth * 0.6),
+            child: action,
+          ),
+        ],
+      ],
+    ),
+  );
+}
+
+/// What went wrong, in the error color, or what stands in the way, in the
+/// warning color: its `title`, its `lines`, and what may be done under
+/// them.
+class Callout extends StatelessWidget {
+  const Callout({
+    super.key,
+    this.title,
+    this.lines = const [],
+    this.after,
+    this.children = const [],
+    this.bad = true,
+    this.alert = true,
+  });
+
+  final String? title;
+  final List<String> lines;
+
+  /// What follows, apart from the lines.
+  final String? after;
+
+  /// Under the lines: what may be done.
+  final List<Widget> children;
+
+  /// In the error color, else the warning color.
+  final bool bad;
+
+  /// Read out as it shows, as something that just went wrong.
+  final bool alert;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    final color = this.bad ? p.error : p.warning;
+    final text = Fonts.fontUI.copyWith(
+      color: p.foreground,
+      fontSize: Fonts.size200,
+      height: 1.4,
+    );
+    final edge = color.withValues(alpha: 0.4);
+    // A button's outline shows on the tint in its color.
+    final outlined = OutlinedButton.styleFrom(
+      side: BorderSide(color: edge, width: 1.5),
+    ).merge(Theme.of(context).outlinedButtonTheme.style);
+    return Semantics(
+      container: true,
+      liveRegion: this.alert,
+      child: Container(
+        width: double.infinity,
+        padding: const EdgeInsets.all(Space.s300),
+        decoration: BoxDecoration(
+          color: color.withValues(alpha: 0.08),
+          borderRadius: BorderRadius.circular(LxRadius.r300),
+          border: Border.all(color: edge),
+        ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.only(top: 1),
+              child: Icon(LxIcons.warning, size: 18, color: color, fill: 1),
+            ),
+            const SizedBox(width: Space.s200),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                spacing: Space.s100,
+                children: [
+                  if (this.title case final title?)
+                    Balanced(
+                      child: Text(
+                        title,
+                        style: text.copyWith(
+                          fontVariations: [Fonts.weightSemiBold],
+                        ),
+                      ),
+                    ),
+                  for (final line in this.lines)
+                    Balanced(child: Text(line, style: text)),
+                  if (this.after case final after?) ...[
+                    if (this.lines.isNotEmpty) const SizedBox.shrink(),
+                    Balanced(child: Text(after, style: text)),
+                  ],
+                  if (this.children.isNotEmpty)
+                    OutlinedButtonTheme(
+                      data: OutlinedButtonThemeData(style: outlined),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        spacing: Space.s100,
+                        children: this.children,
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// A spinner and what it waits on.
+class BusyLine extends StatelessWidget {
+  const BusyLine(this.text, {super.key, this.small = false});
+
+  final String text;
+  final bool small;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        const Spinner(),
+        const SizedBox(width: Space.s200),
+        Flexible(
+          child: Text(
+            this.text,
+            style: Fonts.fontUI.copyWith(
+              color: p.fgSecondary,
+              fontSize: this.small ? Fonts.size200 : null,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// Lines, each with a check mark that a screen reader leaves out.
+class Checks extends StatelessWidget {
+  const Checks({super.key, required this.lines, required this.spacing});
+
+  final List<String> lines;
+  final double spacing;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    final line = Fonts.fontUI.copyWith(color: p.foreground, height: 1.4);
+    // A check mark is centered on its line's first row, should it wrap.
+    final row =
+        MediaQuery.textScalerOf(context).scale(line.fontSize!) * line.height!;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      spacing: this.spacing,
+      children: [
+        for (final text in this.lines)
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              SizedBox(
+                height: row,
+                child: Icon(LxIcons.check, size: 18, color: p.success),
+              ),
+              const SizedBox(width: Space.s300),
+              Expanded(
+                child: Balanced(child: Text(text, style: line)),
+              ),
+            ],
+          ),
+      ],
+    );
+  }
+}
+
+/// What `builder` makes of the time, built again each second, as for how
+/// long something has left.
+class Countdown extends StatefulWidget {
+  const Countdown({super.key, required this.builder});
+
+  final Widget Function(DateTime now) builder;
+
+  @override
+  State<Countdown> createState() => _CountdownState();
+}
+
+class _CountdownState extends State<Countdown> {
+  late final Timer tick;
+
+  @override
+  void initState() {
+    super.initState();
+    this.tick = Timer.periodic(
+      const Duration(seconds: 1),
+      (_) => this.setState(() {}),
+    );
+  }
+
+  @override
+  void dispose() {
+    this.tick.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => this.widget.builder(DateTime.now());
+}
+
+/// Keeps focus on the page as what held it goes: if focus was in `child`
+/// as `watch` changed, and the change took it out, it goes to `target`'s
+/// first control, or to `target` itself, if any.
+class KeepFocus extends StatefulWidget {
+  const KeepFocus({
+    super.key,
+    required this.watch,
+    required this.target,
+    required this.child,
+  });
+
+  /// What changes as what holds focus may go, compared by `==`.
+  final Object? watch;
+  final FocusNode? Function() target;
+  final Widget child;
+
+  @override
+  State<KeepFocus> createState() => _KeepFocusState();
+}
+
+class _KeepFocusState extends State<KeepFocus> {
+  final FocusNode node = FocusNode(canRequestFocus: false, skipTraversal: true);
+
+  @override
+  void didUpdateWidget(KeepFocus old) {
+    super.didUpdateWidget(old);
+    if (old.watch == this.widget.watch || !this.node.hasFocus) return;
+    // Once the change is built.
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      if (!this.mounted || this.node.hasFocus) return;
+      if (this.widget.target() case final target?) focusFirst(target);
+    });
+  }
+
+  @override
+  void dispose() {
+    this.node.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      Focus(focusNode: this.node, child: this.widget.child);
+}
+
+/// `node`, if what it focuses shows; a node keeps its context past that.
+FocusNode? onPage(FocusNode? node) =>
+    node?.context?.mounted ?? false ? node : null;
+
+/// Focuses the first control in `node`, or `node` itself without one, and
+/// brings it into view at once, even if focus moves on, as to a field that
+/// takes it as it shows behind a dialog.
+void focusFirst(FocusNode node) {
+  if (onPage(node) == null) return;
+  final first =
+      node.traversalDescendants.where((n) => n.canRequestFocus).firstOrNull ??
+      node;
+  first.requestFocus();
+  if (onPage(first)?.context case final context?) reveal(context);
+}
+
+/// Brings `context` into view: from below or above, as what closed over it
+/// may have been tall, or Tab came round to it from the page's end.
+void reveal(BuildContext context) {
+  for (final edge in [
+    ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
+    ScrollPositionAlignmentPolicy.keepVisibleAtStart,
+  ]) {
+    unawaited(Scrollable.ensureVisible(context, alignmentPolicy: edge));
+  }
+}
+
+/// Brings what takes focus in `child` into view, as a browser does.
+class ShowFocus extends StatefulWidget {
+  const ShowFocus({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  State<ShowFocus> createState() => _ShowFocusState();
+}
+
+class _ShowFocusState extends State<ShowFocus> {
+  final FocusNode node = FocusNode(canRequestFocus: false, skipTraversal: true);
+
+  /// What had focus when it last moved, anywhere.
+  FocusNode? last;
+
+  @override
+  void initState() {
+    super.initState();
+    FocusManager.instance.addListener(this.moved);
+  }
+
+  void moved() {
+    final focus = FocusManager.instance.primaryFocus;
+    if (focus == this.last) return;
+    this.last = focus;
+    if (focus == null || !this.node.hasFocus) return;
+    void show() {
+      final context = onPage(focus)?.context;
+      if (context != null && focus.hasPrimaryFocus) reveal(context);
+    }
+
+    // Now, before a list drops what a change above it moved off, unless a
+    // frame is being laid out; and again once laid out, as what takes focus
+    // may be new.
+    final scheduler = SchedulerBinding.instance;
+    if (scheduler.schedulerPhase != SchedulerPhase.persistentCallbacks) {
+      show();
+    }
+    scheduler
+      ..addPostFrameCallback((_) => show())
+      ..ensureVisualUpdate();
+  }
+
+  @override
+  void dispose() {
+    FocusManager.instance.removeListener(this.moved);
+    this.node.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Focus(
+    focusNode: this.node,
+    // Only a scope in the focus tree, of nothing a screen reader needs.
+    includeSemantics: false,
+    child: this.widget.child,
+  );
+}
+
+/// A payment in its button's place, as it goes, of which only the server's
+/// word marks it paid: on Stripe's page, opening, open, paid, failed or
+/// expired; charged to the wallet, or unconfirmed; or an invoice to pay. Or
+/// the portal's page, for the card. "Try again" shows only with `onAgain`.
+class PaymentPanel extends StatelessWidget {
+  const PaymentPanel({
+    super.key,
+    this.payment,
+    this.portal,
+    required this.onCheck,
+    required this.onDismiss,
+    this.onAgain,
+  });
+
+  final PaymentView? payment;
+  final PortalView? portal;
+
+  /// "Check for updates" and "Check again".
+  final VoidCallback onCheck;
+
+  /// "Cancel", "Close" and "Done".
+  final VoidCallback onDismiss;
+
+  /// "Try again" and "New invoice": asks for the same again.
+  final VoidCallback? onAgain;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    final payment = this.payment;
+    final text = Fonts.fontUI.copyWith(color: p.foreground, height: 1.4);
+    final hint = text.copyWith(color: p.fgSecondary, fontSize: Fonts.size200);
+    Widget button(String label, VoidCallback onPressed, [Look? look]) =>
+        CreditButton(
+          label: label,
+          onPressed: onPressed,
+          look: look ?? Look.secondary,
+          small: true,
+        );
+    final close = button("Close", this.onDismiss, Look.ghost);
+    final again = this.onAgain;
+
+    final List<Widget> shown = switch (payment?.state ?? this.portal) {
+      StartingPaymentState() ||
+      StartingPortalView() => [BusyLine(startingLine(payment))],
+      // The link across, then the wait on one side, and what may be done
+      // about it on the other, or on the next line where there is no room.
+      ReadyPaymentState(:final url) => [
+        CreditButton(
+          label: stripeLink(payment),
+          onPressed: () => unawaited(openLink(url)),
+          look: Look.primary,
+          wide: true,
+        ),
+        Padding(
+          padding: const EdgeInsets.only(top: Space.s100),
+          child: Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: Space.s200,
+            runSpacing: Space.s200,
+            children: [
+              const BusyLine("Waiting for Stripe…", small: true),
+              Buttons(
+                children: [
+                  button("Check for updates", this.onCheck),
+                  button("Cancel", this.onDismiss, Look.ghost),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ],
+      ReadyPortalView(:final url) => [
+        CreditButton(
+          label: stripeLink(null),
+          onPressed: () => unawaited(openLink(url)),
+          look: Look.primary,
+        ),
+        Buttons(children: [close]),
+      ],
+      ChargingPaymentState() => [
+        for (final (i, line) in chargingLines(payment!).indexed)
+          i == 0 ? BusyLine(line) : Text(line, style: text),
+        Text("This updates when the wallet answers.", style: hint),
+      ],
+      UnconfirmedPaymentState(:final cantCheck) => [
+        for (final line in unconfirmedLines(cantCheck: cantCheck))
+          Text(line, style: text),
+        _after(Buttons(children: [button("Check again", this.onCheck), close])),
+      ],
+      InvoicePaymentState(:final invoice, :final sats, :final expiresAt) => [
+        // Centered across, as a code to scan.
+        SizedBox(
+          width: double.infinity,
+          child: Column(
+            spacing: Space.s200,
+            children: [
+              Balanced(
+                child: Text(
+                  "Pay this from any Lightning wallet.",
+                  textAlign: TextAlign.center,
+                  style: text,
+                ),
+              ),
+              Text(
+                invoiceAmount(payment!, sats),
+                textAlign: TextAlign.center,
+                style: text,
+              ),
+              Countdown(
+                builder: (now) => Text(
+                  "Expires in ${timeLeft(expiresAt, now: now)}",
+                  textAlign: TextAlign.center,
+                  style: hint.copyWith(
+                    fontFeatures: [Fonts.featTabularNumbers],
+                  ),
+                ),
+              ),
+              QrCode(data: invoice),
+              Text("or", style: hint),
+              Buttons(
+                alignment: WrapAlignment.center,
+                children: [
+                  CreditButton(
+                    label: "Continue in your wallet",
+                    onPressed: () => unawaited(openLink("lightning:$invoice")),
+                    look: Look.primary,
+                    small: true,
+                  ),
+                  Builder(
+                    builder: (context) => button(
+                      "Copy invoice",
+                      () => unawaited(
+                        copyText(context, invoice, what: "Invoice"),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              _after(close),
+            ],
+          ),
+        ),
+      ],
+      PaidPaymentState() => [
+        Text(paidWords(payment!), style: text),
+        _after(button("Done", this.onDismiss)),
+      ],
+      FailedPaymentState(:final error) || FailedPortalView(:final error) => [
+        Callout(lines: [error.message]),
+        _after(
+          Buttons(
+            children: [
+              ?again == null ? null : button("Try again", again),
+              close,
+            ],
+          ),
+        ),
+      ],
+      ExpiredPaymentState() => [
+        Text(expiredLine(payment!), style: text),
+        _after(
+          Buttons(
+            children: [
+              ?again == null
+                  ? null
+                  : button(
+                      payment.method == PayMethod.invoice
+                          ? "New invoice"
+                          : "Try again",
+                      again,
+                    ),
+              close,
+            ],
+          ),
+        ),
+      ],
+      _ => const [],
+    };
+    return Semantics(
+      liveRegion: true,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        spacing: Space.s200,
+        children: shown,
+      ),
+    );
+  }
+
+  /// Buttons under what a payment came to, apart from its words.
+  static Widget _after(Widget buttons) => Padding(
+    padding: const EdgeInsets.only(top: Space.s200),
+    child: buttons,
+  );
+}

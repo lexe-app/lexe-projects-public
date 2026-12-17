@@ -87,6 +87,24 @@ void main() {
     );
   });
 
+  test("formatDayOnOneLine and formatDayAndTimeOnOneLine keep each on a "
+      "line", () {
+    final day = at(DateTime(2027, 1, 5, 9));
+    expect(
+      date_format.formatDayOnOneLine(day, now: now, locale: "en_US"),
+      "Jan\u00a05,\u00a02027",
+    );
+    // Only after the comma between the day and the time can it break.
+    expect(
+      date_format.formatDayAndTimeOnOneLine(
+        at(DateTime(2026, 12, 17, 9)),
+        now: now,
+        locale: "en_US",
+      ),
+      "Dec\u00a017, 9:00\u202fAM",
+    );
+  });
+
   test("formatWaited counts from 5 s: seconds, then minutes, then hours", () {
     String? waited(Duration ago) =>
         date_format.formatWaited(at(now.subtract(ago)), now: now);

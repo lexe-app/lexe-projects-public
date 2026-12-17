@@ -1,0 +1,491 @@
+// The Payment methods panel: each card or wallet, what it pays for, and a
+// way to disconnect or manage it, or to connect it again; then a way to add
+// one. The web's `credits/MethodsPanel.svelte`.
+// Where the app takes no payment, as on iOS, the methods and how they stand
+// show, and a wallet disconnects, but nothing adds, manages or connects one.
+
+import 'dart:async' show unawaited;
+
+import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
+    show
+        AddCardIntent,
+        CheckPaymentIntent,
+        CreditsView,
+        ExpiredWalletStanding,
+        OpenPortalIntent,
+        PastedConnectHow,
+        ReadyWalletStanding,
+        RemoveWalletCreditsChange,
+        RemoveWalletIntent,
+        RevokedWalletStanding,
+        WalletView;
+import 'package:flutter/material.dart';
+import 'package:lexe_bot/credits.dart'
+    show
+        AgainFlow,
+        AgainPaste,
+        Method,
+        againHow,
+        chooserRows,
+        connectHint,
+        disconnectConfirm,
+        methodsOf,
+        noMethodsLine,
+        uses,
+        walletLines,
+        walletSummary;
+import 'package:lexe_bot/places.dart' show Place, Places, placesOf;
+import 'package:lexe_bot/store.dart' show ClientStore;
+import 'package:lexe_bot/style.dart'
+    show Fonts, LxIcons, LxPalette, LxRadius, Space;
+import 'package:lexe_bot/widget/chooser.dart' show Chooser, LegendAs;
+import 'package:lexe_bot/widget/components.dart'
+    show Balanced, confirmForGood, takesPayment;
+import 'package:lexe_bot/widget/payment.dart'
+    show Buttons, CreditButton, KeepFocus, Look, PaymentPanel, onPage;
+import 'package:lexe_bot/widget/wallet_connect.dart' show WalletConnect;
+
+/// The payment methods: each card or wallet, what it pays for, and a way to
+/// disconnect or manage it, or to connect it again; then a way to add one.
+class MethodsPanel extends StatefulWidget {
+  const MethodsPanel({super.key, required this.store, required this.credits});
+
+  final ClientStore store;
+  final CreditsView credits;
+
+  @override
+  State<MethodsPanel> createState() => _MethodsPanelState();
+}
+
+class _MethodsPanelState extends State<MethodsPanel> {
+  /// The row acted on last, by its place in the list, or [Place.add]: what
+  /// shows under it, or its first button, takes focus back.
+  Object? actedOn;
+
+  /// "Add" was pressed, so that its chooser takes focus.
+  bool opened = false;
+
+  /// "Add a payment method"; and each row's "Connect again", its other
+  /// button, and what shows under it, by its key.
+  final FocusNode addButton = FocusNode();
+  final Map<String, FocusNode> againButtons = {};
+  final Map<String, FocusNode> rowButtons = {};
+  final Map<String, FocusNode> unders = {};
+
+  Places get places => placesOf(this.widget.store);
+
+  @override
+  void dispose() {
+    this.addButton.dispose();
+    for (final node in [
+      ...this.againButtons.values,
+      ...this.rowButtons.values,
+      ...this.unders.values,
+    ]) {
+      node.dispose();
+    }
+    super.dispose();
+  }
+
+  /// Disconnects `method`, the `at`th, once confirmed, saying first if the
+  /// plan then ends.
+  Future<void> disconnect(Method method, WalletView wallet, int at) async {
+    final (:title, :body) = disconnectConfirm(this.widget.credits, method);
+    final sure = await confirmForGood(
+      this.context,
+      title: title,
+      body: body,
+      action: "Disconnect",
+    );
+    if (!sure || !this.mounted) return;
+    this.actedOn = at;
+    final credits = this.widget.credits;
+    if (this.places.flowIn(Place.wallet(wallet.id), credits) != null ||
+        this.places.pasting == wallet.id) {
+      this.closeAgain();
+    }
+    this.widget.store.dispatch(RemoveWalletIntent(id: wallet.id));
+  }
+
+  /// "Connect again" on the `at`th row: a flow's wallet starts it; a pasted
+  /// one's asks for the string.
+  void again(WalletView wallet, int at) {
+    this.actedOn = at;
+    switch (againHow(wallet)) {
+      case AgainFlow(:final how):
+        this.places.connectWallet(
+          Place.wallet(wallet.id),
+          how,
+          replaces: wallet.id,
+        );
+      case AgainPaste():
+        this.places.paste(wallet.id);
+    }
+  }
+
+  void closeAgain() {
+    this.places
+      ..paste(null)
+      ..dismissFlow();
+  }
+
+  /// Ends the flow under a row: a pasted wallet's goes back to its wallets,
+  /// as its "Try again" asks; a flow's wallet's closes.
+  void dismissAgain(WalletView wallet) {
+    if (this.places.pasting == wallet.id) {
+      this.places.dismissFlow();
+    } else {
+      this.closeAgain();
+    }
+  }
+
+  /// Stripe's page for the card, the `at`th, under its row.
+  void manage(int at) {
+    this.actedOn = at;
+    this.places.pay(const OpenPortalIntent());
+  }
+
+  void add() {
+    this.actedOn = Place.add;
+    this.opened = true;
+    this.places.openChooser(Place.add);
+  }
+
+  /// What takes focus that went with what changed: what shows under the row
+  /// acted on, or its first button, or the next row's in its place, or else
+  /// "Add"; an open chooser keeps it.
+  FocusNode? refocus(List<String> keys, {required bool adding}) {
+    final at = this.actedOn;
+    if (at == Place.add) return adding ? null : this.addButton;
+    if (at is! int || keys.isEmpty) return onPage(this.addButton);
+    final key = keys[at.clamp(0, keys.length - 1)];
+    return onPage(this.unders[key]) ??
+        onPage(this.againButtons[key]) ??
+        onPage(this.rowButtons[key]) ??
+        onPage(this.addButton);
+  }
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: this.places,
+    builder: (context, _) => this.panel(context),
+  );
+
+  Widget panel(BuildContext context) {
+    final p = LxPalette.of(context);
+    final credits = this.widget.credits;
+    final places = this.places;
+    final methods = methodsOf(credits);
+    final adding = takesPayment && places.isOpen(Place.add, credits);
+    // Without a way to add one, none shows.
+    final canAdd =
+        takesPayment && chooserRows(credits, onlyNew: true).isNotEmpty;
+    final keys = [for (final method in methods) method.key];
+
+    return KeepFocus(
+      watch: (credits, adding, places.pasting),
+      target: () => this.refocus(keys, adding: adding),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: Space.s400),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (methods.isEmpty)
+              Balanced(
+                child: Text(
+                  noMethodsLine(credits),
+                  style: Fonts.fontUI.copyWith(color: p.fgSecondary),
+                ),
+              )
+            else
+              for (final (at, method) in methods.indexed)
+                this.row(context, method, at),
+            if (adding || canAdd)
+              Padding(
+                padding: const EdgeInsets.only(top: Space.s200),
+                child: adding
+                    ? Chooser(
+                        places: places,
+                        credits: credits,
+                        place: Place.add,
+                        legend: "Add a payment method",
+                        legendAs: LegendAs.hidden,
+                        onlyNew: true,
+                        picked: null,
+                        label: (_) => "Continue to Stripe",
+                        focus: this.opened,
+                        act: (_) => places.startPayment(
+                          Place.add,
+                          const AddCardIntent(),
+                        ),
+                        onCancel: () => places.close(Place.add),
+                      )
+                    : Align(
+                        alignment: Alignment.centerLeft,
+                        child: CreditButton(
+                          label: "Add a payment method",
+                          icon: LxIcons.add,
+                          onPressed: this.add,
+                          focusNode: this.addButton,
+                        ),
+                      ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// A method's row: its icon, its name and what it pays for, what it is
+  /// and how it stands, and its buttons, beside its words, or under them on
+  /// a phone; then under it, Stripe's page for the card, or a wallet's flow.
+  Widget row(BuildContext context, Method method, int at) {
+    final p = LxPalette.of(context);
+    final credits = this.widget.credits;
+    final places = this.places;
+    final wallet = method.wallet;
+    final small = Fonts.fontUI.copyWith(
+      color: p.fgSecondary,
+      fontSize: Fonts.size200,
+      height: 1.4,
+    );
+    final button = this.rowButtons.putIfAbsent(method.key, FocusNode.new);
+
+    final List<Widget> words;
+    final List<Widget> buttons;
+    Widget? under;
+    if (wallet == null) {
+      words = [Text("Card, through Stripe", style: small)];
+      final portal = credits.portal;
+      buttons = [
+        if (takesPayment && portal == null)
+          CreditButton(
+            label: "Manage on Stripe",
+            onPressed: () => this.manage(at),
+            look: Look.ghost,
+            small: true,
+            focusNode: button,
+          ),
+      ];
+      if (portal != null) {
+        under = PaymentPanel(
+          portal: portal,
+          onCheck: () => this.widget.store.dispatch(const CheckPaymentIntent()),
+          onDismiss: places.dismissPayment,
+          onAgain: () => this.manage(at),
+        );
+      }
+    } else {
+      final place = Place.wallet(wallet.id);
+      final flow = places.flowIn(place, credits);
+      final connecting = flow != null || places.pasting == wallet.id;
+      final removing = switch (credits.changing) {
+        RemoveWalletCreditsChange(:final id) => id == wallet.id,
+        _ => false,
+      };
+      // What stops it paying reads as a warning; when it ends doesn't.
+      final ends =
+          wallet.expiresAt != null && wallet.standing is! ExpiredWalletStanding;
+      final warns = wallet.standing is! ReadyWalletStanding;
+      words = [
+        // Each half whole, its dot by the first, where it breaks.
+        Text(
+          walletSummary(wallet)
+              .split(" · ")
+              .map((part) => part.replaceAll(" ", "\u00a0"))
+              .join("\u00a0· "),
+          style: small,
+        ),
+        for (final (i, line) in walletLines(wallet).indexed)
+          Balanced(
+            child: Text(
+              line,
+              style: warns && !(ends && i == 0)
+                  ? small.copyWith(color: p.warning)
+                  : small,
+            ),
+          ),
+      ];
+      // "Connect again" while its connection can't pay: not for a charge
+      // that failed, which a new connection wouldn't help.
+      final again =
+          takesPayment &&
+          credits.can.connectWallet &&
+          !connecting &&
+          switch (wallet.standing) {
+            RevokedWalletStanding() || ExpiredWalletStanding() => true,
+            _ => false,
+          };
+      buttons = [
+        if (again)
+          CreditButton(
+            label: "Connect again",
+            onPressed: removing ? null : () => this.again(wallet, at),
+            small: true,
+            focusNode: this.againButtons.putIfAbsent(method.key, FocusNode.new),
+          ),
+        CreditButton(
+          label: "Disconnect",
+          onPressed: () => unawaited(this.disconnect(method, wallet, at)),
+          look: Look.ghost,
+          small: true,
+          busy: removing,
+          focusNode: button,
+        ),
+      ];
+      if (connecting && takesPayment) {
+        under = Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          spacing: Space.s200,
+          children: [
+            WalletConnect(
+              panel: flow,
+              hint: connectHint(credits),
+              onConnect: (how) =>
+                  places.connectWallet(place, how, replaces: wallet.id),
+              onPaste: (uri, nwc) => places.connectWallet(
+                place,
+                PastedConnectHow(uri: uri, wallet: nwc),
+                replaces: wallet.id,
+              ),
+              onDismiss: () => this.dismissAgain(wallet),
+            ),
+            if (flow == null)
+              Buttons(
+                children: [
+                  CreditButton(
+                    label: "Cancel",
+                    onPressed: this.closeAgain,
+                    look: Look.ghost,
+                    small: true,
+                  ),
+                ],
+              ),
+          ],
+        );
+      }
+    }
+
+    final name = Wrap(
+      spacing: Space.s200,
+      runSpacing: Space.s100,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        Text(
+          method.name,
+          style: Fonts.fontUI.copyWith(
+            color: p.foreground,
+            fontVariations: [Fonts.weightMedium],
+          ),
+        ),
+        for (final use in uses(credits, method)) _Pill(use),
+      ],
+    );
+    final text = MergeSemantics(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        spacing: 2,
+        children: [name, ...words],
+      ),
+    );
+    final icon = Padding(
+      padding: const EdgeInsets.only(top: 1),
+      child: Icon(
+        wallet == null ? LxIcons.card : LxIcons.wallet,
+        size: 20,
+        color: p.fgSecondary,
+      ),
+    );
+    return Container(
+      padding: const EdgeInsets.symmetric(vertical: Space.s300),
+      decoration: BoxDecoration(
+        border: Border(bottom: BorderSide(color: p.border)),
+      ),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          // On a phone, the buttons go under the words.
+          final narrow = constraints.maxWidth < 480;
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            spacing: Space.s200,
+            children: [
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  icon,
+                  const SizedBox(width: Space.s300),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      spacing: Space.s100,
+                      children: [
+                        text,
+                        if (narrow && buttons.isNotEmpty)
+                          Buttons(children: buttons),
+                      ],
+                    ),
+                  ),
+                  if (!narrow && buttons.isNotEmpty) ...[
+                    const SizedBox(width: Space.s300),
+                    ConstrainedBox(
+                      constraints: BoxConstraints(
+                        maxWidth: constraints.maxWidth * 0.6,
+                      ),
+                      child: Buttons(
+                        alignment: WrapAlignment.end,
+                        children: buttons,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+              if (under != null)
+                Padding(
+                  // Stripe's page by the card's name; a wallet's flow across
+                  // the row.
+                  padding: EdgeInsets.only(
+                    left: wallet == null ? 20 + Space.s300 : 0,
+                    bottom: Space.s100,
+                  ),
+                  child: Focus(
+                    focusNode: this.unders.putIfAbsent(
+                      method.key,
+                      () => FocusNode(skipTraversal: true),
+                    ),
+                    child: under,
+                  ),
+                ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+
+/// What a method pays for, beside its name: `Plan`, `Extra credits`.
+class _Pill extends StatelessWidget {
+  const _Pill(this.text);
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: Space.s200, vertical: 2),
+      decoration: BoxDecoration(
+        color: p.foreground.withValues(alpha: 0.06),
+        borderRadius: BorderRadius.circular(LxRadius.r400),
+      ),
+      child: Text(
+        this.text,
+        style: Fonts.fontUI.copyWith(
+          color: p.fgSecondary,
+          fontSize: Fonts.size100,
+          fontVariations: [Fonts.weightMedium],
+        ),
+      ),
+    );
+  }
+}

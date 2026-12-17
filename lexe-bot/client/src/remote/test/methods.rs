@@ -5,12 +5,8 @@
 use lexe_bot_core::api::{CardStatus, PlanDue};
 
 use super::*;
-use crate::{
-    intent::ConnectHow,
-    view::{
-        CardView, CreditsChange, MethodsView, PayWith,
-        PaymentPurpose as ShownPurpose, PlanStanding,
-    },
+use crate::view::{
+    CardView, CreditsChange, MethodsView, PaymentPurpose as ShownPurpose,
 };
 
 /// A Visa, and two wallets: Alby Hub, picked for the plan, and Coinos,
@@ -435,8 +431,6 @@ async fn reads_what_the_version_before_kept() {
         .until("the kept credit", shows_balance(4_321_000))
         .await;
     let credits = watch.credits.as_ref().unwrap();
-    let wallet = credits.wallet.as_ref().map(|wallet| wallet.name.as_str());
-    assert_eq!(wallet, Some("Lexe"));
     let none = MethodsView {
         card: None,
         wallets: Vec::new(),

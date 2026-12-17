@@ -48,7 +48,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Map;
 
 use crate::{
-    client::{ConnectTo, Effect},
+    client::Effect,
     connections::ConnectFlow,
     copies::Copies,
     credit,
@@ -72,11 +72,11 @@ use crate::{
         HomeKind, HomeState, HomeUpdate, HomeView, MemoryView, MethodsView,
         MissedView, ModelView, NextComputer, NotKeptReason, OfferView,
         PayMethod, PayWith, PaymentPurpose, PaymentState, PaymentView,
-        PeriodView, PlanAction, PlanFailureView, PlanRenewal, PlanStanding,
-        PlanState, PlanView, PortalView, RenewsBy, RoutineRef, RoutineView,
-        RunView, SandboxView, ScheduleView, SearchView, SendMode, SendView,
-        SettingsView, SyncState, SyncView, ToolTitle, TurnOutcome, WaitingView,
-        WalletKind, WalletStanding, WalletView, WhyOut,
+        PeriodView, PlanFailureView, PlanStanding, PlanView, PortalView,
+        RoutineRef, RoutineView, RunView, SandboxView, ScheduleView,
+        SearchView, SendMode, SendView, SettingsView, SyncState, SyncView,
+        ToolTitle, TurnOutcome, WaitingView, WalletKind, WalletStanding,
+        WalletView, WhyOut,
     },
 };
 
@@ -2898,13 +2898,13 @@ impl AccountState {
         self.credits.as_ref().or(self.kept_credits.as_ref())
     }
 
-    /// Shows a flow that connects a wallet `by`, as `to` says, as `state`,
-    /// in the place of the one shown, which stops it; returns the `n` that
-    /// names it.
+    /// Shows a flow that connects a wallet `by`, new or in the place of the
+    /// one it `replaces`, as `state`, in the place of the flow shown, which
+    /// stops it; returns the `n` that names it.
     pub fn start_connect(
         &mut self,
         by: ConnectBy,
-        to: ConnectTo,
+        replaces: Option<i64>,
         flow_id: Option<String>,
         state: ConnectState,
     ) -> u64 {
@@ -2913,7 +2913,7 @@ impl AccountState {
         self.connecting = Some(Connecting {
             n,
             by,
-            to,
+            replaces,
             flow_id,
             state,
             wallet: None,
@@ -2951,8 +2951,7 @@ impl AccountState {
     /// read since: the one it `replaces` if that is still there, else the
     /// newest.
     pub fn wallet_connected(&mut self, n: u64, named: Option<i64>) {
-        let Some(replaces) = self.connecting_mut(n).map(|c| c.to.replaces())
-        else {
+        let Some(replaces) = self.connecting_mut(n).map(|c| c.replaces) else {
             return;
         };
         let credits = self.credits.as_ref();
@@ -3076,35 +3075,6 @@ impl AccountState {
         self.connecting
             .as_mut()
             .filter(|connecting| connecting.n == n)
-    }
-
-    /// Why a payment by `method`, for the plan or a `top_up` of cents, is
-    /// refused here, as the server would refuse it, if it is.
-    // TODO(ai): Remove once both UIs use `pay_plan` and `buy_credits`.
-    pub fn payment_refusal(
-        &self,
-        top_up: Option<i64>,
-        method: PayMethod,
-    ) -> Option<ErrorView> {
-        self.credits_refusal(|credits| {
-            let Some(cents) = top_up else {
-                if credits.plan_by().contains(&method) {
-                    return None;
-                }
-                if method == PayMethod::Card
-                    && credits.plan_action() == PlanAction::Manage
-                {
-                    let error = ErrorView::card_subscription();
-                    return Some(error.message);
-                }
-                return Some("The plan can't be paid that way now.".to_owned());
-            };
-            if let Some(refusal) = credits.top_up_refusal(cents) {
-                return Some(refusal);
-            }
-            let way = "Extra credits can't be paid for that way now.";
-            (!credits.top_up_by().contains(&method)).then(|| way.to_owned())
-        })
     }
 
     /// Why `pay_plan` `by` is refused here, as the server would refuse it,
@@ -3254,17 +3224,6 @@ impl AccountState {
             self.paying.as_mut().filter(|paying| paying.n == n)
         {
             paying.state = state;
-        }
-    }
-
-    /// Payment `n`'s checkout was refused, as a card subscription pays for
-    /// the plan: the user manages it at Stripe instead, until the credit is
-    /// next read.
-    pub fn card_subscription(&mut self, n: u64) {
-        let error = ErrorView::card_subscription();
-        self.show_payment(n, PaymentState::failed(error));
-        if let Some(credits) = &mut self.credits {
-            credits.card_subscription = true;
         }
     }
 
@@ -3639,10 +3598,6 @@ pub(crate) struct Paying {
 /// What a payment buys, as it is asked of the server.
 #[derive(Clone, Debug)]
 pub(crate) enum Purchase {
-    /// The plan, by `plan_checkout`, which a card subscription refuses in
-    /// favour of Stripe's page.
-    // TODO(ai): Remove once both UIs use `pay_plan`.
-    Checkout(PlanCheckoutRequest),
     /// The plan, by `pay_plan`.
     Plan(PlanCheckoutRequest),
     /// A charge of the wallet carries its idempotency key.
@@ -3656,7 +3611,7 @@ pub(crate) enum Purchase {
 impl Purchase {
     pub fn method(&self) -> api::PayMethod {
         match self {
-            Self::Checkout(plan) | Self::Plan(plan) => plan.method,
+            Self::Plan(plan) => plan.method,
             Self::TopUp(top_up) => top_up.method,
             Self::Card(_) => api::PayMethod::Card,
             Self::Retry(pick) => pick.method,
@@ -3666,13 +3621,13 @@ impl Purchase {
     /// Whether it pays for the plan, so that once it fails, the plan's
     /// failure may have changed.
     pub fn for_plan(&self) -> bool {
-        matches!(self, Self::Checkout(_) | Self::Plan(_) | Self::Retry(_))
+        matches!(self, Self::Plan(_) | Self::Retry(_))
     }
 
     /// The wallet it charges, by its id, if it names one.
     pub fn wallet(&self) -> Option<i64> {
         match self {
-            Self::Checkout(plan) | Self::Plan(plan) => plan.wallet,
+            Self::Plan(plan) => plan.wallet,
             Self::TopUp(top_up) => top_up.wallet,
             Self::Card(_) => None,
             Self::Retry(pick) => pick.wallet,
@@ -3729,8 +3684,7 @@ impl Paying {
     fn view(&self, credits: &Credits) -> PaymentView {
         let payment = self.payment.as_ref();
         let asked = match &self.purchase {
-            Purchase::Checkout(plan) | Purchase::Plan(plan) =>
-                (PaymentPurpose::Plan, plan.method, None),
+            Purchase::Plan(plan) => (PaymentPurpose::Plan, plan.method, None),
             Purchase::TopUp(top_up) =>
                 (PaymentPurpose::TopUp, top_up.method, Some(top_up.cents)),
             Purchase::Card(_) =>
@@ -3792,7 +3746,8 @@ pub(crate) struct Connecting {
     /// Names it, so that a task working for another changes nothing.
     pub n: u64,
     pub by: ConnectBy,
-    pub to: ConnectTo,
+    /// The wallet it connects again, by its id; none for a new one.
+    pub replaces: Option<i64>,
     /// The server's id for it, once it gave one.
     pub flow_id: Option<String>,
     pub state: ConnectState,
@@ -3805,7 +3760,7 @@ impl Connecting {
         ConnectView {
             by: self.by.clone(),
             state: self.state.clone(),
-            replaces: self.to.replaces(),
+            replaces: self.replaces,
             wallet: self.wallet,
         }
     }
@@ -3854,10 +3809,6 @@ pub(crate) struct Credits {
     pub wallet: Option<WalletStatus>,
     /// Its card and wallets, and which of them pays for what.
     pub methods: PayMethods,
-    /// A checkout found a card subscription paying for the plan, which this
-    /// read didn't show.
-    // TODO(ai): Remove once both UIs use `pay_plan`.
-    pub card_subscription: bool,
 }
 
 impl From<&BotAccount> for Credits {
@@ -3869,7 +3820,6 @@ impl From<&BotAccount> for Credits {
             offer: account.offer.clone(),
             wallet: account.wallet.clone(),
             methods: account.methods.clone(),
-            card_subscription: false,
         }
     }
 }
@@ -3883,7 +3833,6 @@ impl From<&CreditsResponse> for Credits {
             offer: page.offer.clone(),
             wallet: page.wallet.clone(),
             methods: page.methods.clone(),
-            card_subscription: false,
         }
     }
 }
@@ -4003,16 +3952,12 @@ impl Credits {
             out_of_credit: why_out.is_some(),
             why_out,
             why_out_message,
-            plan: self.plan.as_ref().map(|plan| {
-                let renewal = self.plan_renewal();
-                helpers::plan_view(plan, renewal, self.balance_micro)
-            }),
-            wallet: self.wallet.as_ref().map(helpers::wallet_view),
+            plan: self
+                .plan
+                .as_ref()
+                .map(|plan| helpers::plan_view(plan, self.balance_micro)),
             methods: self.methods_view(),
             can: CanView {
-                plan: self.plan_action(),
-                plan_by: self.plan_by(),
-                top_up_by: self.top_up_by(),
                 connect_wallet: self.connect_wallet(),
                 add_card: self.add_card(),
                 invoice: self
@@ -4083,86 +4028,11 @@ impl Credits {
         Some(from)
     }
 
-    /// How `plan_checkout` may pay now: see [`CanView::plan_by`].
-    fn plan_by(&self) -> Vec<PayMethod> {
-        let managed = self.plan_action() == PlanAction::Manage;
-        let wallet_renews = self.plan_active()
-            && self.plan.as_ref().is_some_and(|plan| {
-                plan.renews_by == Some(api::PayMethod::Wallet)
-            });
-        let usable = self.usable(&self.offer.plan_methods);
-        usable
-            .filter(|method| match method {
-                PayMethod::Card => !managed,
-                PayMethod::Wallet => !wallet_renews,
-                _ => true,
-            })
-            .collect()
-    }
-
-    /// How `top_up` may pay now: see [`CanView::top_up_by`].
-    fn top_up_by(&self) -> Vec<PayMethod> {
-        match self.plan_active() {
-            true => self.usable(&self.offer.topup_methods).collect(),
-            false => Vec::new(),
-        }
-    }
-
-    /// Of `methods`, the offer's, those this client pays by now: by card or
-    /// invoice, and by the connected wallet while it can pay.
-    fn usable<'a>(
-        &self,
-        methods: &'a [api::PayMethod],
-    ) -> impl Iterator<Item = PayMethod> + 'a {
-        let wallet_pays = self.wallet_pays();
-        methods
-            .iter()
-            .filter(move |method| match method {
-                api::PayMethod::Card | api::PayMethod::Invoice => true,
-                api::PayMethod::Wallet => wallet_pays,
-                _ => false,
-            })
-            .map(|method| helpers::pay_method(*method))
-    }
-
-    /// Whether the wallet that a request naming none means can pay, if
-    /// there is one.
-    fn wallet_pays(&self) -> bool {
-        self.wallet.as_ref().is_some_and(helpers::wallet_pays)
-    }
-
-    /// The plan card's renewal: see [`PlanView::renewal`].
-    fn plan_renewal(&self) -> Option<PlanRenewal> {
-        let plan = self.plan.as_ref()?;
-        if plan.renews {
-            return Some(PlanRenewal::Renews);
-        }
-        let card = plan.card_saved || self.card_subscription;
-        let resumes = self.plan_active() && (card || self.wallet_pays());
-        resumes.then_some(PlanRenewal::Ends)
-    }
-
     /// Whether the offer takes a wallet, for the plan or a top-up.
     fn connect_wallet(&self) -> bool {
         let offer = &self.offer;
         let mut methods = offer.plan_methods.iter().chain(&offer.topup_methods);
         methods.any(|method| *method == api::PayMethod::Wallet)
-    }
-
-    /// What the user may do about the plan: pay what it owes, or save a card
-    /// for its renewals, or manage the card saved.
-    fn plan_action(&self) -> PlanAction {
-        let Some(plan) = &self.plan else {
-            return PlanAction::Start;
-        };
-        let card = plan.card_saved || self.card_subscription;
-        match plan.state {
-            api::PlanState::Active if card => PlanAction::Manage,
-            api::PlanState::Active => PlanAction::AddCard,
-            api::PlanState::Lapsed => PlanAction::ComeBack,
-            api::PlanState::Broken | api::PlanState::Unknown =>
-                PlanAction::Start,
-        }
     }
 }
 
@@ -4197,36 +4067,14 @@ mod helpers {
         }
     }
 
-    /// `plan`, as its user sees it, with its card's `renewal`, beside a
-    /// balance of `balance_micro`.
-    pub(super) fn plan_view(
-        plan: &PlanStatus,
-        renewal: Option<PlanRenewal>,
-        balance_micro: i64,
-    ) -> PlanView {
-        let comeback = plan.comeback.as_ref().map(comeback_view);
+    /// `plan`, as its user sees it, beside a balance of `balance_micro`.
+    pub(super) fn plan_view(plan: &PlanStatus, balance_micro: i64) -> PlanView {
         PlanView {
             name: plan.name.clone(),
-            state: match plan.state {
-                api::PlanState::Active => PlanState::Active,
-                api::PlanState::Lapsed => PlanState::Lapsed,
-                api::PlanState::Broken => PlanState::Broken,
-                api::PlanState::Unknown => PlanState::Unknown,
-            },
-            paid_until: plan.paid_until,
-            renews_by: match plan.renews_by {
-                Some(api::PayMethod::Card) => Some(RenewsBy::Card),
-                Some(api::PayMethod::Wallet) => Some(RenewsBy::Wallet),
-                // The wire's renewals are by card or wallet alone.
-                _ => None,
-            },
-            renewal,
-            method: pay_method(plan.method),
             allowance: plan
                 .allowance
                 .as_ref()
                 .map(|allowance| allowance_view(allowance, balance_micro)),
-            comeback,
             standing: plan_standing(plan),
         }
     }
@@ -5000,10 +4848,10 @@ mod test {
         }
     }
 
-    /// A plan says how its last month was paid for, by wallet and invoice
-    /// too.
+    /// Each way to pay shows as its own, and one this version doesn't know
+    /// as another.
     #[test]
-    fn says_how_a_plan_was_paid() {
+    fn names_each_way_to_pay() {
         let cases = [
             (api::PayMethod::Card, PayMethod::Card),
             (api::PayMethod::Comp, PayMethod::Comp),
@@ -5013,70 +4861,7 @@ mod test {
             (api::PayMethod::Unknown, PayMethod::Other),
         ];
         for (method, expected) in cases {
-            let plan = PlanStatus {
-                name: "lexe.bot".to_owned(),
-                paid_until: 1_794_614_400,
-                renews: false,
-                renews_by: None,
-                state: api::PlanState::Active,
-                method,
-                card_saved: false,
-                allowance: None,
-                comeback: None,
-                breaks_at: None,
-                due: None,
-            };
-            let plan = helpers::plan_view(&plan, None, 0);
-            assert_eq!(plan.method, expected, "{method:?}");
-        }
-    }
-
-    /// A plan's card offers to stop a renewing plan, and to resume an
-    /// active one that a card or a wallet that pays can renew.
-    #[test]
-    fn offers_the_renewal_a_plan_can_take() {
-        let wallet = |standing| WalletStatus {
-            id: 1,
-            kind: api::WalletKind::Nwc,
-            name: "Wallet".to_owned(),
-            connected_at: 0,
-            expires_at: None,
-            standing,
-        };
-        let revoked = api::WalletStanding::Revoked {
-            problem: "Revoked".to_owned(),
-        };
-        let (active, lapsed) = (api::PlanState::Active, api::PlanState::Lapsed);
-        let ready = Some(wallet(api::WalletStanding::Ready));
-        let cases = [
-            // (renews, state, card_saved, wallet, renewal)
-            (true, active, true, None, Some(PlanRenewal::Renews)),
-            (false, active, true, None, Some(PlanRenewal::Ends)),
-            (false, active, false, ready.clone(), Some(PlanRenewal::Ends)),
-            (false, active, false, Some(wallet(revoked)), None),
-            (false, active, false, None, None),
-            (false, lapsed, true, ready, None),
-        ];
-        for (renews, state, card_saved, wallet, renewal) in cases {
-            let plan = PlanStatus {
-                name: "lexe.bot".to_owned(),
-                paid_until: 1_794_614_400,
-                renews,
-                renews_by: None,
-                state,
-                method: api::PayMethod::Card,
-                card_saved,
-                allowance: None,
-                comeback: None,
-                breaks_at: None,
-                due: None,
-            };
-            let credits = Credits {
-                plan: Some(plan),
-                wallet,
-                ..credits(0)
-            };
-            assert_eq!(credits.plan_renewal(), renewal, "{credits:?}");
+            assert_eq!(helpers::pay_method(method), expected, "{method:?}");
         }
     }
 
@@ -5483,7 +5268,7 @@ mod test {
             ),
         ];
         for (plan, standing) in cases {
-            let view = helpers::plan_view(&plan, None, 0);
+            let view = helpers::plan_view(&plan, 0);
             assert_eq!(view.standing, standing, "{plan:?}");
         }
     }
@@ -5758,7 +5543,6 @@ mod test {
             },
             wallet: None,
             methods: PayMethods::default(),
-            card_subscription: false,
         }
     }
 

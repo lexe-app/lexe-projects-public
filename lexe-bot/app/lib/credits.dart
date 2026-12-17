@@ -1,51 +1,73 @@
-// The words and decisions of the credit page and the credit line, as the
-// web's `credits/` says them. Every amount is the core's words, and every
-// date `date_format`'s.
+// The words and decisions of the credit page, its Plan and Payment methods
+// panels, and the credit line, as the web's `credits/` says them. Every
+// amount is the core's words, and every date `date_format`'s. Where the app
+// takes no payment, as on iOS, they say nothing that asks for one.
 
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
+        ActivePlanStanding,
+        AddCardIntent,
         AllowanceDrawnFrom,
         AllowanceView,
         BothDrawnFrom,
+        BrokenPlanStanding,
+        BuyCreditsIntent,
+        CardPayWith,
+        ComebackView,
+        CompletingConnectState,
         ConnectBy,
-        ConnectLexeIntent,
-        ConnectNwcIntent,
+        ConnectHow,
+        ConnectView,
+        ConnectedConnectState,
         CreditEntryView,
         CreditHistoryView,
         CreditKind,
         CreditsDrawnFrom,
         CreditsView,
         DrawnFrom,
+        DuePlanStanding,
+        DueView,
+        EndedPlanStanding,
+        ExpiredConnectState,
         ExpiredWalletStanding,
+        FailedConnectState,
+        FailedPaymentState,
+        HomeKind,
+        HomeView,
         Intent,
+        InvoicePayWith,
         LexeConnectBy,
+        LexeConnectHow,
+        NoComputerHomeState,
         NwcConnectBy,
+        NwcConnectHow,
         NwcWallet,
         OfferView,
+        OpenConnectState,
         OpenPortalIntent,
         PaidPaymentState,
         PastedConnectBy,
         PayMethod,
+        PayPlanIntent,
+        PayWith,
         PaymentPurpose,
         PaymentView,
         PeriodView,
-        PlanAction,
-        PlanCheckoutIntent,
-        PlanRenewal,
-        PlanState,
-        PlanView,
+        PlanFailureView,
         ReadOnlyWalletStanding,
         ReadyPaymentState,
         ReadyPortalView,
-        ReadyWalletStanding,
-        RenewsBy,
+        RejectedConnectState,
+        RetryPlanIntent,
         RetryingWalletStanding,
         RevokedWalletStanding,
-        SetRenewalIntent,
+        SetPlanMethodIntent,
+        StartingConnectState,
         StartingPaymentState,
         StartingPortalView,
-        UnknownWalletStanding,
+        UnknownPlanStanding,
         WalletKind,
+        WalletPayWith,
         WalletView,
         WhyOut,
         dollarWords,
@@ -57,33 +79,48 @@ import 'package:lexe_bot/widget/markdown.dart' show pageLink;
 
 // --- Out of credit --- //
 
-/// The credit line always on screen: why while out, else what the account
-/// may spend, the week's allowance left and the balance.
-String creditLine(CreditsView credits) {
-  if (!credits.outOfCredit) return credits.spendable;
-  return whyOutWords(credits.whyOut) ?? credits.spendable;
+/// Whether the account can run:
+/// - `unread`: unknown, so neither the plan nor its want shows as fact;
+/// - `start` or `comeBack`: not without its plan, to start, or to pay what
+///   it owes on;
+/// - `out`: not, for another reason, mostly its subscription credits used
+///   up or its credit below zero;
+/// - `ready`: it can.
+enum Standing { unread, start, comeBack, out, ready }
+
+Standing standing(CreditsView? credits) => switch (credits) {
+  // The core shows no credit until its first read.
+  null => Standing.unread,
+  CreditsView(outOfCredit: false) => Standing.ready,
+  CreditsView(whyOut: WhyOut.noPlan || WhyOut.broken) => Standing.start,
+  CreditsView(whyOut: WhyOut.lapsed || WhyOut.ended) => Standing.comeBack,
+  _ => Standing.out,
+};
+
+/// Whether the account can't run without its plan.
+bool needsPlan(Standing at) => at == Standing.start || at == Standing.comeBack;
+
+/// Why the account is out of credit, in a few words, while it is. Null for
+/// a reason this version doesn't know.
+String? outWords(CreditsView credits) {
+  if (!credits.outOfCredit) return null;
+  return switch (credits.whyOut) {
+    WhyOut.noPlan || WhyOut.broken => "No plan",
+    WhyOut.lapsed || WhyOut.ended => "Plan lapsed",
+    WhyOut.usedUp => "Out of credits",
+    WhyOut.belowZero => "Credit below zero",
+    WhyOut.unknown || null => null,
+  };
 }
 
-/// Why an account is out of credit, in the credit line's words. Null for a
-/// reason this version doesn't know.
-String? whyOutWords(WhyOut? why) => switch (why) {
-  WhyOut.noPlan || WhyOut.broken => "No plan",
-  WhyOut.lapsed || WhyOut.ended => "Plan lapsed",
-  WhyOut.usedUp => "Allowance used up",
-  WhyOut.belowZero => "Credit below zero",
-  WhyOut.unknown || null => null,
-};
+/// [outWords], or plain "Out of credit" while why isn't known.
+String outLabel(CreditsView? credits) =>
+    (credits == null ? null : outWords(credits)) ?? "Out of credit";
 
-/// What an account that can't run for want of a plan must do: start one,
-/// or come back to the one that lapsed. Null for one that has a plan, even
-/// with its allowance used up, and while the credit is unread.
-PlanAction? planWanted(CreditsView? credits) => switch (credits) {
-  CreditsView(outOfCredit: true, whyOut: WhyOut.noPlan || WhyOut.broken) =>
-    PlanAction.start,
-  CreditsView(outOfCredit: true, whyOut: WhyOut.lapsed || WhyOut.ended) =>
-    PlanAction.comeBack,
-  _ => null,
-};
+/// The credit line always on screen: why while out, else what the account
+/// may spend, the week's subscription credits left and the extra ones.
+String creditLine(CreditsView credits) =>
+    outWords(credits) ?? credits.spendable;
 
 // --- What may be spent --- //
 
@@ -102,7 +139,7 @@ sealed class Summary {
   }
 }
 
-/// The core's sentence on why the account can spend nothing.
+/// Why the account can spend nothing, in the core's sentence.
 final class SummaryOut extends Summary {
   const SummaryOut(this.why);
 
@@ -126,9 +163,28 @@ String creditWorth() =>
 
 // --- The plan --- //
 
-/// A button of the plan block: its label, what it sends, and a note under
-/// it on what it does, or what happens without it.
-typedef PlanButton = ({String label, Intent intent, String? note});
+/// The day `at` (unix seconds) falls on, kept on one line: `Jan 5, 2027`.
+String _date(int at, DateTime? now) =>
+    date_format.formatDayOnOneLine(at * 1000, now: now);
+
+/// Its day and time, each kept on one line: `Dec 17, 9:00 AM`.
+String _dateTime(int at, DateTime? now) =>
+    date_format.formatDayAndTimeOnOneLine(at * 1000, now: now);
+
+/// Which of its views the Plan panel shows: the plan on offer, without one
+/// or once it broke; where it stands while paid for or due; that it ended,
+/// to restart it; or that this version can't read it.
+enum PlanKind { none, subscribed, ended, unknown }
+
+PlanKind planKind(CreditsView credits) => switch (credits.plan?.standing) {
+  null || BrokenPlanStanding() => PlanKind.none,
+  ActivePlanStanding() || DuePlanStanding() => PlanKind.subscribed,
+  EndedPlanStanding() => PlanKind.ended,
+  UnknownPlanStanding() => PlanKind.unknown,
+};
+
+/// What a plan this version can't read says.
+const unknownPlan = "Update lexe.bot to see the plan.";
 
 /// The plan on offer to an account that starts it: what is paid now,
 /// `$25`, what that covers, `a month` or the first months, what is paid
@@ -141,101 +197,9 @@ typedef PlanOffer = ({
   List<String> includes,
 });
 
-/// The plan block: where the plan stands, in sentences, the plan on offer
-/// if the account has none to renew or come back to, its buttons, and
-/// whether the web sells the plan in their place, where the app takes no
-/// payment.
-typedef PlanBlock = ({
-  List<String> lines,
-  PlanOffer? offer,
-  List<PlanButton> buttons,
-  bool onWeb,
-});
-
-/// The plan block, from `credits`: its words by the plan, its buttons by
-/// `can`.
-PlanBlock planBlock(CreditsView credits, {DateTime? now}) {
-  // `can.plan` is `start` for a plan this version can't read, too.
-  if (credits.plan?.state == PlanState.unknown) {
-    return (
-      lines: const ["Update lexe.bot to see the plan."],
-      offer: null,
-      buttons: [],
-      onWeb: false,
-    );
-  }
-  String date(int at) => date_format.formatDay(at * 1000, now: now);
-  final can = credits.can;
-  final starts = switch (credits.plan?.state) {
-    null || PlanState.broken => true,
-    _ => false,
-  };
-  return (
-    lines: _planLines(credits, date),
-    offer: starts ? _planOffer(credits.offer) : null,
-    buttons: _planButtons(credits, date),
-    onWeb:
-        !takesPayment &&
-        can.planBy.isNotEmpty &&
-        (can.plan == PlanAction.start || can.plan == PlanAction.comeBack),
-  );
-}
-
-/// The line by a new chat's greeting while a plan Lexe gave is in force
-/// and the account has no chat yet, [freeTimeEnding]'s in its last days;
-/// null otherwise.
-String? freeTimeLine(PlanView? plan, int chats, {DateTime? now}) {
-  if (plan case PlanView(
-    state: PlanState.active,
-    method: PayMethod.comp,
-    :final paidUntil,
-  ) when chats == 0) {
-    final until = date_format.formatDay(paidUntil * 1000, now: now);
-    return freeTimeEnding(plan, now: now) ??
-        "lexe.bot is free for you until $until.";
-  }
-  return null;
-}
-
-/// How many days before its end a plan Lexe gave says it is ending.
-const _freeTimeEndingDays = 7;
-
-/// In the last [_freeTimeEndingDays] days of a plan Lexe gave that no card
-/// or wallet can renew, the line that says when it ends, and where the app
-/// takes payment, to add a card; null otherwise. Its days are the device's,
-/// by its clock in its zone, as `date_format` dates them.
-String? freeTimeEnding(PlanView? plan, {DateTime? now}) {
-  if (plan case PlanView(
-    state: PlanState.active,
-    method: PayMethod.comp,
-    renewsBy: null,
-    renewal: null,
-    :final paidUntil,
-  )) {
-    final today = now ?? DateTime.now();
-    final at = paidUntil * 1000;
-    final left = _daysUntil(at, today);
-    if (left < 0 || left > _freeTimeEndingDays) return null;
-    final ends = left == 0 ? "today" : date_format.formatDay(at, now: today);
-    final ask = takesPayment ? " Add a card to keep going." : "";
-    return "Your free time ends $ends.$ask";
-  }
-  return null;
-}
-
-/// The days from `now`'s date to `unixMs`'s, in the local zone.
-int _daysUntil(int unixMs, DateTime now) {
-  // Each date's midnight read as UTC's, so a change of the clocks in between
-  // doesn't shorten or lengthen a day.
-  DateTime date(DateTime local) =>
-      DateTime.utc(local.year, local.month, local.day);
-  final at = DateTime.fromMillisecondsSinceEpoch(unixMs);
-  return date(at).difference(date(now.toLocal())).inDays;
-}
-
 /// The plan to start, from `offer`. Where the app takes no payment, its
 /// price a month alone: no months free, and no way to cancel.
-PlanOffer _planOffer(OfferView offer) {
+PlanOffer planOffer(OfferView offer) {
   final price = offer.planPrice;
   final free = takesPayment ? offer.planFreeMonths : 0;
   const cancel = "Cancel any time.";
@@ -254,43 +218,223 @@ PlanOffer _planOffer(OfferView offer) {
   );
 }
 
-/// Where the plan stands, if the account has had one. Where the app takes no
-/// payment, a lapsed plan's lines say until when its computer is kept, and
-/// not what paying would bring back.
-List<String> _planLines(CreditsView credits, String Function(int at) date) {
-  final first = _firstMonths(credits.offer);
-  final plan = credits.plan;
-  if (plan == null) return const [];
-  final ended = "The plan ended on ${date(plan.paidUntil)}.";
-  return switch (plan.state) {
-    PlanState.broken => [ended],
-    PlanState.lapsed => switch (plan.comeback) {
-      null => [ended],
-      final back when !takesPayment => [
-        ended,
-        "Your computer and its files are kept until ${date(back.breaksAt)}.",
-      ],
-      final back => [
-        "$ended Pay ${back.price} to come back: that covers it until "
-            "${date(back.paidUntil)}.$first",
-        "Pay by ${date(back.breaksAt)} to keep your computer and its files.",
-      ],
+/// Over the offer, once a plan broke: when it ended and, where the cloud
+/// home's computer was deleted since and `full`, when that was. Null
+/// without one.
+String? lastPlanLine(
+  CreditsView credits,
+  List<HomeView> homes, {
+  bool full = true,
+  DateTime? now,
+}) {
+  if (credits.plan?.standing case BrokenPlanStanding(:final on_)) {
+    final ended = "Your last plan ended on ${_date(on_, now)}";
+    final cloud = homes
+        .where((home) => home.kind == HomeKind.cloud)
+        .firstOrNull
+        ?.state;
+    if (full && cloud is NoComputerHomeState) {
+      final deleted = _date(cloud.deletedAt, now);
+      return "$ended, and its computer was deleted on $deleted. Your chats "
+          "are kept.";
+    }
+    return "$ended.";
+  }
+  return null;
+}
+
+/// An ended plan's words: its headline, why, and when its computer goes.
+typedef EndedWords = ({String headline, String? why, String deleted});
+
+EndedWords endedWords(EndedPlanStanding ended, {DateTime? now}) {
+  final on = _date(ended.on_, now);
+  return (
+    headline: ended.free
+        ? "Your free plan ended on $on"
+        : "Your plan ended on $on",
+    why: ended.free ? null : "You turned off renewal.",
+    deleted:
+        "Your computer and its files will be deleted on or after "
+        "${_date(ended.comeback.breaksAt, now)}. This can't be undone. Your "
+        "chats won't be deleted.",
+  );
+}
+
+/// Over the restart's buttons: what its price pays for.
+String restartHint(
+  ComebackView comeback,
+  OfferView offer,
+  int on, {
+  DateTime? now,
+}) {
+  final until = _date(comeback.paidUntil, now);
+  final pays = comeback.months == 1
+      ? "This pays for the plan until $until."
+      : "${comeback.price} pays for ${comeback.months} months, from "
+            "${_date(on, now)} to $until.";
+  return "$pays${_firstMonths(offer)}";
+}
+
+/// Where a plan stands, first: while paid for, or due.
+String headline(CreditsView credits, {DateTime? now}) {
+  switch (credits.plan?.standing) {
+    case DuePlanStanding(:final due):
+      if (due.paused) return "Paused since ${_date(due.graceUntil, now)}";
+      // Its payment is under way, as none failed yet.
+      if (due.failure == null) return "Renews on ${_date(due.since, now)}";
+      return "Payment due since ${_date(due.since, now)}";
+    case ActivePlanStanding(:final until, :final free):
+      final on = _date(until, now);
+      // Nothing to renew it with, it is paid, or free, until then.
+      if (planPayer(credits) == null) {
+        return "${free ? "Free" : "Paid"} until $on";
+      }
+      return "${renews(credits) ? "Renews" : "Ends"} on $on";
+    default:
+      return "";
+  }
+}
+
+/// What the plan costs and gives, under where it stands.
+String termsLine(OfferView offer) =>
+    "${offer.planPrice} a month, with ${offer.weekly} each week."
+    "${_firstMonths(offer)}";
+
+/// A plan's payment that is due, as its card says it: `bad` once paused,
+/// else a warning; why it failed, when it is tried again, and whether it
+/// was just now; and what follows, and when.
+typedef DueCard = ({bool bad, String heading, List<String> said, String after});
+
+/// The card of a plan that is due, once a try failed or it is paused; null
+/// while its first payment is under way. `tried` says that "Retry now"
+/// failed just now. Where the app takes no payment, a paused plan's card
+/// says when its computer goes, not to pay by then.
+DueCard? dueCard(DueView due, {required bool tried, DateTime? now}) {
+  final failure = due.failure;
+  if (failure == null && !due.paused) return null;
+  final breaks = _date(due.breaksAt, now);
+  return (
+    bad: due.paused,
+    heading: switch (failure) {
+      final failure? => failureHeading(failure),
+      null => "Your ${due.price} payment hasn't gone through.",
     },
-    PlanState.active || PlanState.unknown => [
-      switch ((plan.renewal, plan.renewsBy)) {
-        (PlanRenewal.renews, RenewsBy.wallet) =>
-          "Renews on ${date(plan.paidUntil)} from your wallet",
-        (PlanRenewal.renews, _) => "Renews on ${date(plan.paidUntil)}",
-        (PlanRenewal.ends, _) => "Ends on ${date(plan.paidUntil)}",
-        (null, _) when plan.method == PayMethod.comp =>
-          "Free until ${date(plan.paidUntil)}",
-        (null, _) => "Paid until ${date(plan.paidUntil)}",
-      },
-      "${credits.offer.planPrice} a month, with ${credits.offer.allowance} "
-          "each week.$first",
+    said: [
+      if (failure != null) ..._failureLines(failure, now),
+      if (tried) "Tried just now.",
     ],
+    after: switch (due.paused) {
+      true when takesPayment =>
+        "Your agent can't run until the plan is paid. Pay by $breaks, or "
+            "your computer and its files will be deleted. This can't be "
+            "undone. Your chats won't be deleted.",
+      true =>
+        "Your agent can't run until the plan is paid. If it isn't paid by "
+            "$breaks, your computer and its files will be deleted. This "
+            "can't be undone. Your chats won't be deleted.",
+      false =>
+        "Everything stays working until ${_dateTime(due.graceUntil, now)}.",
+    },
+  );
+}
+
+/// A failed try's heading: what it was, and by which wallet or the card.
+String failureHeading(PlanFailureView failure) => switch (failure.wallet) {
+  final wallet? =>
+    "Your ${failure.price} payment from $wallet didn't go through.",
+  null => "Your ${failure.price} card payment didn't go through.",
+};
+
+/// Why a try failed, if said, and when it is tried again, if it is.
+List<String> _failureLines(PlanFailureView failure, DateTime? now) => [
+  ...reason(failure.why),
+  switch (failure.nextAttemptAt) {
+    null => "We've stopped trying by ourselves.",
+    final next => "We'll try again ${retryWhen(next, now: now)}.",
+  },
+];
+
+/// When a failed payment is tried again, its time kept on one line: `today
+/// at 3:00 PM`, `tomorrow at 9:00 AM`, else `on Dec 20 at 9:00 AM`.
+String retryWhen(int at, {DateTime? now}) {
+  final when = DateTime.fromMillisecondsSinceEpoch(at * 1000);
+  final time = date_format
+      .formatTimeOfDay(when.hour, when.minute)
+      .replaceAll(" ", "\u00a0");
+  final today = now ?? DateTime.now();
+  return switch (_daysUntil(at * 1000, today)) {
+    0 => "today at $time",
+    1 => "tomorrow at $time",
+    _ => "on ${_date(at, today)} at $time",
   };
 }
+
+/// Under the choice of the plan's method: when what is picked pays.
+String methodHint(CreditsView credits, {DateTime? now}) {
+  final standing = credits.plan?.standing;
+  if (standing is DuePlanStanding) {
+    return "This pays what is due now, and the months after.";
+  }
+  // Renewal off stays so, unless the plan is free, which a pick renews.
+  if (standing case ActivePlanStanding(
+    renews: false,
+    free: false,
+  ) when credits.methods.plan != null) {
+    return "Nothing is charged now, and renewal stays off.";
+  }
+  final until = standing is ActivePlanStanding ? standing.until : 0;
+  return "Nothing is charged now. The one you pick pays "
+      "${credits.offer.planPrice} on ${_date(until, now)}.";
+}
+
+/// Under the renewal's switch: what pays and when, or when the plan ends;
+/// while due, only a payment under way says what pays. Where the app takes
+/// no payment, nothing asks for a method, and the day a renewal that is off
+/// ends the plan is [renewalEnds]', so only what is kept follows it.
+String? renewalLine(CreditsView credits, {DateTime? now}) {
+  final payer = planPayer(credits);
+  switch (credits.plan?.standing) {
+    case DuePlanStanding(:final due):
+      if (due.failure != null || due.paused || payer == null) return null;
+      return "${payer.name} is paying ${due.price}.";
+    case ActivePlanStanding(:final until, :final breaksAt):
+      final on = _date(until, now);
+      if (payer == null) {
+        if (!takesPayment) return null;
+        return "Choose a payment method to keep the plan after $on.";
+      }
+      if (renews(credits)) {
+        return "${payer.name} pays ${credits.offer.planPrice} on $on.";
+      }
+      final kept = switch (breaksAt) {
+        null => "",
+        final at =>
+          " Your computer and its files are kept until ${_date(at, now)}.",
+      };
+      final ends = takesPayment ? "The plan ends on $on." : "";
+      return "$ends$kept Your chats won't be deleted.".trimLeft();
+    default:
+      return null;
+  }
+}
+
+/// Where the app takes no payment, a renewal that is off says in its
+/// switch's place the day the plan ends, as nothing here turns it on: `Ends
+/// on Jan 5`. Null where the switch shows, or without that day.
+String? renewalEnds(CreditsView credits, {DateTime? now}) {
+  if (takesPayment || renews(credits)) return null;
+  return switch (credits.plan?.standing) {
+    ActivePlanStanding(:final until) => "Ends on ${_date(until, now)}",
+    _ => null,
+  };
+}
+
+/// Turning renewal off while due ends the plan at once, once confirmed.
+const endNow = (
+  title: "End the plan now?",
+  body: "Its paid time is over, so turning off renewal ends the plan at once.",
+  confirmLabel: "End the plan",
+);
 
 /// The months free with a first payment, said after a price's line, if the
 /// offer has any and the app takes payment.
@@ -303,109 +447,361 @@ String _firstMonths(OfferView offer) => switch (offer.planFreeMonths) {
 /// How many months a first payment buys with `free` free ones, in words.
 String _months(int free) => free == 1 ? "two" : "${free + 1}";
 
-/// What the user may do about the plan: resume an active plan's renewal,
-/// pay by each method it may be paid by now, manage a card that renews it
-/// on Stripe, and, rarely wanted, stop its renewal. Where the app takes no
-/// payment, only stop the renewal, which pays for nothing.
-List<PlanButton> _planButtons(
-  CreditsView credits,
-  String Function(int at) date,
-) {
-  final plan = credits.plan;
-  final action = credits.can.plan;
-  final renewsBy = plan?.renewsBy;
-  // A wallet that takes over the renewal pays from the end of the months
-  // paid for.
-  final from = plan == null ? "" : date(plan.paidUntil);
-  final price = switch (plan?.comeback?.price) {
-    final price? => " $price",
-    null => "",
-  };
-  PlanButton? by(PayMethod method) {
-    final intent = PlanCheckoutIntent(method: method);
-    final (label, note) = switch ((action, method)) {
-      (PlanAction.start, PayMethod.card) => ("Start the plan", null),
-      (PlanAction.start, PayMethod.wallet) => (
-        "Start the plan from wallet",
-        null,
-      ),
-      (PlanAction.comeBack, PayMethod.card) => ("Pay$price", null),
-      (PlanAction.comeBack, PayMethod.wallet) => (
-        "Pay$price from wallet",
-        null,
-      ),
-      (PlanAction.addCard, PayMethod.card) when renewsBy == RenewsBy.wallet => (
-        "Renew by card instead",
-        null,
-      ),
-      (PlanAction.addCard, PayMethod.card) => (
-        "Add a card",
-        "The plan ends then unless a card is added.",
-      ),
-      (PlanAction.addCard, PayMethod.wallet) => (
-        "Renew from wallet",
-        "Nothing is charged now. The wallet pays for each month from $from.",
-      ),
-      (PlanAction.manage, PayMethod.wallet) => (
-        "Renew from wallet instead",
-        "Nothing is charged now. The wallet pays for each month from $from, "
-            "and the renewal on Stripe ends.",
-      ),
-      _ => (null, null),
-    };
-    return label == null ? null : (label: label, intent: intent, note: note);
+/// The line by a new chat's greeting while a free plan is in force and the
+/// account has no chat yet, [freeTimeEnding]'s in its last days; null
+/// otherwise.
+String? freeTimeLine(CreditsView? credits, int chats, {DateTime? now}) {
+  if (credits?.plan?.standing case ActivePlanStanding(
+    free: true,
+    :final until,
+  ) when chats == 0) {
+    final day = date_format.formatDay(until * 1000, now: now);
+    return freeTimeEnding(credits, now: now) ??
+        "lexe.bot is free for you until $day.";
   }
-
-  // Only an active plan's line says when it renews or ends.
-  final renewal = plan?.state == PlanState.active ? plan?.renewal : null;
-  return [
-    if (renewal == PlanRenewal.ends && takesPayment)
-      (
-        label: "Resume renewal",
-        intent: const SetRenewalIntent(renews: true),
-        note: null,
-      ),
-    if (takesPayment) ...[
-      if (action == PlanAction.manage)
-        (
-          label: "Manage on Stripe",
-          intent: const OpenPortalIntent(),
-          note: null,
-        ),
-      for (final method in credits.can.planBy) ?by(method),
-    ],
-    if (renewal == PlanRenewal.renews)
-      (
-        label: "Stop renewal",
-        intent: const SetRenewalIntent(renews: false),
-        note: null,
-      ),
-  ];
+  return null;
 }
 
-/// The allowance's line under its bar: how much is left, or what is owed
-/// past it, and when it resets, by day and time in the user's zone.
+/// How many days before its end a free plan says it is ending.
+const _freeTimeEndingDays = 7;
+
+/// In the last [_freeTimeEndingDays] days of a free plan that nothing would
+/// renew, the line that says when it ends; null otherwise. Its days are the
+/// device's, by its clock in its zone, as `date_format` dates them. Where the
+/// app takes no payment, it doesn't ask for a method.
+String? freeTimeEnding(CreditsView? credits, {DateTime? now}) {
+  if (credits == null || renews(credits)) return null;
+  if (credits.plan?.standing case ActivePlanStanding(
+    free: true,
+    :final until,
+  )) {
+    final today = now ?? DateTime.now();
+    final at = until * 1000;
+    final left = _daysUntil(at, today);
+    if (left < 0 || left > _freeTimeEndingDays) return null;
+    final ends = left == 0 ? "today" : date_format.formatDay(at, now: today);
+    final ask = takesPayment ? " Add a payment method to keep going." : "";
+    return "Your free time ends $ends.$ask";
+  }
+  return null;
+}
+
+/// The days from `now`'s date to `unixMs`'s, in the local zone.
+int _daysUntil(int unixMs, DateTime now) {
+  // Each date's midnight read as UTC's, so a change of the clocks in between
+  // doesn't shorten or lengthen a day.
+  DateTime date(DateTime local) =>
+      DateTime.utc(local.year, local.month, local.day);
+  final at = DateTime.fromMillisecondsSinceEpoch(unixMs);
+  return date(at).difference(date(now.toLocal())).inDays;
+}
+
+/// The line under this week's subscription credits' bar: how much is left,
+/// or what is owed past them, and when they reset, by day and time in the
+/// user's zone.
 String allowanceLine(AllowanceView allowance, {DateTime? now}) {
   final reset = date_format.formatDayAndTime(
     allowance.resetsAt * 1000,
     now: now,
   );
   if (allowance.over case final over?) {
-    return "Over by $over, paid first from the next allowance · $reset";
+    return "Over by $over, paid first from next week's subscription credits "
+        "· $reset";
   }
   return allowance.usedUp
       ? "Used up · resets $reset"
       : "${allowance.left} of ${allowance.size} credits left · resets $reset";
 }
 
-// --- Top-ups --- //
+// --- Payment methods --- //
 
-/// A top-up's amount as the user types it in dollars, `25` or `25.50`, in
-/// cents; null if it isn't one. This is the one place the app reads money,
-/// to send the core its cents.
+/// A card or a wallet, as a list or a chooser shows it: its row's key,
+/// `card` or `wallet:` and the wallet's id; what names it in an intent; the
+/// connected wallet it is, null for the card; and whether it can be
+/// charged.
+typedef Method = ({
+  String key,
+  PayWith by,
+  String name,
+  WalletView? wallet,
+  bool pays,
+});
+
+/// What a chooser's main button acts on.
+sealed class Choice {
+  const Choice();
+}
+
+/// A card or a wallet the account has.
+final class MethodChoice extends Choice {
+  const MethodChoice(this.method);
+
+  final Method method;
+}
+
+/// A card to add on Stripe's page.
+final class NewCardChoice extends Choice {
+  const NewCardChoice();
+}
+
+/// A Lightning invoice, paid once.
+final class InvoiceChoice extends Choice {
+  const InvoiceChoice();
+}
+
+/// A chooser row's icon.
+enum RowIcon { card, wallet, zap }
+
+/// A row of a chooser: a method, or a way to add one, or to pay once. Its
+/// key is a method's, or `new_card`, `connect` or `invoice`; its line says
+/// what it is, or, for a method that can't pay, why not, and then it is
+/// `off`.
+typedef ChooserRow = ({
+  String key,
+  RowIcon icon,
+  String name,
+  String line,
+  bool off,
+});
+
+/// The key of what `by` names: `card`, `wallet:3` or `invoice`.
+String keyOf(PayWith by) => switch (by) {
+  CardPayWith() => "card",
+  WalletPayWith(:final id) => "wallet:$id",
+  InvoicePayWith() => "invoice",
+};
+
+/// The account's methods, wallets first, oldest first, then the card.
+List<Method> methodsOf(CreditsView credits) => [
+  for (final wallet in credits.methods.wallets)
+    (
+      key: "wallet:${wallet.id}",
+      by: WalletPayWith(id: wallet.id),
+      name: wallet.name,
+      wallet: wallet,
+      pays: wallet.pays,
+    ),
+  if (credits.methods.card case final card?)
+    (
+      key: "card",
+      by: const CardPayWith(),
+      name: card.name,
+      wallet: null,
+      pays: true,
+    ),
+];
+
+/// The method `by` names, if the account has it.
+Method? methodOf(CreditsView credits, PayWith? by) {
+  if (by == null) return null;
+  final key = keyOf(by);
+  return methodsOf(credits).where((method) => method.key == key).firstOrNull;
+}
+
+/// The method picked for the plan, if it can pay.
+Method? planPayer(CreditsView credits) {
+  final method = methodOf(credits, credits.methods.plan);
+  return (method?.pays ?? false) ? method : null;
+}
+
+/// What `method` pays for: `Plan`, `Extra credits`, both or neither.
+List<String> uses(CreditsView credits, Method method) => [
+  for (final (by, use) in [
+    (credits.methods.plan, "Plan"),
+    (credits.methods.topUp, "Extra credits"),
+  ])
+    if (by != null && keyOf(by) == method.key) use,
+];
+
+/// Why a wallet can't pay, short, or null if it can, or if its standing is
+/// one this version doesn't know.
+String? cantPay(WalletView wallet) {
+  if (wallet.pays) return null;
+  return switch (wallet.standing) {
+    RevokedWalletStanding() => "The connection was revoked",
+    ExpiredWalletStanding() => "The connection has ended",
+    ReadOnlyWalletStanding() => "Read only: staging can't charge a Lexe wallet",
+    _ => null,
+  };
+}
+
+/// What the methods' list says with none; it may wait for the plan. Where
+/// the app takes no payment, only that there is none.
+String noMethodsLine(CreditsView credits) => switch (credits.plan?.standing) {
+  _ when !takesPayment => "None yet.",
+  ActivePlanStanding() ||
+  DuePlanStanding() ||
+  UnknownPlanStanding() => "None yet.",
+  EndedPlanStanding() =>
+    "None yet. You can add one now, or when you restart the plan.",
+  _ => "None yet. You can add one now, or when you start the plan.",
+};
+
+/// The rows of a chooser: each method, then a card to add, if the offer
+/// takes one and none is saved, a wallet to connect, if it takes wallets,
+/// and with `invoice` an invoice, if it takes one. With `onlyNew`, only
+/// what may be added.
+List<ChooserRow> chooserRows(
+  CreditsView credits, {
+  bool onlyNew = false,
+  bool invoice = false,
+}) {
+  final can = credits.can;
+  return [
+    if (!onlyNew)
+      for (final method in methodsOf(credits))
+        (
+          key: method.key,
+          icon: method.wallet == null ? RowIcon.card : RowIcon.wallet,
+          name: method.name,
+          line: switch (method.wallet) {
+            final wallet? => cantPay(wallet) ?? "Bitcoin wallet",
+            null => "Card, through Stripe",
+          },
+          off: !method.pays,
+        ),
+    if (can.addCard)
+      (
+        key: "new_card",
+        icon: RowIcon.card,
+        name: "Add a card",
+        line: "On Stripe's page",
+        off: false,
+      ),
+    if (can.connectWallet)
+      (
+        key: "connect",
+        icon: RowIcon.wallet,
+        name: "Connect a wallet",
+        line: "Lexe, Alby Go, Zeus and others",
+        off: false,
+      ),
+    if (invoice && can.invoice)
+      (
+        key: "invoice",
+        icon: RowIcon.zap,
+        name: "Pay an invoice",
+        line: "Once, from any Lightning wallet",
+        off: false,
+      ),
+  ];
+}
+
+/// The row a chooser starts on: the one picked for its purpose before, if
+/// it can pay, else the first that can; null if none can.
+String? firstRow(List<ChooserRow> rows, PayWith? picked) {
+  final open = rows.where((row) => !row.off);
+  final key = picked == null ? null : keyOf(picked);
+  return (open.where((row) => row.key == key).firstOrNull ?? open.firstOrNull)
+      ?.key;
+}
+
+/// The row of what `payment` pays with, if a chooser has it: the card,
+/// saved or not, the wallet of its name, or the invoice.
+String? paymentKey(CreditsView credits, PaymentView payment) =>
+    switch (payment.method) {
+      PayMethod.card => credits.methods.card == null ? "new_card" : "card",
+      PayMethod.invoice => "invoice",
+      _ =>
+        methodsOf(credits)
+            .where(
+              (method) =>
+                  method.wallet != null && method.name == payment.wallet,
+            )
+            .firstOrNull
+            ?.key,
+    };
+
+/// What row `key` chooses, if it chooses anything.
+Choice? choiceOf(CreditsView credits, String key) {
+  if (key == "new_card") return const NewCardChoice();
+  if (key == "invoice") return const InvoiceChoice();
+  final method = methodsOf(
+    credits,
+  ).where((method) => method.key == key).firstOrNull;
+  return method == null ? null : MethodChoice(method);
+}
+
+/// What `choice` pays with.
+PayWith payWith(Choice choice) => switch (choice) {
+  MethodChoice(:final method) => method.by,
+  NewCardChoice() => const CardPayWith(),
+  InvoiceChoice() => const InvoicePayWith(),
+};
+
+/// Whether `choice` pays on Stripe's page: the card, saved or not. The
+/// web's `onStripe` of a choice, as [onStripe] is the credit's here.
+bool paysOnStripe(Choice choice) => payWith(choice) is CardPayWith;
+
+/// A payment's button for `choice`, of `price`: a wallet pays at once, and
+/// the card on Stripe's page.
+String payLabel(Choice choice, String price) => switch (choice) {
+  MethodChoice(:final method) when method.wallet != null =>
+    "Pay $price with ${method.name}",
+  _ => "Continue to Stripe",
+};
+
+/// The plan's method's button, while nothing is due: it charges nothing.
+String useLabel(Choice choice) => switch (choice) {
+  MethodChoice(:final method) => "Use ${method.name}",
+  _ => "Continue to Stripe",
+};
+
+/// Extra credits' button for `choice`, of `price` once the amount is
+/// allowed: an invoice shows, the card goes through Stripe's page, and a
+/// wallet pays at once.
+String extraLabel(Choice choice, String? price) => switch (choice) {
+  InvoiceChoice() => "Show the invoice",
+  MethodChoice(:final method) when method.wallet != null => switch (price) {
+    final price? => "Pay $price with ${method.name}",
+    null => "Pay with ${method.name}",
+  },
+  _ => "Continue to Stripe",
+};
+
+/// What disconnecting `method` asks first: whether the plan then ends, as
+/// it renews with it, on its end or at once, if its months are over. Where
+/// the app takes no payment, it doesn't ask for another method.
+({String title, String body}) disconnectConfirm(
+  CreditsView credits,
+  Method method, {
+  DateTime? now,
+}) {
+  final renewsWith = renews(credits) && planPayer(credits)?.key == method.key;
+  final when = switch (credits.plan?.standing) {
+    ActivePlanStanding(:final until) =>
+      "on ${date_format.formatDayOnOneLine(until * 1000, now: now)}",
+    _ => "at once",
+  };
+  final another = takesPayment ? " unless you choose another" : "";
+  final ends = renewsWith
+      ? "The plan renews with it, so the plan then ends $when$another. "
+      : "";
+  return (
+    title: "Disconnect ${method.name}?",
+    body: "${ends}Revoke the connection in your wallet too.",
+  );
+}
+
+/// Whether the plan renews: its switch is on, as it is while due, and its
+/// method can pay.
+bool renews(CreditsView credits) {
+  final on = switch (credits.plan?.standing) {
+    DuePlanStanding() => true,
+    ActivePlanStanding(:final renews) => renews,
+    _ => false,
+  };
+  return on && planPayer(credits) != null;
+}
+
+// --- Extra credits --- //
+
+/// Extra credits' amount as the user types it in dollars, `25` or `25.50`,
+/// in cents; null if it isn't one. This is the one place the app reads
+/// money, to send the core its cents.
 int? centsOf(String dollars) {
   // A longer amount could overflow `int` and wrap into an allowed one, so
-  // read at most twelve digits of dollars, far past any top-up.
+  // read at most twelve digits of dollars, far past any amount allowed.
   final typed = RegExp(
     r"^(\d{1,12})(?:\.(\d{1,2}))?$",
   ).firstMatch(dollars.trim());
@@ -414,7 +810,7 @@ int? centsOf(String dollars) {
   return int.parse(typed[1]!) * 100 + cents;
 }
 
-/// What the amount field starts at: the top-up the offer suggests.
+/// What the amount field starts at: the amount the offer suggests.
 String startingDollars(OfferView offer) {
   final cents = offer.topUpDefaultCents;
   final (dollars, part) = (cents ~/ 100, cents % 100);
@@ -422,69 +818,146 @@ String startingDollars(OfferView offer) {
   return "$dollars.${part.toString().padLeft(2, "0")}";
 }
 
-/// Whether `cents` is a top-up the offer allows; the core checks again.
-bool allowed(int cents, OfferView offer) =>
-    cents >= offer.topUpMinCents && cents <= offer.topUpMaxCents;
+/// Whether `cents` is an amount the offer allows; the core checks again.
+bool allowed(int? cents, OfferView offer) =>
+    cents != null &&
+    cents >= offer.topUpMinCents &&
+    cents <= offer.topUpMaxCents;
 
-/// The button that pays for a top-up by `method`: by card, its amount in
-/// `cents` once it is one.
-String topUpLabel(PayMethod method, int? cents) => switch (method) {
-  PayMethod.wallet => "Pay from wallet",
-  PayMethod.invoice => "Pay a Lightning invoice",
-  _ when cents != null => "Pay ${dollarWords(cents: cents)}",
-  _ => "Pay",
+/// Whether extra credits can be spent and bought: the plan is paid for, or
+/// due within its grace.
+bool extraActive(CreditsView credits) => switch (credits.plan?.standing) {
+  ActivePlanStanding() => true,
+  DuePlanStanding(:final due) => !due.paused,
+  _ => false,
 };
 
-/// While no top-up can be paid: the link to the plan, which credits need, and
-/// the words after it; null if there is no plan to start, or where the app
-/// takes no payment, which says nothing that asks for one.
-({String link, String rest})? planFirst(CreditsView credits) {
-  final link = switch (credits.plan?.state) {
-    _ when !takesPayment => null,
-    null || PlanState.broken => "Start a plan",
-    PlanState.lapsed => "Restart your plan",
-    PlanState.active || PlanState.unknown => null,
-  };
-  if (link == null) return null;
-  final left = credits.balanceMicro > 0;
-  return (link: link, rest: left ? "to use your credits." : "to get credits.");
+/// Whether extra credits show: while they may be bought, or any are left.
+bool showsExtra(CreditsView credits) =>
+    extraActive(credits) || credits.balanceMicro > 0;
+
+/// Under their amount: what they are, or, while the plan can't spend them,
+/// that they're kept.
+String extraAbout(CreditsView credits) {
+  if (extraActive(credits)) {
+    return "Used once this week's subscription credits run out. They never "
+        "expire.";
+  }
+  return credits.plan?.standing is DuePlanStanding
+      ? "They're kept, and work again once the plan is paid."
+      : "They're kept, and work again with a plan.";
 }
 
-// --- Lightning --- //
+/// Out of credit for want of credits, as no plan or a lapsed one isn't.
+bool lacking(CreditsView credits) =>
+    credits.outOfCredit && credits.balanceMicro <= 0;
 
-/// An amount in sats, in the user's locale: "41,234 sats".
-String satsWords(int sats) =>
-    "${NumberFormat.decimalPattern().format(sats)} sats";
+// --- Payments --- //
+
+/// Whether `intent` opens Stripe's page: the portal, a card to save, or a
+/// payment by card. "Retry now" opens none, as the saved card pays it.
+bool opensStripe(Intent intent, CreditsView credits) => switch (intent) {
+  OpenPortalIntent() || AddCardIntent() => true,
+  PayPlanIntent(:final by) || BuyCreditsIntent(:final by) => by is CardPayWith,
+  // A saved card is picked at once; else it is saved on Stripe's page.
+  SetPlanMethodIntent(:final by) =>
+    by is CardPayWith && credits.methods.card == null,
+  RetryPlanIntent() || _ => false,
+};
+
+/// What a paid payment says: the plan's new end, a payment method saved,
+/// or what was bought.
+String paidWords(PaymentView payment, {DateTime? now}) {
+  if (payment.purpose == PaymentPurpose.topUp) {
+    return "Paid. ${payment.buys} added.";
+  }
+  if (payment.purpose == PaymentPurpose.card || payment.price == null) {
+    return "Payment method saved.";
+  }
+  return switch (payment.state) {
+    PaidPaymentState(:final paidUntil?) =>
+      "Paid. The plan is paid until "
+          "${date_format.formatDay(paidUntil * 1000, now: now)}.",
+    _ => "Paid.",
+  };
+}
+
+/// What a failed payment says, in red: what didn't go through, by which
+/// wallet or the card, then why, if said.
+({String heading, List<String> lines}) failureWords(PaymentView payment) {
+  final why = switch (payment.state) {
+    FailedPaymentState(:final why) => why,
+    _ => null,
+  };
+  return (heading: _failedHeading(payment), lines: reason(why));
+}
+
+String _failedHeading(PaymentView payment) {
+  if (payment.purpose == PaymentPurpose.card) return "The card wasn't added.";
+  final price = payment.price;
+  final what = price == null ? "Your payment" : "Your $price payment";
+  return switch ((payment.method, payment.wallet)) {
+    (PayMethod.card, _) when price != null =>
+      "Your $price card payment didn't go through.",
+    (PayMethod.card, _) => "Your card payment didn't go through.",
+    (PayMethod.wallet, final wallet?) =>
+      "$what from $wallet didn't go through.",
+    _ => "$what didn't go through.",
+  };
+}
+
+/// What shows while `payment` starts: Stripe's page opening, or else.
+String startingLine(PaymentView? payment) =>
+    payment == null || payment.method == PayMethod.card
+    ? "Opening Stripe…"
+    : "Starting…";
+
+/// While a wallet is charged: the charge, and its sats once known.
+List<String> chargingLines(PaymentView payment) => [
+  "Charging your wallet…",
+  if (payment.sats case final sats?) satsWords(sats),
+];
+
+/// A charge with no answer: it may have gone through.
+List<String> unconfirmedLines({required bool cantCheck}) => [
+  "lexe.bot didn't answer, so this charge may or may not have gone through. "
+      "Checking again never charges twice.",
+  if (cantCheck) "This stays until your credit can be read again.",
+];
+
+/// What an invoice asks for: `2,500 sats ($25)`.
+String invoiceAmount(PaymentView payment, int sats) => switch (payment.price) {
+  final price? => "${satsWords(sats)} ($price)",
+  null => satsWords(sats),
+};
+
+/// An amount in sats, in the user's locale: "41,234 sats", or "1 sat".
+String satsWords(int sats) {
+  final unit = sats == 1 ? "sat" : "sats";
+  return "${NumberFormat.decimalPattern().format(sats)} $unit";
+}
 
 /// How long is left until `expiresAt`, unix seconds, as minutes and
 /// seconds: "9:05", and "0:00" once it is past.
 String timeLeft(int expiresAt, {DateTime? now}) {
   final at = DateTime.fromMillisecondsSinceEpoch(expiresAt * 1000);
   final left = at.difference(now ?? DateTime.now());
-  final seconds = left.isNegative ? 0 : left.inSeconds;
+  final seconds = left.isNegative ? 0 : (left.inMilliseconds / 1000).ceil();
   return "${seconds ~/ 60}:${(seconds % 60).toString().padLeft(2, "0")}";
 }
 
-// --- The wallet --- //
+/// What an expired payment says: its invoice's, its charge's or its page's.
+String expiredLine(PaymentView payment) => switch (payment.method) {
+  PayMethod.invoice => "This invoice expired unpaid.",
+  PayMethod.wallet => "This charge expired unpaid.",
+  _ => "The payment page expired. Nothing was charged.",
+};
 
-/// Whether the credit page shows the wallet card: one is connected, or the
-/// card offers to connect one.
-bool showsWallet(CreditsView credits) =>
-    credits.wallet != null || offersConnect(credits);
+// --- Wallets --- //
 
-/// Whether the card offers to connect a wallet: the app takes payment,
-/// wallets are on here, and none is connected that can pay.
-bool offersConnect(CreditsView credits) =>
-    takesPayment &&
-    credits.can.connectWallet &&
-    switch (credits.wallet?.standing) {
-      null || RevokedWalletStanding() || ExpiredWalletStanding() => true,
-      _ => false,
-    };
-
-/// The NWC wallets the app offers, in the order of lexe-router's picker.
-/// Coinos and Alby Hub approve on their page, whose way back into the app
-/// needs a universal link, so the app leaves them out.
+/// The NWC wallets the app offers to connect, as lexe-router's picker
+/// orders them. Coinos and Alby Hub approve on their page, whose way back
+/// into the app needs a universal link, so the app leaves them out.
 const offeredWallets = [
   NwcWallet.albyGo,
   NwcWallet.zeus,
@@ -517,25 +990,152 @@ String nwcName(NwcWallet wallet) => switch (wallet) {
   NwcWallet.other => "Other wallet",
 };
 
-/// Under the wallets to connect: that staging can't charge Lexe's.
-String? connectHint(OfferView offer) => offer.lexeReadOnly
-    ? "A Lexe wallet connects read only here, so staging can't charge it."
-    : null;
+/// What starts a flow again: its wallet's flow, or the paste, whose wallets
+/// the user picks from, as no string is kept.
+sealed class Again {
+  const Again();
+}
 
-/// What a connect flow asks for again: the same connection, unless the flow
-/// was pasted, whose string isn't kept, or another page started it.
-Intent? connectAgain(ConnectBy by) => switch (by) {
-  LexeConnectBy() => const ConnectLexeIntent(),
-  NwcConnectBy(:final wallet?) => ConnectNwcIntent(wallet: wallet),
-  NwcConnectBy() || PastedConnectBy() => null,
-};
+/// The same flow again, by `how`.
+final class AgainFlow extends Again {
+  const AgainFlow(this.how);
+
+  final ConnectHow how;
+
+  @override
+  bool operator ==(Object other) => other is AgainFlow && other.how == this.how;
+
+  @override
+  int get hashCode => this.how.hashCode;
+}
+
+/// The paste again, empty.
+final class AgainPaste extends Again {
+  const AgainPaste();
+}
+
+/// What a flow shows in the wallet options' place.
+sealed class FlowPanel {
+  const FlowPanel();
+}
+
+/// Under way, with nothing to do.
+final class BusyFlow extends FlowPanel {
+  const BusyFlow(this.line);
+
+  final String line;
+}
+
+/// Waiting for the user's approval, until `expiresAt` (unix seconds): `link`
+/// as a QR code to scan, or a wallet's `page` to approve on, which `open`
+/// opens, as `ask` says. `grants` says what approving lets lexe.bot do.
+final class OpenFlow extends FlowPanel {
+  const OpenFlow({
+    required this.link,
+    required this.ask,
+    required this.grants,
+    required this.expiresAt,
+    required this.open,
+    required this.page,
+  });
+
+  final String link;
+  final String ask;
+  final List<String> grants;
+  final int expiresAt;
+  final String open;
+  final bool page;
+}
+
+/// Waiting for the user's approval at a web address that [pageLink]
+/// refuses, which may open another host than it reads as, so the flow
+/// neither shows nor opens it.
+final class WithheldFlow extends FlowPanel {
+  const WithheldFlow(this.line);
+
+  final String line;
+}
+
+/// Ended without a wallet; `again` starts the same flow, or the paste
+/// again; none for a flow another page started.
+final class EndedFlow extends FlowPanel {
+  const EndedFlow(this.lines, this.again);
+
+  final List<String> lines;
+  final Again? again;
+}
+
+/// The flow's panel, or null once connected, as the wallet then shows.
+FlowPanel? flowPanel(ConnectView connect, OfferView offer) {
+  EndedFlow ended(List<String> lines) =>
+      EndedFlow(lines, _connectAgain(connect.by));
+  return switch (connect.state) {
+    StartingConnectState() => const BusyFlow("Starting…"),
+    CompletingConnectState() => const BusyFlow("Finishing the connection…"),
+    OpenConnectState(:final link, :final expiresAt) => _openFlow(
+      connect.by,
+      link,
+      expiresAt,
+      offer,
+    ),
+    ConnectedConnectState() => null,
+    RejectedConnectState(:final why) => ended([
+      why ?? "Couldn't connect the wallet.",
+    ]),
+    ExpiredConnectState() => ended([
+      "The request timed out before it was approved.",
+    ]),
+    FailedConnectState(:final error) => ended([error.message]),
+  };
+}
+
+/// An open flow's panel: its words, and how its link opens.
+FlowPanel _openFlow(ConnectBy by, String link, int expiresAt, OfferView offer) {
+  final web = RegExp("^https?:", caseSensitive: false).hasMatch(link);
+  if (web && pageLink(link) == null) {
+    return const WithheldFlow(
+      "This connection's link isn't a plain web address, so this app won't "
+      "open it.",
+    );
+  }
+  final grants = by is LexeConnectBy
+      ? _lexeGrants(readOnly: offer.lexeReadOnly)
+      : _nwcGrants;
+  // A wallet with no name of its own is the user's.
+  final name = switch (by) {
+    NwcConnectBy(wallet: final wallet?) when wallet != NwcWallet.other =>
+      nwcName(wallet),
+    _ => "your wallet",
+  };
+  // An NWC wallet's web page, rather than a link for its app.
+  if (by is NwcConnectBy && web) {
+    return OpenFlow(
+      link: link,
+      ask: "Approve the connection on $name's page",
+      grants: grants,
+      expiresAt: expiresAt,
+      open: "Continue in $name",
+      page: true,
+    );
+  }
+  return OpenFlow(
+    link: link,
+    ask: "Scan with ${by is LexeConnectBy ? "the Lexe app" : name}",
+    grants: grants,
+    expiresAt: expiresAt,
+    // Its link may open another app than the one picked.
+    open: by is LexeConnectBy ? "Continue in Lexe" : "Continue in your wallet",
+    page: false,
+  );
+}
 
 /// What approving lets lexe.bot do with an NWC wallet. It says nothing of the
 /// wallet's own features, such as a budget, as those aren't ours to promise.
 const List<String> _nwcGrants = [
-  "lexe.bot can charge this wallet for your plan and any top-ups you buy",
+  "lexe.bot can charge this wallet for your plan and any extra credits you "
+      "buy",
   "You won't have to approve each payment",
-  "Nothing is charged when you approve",
+  "Nothing is charged yet",
 ];
 
 /// What approving lets lexe.bot do with a Lexe wallet, which asks for a
@@ -546,57 +1146,19 @@ List<String> _lexeGrants({required bool readOnly}) => readOnly
         "It can't charge the wallet, as this is staging",
       ]
     : const [
-        "lexe.bot can charge your Lexe wallet for your plan and any top-ups "
-            "you buy",
+        "lexe.bot can charge your Lexe wallet for your plan and any extra "
+            "credits you buy",
         "You won't have to approve each payment",
         "It can't charge more than the monthly budget you approve, fees "
             "included",
-        "Nothing is charged when you approve",
+        "Nothing is charged yet",
       ];
 
-/// A flow waiting for the user's approval: what it asks, whether the wallet
-/// approves on its `page`, which no QR code reaches, rather than by its link
-/// as one to scan; what approving lets lexe.bot do, and the label of the
-/// button that opens the link.
-typedef OpenFlow = ({String ask, bool page, List<String> grants, String open});
-
-/// An open flow's words, or null for a web address that [pageLink] refuses,
-/// which may open another host than it reads as, so the flow offers it
-/// neither way. An NWC wallet whose link is a web page approves there; any
-/// other flow's link is scanned or opened in the wallet's app. A Lexe wallet
-/// connects read only where `offer` says.
-OpenFlow? openFlow(ConnectBy by, String link, OfferView offer) {
-  final web = RegExp("^https?:", caseSensitive: false).hasMatch(link);
-  if (web && pageLink(link) == null) return null;
-  final grants = by is LexeConnectBy
-      ? _lexeGrants(readOnly: offer.lexeReadOnly)
-      : _nwcGrants;
-  final name = switch (by) {
-    NwcConnectBy(wallet: final wallet?) when wallet != NwcWallet.other =>
-      nwcName(wallet),
-    _ => "your wallet",
-  };
-  if (by is NwcConnectBy && web) {
-    return (
-      ask: "Approve the connection on $name's page",
-      page: true,
-      grants: grants,
-      open: "Open $name",
-    );
-  }
-  return (
-    ask: "Scan with ${by is NwcConnectBy ? name : "the Lexe app"}",
-    page: false,
-    grants: grants,
-    open: by is NwcConnectBy ? "Open in wallet" : "Open in Lexe",
-  );
-}
-
-/// When an open flow expires, `expiresAt` in unix seconds, as of `now`:
-/// "QR code expires in 9 minutes (at 4:19 PM)", or "This request expires
-/// in …" for one approved on the wallet's `page`.
-String expiryLine(int expiresAt, {required bool page, DateTime? now}) {
-  final at = DateTime.fromMillisecondsSinceEpoch(expiresAt * 1000);
+/// When an open flow expires, as of `now`: "QR code expires in 9 minutes
+/// (at 4:19 PM)", or "This request expires in …" for one approved on the
+/// wallet's page.
+String expiryLine(OpenFlow flow, {DateTime? now}) {
+  final at = DateTime.fromMillisecondsSinceEpoch(flow.expiresAt * 1000);
   final left = at.difference(now ?? DateTime.now());
   final minutes = (left.inMilliseconds / 60000).round();
   final wait = switch (minutes) {
@@ -604,28 +1166,58 @@ String expiryLine(int expiresAt, {required bool page, DateTime? now}) {
     1 => "1 minute",
     _ => "$minutes minutes",
   };
-  final what = page ? "This request" : "QR code";
+  final what = flow.page ? "This request" : "QR code";
   final time = date_format.formatTimeOfDay(at.hour, at.minute);
   return "$what expires in $wait (at $time)";
 }
 
-/// The connected wallet's lines under its name: what it is, unless its name
-/// says so, and since when, when its connection ends, and how it stands.
-/// Where the app takes payment, an ended connection's line asks to connect
-/// the wallet again.
-List<String> walletLines(WalletView wallet, {DateTime? now}) {
-  String day(int at) => date_format.formatDay(at * 1000, now: now);
-  final again = takesPayment ? " Connect the wallet again to pay with it." : "";
+/// What starts flow `by` again: its wallet's flow, or the paste.
+Again? _connectAgain(ConnectBy by) => switch (by) {
+  LexeConnectBy() => const AgainFlow(LexeConnectHow()),
+  NwcConnectBy(:final wallet?) => AgainFlow(NwcConnectHow(wallet: wallet)),
+  NwcConnectBy() => null,
+  PastedConnectBy() => const AgainPaste(),
+};
+
+/// How "Connect again" connects `wallet`: Lexe's flow, or its NWC wallet's
+/// by its name, numbered or not, as `Alby Go 2`, where the app offers that
+/// wallet's flow; else the paste, whose wallets the user picks from, as for
+/// a string pasted or a kind this version doesn't know.
+Again againHow(WalletView wallet) {
+  if (wallet.kind == WalletKind.lexe) return const AgainFlow(LexeConnectHow());
+  final name = wallet.name.replaceFirst(RegExp(r" \d+$"), "");
+  final nwc = offeredWallets
+      .where((nwc) => nwcName(nwc) == name && pasteHint(nwc) == null)
+      .firstOrNull;
+  return nwc == null
+      ? const AgainPaste()
+      : AgainFlow(NwcConnectHow(wallet: nwc));
+}
+
+/// The wallet's kind, unless its name says it, and when it connected:
+/// `Nostr Wallet Connect · Connected Nov 2`.
+String walletSummary(WalletView wallet, {DateTime? now}) {
   final kind = switch (wallet.kind) {
     WalletKind.lexe => "Lexe",
     WalletKind.nwc => "Nostr Wallet Connect",
     WalletKind.other => null,
   };
-  final repeats = kind?.toLowerCase() == wallet.name.toLowerCase();
-  final said = kind == null || repeats ? "" : "$kind · ";
+  final day = date_format.formatDay(wallet.connectedAt * 1000, now: now);
+  final named = kind?.toLowerCase() == wallet.name.toLowerCase();
+  return kind != null && !named ? "$kind · Connected $day" : "Connected $day";
+}
+
+/// The line on why a wallet or a payment failed, if known. The words may be
+/// the wallet's, Stripe's or the server's, so the line names none.
+List<String> reason(String? why) =>
+    why == null || why.isEmpty ? const [] : ["Reason: $why"];
+
+/// What the wallet's connection and its standing say, under its name.
+List<String> walletLines(WalletView wallet, {DateTime? now}) {
+  String day(int at) => date_format.formatDay(at * 1000, now: now);
+  final again = takesPayment ? " Connect the wallet again to pay with it." : "";
   final standing = wallet.standing;
   return [
-    "${said}Connected ${day(wallet.connectedAt)}",
     if (wallet.expiresAt case final ends?
         when standing is! ExpiredWalletStanding)
       "Its connection ends ${day(ends)}.",
@@ -633,11 +1225,11 @@ List<String> walletLines(WalletView wallet, {DateTime? now}) {
       RetryingWalletStanding(:final why, :final at) => [
         "Couldn't charge it for the plan. Trying again "
             "${date_format.formatDayAndTime(at * 1000, now: now)}.",
-        "Reason: $why",
+        ...reason(why),
       ],
       RevokedWalletStanding(:final why) => [
         "This connection was revoked, so lexe.bot can't charge it.$again",
-        if (why.isNotEmpty) "Reason: $why",
+        ...reason(why),
       ],
       ExpiredWalletStanding() => [
         switch (wallet.expiresAt) {
@@ -648,26 +1240,15 @@ List<String> walletLines(WalletView wallet, {DateTime? now}) {
       ReadOnlyWalletStanding() => const [
         "Read only: staging can't charge a Lexe wallet.",
       ],
-      ReadyWalletStanding() || UnknownWalletStanding() => const <String>[],
+      _ => const <String>[],
     },
   ];
 }
 
-/// Beside "Disconnect" while the wallet renews the plan: that the plan then
-/// ends with its paid months, or at once if they already have, unless paid
-/// another way where the app takes payment.
-String? disconnectNote(CreditsView credits, {DateTime? now}) {
-  if (credits.plan case PlanView(renewsBy: RenewsBy.wallet, :final paidUntil)) {
-    final at = paidUntil * 1000;
-    final ended = at <= (now ?? DateTime.now()).millisecondsSinceEpoch;
-    final ends = ended
-        ? "at once"
-        : "on ${date_format.formatDay(at, now: now)}";
-    final unless = takesPayment ? " unless you pay another way" : "";
-    return "The plan then ends $ends$unless.";
-  }
-  return null;
-}
+/// Under the wallets to connect: that staging can't charge Lexe's.
+String? connectHint(CreditsView credits) => credits.offer.lexeReadOnly
+    ? "A Lexe wallet connects read only here, so staging can't charge it."
+    : null;
 
 // --- On the web --- //
 
@@ -681,40 +1262,13 @@ String onWebLine(
 }) => switch ((purpose, linked)) {
   (PaymentPurpose.plan || PaymentPurpose.card, true) =>
     "The plan is ${offer.planPrice} a month on the web.",
-  (PaymentPurpose.topUp, true) => "Buy credits on the web.",
+  (PaymentPurpose.topUp, true) => "Buy extra credits on the web.",
   (PaymentPurpose.plan || PaymentPurpose.card, false) =>
     "The plan can't be bought in this app.",
-  (PaymentPurpose.topUp, false) => "Credits can't be bought in this app.",
+  (PaymentPurpose.topUp, false) => "Extra credits can't be bought in this app.",
 };
 
 // --- Stripe --- //
-
-/// The payment for `purpose`, whose panel stands in its button's place:
-/// the plan's, or the credits'.
-PaymentView? paymentFor(CreditsView credits, PaymentPurpose purpose) =>
-    credits.payment?.purpose == purpose ? credits.payment : null;
-
-/// What a paid payment says: the plan's new end, a payment method saved,
-/// or what a top-up added.
-String paidWords(PaymentView payment, {DateTime? now}) {
-  if (payment.purpose == PaymentPurpose.topUp) {
-    return "Paid. ${payment.buys} added.";
-  }
-  if (payment.price == null) return "Payment method saved.";
-  return switch (payment.state) {
-    PaidPaymentState(:final paidUntil?) =>
-      "Paid. The plan is paid until "
-          "${date_format.formatDay(paidUntil * 1000, now: now)}.",
-    _ => "Paid.",
-  };
-}
-
-/// What an expired payment says: its invoice's, its charge's or its page's.
-String expiredLine(PaymentView payment) => switch (payment.method) {
-  PayMethod.invoice => "This invoice expired unpaid.",
-  PayMethod.wallet => "This charge expired unpaid.",
-  _ => "The payment page expired. Nothing was charged.",
-};
 
 /// The link to Stripe's page: for the portal, a payment method saved
 /// alone, or a payment.
@@ -780,7 +1334,7 @@ String kindsNote(String? searchPrice) {
 /// What an entry was: `Plan`, `Cloud computer`.
 String entryLabel(CreditEntryView entry) => switch (entry.kind) {
   CreditKind.payment => "Plan",
-  CreditKind.topUp => "Top-up",
+  CreditKind.topUp => "Extra credits",
   CreditKind.adjustment => "Adjustment",
   CreditKind.compute => "Cloud computer",
   CreditKind.models => "Models",
@@ -797,8 +1351,8 @@ String entryWhen(CreditEntryView entry, {DateTime? now}) {
       : date_format.formatDayAndTime(at, now: now);
 }
 
-/// What a row says where its amount stands, beside it (what a top-up paid)
-/// and under it.
+/// What a row says where its amount stands, beside it (what extra credits
+/// bought paid) and under it.
 typedef EntryAmount = ({String amount, String? paid, String? under});
 
 EntryAmount entryAmount(CreditEntryView entry, {DateTime? now}) {
@@ -835,7 +1389,8 @@ String? _owed(CreditEntryView entry) => switch (entry.owed) {
 
 /// Where a day's charge came from, unless it was all the credits.
 String? _drawnFrom(DrawnFrom? from) => switch (from) {
-  AllowanceDrawnFrom() => "from the allowance",
-  BothDrawnFrom(:final credits) => "from the allowance, and $credits",
+  AllowanceDrawnFrom() => "from your subscription credits",
+  BothDrawnFrom(:final credits) =>
+    "from your subscription credits, and $credits",
   CreditsDrawnFrom() || null => null,
 };

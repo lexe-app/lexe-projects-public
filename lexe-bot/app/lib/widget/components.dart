@@ -1394,7 +1394,8 @@ class _WrappableLinesState extends State<WrappableLines> {
 }
 
 /// Lays `child` out as narrow as it can be without growing taller, so that
-/// the rows of a [Wrap] are of like widths, with no lone item in the last.
+/// the rows of a [Wrap], or the lines of a [Text], are of like widths, with no
+/// lone item in the last.
 class Balanced extends SingleChildRenderObjectWidget {
   const Balanced({super.key, required Widget super.child});
 

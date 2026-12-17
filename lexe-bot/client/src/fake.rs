@@ -150,10 +150,7 @@ use crate::{
         AccountState, Asking, CreditRead, Credits, Purchase, ReadyWake,
         RefusedWake,
     },
-    client::{
-        Account, Backend, Client, ConnectTo, Effect, File, Inner, Session,
-        State,
-    },
+    client::{Account, Backend, Client, Effect, File, Inner, Session, State},
     connections::{
         ConnectFlow,
         helpers::{OFFER_CONNECTION, offered},
@@ -1101,15 +1098,20 @@ impl Backend for FakeBackend {
                 Box::pin(async move { ctx.set_plan_method(request).await }),
             Effect::RemoveWallet { id } =>
                 Box::pin(async move { ctx.remove_wallet(id).await }),
-            Effect::Connect { n, nwc, to } =>
-                Box::pin(async move { ctx.connect_wallet(n, nwc, to).await }),
+            Effect::Connect { n, nwc, replaces } =>
+                Box::pin(
+                    async move { ctx.connect_wallet(n, nwc, replaces).await },
+                ),
             Effect::CompleteConnect { n, .. } =>
                 Box::pin(async move { ctx.complete_connect(n).await }),
-            Effect::PasteWallet { n, uri, wallet, to } => Box::pin(
-                async move { ctx.paste_wallet(n, uri, wallet, to).await },
-            ),
-            Effect::Disconnect =>
-                Box::pin(async move { ctx.disconnect_wallet().await }),
+            Effect::PasteWallet {
+                n,
+                uri,
+                wallet,
+                replaces,
+            } => Box::pin(async move {
+                ctx.paste_wallet(n, uri, wallet, replaces).await
+            }),
             Effect::OpenAttach { n, secret } =>
                 Box::pin(async move { ctx.open_attach(n, secret).await }),
             Effect::ApproveAttach { n, asking } =>
@@ -2606,20 +2608,12 @@ impl Ctx {
             self.lock().start_payment(&purchase, now + settles_in, now);
         let (payment, wallet) = match started {
             Ok(started) => started,
-            // The checkout of the intent before several methods sends the
-            // user to Stripe's page instead.
             Err(error) => {
                 let credits = self.lock().credits(now);
-                let checkout = matches!(purchase, Purchase::Checkout(_));
                 client.update_account(|account| {
                     let state = &mut account.state;
-                    match checkout && error == World::card_subscription() {
-                        true => state.card_subscription(n),
-                        false => {
-                            let failed = view::PaymentState::failed(error);
-                            state.show_payment(n, failed);
-                        }
-                    }
+                    let failed = view::PaymentState::failed(error);
+                    state.show_payment(n, failed);
                     self.read_credit(state, credits);
                 });
                 return;
@@ -2774,20 +2768,20 @@ impl Ctx {
     }
 
     /// Starts flow `n` as the server does, a while later, which connects a
-    /// wallet by NWC, picked as `nwc`, or else by LexeConnect, as `to`
-    /// says. Its wallet approves it a few seconds after it opens, shown or
-    /// not, or refuses it, or nobody does, as the scenario says.
+    /// wallet by NWC, picked as `nwc`, or else by LexeConnect, new or in the
+    /// place of the one it `replaces`. Its wallet approves it a few seconds
+    /// after it opens, shown or not, or refuses it, or nobody does, as the
+    /// scenario says.
     async fn connect_wallet(
         &self,
         n: u64,
         nwc: Option<NwcWallet>,
-        to: ConnectTo,
+        replaces: Option<i64>,
     ) {
         self.platform.sleep(Self::LATENCY).await;
         let Some(client) = self.client.upgrade() else {
             return;
         };
-        let replaces = self.replaced(to);
         if let Err(error) = self.lock().can_connect(replaces) {
             client.update_account(|account| {
                 let failed = ConnectState::Failed { error };
@@ -2823,23 +2817,12 @@ impl Ctx {
         if self.scenario != Scenario::WalletWaits {
             let settles = Duration::from_secs(Self::SETTLE_SECS);
             self.platform.sleep(settles).await;
-            return self.settle_connect(n, wallet, to, false);
+            return self.settle_connect(n, wallet, replaces, false);
         }
 
         let waits = |account: &mut Account| account.state.follows_connect(n);
         if let Some(end) = self.wallet_end(waits).await {
-            self.end_connect(n, end, wallet, to, false);
-        }
-    }
-
-    /// The wallet that connecting `to` replaces, by its id, if any: the
-    /// one a request naming none means, by the routes before several
-    /// wallets.
-    fn replaced(&self, to: ConnectTo) -> Option<i64> {
-        match to {
-            ConnectTo::Default =>
-                self.lock().default_wallet().map(|wallet| wallet.id),
-            ConnectTo::Wallets { replaces } => replaces,
+            self.end_connect(n, end, wallet, replaces, false);
         }
     }
 
@@ -2866,23 +2849,24 @@ impl Ctx {
         let Some(client) = self.client.upgrade() else {
             return;
         };
-        let mut to = ConnectTo::Default;
+        let mut replaces = None;
         client.update_account(|account| {
             if let Some(connecting) = &account.state.connecting {
-                to = connecting.to;
+                replaces = connecting.replaces;
             }
         });
         let wallet = (WalletKind::Nwc, Self::nwc_name(None));
-        self.settle_connect(n, wallet, to, false);
+        self.settle_connect(n, wallet, replaces, false);
     }
 
-    /// Ends flow `n`, which connects `wallet` as `to` says, as the scenario
-    /// says; `named`, the server's answer names the wallet.
+    /// Ends flow `n`, which connects `wallet`, new or in the place of the
+    /// one it `replaces`, as the scenario says; `named`, the server's answer
+    /// names the wallet.
     fn settle_connect(
         &self,
         n: u64,
         wallet: (WalletKind, &str),
-        to: ConnectTo,
+        replaces: Option<i64>,
         named: bool,
     ) {
         let end = match self.scenario {
@@ -2890,19 +2874,20 @@ impl Ctx {
             Scenario::ConnectExpires => WalletEnd::Expire,
             _ => WalletEnd::Approve,
         };
-        self.end_connect(n, end, wallet, to, named);
+        self.end_connect(n, end, wallet, replaces, named);
     }
 
-    /// Ends flow `n` as `end` says: `wallet`, its kind and name, connected
-    /// as `to` says, or refused, or nobody approved it in time. Connected,
-    /// the account is read, and the flow shows its wallet: the one the
-    /// answer names if `named`, else as the real client finds it.
+    /// Ends flow `n` as `end` says: `wallet`, its kind and name, connected,
+    /// new or in the place of the one it `replaces`, or refused, or nobody
+    /// approved it in time. Connected, the account is read, and the flow
+    /// shows its wallet: the one the answer names if `named`, else as the
+    /// real client finds it.
     fn end_connect(
         &self,
         n: u64,
         end: WalletEnd,
         (kind, name): (WalletKind, &str),
-        to: ConnectTo,
+        replaces: Option<i64>,
         named: bool,
     ) {
         let Some(client) = self.client.upgrade() else {
@@ -2915,7 +2900,6 @@ impl Ctx {
             WalletEnd::Expire => ConnectState::Expired,
             WalletEnd::Approve => ConnectState::Connected,
         };
-        let replaces = self.replaced(to);
         let connected = (ended == ConnectState::Connected).then(|| {
             let now = self.platform.now_ms() / 1000;
             let mut world = self.lock();
@@ -2937,14 +2921,15 @@ impl Ctx {
     }
 
     /// Connects, as flow `n`, the wallet whose connection string was pasted,
-    /// as `to` says, a while later, as the server does: one that isn't
-    /// `nostr+walletconnect` fails, as one that doesn't parse would.
+    /// new or in the place of the one it `replaces`, a while later, as the
+    /// server does: one that isn't `nostr+walletconnect` fails, as one that
+    /// doesn't parse would.
     async fn paste_wallet(
         &self,
         n: u64,
         uri: Secret,
         wallet: Option<NwcWallet>,
-        to: ConnectTo,
+        replaces: Option<i64>,
     ) {
         self.platform.sleep(Self::LATENCY).await;
         let Some(client) = self.client.upgrade() else {
@@ -2960,7 +2945,7 @@ impl Ctx {
             return;
         }
         let name = Self::nwc_name(wallet);
-        self.settle_connect(n, (WalletKind::Nwc, name), to, true);
+        self.settle_connect(n, (WalletKind::Nwc, name), replaces, true);
     }
 
     /// The name the server gives an NWC wallet the user picked as `wallet`,
@@ -2973,25 +2958,6 @@ impl Ctx {
             Some(NwcWallet::Primal) => "Primal",
             Some(NwcWallet::Zeus) => "Zeus",
             Some(NwcWallet::Other) | None => "relay.invalid",
-        }
-    }
-
-    /// Disconnects the wallet that a request naming none means, as the
-    /// server does, a while later.
-    async fn disconnect_wallet(&self) {
-        self.platform.sleep(Self::LATENCY).await;
-        let now = self.platform.now_ms() / 1000;
-        let credits = {
-            let mut world = self.lock();
-            if let Some(id) = world.default_wallet().map(|wallet| wallet.id) {
-                world.remove_wallet(id, now);
-            }
-            world.credits(now)
-        };
-        if let Some(client) = self.client.upgrade() {
-            client.update_account(|account| {
-                self.read_credit(&mut account.state, credits);
-            });
         }
     }
 
@@ -6117,7 +6083,6 @@ impl World {
                 wallets: wallets.map(|w| self.wallet_status(w)).collect(),
                 ..self.methods.clone()
             },
-            card_subscription: false,
         }
     }
 
@@ -6369,8 +6334,7 @@ impl World {
                 }
                 return settled;
             }
-            Purchase::Checkout(_) | Purchase::Plan(_) | Purchase::Retry(_) =>
-                (),
+            Purchase::Plan(_) | Purchase::Retry(_) => (),
         }
 
         // The plan's months, from where the last ended unless it broke or is
@@ -8202,6 +8166,7 @@ mod test {
     use super::*;
     use crate::{
         client::Updates,
+        intent::ConnectHow,
         platform::native::NativePlatform,
         secrets::{SecretChangeState, SecretUseView, SecretView},
         update::Update,
@@ -8212,11 +8177,11 @@ mod test {
             CreditKind, CreditsView, DeletionState, DepositView, DrawnFrom,
             ErrorView, HomeUpdate, HomeView, MissedView, ModelView,
             NotKeptReason, NwcWallet, OfferState, OrderStage, OrderView,
-            PayMethod, PaymentState, PaymentView, PictureView, PlanAction,
-            PlanRenewal, PlanState, PortalView, ProductView, RenewsBy,
-            RoutineView, RunView, SandboxView, ScheduleView, SearchView,
-            SendMode, SendView, SessionView, SettingsView, ToolStatus,
-            TurnOutcome, WaitingView, WalletKind, WalletStanding, WhyOut,
+            PayMethod, PayWith, PaymentState, PaymentView, PictureView,
+            PlanStanding, PortalView, ProductView, RoutineView, RunView,
+            SandboxView, ScheduleView, SearchView, SendMode, SendView,
+            SessionView, SettingsView, ToolStatus, TurnOutcome, WaitingView,
+            WalletKind, WalletStanding, WhyOut,
         },
     };
 
@@ -8423,6 +8388,14 @@ mod test {
     fn client(scenario: Scenario) -> Client {
         let platform = Arc::new(NativePlatform::new(Handle::current()));
         Client::fake(platform, scenario, true)
+    }
+
+    /// Connects a new wallet, replacing none.
+    fn connect(how: ConnectHow) -> Intent {
+        Intent::ConnectWallet {
+            how,
+            replaces: None,
+        }
     }
 
     fn sign_in(password: &str) -> Intent {
@@ -10348,35 +10321,20 @@ mod test {
         assert_eq!(ui.mirror.credits, Some(credits));
     }
 
-    /// Each plan scenario shows its plan, why nothing can be spent if it
-    /// can't, and what the user may do; and the default renews by card, with
-    /// some of the week's allowance used.
+    /// Each plan scenario shows its plan, and why nothing can be spent if it
+    /// can't; and the default renews by card, with some of the week's
+    /// subscription credits used.
     #[tokio::test(start_paused = true)]
     async fn shows_each_plan() {
         let cases = [
-            (Scenario::SignedIn, None, PlanAction::Manage, true),
-            (
-                Scenario::PlanNone,
-                Some(WhyOut::NoPlan),
-                PlanAction::Start,
-                false,
-            ),
-            (
-                Scenario::PlanUsedUp,
-                Some(WhyOut::UsedUp),
-                PlanAction::Manage,
-                true,
-            ),
-            (
-                Scenario::PlanLapsed,
-                Some(WhyOut::Ended),
-                PlanAction::ComeBack,
-                false,
-            ),
-            (Scenario::PlanCancelled, None, PlanAction::Manage, true),
-            (Scenario::PlanComped, None, PlanAction::AddCard, true),
+            (Scenario::SignedIn, None),
+            (Scenario::PlanNone, Some(WhyOut::NoPlan)),
+            (Scenario::PlanUsedUp, Some(WhyOut::UsedUp)),
+            (Scenario::PlanLapsed, Some(WhyOut::Ended)),
+            (Scenario::PlanCancelled, None),
+            (Scenario::PlanComped, None),
         ];
-        for (scenario, why_out, plan_action, top_up) in cases {
+        for (scenario, why_out) in cases {
             let client = client(scenario);
             let mut ui = Ui::new(&client);
             ui.until("the credit", |m| m.credits.is_some()).await;
@@ -10389,22 +10347,21 @@ mod test {
             });
             let message = refused.map(|error| error.message);
             assert_eq!(credits.why_out_message, message, "{scenario:?}");
-            assert_eq!(credits.can.plan, plan_action, "{scenario:?}");
-            let top_up_by = match top_up {
-                true => vec![PayMethod::Card, PayMethod::Invoice],
-                false => Vec::new(),
-            };
-            assert_eq!(credits.can.top_up_by, top_up_by, "{scenario:?}");
             assert_eq!(credits.offer.plan_price, "$25");
             assert_eq!(credits.offer.allowance, "5,000 credits");
             let Some(plan) = credits.plan else {
                 assert_eq!(scenario, Scenario::PlanNone);
                 continue;
             };
+            let active = match plan.standing {
+                PlanStanding::Active { renews, free, .. } =>
+                    Some((renews, free)),
+                _ => None,
+            };
             match scenario {
                 Scenario::SignedIn => {
-                    assert_eq!(plan.renews_by, Some(RenewsBy::Card));
-                    assert_eq!(plan.method, PayMethod::Card);
+                    assert_eq!(active, Some((true, false)));
+                    assert_eq!(credits.methods.plan, Some(PayWith::Card));
                     let allowance = plan.allowance.unwrap();
                     assert_eq!(allowance.percent_used, 40);
                     assert_eq!(allowance.left, "3,000");
@@ -10421,17 +10378,20 @@ mod test {
                     assert_eq!(over, Some("1,234 credits"));
                 }
                 Scenario::PlanLapsed => {
-                    assert_eq!(plan.state, PlanState::Lapsed);
                     assert_eq!(plan.allowance, None);
-                    let comeback = plan.comeback.unwrap();
+                    let PlanStanding::Ended { comeback, .. } = plan.standing
+                    else {
+                        panic!("Not ended: {:?}", plan.standing);
+                    };
                     assert_eq!(
                         (comeback.months, comeback.price.as_str()),
                         (2, "$50")
                     );
                 }
-                Scenario::PlanCancelled => assert_eq!(plan.renews_by, None),
+                Scenario::PlanCancelled =>
+                    assert_eq!(active, Some((false, false))),
                 Scenario::PlanComped =>
-                    assert_eq!(plan.method, PayMethod::Comp),
+                    assert_eq!(active.map(|a| a.1), Some(true)),
                 _ => unreachable!("Not a case"),
             }
         }
@@ -10465,7 +10425,7 @@ mod test {
     }
 
     /// Each wallet scenario shows the connected wallet as it stands, the
-    /// plan's renewal by it: one that can't pay leaves the switch on.
+    /// plan's pick: one that can't pay leaves the switch on.
     #[tokio::test(start_paused = true)]
     async fn shows_the_connected_wallet() {
         let cases = [
@@ -10491,13 +10451,15 @@ mod test {
             let mut ui = Ui::new(&client);
             ui.until("the credit", |m| m.credits.is_some()).await;
             let credits = ui.mirror.credits.clone().unwrap();
-            let plan = credits.plan.unwrap();
+            let methods = credits.methods;
             let Some(standing) = standing else {
-                assert_eq!(credits.wallet, None);
-                assert_eq!(plan.renews_by, Some(RenewsBy::Card));
+                assert_eq!(methods.wallets, []);
+                assert_eq!(methods.plan, Some(PayWith::Card));
                 continue;
             };
-            let wallet = credits.wallet.unwrap();
+            let [wallet] = &methods.wallets[..] else {
+                panic!("Not one wallet: {:?}", methods.wallets);
+            };
             let (kind, name) = match scenario {
                 Scenario::WalletExpired => (WalletKind::Nwc, "Alby Hub"),
                 _ => (WalletKind::Lexe, "Lexe"),
@@ -10505,18 +10467,29 @@ mod test {
             assert_eq!((wallet.kind, wallet.name.as_str()), (kind, name));
             let expires = wallet.expires_at.is_some();
             assert_eq!(expires, scenario == Scenario::WalletExpired);
-            assert_eq!(plan.method, PayMethod::Wallet);
-            // The next try's time is a few hours on, which only it says.
-            let shown = match wallet.standing {
+            let plan = credits.plan.unwrap().standing;
+            // The next try is after the months paid for ended, a few hours
+            // on, which only it says.
+            let shown = match wallet.standing.clone() {
                 WalletStanding::Retrying { why, at } => {
-                    assert!(at > plan.paid_until, "{scenario:?}");
+                    let PlanStanding::Due { due } = &plan else {
+                        panic!("{scenario:?}: {plan:?}");
+                    };
+                    assert!(at > due.since, "{scenario:?}");
                     WalletStanding::Retrying { why, at: 0 }
                 }
                 standing => standing,
             };
             assert_eq!(shown, standing, "{scenario:?}");
-            // A wallet that can't pay leaves the renewal on.
-            assert_eq!(plan.renews_by, Some(RenewsBy::Wallet), "{scenario:?}");
+            // A wallet that can't pay stays the plan's pick, its switch on.
+            let pick = Some(PayWith::Wallet { id: wallet.id });
+            assert_eq!(methods.plan, pick, "{scenario:?}");
+            let renews = match plan {
+                PlanStanding::Active { renews, .. } => renews,
+                PlanStanding::Due { .. } => true,
+                standing => panic!("{scenario:?}: {standing:?}"),
+            };
+            assert!(renews, "{scenario:?}");
         }
     }
 
@@ -10542,9 +10515,9 @@ mod test {
             let client = client(scenario);
             let mut ui = Ui::new(&client);
             ui.until("the credit", |m| m.credits.is_some()).await;
-            client.dispatch(Intent::ConnectNwc {
+            client.dispatch(connect(ConnectHow::Nwc {
                 wallet: NwcWallet::Zeus,
-            });
+            }));
             ui.until("the link", |m| {
                 matches!(
                     state(m),
@@ -10555,9 +10528,9 @@ mod test {
             .await;
             ui.until("its end", |m| state(m) == Some(ended.clone()))
                 .await;
-            let wallet = ui.mirror.credits.as_ref().unwrap().wallet.as_ref();
+            let wallets = &ui.mirror.credits.as_ref().unwrap().methods.wallets;
             let connected = ended == ConnectState::Connected;
-            assert_eq!(wallet.is_some(), connected, "{scenario:?}");
+            assert_eq!(!wallets.is_empty(), connected, "{scenario:?}");
         }
     }
 
@@ -10576,7 +10549,7 @@ mod test {
 
         // An end from before the flow opened isn't its own.
         client.end_wallet(WalletEnd::Expire);
-        client.dispatch(Intent::ConnectLexe);
+        client.dispatch(connect(ConnectHow::Lexe));
         ui.until("the link", open).await;
         tokio::time::sleep(Duration::from_secs(2 * Ctx::FLOW_SECS)).await;
         assert!(open(&ui.mirror));
@@ -10586,38 +10559,38 @@ mod test {
             matches!(state(m), Some(ConnectState::Rejected { .. }))
         })
         .await;
-        client.dispatch(Intent::ConnectLexe);
+        client.dispatch(connect(ConnectHow::Lexe));
         ui.until("the link again", open).await;
         client.end_wallet(WalletEnd::Expire);
         ui.until("its expiry", |m| state(m) == Some(ConnectState::Expired))
             .await;
-        client.dispatch(Intent::ConnectLexe);
+        client.dispatch(connect(ConnectHow::Lexe));
         ui.until("the link once more", open).await;
         client.end_wallet(WalletEnd::Approve);
         ui.until("the wallet", |m| {
-            m.credits.as_ref().is_some_and(|c| c.wallet.is_some())
+            m.credits
+                .as_ref()
+                .is_some_and(|c| !c.methods.wallets.is_empty())
         })
         .await;
     }
 
     /// A wallet's page returning completes its flow; a pasted string that
-    /// isn't NWC's fails, and one that is connects; and disconnecting ends
-    /// the wallet's renewal of the plan.
+    /// isn't NWC's fails, and one that is connects; and removing the wallet
+    /// that paid for the plan leaves it nothing to pay by.
     #[tokio::test(start_paused = true)]
-    async fn completes_pastes_and_disconnects() {
+    async fn completes_pastes_and_removes() {
         let client = client(Scenario::WalletConnected);
         let mut ui = Ui::new(&client);
-        ui.until("the wallet", |m| {
-            m.credits.as_ref().is_some_and(|c| c.wallet.is_some())
-        })
-        .await;
+        let newest =
+            |m: &Mirror| m.credits.as_ref()?.methods.wallets.last().cloned();
+        ui.until("the wallet", |m| newest(m).is_some()).await;
         let connect = |m: &Mirror| m.credits.as_ref()?.connect.clone();
-        let wallet = |m: &Mirror| m.credits.as_ref()?.wallet.clone();
 
-        client.dispatch(Intent::DisconnectWallet);
-        ui.until("disconnected", |m| wallet(m).is_none()).await;
-        let plan = ui.mirror.credits.as_ref().unwrap().plan.as_ref();
-        assert_eq!(plan.unwrap().renews_by, None);
+        let id = newest(&ui.mirror).unwrap().id;
+        client.dispatch(Intent::RemoveWallet { id });
+        ui.until("removed", |m| newest(m).is_none()).await;
+        assert_eq!(ui.mirror.credits.as_ref().unwrap().methods.plan, None);
 
         client.dispatch(Intent::WalletReturned {
             query: "flow=fake-9&pubkey=ab12&relay=wss://relay.invalid"
@@ -10629,11 +10602,13 @@ mod test {
         .await;
         let by = ConnectBy::Nwc { wallet: None };
         assert_eq!(connect(&ui.mirror).unwrap().by, by);
-        assert_eq!(wallet(&ui.mirror).unwrap().name, "relay.invalid");
+        assert_eq!(newest(&ui.mirror).unwrap().name, "relay.invalid");
 
-        let paste = |uri: &str| Intent::PasteWallet {
-            uri: Secret::new(uri.to_owned()),
-            wallet: Some(NwcWallet::Coinos),
+        let paste = |uri: &str| {
+            self::connect(ConnectHow::Pasted {
+                uri: Secret::new(uri.to_owned()),
+                wallet: Some(NwcWallet::Coinos),
+            })
         };
         client.dispatch(paste("https://wallet.invalid/"));
         ui.until("refused", |m| {
@@ -10646,7 +10621,7 @@ mod test {
             connect(m).is_some_and(|c| c.state == ConnectState::Connected)
         })
         .await;
-        assert_eq!(wallet(&ui.mirror).unwrap().name, "Coinos");
+        assert_eq!(newest(&ui.mirror).unwrap().name, "Coinos");
     }
 
     /// Without a plan, a turn ends out of credit, whatever the credit, and
@@ -10713,14 +10688,14 @@ mod test {
         ui.until("the credit", |m| m.credits.is_some()).await;
         let credits = ui.mirror.credits.as_ref().unwrap();
         assert_eq!(credits.why_out, Some(WhyOut::NoPlan));
-        assert_eq!(credits.can.plan, PlanAction::Start);
+        assert_eq!(credits.plan, None);
     }
 
     /// A checkout opens a page that resolves to nothing, and once it is
-    /// paid, the plan runs and its card renews it: for two months, as the
-    /// offer's month free follows the first, which the offer then has no
-    /// more. A top-up after it buys its credits. Each shows at the top of
-    /// the open history.
+    /// paid, the plan runs and its card pays for it and for extra credits:
+    /// for two months, as the offer's month free follows the first, which
+    /// the offer then has no more. Extra credits after it are bought. Each
+    /// shows at the top of the open history.
     #[tokio::test(start_paused = true)]
     async fn pays_for_the_plan_then_a_top_up() {
         let client = client(Scenario::CheckoutPaid);
@@ -10741,9 +10716,7 @@ mod test {
         })
         .await;
 
-        client.dispatch(Intent::PlanCheckout {
-            method: PayMethod::Card,
-        });
+        client.dispatch(Intent::PayPlan { by: PayWith::Card });
         ui.until("the page", |m| {
             payment(m).is_some_and(|p| match &p.state {
                 PaymentState::Ready { url, .. } =>
@@ -10768,22 +10741,22 @@ mod test {
         .await;
         let credits = ui.mirror.credits.clone().unwrap();
         assert_eq!(credits.why_out, None);
-        assert_eq!(credits.can.plan, PlanAction::Manage);
-        assert_eq!(
-            credits.can.top_up_by,
-            [PayMethod::Card, PayMethod::Invoice]
-        );
+        assert_eq!(credits.methods.plan, Some(PayWith::Card));
+        assert_eq!(credits.methods.top_up, Some(PayWith::Card));
         ui.until("the payment", newest(CreditKind::Payment)).await;
         // Its months run from when it was paid.
         let paid_at = ui.mirror.credit_history.as_ref().unwrap().entries[0].at;
-        let plan = credits.plan.as_ref().unwrap();
-        assert_eq!(plan.paid_until, paid_at + 2 * World::MONTH_SECS);
+        let standing = credits.plan.as_ref().unwrap().standing.clone();
+        let PlanStanding::Active { until, .. } = standing else {
+            unreachable!("Active, as paid");
+        };
+        assert_eq!(until, paid_at + 2 * World::MONTH_SECS);
         assert_eq!(credits.offer.plan_free_months, 0);
 
         client.dispatch(Intent::DismissPayment);
-        client.dispatch(Intent::TopUp {
+        client.dispatch(Intent::BuyCredits {
             cents: 2_500,
-            method: PayMethod::Card,
+            by: PayWith::Card,
         });
         let before = credits.balance_micro;
         ui.until("the top-up", |m| {
@@ -10799,23 +10772,24 @@ mod test {
         ui.until("the top-up", newest(CreditKind::TopUp)).await;
     }
 
-    /// The connected wallet pays a top-up at once. Slow, it charges a
-    /// while for the plan, then pays, and renews the plan; or it refuses,
-    /// with its words.
+    /// The connected wallet pays for extra credits at once. Slow, it
+    /// charges a while for the plan, then pays, and renews the plan; or it
+    /// refuses, with its words.
     #[tokio::test(start_paused = true)]
     async fn pays_by_the_wallet_as_each_scenario_says() {
+        let wallet = |m: &Mirror| {
+            let wallets = &m.credits.as_ref()?.methods.wallets;
+            wallets
+                .first()
+                .map(|wallet| PayWith::Wallet { id: wallet.id })
+        };
         let client = client(Scenario::WalletConnected);
         let mut ui = Ui::new(&client);
         ui.until("the credit", |m| m.credits.is_some()).await;
         let credits = ui.mirror.credits.clone().unwrap();
-        assert_eq!(
-            credits.can.top_up_by,
-            [PayMethod::Card, PayMethod::Wallet, PayMethod::Invoice]
-        );
-        client.dispatch(Intent::TopUp {
-            cents: 2_500,
-            method: PayMethod::Wallet,
-        });
+        let by = wallet(&ui.mirror).unwrap();
+        assert_eq!(credits.methods.top_up, Some(by));
+        client.dispatch(Intent::BuyCredits { cents: 2_500, by });
         ui.until("the top-up", |m| {
             let balance = m.credits.as_ref().unwrap().balance_micro;
             balance == credits.balance_micro + 25_000_000
@@ -10837,11 +10811,8 @@ mod test {
             let client = self::client(scenario);
             let mut ui = Ui::new(&client);
             ui.until("the credit", |m| m.credits.is_some()).await;
-            let can = &ui.mirror.credits.as_ref().unwrap().can;
-            assert_eq!(can.plan_by, [PayMethod::Card, PayMethod::Wallet]);
-            client.dispatch(Intent::PlanCheckout {
-                method: PayMethod::Wallet,
-            });
+            let by = wallet(&ui.mirror).unwrap();
+            client.dispatch(Intent::PayPlan { by });
             ui.until("charging", |m| {
                 payment(m).is_some_and(|p| p.state == PaymentState::Charging)
             })
@@ -10856,10 +10827,11 @@ mod test {
                 })
             })
             .await;
-            let plan = ui.mirror.credits.as_ref().unwrap().plan.clone();
-            let renews_by = plan.and_then(|plan| plan.renews_by);
-            let wallet_renews = failure.is_none().then_some(RenewsBy::Wallet);
-            assert_eq!(renews_by, wallet_renews, "{scenario:?}");
+            let plan = ui.mirror.credits.as_ref().unwrap().plan.as_ref();
+            let renews = plan.is_some_and(|plan| {
+                matches!(plan.standing, PlanStanding::Active { renews, .. } if renews)
+            });
+            assert_eq!(renews, failure.is_none(), "{scenario:?}");
         }
     }
 
@@ -10877,7 +10849,7 @@ mod test {
         let client = client(Scenario::WalletWaits);
         let mut ui = Ui::new(&client);
         ui.until("the credit", |m| m.credits.is_some()).await;
-        client.dispatch(Intent::ConnectLexe);
+        client.dispatch(connect(ConnectHow::Lexe));
         ui.until("the link", |m| {
             let connect = m.credits.as_ref().unwrap().connect.as_ref();
             connect
@@ -10885,14 +10857,14 @@ mod test {
         })
         .await;
         client.end_wallet(WalletEnd::Approve);
-        ui.until("the wallet", |m| {
-            m.credits.as_ref().unwrap().wallet.is_some()
-        })
-        .await;
+        let wallets =
+            |m: &Mirror| m.credits.as_ref().unwrap().methods.wallets.clone();
+        ui.until("the wallet", |m| !wallets(m).is_empty()).await;
 
         // The plan, charged to the wallet: refused, then paid.
-        let plan = Intent::PlanCheckout {
-            method: PayMethod::Wallet,
+        let id = wallets(&ui.mirror)[0].id;
+        let plan = Intent::PayPlan {
+            by: PayWith::Wallet { id },
         };
         client.dispatch(plan.clone());
         ui.until("the charge", charging).await;
@@ -10908,10 +10880,10 @@ mod test {
         client.end_wallet(WalletEnd::Approve);
         ui.until("the plan", paid).await;
 
-        // A top-up by invoice: expired, then paid.
-        let top_up = Intent::TopUp {
+        // Extra credits by invoice: expired, then paid.
+        let top_up = Intent::BuyCredits {
             cents: 2_500,
-            method: PayMethod::Invoice,
+            by: PayWith::Invoice,
         };
         client.dispatch(top_up.clone());
         ui.until("the invoice", invoice).await;
@@ -10940,10 +10912,10 @@ mod test {
             let mut ui = Ui::new(&client);
             ui.until("the credit", |m| m.credits.is_some()).await;
             let credits = ui.mirror.credits.clone().unwrap();
-            assert!(credits.can.top_up_by.contains(&PayMethod::Invoice));
-            client.dispatch(Intent::TopUp {
+            assert!(credits.can.invoice);
+            client.dispatch(Intent::BuyCredits {
                 cents: 2_500,
-                method: PayMethod::Invoice,
+                by: PayWith::Invoice,
             });
             ui.until("the invoice", |m| {
                 payment(m).is_some_and(|p| {
@@ -10998,9 +10970,7 @@ mod test {
             })
             .await;
 
-            client.dispatch(Intent::PlanCheckout {
-                method: PayMethod::Card,
-            });
+            client.dispatch(Intent::PayPlan { by: PayWith::Card });
             ui.until("woken", |m| matches!(cloud(m), HomeState::Waking { .. }))
                 .await;
         }
@@ -11018,7 +10988,7 @@ mod test {
         ui.until("the credit", |m| m.credits.is_some()).await;
         let credits = ui.mirror.credits.as_ref().unwrap();
         assert!(credits.out_of_credit);
-        assert_eq!(credits.can.plan, PlanAction::Start);
+        assert_eq!(credits.plan, None);
         let cloud = |m: &Mirror| {
             let cloud = m.homes.iter().find(|h| h.kind == HomeKind::Cloud);
             cloud.unwrap().state.clone()
@@ -11031,9 +11001,7 @@ mod test {
         assert!(woke.await.is_err(), "Focus woke it");
         assert_eq!(cloud(&ui.mirror), HomeState::Asleep);
 
-        client.dispatch(Intent::PlanCheckout {
-            method: PayMethod::Card,
-        });
+        client.dispatch(Intent::PayPlan { by: PayWith::Card });
         ui.until("woken", waking).await;
         assert!(!ui.mirror.credits.as_ref().unwrap().out_of_credit);
     }
@@ -11067,9 +11035,7 @@ mod test {
         let laptop = home(&ui.mirror, HomeKind::Machine).id;
         client.dispatch(Intent::SelectHome { home: laptop });
         client.dispatch(Intent::OpenChat { chat: None });
-        client.dispatch(Intent::PlanCheckout {
-            method: PayMethod::Card,
-        });
+        client.dispatch(Intent::PayPlan { by: PayWith::Card });
         ui.until("woken", |m| {
             matches!(home(m, HomeKind::Cloud).state, HomeState::Waking { .. })
         })
@@ -11100,9 +11066,7 @@ mod test {
             let client = client(scenario);
             let mut ui = Ui::new(&client);
             ui.until("the credit", |m| m.credits.is_some()).await;
-            client.dispatch(Intent::PlanCheckout {
-                method: PayMethod::Card,
-            });
+            client.dispatch(Intent::PayPlan { by: PayWith::Card });
             ui.until("the page", |m| {
                 payment(m).is_some_and(|p| {
                     matches!(p.state, PaymentState::Ready { .. })
@@ -11121,25 +11085,12 @@ mod test {
         }
     }
 
-    /// With the plan's card saved, a checkout is refused in favor of the
-    /// Customer Portal, whose page resolves to nothing.
+    /// The Customer Portal's page resolves to nothing.
     #[tokio::test(start_paused = true)]
     async fn opens_the_portal() {
         let client = client(Scenario::SignedIn);
         let mut ui = Ui::new(&client);
         ui.until("the credit", |m| m.credits.is_some()).await;
-
-        client.dispatch(Intent::PlanCheckout {
-            method: PayMethod::Card,
-        });
-        let words = ErrorView::card_subscription().message;
-        ui.until("refused", |m| {
-            payment(m).is_some_and(|p| match &p.state {
-                PaymentState::Failed { error, .. } => error.message == words,
-                _ => false,
-            })
-        })
-        .await;
 
         client.dispatch(Intent::OpenPortal);
         let url = Ctx::PORTAL_URL.to_owned();
@@ -11151,37 +11102,38 @@ mod test {
 
     /// A renewing plan's renewal stops and resumes by its card. In
     /// `resume_refused`, resuming is refused as nothing can renew the plan,
-    /// which then shows no renewal control.
+    /// which then has nothing to pay by.
     #[tokio::test(start_paused = true)]
     async fn stops_and_resumes_the_renewal() {
-        let renewal = |m: &Mirror| {
-            let credits = m.credits.as_ref()?;
-            credits.plan.as_ref().and_then(|plan| plan.renewal)
+        let renews = |m: &Mirror| {
+            let plan = m.credits.as_ref()?.plan.as_ref()?;
+            match plan.standing {
+                PlanStanding::Active { renews, .. } => Some(renews),
+                _ => None,
+            }
         };
-
-        let (renews, ends) =
-            (Some(PlanRenewal::Renews), Some(PlanRenewal::Ends));
+        let pays = |m: &Mirror| m.credits.as_ref().unwrap().methods.plan;
 
         let renewing = client(Scenario::SignedIn);
         let mut ui = Ui::new(&renewing);
-        ui.until("the credit", |m| renewal(m) == renews).await;
+        ui.until("the credit", |m| renews(m) == Some(true)).await;
         renewing.dispatch(Intent::SetRenewal { renews: false });
-        ui.until("stopped", |m| renewal(m) == ends).await;
+        ui.until("stopped", |m| renews(m) == Some(false)).await;
         renewing.dispatch(Intent::SetRenewal { renews: true });
-        ui.until("resumed", |m| renewal(m) == renews).await;
-        let plan = ui.mirror.credits.as_ref().unwrap().plan.as_ref().unwrap();
-        assert_eq!(plan.renews_by, Some(RenewsBy::Card));
+        ui.until("resumed", |m| renews(m) == Some(true)).await;
+        assert_eq!(pays(&ui.mirror), Some(PayWith::Card));
         assert!(ui.errors.is_empty(), "{:?}", ui.errors);
 
         let refused = client(Scenario::ResumeRefused);
         let mut ui = Ui::new(&refused);
-        ui.until("the credit", |m| renewal(m) == ends).await;
+        ui.until("the credit", |m| renews(m) == Some(false)).await;
         refused.dispatch(Intent::SetRenewal { renews: true });
         tokio::time::sleep(Ctx::LATENCY * 2).await;
         ui.drain();
         let kinds = ui.errors.iter().map(|e| e.kind).collect::<Vec<_>>();
         assert_eq!(kinds, [ErrorKind::NothingToResume]);
-        assert_eq!(renewal(&ui.mirror), None);
+        assert_eq!(renews(&ui.mirror), Some(false));
+        assert_eq!(pays(&ui.mirror), None);
     }
 
     /// A routine's run that stopped for an approval while its home sleeps

@@ -5,18 +5,18 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart' as rs;
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
         AccountDeletion,
+        ActivePlanStanding,
         CreditsView,
         DeletingAccountDeletion,
         DisconnectingAccountDeletion,
         HomeKind,
         HomeView,
         NoComputerHomeState,
-        PlanState,
         ReadySessionView,
         RefusedAccountDeletion,
-        RenewsBy,
         StretchingAccountDeletion;
 import 'package:flutter/material.dart';
+import 'package:lexe_bot/credits.dart' show planPayer, renews;
 import 'package:lexe_bot/date_format.dart' as date_format;
 import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/style.dart' show Fonts, LxColors, LxPalette, Space;
@@ -35,7 +35,7 @@ List<String> deletedLines(
   CreditsView? credits, {
   DateTime? now,
 }) {
-  final plan = credits?.plan;
+  final wallets = credits?.methods.wallets.length ?? 0;
   return [
     "Your chats and routines, on every device.",
     if (homes.any(
@@ -47,14 +47,19 @@ List<String> deletedLines(
       "lexe.bot on your own computers stops working. Their files stay.",
     if (credits != null && credits.balanceMicro > 0)
       "Your balance of ${credits.balance}. It is not refunded.",
-    if (plan != null && plan.state == PlanState.active)
+    if (credits?.plan?.standing case ActivePlanStanding(:final until))
       "The rest of your plan, paid until "
-          "${date_format.formatDay(plan.paidUntil * 1000, now: now)}. It is "
-          "not refunded.",
-    if (plan?.renewsBy == RenewsBy.card)
-      "Your saved payment method, and the plan's renewal.",
-    if (credits?.wallet != null)
+          "${date_format.formatDay(until * 1000, now: now)}. It is not "
+          "refunded.",
+    if (credits != null && credits.methods.card != null)
+      renews(credits) && planPayer(credits)?.key == "card"
+          ? "Your saved payment method, and the plan's renewal."
+          : "Your saved payment method.",
+    if (wallets == 1)
       "lexe.bot's connection to your wallet. Revoke it in your wallet too.",
+    if (wallets > 1)
+      "lexe.bot's connections to your wallets. Revoke them in your wallets "
+          "too.",
   ];
 }
 

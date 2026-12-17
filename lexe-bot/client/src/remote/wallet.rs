@@ -13,7 +13,6 @@ use lexe_bot_core::api::{
 };
 
 use crate::{
-    client::ConnectTo,
     intent::Secret,
     remote::{Ctx, TaskError, http::ApiError},
     view::{ConnectState, ErrorKind, ErrorView},
@@ -38,27 +37,26 @@ impl Ctx {
     };
 
     /// Starts flow `n`, which connects a wallet by NWC, picked as `nwc`, or
-    /// else by LexeConnect, as `to` says; then reads it until it ends.
+    /// else by LexeConnect, new or in the place of the one it `replaces`;
+    /// then reads it until it ends.
     pub(super) async fn connect_wallet(
         &self,
         n: u64,
         nwc: Option<NwcWallet>,
-        to: ConnectTo,
+        replaces: Option<i64>,
     ) {
         let started = async {
             let token = self.token().await?;
-            let wallets = helpers::wallets(to);
-            let replaces = to.replaces();
             let started = match nwc {
                 Some(wallet) => {
                     let request = NwcStartRequest { wallet, replaces };
-                    let path = format!("{wallets}/nwc/start");
-                    self.bot.post(&path, &request, Some(&token)).await?
+                    let path = "/wallets/nwc/start";
+                    self.bot.post(path, &request, Some(&token)).await?
                 }
                 None => {
                     let request = LexeStartRequest { replaces };
-                    let path = format!("{wallets}/lexe/start");
-                    self.bot.post(&path, &request, Some(&token)).await?
+                    let path = "/wallets/lexe/start";
+                    self.bot.post(path, &request, Some(&token)).await?
                 }
             };
             Ok::<ConnectStarted, TaskError>(started)
@@ -181,25 +179,24 @@ impl Ctx {
     }
 
     /// Connects, as flow `n`, the wallet whose connection string the user
-    /// pasted, `uri`, from `wallet` if they said, as `to` says; then reads
-    /// the account for it. A failure shows the server's words, which never
-    /// echo the string.
+    /// pasted, `uri`, from `wallet` if they said, new or in the place of the
+    /// one it `replaces`; then reads the account for it. A failure shows the
+    /// server's words, which never echo the string.
     pub(super) async fn paste_wallet(
         &self,
         n: u64,
         uri: Secret,
         wallet: Option<NwcWallet>,
-        to: ConnectTo,
+        replaces: Option<i64>,
     ) {
         let pasted = async {
             let token = self.token().await?;
-            let path = format!("{}/nwc", helpers::wallets(to));
             let request = NwcPasteRequest {
                 uri: uri.expose().to_owned(),
                 wallet,
-                replaces: to.replaces(),
+                replaces,
             };
-            let wallet = self.bot.post(&path, &request, Some(&token));
+            let wallet = self.bot.post("/wallets/nwc", &request, Some(&token));
             Ok::<WalletStatus, TaskError>(wallet.await?)
         };
         match pasted.await {
@@ -223,24 +220,6 @@ impl Ctx {
         self.update_account(|account| account.state.connect_ended(n, state));
     }
 
-    /// Disconnects the wallet, then reads the account without it. A wallet
-    /// already gone, as another device's disconnect makes it, is no error.
-    pub(super) async fn disconnect_wallet(&self) {
-        let deleted = async {
-            let token = self.token().await?;
-            let deleted = self.bot.delete::<Empty>("/wallet", Some(&token));
-            Ok::<_, TaskError>(deleted.await?)
-        };
-        match deleted.await {
-            Ok(Empty {}) => (),
-            Err(TaskError::Api(e))
-                if e.bot_kind() == Some(BotErrorKind::NotFound) =>
-                (),
-            Err(e) => self.error(e),
-        }
-        let _ = self.read_bot_account().await;
-    }
-
     /// Removes the wallet whose id is `id`, a change. One already gone, as
     /// another device's removal makes it, is no error.
     pub(super) async fn remove_wallet(&self, id: i64) {
@@ -257,17 +236,5 @@ impl Ctx {
             removed => removed,
         };
         self.change_made(removed).await;
-    }
-}
-
-mod helpers {
-    use crate::client::ConnectTo;
-
-    /// Where the routes that connect a wallet `to` are.
-    pub(super) fn wallets(to: ConnectTo) -> &'static str {
-        match to {
-            ConnectTo::Default => "/wallet",
-            ConnectTo::Wallets { .. } => "/wallets",
-        }
     }
 }

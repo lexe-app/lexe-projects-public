@@ -28,13 +28,9 @@ export function creditsView(
     why_out,
     why_out_message: why_out && `Out: ${why_out}.`,
     plan: null,
-    wallet: null,
     methods: { card: null, wallets: [], plan: null, top_up: null },
     connect: null,
     can: {
-      plan: why_out === "lapsed" ? "come_back" : "start",
-      plan_by: ["card"],
-      top_up_by: [],
       connect_wallet: false,
       add_card: true,
       invoice: false,
@@ -60,19 +56,9 @@ export function creditsView(
   };
 }
 
-/** A plan that stands as `standing`, its old fields as an active one's. */
+/** A plan that stands as `standing`. */
 export function planView(standing: PlanStanding): PlanView {
-  return {
-    name: "lexe.bot",
-    state: "active",
-    paid_until: 0,
-    renews_by: null,
-    renewal: null,
-    method: "card",
-    allowance: null,
-    comeback: null,
-    standing,
-  };
+  return { name: "lexe.bot", allowance: null, standing };
 }
 
 /** A plan paid for until `until`, which renews, but as `change` says. */

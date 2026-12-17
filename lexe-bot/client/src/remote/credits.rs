@@ -181,7 +181,6 @@ impl From<KeptCredit> for Credits {
             offer: kept.offer,
             wallet: kept.wallet,
             methods: kept.methods,
-            card_subscription: false,
         }
     }
 }
