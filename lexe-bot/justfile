@@ -26,7 +26,7 @@ cargo-clippy *args:
     cargo clippy {{ crates }} --all-targets {{ args }} -- --deny=warnings
 
 cargo-doc *args:
-    RUSTDOCFLAGS="${RUSTDOCFLAGS:--D warnings}" cargo doc {{ crates }} --document-private-items {{ args }}
+    RUSTDOCFLAGS="${RUSTDOCFLAGS:--D warnings}" cargo doc {{ crates }} --no-deps --document-private-items {{ args }}
 
 cargo-fmt:
     rustup run nightly-2025-10-16 cargo fmt {{ crates }}
