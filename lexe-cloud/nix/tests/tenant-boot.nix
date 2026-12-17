@@ -6,7 +6,8 @@
 # running container by a unit sandboxed as hostd is. Checks that the
 # machine is `desktop` in every slot, that nothing needing the home runs
 # before it arrives, that the start leaves the slot's routing in place and
-# what the container serves listening, that the home keeps the agent's files
+# what the container serves listening, VNC's port by one rule, again once
+# the container's firewall restarts, that the home keeps the agent's files
 # as uid 1000 on disk in another slot too, that a notification shows on
 # its desktop, that Brave, opened in it, quits cleanly at the stop
 # although it runs outside the desktop's unit, and shows its page again
@@ -373,6 +374,11 @@ in
                 )
 
 
+    # How many rules of the container's firewall open VNC's port.
+    def vnc_rules(slot):
+        return host.succeed(f"{slot.run} iptables -S nixos-fw").count("--dport 5901")
+
+
     # Brave left its profile lock as it quit, a link naming this machine,
     # `desktop`, and its process. Points it at another machine, as in a
     # home from when each desktop was named after its slot.
@@ -414,6 +420,8 @@ in
             host.fail(f"{run} systemctl is-active --quiet {waiting}")
         host.fail(f"{run} mountpoint -q /home/agent")
         host.succeed(f"{run} touch /home/agent/before")
+        # Nor is VNC's port open: the firewall started without the desktop.
+        assert vnc_rules(slot) == 0
 
         slot.open(n, "home")
         home = slot.home
@@ -446,6 +454,7 @@ in
             f"ip route show {slot.address} | grep -q ve-{slot.name}",
             f"tc qdisc show dev ve-{slot.name} | grep -q cake",
         )
+        assert vnc_rules(slot) == 1
 
         # The desktop's start varies most from boot to boot.
         desktop = dict(
@@ -498,6 +507,14 @@ in
         wait_for_window(slot, "--class xfce4-notifyd", 30)
         journal = host.succeed(f"{slot.run} journalctl -b --no-pager")
         assert "cannot open display" not in journal
+
+
+    # The container's firewall, restarted while the desktop runs, rebuilds
+    # its rules and opens VNC's port again, by one rule.
+    def restart_firewall(slot):
+        host.succeed(f"{slot.run} systemctl restart firewall.service")
+        host.succeed(f"timeout 30 ${waitPorts} {slot.address} 5901")
+        assert vnc_rules(slot) == 1
 
 
     # Brave, opened as a user opens it, by the keyboard's web key, which
@@ -730,14 +747,19 @@ in
     slot1 = Slot("slot1", "10.231.2.2")
     slot2 = Slot("slot2", "10.231.3.2")
 
-    with subtest("a container boots on new volumes, and stops with its xfconfd stopped first"):
+    with subtest("a container boots on new volumes"):
         boot(1, slot1)
         notify(slot1)
         open_brave(slot1)
         open_page(slot1)
+
+    with subtest("its VNC port answers again once its firewall restarts"):
+        restart_firewall(slot1)
+
+    with subtest("it stops with its xfconfd stopped first"):
         sleep(1, slot1, xfconfd_stopped=True)
 
-    with subtest("and again on the same ones, Brave's lock naming another machine"):
+    with subtest("it boots again on the same volumes, Brave's lock naming another machine"):
         boot(2, slot1, brave_elsewhere=True)
         brave_quit(slot1)
         brave_restored(slot1)

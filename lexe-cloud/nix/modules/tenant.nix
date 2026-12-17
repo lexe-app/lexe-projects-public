@@ -234,6 +234,13 @@ in
     audioPort
     browserPort
   ];
+  # The firewall's start, as at a restart of its unit, rebuilds its chain
+  # without VNC's rule: it puts the rule back while the desktop runs.
+  networking.firewall.extraCommands = ''
+    if ${lib.getExe' config.systemd.package "systemctl"} is-active --quiet lexe-cloud-desktop.service; then
+      ${iptables} -I ${vncRule}
+    fi
+  '';
 
   services.xserver.desktopManager.xfce = {
     enable = true;
