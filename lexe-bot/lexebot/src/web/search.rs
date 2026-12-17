@@ -248,6 +248,10 @@ impl Tool for WebSearch {
         None
     }
 
+    fn max_per_response(&self) -> Option<usize> {
+        Some(1)
+    }
+
     async fn run(
         &self,
         input: Value,

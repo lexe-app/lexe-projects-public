@@ -5,9 +5,14 @@
 //! promise one. What the web says reaches the model only framed
 //! ([`untrusted`]).
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use async_trait::async_trait;
+use jiff::Timestamp;
 use lexe_bot_agent::{
     computer::{ComputerError, Exec, ExecEvent, ExecStream, ExitStatus},
     tools::{Tool, ToolContext, ToolError, truncate},
@@ -16,6 +21,7 @@ use lexe_bot_core::log::{Gate, Mode};
 use reqwest::{StatusCode, Url};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
+use tokio::time::Instant;
 
 use crate::{html, untrusted};
 
@@ -30,7 +36,7 @@ pub fn tools(
     browser: bool,
 ) -> Vec<Arc<dyn Tool>> {
     let search = search.map(|search| Arc::new(search) as Arc<dyn Tool>);
-    let read_page = Arc::new(ReadPage { browser }) as Arc<dyn Tool>;
+    let read_page = Arc::new(ReadPage::new(browser)) as Arc<dyn Tool>;
     search.into_iter().chain([read_page]).collect()
 }
 
@@ -38,12 +44,27 @@ pub fn tools(
 /// it once.
 const GUIDELINES: &[&str] = &[untrusted::GUIDELINE];
 
+/// The most bytes of a page's lines that one call of `read_page` or
+/// `browser_read` answers. Every response sends the model its whole context
+/// again, so a few reads should take little of it.
+pub(crate) const MAX_READ_BYTES: usize = 24 << 10;
+
 /// Reads a web page, which curl fetches on the computer, as text.
 #[derive(Default)]
 pub(crate) struct ReadPage {
     /// Whether the home has `browser_open`, which runs the JavaScript that
     /// `read_page` doesn't.
     browser: bool,
+    /// The hosts that answered 429 Too Many Requests in the last
+    /// [`Self::LEAVE_FOR`], each with when it did, by [`Self::site`].
+    refusals: Mutex<HashMap<String, Refusal>>,
+}
+
+/// When a host answered `read_page` 429 Too Many Requests.
+struct Refusal {
+    at: Timestamp,
+    /// When `read_page` reads it again.
+    until: Instant,
 }
 
 #[derive(Deserialize)]
@@ -56,6 +77,9 @@ struct ReadInput {
 impl ReadPage {
     /// The most of a page read, in bytes.
     const MAX_PAGE: usize = 4 << 20;
+    /// How long a host that answered 429 Too Many Requests is left, as a
+    /// read of it again soon would get the same.
+    const LEAVE_FOR: Duration = Duration::from_secs(10 * 60);
     /// The most of curl's standard error read, in bytes: its error, then
     /// the fetch's facts.
     const MAX_STDERR: usize = 32 << 10;
@@ -87,6 +111,14 @@ impl ReadPage {
                           can download this, with `curl -LO <url>`, for a \
                           program there to read.";
 
+    /// A tool for a home that has the browser's tools if `browser`.
+    pub(crate) fn new(browser: bool) -> Self {
+        Self {
+            browser,
+            ..Self::default()
+        }
+    }
+
     async fn read(
         &self,
         input: Value,
@@ -101,6 +133,10 @@ impl ReadPage {
                 let why = "read_page reads only http and https addresses";
                 ToolError::Failed(why.to_owned())
             })?;
+        let host = url.host_str().unwrap_or_default();
+        if let Some(why) = self.refused(host) {
+            return Err(ToolError::Failed(why));
+        }
 
         let computer = cx.computer().await?;
         let curl = Curl {
@@ -122,6 +158,14 @@ impl ReadPage {
         let fetched = Fetched::read(stream, Self::MAX_PAGE)
             .await
             .map_err(ToolError::Failed)?;
+        // A host that answers 429 Too Many Requests is left for a while, as
+        // is the host asked for, if a redirect led from it.
+        if let Err(Unanswered::Refused(429)) = fetched.answered() {
+            let answered = fetched.facts.as_ref().map(|facts| &facts.url);
+            let answered = answered.and_then(|url| Url::parse(url).ok());
+            let answered = answered.as_ref().and_then(Url::host_str);
+            self.refuse([Some(host), answered].into_iter().flatten());
+        }
         let no_text = match self.browser {
             true => Self::NO_TEXT_BROWSER,
             false => Self::NO_TEXT,
@@ -129,6 +173,38 @@ impl ReadPage {
         fetched
             .page(&url, input.from, no_text)
             .map_err(ToolError::Failed)
+    }
+
+    /// Why `host` isn't read, if it answered 429 Too Many Requests in the
+    /// last [`Self::LEAVE_FOR`]. The hosts that answered before that are
+    /// forgotten.
+    fn refused(&self, host: &str) -> Option<String> {
+        let mut refusals = self.refusals.lock().unwrap();
+        let now = Instant::now();
+        refusals.retain(|_, refusal| refusal.until > now);
+        let at = refusals.get(Self::site(host))?.at.strftime("%H:%M:%S UTC");
+        let minutes = Self::LEAVE_FOR.as_secs() / 60;
+        Some(format!(
+            "Not read: {host} answered Too Many Requests at {at}, so \
+             read_page leaves it for {minutes} minutes. Use another site."
+        ))
+    }
+
+    /// Leaves `hosts`, which answered 429 Too Many Requests just now, for
+    /// [`Self::LEAVE_FOR`].
+    fn refuse<'a>(&self, hosts: impl Iterator<Item = &'a str>) {
+        let mut refusals = self.refusals.lock().unwrap();
+        let at = Timestamp::now();
+        let until = Instant::now() + Self::LEAVE_FOR;
+        for host in hosts {
+            refusals.insert(Self::site(host).to_owned(), Refusal { at, until });
+        }
+    }
+
+    /// `host` without one leading `www.`, so that a site's host with it and
+    /// without it are left together.
+    fn site(host: &str) -> &str {
+        host.strip_prefix("www.").unwrap_or(host)
     }
 }
 
@@ -197,7 +273,7 @@ impl Tool for ReadPage {
         "Read a web page as text, by its http or https address: its address \
          after any redirects, its title, the address of the picture it \
          declares its own if it declares one, and its text, each link \
-         followed by its address. Output is truncated to 2000 lines or 50KB \
+         followed by its address. Output is truncated to 2000 lines or 24KB \
          (whichever is hit first); continue with from. A PDF, an image or \
          another file isn't read: the tool says what it is."
     }
@@ -235,6 +311,10 @@ impl Tool for ReadPage {
 
     fn runs_programs(&self) -> bool {
         true
+    }
+
+    fn max_per_response(&self) -> Option<usize> {
+        Some(3)
     }
 
     async fn run(
@@ -540,13 +620,12 @@ mod helpers {
         // What follows the first `start` lines.
         let rest = text.splitn(start + 1, '\n').last().unwrap_or_default();
 
-        let kept =
-            truncate::head(rest, truncate::MAX_LINES, truncate::MAX_BYTES);
+        let kept = truncate::head(rest, truncate::MAX_LINES, MAX_READ_BYTES);
         let (content, shown) = match kept.first_line_exceeds_limit {
             false => (kept.content, kept.output_lines),
             // One long line: its start, which ends between characters.
             true => {
-                let mut end = truncate::MAX_BYTES;
+                let mut end = MAX_READ_BYTES;
                 while !rest.is_char_boundary(end) {
                     end -= 1;
                 }

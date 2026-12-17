@@ -406,7 +406,7 @@ async fn a_page_reads_as_text_with_its_title_and_links() {
     // A home with the browser points to it.
     let computer = Answer::page("text/html", app).computer();
     let input = json!({ "url": URL });
-    let read = run(&ReadPage { browser: true }, &computer, input).await;
+    let read = run(&ReadPage::new(true), &computer, input).await;
     assert_eq!(read.unwrap()["empty"], ReadPage::NO_TEXT_BROWSER);
 }
 
@@ -439,6 +439,33 @@ async fn a_long_page_reads_on_from_a_line() {
 
     let beyond = read(Some(3001)).await.unwrap_err();
     assert_eq!(beyond, "The page's text has 3000 lines");
+}
+
+/// A read answers at most [`MAX_READ_BYTES`] of a page's lines, and the
+/// start of a line longer than that.
+#[tokio::test]
+async fn a_read_answers_at_most_its_bytes() {
+    let read = async |text: String| {
+        let answer = Answer::page("text/plain", text);
+        answer.read(json!({ "url": URL })).await.unwrap()
+    };
+
+    let line = "Quokkas smile at visitors on the island.".repeat(3);
+    let first = read(vec![line.as_str(); 1000].join("\n")).await;
+    let shown = first["text"]["untrusted"].as_str().unwrap();
+    let bytes = shown.len();
+    assert!(bytes <= MAX_READ_BYTES, "{bytes}");
+    // Another line would have passed the bound.
+    assert!(bytes + 1 + line.len() > MAX_READ_BYTES, "{bytes}");
+    let count = shown.split('\n').count();
+    assert_eq!(first["lines"], format!("1-{count} of 1000"));
+    let next = count + 1;
+    assert_eq!(first["more"], format!("Use from={next} to read on."));
+
+    let long = "q".repeat(MAX_READ_BYTES + 100);
+    let first = read(format!("{long}\nThe end")).await;
+    assert_eq!(first["text"]["untrusted"], long[..MAX_READ_BYTES]);
+    assert_eq!(first["lines"], "1-1 of 2");
 }
 
 /// A redirected page says where it ended up and after how many redirects,
@@ -557,6 +584,77 @@ async fn a_failed_fetch_says_why() {
     }
 }
 
+/// A host that answered 429 Too Many Requests, and the host a redirect led
+/// to it from, aren't fetched for [`ReadPage::LEAVE_FOR`], and a read of
+/// either says when it answered. Other hosts are read meanwhile, and these
+/// once the time is up.
+#[tokio::test(start_paused = true)]
+async fn a_host_that_answered_429_is_left_for_a_while() {
+    let read_page = ReadPage::default();
+    let busy = Answer {
+        code: 429,
+        url: "https://example.org/busy",
+        ..Answer::page("text/html", "")
+    }
+    .computer();
+    let read = run(&read_page, &busy, json!({ "url": URL })).await;
+    assert_eq!(read.unwrap_err(), "The site answered 429 Too Many Requests");
+
+    let refused = [
+        (URL, "example.com"),
+        ("https://example.org/other", "example.org"),
+    ];
+    for (url, host) in refused {
+        let why = run(&read_page, &busy, json!({ "url": url })).await;
+        let why = why.unwrap_err();
+        let start = format!("Not read: {host} answered Too Many Requests at ");
+        let end = " UTC, so read_page leaves it for 10 minutes. Use another \
+                   site.";
+        let at = why.strip_prefix(&start).and_then(|at| at.strip_suffix(end));
+        let at = at.unwrap_or_else(|| panic!("{why}"));
+        assert!(jiff::civil::Time::strptime("%H:%M:%S", at).is_ok(), "{at}");
+    }
+    assert_eq!(busy.execs().len(), 1);
+
+    let read = async |url: &'static str| {
+        let fine = Answer {
+            url,
+            ..Answer::page("text/html", "<p>Hi</p>")
+        };
+        run(&read_page, &fine.computer(), json!({ "url": url })).await
+    };
+    assert!(read("https://example.net/quokkas").await.is_ok());
+    tokio::time::advance(ReadPage::LEAVE_FOR - Duration::from_secs(1)).await;
+    assert!(read(URL).await.is_err());
+    tokio::time::advance(Duration::from_secs(1)).await;
+    assert!(read(URL).await.is_ok());
+}
+
+/// A 429 from a site's host with a leading `www.` leaves its host without
+/// one too, and the other way round.
+#[tokio::test]
+async fn a_hosts_www_form_is_left_with_it() {
+    let www = "https://www.example.com/quokkas";
+    for (answered, asked, host) in
+        [(www, URL, "example.com"), (URL, www, "www.example.com")]
+    {
+        let read_page = ReadPage::default();
+        let busy = Answer {
+            code: 429,
+            url: answered,
+            ..Answer::page("text/html", "")
+        }
+        .computer();
+        let read = run(&read_page, &busy, json!({ "url": answered })).await;
+        assert!(read.is_err());
+        let why = run(&read_page, &busy, json!({ "url": asked })).await;
+        let why = why.unwrap_err();
+        let start = format!("Not read: {host} answered Too Many Requests at ");
+        assert!(why.starts_with(&start), "{why}");
+        assert_eq!(busy.execs().len(), 1);
+    }
+}
+
 /// A fetch whose events end without curl's exit, as its runner failed,
 /// says so.
 #[tokio::test]
@@ -623,6 +721,14 @@ async fn neither_tool_asks() {
             assert_eq!(tool.gate(mode, &input), None, "{}", tool.name());
         }
     }
+}
+
+/// A response reads at most three pages and makes one search.
+#[tokio::test]
+async fn a_response_reads_three_pages_and_searches_once_at_most() {
+    let (search, _fake) = web_search().await;
+    assert_eq!(search.max_per_response(), Some(1));
+    assert_eq!(ReadPage::default().max_per_response(), Some(3));
 }
 
 /// A search often costs more than the rest of a request, so its description

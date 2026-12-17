@@ -57,6 +57,7 @@ use crate::{
     hub::ClientId,
     untrusted,
     user_secrets::{Reach, SecretSource},
+    web,
 };
 
 mod act;
@@ -533,7 +534,7 @@ impl BrowserRead {
         let (loaded, happened) = read.map_err(helpers::tool_error)?;
         let mut answer = helpers::answer(&loaded);
         helpers::add_happened(&mut answer, &happened);
-        let max = helpers::MAX_TEXT;
+        let max = web::MAX_READ_BYTES;
         let added = match find {
             None => {
                 let lines = loaded.text.view(input.view);
@@ -562,7 +563,7 @@ impl Tool for BrowserRead {
          a heading is a # line, a link is [name](address), and each thing \
          one can act on, such as a button or a field, is `role \"name\"` \
          with its states and a reference, as [e3]. Output is truncated to \
-         2000 lines or 50KB (whichever is hit first); continue with from. \
+         2000 lines or 24KB (whichever is hit first); continue with from. \
          find answers only the lines that hold some words, each after its \
          number and its place on the page. view=actions answers only what \
          one can act on, under its headings."
@@ -887,9 +888,6 @@ mod helpers {
         root
     }
 
-    /// The most bytes of lines an answer holds, as [`fit`] counts them,
-    /// which leaves room in [`truncate::MAX_BYTES`] for the rest of it.
-    pub(super) const MAX_TEXT: usize = truncate::MAX_BYTES - 8 * 1024;
     /// How much of a page's text a call that goes to it answers.
     pub(super) const TOP_BYTES: usize = 16 * 1024;
     /// How much of a page's lines that changed an act answers.

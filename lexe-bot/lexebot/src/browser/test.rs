@@ -239,9 +239,9 @@ async fn read_reads_on_finds_and_narrows() {
     assert_eq!(answer["text"]["untrusted"], actions);
 }
 
-/// A page longer than a call's answer comes a part at a time, each within
-/// the bound of `read`'s, and saying where the next starts; `browser_open`
-/// answers only its top.
+/// A page longer than a call's answer comes a part at a time, each with at
+/// most [`web::MAX_READ_BYTES`] of its lines, and saying where the next
+/// starts; `browser_open` answers only its top.
 #[tokio::test]
 async fn a_long_page_is_cut_within_the_bound() {
     let (open, read, browser, computer) = tools();
@@ -261,8 +261,9 @@ async fn a_long_page_is_cut_within_the_bound() {
         let input = json!({ "from": from });
         let (answer, _) = run(&read, &*computer, input).await;
         let answer = answer.unwrap();
-        let len = answer.to_string().len();
-        assert!(len <= truncate::MAX_BYTES, "{len}");
+        let text = answer["text"]["untrusted"].as_str().unwrap();
+        let escaped = serde_json::to_string(text).unwrap().len();
+        assert!(escaped <= web::MAX_READ_BYTES, "{escaped}");
         let lines = answer["lines"].as_str().unwrap();
         let (shown, total) = lines.split_once(" of ").unwrap();
         assert_eq!(total, "3002");

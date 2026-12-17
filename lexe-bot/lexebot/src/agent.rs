@@ -470,6 +470,10 @@ impl Tool for AlwaysAsk {
         self.0.ends_turn()
     }
 
+    fn max_per_response(&self) -> Option<usize> {
+        self.0.max_per_response()
+    }
+
     async fn ready(&self) {
         self.0.ready().await
     }
@@ -592,6 +596,10 @@ impl Tool for GuardedSearch {
 
     fn ends_turn(&self) -> bool {
         self.search.ends_turn()
+    }
+
+    fn max_per_response(&self) -> Option<usize> {
+        self.search.max_per_response()
     }
 
     async fn ready(&self) {
@@ -978,7 +986,8 @@ mod test {
     }
 
     /// Each machine tool that runs a program, found by running it, asks for
-    /// approval in `auto` mode while the sandbox is off.
+    /// approval in `auto` mode while the sandbox is off, and keeps its limit
+    /// on calls in one response.
     #[tokio::test]
     async fn every_tool_that_runs_a_program_asks_outside_the_sandbox() {
         let temp = tempfile::tempdir().unwrap();
@@ -990,8 +999,16 @@ mod test {
         };
         let read_page = Arc::new(ReadPage::default()) as Arc<dyn Tool>;
         let tools = tools::builtin().into_iter().chain([read_page]);
+        let tools = tools.collect::<Vec<_>>();
+        let limits = |tools: &[Arc<dyn Tool>]| {
+            let limits = tools.iter().map(|tool| tool.max_per_response());
+            limits.collect::<Vec<_>>()
+        };
+        let unguarded = limits(&tools);
+        let tools = machine_tools(temp.path(), &walls, tools);
+        assert_eq!(limits(&tools), unguarded);
         let mut running = Vec::new();
-        for tool in machine_tools(temp.path(), &walls, tools) {
+        for tool in tools {
             let input = sample(&tool.schema());
             let computer = MemoryComputer::new(ComputerState::Ready);
             let mut sink = RecordingSink::default();
