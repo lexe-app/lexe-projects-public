@@ -1405,6 +1405,94 @@ async fn a_response_makes_at_most_its_most_calls() {
     assert_eq!(payloads.last(), Some(&assistant("Done")));
 }
 
+/// A tool that one response may call twice.
+struct Twice;
+
+#[async_trait]
+impl Tool for Twice {
+    fn name(&self) -> &str {
+        "twice"
+    }
+
+    fn description(&self) -> &str {
+        "Runs"
+    }
+
+    fn schema(&self) -> Value {
+        json!({ "type": "object" })
+    }
+
+    fn gate(&self, _: Mode, _: &Value) -> Option<Gate> {
+        None
+    }
+
+    fn max_per_response(&self) -> Option<usize> {
+        Some(2)
+    }
+
+    async fn run(
+        &self,
+        _: Value,
+        _: &mut ToolContext<'_>,
+    ) -> Result<String, ToolError> {
+        Ok("Ran".to_owned())
+    }
+}
+
+/// A response's calls of a tool past the tool's limit don't run: each gets
+/// an error result that says so, and the response's other calls run. The
+/// next response may call it as many times again.
+#[tokio::test]
+async fn a_response_makes_at_most_a_tools_most_calls() {
+    let echo = shell("echo hi");
+    let first = [
+        ("t1", "twice", "{}"),
+        ("c1", "shell", &*echo),
+        ("t2", "twice", "{}"),
+        ("t3", "twice", "{}"),
+        ("c2", "shell", &*echo),
+    ];
+    let replies = [
+        Reply::calls("", &first),
+        Reply::calls("", &[("t4", "twice", "{}")]),
+        Reply::text("Done"),
+    ];
+    let endpoint = ScriptedEndpoint::start(replies).await;
+    let mut tools = tools::builtin();
+    tools.push(Arc::new(Twice));
+    let harness = harness_with(&endpoint, tools, None);
+    let computer = computer();
+    let turn = turn(&harness, asked("Go"), Mode::Auto);
+    let sink = RecordingSink::default();
+    let (end, sink, _) = run(&harness, turn, &computer, sink, nothing).await;
+    assert_eq!(end.unwrap(), TurnEnd::Done);
+
+    let results = payloads(&sink)
+        .into_iter()
+        .filter_map(|payload| match payload {
+            Payload::ToolResult {
+                call,
+                output,
+                is_error,
+            } => Some((call, history::output_text(&output), is_error)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let refused = "At most 2 twice calls in one response; make the rest in \
+                   your next one, after these.";
+    let expected = [
+        ("t1", "Ran", false),
+        ("c1", "echo hi", false),
+        ("t2", "Ran", false),
+        ("t3", refused, true),
+        ("c2", "echo hi", false),
+        ("t4", "Ran", false),
+    ]
+    .map(|(call, text, is_error)| (call.to_owned(), text.to_owned(), is_error));
+    assert_eq!(results, expected);
+    assert_eq!(computer.execs().len(), 2);
+}
+
 #[tokio::test]
 async fn compact_summarizes_a_path() {
     let endpoint =

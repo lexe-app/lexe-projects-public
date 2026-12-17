@@ -83,6 +83,13 @@ pub trait Tool: Send + Sync {
         true
     }
 
+    /// The most calls of it that one response makes, if it has a limit. The
+    /// response's calls of it after those don't run, and the model is told
+    /// to make them in its next response.
+    fn max_per_response(&self) -> Option<usize> {
+        None
+    }
+
     /// Waits until a call's gate may be read and the call run. It is
     /// awaited before the gate and again before the run, so a wait that
     /// ended should end at once the next time. A stop ends the wait, and the
