@@ -200,9 +200,9 @@ String? freeTimeLine(PlanView? plan, int chats, {DateTime? now}) {
 const _freeTimeEndingDays = 7;
 
 /// In the last [_freeTimeEndingDays] days of a plan Lexe gave that no card
-/// or wallet can renew, the line that says when it ends; null otherwise. Its
-/// days are the device's, by its clock in its zone, as `date_format` dates
-/// them.
+/// or wallet can renew, the line that says when it ends, and where the app
+/// takes payment, to add a card; null otherwise. Its days are the device's,
+/// by its clock in its zone, as `date_format` dates them.
 String? freeTimeEnding(PlanView? plan, {DateTime? now}) {
   if (plan case PlanView(
     state: PlanState.active,
@@ -216,7 +216,8 @@ String? freeTimeEnding(PlanView? plan, {DateTime? now}) {
     final left = _daysUntil(at, today);
     if (left < 0 || left > _freeTimeEndingDays) return null;
     final ends = left == 0 ? "today" : date_format.formatDay(at, now: today);
-    return "Your free time ends $ends. Add a card to keep going.";
+    final ask = takesPayment ? " Add a card to keep going." : "";
+    return "Your free time ends $ends.$ask";
   }
   return null;
 }
@@ -252,7 +253,9 @@ PlanOffer _planOffer(OfferView offer) {
   );
 }
 
-/// Where the plan stands, if the account has had one.
+/// Where the plan stands, if the account has had one. Where the app takes no
+/// payment, a lapsed plan's lines say until when its computer is kept, and
+/// not what paying would bring back.
 List<String> _planLines(CreditsView credits, String Function(int at) date) {
   final first = _firstMonths(credits.offer);
   final plan = credits.plan;
@@ -262,6 +265,10 @@ List<String> _planLines(CreditsView credits, String Function(int at) date) {
     PlanState.broken => [ended],
     PlanState.lapsed => switch (plan.comeback) {
       null => [ended],
+      final back when !takesPayment => [
+        ended,
+        "Your computer and its files are kept until ${date(back.breaksAt)}.",
+      ],
       final back => [
         "$ended Pay ${back.price} to come back: that covers it until "
             "${date(back.paidUntil)}.$first",
@@ -604,9 +611,11 @@ String expiryLine(int expiresAt, {required bool page, DateTime? now}) {
 
 /// The connected wallet's lines under its name: what it is, unless its name
 /// says so, and since when, when its connection ends, and how it stands.
+/// Where the app takes payment, an ended connection's line asks to connect
+/// the wallet again.
 List<String> walletLines(WalletView wallet, {DateTime? now}) {
   String day(int at) => date_format.formatDay(at * 1000, now: now);
-  const again = "Connect the wallet again to pay with it.";
+  final again = takesPayment ? " Connect the wallet again to pay with it." : "";
   final kind = switch (wallet.kind) {
     WalletKind.lexe => "Lexe",
     WalletKind.nwc => "Nostr Wallet Connect",
@@ -627,13 +636,13 @@ List<String> walletLines(WalletView wallet, {DateTime? now}) {
         "Reason: $why",
       ],
       RevokedWalletStanding(:final why) => [
-        "This connection was revoked, so lexe.bot can't charge it. $again",
+        "This connection was revoked, so lexe.bot can't charge it.$again",
         if (why.isNotEmpty) "Reason: $why",
       ],
       ExpiredWalletStanding() => [
         switch (wallet.expiresAt) {
-          final ended? => "This connection ended on ${day(ended)}. $again",
-          null => "This connection has ended. $again",
+          final ended? => "This connection ended on ${day(ended)}.$again",
+          null => "This connection has ended.$again",
         },
       ],
       ReadOnlyWalletStanding() => const [
@@ -645,7 +654,8 @@ List<String> walletLines(WalletView wallet, {DateTime? now}) {
 }
 
 /// Beside "Disconnect" while the wallet renews the plan: that the plan then
-/// ends with its paid months, or at once if they already have.
+/// ends with its paid months, or at once if they already have, unless paid
+/// another way where the app takes payment.
 String? disconnectNote(CreditsView credits, {DateTime? now}) {
   if (credits.plan case PlanView(renewsBy: RenewsBy.wallet, :final paidUntil)) {
     final at = paidUntil * 1000;
@@ -653,7 +663,8 @@ String? disconnectNote(CreditsView credits, {DateTime? now}) {
     final ends = ended
         ? "at once"
         : "on ${date_format.formatDay(at, now: now)}";
-    return "The plan then ends $ends unless you pay another way.";
+    final unless = takesPayment ? " unless you pay another way" : "";
+    return "The plan then ends $ends$unless.";
   }
   return null;
 }

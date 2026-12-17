@@ -1062,7 +1062,7 @@ void main() {
         sizeWindow(tester);
         // The test's saver, in place of a save dialog or the share sheet.
         final store = ClientStore.client(
-          AppClient.fake(scenario: scenario),
+          AppClient.fake(scenario: scenario, takesPayment: true),
           saver: TestSaver(),
         );
         final h = Harness(tester, themeMode: themeMode, store: store);

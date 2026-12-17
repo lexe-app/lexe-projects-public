@@ -37,7 +37,7 @@ void main() {
   }
 
   test("the fake sends its views and takes intents", () async {
-    final client = AppClient.fake(scenario: "signed_in");
+    final client = AppClient.fake(scenario: "signed_in", takesPayment: true);
     addTearDown(client.dispose);
 
     final updates = await until(
@@ -58,7 +58,7 @@ void main() {
   test(
     "closing ends a pending call for updates, and every later one",
     () async {
-      final client = AppClient.fake(scenario: "signed_in");
+      final client = AppClient.fake(scenario: "signed_in", takesPayment: true);
       addTearDown(client.dispose);
       // Takes the views as they were, then those the fake's start changed,
       // which end with the settings. Unasked, it sends nothing more, so the
@@ -80,7 +80,7 @@ void main() {
   );
 
   test("a file crosses as bytes each way, and a failed call throws", () async {
-    final client = AppClient.fake(scenario: "signed_in");
+    final client = AppClient.fake(scenario: "signed_in", takesPayment: true);
     addTearDown(client.dispose);
     await until(
       client,
@@ -103,7 +103,7 @@ void main() {
 
   test("a client of no such scenario fails to open", () {
     expect(
-      () => AppClient.fake(scenario: "no_such_scenario"),
+      () => AppClient.fake(scenario: "no_such_scenario", takesPayment: true),
       throwsA(
         isA<FailedOpenException>().having(
           (e) => e.error.message,
@@ -116,7 +116,7 @@ void main() {
 
   test("pulls Rust's log lines, once they are started", () async {
     initLogs(rustLog: "info");
-    final client = AppClient.fake(scenario: "signed_in");
+    final client = AppClient.fake(scenario: "signed_in", takesPayment: true);
     addTearDown(client.dispose);
 
     final lines = <String>[];

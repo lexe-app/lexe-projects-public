@@ -18,7 +18,7 @@ ClientStore startFake(
   FileCalls Function(FileCalls fake)? fileCalls,
   Saver saver = const PlatformSaver(),
 }) {
-  final client = AppClient.fake(scenario: scenario);
+  final client = AppClient.fake(scenario: scenario, takesPayment: true);
   final calls = ClientFileCalls(client);
   final store = ClientStore.client(
     client,

@@ -31,6 +31,10 @@ pub struct Config {
     /// `app/0.1.0 (ios)`.
     #[cfg_attr(feature = "ts", ts(type = "string"))]
     pub software: Software,
+    /// Whether this client takes payment, as all but the iOS app and Google
+    /// Play's do. Where it takes none, a refusal for want of credit asks for
+    /// none.
+    pub takes_payment: bool,
     /// The most that this device's copy of the log may take, in bytes,
     /// past which the log is refused: [`Self::MAX_REPLICA_BYTES`] unless a
     /// test sets it.
@@ -71,6 +75,7 @@ impl Config {
             release_log: None,
             device_name,
             software,
+            takes_payment: true,
             max_replica_bytes: Self::MAX_REPLICA_BYTES,
         }
     }
@@ -107,6 +112,7 @@ impl Config {
             ),
             device_name,
             software,
+            takes_payment: true,
             max_replica_bytes: Self::MAX_REPLICA_BYTES,
         }
     }

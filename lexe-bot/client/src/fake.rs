@@ -466,10 +466,16 @@ impl FromStr for Scenario {
 
 impl Client {
     /// A client of the fake account on `platform`, starting as `scenario`
-    /// says. See the [module docs](self).
-    pub fn fake(platform: Arc<dyn Platform>, scenario: Scenario) -> Self {
+    /// says, for a client that takes payment if `takes_payment`. See the
+    /// [module docs](self).
+    pub fn fake(
+        platform: Arc<dyn Platform>,
+        scenario: Scenario,
+        takes_payment: bool,
+    ) -> Self {
         let now = platform.now_ms();
         let mut world = World::seed(now);
+        world.takes_payment = takes_payment;
         let day = 24 * 60 * 60;
         let plan = world.plan.as_mut().expect("Seeded");
         match scenario {
@@ -736,6 +742,9 @@ struct World {
     uploads: Vec<Record>,
     /// This device.
     device: WriterId,
+    /// Whether this device's client takes payment, as
+    /// [`Config::takes_payment`](crate::config::Config::takes_payment).
+    takes_payment: bool,
     /// The account's seed.
     seed: [u8; 32],
     /// Signs the devices' records: the seed's account key.
@@ -2854,13 +2863,14 @@ impl Ctx {
             let step = WakeStep::Placing;
             self.set_home_state(home, HomeState::Waking { step });
             self.platform.sleep(Self::LATENCY).await;
-            let credits = {
+            let (credits, takes_payment) = {
                 let mut world = self.lock();
                 world.home(home).waking = false;
-                world.credits()
+                (world.credits(), world.takes_payment)
             };
+            let why = credits.why_out();
             let error =
-                ErrorView::no_credit(credits.why_out(), credits.balance_micro);
+                ErrorView::no_credit(why, credits.balance_micro, takes_payment);
             if let Some(client) = self.client.upgrade() {
                 client.update_account(|account| {
                     let state = &mut account.state;
@@ -4879,6 +4889,7 @@ impl World {
             homes: BTreeMap::new(),
             uploads: Vec::new(),
             device: WriterId::from_array([0xd0; 16]),
+            takes_payment: true,
             seed,
             account_key: Keys::from_seed_bytes(seed).account,
             account: AccountNumber::new(2_345_678_900).expect("10 digits"),
@@ -5784,6 +5795,7 @@ impl World {
         let model = Model::new(*self.account_key.public_key(), self.epoch);
         let mut state = AccountState::new(self.device, model);
         state.device_name = Some(Self::DEVICE_NAME.to_owned());
+        state.takes_payment = self.takes_payment;
         for (i, record) in self.log.iter().enumerate() {
             let _ =
                 state.apply(i as u64 + 1, Some(record.clone()), None, false);
@@ -7668,7 +7680,7 @@ mod test {
 
     fn client(scenario: Scenario) -> Client {
         let platform = Arc::new(NativePlatform::new(Handle::current()));
-        Client::fake(platform, scenario)
+        Client::fake(platform, scenario, true)
     }
 
     fn sign_in(password: &str) -> Intent {
@@ -9619,8 +9631,9 @@ mod test {
             assert_eq!(credits.why_out, why_out, "{scenario:?}");
             assert_eq!(credits.out_of_credit, why_out.is_some());
             let balance_micro = credits.balance_micro;
-            let refused = why_out
-                .map(|why| ErrorView::no_credit(Some(why), balance_micro));
+            let refused = why_out.map(|why| {
+                ErrorView::no_credit(Some(why), balance_micro, true)
+            });
             let message = refused.map(|error| error.message);
             assert_eq!(credits.why_out_message, message, "{scenario:?}");
             assert_eq!(credits.can.plan, plan_action, "{scenario:?}");
@@ -9907,7 +9920,7 @@ mod test {
             model: None,
             attachments: Vec::new(),
         });
-        let words = ErrorView::no_credit(Some(WhyOut::NoPlan), 0).message;
+        let words = ErrorView::no_credit(Some(WhyOut::NoPlan), 0, true).message;
         ui.until("out of credit", |m| {
             has(m, |b| {
                 matches!(

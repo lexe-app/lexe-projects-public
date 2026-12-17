@@ -56,7 +56,7 @@ enabled:
 ```rust
 let runtime = tokio::runtime::Handle::current();
 let platform = Arc::new(NativePlatform::new(runtime));
-let client = Client::fake(platform, Scenario::SignedIn);
+let client = Client::fake(platform, Scenario::SignedIn, true);
 let mut updates = client.subscribe(); // a `Stream` of `Update`s
 client.dispatch(Intent::Send {
     chat: None,

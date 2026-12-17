@@ -596,48 +596,57 @@ class AppClient implements AppClientInterface {
     required String cloudUrl,
     required String deviceName,
     required String dataDir,
+    required bool takesPayment,
   }) : _ptr = rustCall(
          (status) => uniffi_lexe_bot_app_rs_fn_constructor_appclient_dev(
            FfiConverterString.lower(backendUrl),
            FfiConverterString.lower(cloudUrl),
            FfiConverterString.lower(deviceName),
            FfiConverterString.lower(dataDir),
+           FfiConverterBool.lower(takesPayment),
            status,
          ),
          openExceptionErrorHandler,
        ) {
     _AppClientFinalizer.attach(this, _ptr, detach: this);
   }
-  AppClient.fake({required String scenario})
+  AppClient.fake({required String scenario, required bool takesPayment})
     : _ptr = rustCall(
         (status) => uniffi_lexe_bot_app_rs_fn_constructor_appclient_fake(
           FfiConverterString.lower(scenario),
+          FfiConverterBool.lower(takesPayment),
           status,
         ),
         openExceptionErrorHandler,
       ) {
     _AppClientFinalizer.attach(this, _ptr, detach: this);
   }
-  AppClient.prod({required String deviceName, required String dataDir})
-    : _ptr = rustCall(
-        (status) => uniffi_lexe_bot_app_rs_fn_constructor_appclient_prod(
-          FfiConverterString.lower(deviceName),
-          FfiConverterString.lower(dataDir),
-          status,
-        ),
-        openExceptionErrorHandler,
-      ) {
+  AppClient.prod({
+    required String deviceName,
+    required String dataDir,
+    required bool takesPayment,
+  }) : _ptr = rustCall(
+         (status) => uniffi_lexe_bot_app_rs_fn_constructor_appclient_prod(
+           FfiConverterString.lower(deviceName),
+           FfiConverterString.lower(dataDir),
+           FfiConverterBool.lower(takesPayment),
+           status,
+         ),
+         openExceptionErrorHandler,
+       ) {
     _AppClientFinalizer.attach(this, _ptr, detach: this);
   }
   AppClient.staging({
     required String deviceName,
     required String dataDir,
     required bool macKeychain,
+    required bool takesPayment,
   }) : _ptr = rustCall(
          (status) => uniffi_lexe_bot_app_rs_fn_constructor_appclient_staging(
            FfiConverterString.lower(deviceName),
            FfiConverterString.lower(dataDir),
            FfiConverterBool.lower(macKeychain),
+           FfiConverterBool.lower(takesPayment),
            status,
          ),
          openExceptionErrorHandler,
@@ -2108,6 +2117,7 @@ external void uniffi_lexe_bot_app_rs_fn_free_appclient(
     RustBuffer,
     RustBuffer,
     RustBuffer,
+    Int8,
     Pointer<RustCallStatus>,
   )
 >(assetId: _uniffiAssetId)
@@ -2116,33 +2126,43 @@ external Pointer<Void> uniffi_lexe_bot_app_rs_fn_constructor_appclient_dev(
   RustBuffer cloud_url,
   RustBuffer device_name,
   RustBuffer data_dir,
+  int takes_payment,
   Pointer<RustCallStatus> uniffiStatus,
 );
 
-@Native<Pointer<Void> Function(RustBuffer, Pointer<RustCallStatus>)>(
+@Native<Pointer<Void> Function(RustBuffer, Int8, Pointer<RustCallStatus>)>(
   assetId: _uniffiAssetId,
 )
 external Pointer<Void> uniffi_lexe_bot_app_rs_fn_constructor_appclient_fake(
   RustBuffer scenario,
-  Pointer<RustCallStatus> uniffiStatus,
-);
-
-@Native<
-  Pointer<Void> Function(RustBuffer, RustBuffer, Pointer<RustCallStatus>)
->(assetId: _uniffiAssetId)
-external Pointer<Void> uniffi_lexe_bot_app_rs_fn_constructor_appclient_prod(
-  RustBuffer device_name,
-  RustBuffer data_dir,
+  int takes_payment,
   Pointer<RustCallStatus> uniffiStatus,
 );
 
 @Native<
   Pointer<Void> Function(RustBuffer, RustBuffer, Int8, Pointer<RustCallStatus>)
 >(assetId: _uniffiAssetId)
+external Pointer<Void> uniffi_lexe_bot_app_rs_fn_constructor_appclient_prod(
+  RustBuffer device_name,
+  RustBuffer data_dir,
+  int takes_payment,
+  Pointer<RustCallStatus> uniffiStatus,
+);
+
+@Native<
+  Pointer<Void> Function(
+    RustBuffer,
+    RustBuffer,
+    Int8,
+    Int8,
+    Pointer<RustCallStatus>,
+  )
+>(assetId: _uniffiAssetId)
 external Pointer<Void> uniffi_lexe_bot_app_rs_fn_constructor_appclient_staging(
   RustBuffer device_name,
   RustBuffer data_dir,
   int mac_keychain,
+  int takes_payment,
   Pointer<RustCallStatus> uniffiStatus,
 );
 
@@ -3046,17 +3066,16 @@ void _checkApiChecksums() {
       33572) {
     throw UniffiInternalError.panicked("UniFFI API checksum mismatch");
   }
-  if (uniffi_lexe_bot_app_rs_checksum_constructor_appclient_dev() != 43701) {
+  if (uniffi_lexe_bot_app_rs_checksum_constructor_appclient_dev() != 64989) {
     throw UniffiInternalError.panicked("UniFFI API checksum mismatch");
   }
-  if (uniffi_lexe_bot_app_rs_checksum_constructor_appclient_fake() != 19452) {
+  if (uniffi_lexe_bot_app_rs_checksum_constructor_appclient_fake() != 27409) {
     throw UniffiInternalError.panicked("UniFFI API checksum mismatch");
   }
-  if (uniffi_lexe_bot_app_rs_checksum_constructor_appclient_prod() != 4843) {
+  if (uniffi_lexe_bot_app_rs_checksum_constructor_appclient_prod() != 38136) {
     throw UniffiInternalError.panicked("UniFFI API checksum mismatch");
   }
-  if (uniffi_lexe_bot_app_rs_checksum_constructor_appclient_staging() !=
-      23455) {
+  if (uniffi_lexe_bot_app_rs_checksum_constructor_appclient_staging() != 6966) {
     throw UniffiInternalError.panicked("UniFFI API checksum mismatch");
   }
 }

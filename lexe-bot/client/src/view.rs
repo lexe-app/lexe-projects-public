@@ -922,10 +922,16 @@ impl ErrorView {
     }
 
     /// The account, whose credit is `balance_micro`, can spend nothing, for
-    /// `why` if known, so its homes neither start nor answer.
-    pub(crate) fn no_credit(why: Option<WhyOut>, balance_micro: i64) -> Self {
+    /// `why` if known, so its homes neither start nor answer. As
+    /// [`WhyOut::message`] says it, by whether the client `takes_payment`.
+    pub(crate) fn no_credit(
+        why: Option<WhyOut>,
+        balance_micro: i64,
+        takes_payment: bool,
+    ) -> Self {
         let why = why.unwrap_or(WhyOut::Unknown);
-        Self::new(ErrorKind::NoCredit, why.message(balance_micro))
+        let message = why.message(balance_micro, takes_payment);
+        Self::new(ErrorKind::NoCredit, message)
     }
 
     /// The file `name` is larger than a message may carry. The limit is in
@@ -2415,22 +2421,36 @@ pub enum WhyOut {
 
 impl WhyOut {
     /// What a refusal for want of credit says of it, to an account whose
-    /// credit is `balance_micro`.
-    pub(crate) fn message(self, balance_micro: i64) -> String {
-        let message = match self {
-            Self::NoPlan | Self::Broken =>
+    /// credit is `balance_micro`: why, and what to do about it if the
+    /// client `takes_payment`, else why alone.
+    pub(crate) fn message(
+        self,
+        balance_micro: i64,
+        takes_payment: bool,
+    ) -> String {
+        let message = match (self, takes_payment) {
+            (Self::NoPlan | Self::Broken, true) =>
                 "lexe.bot needs its plan to run. Start it to go on.",
-            Self::Lapsed => "The plan has lapsed. Pay what it owes to go on.",
-            Self::UsedUp =>
+            (Self::NoPlan | Self::Broken, false) =>
+                "lexe.bot needs its plan to run.",
+            (Self::Lapsed, true) =>
+                "The plan has lapsed. Pay what it owes to go on.",
+            (Self::Lapsed, false) => "The plan has lapsed.",
+            (Self::UsedUp, true) =>
                 "This week's allowance is used up. Add credits to go on now, \
                  or wait for it to reset.",
-            Self::BelowZero => {
+            (Self::UsedUp, false) =>
+                "This week's allowance is used up until it resets.",
+            (Self::BelowZero, _) => {
                 let below = credit::below_zero_words(balance_micro);
-                return format!(
-                    "Your credit is {below} below zero. Add credits to go on."
-                );
+                let ask = if takes_payment {
+                    " Add credits to go on."
+                } else {
+                    ""
+                };
+                return format!("Your credit is {below} below zero.{ask}");
             }
-            Self::Unknown => "Out of credit.",
+            (Self::Unknown, _) => "Out of credit.",
         };
         message.to_owned()
     }

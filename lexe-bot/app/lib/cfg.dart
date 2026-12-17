@@ -9,6 +9,7 @@ import 'package:lexe_bot/logger.dart' as logger;
 import 'package:lexe_bot/store.dart' show ClientStore, RemoteServer;
 import 'package:lexe_bot/updater.dart'
     show CarriedDrafts, FakeUpdater, SparkleUpdater, UpdateReady, Updater;
+import 'package:lexe_bot/widget/components.dart' show takesPayment;
 
 /// The app's flavor, as `--flavor <flavor>` builds it, which picks the client
 /// it runs. Each flavor installs apart, under an id and a name of its own.
@@ -88,7 +89,7 @@ ClientStore openStore(String dataDir, {CarriedDrafts? carried}) {
   try {
     return switch (flavor) {
       "design" => ClientStore.client(
-        AppClient.fake(scenario: fakeScenario),
+        AppClient.fake(scenario: fakeScenario, takesPayment: takesPayment),
         carried: carried,
       ),
       "dev" => ClientStore.client(
@@ -97,6 +98,7 @@ ClientStore openStore(String dataDir, {CarriedDrafts? carried}) {
           cloudUrl: "http://127.0.0.1:${3100 + devOffset}",
           deviceName: deviceName,
           dataDir: dataDir,
+          takesPayment: takesPayment,
         ),
         server: const RemoteServer(devBackend),
         carried: carried,
@@ -106,12 +108,17 @@ ClientStore openStore(String dataDir, {CarriedDrafts? carried}) {
           deviceName: deviceName,
           dataDir: dataDir,
           macKeychain: macKeychain,
+          takesPayment: takesPayment,
         ),
         staging: true,
         carried: carried,
       ),
       "prod" => _deployed(
-        AppClient.prod(deviceName: deviceName, dataDir: dataDir),
+        AppClient.prod(
+          deviceName: deviceName,
+          dataDir: dataDir,
+          takesPayment: takesPayment,
+        ),
         carried: carried,
       ),
       _ => throw ArgumentError.value(flavor, "flavor"),

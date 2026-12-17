@@ -36,7 +36,7 @@ void main() {
     testWidgets("Cloud's files, ${themeMode.name}", (tester) async {
       sizeWindow(tester);
       final store = ClientStore.client(
-        AppClient.fake(scenario: "connections_none"),
+        AppClient.fake(scenario: "connections_none", takesPayment: true),
       );
       final h = Harness(tester, themeMode: themeMode, store: store);
       await h.start();

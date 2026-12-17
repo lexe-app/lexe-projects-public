@@ -137,7 +137,8 @@ pub struct LiveViewNext {
 }
 
 /// The clients' core, as the app holds it: send it the user's intents, and
-/// take its updates a batch at a time.
+/// take its updates a batch at a time. Each constructor's `takes_payment`
+/// says whether the app takes payment, as [`Config::takes_payment`].
 #[derive(uniffi::Object)]
 pub struct AppClient {
     client: Client,
@@ -162,8 +163,12 @@ impl AppClient {
         cloud_url: String,
         device_name: String,
         data_dir: String,
+        takes_payment: bool,
     ) -> Result<Arc<Self>, OpenError> {
-        let config = Config::dev(backend_url, cloud_url, device_name, app());
+        let config = Config {
+            takes_payment,
+            ..Config::dev(backend_url, cloud_url, device_name, app())
+        };
         Self::open(config, "dev", &data_dir, false)
     }
 
@@ -176,8 +181,12 @@ impl AppClient {
         device_name: String,
         data_dir: String,
         mac_keychain: bool,
+        takes_payment: bool,
     ) -> Result<Arc<Self>, OpenError> {
-        let config = Config::deployed(Deployment::Staging, device_name, app());
+        let config = Config {
+            takes_payment,
+            ..Config::deployed(Deployment::Staging, device_name, app())
+        };
         Self::open(config, "staging", &data_dir, mac_keychain)
     }
 
@@ -189,8 +198,12 @@ impl AppClient {
     pub fn prod(
         device_name: String,
         data_dir: String,
+        takes_payment: bool,
     ) -> Result<Arc<Self>, OpenError> {
-        let config = Config::deployed(Deployment::Prod, device_name, app());
+        let config = Config {
+            takes_payment,
+            ..Config::deployed(Deployment::Prod, device_name, app())
+        };
         Self::open(config, "prod", &data_dir, true)
     }
 
@@ -199,10 +212,13 @@ impl AppClient {
     /// `signed_out`; an error if there is no such scenario. See
     /// `lexe_bot_client::fake::Scenario`.
     #[uniffi::constructor]
-    pub fn fake(scenario: String) -> Result<Arc<Self>, OpenError> {
+    pub fn fake(
+        scenario: String,
+        takes_payment: bool,
+    ) -> Result<Arc<Self>, OpenError> {
         let scenario = scenario.parse::<Scenario>().map_err(failed)?;
         let platform = NativePlatform::new(RUNTIME.handle().clone());
-        let client = Client::fake(Arc::new(platform), scenario);
+        let client = Client::fake(Arc::new(platform), scenario, takes_payment);
         info!(?scenario, "Started the fake");
         Ok(Self::with_client(client, None))
     }
@@ -645,7 +661,7 @@ mod test {
     #[tokio::test]
     async fn close_ends_updates_and_frees_the_client() {
         let platform = NativePlatform::new(RUNTIME.handle().clone());
-        let client = Client::fake(Arc::new(platform), Scenario::SignedIn);
+        let client = Client::fake(Arc::new(platform), Scenario::SignedIn, true);
         let mut watcher = client.subscribe();
         let app = AppClient::with_client(client, None);
 

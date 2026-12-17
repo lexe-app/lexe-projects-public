@@ -562,6 +562,12 @@ device_name: string,
  */
 software: string, 
 /**
+ * Whether this client takes payment, as all but the iOS app and Google
+ * Play's do. Where it takes none, a refusal for want of credit asks for
+ * none.
+ */
+takes_payment: boolean, 
+/**
  * The most that this device's copy of the log may take, in bytes,
  * past which the log is refused: [`Self::MAX_REPLICA_BYTES`] unless a
  * test sets it.

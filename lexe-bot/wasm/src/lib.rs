@@ -125,7 +125,7 @@ impl Client {
         // `Client` takes an `Arc` on every target.
         #[allow(clippy::arc_with_non_send_sync)]
         let platform = Arc::new(platform);
-        Ok(Self(client::Client::fake(platform, scenario)))
+        Ok(Self(client::Client::fake(platform, scenario, true)))
     }
 
     #[cfg(target_arch = "wasm32")]

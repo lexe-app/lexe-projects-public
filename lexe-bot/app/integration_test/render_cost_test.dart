@@ -82,7 +82,9 @@ void main() {
       const named = String.fromEnvironment("RENDER_COST_TEXTS");
       final texts = named.isEmpty ? allTexts : named.split(",");
 
-      final store = ClientStore.client(AppClient.fake(scenario: "signed_in"));
+      final store = ClientStore.client(
+        AppClient.fake(scenario: "signed_in", takesPayment: true),
+      );
       addTearDown(store.close);
       await tester.pumpWidget(LexeBotApp(store: store));
       // Frames as the app asks for them, as outside a test.

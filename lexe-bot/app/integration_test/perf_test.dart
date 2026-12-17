@@ -111,7 +111,9 @@ void main() {
         const Size(1280, 820) * tester.view.devicePixelRatio;
     addTearDown(tester.view.resetPhysicalSize);
 
-    final store = ClientStore.client(AppClient.fake(scenario: "signed_in"));
+    final store = ClientStore.client(
+      AppClient.fake(scenario: "signed_in", takesPayment: true),
+    );
     addTearDown(store.close);
     await tester.pumpWidget(LexeBotApp(store: store));
 

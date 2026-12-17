@@ -56,7 +56,10 @@ Future<({ClientStore store, List<Intent> sent})> pumpSettings(
   addTearDown(tester.view.resetPhysicalSize);
   final sent = <Intent>[];
   final store = await tester.runAsync(() async {
-    final client = app_rs.AppClient.fake(scenario: "signed_in");
+    final client = app_rs.AppClient.fake(
+      scenario: "signed_in",
+      takesPayment: true,
+    );
     final store = ClientStore(
       dispatch: (intent) {
         sent.add(intent);

@@ -181,6 +181,9 @@ pub(crate) struct AccountState {
     pub device: WriterId,
     /// This device's name, for the user, if the client knows it.
     pub device_name: Option<String>,
+    /// Whether this client takes payment, as
+    /// [`Config::takes_payment`](crate::config::Config::takes_payment).
+    pub takes_payment: bool,
     pub model: Model,
     /// This device's records the log doesn't have yet, in order of `n`.
     pub outbox: Vec<Outgoing>,
@@ -738,6 +741,7 @@ impl AccountState {
         Self {
             device,
             device_name: None,
+            takes_payment: true,
             model,
             outbox: Vec::new(),
             recent: VecDeque::new(),
@@ -2852,7 +2856,7 @@ impl AccountState {
         let credits = self.shown_credits();
         let why = credits.and_then(Credits::why_out);
         let balance_micro = credits.map_or(0, |credits| credits.balance_micro);
-        ErrorView::no_credit(why, balance_micro)
+        ErrorView::no_credit(why, balance_micro, self.takes_payment)
     }
 
     /// The account's credit and plan, once read or as kept, with the
@@ -2863,7 +2867,7 @@ impl AccountState {
             payment: self.paying.as_ref().map(Paying::view),
             portal: self.portal.clone(),
             connect: self.connecting.as_ref().map(Connecting::view),
-            ..credits.view()
+            ..credits.view(self.takes_payment)
         })
     }
 
@@ -3710,10 +3714,12 @@ impl Credits {
         plan.is_some_and(|plan| plan.state == api::PlanState::Active)
     }
 
-    fn view(&self) -> CreditsView {
+    /// The credit's view, whose refusal words ask for a payment only if
+    /// the client `takes_payment`.
+    fn view(&self, takes_payment: bool) -> CreditsView {
         let why_out = self.why_out();
         let why_out_message =
-            why_out.map(|why| why.message(self.balance_micro));
+            why_out.map(|why| why.message(self.balance_micro, takes_payment));
         CreditsView {
             balance_micro: self.balance_micro,
             balance: credit::words(self.balance_micro),
@@ -4480,17 +4486,85 @@ mod test {
             (lapsed, 0, -420, Some(WhyOut::Lapsed)),
         ];
         for (state, left, balance, why_out) in cases {
-            let view = account(state, left, balance).view();
+            let view = account(state, left, balance).view(true);
             assert_eq!(view.why_out, why_out, "{state:?} {left} {balance}");
         }
 
         // 15,000 below zero, and after the least top-up, 10,000.
         for (balance, below) in [(-15_000, "15,000"), (-5_000, "5,000")] {
-            let view = account(active, 3_000, balance).view();
+            let view = account(active, 3_000, balance).view(true);
             let said = format!("Your credit is {below} credits below zero.");
             let message = format!("{said} Add credits to go on.");
             assert_eq!(view.why_out_message, Some(message));
             assert_eq!(view.balance, format!("−{below} credits"));
+        }
+    }
+
+    /// Where the app takes no payment, the credit's view and a refusal for
+    /// want of credit say why the account is out, and ask for nothing.
+    #[test]
+    fn asks_for_no_payment_where_the_app_takes_none() {
+        const CREDIT: i64 = credit::CREDIT_MICRO;
+        let account = Keys::from_seed_bytes([1; 32]).account;
+        let device = WriterId::from_array([2; 16]);
+        let mut state =
+            AccountState::new(device, Model::new(*account.public_key(), 0));
+
+        let active = Some(api::PlanState::Active);
+        let lapsed = Some(api::PlanState::Lapsed);
+        let broken = Some(api::PlanState::Broken);
+        let unknown = Some(api::PlanState::Unknown);
+        let cases = [
+            // (plan, allowance used, balance, the words where the client
+            // takes payment, and where it takes none)
+            (
+                None,
+                0,
+                0,
+                "lexe.bot needs its plan to run. Start it to go on.",
+                "lexe.bot needs its plan to run.",
+            ),
+            (
+                broken,
+                0,
+                0,
+                "lexe.bot needs its plan to run. Start it to go on.",
+                "lexe.bot needs its plan to run.",
+            ),
+            (
+                lapsed,
+                0,
+                0,
+                "The plan has lapsed. Pay what it owes to go on.",
+                "The plan has lapsed.",
+            ),
+            (
+                active,
+                5_000,
+                0,
+                "This week's allowance is used up. Add credits to go on now, \
+                 or wait for it to reset.",
+                "This week's allowance is used up until it resets.",
+            ),
+            (
+                active,
+                5_000,
+                -420,
+                "Your credit is 420 credits below zero. Add credits to go on.",
+                "Your credit is 420 credits below zero.",
+            ),
+            (unknown, 0, 0, "Out of credit.", "Out of credit."),
+        ];
+        for (plan, used, balance, asking, stating) in cases {
+            state.credits =
+                Some(planned(plan, used * CREDIT, balance * CREDIT));
+            for (takes_payment, said) in [(true, asking), (false, stating)] {
+                state.takes_payment = takes_payment;
+                let view = state.credits_view().unwrap();
+                let why = view.why_out_message.as_deref();
+                assert_eq!(why, Some(said), "{plan:?} {balance}");
+                assert_eq!(state.no_credit().message, said, "{plan:?}");
+            }
         }
     }
 
@@ -4741,7 +4815,7 @@ mod test {
             (lapsed, 0, 0, "0 credits", None, None),
         ];
         for (state, used, balance, spendable, from, allowance) in cases {
-            let view = planned(state, used, balance).view();
+            let view = planned(state, used, balance).view(true);
             let case = format!("{state:?} {used} {balance}");
             assert_eq!(view.spendable, spendable, "{case}");
             assert_eq!(view.spendable_from.as_deref(), from, "{case}");
@@ -4771,7 +4845,7 @@ mod test {
         let cases = used.iter().flat_map(|&u| balances.map(|b| (u, b)));
         for (used, balance) in cases {
             let credits = planned(active, used, balance);
-            let Some(from) = credits.view().spendable_from else {
+            let Some(from) = credits.view(true).spendable_from else {
                 let under_one = credits.spendable_micro < credit::CREDIT_MICRO;
                 assert!(under_one, "{used} {balance}");
                 continue;

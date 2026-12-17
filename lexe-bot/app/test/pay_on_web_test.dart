@@ -1,6 +1,7 @@
 // Where the app takes no payment, on iOS and in Google Play's build: what
 // stands in each control that pays, by the App Store's storefront on iOS,
-// and every other build's screens as they were.
+// and the lines that would ask to pay, which keep their facts alone; and
+// every other build's screens as they were.
 
 import 'dart:async' show Completer;
 
@@ -10,6 +11,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         CanView,
         CreditsUpdate,
         CreditsView,
+        ExpiredWalletStanding,
         OfferView,
         PayMethod,
         PaymentPurpose,
@@ -20,9 +22,11 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         PlanView,
         ReadyWalletStanding,
         RenewsBy,
+        RevokedWalletStanding,
         SetRenewalIntent,
         TopUpIntent,
         WalletKind,
+        WalletStanding,
         WalletView,
         WhyOut;
 import 'package:flutter/foundation.dart'
@@ -30,6 +34,7 @@ import 'package:flutter/foundation.dart'
 import 'package:flutter/material.dart' hide Intent;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/credits.dart' show onWebLine;
+import 'package:lexe_bot/date_format.dart' as date_format;
 import 'package:lexe_bot/route/credits.dart' show CreditsPage, PlanPrompt;
 import 'package:lexe_bot/store.dart' show FakeServer, RemoteServer, Server;
 import 'package:lexe_bot/style.dart' show LxTheme;
@@ -72,9 +77,15 @@ const planElsewhere = "The plan can't be bought in this app.";
 const creditsOnWeb = "Buy credits on the web.";
 const creditsElsewhere = "Credits can't be bought in this app.";
 
-/// An active plan that renews by card unless `renewal` says, which a wallet
-/// may take over, with credits to add by card and a wallet connected.
-CreditsView active({PlanRenewal renewal = PlanRenewal.renews}) => CreditsView(
+/// An active plan that renews by card unless `renewal` or `renewsBy` says,
+/// which a wallet may take over, with credits to add by card and a wallet
+/// connected that stands as `standing`. Its paid months ended on Nov 18,
+/// 2026.
+CreditsView active({
+  PlanRenewal renewal = PlanRenewal.renews,
+  RenewsBy renewsBy = RenewsBy.card,
+  WalletStanding standing = const ReadyWalletStanding(),
+}) => CreditsView(
   balanceMicro: 12340000,
   balance: "12,340 credits",
   spendable: "15,340 credits",
@@ -83,7 +94,7 @@ CreditsView active({PlanRenewal renewal = PlanRenewal.renews}) => CreditsView(
     name: "lexe.bot",
     state: PlanState.active,
     paidUntil: 1795046400,
-    renewsBy: RenewsBy.card,
+    renewsBy: renewsBy,
     renewal: renewal,
     method: PayMethod.card,
     allowance: const AllowanceView(
@@ -94,11 +105,11 @@ CreditsView active({PlanRenewal renewal = PlanRenewal.renews}) => CreditsView(
       resetsAt: 1794700800,
     ),
   ),
-  wallet: const WalletView(
+  wallet: WalletView(
     kind: WalletKind.lexe,
     name: "My Lexe wallet",
     connectedAt: 1794700800,
-    standing: ReadyWalletStanding(),
+    standing: standing,
   ),
   can: const CanView(
     plan: PlanAction.manage,
@@ -278,12 +289,9 @@ void main() {
       }
     }, variant: ios);
 
-    testWidgets("asks to come back to a lapsed plan on the web alone", (
-      tester,
-    ) async {
+    testWidgets("offers a lapsed plan on the web alone", (tester) async {
       inStore(tester, "USA");
       await openPage(tester, out(WhyOut.lapsed));
-      expect(find.textContaining(r"Pay $50 to come back"), findsOneWidget);
       expect(find.text(r"The plan is $25 a month on the web."), findsOneWidget);
       expect(buttons(tester), ["Open app.lexe.bot"]);
     }, variant: ios);
@@ -336,6 +344,10 @@ void main() {
       await openPage(tester, noPlan);
       expect(asked(), 2);
     }, variant: ios);
+  });
+
+  group("on iOS, the lines that would ask to pay", () {
+    statesNoCallToPay(ios);
   });
 
   group("on iOS, the plan where an account can't run without one", () {
@@ -415,6 +427,8 @@ void main() {
       expect(asked(), 0);
     }, variant: android);
 
+    statesNoCallToPay(android);
+
     testWidgets("the plan where an account can't run without one says it "
         "can't be bought here, with no Bitcoin", (tester) async {
       final asked = inStore(tester, "USA");
@@ -485,4 +499,74 @@ void main() {
       expect(asked(), 0);
     }, variant: others);
   });
+}
+
+/// Where the app takes no payment, on `variant`'s platforms: each line that
+/// asks to pay elsewhere keeps its fact alone.
+void statesNoCallToPay(TargetPlatformVariant variant) {
+  String day(int at) => date_format.formatDay(at * 1000);
+
+  testWidgets("a lapsed plan says until when its computer is kept, and not "
+      "what paying would bring back", (tester) async {
+    inStore(tester, "USA");
+    await openPage(tester, out(WhyOut.lapsed));
+    expect(find.text("The plan ended on ${day(1790000000)}."), findsOneWidget);
+    expect(
+      find.text(
+        "Your computer and its files are kept until ${day(1793000000)}.",
+      ),
+      findsOneWidget,
+    );
+    expect(find.textContaining("Pay "), findsNothing);
+  }, variant: variant);
+
+  testWidgets("free time that ends soon says when, and not to add a "
+      "card", (tester) async {
+    inStore(tester, "USA");
+    final today = DateTime.now();
+    final ends = DateTime(today.year, today.month, today.day + 3, 12);
+    final plan = PlanView(
+      name: "lexe.bot",
+      state: PlanState.active,
+      paidUntil: ends.millisecondsSinceEpoch ~/ 1000,
+      method: PayMethod.comp,
+    );
+    final credits = CreditsView(
+      balanceMicro: 0,
+      balance: "0 credits",
+      spendable: "5,000 credits",
+      outOfCredit: false,
+      plan: plan,
+      can: const CanView(
+        plan: PlanAction.addCard,
+        planBy: [PayMethod.card],
+        topUpBy: [],
+        connectWallet: false,
+      ),
+      offer: offer,
+    );
+    await pumpApp(tester, credits: credits);
+    expect(
+      find.text("Your free time ends ${day(plan.paidUntil)}."),
+      findsOneWidget,
+    );
+  }, variant: variant);
+
+  testWidgets("a wallet's ended connection, and what disconnecting it does "
+      "to the plan, ask for no payment", (tester) async {
+    inStore(tester, "USA");
+    const revoked = RevokedWalletStanding(why: "");
+    await openPage(
+      tester,
+      active(renewsBy: RenewsBy.wallet, standing: revoked),
+    );
+    expect(
+      find.text("This connection was revoked, so lexe.bot can't charge it."),
+      findsOneWidget,
+    );
+    expect(find.text("The plan then ends at once."), findsOneWidget);
+
+    await openPage(tester, active(standing: const ExpiredWalletStanding()));
+    expect(find.text("This connection has ended."), findsOneWidget);
+  }, variant: variant);
 }

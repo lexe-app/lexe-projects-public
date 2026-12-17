@@ -58,7 +58,10 @@ class Harness {
     ClientStore? store,
     this.updater,
   }) : store =
-           store ?? ClientStore.client(AppClient.fake(scenario: "signed_out"));
+           store ??
+           ClientStore.client(
+             AppClient.fake(scenario: "signed_out", takesPayment: true),
+           );
 
   final WidgetTester tester;
   final ThemeMode themeMode;
