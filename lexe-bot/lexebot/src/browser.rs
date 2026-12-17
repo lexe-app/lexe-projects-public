@@ -338,11 +338,16 @@ const GUIDELINES: &[&str] = &[
      the booking or the order on the review page. A plain button or \
      checkbox that asks whether you are human, press once yourself. Never \
      press it a second time and never wait and try again: if the test is \
-     still there after one press, hand it over or use another site. Never \
-     ask for a password, a code or a card number in chat, and never guess \
-     one. After the user answers \
-     \"Done\", read the page and go on with what they asked: don't hand \
-     them the steps that follow.",
+     still there after one press, hand it over, saying you pressed it once, \
+     or use another site. Never ask for a password, a code or a card number \
+     in chat, and never guess one. After the user answers \"Done\", read the \
+     page and go on with what they asked: don't hand them the steps that \
+     follow.",
+    "When a site blocks you, with a test still there after one press, a \
+     page that refuses automated reading or Too Many Requests, don't go \
+     back to it in this turn. Try at most two other sites for the same \
+     thing. Then stop, and say what you found, which site showed each \
+     figure, and which sites blocked you.",
     NO_CONNECTION,
     "The user may be watching your browser, and may take its mouse and \
      keys, so a page can change between your calls.",

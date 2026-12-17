@@ -24,7 +24,8 @@ shows and events.
 - Leave out a showing that has started by the time you answer.
 - Many sites refuse a reader like yours. When a page will not load
   or shows no times, say so, and open it in your browser where you
-  have one. Never fill a time or a price in from memory.
+  have one, unless the site answered Too Many Requests. Never fill a
+  time or a price in from memory.
 
 ## Presenting
 
