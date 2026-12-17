@@ -9,6 +9,9 @@
 #   internet's, Unix's and netlink's fails with EAFNOSUPPORT, and that those
 #   four work; and that a 32-bit program, whose `socketcall` would pass the
 #   families' filter, can't run there though it runs on the host;
+# - on the host, that modules are locked before hostd starts, that a module
+#   not loaded by then can't be, and that sockets of the families whose
+#   modules aren't loaded load none;
 # - that root in one container sees none of the other's processes, files,
 #   System V and POSIX IPC objects, or its hostname;
 # - that what a desktop needs still works in a container: a nested user
@@ -16,7 +19,9 @@
 #
 # Unlike the image, this host runs a Nix daemon, which containers reach and
 # whose builds run outside them: what a container could do through it, the
-# image can't, and this test doesn't show.
+# image can't, and this test doesn't show. The VM boots on QEMU's devices,
+# so the modules loaded before the lock differ from those of the image on
+# Azure; the lock and its list are the same.
 { hostModules }:
 { lib, pkgs, ... }:
 let
@@ -81,6 +86,27 @@ in
 
 
     host.wait_for_unit("multi-user.target")
+
+    with subtest("modules are locked before hostd starts"):
+        host.succeed("test $(sysctl -n kernel.modules_disabled) = 1")
+        locked, started = (
+            int(host.succeed(f"systemctl show -P {p} {u}").strip())
+            for p, u in [
+                ("ActiveEnterTimestampMonotonic", "lexe-cloud-modules-lock"),
+                ("ExecMainStartTimestampMonotonic", "lexe-cloud-hostd"),
+            ]
+        )
+        assert 0 < locked < started, f"locked at {locked}, hostd started at {started}"
+        host.succeed("modinfo dummy")
+        host.fail("modprobe dummy")
+        host.fail("lsmod | grep -qw dummy")
+
+    with subtest("a socket of a family whose module isn't loaded loads none"):
+        # Modules of families the probe tries, there to be loaded.
+        host.succeed("modinfo af_key can rxrpc kcm")
+        before = host.succeed("lsmod | sort")
+        print(host.succeed(f"{kernel_probe} families"))
+        assert host.succeed("lsmod | sort") == before, "a module loaded"
 
     for s in slots:
         host.succeed(

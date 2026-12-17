@@ -481,7 +481,65 @@ in
             ) cfg.tenantSlots
           ) cfg.tenantServices
         )
-      );
+      )
+      // {
+        # Once boot has loaded its modules and `boot.kernelModules`, none
+        # loads until the next boot: a container's root would otherwise
+        # load one with a socket of its family, a link of its type or a
+        # firewall rule of its match. The lock comes before hostd can wake a
+        # container, and after the network hostd waits for, by which time
+        # the host has loaded all it needs. What a desktop does that needs
+        # another module fails instead.
+        lexe-cloud-modules-lock = {
+          description = "Lock kernel modules until reboot";
+          wantedBy = [ "multi-user.target" ];
+          requiredBy = [ "lexe-cloud-hostd.service" ];
+          before = [ "lexe-cloud-hostd.service" ];
+          wants = [ "network-online.target" ];
+          after = [
+            "network-online.target"
+            "nftables.service"
+            "systemd-modules-load.service"
+            "systemd-udev-trigger.service"
+          ];
+          serviceConfig = {
+            Type = "oneshot";
+            RemainAfterExit = true;
+          };
+          # Lets the devices found at boot load their drivers first.
+          script = ''
+            udevadm settle
+            echo 1 > /proc/sys/kernel/modules_disabled
+          '';
+        };
+      };
+
+    # The modules a wake loads beyond boot's, loaded at boot so that they
+    # work under the lock: the container's veth, tc's for the slot's
+    # ceilings (`postStart` above), and the matches of the container's own
+    # firewall, which runs iptables through nft_compat, and of the rules
+    # its desktop adds there.
+    boot.kernelModules = [
+      "veth"
+      "act_gact"
+      "act_police"
+      "cls_flower"
+      "cls_matchall"
+      "sch_cake"
+      "sch_ingress"
+      "ip6t_rpfilter"
+      "ipt_rpfilter"
+      "nft_compat"
+      "xt_conntrack"
+      "xt_pkttype"
+      "xt_tcpudp"
+      # The host's DHCP client loads it before the network is up, which the
+      # lock waits for; listed so that a lease late at boot still finds it.
+      "af_packet"
+      # hostd's volumes. The image's /var loads it at boot; a host whose
+      # /var isn't dm-crypt, as the tests' are, would have none.
+      "dm_crypt"
+    ];
 
     # Containers reach the internet through the host. nftables matches
     # interface names with `*`, not iptables' `+`.
