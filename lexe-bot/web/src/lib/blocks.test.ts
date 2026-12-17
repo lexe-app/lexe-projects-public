@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { Block } from "../../wasm/lexe_bot_wasm.js";
+import type { Block, ToolStatus } from "../../wasm/lexe_bot_wasm.js";
 import {
   applyBlocks,
   type BlockList,
@@ -199,7 +199,7 @@ describe("a turn's blocks", () => {
 });
 
 describe("foldApprovals", () => {
-  const call = (node: string): Block => ({
+  const call = (node: string, status: ToolStatus = "done"): Block => ({
     key: node,
     at: 1,
     content: {
@@ -209,7 +209,7 @@ describe("foldApprovals", () => {
       title: { action: "Wrote", detail: null },
       repeats: null,
       input: "{}",
-      status: "done",
+      status,
       exit_code: null,
       working_since: null,
       output: [],
@@ -247,17 +247,24 @@ describe("foldApprovals", () => {
     expect(answers.get("c2")).toEqual({ allow: false, at: 7, by: null });
   });
 
-  it("keeps the card of an approval still asked or being answered", () => {
-    const items = [
-      call("c1"),
-      approval("c1", { kind: "asked", signed: false }),
-      call("c2"),
-      approval("c2", { kind: "answering", allow: true }),
-    ];
-    const folded = foldApprovals(items);
-    expect(folded.items).toBe(items);
-    expect(folded.answers.size).toBe(0);
-  });
+  it(
+    "keeps the card of an approval still asked or being answered, in its " +
+      "waiting call's place",
+    () => {
+      const items = [
+        call("c1", "waiting"),
+        approval("c1", { kind: "asked", signed: false }),
+        call("c2", "waiting"),
+        approval("c2", { kind: "answering", allow: true }),
+      ];
+      const folded = foldApprovals(items);
+      expect(folded.items.map((b) => b.key)).toEqual([
+        "c1-approval",
+        "c2-approval",
+      ]);
+      expect(folded.answers.size).toBe(0);
+    },
+  );
 
   it("keeps an answered approval whose call isn't shown", () => {
     const items = [

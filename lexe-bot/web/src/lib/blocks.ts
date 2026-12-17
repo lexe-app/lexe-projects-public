@@ -117,27 +117,35 @@ export interface Answer {
 /**
  * `items` with each answered approval folded into its tool call: gone from
  * the list, and its answer kept by the call's node. An approval still asked
- * keeps its block, as does one whose call isn't in the list.
+ * keeps its block, as does one whose call isn't in the list, and its call,
+ * which waits for it, gives way to it.
  */
 export function foldApprovals(items: readonly Block[]): {
   items: readonly Block[];
   answers: Map<string, Answer>;
 } {
   const calls = new Set<string>();
+  const asked = new Set<string>();
   const answers = new Map<string, Answer>();
   for (const { at, content } of items) {
     if (content.kind === "tool_call") calls.add(content.node);
-    if (content.kind === "approval" && content.state.kind === "answered") {
+    if (content.kind !== "approval") continue;
+    if (content.state.kind === "answered") {
       const { allow, by } = content.state;
       answers.set(content.call, { allow, at, by });
+    } else {
+      asked.add(content.call);
     }
   }
   for (const call of answers.keys()) {
     if (!calls.has(call)) answers.delete(call);
   }
-  if (!answers.size) return { items, answers };
+  if (!answers.size && !asked.size) return { items, answers };
 
   const folded = items.filter(({ content }) => {
+    if (content.kind === "tool_call") {
+      return !(content.status === "waiting" && asked.has(content.node));
+    }
     const answered =
       content.kind === "approval" && content.state.kind === "answered";
     return !(answered && answers.has(content.call));

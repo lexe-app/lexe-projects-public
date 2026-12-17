@@ -48,7 +48,6 @@ import { finePrint } from "./composer";
 import { expanded } from "./expanded.svelte";
 import { exportChat } from "./export";
 import RenameField from "./RenameField.svelte";
-import { chatMarker } from "./run";
 import StackView from "./StackView.svelte";
 import StepsView from "./StepsView.svelte";
 import { switched } from "./switched";
@@ -391,9 +390,6 @@ $effect.pre(() => {
           <Icon name="pencil" size={16} />
         </button>
       {/if}
-    {/if}
-    {#if chat && chatMarker(chat) === "you"}
-      <span class="pill warn you">Waiting for you</span>
     {/if}
     {#if home && !(chat && phone.current)}
       <span class="where" title="Where this chat runs">

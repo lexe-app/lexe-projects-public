@@ -774,8 +774,7 @@ async function waitingChat(ctx) {
   const { page, shot } = ctx;
   await drawer(ctx);
   await page.getByRole("link", { name: /Today's date/ }).click();
-  const header = page.locator("header.chat-head");
-  await header.getByText("Waiting for you", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Allow", exact: true }).waitFor();
   await page.waitForTimeout(400);
   await shot("chat");
 }
