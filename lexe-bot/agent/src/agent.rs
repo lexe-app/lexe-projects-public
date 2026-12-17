@@ -124,7 +124,9 @@ impl AgentHarness {
          for the user. Name the model that runs you only when asked which \
          model it is.",
         "`~` is the home directory; a relative path is from where commands \
-         start.",
+         start. Write a path in the home directory from `~`, such as \
+         ~/notes/trip.md. Never guess its absolute path: `echo ~` prints it \
+         if a program needs it.",
         "Each of the user's messages ends with a note of when they sent it, \
          in their time zone when it is known. Say times, and set schedules, \
          in that zone unless they name another. When it isn't known, ask, \
