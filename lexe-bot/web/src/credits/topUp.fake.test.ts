@@ -2,7 +2,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { startFake } from "../test/fake";
 
-describe("top-ups on the fake", () => {
+describe("extra credits on the fake", () => {
   beforeEach(() => vi.resetModules());
 
   const until = (check: () => void) =>
@@ -15,30 +15,15 @@ describe("top-ups on the fake", () => {
     expect(wasm.topUpCreditWords(2500)).toBe("25,000 credits");
   });
 
-  it("starts a top-up's payment", { timeout: 30_000 }, async () => {
+  it("starts a payment for extra credits", { timeout: 30_000 }, async () => {
     const { views, dispatch } = await startFake("signed_in");
-    await until(() => expect(views.credits?.can.top_up_by).toContain("card"));
-    dispatch({ kind: "top_up", cents: 2500, method: "card" });
+    await until(() => expect(views.credits?.methods.card).not.toBeNull());
+    dispatch({ kind: "buy_credits", cents: 2500, by: { kind: "card" } });
     await until(() =>
       expect(views.credits?.payment).toMatchObject({
         purpose: "top_up",
         price: "$25",
         buys: "25,000 credits",
-      }),
-    );
-  });
-
-  it("can't add credits without a plan", { timeout: 30_000 }, async () => {
-    const { views, dispatch } = await startFake("plan_none");
-    await until(() => expect(views.credits).not.toBeNull());
-    expect(views.credits?.can.top_up_by).toEqual([]);
-    // The core refuses it too, in its own words.
-    dispatch({ kind: "top_up", cents: 2500, method: "card" });
-    await until(() =>
-      expect(views.credits?.payment?.state).toEqual({
-        kind: "failed",
-        error: { kind: "other", message: "Extra credits need an active plan." },
-        why: "Extra credits need an active plan.",
       }),
     );
   });

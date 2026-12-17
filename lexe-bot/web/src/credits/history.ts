@@ -10,7 +10,7 @@ import { day, dayAndTime } from "../lib/format";
 
 const KINDS: Record<CreditKind, string> = {
   payment: "Plan",
-  top_up: "Top-up",
+  top_up: "Extra credits",
   adjustment: "Adjustment",
   compute: "Cloud computer",
   models: "Models",
@@ -68,7 +68,7 @@ export function entryWhen(entry: CreditEntryView, now = Date.now()): string {
 /** What a row says where its amount stands, beside it and under it. */
 export interface EntryAmount {
   amount: string;
-  /** What a top-up paid. */
+  /** What extra credits bought paid. */
   paid: string | null;
   under: string | null;
 }
@@ -113,9 +113,9 @@ function owed(entry: CreditEntryView): string | null {
 function drawnFrom(from: DrawnFrom | null): string | null {
   switch (from?.kind) {
     case "allowance":
-      return "from the allowance";
+      return "from your subscription credits";
     case "both":
-      return `from the allowance, and ${from.credits}`;
+      return `from your subscription credits, and ${from.credits}`;
     default:
       return null;
   }

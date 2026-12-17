@@ -1,377 +1,483 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { CreditsView, PlanView } from "../../wasm/lexe_bot_wasm.js";
-import { allowanceLine, freeTimeEnding, freeTimeLine, planBlock } from "./plan";
+import type {
+  CreditsView,
+  HomeView,
+  MethodsView,
+  PlanFailureView,
+  PlanView,
+} from "../../wasm/lexe_bot_wasm.js";
+import {
+  activePlan,
+  creditsView,
+  duePlan,
+  planView,
+  VISA,
+  walletView,
+} from "../test/credits";
+import {
+  allowanceLine,
+  dueCard,
+  endedWords,
+  freeTimeEnding,
+  freeTimeLine,
+  headline,
+  lastPlanLine,
+  methodHint,
+  planKind,
+  planOffer,
+  renewalLine,
+  restartHint,
+  retryWhen,
+  termsLine,
+} from "./plan";
 
 const now = Date.UTC(2026, 10, 14, 12);
-/** Dec 4 and Jan 3, noon UTC, in unix seconds: the same day everywhere. */
-const DEC_4 = Date.UTC(2026, 11, 4, 12) / 1000;
-const JAN_3 = Date.UTC(2027, 0, 3, 12) / 1000;
-const NOV_20 = Date.UTC(2026, 10, 20, 12) / 1000;
+/** Noon UTC, in unix seconds: the same day everywhere. */
+const noon = (month: number, day: number, year = 2026) =>
+  Date.UTC(year, month, day, 12) / 1000;
+const DEC_4 = noon(11, 4);
+const JAN_3 = noon(0, 3, 2027);
+const NOV_14 = noon(10, 14);
+/** A time of day, kept on one line, as the user's zone says it. */
+const TIME = /\d{1,2}:\d\d [AP]M/.source;
+/** `words`, its spaces as the panel keeps a date on one line. */
+const kept = (words: string) => words.replaceAll(" ", " ");
 
-function credits(
-  plan: PlanView | null,
-  can: CreditsView["can"]["plan"],
-  plan_by: CreditsView["can"]["plan_by"] = can === "manage" ? [] : ["card"],
-): CreditsView {
+/** Alby Hub picked for both, and the Visa, as `change` says. */
+function methods(change: Partial<MethodsView> = {}): MethodsView {
   return {
-    balance_micro: 0,
-    balance: "0 credits",
-    spendable: "5,000 credits",
-    spendable_from: null,
-    out_of_credit: false,
-    why_out: null,
-    why_out_message: null,
-    plan,
-    wallet: null,
-    methods: { card: null, wallets: [], plan: null, top_up: null },
-    connect: null,
-    can: {
-      plan: can,
-      plan_by,
-      top_up_by: plan?.state === "active" ? ["card"] : [],
-      connect_wallet: false,
-      add_card: false,
-      invoice: false,
-    },
-    offer: {
-      plan_price: "$25",
-      allowance: "5,000 credits",
-      weekly: "5,000 subscription credits",
-      top_up_min_cents: 1000,
-      top_up_min: "$10",
-      top_up_default_cents: 2500,
-      top_up_default: "$25",
-      top_up_max_cents: 100000,
-      top_up_max: "$1,000",
-      lexe_read_only: false,
-      plan_free_months: 0,
-      search_price: null,
-    },
-    payment: null,
-    portal: null,
-    changing: null,
-  };
-}
-
-function plan(change: Partial<PlanView>): PlanView {
-  return {
-    name: "lexe.bot",
-    state: "active",
-    paid_until: DEC_4,
-    renews_by: "card",
-    renewal: null,
-    method: "card",
-    allowance: null,
-    comeback: null,
-    standing: {
-      kind: "active",
-      until: DEC_4,
-      renews: true,
-      free: false,
-      breaks_at: null,
-    },
+    card: VISA,
+    wallets: [walletView(1)],
+    plan: { kind: "wallet", id: 1 },
+    top_up: { kind: "wallet", id: 1 },
     ...change,
   };
 }
 
-const block = (c: CreditsView) => planBlock(c, now);
-/** The plan to start, from an offer with no month free. */
-const offer = {
+/** The account with `plan`, paid by `methods`, and as `change` says. */
+function credits(
+  plan: PlanView | null,
+  change: Partial<CreditsView> = {},
+): CreditsView {
+  return creditsView(null, { plan, methods: methods(), ...change });
+}
+
+const failure = (change: Partial<PlanFailureView> = {}): PlanFailureView => ({
+  at: NOV_14,
+  wallet: "Alby Hub",
   price: "$25",
-  covers: "a month",
-  after: "Cancel any time.",
-  includes: [
+  why: "Not enough funds in your wallet.",
+  next_attempt_at: NOV_14 + 2 * 3600,
+  ...change,
+});
+
+describe("the Plan panel's view", () => {
+  it("offers the plan without one, or once it broke", () => {
+    expect(planKind(credits(null))).toBe("none");
+    expect(planKind(credits(planView({ kind: "broken", on: DEC_4 })))).toBe(
+      "none",
+    );
+    expect(planKind(credits(activePlan(DEC_4)))).toBe("subscribed");
+    expect(planKind(credits(duePlan(NOV_14)))).toBe("subscribed");
+    const comeback = { months: 1, price: "$25", paid_until: 0, breaks_at: 0 };
+    const ended = planView({ kind: "ended", on: DEC_4, free: false, comeback });
+    expect(planKind(credits(ended))).toBe("ended");
+    expect(planKind(credits(planView({ kind: "unknown" })))).toBe("unknown");
+  });
+});
+
+describe("the plan on offer", () => {
+  const includes = [
     "Your own cloud computer, storage included",
     "5,000 credits to use each week",
-  ],
-};
-/** An active plan's terms, from the offer. */
-const terms = "$25 a month, with 5,000 credits each week.";
+  ];
 
-describe("planBlock", () => {
-  const start = {
-    label: "Start the plan",
-    intent: { kind: "plan_checkout", method: "card" },
-  };
-
-  it("offers the plan to an account without one", () => {
-    expect(block(credits(null, "start"))).toEqual({
-      lines: [],
-      offer,
-      actions: [start],
-    });
-  });
-
-  it("says when a broken plan ended, then offers it", () => {
-    const broken = plan({ state: "broken", renews_by: null });
-    expect(block(credits(broken, "start"))).toEqual({
-      lines: ["The plan ended on Dec 4."],
-      offer,
-      actions: [start],
-    });
-  });
-
-  it("says when an active plan renews, or is paid or free until", () => {
-    const manage = {
-      label: "Manage on Stripe",
-      intent: { kind: "open_portal" },
-    };
-    expect(block(credits(plan({}), "manage"))).toEqual({
-      lines: ["Renews on Dec 4", terms],
-      offer: null,
-      actions: [manage],
-    });
-    const cancelled = plan({ renews_by: null });
-    expect(block(credits(cancelled, "manage"))).toEqual({
-      lines: ["Paid until Dec 4", terms],
-      offer: null,
-      actions: [manage],
-    });
-    // A plan Lexe gave is free, not paid.
-    const comped = plan({ renews_by: null, method: "comp" });
-    expect(block(credits(comped, "add_card"))).toEqual({
-      lines: ["Free until Dec 4", terms],
-      offer: null,
-      actions: [
-        {
-          label: "Add a card",
-          intent: { kind: "plan_checkout", method: "card" },
-          note: "The plan ends then unless a card is added.",
-        },
-      ],
-    });
-  });
-
-  it("stops a plan's renewal, or resumes it", () => {
-    const renews = plan({ renewal: "renews" });
-    // Rarely wanted, it comes last.
-    expect(block(credits(renews, "manage")).actions.at(-1)).toEqual({
-      label: "Stop renewal",
-      intent: { kind: "set_renewal", renews: false },
-      confirm: "The plan runs until Dec 4, then ends.",
-    });
-    const ends = plan({ renewal: "ends", renews_by: null });
-    expect(block(credits(ends, "manage"))).toEqual({
-      lines: ["Ends on Dec 4", terms],
-      offer: null,
-      actions: [
-        {
-          label: "Resume renewal",
-          intent: { kind: "set_renewal", renews: true },
-        },
-        { label: "Manage on Stripe", intent: { kind: "open_portal" } },
-      ],
-    });
-  });
-
-  it("says what coming back to a lapsed plan costs", () => {
-    const comeback = { months: 2, price: "$50", paid_until: JAN_3 };
-    const lapsed = plan({
-      state: "lapsed",
-      renews_by: null,
-      paid_until: Date.UTC(2026, 9, 4, 12) / 1000,
-      comeback: { ...comeback, breaks_at: NOV_20 },
-    });
-    expect(block(credits(lapsed, "come_back"))).toEqual({
-      lines: [
-        "The plan ended on Oct 4. Pay $50 to come back: that covers it " +
-          "until Jan 3, 2027.",
-        "Pay by Nov 20 to keep your computer and its files.",
-      ],
-      offer: null,
-      actions: [
-        {
-          label: "Pay $50",
-          intent: { kind: "plan_checkout", method: "card" },
-        },
-      ],
+  it("costs a month", () => {
+    expect(planOffer(credits(null).offer)).toEqual({
+      price: "$25",
+      covers: "a month",
+      after: "Cancel any time.",
+      includes,
     });
   });
 
   it("says a first payment's months free with the price", () => {
-    const offering = (free: number, c: CreditsView): CreditsView => ({
-      ...c,
-      offer: { ...c.offer, plan_free_months: free },
-    });
-    expect(block(offering(1, credits(null, "start"))).offer).toEqual({
-      ...offer,
+    const offer = { ...credits(null).offer, plan_free_months: 1 };
+    expect(planOffer(offer)).toEqual({
+      price: "$25",
       covers: "for your first two months",
       after: "Then $25 a month. Cancel any time.",
+      includes,
     });
-    expect(block(offering(2, credits(null, "start"))).offer).toMatchObject({
-      covers: "for your first 3 months",
-    });
-    const two = " Your first two months for the price of one.";
-    const comped = plan({ renews_by: null, method: "comp" });
-    expect(block(offering(2, credits(comped, "add_card"))).lines).toEqual([
-      "Free until Dec 4",
-      `${terms} Your first 3 months for the price of one.`,
-    ]);
-    const lapsed = plan({
-      state: "lapsed",
-      renews_by: null,
-      method: "comp",
-      comeback: { months: 1, price: "$25", paid_until: JAN_3, breaks_at: 0 },
-    });
-    expect(block(offering(1, credits(lapsed, "come_back"))).lines[0]).toBe(
-      "The plan ended on Dec 4. Pay $25 to come back: that covers it until " +
-        `Jan 3, 2027.${two}`,
+    expect(planOffer({ ...offer, plan_free_months: 2 }).covers).toBe(
+      "for your first 3 months",
     );
   });
 
-  it("asks for an update to read a plan it doesn't know", () => {
-    const unknown = plan({ state: "unknown" });
-    expect(block(credits(unknown, "start"))).toEqual({
-      lines: ["Update lexe.bot to see the plan."],
-      offer: null,
-      actions: [],
+  it("says when the last plan ended, and its computer's deletion", () => {
+    const broken = credits(planView({ kind: "broken", on: noon(9, 1) }));
+    const cloud = (state: HomeView["state"]) =>
+      ({ id: "c", kind: "cloud", name: "Cloud", state }) as HomeView;
+    const gone = cloud({
+      kind: "no_computer",
+      deleted_at: noon(10, 10),
+      next: "with_plan",
     });
+    expect(lastPlanLine(broken, [gone], { now })).toBe(
+      `Your last plan ended on ${kept("Oct 1")}, and its computer was ` +
+        `deleted on ${kept("Nov 10")}. Your chats are kept.`,
+    );
+    // Not deleted yet, or under the new chat's page's own words.
+    const asleep = cloud({ kind: "asleep" });
+    expect(lastPlanLine(broken, [asleep], { now })).toBe(
+      `Your last plan ended on ${kept("Oct 1")}.`,
+    );
+    expect(lastPlanLine(broken, [gone], { full: false, now })).toBe(
+      `Your last plan ended on ${kept("Oct 1")}.`,
+    );
+    expect(lastPlanLine(credits(null), [gone], { now })).toBeNull();
   });
 });
 
-describe("planBlock, with a wallet", () => {
-  const card = { kind: "plan_checkout", method: "card" } as const;
-  const wallet = { kind: "plan_checkout", method: "wallet" } as const;
-  const both = ["card", "wallet"] as CreditsView["can"]["plan_by"];
-  const labels = (c: CreditsView) => block(c).actions.map((a) => a.label);
+describe("an ended plan", () => {
+  const comeback = {
+    months: 1,
+    price: "$25",
+    paid_until: noon(11, 14),
+    breaks_at: noon(11, 20),
+  };
 
-  it("says the wallet renews the plan", () => {
-    const renews = plan({ renews_by: "wallet", method: "wallet" });
-    expect(block(credits(renews, "add_card")).lines).toEqual([
-      "Renews on Dec 4 from your wallet",
-      terms,
-    ]);
-  });
-
-  it("starts the plan, or comes back, from the wallet", () => {
-    expect(block(credits(null, "start", both)).actions).toEqual([
-      { label: "Start the plan", intent: card },
-      { label: "Start the plan from wallet", intent: wallet },
-    ]);
-    const comeback = { months: 2, price: "$50", paid_until: JAN_3 };
-    const lapsed = plan({
-      state: "lapsed",
-      renews_by: null,
-      comeback: { ...comeback, breaks_at: NOV_20 },
+  it("says it ended as renewal was off, and when its computer goes", () => {
+    const on = noon(10, 4);
+    expect(endedWords({ on, free: false, comeback }, now)).toEqual({
+      headline: `Your plan ended on ${kept("Nov 4")}`,
+      why: "You turned off renewal.",
+      deleted:
+        `Your computer and its files will be deleted on or after ` +
+        `${kept("Dec 20")}. This can't be undone. Your chats won't be ` +
+        "deleted.",
     });
-    expect(labels(credits(lapsed, "come_back", both))).toEqual([
-      "Pay $50",
-      "Pay $50 from wallet",
-    ]);
   });
 
-  it("renews from the wallet, charging nothing now", () => {
-    const comped = plan({ renews_by: null, method: "comp" });
-    expect(block(credits(comped, "add_card", both)).actions).toEqual([
-      {
-        label: "Add a card",
-        intent: card,
-        note: "The plan ends then unless a card is added.",
-      },
-      {
-        label: "Renew from wallet",
-        intent: wallet,
-        note:
-          "Nothing is charged now. The wallet pays for each month from " +
-          "Dec 4.",
-      },
-    ]);
-  });
-
-  it("resumes a wallet's stopped renewal by the renewal's control", () => {
-    const stopped = plan({
-      renewal: "ends",
-      renews_by: null,
-      method: "wallet",
+  it("says a free plan ran out, not that renewal was off", () => {
+    const on = noon(10, 4);
+    expect(endedWords({ on, free: true, comeback }, now)).toMatchObject({
+      headline: `Your free plan ended on ${kept("Nov 4")}`,
+      why: null,
     });
-    expect(labels(credits(stopped, "add_card", both))).toEqual([
-      "Resume renewal",
-      "Add a card",
-    ]);
   });
 
-  it("renews by card instead of the wallet", () => {
-    const renews = plan({ renews_by: "wallet", method: "wallet" });
-    expect(block(credits(renews, "add_card")).actions).toEqual([
-      { label: "Renew by card instead", intent: card },
-    ]);
-  });
-
-  it("renews from the wallet instead of the card", () => {
-    const actions = block(credits(plan({}), "manage", ["wallet"])).actions;
-    expect(actions).toEqual([
-      { label: "Manage on Stripe", intent: { kind: "open_portal" } },
-      {
-        label: "Renew from wallet instead",
-        intent: wallet,
-        note:
-          "Nothing is charged now. The wallet pays for each month from " +
-          "Dec 4, and the renewal on Stripe ends.",
-      },
-    ]);
+  it("says what restarting it pays for: a month, or every month since", () => {
+    const { offer } = credits(null);
+    const on = noon(9, 4);
+    expect(restartHint(comeback, offer, on, now)).toBe(
+      `This pays for the plan until ${kept("Dec 14")}.`,
+    );
+    const two = { ...comeback, months: 2, price: "$50" };
+    expect(restartHint(two, offer, on, now)).toBe(
+      `$50 pays for 2 months, from ${kept("Oct 4")} to ${kept("Dec 14")}.`,
+    );
+    const free = { ...offer, plan_free_months: 1 };
+    expect(restartHint(comeback, free, on, now)).toBe(
+      `This pays for the plan until ${kept("Dec 14")}. Your first two ` +
+        "months for the price of one.",
+    );
   });
 });
 
-describe("the end of a plan Lexe gave", () => {
+describe("where a plan stands", () => {
+  it("renews by what can pay it, or ends", () => {
+    expect(headline(credits(activePlan(DEC_4)), now)).toBe(
+      `Renews on ${kept("Dec 4")}`,
+    );
+    const off = credits(activePlan(DEC_4, { renews: false }));
+    expect(headline(off, now)).toBe(`Ends on ${kept("Dec 4")}`);
+  });
+
+  it("is paid, or free, until its end, with nothing to renew it", () => {
+    const none = methods({ plan: null });
+    expect(headline(credits(activePlan(DEC_4), { methods: none }), now)).toBe(
+      `Paid until ${kept("Dec 4")}`,
+    );
+    const revoked = methods({
+      wallets: [walletView(1, { pays: false })],
+    });
+    expect(
+      headline(credits(activePlan(DEC_4), { methods: revoked }), now),
+    ).toBe(`Paid until ${kept("Dec 4")}`);
+    const free = activePlan(DEC_4, { free: true, renews: false });
+    expect(headline(credits(free, { methods: none }), now)).toBe(
+      `Free until ${kept("Dec 4")}`,
+    );
+  });
+
+  it("is due since its months ended, or paused since its grace", () => {
+    const failed = duePlan(NOV_14, { failure: failure() });
+    expect(headline(credits(failed), now)).toBe(
+      `Payment due since ${kept("Nov 14")}`,
+    );
+    const paused = duePlan(noon(10, 11), { paused: true, failure: failure() });
+    expect(headline(credits(paused), now)).toBe(
+      `Paused since ${kept("Nov 12")}`,
+    );
+  });
+
+  it("still renews while its first payment is under way", () => {
+    expect(headline(credits(duePlan(NOV_14)), now)).toBe(
+      `Renews on ${kept("Nov 14")}`,
+    );
+  });
+
+  it("says its terms, and a first payment's months free", () => {
+    const { offer } = credits(null);
+    expect(termsLine(offer)).toBe(
+      "$25 a month, with 5,000 subscription credits each week.",
+    );
+    expect(termsLine({ ...offer, plan_free_months: 1 })).toBe(
+      "$25 a month, with 5,000 subscription credits each week. Your first " +
+        "two months for the price of one.",
+    );
+  });
+});
+
+describe("a plan that is due", () => {
+  it("says what failed, why, and when it's tried again", () => {
+    const due = duePlan(NOV_14, { failure: failure() }).standing;
+    if (due.kind !== "due") throw new Error("Due");
+    const card = dueCard(due.due, false, now);
+    expect(card).toMatchObject({
+      tone: "warn",
+      heading: "Your $25 payment from Alby Hub didn't go through.",
+      after: expect.stringMatching(
+        new RegExp(`^Everything stays working until Nov 15, ${TIME}\\.$`),
+      ),
+    });
+    expect(card?.said).toEqual([
+      "Reason: Not enough funds in your wallet.",
+      expect.stringMatching(
+        new RegExp(`^We'll try again today at ${TIME}\\.$`),
+      ),
+    ]);
+  });
+
+  it("says a card's failure, with no reason, and no next try", () => {
+    const silent = failure({ wallet: null, why: null, next_attempt_at: null });
+    const due = duePlan(NOV_14, { failure: silent }).standing;
+    if (due.kind !== "due") throw new Error("Due");
+    expect(dueCard(due.due, false, now)).toMatchObject({
+      heading: "Your $25 card payment didn't go through.",
+      said: ["We've stopped trying by ourselves."],
+    });
+  });
+
+  it("says a retry failed just now, and what more than a month cost", () => {
+    const owed = failure({ price: "$50" });
+    const due = duePlan(NOV_14, { failure: owed, price: "$50" }).standing;
+    if (due.kind !== "due") throw new Error("Due");
+    const card = dueCard(due.due, true, now);
+    expect(card?.heading).toBe(
+      "Your $50 payment from Alby Hub didn't go through.",
+    );
+    expect(card?.said.at(-1)).toBe("Tried just now.");
+  });
+
+  it("says nothing while its first payment is under way", () => {
+    const due = duePlan(NOV_14).standing;
+    if (due.kind !== "due") throw new Error("Due");
+    expect(dueCard(due.due, false, now)).toBeNull();
+  });
+
+  it("says when a paused plan's computer goes, failed or not", () => {
+    const since = noon(10, 11);
+    const paused = duePlan(since, { paused: true }).standing;
+    if (paused.kind !== "due") throw new Error("Due");
+    expect(dueCard(paused.due, false, now)).toEqual({
+      tone: "bad",
+      heading: "Your $25 payment hasn't gone through.",
+      said: [],
+      after:
+        "Your agent can't run until the plan is paid. Pay by " +
+        `${kept("Dec 26")}, or your computer and its files will be deleted. ` +
+        "This can't be undone. Your chats won't be deleted.",
+    });
+  });
+
+  it("tries again today, tomorrow, or on a later day", () => {
+    const at = (day: number, hour: number) =>
+      new Date(2026, 10, day, hour).getTime() / 1000;
+    const local = new Date(2026, 10, 14, 9).getTime();
+    expect(retryWhen(at(14, 15), local)).toMatch(
+      new RegExp(`^today at ${TIME}$`),
+    );
+    expect(retryWhen(at(15, 9), local)).toMatch(
+      new RegExp(`^tomorrow at ${TIME}$`),
+    );
+    expect(retryWhen(at(17, 9), local)).toMatch(
+      new RegExp(`^on Nov 17 at ${TIME}$`),
+    );
+  });
+});
+
+describe("the plan's payment method", () => {
+  it("pays what is due now, if anything is", () => {
+    const due = credits(duePlan(NOV_14, { failure: failure() }));
+    expect(methodHint(due, now)).toBe(
+      "This pays what is due now, and the months after.",
+    );
+  });
+
+  it("charges nothing now, and pays at the plan's end", () => {
+    expect(methodHint(credits(activePlan(DEC_4)), now)).toBe(
+      `Nothing is charged now. The one you pick pays $25 on ${kept("Dec 4")}.`,
+    );
+  });
+
+  it("leaves renewal off, once a method was picked, able to pay or not", () => {
+    const off = activePlan(DEC_4, { renews: false });
+    const says = "Nothing is charged now, and renewal stays off.";
+    expect(methodHint(credits(off), now)).toBe(says);
+    const revoked = methods({ wallets: [walletView(1, { pays: false })] });
+    expect(methodHint(credits(off, { methods: revoked }), now)).toBe(says);
+    // The first one picked turns it on.
+    const none = methods({ plan: null });
+    expect(methodHint(credits(off, { methods: none }), now)).toMatch(
+      /^Nothing is charged now\. The one you pick pays/,
+    );
+  });
+
+  it("turns a free plan's renewal on, whatever was picked", () => {
+    const free = activePlan(DEC_4, { renews: false, free: true });
+    expect(methodHint(credits(free), now)).toBe(
+      `Nothing is charged now. The one you pick pays $25 on ${kept("Dec 4")}.`,
+    );
+  });
+});
+
+describe("the plan's renewal", () => {
+  it("says what pays, and when", () => {
+    expect(renewalLine(credits(activePlan(DEC_4)), now)).toBe(
+      `Alby Hub pays $25 on ${kept("Dec 4")}.`,
+    );
+  });
+
+  it("asks for a method while none can pay", () => {
+    const none = methods({ plan: null });
+    expect(
+      renewalLine(credits(activePlan(DEC_4), { methods: none }), now),
+    ).toBe(`Choose a payment method to keep the plan after ${kept("Dec 4")}.`);
+  });
+
+  it("says when the plan ends, and its computer goes, while off", () => {
+    const off = activePlan(DEC_4, {
+      renews: false,
+      breaks_at: noon(0, 18, 2027),
+    });
+    expect(renewalLine(credits(off), now)).toBe(
+      `The plan ends on ${kept("Dec 4")}. Your computer and its files are ` +
+        `kept until ${kept("Jan 18, 2027")}. Your chats won't be deleted.`,
+    );
+    // An older server doesn't say when the computer goes.
+    const unsaid = activePlan(DEC_4, { renews: false });
+    expect(renewalLine(credits(unsaid), now)).toBe(
+      `The plan ends on ${kept("Dec 4")}. Your chats won't be deleted.`,
+    );
+  });
+
+  it("says who is paying what is due, until a try fails", () => {
+    const paying = credits(duePlan(NOV_14, { price: "$50", months: 2 }));
+    expect(renewalLine(paying, now)).toBe("Alby Hub is paying $50.");
+    const failed = credits(duePlan(NOV_14, { failure: failure() }));
+    expect(renewalLine(failed, now)).toBeNull();
+    const paused = credits(duePlan(NOV_14, { paused: true }));
+    expect(renewalLine(paused, now)).toBeNull();
+  });
+});
+
+describe("the end of a free plan", () => {
   /** Noon UTC on `day` of `month` (10 for November) of 2026, in unix ms. */
-  const noon = (month: number, day: number) => Date.UTC(2026, month, day, 12);
-  const comped = plan({ renews_by: null, method: "comp" });
-  const ends = "Your free time ends Dec 4. Add a card to keep going.";
+  const at = (month: number, day: number) => Date.UTC(2026, month, day, 12);
+  const free = activePlan(DEC_4, { free: true, renews: false });
+  const comped = credits(free, {
+    methods: { card: null, wallets: [], plan: null, top_up: null },
+  });
+  const ends = "Your free time ends Dec 4. Add a payment method to keep going.";
 
   it("says so in its last 7 days, and on the last that it is today", () => {
-    expect(freeTimeEnding(comped, noon(10, 26))).toBeNull();
-    expect(freeTimeEnding(comped, noon(10, 27))).toBe(ends);
-    expect(freeTimeEnding(comped, noon(11, 3))).toBe(ends);
-    expect(freeTimeEnding(comped, noon(11, 4))).toBe(
-      "Your free time ends today. Add a card to keep going.",
+    expect(freeTimeEnding(comped, at(10, 26))).toBeNull();
+    expect(freeTimeEnding(comped, at(10, 27))).toBe(ends);
+    expect(freeTimeEnding(comped, at(11, 3))).toBe(ends);
+    expect(freeTimeEnding(comped, at(11, 4))).toBe(
+      "Your free time ends today. Add a payment method to keep going.",
     );
     // The plan is over.
-    expect(freeTimeEnding(comped, noon(11, 5))).toBeNull();
+    expect(freeTimeEnding(comped, at(11, 5))).toBeNull();
 
     // Counted across a month and a year, dated as `day` dates it.
-    const jan3 = plan({ ...comped, paid_until: JAN_3 });
-    expect(freeTimeEnding(jan3, noon(11, 26))).toBeNull();
-    expect(freeTimeEnding(jan3, noon(11, 27))).toBe(
-      "Your free time ends Jan 3, 2027. Add a card to keep going.",
+    const jan3 = { ...comped, plan: activePlan(JAN_3, { free: true }) };
+    expect(freeTimeEnding(jan3, at(11, 26))).toBeNull();
+    expect(freeTimeEnding(jan3, at(11, 27))).toBe(
+      "Your free time ends Jan 3, 2027. Add a payment method to keep going.",
     );
   });
 
-  it("says nothing of a plan something pays for", () => {
-    const at = noon(11, 3);
-    const paid = plan({ renews_by: null });
-    expect(freeTimeEnding(paid, at)).toBeNull();
-    const renews = plan({ method: "comp", renewal: "renews" });
-    expect(freeTimeEnding(renews, at)).toBeNull();
-    // A card that stopped renewing it can resume it.
-    const stopped = plan({ ...comped, renewal: "ends" });
-    expect(freeTimeEnding(stopped, at)).toBeNull();
+  it("says nothing of a plan something would renew", () => {
+    const day = at(11, 3);
+    expect(freeTimeEnding(credits(activePlan(DEC_4)), day)).toBeNull();
+    // A method picked for it, and the switch on.
+    const renewed = credits(activePlan(DEC_4, { free: true }));
+    expect(freeTimeEnding(renewed, day)).toBeNull();
+    // Picked, but off, or unable to pay: nothing renews it.
+    const off = credits(free);
+    expect(freeTimeEnding(off, day)).toBe(ends);
+    const revoked = methods({ wallets: [walletView(1, { pays: false })] });
+    const unable = credits(activePlan(DEC_4, { free: true }), {
+      methods: revoked,
+    });
+    expect(freeTimeEnding(unable, day)).toBe(ends);
   });
 
   it("says it by a new chat's greeting in place of saying it is free", () => {
-    expect(freeTimeLine(comped, 0, noon(10, 26))).toBe(
+    expect(freeTimeLine(comped, 0, at(10, 26))).toBe(
       "lexe.bot is free for you until Dec 4.",
     );
-    expect(freeTimeLine(comped, 0, noon(11, 3))).toBe(ends);
-    expect(freeTimeLine(comped, 1, noon(11, 3))).toBeNull();
+    expect(freeTimeLine(comped, 0, at(11, 3))).toBe(ends);
+    expect(freeTimeLine(comped, 1, at(11, 3))).toBeNull();
+    expect(freeTimeLine(credits(activePlan(DEC_4)), 0, at(10, 26))).toBeNull();
+    expect(freeTimeLine(null, 0, at(10, 26))).toBeNull();
   });
 });
 
-describe("allowanceLine", () => {
+describe("this week's subscription credits", () => {
   afterEach(() => vi.unstubAllGlobals());
+  const allowance = {
+    size: "5,000",
+    left: "3,000",
+    percent_used: 40,
+    used_up: false,
+    over: null,
+    resets_at: new Date(2026, 10, 20, 17).getTime() / 1000,
+  };
+  const local = new Date(2026, 10, 14).getTime();
+
+  it("says what is left, or that they're used up, and when they reset", () => {
+    expect(allowanceLine(allowance, local)).toMatch(
+      /^3,000 of 5,000 credits left · resets Nov 20, 5:00 PM$/,
+    );
+    const used = { ...allowance, left: "0", used_up: true, percent_used: 100 };
+    expect(allowanceLine(used, local)).toBe("Used up · resets Nov 20, 5:00 PM");
+  });
+
+  it("says what is owed past them, paid from next week's", () => {
+    const over = { ...allowance, used_up: true, over: "1,234 credits" };
+    expect(allowanceLine(over, local)).toBe(
+      "Over by 1,234 credits, paid first from next week's subscription " +
+        "credits · Nov 20, 5:00 PM",
+    );
+  });
 
   it("says its reset as the browser's language joins a day and a time", () => {
     vi.stubGlobal("navigator", { language: "vi" });
-    const resets_at = new Date(2026, 10, 20, 17).getTime() / 1000;
-    const allowance = {
-      size: "5,000",
-      left: "3,000",
-      percent_used: 40,
-      used_up: false,
-      over: null,
-      resets_at,
-    };
-    const now = new Date(2026, 10, 14).getTime();
-    expect(allowanceLine(allowance, now)).toBe(
+    expect(allowanceLine(allowance, local)).toBe(
       "3,000 of 5,000 credits left · resets 17:00 20 thg 11",
     );
   });

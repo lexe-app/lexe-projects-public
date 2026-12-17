@@ -2,9 +2,19 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { FakeScenario } from "../../wasm/lexe_bot_wasm.js";
 import { startFake } from "../test/fake";
-import { allowanceLine, planBlock } from "./plan";
+import {
+  allowanceLine,
+  dueCard,
+  endedWords,
+  headline,
+  planKind,
+  planOffer,
+  renewalLine,
+  restartHint,
+  termsLine,
+} from "./plan";
 
-describe("the plan block on the fake", () => {
+describe("the Plan panel's words on the fake", () => {
   beforeEach(() => vi.resetModules());
 
   async function credits(scenario: FakeScenario) {
@@ -15,44 +25,113 @@ describe("the plan block on the fake", () => {
     return views.credits!;
   }
 
-  const date = "[A-Z][a-z]{2} \\d{1,2}(, \\d{4})?";
-  const manage = ["Manage on Stripe", "Stop renewal"];
-  // An active plan's terms, from the offer.
-  const terms = /^\$25 a month, with 5,000 credits each week\.$/;
-  const renews = [new RegExp(`^Renews on ${date}$`), terms];
-  const cases: [FakeScenario, RegExp[], string[]][] = [
-    ["signed_in", renews, manage],
-    ["plan_none", [], ["Start the plan"]],
-    ["plan_used_up", renews, manage],
+  /** A date as the panel keeps it on one line: `Jan 6, 2027`. */
+  const date = "[A-Z][a-z]{2} \\d{1,2}(, \\d{4})?";
+  const terms = "$25 a month, with 5,000 subscription credits each week.";
+  const cases: [FakeScenario, string, RegExp, RegExp | null][] = [
     [
-      "plan_lapsed",
-      [
-        new RegExp(`^The plan ended on ${date}\\. Pay \\$50 to come back: `),
-        new RegExp(`^Pay by ${date} to keep your computer and its files\\.$`),
-      ],
-      ["Pay $50"],
+      "signed_in",
+      "subscribed",
+      new RegExp(`^Renews on ${date}$`),
+      new RegExp(`^Visa ending in 4242 pays \\$25 on ${date}\\.$`),
     ],
     [
-      "plan_cancelled",
-      [new RegExp(`^Ends on ${date}$`), terms],
-      ["Resume renewal", "Manage on Stripe"],
+      "methods",
+      "subscribed",
+      new RegExp(`^Renews on ${date}$`),
+      new RegExp(`^Alby Hub pays \\$25 on ${date}\\.$`),
+    ],
+    [
+      "plan_renewal_off",
+      "subscribed",
+      new RegExp(`^Ends on ${date}$`),
+      new RegExp(
+        `^The plan ends on ${date}\\. Your computer and its files are ` +
+          `kept until ${date}\\. Your chats won't be deleted\\.$`,
+      ),
     ],
     [
       "plan_comped",
-      [new RegExp(`^Free until ${date}$`), terms],
-      ["Add a card"],
+      "subscribed",
+      new RegExp(`^Free until ${date}$`),
+      new RegExp(`^Choose a payment method to keep the plan after ${date}\\.$`),
     ],
+    ["plan_due", "subscribed", new RegExp(`^Payment due since ${date}$`), null],
+    ["plan_paused", "subscribed", new RegExp(`^Paused since ${date}$`), null],
+    ["plan_none", "none", /^$/, null],
+    ["computer_deleted", "none", /^$/, null],
+    ["plan_ended", "ended", /^$/, null],
   ];
 
-  for (const [scenario, lines, labels] of cases) {
+  for (const [scenario, kind, head, renewal] of cases) {
     it(scenario, { timeout: 30_000 }, async () => {
-      const block = planBlock(await credits(scenario));
-      expect(block.lines).toEqual(lines.map((l) => expect.stringMatching(l)));
-      // Only a plan to start is offered.
-      expect(block.offer !== null).toBe(scenario === "plan_none");
-      expect(block.actions.map((a) => a.label)).toEqual(labels);
+      const view = await credits(scenario);
+      expect(planKind(view)).toBe(kind);
+      expect(headline(view)).toMatch(head);
+      const line = renewalLine(view);
+      if (renewal) expect(line).toMatch(renewal);
+      else expect(line).toBeNull();
+      if (kind === "subscribed") expect(termsLine(view.offer)).toBe(terms);
     });
   }
+
+  it("says a failed try, and when it is tried again", {
+    timeout: 30_000,
+  }, async () => {
+    const due = async (scenario: FakeScenario) => {
+      const standing = (await credits(scenario)).plan?.standing;
+      if (standing?.kind !== "due") throw new Error(standing?.kind);
+      return dueCard(standing.due, false);
+    };
+    expect(await due("plan_due")).toEqual({
+      tone: "warn",
+      heading: "Your $25 payment from Alby Hub didn't go through.",
+      said: [
+        expect.stringMatching(/^Reason: ./),
+        expect.stringMatching(/^We'll try again (today|tomorrow|on .+) at /),
+      ],
+      after: expect.stringMatching(
+        new RegExp(`^Everything stays working until ${date}, `),
+      ),
+    });
+    expect(await due("plan_due_card")).toMatchObject({
+      heading: "Your $25 card payment didn't go through.",
+    });
+    expect(await due("plan_paused")).toMatchObject({
+      tone: "bad",
+      after: expect.stringMatching(
+        /^Your agent can't run until the plan is paid\. Pay by /,
+      ),
+    });
+  });
+
+  it("says when an ended plan's computer goes, and what restarting costs", {
+    timeout: 30_000,
+  }, async () => {
+    const view = await credits("plan_ended");
+    const standing = view.plan?.standing;
+    if (standing?.kind !== "ended") throw new Error(standing?.kind);
+    expect(endedWords(standing)).toEqual({
+      headline: expect.stringMatching(
+        new RegExp(`^Your plan ended on ${date}$`),
+      ),
+      why: "You turned off renewal.",
+      deleted: expect.stringMatching(
+        /^Your computer and its files will be deleted on or after /,
+      ),
+    });
+    expect(restartHint(standing.comeback, view.offer, standing.on)).toMatch(
+      new RegExp(`^This pays for the plan until ${date}\\.$`),
+    );
+
+    // Two months owed cost both, from the end to their end.
+    const lapsed = await credits("plan_lapsed");
+    const owed = lapsed.plan?.standing;
+    if (owed?.kind !== "ended") throw new Error(owed?.kind);
+    expect(restartHint(owed.comeback, lapsed.offer, owed.on)).toMatch(
+      new RegExp(`^\\$50 pays for 2 months, from ${date} to ${date}\\.$`),
+    );
+  });
 
   // A first payment buys two months, where the plan is to start.
   const starts: FakeScenario[] = [
@@ -65,7 +144,7 @@ describe("the plan block on the fake", () => {
     it(`offers two months for one in ${scenario}`, {
       timeout: 30_000,
     }, async () => {
-      expect(planBlock(await credits(scenario)).offer).toEqual({
+      expect(planOffer((await credits(scenario)).offer)).toEqual({
         price: "$25",
         covers: "for your first two months",
         after: "Then $25 a month. Cancel any time.",
@@ -77,7 +156,9 @@ describe("the plan block on the fake", () => {
     });
   }
 
-  it("shows the allowance of an active plan", { timeout: 30_000 }, async () => {
+  it("shows an active plan's subscription credits", {
+    timeout: 30_000,
+  }, async () => {
     const used = (await credits("signed_in")).plan?.allowance;
     expect(allowanceLine(used!)).toMatch(
       /^3,000 of 5,000 credits left · resets /,
@@ -86,7 +167,7 @@ describe("the plan block on the fake", () => {
     expect(allowanceLine(up!)).toMatch(/^Used up · resets /);
     const over = (await credits("plan_used_up")).plan?.allowance;
     expect(allowanceLine(over!)).toMatch(
-      /^Over by 1,234 credits, paid first from the next allowance · \w/,
+      /^Over by 1,234 credits, paid first from next week's subscription credits · \w/,
     );
   });
 });

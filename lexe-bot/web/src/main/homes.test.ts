@@ -87,7 +87,7 @@ describe("homeStatus", () => {
     expect(status("no_plan")).toEqual(out("No plan"));
     expect(status("broken")).toEqual(out("No plan"));
     expect(status("lapsed")).toEqual(out("Plan lapsed"));
-    expect(status("used_up")).toEqual(out("Allowance used up"));
+    expect(status("used_up")).toEqual(out("Out of credits"));
     expect(status("below_zero")).toEqual(out("Credit below zero"));
     expect(status("unknown")).toEqual(out("Out of credit"));
     // Until the credit is read, it is asleep, and no wake is offered.
@@ -227,7 +227,7 @@ describe("a home no wake can help", () => {
     const error = { kind: "no_credit", message } as const;
     const refused = home("cloud", { kind: "failed", error });
     expect(noWake(refused, creditsView("used_up"))).toEqual({
-      label: "Allowance used up",
+      label: "Out of credits",
       tone: "bad",
       detail: message,
       action: credits,

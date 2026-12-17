@@ -245,7 +245,7 @@ describe("a plan Lexe gave", () => {
     views.credits = creditsView(null, { plan: plan("comp") });
     const { text } = render(ChatPage, {});
     expect(text()).toContain(
-      "Your free time ends Jan 5. Add a card to keep going.",
+      "Your free time ends Jan 5. Add a payment method to keep going.",
     );
     expect(text()).not.toContain("is free for you");
   });

@@ -2,8 +2,8 @@
 
 /**
  * Stroke paths on a 24px grid, drawn in `currentColor`. Some icons are from
- * Lucide: `check`, `chevron-down`, `plus`, `wrap-text` and `x`, under the
- * license in `Lucide-LICENSE.txt`.
+ * Lucide: `card`, `check`, `chevron-down`, `plus`, `wallet`, `wrap-text` and
+ * `x`, under the license in `Lucide-LICENSE.txt`.
  */
 export const PATHS = {
   alert:
@@ -15,6 +15,7 @@ export const PATHS = {
     '<circle cx="6" cy="5.5" r="2.5"/><circle cx="6" cy="18.5" r="2.5"/><circle cx="18" cy="7.5" r="2.5"/><path d="M6 8v8M18 10c0 4-4 5-10.5 6.5"/>',
   calendar:
     '<rect x="3.5" y="5" width="17" height="15.5" rx="2"/><path d="M8 3v4M16 3v4M3.5 10h17"/>',
+  card: '<rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20"/>',
   check: '<path d="M20 6 9 17l-5-5"/>',
   chevron: '<path d="m9 6 6 6-6 6"/>',
   "chevron-down": '<path d="m6 9 6 6 6-6"/>',
@@ -81,6 +82,8 @@ export const PATHS = {
     '<path d="M4 7h16M10 11v6M14 11v6M9 7V4.5a.5.5 0 0 1 .5-.5h5a.5.5 0 0 1 .5.5V7M6 7l.9 12.1a1 1 0 0 0 1 .9h8.2a1 1 0 0 0 1-.9L18 7"/>',
   upload: '<path d="M12 15V3"/><path d="m7 8 5-5 5 5"/><path d="M5 21h14"/>',
   user: '<circle cx="12" cy="8" r="4"/><path d="M4.5 20.5a7.5 7.5 0 0 1 15 0"/>',
+  wallet:
+    '<path d="M19 7V5a1 1 0 0 0-1-1H5a2 2 0 0 0 0 4h15a1 1 0 0 1 1 1v4"/><path d="M3 6v12a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-3"/><path d="M21 12h-4a2 2 0 0 0 0 4h4z"/>',
   "wrap-text":
     '<path d="m16 16-3 3 3 3"/><path d="M3 12h14.5a1 1 0 0 1 0 7H13"/><path d="M3 19h6"/><path d="M3 5h18"/>',
   x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',

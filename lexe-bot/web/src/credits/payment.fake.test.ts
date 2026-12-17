@@ -6,6 +6,7 @@ import type {
   PaymentView,
 } from "../../wasm/lexe_bot_wasm.js";
 import { startFake } from "../test/fake";
+import type { PayIntent } from "./payment";
 
 describe("paying on Stripe's page, on the fake", () => {
   beforeEach(() => vi.resetModules());
@@ -38,13 +39,17 @@ describe("paying on Stripe's page, on the fake", () => {
         expect(state).toBe(kind);
       });
     };
-    return { ...fake, ...payment, credits, reach, opened };
+    /** Asks for `intent` as the page does, with the click's tab. */
+    const pay = (intent: PayIntent) => payment.pay(intent, credits());
+    return { ...fake, ...payment, pay, credits, reach, opened };
   }
 
-  it("pays for the plan, then a top-up", { timeout: 30_000 }, async () => {
+  const card = { kind: "card" } as const;
+
+  it("pays for the plan, then extra credits", { timeout: 30_000 }, async () => {
     const { pay, paidWords, dispatch, credits, reach, opened } =
       await start("checkout_paid");
-    pay({ kind: "plan_checkout", method: "card" });
+    pay({ kind: "pay_plan", by: card });
     await reach("starting");
     expect(credits().payment?.price).toBeNull();
     await reach("ready");
@@ -54,47 +59,45 @@ describe("paying on Stripe's page, on the fake", () => {
     expect(paidWords(paid)).toMatch(/^Paid\. The plan is paid until \w+ \d+/);
     dispatch({ kind: "dismiss_payment" });
     await until(() => expect(credits().payment).toBeNull());
-    expect(credits().plan?.state).toBe("active");
+    expect(credits().plan?.standing.kind).toBe("active");
 
-    pay({ kind: "top_up", cents: 2500, method: "card" });
+    pay({ kind: "buy_credits", cents: 2500, by: card });
     await reach("ready");
     expect(opened.at(-1)).toBe("https://checkout.invalid/pay/2");
     await reach("paid");
-    const topUp = credits().payment as PaymentView;
-    expect(paidWords(topUp)).toBe("Paid. 25,000 credits added.");
+    const extra = credits().payment as PaymentView;
+    expect(paidWords(extra)).toBe("Paid. 25,000 credits added.");
   });
 
-  it("says why a payment failed, to try again", {
+  it("says a payment failed, with no reason the server didn't give", {
     timeout: 30_000,
   }, async () => {
-    const { pay, retry, credits, reach } = await start("checkout_fails");
-    pay({ kind: "plan_checkout", method: "card" });
+    const { pay, failureWords, credits, reach } = await start("checkout_fails");
+    pay({ kind: "pay_plan", by: card });
     await reach("failed");
     const payment = credits().payment as PaymentView;
     expect(payment.state).toMatchObject({
       error: { message: "The payment failed." },
+      why: null,
     });
-    expect(retry(payment)).toEqual({ kind: "plan_checkout", method: "card" });
+    expect(failureWords(payment)).toEqual({
+      heading: "Your $25 card payment didn't go through.",
+      lines: [],
+    });
   });
 
   it("says a payment page expired", { timeout: 30_000 }, async () => {
     const { pay, credits, reach } = await start("checkout_expires");
-    pay({ kind: "plan_checkout", method: "card" });
+    pay({ kind: "pay_plan", by: card });
     await reach("expired");
     const { ended } = await import("./stripe");
     expect(ended(credits())).toBe(true);
   });
 
-  it("tries a refused top-up again", { timeout: 30_000 }, async () => {
-    const { pay, retry, credits, reach } = await start("plan_none");
-    pay({ kind: "top_up", cents: 2500, method: "card" });
+  it("refuses extra credits without a plan", { timeout: 30_000 }, async () => {
+    const { pay, reach } = await start("plan_none");
+    pay({ kind: "buy_credits", cents: 2500, by: card });
     await reach("failed");
-    const payment = credits().payment as PaymentView;
-    expect(retry(payment)).toEqual({
-      kind: "top_up",
-      cents: 2500,
-      method: "card",
-    });
   });
 
   it("opens the portal", { timeout: 30_000 }, async () => {
@@ -106,13 +109,24 @@ describe("paying on Stripe's page, on the fake", () => {
 
   it("saves a card alone, with no price", { timeout: 30_000 }, async () => {
     const { pay, paidWords, credits, reach } = await start("plan_comped");
-    pay({ kind: "plan_checkout", method: "card" });
+    pay({ kind: "add_card" });
     await reach("ready");
     const payment = credits().payment as PaymentView;
-    expect(payment.price).toBeNull();
+    expect(payment).toMatchObject({ purpose: "card", price: null });
     const paid = { kind: "paid", paid_until: null } as const;
     expect(paidWords({ ...payment, state: paid })).toBe(
       "Payment method saved.",
     );
+  });
+
+  it("saves a card for the plan on Stripe's page, with none saved", {
+    timeout: 30_000,
+  }, async () => {
+    const { pay, credits, reach, opensStripe } = await start("plan_comped");
+    const intent = { kind: "set_plan_method", by: card } as const;
+    expect(opensStripe(intent, credits())).toBe(true);
+    pay(intent);
+    await reach("ready");
+    expect(credits().payment?.purpose).toBe("card");
   });
 });

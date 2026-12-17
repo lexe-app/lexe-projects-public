@@ -1,31 +1,64 @@
 /**
- * The plan block: where the plan stands, in words, and what the user may
- * do about it. One plan, a month at a time: the cloud computer, its storage
- * and a weekly allowance, shown as a bar, what is left and a reset time.
+ * The Plan panel's words: the plan on offer; where a plan stands, and what
+ * is due; when it ended, and what restarting it costs; and its two
+ * settings, the payment method and the renewal. One plan, a month at a
+ * time: the cloud computer, its storage, and subscription credits each
+ * week, shown as a bar, what is left and a reset time.
  */
 
 import type {
   AllowanceView,
+  ComebackView,
   CreditsView,
-  Intent,
+  DueView,
+  HomeView,
   OfferView,
-  PayMethod,
-  PlanView,
+  PlanFailureView,
 } from "../../wasm/lexe_bot_wasm.js";
-import { day, dayAndTime } from "../lib/format";
+import {
+  day,
+  dayAndTime,
+  dayAndTimeOnOneLine,
+  dayOnOneLine,
+  time,
+} from "../lib/format";
+import { planPayer, renews } from "./methods";
+import { reason } from "./wallet";
 
-/** The block's button, and what it sends. */
-export interface PlanAction {
-  label: string;
-  intent: Extract<
-    Intent,
-    { kind: "plan_checkout" | "open_portal" | "set_renewal" }
-  >;
-  /** A line beside it, on what happens without it. */
-  note?: string;
-  /** The one sentence it is confirmed by first, if any. */
-  confirm?: string;
+/** The day `at` (unix seconds) falls on, kept on one line: `Jan 5, 2027`. */
+export function date(at: number, now = Date.now()): string {
+  return dayOnOneLine(at * 1000, { now });
 }
+
+/** Its day and time, each kept on one line: `Dec 17, 9:00 AM`. */
+export function dateTime(at: number, now = Date.now()): string {
+  return dayAndTimeOnOneLine(at * 1000, { now });
+}
+
+/**
+ * Which of its views the panel shows: the plan on offer, without one or
+ * once it broke; where it stands while paid for or due; that it ended, to
+ * restart it; or that this version can't read it.
+ */
+export type PlanKind = "none" | "subscribed" | "ended" | "unknown";
+
+export function planKind({ plan }: CreditsView): PlanKind {
+  switch (plan?.standing.kind) {
+    case undefined:
+    case "broken":
+      return "none";
+    case "active":
+    case "due":
+      return "subscribed";
+    case "ended":
+      return "ended";
+    case "unknown":
+      return "unknown";
+  }
+}
+
+/** What a plan this version can't read says. */
+export const UNKNOWN_PLAN = "Update lexe.bot to see the plan.";
 
 /** What the plan is and costs, for an account to start it. */
 export interface PlanOffer {
@@ -39,39 +72,8 @@ export interface PlanOffer {
   includes: string[];
 }
 
-export interface PlanBlock {
-  /** Its sentences, in order. */
-  lines: string[];
-  /** The plan on offer, if the account has none to renew or come back to. */
-  offer: PlanOffer | null;
-  /**
-   * Its buttons: resuming the renewal, then by card, or Stripe's portal,
-   * then from the wallet, then stopping the renewal.
-   */
-  actions: PlanAction[];
-}
-
-/**
- * The plan block, from `credits`: its words by the plan, its buttons by
- * `can`.
- */
-export function planBlock(credits: CreditsView, now = Date.now()): PlanBlock {
-  // `can.plan` is `start` for a plan this version can't read, too.
-  if (credits.plan?.state === "unknown") {
-    const lines = ["Update lexe.bot to see the plan."];
-    return { lines, offer: null, actions: [] };
-  }
-  const date = (at: number) => day(at * 1000, { now });
-  const starts = !credits.plan || credits.plan.state === "broken";
-  return {
-    lines: planLines(credits, date),
-    offer: starts ? planOffer(credits.offer) : null,
-    actions: planActions(credits, date),
-  };
-}
-
 /** The plan to start, from `offer`. */
-function planOffer(offer: OfferView): PlanOffer {
+export function planOffer(offer: OfferView): PlanOffer {
   const { plan_price: price, plan_free_months: free } = offer;
   const cancel = "Cancel any time.";
   return {
@@ -85,41 +87,204 @@ function planOffer(offer: OfferView): PlanOffer {
   };
 }
 
-/** Where the plan stands, if the account has had one. */
-function planLines(
-  { plan, offer }: CreditsView,
-  date: (at: number) => string,
-): string[] {
-  const first = firstMonths(offer);
-  if (!plan) return [];
-  const ended = `The plan ended on ${date(plan.paid_until)}.`;
-  switch (plan.state) {
-    case "broken":
-      return [ended];
-    case "lapsed": {
-      const back = plan.comeback;
-      if (!back) return [ended];
-      return [
-        `${ended} Pay ${back.price} to come back: that covers it until ` +
-          `${date(back.paid_until)}.${first}`,
-        `Pay by ${date(back.breaks_at)} to keep your computer and its files.`,
-      ];
-    }
-    case "active":
-    case "unknown": {
-      const { plan_price: price, allowance } = offer;
-      const terms = `${price} a month, with ${allowance} each week.${first}`;
-      const until = date(plan.paid_until);
-      if (plan.renewal === "ends") return [`Ends on ${until}`, terms];
-      if (!plan.renews_by) {
-        const paid = plan.method === "comp" ? "Free" : "Paid";
-        return [`${paid} until ${until}`, terms];
-      }
-      const from = plan.renews_by === "wallet" ? " from your wallet" : "";
-      return [`Renews on ${until}${from}`, terms];
-    }
-  }
+/**
+ * Over the offer, once a plan broke: when it ended and, where the cloud
+ * home's computer was deleted since and `full`, when that was. Null
+ * without one.
+ */
+export function lastPlanLine(
+  { plan }: CreditsView,
+  homes: HomeView[],
+  { full = true, now = Date.now() }: { full?: boolean; now?: number } = {},
+): string | null {
+  if (plan?.standing.kind !== "broken") return null;
+  const ended = `Your last plan ended on ${date(plan.standing.on, now)}`;
+  const cloud = homes.find((home) => home.kind === "cloud")?.state;
+  if (!full || cloud?.kind !== "no_computer") return `${ended}.`;
+  const deleted = date(cloud.deleted_at, now);
+  return `${ended}, and its computer was deleted on ${deleted}. Your chats are kept.`;
 }
+
+/** An ended plan's words: its headline, why, and when its computer goes. */
+export function endedWords(
+  { on, free, comeback }: { on: number; free: boolean; comeback: ComebackView },
+  now = Date.now(),
+): { headline: string; why: string | null; deleted: string } {
+  const ended = date(on, now);
+  return {
+    headline: free
+      ? `Your free plan ended on ${ended}`
+      : `Your plan ended on ${ended}`,
+    why: free ? null : "You turned off renewal.",
+    deleted:
+      `Your computer and its files will be deleted on or after ` +
+      `${date(comeback.breaks_at, now)}. This can't be undone. Your chats ` +
+      "won't be deleted.",
+  };
+}
+
+/** Over the restart's buttons: what its price pays for. */
+export function restartHint(
+  { months, price, paid_until }: ComebackView,
+  offer: OfferView,
+  on: number,
+  now = Date.now(),
+): string {
+  const until = date(paid_until, now);
+  const pays =
+    months === 1
+      ? `This pays for the plan until ${until}.`
+      : `${price} pays for ${months} months, from ${date(on, now)} to ${until}.`;
+  return `${pays}${firstMonths(offer)}`;
+}
+
+/** Where a plan stands, first: while paid for, or due. */
+export function headline(credits: CreditsView, now = Date.now()): string {
+  const standing = credits.plan?.standing;
+  if (standing?.kind === "due") {
+    const { due } = standing;
+    if (due.paused) return `Paused since ${date(due.grace_until, now)}`;
+    // Its payment is under way, as none failed yet.
+    if (!due.failure) return `Renews on ${date(due.since, now)}`;
+    return `Payment due since ${date(due.since, now)}`;
+  }
+  if (standing?.kind !== "active") return "";
+  const until = date(standing.until, now);
+  // Nothing to renew it with, it is paid, or free, until then.
+  if (!planPayer(credits)) {
+    return `${standing.free ? "Free" : "Paid"} until ${until}`;
+  }
+  return `${renews(credits) ? "Renews" : "Ends"} on ${until}`;
+}
+
+/** What the plan costs and gives, under where it stands. */
+export function termsLine(offer: OfferView): string {
+  const { plan_price: price, weekly } = offer;
+  return `${price} a month, with ${weekly} each week.${firstMonths(offer)}`;
+}
+
+/** A plan's payment that is due, as its card says it. */
+export interface DueCard {
+  /** `bad` once paused, else `warn`. */
+  tone: "warn" | "bad";
+  heading: string;
+  /** Why it failed, when it is tried again, and whether it was just now. */
+  said: string[];
+  /** What follows, and when. */
+  after: string;
+}
+
+/**
+ * The card of a plan that is due, once a try failed or it is paused; null
+ * while its first payment is under way. `tried` says that "Retry now"
+ * failed just now.
+ */
+export function dueCard(
+  due: DueView,
+  tried: boolean,
+  now = Date.now(),
+): DueCard | null {
+  const { failure, paused } = due;
+  if (!failure && !paused) return null;
+  const said = failure ? failureLines(failure, now) : [];
+  if (tried) said.push("Tried just now.");
+  return {
+    tone: paused ? "bad" : "warn",
+    heading: failure
+      ? failureHeading(failure)
+      : `Your ${due.price} payment hasn't gone through.`,
+    said,
+    after: paused
+      ? "Your agent can't run until the plan is paid. Pay by " +
+        `${date(due.breaks_at, now)}, or your computer and its files will ` +
+        "be deleted. This can't be undone. Your chats won't be deleted."
+      : `Everything stays working until ${dateTime(due.grace_until, now)}.`,
+  };
+}
+
+/** A failed try's heading: what it was, and by which wallet or the card. */
+export function failureHeading({ wallet, price }: PlanFailureView): string {
+  return wallet
+    ? `Your ${price} payment from ${wallet} didn't go through.`
+    : `Your ${price} card payment didn't go through.`;
+}
+
+/** Why a try failed, if said, and when it is tried again, if it is. */
+function failureLines(failure: PlanFailureView, now: number): string[] {
+  const next = failure.next_attempt_at;
+  return [
+    ...reason(failure.why),
+    next === null
+      ? "We've stopped trying by ourselves."
+      : `We'll try again ${retryWhen(next, now)}.`,
+  ];
+}
+
+/**
+ * When a failed payment is tried again, its time kept on one line: `today
+ * at 3:00 PM`, `tomorrow at 9:00 AM`, else `on Dec 20 at 9:00 AM`.
+ */
+export function retryWhen(at: number, now = Date.now()): string {
+  const ms = at * 1000;
+  const atTime = `at ${time(ms).replaceAll(" ", " ")}`;
+  const days = daysUntil(ms, now);
+  if (days === 0) return `today ${atTime}`;
+  if (days === 1) return `tomorrow ${atTime}`;
+  return `on ${date(at, now)} ${atTime}`;
+}
+
+/** Under the choice of the plan's method: when what is picked pays. */
+export function methodHint(credits: CreditsView, now = Date.now()): string {
+  const { plan, methods, offer } = credits;
+  const standing = plan?.standing;
+  if (standing?.kind === "due") {
+    return "This pays what is due now, and the months after.";
+  }
+  // Renewal off stays so, unless the plan is free, which a pick renews.
+  if (standing?.kind === "active" && !standing.renews && !standing.free) {
+    if (methods.plan) return "Nothing is charged now, and renewal stays off.";
+  }
+  const until = standing?.kind === "active" ? standing.until : 0;
+  return (
+    `Nothing is charged now. The one you pick pays ${offer.plan_price} on ` +
+    `${date(until, now)}.`
+  );
+}
+
+/**
+ * Under the renewal's switch: what pays and when, or when the plan ends;
+ * while due, only a payment under way says what pays.
+ */
+export function renewalLine(
+  credits: CreditsView,
+  now = Date.now(),
+): string | null {
+  const standing = credits.plan?.standing;
+  const payer = planPayer(credits);
+  if (standing?.kind === "due") {
+    const { due } = standing;
+    if (due.failure || due.paused || !payer) return null;
+    return `${payer.name} is paying ${due.price}.`;
+  }
+  if (standing?.kind !== "active") return null;
+  const until = date(standing.until, now);
+  if (!payer) return `Choose a payment method to keep the plan after ${until}.`;
+  if (renews(credits)) {
+    return `${payer.name} pays ${credits.offer.plan_price} on ${until}.`;
+  }
+  const kept =
+    standing.breaks_at === null
+      ? ""
+      : ` Your computer and its files are kept until ${date(standing.breaks_at, now)}.`;
+  return `The plan ends on ${until}.${kept} Your chats won't be deleted.`;
+}
+
+/** Turning renewal off while due ends the plan at once, once confirmed. */
+export const END_NOW = {
+  title: "End the plan now?",
+  body: "Its paid time is over, so turning off renewal ends the plan at once.",
+  confirmLabel: "End the plan",
+};
 
 /**
  * The months free with a first payment, said after a price's line, if the
@@ -136,130 +301,60 @@ function months(free: number): string {
 }
 
 /**
- * What the user may do about the plan: resume its renewal, as
- * `plan.renewal` says, then, as `can.plan` says, a button for each way
- * `can.plan_by` may pay, and Stripe's portal for a card's renewal, then,
- * rarely wanted, stop its renewal.
- */
-function planActions(
-  { plan, can }: CreditsView,
-  date: (at: number) => string,
-): PlanAction[] {
-  const by =
-    (method: PayMethod) =>
-    (label: string, note?: string): PlanAction | null =>
-      can.plan_by.includes(method)
-        ? { label, intent: { kind: "plan_checkout", method }, note }
-        : null;
-  const card = by("card");
-  const wallet = by("wallet");
-  const renews =
-    "Nothing is charged now. The wallet pays for each month from " +
-    (plan ? date(plan.paid_until) : "then");
-  const resume: PlanAction | null =
-    plan?.renewal === "ends"
-      ? {
-          label: "Resume renewal",
-          intent: { kind: "set_renewal", renews: true },
-        }
-      : null;
-  const stop: PlanAction | null =
-    plan?.renewal === "renews"
-      ? {
-          label: "Stop renewal",
-          intent: { kind: "set_renewal", renews: false },
-          confirm: `The plan runs until ${date(plan.paid_until)}, then ends.`,
-        }
-      : null;
-  const actions = (() => {
-    switch (can.plan) {
-      case "start":
-        return [card("Start the plan"), wallet("Start the plan from wallet")];
-      case "come_back": {
-        const price = plan?.comeback?.price;
-        const pay = price ? `Pay ${price}` : "Pay";
-        return [card(pay), wallet(`${pay} from wallet`)];
-      }
-      case "add_card":
-        // Without a card, what can resume the renewal is the wallet, which
-        // the renewal's control resumes.
-        if (plan?.renewal === "ends") return [card("Add a card")];
-        return [
-          plan?.renews_by === "wallet"
-            ? card("Renew by card instead")
-            : card("Add a card", "The plan ends then unless a card is added."),
-          wallet("Renew from wallet", `${renews}.`),
-        ];
-      case "manage": {
-        const portal = { kind: "open_portal" } as const;
-        return [
-          { label: "Manage on Stripe", intent: portal },
-          wallet(
-            "Renew from wallet instead",
-            `${renews}, and the renewal on Stripe ends.`,
-          ),
-        ];
-      }
-    }
-  })();
-  return [resume, ...actions, stop].filter((action) => action !== null);
-}
-
-/**
- * The line by a new chat's greeting while a plan Lexe gave is in force and
- * the account has no chat yet, `freeTimeEnding`'s in its last days; null
+ * The line by a new chat's greeting while a free plan is in force and the
+ * account has no chat yet, `freeTimeEnding`'s in its last days; null
  * otherwise.
  */
 export function freeTimeLine(
-  plan: PlanView | null,
+  credits: CreditsView | null,
   chats: number,
   now = Date.now(),
 ): string | null {
-  if (chats > 0 || plan?.state !== "active" || plan.method !== "comp") {
+  const standing = credits?.plan?.standing;
+  if (!credits || chats > 0 || standing?.kind !== "active" || !standing.free) {
     return null;
   }
-  const until = day(plan.paid_until * 1000, { now });
+  const until = day(standing.until * 1000, { now });
   return (
-    freeTimeEnding(plan, now) ?? `lexe.bot is free for you until ${until}.`
+    freeTimeEnding(credits, now) ?? `lexe.bot is free for you until ${until}.`
   );
 }
 
-/** How many days before its end a plan Lexe gave says it is ending. */
+/** How many days before its end a free plan says it is ending. */
 const FREE_TIME_ENDING_DAYS = 7;
 
 /**
- * In the last `FREE_TIME_ENDING_DAYS` days of a plan Lexe gave that no card
- * or wallet can renew, the line that says when it ends; null otherwise. Its
- * days are the device's, by its clock in its zone, as `day` dates them.
+ * In the last `FREE_TIME_ENDING_DAYS` days of a free plan that nothing would
+ * renew, the line that says when it ends; null otherwise. Its days are the
+ * device's, by its clock in its zone, as `day` dates them.
  */
 export function freeTimeEnding(
-  plan: PlanView | null,
+  credits: CreditsView | null,
   now = Date.now(),
 ): string | null {
-  if (
-    plan?.state !== "active" ||
-    plan.method !== "comp" ||
-    plan.renews_by ||
-    plan.renewal
-  ) {
-    return null;
-  }
-  const at = plan.paid_until * 1000;
+  const standing = credits?.plan?.standing;
+  if (!credits || standing?.kind !== "active" || !standing.free) return null;
+  if (renews(credits)) return null;
+  const at = standing.until * 1000;
   const left = daysUntil(at, now);
   if (left < 0 || left > FREE_TIME_ENDING_DAYS) return null;
   const ends = left === 0 ? "today" : day(at, { now });
-  return `Your free time ends ${ends}. Add a card to keep going.`;
+  return `Your free time ends ${ends}. Add a payment method to keep going.`;
 }
 
 /**
- * The allowance's line under its bar: how much is left, or what is owed past
- * it, and when it resets, by day and time in the user's zone.
+ * The line under this week's subscription credits' bar: how much is left,
+ * or what is owed past them, and when they reset, by day and time in the
+ * user's zone.
  */
 export function allowanceLine(allowance: AllowanceView, now = Date.now()) {
   const at = allowance.resets_at * 1000;
   const reset = dayAndTime(at, { now });
   if (allowance.over) {
-    return `Over by ${allowance.over}, paid first from the next allowance · ${reset}`;
+    return (
+      `Over by ${allowance.over}, paid first from next week's subscription ` +
+      `credits · ${reset}`
+    );
   }
   return allowance.used_up
     ? `Used up · resets ${reset}`
@@ -275,9 +370,4 @@ function daysUntil(at: number, now: number): number {
     return Date.UTC(local.getFullYear(), local.getMonth(), local.getDate());
   };
   return (date(at) - date(now)) / 86_400_000;
-}
-
-/** Whether `action` stops the renewal, which shows plain. */
-export function stopsRenewal({ intent }: PlanAction): boolean {
-  return intent.kind === "set_renewal" && !intent.renews;
 }

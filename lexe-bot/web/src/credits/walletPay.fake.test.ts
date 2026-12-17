@@ -6,15 +6,16 @@ import type {
   PaymentView,
 } from "../../wasm/lexe_bot_wasm.js";
 import { startFake } from "../test/fake";
+import { methodsOf, planPayer } from "./methods";
 import {
   chargingLines,
   expiredLine,
+  failureWords,
   invoiceAmount,
   paidWords,
-  retry,
   timeLeft,
 } from "./payment";
-import { planBlock } from "./plan";
+import { headline } from "./plan";
 
 describe("paying by wallet or invoice, on the fake", () => {
   beforeEach(() => vi.resetModules());
@@ -29,52 +30,53 @@ describe("paying by wallet or invoice, on the fake", () => {
     await until(() => expect(fake.views.credits).not.toBeNull());
     const reach = (kind: string) =>
       until(() => expect(credits().payment?.state.kind).toBe(kind));
-    const labels = () => planBlock(credits()).actions.map((a) => a.label);
-    /** Connects Lexe's wallet, as its app approves 3 s on. */
+    /** Connects Lexe's wallet, as its app approves 3 s on: its id. */
     const connect = async () => {
-      fake.dispatch({ kind: "connect_lexe" });
-      await until(() => expect(credits().wallet).not.toBeNull());
+      const how = { kind: "lexe" } as const;
+      fake.dispatch({ kind: "connect_wallet", how, replaces: null });
+      await until(() => expect(credits().connect?.wallet).toBeTypeOf("number"));
+      return credits().connect?.wallet as number;
     };
-    return { ...fake, credits, payment, reach, labels, connect };
+    return { ...fake, credits, payment, reach, connect };
   }
 
-  it("charges the wallet for the plan", { timeout: 30_000 }, async () => {
-    const { dispatch, credits, payment, reach, labels } =
+  it("charges a wallet for the plan", { timeout: 30_000 }, async () => {
+    const { dispatch, credits, payment, reach, connect } =
       await start("wallet_charge_slow");
-    expect(labels()).toEqual(["Start the plan", "Start the plan from wallet"]);
-    dispatch({ kind: "plan_checkout", method: "wallet" });
+    const id = await connect();
+    dispatch({ kind: "pay_plan", by: { kind: "wallet", id } });
     await reach("charging");
     expect(chargingLines(payment())[0]).toBe("Charging your wallet…");
     await reach("paid");
     expect(paidWords(payment())).toMatch(/^Paid\. The plan is paid until /);
     dispatch({ kind: "dismiss_payment" });
-    await until(() => expect(credits().plan?.renews_by).toBe("wallet"));
-    expect(planBlock(credits()).lines).toEqual([
-      expect.stringMatching(/^Renews on \w+ \d+(, \d{4})? from your wallet$/),
-      "$25 a month, with 5,000 credits each week.",
-    ]);
+    await until(() => expect(planPayer(credits())?.wallet?.id).toBe(id));
+    expect(headline(credits())).toMatch(/^Renews on \w+ \d+/);
   });
 
-  it("says why the wallet refused, and tries again", {
+  it("says why a wallet refused, by its name", {
     timeout: 30_000,
   }, async () => {
-    const { dispatch, payment, reach } = await start("wallet_charge_fails");
-    dispatch({ kind: "plan_checkout", method: "wallet" });
+    const { dispatch, credits, payment, reach, connect } = await start(
+      "wallet_charge_fails",
+    );
+    // A second Lexe wallet, named apart from the first.
+    const id = await connect();
+    const name = credits().methods.wallets.find((w) => w.id === id)?.name;
+    expect(name).toBe("Lexe 2");
+    dispatch({ kind: "pay_plan", by: { kind: "wallet", id } });
     await reach("charging");
     await reach("failed");
-    const state = payment().state;
-    expect(state.kind === "failed" && state.error.message).not.toBe("");
-    expect(retry(payment())).toEqual({
-      kind: "plan_checkout",
-      method: "wallet",
-    });
+    const { heading, lines } = failureWords(payment());
+    expect(heading).toBe("Your $25 payment from Lexe 2 didn't go through.");
+    expect(lines).toEqual([expect.stringMatching(/^Reason: ./)]);
   });
 
   it("shows an invoice, then its payment", { timeout: 30_000 }, async () => {
     const { dispatch, credits, payment, reach } = await start("invoice_paid");
-    expect(credits().can.top_up_by).toContain("invoice");
-    const { pay } = await import("./payment");
-    pay({ kind: "top_up", cents: 2500, method: "invoice" });
+    expect(credits().can.invoice).toBe(true);
+    const by = { kind: "invoice" } as const;
+    dispatch({ kind: "buy_credits", cents: 2500, by });
     await reach("invoice");
     const state = payment().state;
     if (state.kind !== "invoice") throw new Error(state.kind);
@@ -89,67 +91,45 @@ describe("paying by wallet or invoice, on the fake", () => {
     dispatch({ kind: "dismiss_payment" });
   });
 
-  it("asks for a new invoice once one expired", {
-    timeout: 30_000,
-  }, async () => {
-    const { payment, reach } = await start("invoice_expires");
-    // The page's module, which remembers the top-up it asked for.
-    const { pay, retry } = await import("./payment");
-    pay({ kind: "top_up", cents: 2500, method: "invoice" });
+  it("says an invoice expired", { timeout: 30_000 }, async () => {
+    const { dispatch, payment, reach } = await start("invoice_expires");
+    const by = { kind: "invoice" } as const;
+    dispatch({ kind: "buy_credits", cents: 2500, by });
     await reach("invoice");
     await reach("expired");
     expect(expiredLine(payment())).toBe("This invoice expired unpaid.");
-    expect(retry(payment())).toEqual({
-      kind: "top_up",
-      cents: 2500,
-      method: "invoice",
-    });
   });
 
-  it("tops up from the wallet", { timeout: 30_000 }, async () => {
-    const { dispatch, credits, payment, reach, labels } =
-      await start("wallet_connected");
-    expect(labels()).toEqual(["Renew by card instead", "Stop renewal"]);
-    expect(credits().can.top_up_by).toEqual(["card", "wallet", "invoice"]);
-    dispatch({ kind: "top_up", cents: 2500, method: "wallet" });
+  it("buys extra credits from a wallet", { timeout: 30_000 }, async () => {
+    const { dispatch, credits, payment, reach } = await start("methods");
+    const coinos = methodsOf(credits()).find((m) => m.name === "Coinos");
+    dispatch({ kind: "buy_credits", cents: 2500, by: coinos!.by });
     await reach("paid");
     expect(paidWords(payment())).toBe("Paid. 25,000 credits added.");
   });
 
-  it("renews from the wallet instead of the card", {
+  it("makes a wallet connected the plan's, which renews a given plan", {
     timeout: 30_000,
   }, async () => {
-    const { labels, connect } = await start("signed_in");
-    expect(labels()).toEqual(["Manage on Stripe", "Stop renewal"]);
-    await connect();
+    const { dispatch, credits, connect } = await start("plan_comped");
+    expect(planPayer(credits())).toBeNull();
+    const id = await connect();
+    dispatch({ kind: "set_plan_method", by: { kind: "wallet", id } });
     await until(() =>
-      expect(labels()).toEqual([
-        "Manage on Stripe",
-        "Renew from wallet instead",
-        "Stop renewal",
-      ]),
+      expect(credits().changing).toEqual({ kind: "plan_method" }),
     );
+    await until(() => expect(credits().changing).toBeNull());
+    expect(planPayer(credits())?.wallet?.id).toBe(id);
+    const standing = credits().plan?.standing;
+    expect(standing?.kind === "active" && standing.renews).toBe(true);
   });
 
-  it("renews a given plan from the wallet", { timeout: 30_000 }, async () => {
-    const { dispatch, credits, labels, connect } = await start("plan_comped");
-    expect(labels()).toEqual(["Add a card"]);
-    await connect();
-    // The wallet can renew the plan, by the renewal's control.
-    await until(() =>
-      expect(labels()).toEqual(["Resume renewal", "Add a card"]),
-    );
-    dispatch({ kind: "set_renewal", renews: true });
-    await until(() => expect(credits().plan?.renews_by).toBe("wallet"));
-  });
-
-  it("comes back to a lapsed plan from the wallet", {
+  it("restarts a lapsed plan from a wallet, for what it owes", {
     timeout: 30_000,
   }, async () => {
-    const { labels, connect } = await start("plan_lapsed");
-    await connect();
-    await until(() =>
-      expect(labels()).toEqual(["Pay $50", "Pay $50 from wallet"]),
-    );
+    const { credits } = await start("plan_lapsed");
+    const standing = credits().plan?.standing;
+    if (standing?.kind !== "ended") throw new Error(standing?.kind);
+    expect(standing.comeback).toMatchObject({ months: 2, price: "$50" });
   });
 });

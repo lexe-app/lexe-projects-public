@@ -1,6 +1,6 @@
 /**
  * A payment, as the panel in its button's place says it: on Stripe's page,
- * charged to the connected wallet, or by a Lightning invoice.
+ * charged to a wallet, or by a Lightning invoice; and what it came to.
  */
 
 import type {
@@ -11,54 +11,90 @@ import type {
 import { day, plural } from "../lib/format";
 import { BlankTab } from "../lib/tab";
 import { dispatch } from "../lib/views.svelte";
+import { reason } from "./wallet";
 
-/** What starts something on Stripe. */
+/** What starts a payment, or Stripe's page for the card. */
 export type PayIntent = Extract<
   Intent,
-  { kind: "plan_checkout" | "top_up" | "open_portal" }
+  {
+    kind:
+      | "pay_plan"
+      | "buy_credits"
+      | "set_plan_method"
+      | "retry_plan"
+      | "add_card"
+      | "open_portal";
+  }
 >;
 
 /** The blank tab of the click that asked, for the page to come. */
 export const stripeTab = new BlankTab();
 
-/** The top-up asked for last, which "Try again" asks for again. */
-let lastTopUp: PayIntent | null = null;
+/**
+ * Whether `intent` opens Stripe's page: the portal, a card to save, or a
+ * payment by card. "Retry now" opens none, as the saved card pays it.
+ */
+export function opensStripe(intent: PayIntent, credits: CreditsView): boolean {
+  switch (intent.kind) {
+    case "open_portal":
+    case "add_card":
+      return true;
+    case "pay_plan":
+    case "buy_credits":
+      return intent.by.kind === "card";
+    case "set_plan_method":
+      // A saved card is picked at once; else it is saved on Stripe's page.
+      return intent.by.kind === "card" && !credits.methods.card;
+    case "retry_plan":
+      return false;
+  }
+}
 
 /**
- * Asks for `intent` on a click: on Stripe's page, with a blank tab for it to
- * open in, or by the wallet or an invoice, which need none.
+ * Asks for `intent` on a click: with a blank tab for Stripe's page to open
+ * in, if one will.
  */
-export function pay(intent: PayIntent): void {
-  if (intent.kind === "top_up") lastTopUp = intent;
-  if (intent.kind === "open_portal" || intent.method === "card") {
-    stripeTab.start();
-  }
+export function pay(intent: PayIntent, credits: CreditsView): void {
+  if (opensStripe(intent, credits)) stripeTab.start();
   dispatch(intent);
 }
 
-/** The intent that tries `payment` again, if this page still knows it. */
-export function retry(payment: PaymentView): PayIntent | null {
-  return payment.purpose === "plan"
-    ? { kind: "plan_checkout", method: payment.method }
-    : lastTopUp;
-}
-
-/** What a paid payment says: the plan's new end, or what a top-up added. */
+/** What a paid payment says: the plan's new end, or what was bought. */
 export function paidWords(payment: PaymentView, now = Date.now()): string {
   if (payment.purpose === "top_up") return `Paid. ${payment.buys} added.`;
-  if (payment.price === null) return "Payment method saved.";
+  if (payment.purpose === "card" || payment.price === null) {
+    return "Payment method saved.";
+  }
   const until = payment.state.kind === "paid" && payment.state.paid_until;
   return until
     ? `Paid. The plan is paid until ${day(until * 1000, { now })}.`
     : "Paid.";
 }
 
-/** Where a payment's panel stands: by the plan, or by the credits. */
-export function paymentFor(
-  { payment }: CreditsView,
-  purpose: PaymentView["purpose"],
-): PaymentView | null {
-  return payment?.purpose === purpose ? payment : null;
+/**
+ * What a failed payment says, in red: what didn't go through, by which
+ * wallet or the card, then why, if said.
+ */
+export function failureWords(payment: PaymentView): {
+  heading: string;
+  lines: string[];
+} {
+  const why = payment.state.kind === "failed" ? payment.state.why : null;
+  return { heading: failedHeading(payment), lines: reason(why) };
+}
+
+function failedHeading({ purpose, method, price, wallet }: PaymentView) {
+  if (purpose === "card") return "The card wasn't added.";
+  const payment = price ? `Your ${price} payment` : "Your payment";
+  if (method === "card") {
+    return price
+      ? `Your ${price} card payment didn't go through.`
+      : "Your card payment didn't go through.";
+  }
+  if (method === "wallet" && wallet) {
+    return `${payment} from ${wallet} didn't go through.`;
+  }
+  return `${payment} didn't go through.`;
 }
 
 /** What shows while `payment` starts: Stripe's page opening, or else. */
@@ -67,7 +103,7 @@ export function startingLine(payment: PaymentView | null): string {
   return stripe ? "Opening Stripe…" : "Starting…";
 }
 
-/** While the wallet is charged: the charge, and its sats once known. */
+/** While a wallet is charged: the charge, and its sats once known. */
 export function chargingLines({ sats }: PaymentView): string[] {
   const known = sats === null ? [] : [plural(sats, "sat")];
   return ["Charging your wallet…", ...known];

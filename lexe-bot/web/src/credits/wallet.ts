@@ -1,15 +1,16 @@
 /**
- * The account's Lightning wallet, which lexe.bot charges for the plan and
- * top-ups, and connecting one: by Lexe, by Nostr Wallet Connect (NWC), or by
- * a pasted connection string. The wallet card's words.
+ * The account's Lightning wallets, which lexe.bot charges for the plan and
+ * extra credits, and connecting one: by Lexe, by Nostr Wallet Connect (NWC),
+ * or by a pasted connection string. A wallet's words, in the Payment
+ * methods panel and the choosers.
  */
 
 import type {
   ConnectBy,
+  ConnectHow,
   ConnectState,
   ConnectView,
   CreditsView,
-  Intent,
   NwcWallet,
   WalletView,
 } from "../../wasm/lexe_bot_wasm.js";
@@ -25,7 +26,7 @@ export type NwcOption = { id: NwcWallet; name: string } & (
 /**
  * The NWC wallets, named, ordered and run as lexe-router's picker, by what
  * each can do: approve a connection on its web `page`, in a tab, or in its
- * `app`, either by `connect_nwc`; or make a connection string to `paste`,
+ * `app`, either by `connect_wallet`; or make a connection string to `paste`,
  * as its `hint` says.
  */
 export const NWC_WALLETS: NwcOption[] = [
@@ -56,11 +57,8 @@ export const NWC_WALLETS: NwcOption[] = [
   },
 ];
 
-/** What connects a wallet again: Lexe's flow, or an NWC wallet's. */
-export type ConnectIntent = Extract<
-  Intent,
-  { kind: "connect_lexe" | "connect_nwc" }
->;
+/** How a flow connects a wallet: Lexe's flow, or an NWC wallet's. */
+export type FlowHow = Exclude<ConnectHow, { kind: "pasted" }>;
 
 /** What a flow shows in the wallet options' place. */
 export type FlowPanel =
@@ -90,23 +88,7 @@ export type FlowPanel =
    * Ended without a wallet; `again` starts the same flow, or the paste
    * again, as no string is kept; none for a flow another page started.
    */
-  | { kind: "ended"; lines: string[]; again: ConnectIntent | "paste" | null };
-
-/** Whether the card shows: wallets are on here, or one is connected. */
-export function showsWallet({ wallet, can }: CreditsView): boolean {
-  return can.connect_wallet || wallet !== null;
-}
-
-/**
- * Whether the card offers to connect a wallet: none is connected, or the
- * one connected can't be charged until it is connected again.
- */
-export function offersConnect({ wallet, can }: CreditsView): boolean {
-  const kind = wallet?.standing.kind;
-  return (
-    can.connect_wallet && (!kind || kind === "revoked" || kind === "expired")
-  );
-}
+  | { kind: "ended"; lines: string[]; again: FlowHow | "paste" | null };
 
 /** The flow's panel, or null once connected, as the wallet then shows. */
 export function flowPanel(
@@ -128,7 +110,7 @@ export function flowPanel(
     case "connected":
       return null;
     case "rejected":
-      return ended(["Couldn't connect the wallet.", ...reason(state.why)]);
+      return ended([state.why ?? "Couldn't connect the wallet."]);
     case "expired":
       return ended(["The request timed out before it was approved."]);
     case "failed":
@@ -163,7 +145,7 @@ function openFlow(
       ask: `Approve the connection on ${name}'s page`,
       grants,
       expires_at,
-      open: `Open ${name}`,
+      open: `Continue in ${name}`,
       page: true,
     };
   }
@@ -174,7 +156,8 @@ function openFlow(
     ask: `Scan with ${app}`,
     grants,
     expires_at,
-    open: by.kind === "lexe" ? "Open in Lexe" : "Open in wallet",
+    // Its link may open another app than the one picked.
+    open: by.kind === "lexe" ? "Continue in Lexe" : "Continue in your wallet",
     page: false,
   };
 }
@@ -184,9 +167,10 @@ function openFlow(
  * wallet's own features, such as a budget, as those aren't ours to promise.
  */
 const NWC_GRANTS = [
-  "lexe.bot can charge this wallet for your plan and any top-ups you buy",
+  "lexe.bot can charge this wallet for your plan and any extra credits you " +
+    "buy",
   "You won't have to approve each payment",
-  "Nothing is charged when you approve",
+  "Nothing is charged yet",
 ];
 
 /**
@@ -201,10 +185,11 @@ function lexeGrants(readOnly: boolean): string[] {
     ];
   }
   return [
-    "lexe.bot can charge your Lexe wallet for your plan and any top-ups you buy",
+    "lexe.bot can charge your Lexe wallet for your plan and any extra " +
+      "credits you buy",
     "You won't have to approve each payment",
     "It can't charge more than the monthly budget you approve, fees included",
-    "Nothing is charged when you approve",
+    "Nothing is charged yet",
   ];
 }
 
@@ -223,16 +208,31 @@ export function expiryLine(
   return `${what} expires in ${wait} (at ${time(expires_at)})`;
 }
 
-/** What starts flow `by` again: its intent, or the paste. */
-function connectAgain(by: ConnectBy): ConnectIntent | "paste" | null {
+/** What starts flow `by` again: its wallet's flow, or the paste. */
+function connectAgain(by: ConnectBy): FlowHow | "paste" | null {
   switch (by.kind) {
     case "lexe":
-      return { kind: "connect_lexe" };
+      return { kind: "lexe" };
     case "nwc":
-      return by.wallet && { kind: "connect_nwc", wallet: by.wallet };
+      return by.wallet && { kind: "nwc", wallet: by.wallet };
     case "pasted":
       return "paste";
   }
+}
+
+/**
+ * How "Connect again" connects `wallet`: Lexe's flow, or its NWC wallet's
+ * by its name, numbered or not, as `Alby Hub 2`; else `paste`, whose
+ * wallets the user picks from, as for a string pasted or a kind this
+ * version doesn't know.
+ */
+export function againHow(wallet: WalletView): FlowHow | "paste" {
+  if (wallet.kind === "lexe") return { kind: "lexe" };
+  const name = wallet.name.replace(/ \d+$/, "");
+  const nwc = NWC_WALLETS.find((option) => option.name === name);
+  return nwc && nwc.flow !== "paste"
+    ? { kind: "nwc", wallet: nwc.id }
+    : "paste";
 }
 
 /**
@@ -249,10 +249,10 @@ export function walletSummary(wallet: WalletView, now = Date.now()): string {
 }
 
 /**
- * The line on why a wallet won't connect or pay, if known. The words may be
- * the wallet's or the server's, so the line names neither.
+ * The line on why a wallet or a payment failed, if known. The words may be
+ * the wallet's, Stripe's or the server's, so the line names none.
  */
-function reason(why: string | null): string[] {
+export function reason(why: string | null): string[] {
   return why ? [`Reason: ${why}`] : [];
 }
 
@@ -299,15 +299,4 @@ export function connectHint({ offer }: CreditsView): string | null {
   return offer.lexe_read_only
     ? "A Lexe wallet connects read only here, so staging can't charge it."
     : null;
-}
-
-/** Beside "Disconnect", while the wallet renews the plan: what follows. */
-export function disconnectNote(
-  { plan }: CreditsView,
-  now = Date.now(),
-): string | null {
-  if (plan?.renews_by !== "wallet") return null;
-  const until = plan.paid_until * 1000;
-  const ends = until > now ? `on ${day(until, { now })}` : "at once";
-  return `The plan then ends ${ends} unless you pay another way.`;
 }

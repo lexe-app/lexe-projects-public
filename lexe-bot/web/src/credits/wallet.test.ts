@@ -2,17 +2,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   ConnectView,
   CreditsView,
-  PlanView,
   WalletView,
 } from "../../wasm/lexe_bot_wasm.js";
 import {
+  againHow,
   connectHint,
-  disconnectNote,
   expiryLine,
   flowPanel,
   NWC_WALLETS,
-  offersConnect,
-  showsWallet,
   walletLines,
   walletSummary,
 } from "./wallet";
@@ -88,37 +85,7 @@ function open(by: ConnectView["by"], link: string): ConnectView {
 const APP_LINK = "nostr+walletauth://wallet.invalid?secret=1";
 const PAGE_LINK = "https://wallet.invalid/apps/new?flow=1";
 
-describe("the wallet card", () => {
-  it("shows while wallets are on here, or one is connected", () => {
-    expect(showsWallet(credits())).toBe(true);
-    const off = { ...credits().can, connect_wallet: false };
-    expect(showsWallet(credits({ can: off }))).toBe(false);
-    expect(showsWallet(credits({ can: off, wallet: wallet() }))).toBe(true);
-  });
-
-  it("offers to connect one, or again, once it can't be charged", () => {
-    expect(offersConnect(credits())).toBe(true);
-    expect(offersConnect(credits({ wallet: wallet() }))).toBe(false);
-    const retrying = { kind: "retrying", why: "", at: NOV_15 } as const;
-    expect(
-      offersConnect(credits({ wallet: wallet({ standing: retrying }) })),
-    ).toBe(false);
-    for (const standing of [
-      { kind: "revoked", why: "" },
-      { kind: "expired" },
-    ] as const) {
-      expect(offersConnect(credits({ wallet: wallet({ standing }) }))).toBe(
-        true,
-      );
-    }
-    const readOnly = { kind: "read_only" } as const;
-    expect(
-      offersConnect(credits({ wallet: wallet({ standing: readOnly }) })),
-    ).toBe(false);
-    const off = { ...credits().can, connect_wallet: false };
-    expect(offersConnect(credits({ can: off }))).toBe(false);
-  });
-
+describe("the wallets to connect", () => {
   it("runs the NWC wallets as lexe-router's picker, in its order", () => {
     expect(NWC_WALLETS.map((w) => [w.name, w.flow])).toEqual([
       ["Coinos", "page"],
@@ -137,13 +104,30 @@ describe("the wallet card", () => {
       "Create a connection for lexe.bot in your wallet and paste it here.",
     ]);
   });
+
+  it("connects a wallet again by its own flow, or else its paste", () => {
+    expect(againHow(wallet())).toEqual({ kind: "lexe" });
+    const nwc = (name: string) => againHow(wallet({ kind: "nwc", name }));
+    expect(nwc("Coinos")).toEqual({ kind: "nwc", wallet: "coinos" });
+    // The server numbers a name another wallet has.
+    expect(nwc("Alby Hub 2")).toEqual({ kind: "nwc", wallet: "alby" });
+    expect(nwc("Alby Go")).toEqual({ kind: "nwc", wallet: "alby_go" });
+    // Its wallet makes a string, or its name is its relay's.
+    expect(nwc("Zeus")).toBe("paste");
+    expect(nwc("relay.invalid")).toBe("paste");
+    expect(againHow(wallet({ kind: "other", name: "Coinos" }))).toEqual({
+      kind: "nwc",
+      wallet: "coinos",
+    });
+  });
 });
 
 describe("a flow that connects a wallet", () => {
   const NWC_CHARGES = [
-    "lexe.bot can charge this wallet for your plan and any top-ups you buy",
+    "lexe.bot can charge this wallet for your plan and any extra credits " +
+      "you buy",
     "You won't have to approve each payment",
-    "Nothing is charged when you approve",
+    "Nothing is charged yet",
   ];
   const panelOf = ({ by, state }: Pick<ConnectView, "by" | "state">) =>
     flowPanel({ by, state, replaces: null, wallet: null }, credits().offer);
@@ -168,15 +152,15 @@ describe("a flow that connects a wallet", () => {
       link,
       ask: "Scan with the Lexe app",
       grants: [
-        "lexe.bot can charge your Lexe wallet for your plan and any top-ups " +
-          "you buy",
+        "lexe.bot can charge your Lexe wallet for your plan and any extra " +
+          "credits you buy",
         "You won't have to approve each payment",
         "It can't charge more than the monthly budget you approve, fees " +
           "included",
-        "Nothing is charged when you approve",
+        "Nothing is charged yet",
       ],
       expires_at: NOV_15 * 1000,
-      open: "Open in Lexe",
+      open: "Continue in Lexe",
       page: false,
     });
   });
@@ -200,7 +184,7 @@ describe("a flow that connects a wallet", () => {
     const by = { kind: "nwc", wallet: "alby_go" } as const;
     expect(panelOf(open(by, APP_LINK))).toMatchObject({
       ask: "Scan with Alby Go",
-      open: "Open in wallet",
+      open: "Continue in your wallet",
       page: false,
     });
     for (const wallet of ["other", null] as const) {
@@ -217,13 +201,13 @@ describe("a flow that connects a wallet", () => {
       link: PAGE_LINK,
       ask: "Approve the connection on Coinos's page",
       grants: NWC_CHARGES,
-      open: "Open Coinos",
+      open: "Continue in Coinos",
       page: true,
     });
     const unnamed = open({ kind: "nwc", wallet: null }, PAGE_LINK);
     expect(panelOf(unnamed)).toMatchObject({
       ask: "Approve the connection on your wallet's page",
-      open: "Open your wallet",
+      open: "Continue in your wallet",
     });
   });
 
@@ -265,11 +249,12 @@ describe("a flow that connects a wallet", () => {
 
   it("says why it ended, and tries the same flow again", () => {
     const by = { kind: "nwc", wallet: "zeus" } as const;
-    const again = { kind: "connect_nwc", wallet: "zeus" };
+    const again = { kind: "nwc", wallet: "zeus" };
+    // The wallet's words, or the server's, alone.
     const rejected = { kind: "rejected", why: "Budget too high" } as const;
     expect(panelOf({ by, state: rejected })).toEqual({
       kind: "ended",
-      lines: ["Couldn't connect the wallet.", "Reason: Budget too high"],
+      lines: ["Budget too high"],
       again,
     });
     const silent = { kind: "rejected", why: null } as const;
@@ -281,7 +266,7 @@ describe("a flow that connects a wallet", () => {
     ).toEqual({
       kind: "ended",
       lines: ["The request timed out before it was approved."],
-      again: { kind: "connect_lexe" },
+      again: { kind: "lexe" },
     });
     const error = { kind: "other", message: "That isn't a connection string" };
     const failed = { kind: "failed", error } as ConnectView["state"];
@@ -389,35 +374,5 @@ describe("the connected wallet", () => {
     expect(walletLines(wallet({ standing }), now)).toEqual([
       "This connection has ended. Connect the wallet again to pay with it.",
     ]);
-  });
-
-  it("says disconnecting ends the plan it renews", () => {
-    const plan = (renews_by: PlanView["renews_by"]): PlanView => ({
-      name: "lexe.bot",
-      state: "active",
-      paid_until: DEC_4,
-      renews_by,
-      renewal: null,
-      method: "wallet",
-      allowance: null,
-      comeback: null,
-      standing: {
-        kind: "active",
-        until: DEC_4,
-        renews: true,
-        free: false,
-        breaks_at: null,
-      },
-    });
-    expect(disconnectNote(credits({ plan: plan("wallet") }), now)).toBe(
-      "The plan then ends on Dec 4 unless you pay another way.",
-    );
-    // Its months ended, as its renewal is tried again.
-    const ended = { ...plan("wallet"), paid_until: NOV_2 };
-    expect(disconnectNote(credits({ plan: ended }), now)).toBe(
-      "The plan then ends at once unless you pay another way.",
-    );
-    expect(disconnectNote(credits({ plan: plan("card") }), now)).toBeNull();
-    expect(disconnectNote(credits(), now)).toBeNull();
   });
 });

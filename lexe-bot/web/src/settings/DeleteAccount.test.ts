@@ -61,8 +61,8 @@ describe("the account's deletion", () => {
       balance_micro: 1,
       balance: "12,345 credits",
       plan: null,
-      wallet: null,
-    } as CreditsView;
+      methods: { card: null, wallets: [], plan: null, top_up: null },
+    } as unknown as CreditsView;
     const modal = vi.spyOn(HTMLDialogElement.prototype, "showModal");
     const { dialog, field, lines } = open();
     // Modal, so that nothing behind it can be used while it shows.

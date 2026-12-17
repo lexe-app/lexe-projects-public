@@ -10,10 +10,7 @@ import {
   chargingLines,
   expiredLine,
   invoiceAmount,
-  type PayIntent,
   paidWords,
-  pay,
-  retry,
   startingLine,
   timeLeft,
   unconfirmedLines,
@@ -23,17 +20,28 @@ import {
  * A payment in its button's place, as it goes, of which only the server's
  * word marks it paid: on Stripe's page, opening, open, paid, failed or
  * expired; charged to the wallet, or unconfirmed; or an invoice to pay. Or
- * the portal's page, for the card and the renewal.
+ * the portal's page, for the card. Its buttons send the core their
+ * intents, unless the caller handles them; "Try again" shows only with
+ * `onagain`.
  */
 let {
   payment = null,
   portal = null,
-}: { payment?: PaymentView | null; portal?: PortalView | null } = $props();
+  oncheck = () => dispatch({ kind: "check_payment" }),
+  ondismiss = () => dispatch({ kind: "dismiss_payment" }),
+  onagain,
+}: {
+  payment?: PaymentView | null;
+  portal?: PortalView | null;
+  /** "Check for updates" and "Check again". */
+  oncheck?: () => void;
+  /** "Cancel", "Close" and "Done". */
+  ondismiss?: () => void;
+  /** "Try again" and "New invoice": asks for the same again. */
+  onagain?: () => void;
+} = $props();
 
 const status = $derived(payment?.state ?? portal);
-const again = $derived<PayIntent | null>(
-  payment ? retry(payment) : { kind: "open_portal" },
-);
 const link = $derived(
   !payment
     ? "Manage on Stripe"
@@ -41,7 +49,6 @@ const link = $derived(
       ? "Add the card on Stripe"
       : "Continue on Stripe",
 );
-const dismiss = () => dispatch({ kind: "dismiss_payment" });
 
 /** Now, by the second, while an invoice counts down. */
 let now = $state(Date.now());
@@ -73,11 +80,11 @@ $effect(() => {
           <button
             type="button"
             class="secondary sm"
-            onclick={() => dispatch({ kind: "check_payment" })}
+            onclick={oncheck}
           >
             Check for updates
           </button>
-          <button type="button" class="ghost sm" onclick={dismiss}>
+          <button type="button" class="ghost sm" onclick={ondismiss}>
             Cancel
           </button>
         </div>
@@ -87,7 +94,7 @@ $effect(() => {
         {link}
       </a>
       <div class="buttons">
-        <button type="button" class="ghost sm" onclick={dismiss}>Close</button>
+        <button type="button" class="ghost sm" onclick={ondismiss}>Close</button>
       </div>
     {/if}
   {:else if status?.kind === "charging" && payment}
@@ -102,19 +109,24 @@ $effect(() => {
       <button
         type="button"
         class="secondary sm"
-        onclick={() => dispatch({ kind: "check_payment" })}
+        onclick={oncheck}
       >
         Check again
       </button>
-      <button type="button" class="ghost sm" onclick={dismiss}>Close</button>
+      <button type="button" class="ghost sm" onclick={ondismiss}>Close</button>
     </div>
   {:else if status?.kind === "invoice" && payment}
     <div class="invoice">
-      <QrCode text={status.invoice} label="The Lightning invoice" />
-      <p>{invoiceAmount(payment, status.sats)}</p>
       <p>Pay this from any Lightning wallet.</p>
+      <p>{invoiceAmount(payment, status.sats)}</p>
       <p class="hint">Expires in {timeLeft(status.expires_at, now)}</p>
+      <!-- The ways to pay it: scan it, follow it here, or copy it. -->
+      <QrCode text={status.invoice} label="The Lightning invoice" />
+      <p class="hint">or</p>
       <div class="buttons">
+        <a class="button sm" href="lightning:{status.invoice}">
+          Continue in your wallet
+        </a>
         <button
           type="button"
           class="secondary sm"
@@ -122,17 +134,16 @@ $effect(() => {
         >
           Copy invoice
         </button>
-        <a class="button sm" href="lightning:{status.invoice}">
-          Open in wallet
-        </a>
-        <button type="button" class="ghost sm" onclick={dismiss}>Close</button>
       </div>
+      <button type="button" class="ghost sm close" onclick={ondismiss}>
+        Close
+      </button>
       <FakeWallet waits="invoice" />
     </div>
   {:else if status?.kind === "paid" && payment}
     <p>{paidWords(payment)}</p>
     <div class="buttons">
-      <button type="button" class="secondary sm" onclick={dismiss}>Done</button>
+      <button type="button" class="secondary sm" onclick={ondismiss}>Done</button>
     </div>
   {:else if status}
     {#if status.kind === "failed"}
@@ -144,14 +155,14 @@ $effect(() => {
       <p>{expiredLine(payment)}</p>
     {/if}
     <div class="buttons">
-      {#if again}
-        <button type="button" class="secondary sm" onclick={() => pay(again)}>
+      {#if onagain}
+        <button type="button" class="secondary sm" onclick={onagain}>
           {status.kind === "expired" && payment?.method === "invoice"
             ? "New invoice"
             : "Try again"}
         </button>
       {/if}
-      <button type="button" class="ghost sm" onclick={dismiss}>Close</button>
+      <button type="button" class="ghost sm" onclick={ondismiss}>Close</button>
     </div>
   {/if}
 </div>
@@ -208,5 +219,12 @@ $effect(() => {
 
   .invoice .buttons {
     justify-content: center;
+  }
+
+  /* The buttons under what a payment came to, apart from its words. */
+  .panel > p + .buttons,
+  .panel > .callout + .buttons,
+  .close {
+    margin-top: var(--space-2);
   }
 </style>

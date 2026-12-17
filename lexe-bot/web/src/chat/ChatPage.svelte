@@ -4,11 +4,9 @@ import { MediaQuery } from "svelte/reactivity";
 import type { HomeView, HostCheckView } from "../../wasm/lexe_bot_wasm.js";
 import { needsPlan, standing } from "../credits/out";
 import PlanWelcome from "../credits/PlanWelcome.svelte";
-import { paidWords } from "../credits/payment";
 import { freeTimeLine } from "../credits/plan";
 import { openDesktopView } from "../desktop/open";
 import { deleteChat } from "../lib/actions";
-import { announce } from "../lib/announce.svelte";
 import {
   effectsAfter,
   endsTurn,
@@ -155,7 +153,7 @@ const plan = $derived(!chat && needsPlan(at));
 const freeTime = $derived(
   account?.sync.first_sync
     ? null
-    : freeTimeLine(credits?.plan ?? null, views.chats.length),
+    : freeTimeLine(credits, views.chats.length),
 );
 /**
  * The composer waits for the account's standing, and for a chat the address
@@ -285,14 +283,10 @@ function ondrop(e: DragEvent) {
   if (composes) composerView?.attach([...e.dataTransfer!.files]);
 }
 
-// When the plan is paid and the welcome takes its place, the payment's
-// words are said, and focus that went with the plan goes to the welcome.
+// When the plan is paid and the welcome takes its place, focus that went
+// with the plan goes to the welcome; the payment's toast says it was paid.
 $effect(() => {
   if (planShown && !plan && !chat) {
-    const payment = credits?.payment;
-    if (payment?.purpose === "plan" && payment.state.kind === "paid") {
-      announce(paidWords(payment));
-    }
     if (document.activeElement === document.body) welcomeTitle?.focus();
   }
   planShown = plan;

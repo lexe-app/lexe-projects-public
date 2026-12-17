@@ -1,14 +1,13 @@
 import { describe, expect, it } from "vitest";
-import type {
-  CreditsView,
-  OfferView,
-  PlanState,
-} from "../../wasm/lexe_bot_wasm.js";
+import type { OfferView, PlanView } from "../../wasm/lexe_bot_wasm.js";
+import { activePlan, creditsView, duePlan, planView } from "../test/credits";
 import {
   allowed,
   centsOf,
-  payLabel,
-  planFirst,
+  extraAbout,
+  extraActive,
+  lacking,
+  showsExtra,
   startingDollars,
 } from "./topUp";
 
@@ -50,39 +49,44 @@ describe("a top-up's amount", () => {
   });
 });
 
-describe("payLabel", () => {
-  it("names each way to pay for a top-up", () => {
-    expect(payLabel("card", "$25")).toBe("Pay $25");
-    expect(payLabel("card", null)).toBe("Pay");
-    expect(payLabel("wallet", "$25")).toBe("Pay from wallet");
-    expect(payLabel("invoice", "$25")).toBe("Pay a Lightning invoice");
-    expect(payLabel("comp", "$25")).toBeNull();
-  });
-});
+describe("extra credits", () => {
+  const DEC_4 = Date.UTC(2026, 11, 4, 12) / 1000;
+  const view = (plan: PlanView | null, balance_micro = 0) =>
+    creditsView(plan ? null : "no_plan", { plan, balance_micro });
+  const comeback = { months: 1, price: "$25", paid_until: 0, breaks_at: 0 };
+  const ended = planView({ kind: "ended", on: DEC_4, free: false, comeback });
 
-describe("planFirst", () => {
-  /** An account whose plan is in `state`, if it has one. */
-  const account = (state: PlanState | null, balance_micro = 0) =>
-    ({ plan: state && { state }, balance_micro }) as CreditsView;
-
-  it("leads to the plan to start, or to restart once it lapsed", () => {
-    const rest = "to get credits.";
-    const start = { link: "Start a plan", rest };
-    expect(planFirst(account(null))).toEqual(start);
-    expect(planFirst(account("broken"))).toEqual(start);
-    expect(planFirst(account("lapsed"))).toEqual({
-      link: "Restart your plan",
-      rest,
-    });
+  it("may be bought while the plan is active, or due within its grace", () => {
+    expect(extraActive(view(activePlan(DEC_4)))).toBe(true);
+    expect(extraActive(view(duePlan(DEC_4)))).toBe(true);
+    expect(extraActive(view(duePlan(DEC_4, { paused: true })))).toBe(false);
+    expect(extraActive(view(ended))).toBe(false);
+    expect(extraActive(view(null))).toBe(false);
   });
 
-  it("says credits left over can be used again", () => {
-    expect(planFirst(account(null, 1))?.rest).toBe("to use your credits.");
-    expect(planFirst(account(null, -1))?.rest).toBe("to get credits.");
+  it("show while they may be bought, or some are left", () => {
+    expect(showsExtra(view(activePlan(DEC_4)))).toBe(true);
+    expect(showsExtra(view(null))).toBe(false);
+    expect(showsExtra(view(null, 1))).toBe(true);
   });
 
-  it("has no plan to start while one is active, or can't be read", () => {
-    expect(planFirst(account("active"))).toBeNull();
-    expect(planFirst(account("unknown"))).toBeNull();
+  it("say what they are, or that they're kept", () => {
+    expect(extraAbout(view(activePlan(DEC_4)))).toBe(
+      "Used once this week's subscription credits run out. They never expire.",
+    );
+    expect(extraAbout(view(duePlan(DEC_4, { paused: true })))).toBe(
+      "They're kept, and work again once the plan is paid.",
+    );
+    for (const plan of [ended, null]) {
+      expect(extraAbout(view(plan, 1))).toBe(
+        "They're kept, and work again with a plan.",
+      );
+    }
+  });
+
+  it("are lacking while out of credit with none left", () => {
+    expect(lacking(creditsView("used_up", { balance_micro: 0 }))).toBe(true);
+    expect(lacking(creditsView("no_plan"))).toBe(false);
+    expect(lacking(creditsView(null, { balance_micro: 0 }))).toBe(false);
   });
 });

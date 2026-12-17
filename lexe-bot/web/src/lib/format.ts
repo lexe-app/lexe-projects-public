@@ -124,6 +124,25 @@ export function dayAndTime(
   return formatter({ ...dayOptions(at, now, false), ...TIME }).format(at);
 }
 
+/** `day`, kept on one line: `Jan 5, 2027`, its spaces unbreakable. */
+export function dayOnOneLine(
+  at: number,
+  options: { now?: number } = {},
+): string {
+  return day(at, options).replaceAll(" ", "\u00a0");
+}
+
+/**
+ * `dayAndTime`, its day and its time each kept on one line: `Dec 17, 9:00
+ * AM` breaks only after the comma.
+ */
+export function dayAndTimeOnOneLine(
+  at: number,
+  options: { now?: number } = {},
+): string {
+  return dayAndTime(at, options).replace(/(?<!,) /g, "\u00a0");
+}
+
 /** The options of `day`, which name the year only if it isn't `now`'s. */
 function dayOptions(
   at: number,

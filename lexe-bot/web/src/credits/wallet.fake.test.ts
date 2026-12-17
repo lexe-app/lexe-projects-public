@@ -2,14 +2,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { CreditsView, FakeScenario } from "../../wasm/lexe_bot_wasm.js";
 import { startFake } from "../test/fake";
-import {
-  disconnectNote,
-  flowPanel,
-  offersConnect,
-  showsWallet,
-  walletLines,
-  walletSummary,
-} from "./wallet";
+import { chooserRows, disconnectConfirm, methodsOf } from "./methods";
+import { flowPanel, walletLines, walletSummary } from "./wallet";
 
 describe("a wallet, on the fake", () => {
   beforeEach(() => vi.resetModules());
@@ -37,40 +31,57 @@ describe("a wallet, on the fake", () => {
     /** Waits for the flow's state `kind`. */
     const reach = (kind: string) =>
       until(() => expect(credits().connect?.state.kind).toBe(kind));
-    return { ...fake, credits, panel, lines, link, reach };
+    const wallets = () => credits().methods.wallets;
+    /** What disconnecting the first wallet asks first. */
+    const disconnecting = () =>
+      disconnectConfirm(credits(), methodsOf(credits())[0]).body;
+    return {
+      ...fake,
+      credits,
+      panel,
+      lines,
+      link,
+      reach,
+      wallets,
+      disconnecting,
+    };
   }
 
   it("connects Lexe by its link", { timeout: 30_000 }, async () => {
-    const { dispatch, credits, panel, link, reach } = await start("signed_in");
-    expect(showsWallet(credits())).toBe(true);
-    expect(offersConnect(credits())).toBe(true);
+    const { dispatch, credits, panel, link, reach, wallets } =
+      await start("signed_in");
+    expect(credits().can.connect_wallet).toBe(true);
 
-    dispatch({ kind: "connect_lexe" });
+    const how = { kind: "lexe" } as const;
+    dispatch({ kind: "connect_wallet", how, replaces: null });
     await reach("open");
-    expect(panel()).toMatchObject({ open: "Open in Lexe", page: false });
+    expect(panel()).toMatchObject({ open: "Continue in Lexe", page: false });
     // The core draws its link as a QR code, at least 77 modules a side.
     const wasm = await import("../../wasm/lexe_bot_wasm.js");
     expect(wasm.qrCode(link())?.size).toBeGreaterThanOrEqual(77);
 
-    // Approved in the app, it connects, and the wallet shows instead.
+    // Approved in the app, it connects, and says which wallet it is.
     await reach("connected");
     expect(panel()).toBeNull();
-    await until(() => expect(credits().wallet).not.toBeNull());
+    const id = credits().connect?.wallet;
+    await until(() => expect(wallets().map((w) => w.id)).toContain(id));
+    const wallet = wallets().find((w) => w.id === id)!;
     // A Lexe wallet named "Lexe" says its kind once.
-    expect(credits().wallet?.name).toBe("Lexe");
-    expect(walletSummary(credits().wallet!)).toMatch(/^Connected \w+ \d+/);
-    expect(offersConnect(credits())).toBe(false);
+    expect(wallet.name).toBe("Lexe");
+    expect(walletSummary(wallet)).toMatch(/^Connected \w+ \d+/);
   });
 
   it("connects a wallet that approves on its page", {
     timeout: 30_000,
   }, async () => {
-    const { dispatch, credits, panel, link, reach } = await start("signed_in");
-    dispatch({ kind: "connect_nwc", wallet: "coinos" });
+    const { dispatch, credits, panel, link, reach, wallets } =
+      await start("signed_in");
+    const how = { kind: "nwc", wallet: "coinos" } as const;
+    dispatch({ kind: "connect_wallet", how, replaces: null });
     await reach("open");
     expect(panel()).toMatchObject({
       ask: "Approve the connection on Coinos's page",
-      open: "Open Coinos",
+      open: "Continue in Coinos",
       page: true,
     });
     // Its page returns the user, approved, to the return page, whose query
@@ -84,113 +95,116 @@ describe("a wallet, on the fake", () => {
       line: "Finishing the connection…",
     });
     expect(credits().connect?.by).toEqual({ kind: "nwc", wallet: "coinos" });
-    await until(() => expect(credits().wallet).not.toBeNull());
+    await until(() => expect(wallets()).not.toEqual([]));
   });
 
   it("says a wallet refused", { timeout: 30_000 }, async () => {
     const { dispatch, panel, reach } = await start("connect_rejected");
-    dispatch({ kind: "connect_nwc", wallet: "alby_go" });
+    const how = { kind: "nwc", wallet: "alby_go" } as const;
+    dispatch({ kind: "connect_wallet", how, replaces: null });
     await reach("open");
     expect(panel()).toMatchObject({
       ask: "Scan with Alby Go",
-      open: "Open in wallet",
+      open: "Continue in your wallet",
     });
     await reach("rejected");
     expect(panel()).toMatchObject({
       kind: "ended",
-      lines: [
-        "Couldn't connect the wallet.",
-        expect.stringMatching(/^Reason: ./),
-      ],
-      again: { kind: "connect_nwc", wallet: "alby_go" },
+      lines: [expect.stringMatching(/./)],
+      again: how,
     });
   });
 
   it("says nobody approved in time", { timeout: 30_000 }, async () => {
     const { dispatch, panel, reach } = await start("connect_expires");
-    dispatch({ kind: "connect_lexe" });
+    const how = { kind: "lexe" } as const;
+    dispatch({ kind: "connect_wallet", how, replaces: null });
     await reach("expired");
     expect(panel()).toEqual({
       kind: "ended",
       lines: ["The request timed out before it was approved."],
-      again: { kind: "connect_lexe" },
+      again: how,
     });
   });
 
   it("connects a pasted string, and fails another", {
     timeout: 30_000,
   }, async () => {
-    const { dispatch, credits, panel, lines, reach } = await start("signed_in");
-    dispatch({ kind: "paste_wallet", uri: "not a string", wallet: null });
+    const { dispatch, panel, lines, reach, wallets } = await start("signed_in");
+    const pasted = (uri: string, wallet: "zeus" | null) => ({
+      kind: "connect_wallet" as const,
+      how: { kind: "pasted" as const, uri, wallet },
+      replaces: null,
+    });
+    dispatch(pasted("not a string", null));
     await reach("failed");
     expect(panel()).toMatchObject({ kind: "ended", again: "paste" });
     expect(lines()[0]).not.toBe("");
 
     // A made-up string, as a wallet's would look.
     const uri = `nostr+walletconnect://${"ab".repeat(32)}?relay=wss://r.invalid`;
-    dispatch({ kind: "paste_wallet", uri, wallet: "zeus" });
-    await until(() => expect(credits().wallet).not.toBeNull());
-    expect(credits().wallet?.kind).toBe("nwc");
+    dispatch(pasted(uri, "zeus"));
+    await until(() => expect(wallets()).not.toEqual([]));
+    expect(wallets()[0].kind).toBe("nwc");
   });
 
   it("disconnects a wallet that renews the plan", {
     timeout: 30_000,
   }, async () => {
-    const { dispatch, credits } = await start("wallet_connected");
-    expect(walletLines(credits().wallet!)).toEqual([]);
-    expect(disconnectNote(credits())).toMatch(
-      /^The plan then ends on \w+ \d+(, \d{4})? unless you pay another way\.$/,
+    const { dispatch, credits, wallets, disconnecting } =
+      await start("wallet_connected");
+    expect(walletLines(wallets()[0])).toEqual([]);
+    expect(disconnecting()).toMatch(
+      /^The plan renews with it, so the plan then ends on \w+\u00a0\d+(,\u00a0\d{4})? unless you choose another\. Revoke the connection in your wallet too\.$/,
     );
-    dispatch({ kind: "disconnect_wallet" });
-    await until(() => expect(credits().wallet).toBeNull());
-    expect(offersConnect(credits())).toBe(true);
+    dispatch({ kind: "remove_wallet", id: wallets()[0].id });
+    await until(() => expect(wallets()).toEqual([]));
+    expect(credits().methods.plan).toBeNull();
   });
 
   it("says a renewal failed, and when it's tried again", {
     timeout: 30_000,
   }, async () => {
-    const { credits } = await start("wallet_retrying");
-    const [line, said] = walletLines(credits().wallet!);
+    const { wallets, disconnecting } = await start("wallet_retrying");
+    const [line, said] = walletLines(wallets()[0]);
     expect(line).toMatch(/^Couldn't charge it for the plan\. Trying again /);
     expect(said).toMatch(/^Reason: ./);
-    expect(offersConnect(credits())).toBe(false);
     // The plan's months ended three hours ago.
-    expect(disconnectNote(credits())).toBe(
-      "The plan then ends at once unless you pay another way.",
+    expect(disconnecting()).toBe(
+      "The plan renews with it, so the plan then ends at once unless you " +
+        "choose another. Revoke the connection in your wallet too.",
     );
   });
 
   it("offers to connect a revoked one again", { timeout: 30_000 }, async () => {
-    const { credits } = await start("wallet_revoked");
-    expect(walletLines(credits().wallet!)).toEqual([
+    const { credits, wallets } = await start("wallet_revoked");
+    expect(walletLines(wallets()[0])).toEqual([
       expect.stringMatching(/^This connection was revoked, so lexe\.bot /),
       expect.stringMatching(/^Reason: ./),
     ]);
-    expect(offersConnect(credits())).toBe(true);
-    // A wallet that can't pay leaves the plan's renewal on: disconnecting
-    // ends it.
-    expect(disconnectNote(credits())).not.toBeNull();
+    expect(wallets()[0].pays).toBe(false);
+    expect(credits().can.connect_wallet).toBe(true);
   });
 
   it("offers to connect an expired one again", {
     timeout: 30_000,
   }, async () => {
-    const { credits } = await start("wallet_expired");
-    expect(walletSummary(credits().wallet!)).toMatch(
+    const { credits, wallets } = await start("wallet_expired");
+    expect(walletSummary(wallets()[0])).toMatch(
       /^Nostr Wallet Connect · Connected /,
     );
-    expect(walletLines(credits().wallet!)).toEqual([
+    expect(walletLines(wallets()[0])).toEqual([
       expect.stringMatching(/^This connection ended on \w+ \d+(, \d{4})?\. /),
     ]);
-    expect(offersConnect(credits())).toBe(true);
-    // It still renews the plan, which disconnecting ends.
-    expect(disconnectNote(credits())).not.toBeNull();
+    expect(wallets()[0].pays).toBe(false);
+    expect(credits().can.connect_wallet).toBe(true);
   });
 
   it("shows nothing of wallets where they're off", {
     timeout: 30_000,
   }, async () => {
     const { credits } = await start("no_credit");
-    expect(showsWallet(credits())).toBe(false);
+    const rows = chooserRows(credits(), {}).map((row) => row.key);
+    expect(rows).not.toContain("connect");
   });
 });

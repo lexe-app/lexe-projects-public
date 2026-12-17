@@ -4,7 +4,6 @@ import { hasPrices } from "../lib/models";
 import { dispatch, views } from "../lib/views.svelte";
 import Icon from "../ui/Icon.svelte";
 import Spinner from "../ui/Spinner.svelte";
-import CreditsCard from "./CreditsCard.svelte";
 import FollowStripe from "./FollowStripe.svelte";
 import {
   entryAmount,
@@ -14,11 +13,10 @@ import {
   historyState,
   kindsNote,
 } from "./history";
+import MethodsPanel from "./MethodsPanel.svelte";
 import ModelPrices from "./ModelPrices.svelte";
-import PlanCard from "./PlanCard.svelte";
+import PlanPanel from "./PlanPanel.svelte";
 import { creditWorth, summary } from "./summary";
-import WalletCard from "./WalletCard.svelte";
-import { showsWallet } from "./wallet";
 
 /**
  * The account's credit: what it may spend, its plan and balance, the
@@ -124,9 +122,8 @@ async function more(button: HTMLElement) {
         <p class="worth">{creditWorth()}</p>
       </div>
       <FollowStripe {credits} />
-      <CreditsCard {credits} />
-      <PlanCard {credits} />
-      {#if showsWallet(credits)}<WalletCard {credits} />{/if}
+      <PlanPanel {credits} />
+      <MethodsPanel {credits} />
       {#if hasPrices(views.models)}
         <section class="card" aria-labelledby="prices-title">
           <ModelPrices id="prices-title" models={views.models} />
@@ -277,6 +274,10 @@ async function more(button: HTMLElement) {
     margin-top: var(--space-2);
   }
 
+  .summary p {
+    text-wrap: pretty;
+  }
+
   .placeholder {
     width: 60%;
     height: 2.1rem;
@@ -371,6 +372,7 @@ async function more(button: HTMLElement) {
   .under {
     color: var(--text-muted);
     font-size: var(--fs-sm);
+    text-wrap: pretty;
   }
 
   .amount.credit {

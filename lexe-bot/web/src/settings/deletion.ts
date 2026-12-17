@@ -5,11 +5,13 @@ import type {
   CreditsView,
   HomeView,
 } from "../../wasm/lexe_bot_wasm.js";
+import { planPayer, renews } from "../credits/methods";
 import { day } from "../lib/format";
 
 /**
  * What deleting the account deletes, one line each, of those that apply:
- * by its homes, and by its credit, plan and wallet, once `credits` is read.
+ * by its homes, and by its credit, plan, card and wallets, once `credits`
+ * is read.
  */
 export function deletedLines(
   homes: HomeView[],
@@ -29,22 +31,32 @@ export function deletedLines(
   }
   if (!credits) return lines;
 
-  const { balance, balance_micro, plan, wallet } = credits;
+  const { balance, balance_micro, plan, methods } = credits;
   if (balance_micro > 0) {
     lines.push(`Your balance of ${balance}. It is not refunded.`);
   }
-  if (plan?.state === "active") {
-    const until = day(plan.paid_until * 1000, { now });
+  if (plan?.standing.kind === "active") {
+    const until = day(plan.standing.until * 1000, { now });
     lines.push(
       `The rest of your plan, paid until ${until}. It is not refunded.`,
     );
   }
-  if (plan?.renews_by === "card") {
-    lines.push("Your saved payment method, and the plan's renewal.");
+  if (methods.card) {
+    const byCard = renews(credits) && planPayer(credits)?.key === "card";
+    lines.push(
+      byCard
+        ? "Your saved payment method, and the plan's renewal."
+        : "Your saved payment method.",
+    );
   }
-  if (wallet) {
+  if (methods.wallets.length === 1) {
     lines.push(
       "lexe.bot's connection to your wallet. Revoke it in your wallet too.",
+    );
+  } else if (methods.wallets.length > 1) {
+    lines.push(
+      "lexe.bot's connections to your wallets. Revoke them in your wallets " +
+        "too.",
     );
   }
   return lines;

@@ -1,14 +1,12 @@
 /**
- * A top-up's amount, as the user types it in dollars: the one place the web
- * reads money, to send the core its cents. Every amount it shows is the
- * core's words.
+ * Extra credits: bought once, used once the week's subscription credits run
+ * out, never expiring, and bought only while the plan is active. Their
+ * amount, as the user types it in dollars, is the one place the web reads
+ * money, to send the core its cents. Every amount it shows is the core's
+ * words.
  */
 
-import type {
-  CreditsView,
-  OfferView,
-  PayMethod,
-} from "../../wasm/lexe_bot_wasm.js";
+import type { CreditsView, OfferView } from "../../wasm/lexe_bot_wasm.js";
 
 /** The cents of `dollars` as typed, `25` or `25.50`; null if it isn't one. */
 export function centsOf(dollars: string): number | null {
@@ -32,30 +30,36 @@ export function allowed(cents: number | null, offer: OfferView): boolean {
 }
 
 /**
- * A top-up's button for `method`, at `price` once the amount is allowed:
- * `Pay $25` by card, from the wallet, or by a Lightning invoice. None for a
- * method the web doesn't offer.
+ * Whether extra credits can be spent and bought: the plan is paid for, or
+ * due within its grace.
  */
-export function payLabel(method: PayMethod, price: string | null) {
-  switch (method) {
-    case "card":
-      return price ? `Pay ${price}` : "Pay";
-    case "wallet":
-      return "Pay from wallet";
-    case "invoice":
-      return "Pay a Lightning invoice";
-    default:
-      return null;
-  }
+export function extraActive({ plan }: CreditsView): boolean {
+  const standing = plan?.standing;
+  return (
+    standing?.kind === "active" ||
+    (standing?.kind === "due" && !standing.due.paused)
+  );
+}
+
+/** Whether extra credits show: while they may be bought, or any are left. */
+export function showsExtra(credits: CreditsView): boolean {
+  return extraActive(credits) || credits.balance_micro > 0;
 }
 
 /**
- * While no top-up can be paid: the link to the plan, which credits need, and
- * the words after it; null if there is no plan to start.
+ * Under their amount: what they are, or, while the plan can't spend them,
+ * that they're kept.
  */
-export function planFirst({ plan, balance_micro }: CreditsView) {
-  const rest = balance_micro > 0 ? "to use your credits." : "to get credits.";
-  if (!plan || plan.state === "broken") return { link: "Start a plan", rest };
-  if (plan.state === "lapsed") return { link: "Restart your plan", rest };
-  return null;
+export function extraAbout(credits: CreditsView): string {
+  if (extraActive(credits)) {
+    return "Used once this week's subscription credits run out. They never expire.";
+  }
+  return credits.plan?.standing.kind === "due"
+    ? "They're kept, and work again once the plan is paid."
+    : "They're kept, and work again with a plan.";
+}
+
+/** Out of credit for want of credits, as no plan or a lapsed one isn't. */
+export function lacking(credits: CreditsView): boolean {
+  return credits.out_of_credit && credits.balance_micro <= 0;
 }

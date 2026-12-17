@@ -148,16 +148,17 @@ describe("a payment's panel", () => {
     });
     expect(target.querySelector("svg[role=img]")).not.toBeNull();
     expect(lines()).toEqual([
-      "25,000 sats ($25)",
       "Pay this from any Lightning wallet.",
+      "25,000 sats ($25)",
       "Expires in 10:00",
+      "or",
     ]);
     vi.advanceTimersByTime(61_000);
     flushSync();
     expect(lines()).toContain("Expires in 8:59");
 
     // Opening it in a wallet is the filled button.
-    const open = control("Open in wallet");
+    const open = control("Continue in your wallet");
     expect(open.getAttribute("href")).toBe(`lightning:${INVOICE}`);
     expect(open.classList).not.toContain("secondary");
     expect(control("Copy invoice").classList).toContain("secondary");
@@ -167,31 +168,46 @@ describe("a payment's panel", () => {
     expect(sent).toEqual([{ kind: "dismiss_payment" }]);
   });
 
-  it("asks for a new invoice once one expired", async () => {
-    const { pay } = await import("./payment");
-    pay({ kind: "top_up", cents: 2500, method: "invoice" });
-    sent.length = 0;
+  it("asks for a new invoice once one expired, as its caller does", () => {
+    const again = vi.fn();
     const { lines, click } = render(PaymentPanel, {
       payment: payment({ method: "invoice", state: { kind: "expired" } }),
+      onagain: again,
     });
     expect(lines()).toEqual(["This invoice expired unpaid."]);
     click("New invoice");
     click("Close");
-    expect(sent).toEqual([
-      { kind: "top_up", cents: 2500, method: "invoice" },
-      { kind: "dismiss_payment" },
-    ]);
+    expect(again).toHaveBeenCalledTimes(1);
+    expect(sent).toEqual([{ kind: "dismiss_payment" }]);
   });
 
-  it("tries a plan's failed charge again, from the wallet", () => {
-    const error = { kind: "other", message: "The wallet has too little" };
-    const failed = payment({
-      purpose: "plan",
-      state: { kind: "failed", error },
-    } as never);
-    const { lines, click } = render(PaymentPanel, { payment: failed });
-    expect(lines()).toEqual(["The wallet has too little"]);
-    click("Try again");
-    expect(sent).toEqual([{ kind: "plan_checkout", method: "wallet" }]);
+  it("offers to try again only where its caller can", () => {
+    const error = { kind: "other", message: "The portal failed" } as const;
+    const portal = { kind: "failed", error } as const;
+    const { lines, control, set } = render(PaymentPanel, {
+      portal,
+      onagain: undefined as (() => void) | undefined,
+    });
+    expect(lines()).toEqual(["The portal failed"]);
+    expect(() => control("Try again")).toThrow();
+    const again = vi.fn();
+    set({ onagain: again });
+    control("Try again").click();
+    expect(again).toHaveBeenCalled();
+  });
+
+  it("hands its buttons to its caller", () => {
+    const oncheck = vi.fn();
+    const ondismiss = vi.fn();
+    const { click } = render(PaymentPanel, {
+      payment: payment({ state: { kind: "unconfirmed", cant_check: false } }),
+      oncheck,
+      ondismiss,
+    });
+    click("Check again");
+    click("Close");
+    expect(oncheck).toHaveBeenCalled();
+    expect(ondismiss).toHaveBeenCalled();
+    expect(sent).toEqual([]);
   });
 });

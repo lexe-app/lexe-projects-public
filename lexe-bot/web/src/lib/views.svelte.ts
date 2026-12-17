@@ -54,11 +54,6 @@ class Views {
   } | null>(null);
   /** How the last `change_password` ended, for Settings to take once. */
   passwordChanged = $state.raw<{ error: ErrorView | null } | null>(null);
-  /**
-   * That resuming the plan's renewal found nothing to renew it, for the
-   * plan card to take once.
-   */
-  resumeRefused = $state(false);
 }
 
 export const views = new Views();
@@ -177,8 +172,7 @@ function apply(update: Update): void {
         opening = undefined;
         followOpenChat();
       }
-      if (update.error.kind === "nothing_to_resume") views.resumeRefused = true;
-      else toast({ message: update.error.message, tone: "error" });
+      toast({ message: update.error.message, tone: "error" });
       break;
   }
 }

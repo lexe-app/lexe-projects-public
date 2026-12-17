@@ -1,23 +1,24 @@
 <script lang="ts">
-import { dispatch } from "../lib/views.svelte";
 import Icon from "../ui/Icon.svelte";
 import QrCode from "../ui/QrCode.svelte";
 import Spinner from "../ui/Spinner.svelte";
 import FakeWallet from "./FakeWallet.svelte";
-import { type ConnectIntent, expiryLine, type FlowPanel } from "./wallet";
+import { expiryLine, type FlowHow, type FlowPanel } from "./wallet";
 import { walletTab } from "./walletTab";
 
 /**
  * A flow that connects a wallet, in the options' place, as it goes: under
  * way, waiting for the user's approval, or ended without a wallet, which
- * `onagain` tries again.
+ * `onagain` tries again. "Cancel" and "Close" end it by `ondismiss`.
  */
 let {
   panel,
   onagain,
+  ondismiss,
 }: {
   panel: FlowPanel;
-  onagain: (again: ConnectIntent | "paste") => void;
+  onagain: (again: FlowHow | "paste") => void;
+  ondismiss: () => void;
 } = $props();
 
 /** The time, kept while a flow waits, for how long it has left. */
@@ -31,11 +32,6 @@ $effect(() => {
   return () => clearInterval(timer);
 });
 
-function close() {
-  walletTab.drop();
-  dispatch({ kind: "dismiss_connect" });
-}
-
 /**
  * Opens a wallet's page in a tab whose return this page listens for; the
  * link opens it here if the browser blocks that.
@@ -45,24 +41,29 @@ function openPage(e: MouseEvent, link: string) {
 }
 </script>
 
-<div class={["flow", panel.kind === "open" && "open"]} aria-live="polite">
+<div
+  class={[
+    "flow",
+    panel.kind === "open" && "open",
+    (panel.kind === "ended" || panel.kind === "withheld") && "ended",
+  ]}
+  aria-live="polite"
+>
   {#if panel.kind === "busy"}
     <p class="busy"><Spinner size={14} /> {panel.line}</p>
   {:else if panel.kind === "open"}
     {@const { link, ask, grants, open, page } = panel}
-    <p class="ask">{ask}</p>
-    {#if !page}<QrCode text={link} label="The connection's link" />{/if}
-    <!-- Not read out as it counts down. -->
-    <p class="hint" aria-live="off">{expiryLine(panel, now)}</p>
-    <div class="grants">
-      <p class="ask">What you're approving</p>
-      <ul>
-        {#each grants as line (line)}
-          <li><Icon name="check" size={16} /> {line}</li>
-        {/each}
-      </ul>
+    <div class="head">
+      <p class="ask">{ask}</p>
+      <!-- Not read out as it counts down. -->
+      <p class="hint" aria-live="off">{expiryLine(panel, now)}</p>
     </div>
-    <div class="buttons">
+    <!-- Two ways to the same approval: scan the link, or follow it here. -->
+    <div class="ways">
+      {#if !page}
+        <QrCode text={link} label="The connection's link" />
+        <p class="hint">or</p>
+      {/if}
       {#if page}
         <a class="button" href={link} onclick={(e) => openPage(e, link)}>
           {open}
@@ -78,13 +79,21 @@ function openPage(e: MouseEvent, link: string) {
           {open}
         </a>
       {/if}
-      <button type="button" class="ghost" onclick={close}>Cancel</button>
     </div>
+    <div class="grants">
+      <p class="ask">Once you approve…</p>
+      <ul>
+        {#each grants as line (line)}
+          <li><Icon name="check" size={16} /> {line}</li>
+        {/each}
+      </ul>
+    </div>
+    <button type="button" class="ghost" onclick={ondismiss}>Cancel</button>
     <FakeWallet waits="connection" />
   {:else if panel.kind === "withheld"}
     <p>{panel.line}</p>
     <div class="buttons">
-      <button type="button" class="ghost" onclick={close}>Cancel</button>
+      <button type="button" class="ghost" onclick={ondismiss}>Cancel</button>
     </div>
   {:else}
     {@const again = panel.again}
@@ -99,7 +108,7 @@ function openPage(e: MouseEvent, link: string) {
           Try again
         </button>
       {/if}
-      <button type="button" class="ghost sm" onclick={close}>Close</button>
+      <button type="button" class="ghost sm" onclick={ondismiss}>Close</button>
     </div>
   {/if}
 </div>
@@ -126,8 +135,34 @@ function openPage(e: MouseEvent, link: string) {
     align-items: center;
   }
 
+  /* Its words, then its buttons, as far apart as the words are from what is
+     over them. */
+  .ended {
+    gap: var(--space-6);
+    margin-top: 0;
+  }
+
+  .head {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+    align-items: center;
+  }
+
+  .ways {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+    align-items: center;
+  }
+
   .ask {
     font-weight: var(--fw-label);
+  }
+
+  .head > .ask {
+    text-align: center;
+    text-wrap: balance;
   }
 
   .grants {
@@ -135,6 +170,7 @@ function openPage(e: MouseEvent, link: string) {
     flex-direction: column;
     gap: var(--space-2);
     width: 100%;
+    margin-top: var(--space-2);
     padding-top: var(--space-4);
     padding-bottom: var(--space-2);
     border-top: 1px solid var(--border);

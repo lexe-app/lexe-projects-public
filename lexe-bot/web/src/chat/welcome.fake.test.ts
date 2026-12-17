@@ -32,7 +32,7 @@ async function start(scenario: FakeScenario) {
   // The app, after the fake, so that both use the same Svelte and views.
   const { flushSync, mount, unmount } = await import("svelte");
   const Main = (await import("../main/Main.svelte")).default;
-  const { live } = await import("../lib/announce.svelte");
+  const { toasts } = await import("../ui/toast.svelte");
   await until(() => expect(views.credits).not.toBeNull());
   const session = views.session;
   if (session?.kind !== "ready") throw new Error("Not signed in");
@@ -56,10 +56,24 @@ async function start(scenario: FakeScenario) {
     [...target.querySelectorAll(".home")].find((row) =>
       words(row)?.startsWith("Cloud"),
     );
+  /** The words of each toast said, as the app's toaster would show them. */
+  const said = () => toasts.map((toast) => toast.message);
+  /** The chooser's radio of `name`, picked as a click picks it. */
+  const pick = (name: string) => {
+    const row = [...target.querySelectorAll(".chooser label.row")].find(
+      (label) => words(label.querySelector(".name")) === name,
+    );
+    const radio = row?.querySelector("input");
+    if (!radio) throw new Error(`No row ${name}`);
+    radio.checked = true;
+    radio.dispatchEvent(new Event("change", { bubbles: true }));
+    flushSync();
+  };
   return {
     views,
     dispatch,
-    live,
+    said,
+    pick,
     page,
     control,
     cloud,
@@ -74,11 +88,11 @@ describe("a new chat's page, on the fake", () => {
     const { page, control, cloud } = await start("plan_none");
     const heading = page().querySelector("h2");
     expect(words(heading)).toBe("Start your plan");
-    // The credit page's card, named by the heading, its offer the core's,
+    // The credit page's panel, named by the heading, its offer the core's,
     // with a month free.
-    const card = page().querySelector("section.plan");
-    expect(card?.getAttribute("aria-labelledby")).toBe(heading?.id);
-    expect([...page().querySelectorAll("p")].map(words)).toEqual([
+    const panel = page().querySelector("section.plan");
+    expect(panel?.getAttribute("aria-labelledby")).toBe(heading?.id);
+    expect([...page().querySelectorAll(".offer p")].map(words)).toEqual([
       "$25 for your first two months",
       "Then $25 a month. Cancel any time.",
     ]);
@@ -86,12 +100,10 @@ describe("a new chat's page, on the fake", () => {
       "Your own cloud computer, storage included",
       "5,000 credits to use each week",
     ]);
-    expect(control("Start the plan")?.classList).not.toContain("secondary");
+    expect(control("Start the plan")?.classList).toContain("wide");
     // Nothing takes a message that nothing could answer.
     expect(page().querySelector("textarea")).toBeNull();
     expect(page().querySelector(".suggestions")).toBeNull();
-    // A wallet connects here, in the plan's place, to pay with.
-    expect(control("Pay with Bitcoin instead")?.tagName).toBe("BUTTON");
 
     // The cloud home offers no wake, which would be refused without the plan.
     expect(words(cloud())).toMatch(
@@ -99,16 +111,26 @@ describe("a new chat's page, on the fake", () => {
     );
   });
 
-  it("asks what a lapsed plan owes", { timeout: 30_000 }, async () => {
-    const { page, control, cloud } = await start("plan_lapsed");
+  it("restarts a lapsed plan for what it owes", {
+    timeout: 30_000,
+  }, async () => {
+    const { page, control, cloud, flushSync } = await start("plan_lapsed");
     expect(words(page().querySelector("h2"))).toBe("Your plan has lapsed");
-    // What it owes, with no plan to start.
-    expect([...page().querySelectorAll("p")].map(words)).toEqual([
-      expect.stringMatching(/^The plan ended on .+\. Pay \$50 to come back/),
-      expect.stringMatching(/^Pay by .+ to keep your computer and its files/),
+    expect([...page().querySelectorAll("section.plan p")].map(words)).toEqual([
+      expect.stringMatching(/^Your plan ended on \w+ \d+$/),
+      "You turned off renewal.",
+      expect.stringMatching(
+        /^Your computer and its files will be deleted on or after \w+ \d+\. /,
+      ),
+      "12,345 credits",
+      "They're kept, and work again with a plan.",
     ]);
     expect(page().querySelector("li")).toBeNull();
-    expect(control("Pay $50")).toBeDefined();
+    control("Restart the plan")?.click();
+    flushSync();
+    expect(words(page().querySelector(".chooser .hint"))).toMatch(
+      /^\$50 pays for 2 months, from \w+ \d+ to \w+ \d+(, \d{4})?\.$/,
+    );
     expect(page().querySelector("textarea")).toBeNull();
     expect(words(cloud())).toMatch(
       /^Cloud Plan lapsed ✓ Verified .+ See your credit Desktop$/,
@@ -116,16 +138,67 @@ describe("a new chat's page, on the fake", () => {
   });
 
   it("pays from a connected wallet", { timeout: 30_000 }, async () => {
-    const { page, control } = await start("wallet_charge_slow");
+    const { views, page, control, flushSync } =
+      await start("wallet_charge_slow");
     expect(words(page().querySelector("h2"))).toBe("Start your plan");
-    control("Start the plan from wallet")?.click();
+    control("Start the plan")?.click();
+    flushSync();
+    // The wallet connected is picked first.
+    const name = views.credits?.methods.wallets[0]?.name;
+    control(`Pay $25 with ${name}`)?.click();
     await until(() =>
-      expect(words(page().querySelector(".panel"))).toMatch(
+      expect(words(page().querySelector(".chooser .panel"))).toMatch(
         /^Charging your wallet…/,
       ),
     );
-    // With a wallet connected, no other is offered.
-    expect(control("Pay with Bitcoin instead")).toBeUndefined();
+    // The pick holds while it runs.
+    const radios = [
+      ...page().querySelectorAll<HTMLInputElement>(".chooser input"),
+    ];
+    expect(radios.filter((radio) => !radio.disabled)).toHaveLength(1);
+  });
+
+  it("waits for Stripe's page in the buttons' place, until cancelled", {
+    timeout: 30_000,
+  }, async () => {
+    const { page, control, flushSync } = await start("plan_none");
+    control("Start the plan")?.click();
+    flushSync();
+    const panel = () => words(page().querySelector(".chooser .panel"));
+    control("Continue to Stripe")?.click();
+    await until(() => expect(panel()).toBe("Opening Stripe…"));
+    await until(() =>
+      expect(panel()).toBe(
+        "Continue on Stripe Waiting for Stripe… Check for updates Cancel",
+      ),
+    );
+    control("Cancel")?.click();
+    await until(() => expect(control("Continue to Stripe")).toBeDefined());
+    expect(page().querySelector(".chooser .panel")).toBeNull();
+  });
+
+  it("turns into the welcome once the plan is paid", {
+    timeout: 30_000,
+  }, async () => {
+    const { page, control, said, opened, cloud, flushSync } =
+      await start("checkout_paid");
+    control("Start the plan")?.click();
+    flushSync();
+    control("Continue to Stripe")?.click();
+    await until(() => expect(control("Continue on Stripe")).toBeDefined());
+    expect(opened).toEqual(["https://checkout.invalid/pay/1"]);
+    // Back from Stripe's page, focus is where it was left.
+    control("Continue on Stripe")?.focus();
+
+    // The fake pays a few seconds on, with no reload or tap.
+    const heading = () => page().querySelector("h2");
+    await until(() => expect(words(heading())).toBe("What should we do?"));
+    expect(document.activeElement).toBe(heading());
+    expect(said()).toEqual([
+      expect.stringMatching(/^Paid\. The plan is paid until \w+ \d+/),
+    ]);
+    expect(page().querySelector("textarea")).not.toBeNull();
+    expect(words(cloud())).not.toContain("No plan");
   });
 
   it("says why a used-up allowance stops it, and takes a message", {
@@ -141,7 +214,7 @@ describe("a new chat's page, on the fake", () => {
     expect(page().querySelector("textarea")).not.toBeNull();
     // The cloud home offers no wake, which the allowance would refuse.
     expect(words(cloud())).toMatch(
-      /^Cloud Allowance used up ✓ Verified .+ See your credit Desktop$/,
+      /^Cloud Out of credits ✓ Verified .+ See your credit Desktop$/,
     );
   });
 
@@ -172,27 +245,6 @@ describe("a new chat's page, on the fake", () => {
     await until(() => expect(views.chat?.title).toBe(said[2]));
   });
 
-  it("turns into the welcome once the plan is paid", {
-    timeout: 30_000,
-  }, async () => {
-    const { page, control, live, opened, cloud } = await start("checkout_paid");
-    control("Start the plan")?.click();
-    await until(() => expect(control("Continue on Stripe")).toBeDefined());
-    expect(opened).toEqual(["https://checkout.invalid/pay/1"]);
-    // Back from Stripe's page, focus is where it was left.
-    control("Continue on Stripe")?.focus();
-
-    // The fake pays a few seconds on, with no reload or tap.
-    const heading = () => page().querySelector("h2");
-    await until(() => expect(words(heading())).toBe("What should we do?"));
-    expect(document.activeElement).toBe(heading());
-    await until(() =>
-      expect(live.message).toMatch(/^Paid\. The plan is paid until \w+ \d+/),
-    );
-    expect(page().querySelector("textarea")).not.toBeNull();
-    expect(words(cloud())).not.toContain("No plan");
-  });
-
   it("says why a chat's message waits, in the core's words", {
     timeout: 30_000,
   }, async () => {
@@ -205,7 +257,7 @@ describe("a new chat's page, on the fake", () => {
     const cloud = views.homes.find((h) => h.id === views.chat?.home);
     expect(cloud?.state.kind).toBe("asleep");
     const usedUp = {
-      label: "Allowance used up",
+      label: "Out of credits",
       detail:
         "This week's subscription credits are used up. Buy extra credits " +
         "to go on now, or wait for them to reset.",
@@ -230,99 +282,53 @@ describe("a new chat's page, on the fake", () => {
   });
 });
 
-describe("paying with Bitcoin on a new chat's page, on the fake", () => {
-  // The plan to start, and a lapsed plan's way back: by card, or from the
-  // wallet, whose button is filled beside the offer alone.
+describe("connecting a wallet in the plan's chooser, on the fake", () => {
+  // The plan to start, and a lapsed plan's way back, for its price.
   const ways = [
-    ["plan_none", "Start the plan", "Start the plan from wallet", true],
-    ["plan_lapsed", "Pay $50", "Pay $50 from wallet", false],
+    ["plan_none", "Start the plan", "$25"],
+    ["plan_lapsed", "Restart the plan", "$50"],
   ] as const;
 
-  for (const [scenario, byCard, fromWallet, filled] of ways) {
-    describe(scenario, () => {
-      it("shows the wallets in the plan's place, and the plan again", {
-        timeout: 30_000,
-      }, async () => {
-        const { page, control, flushSync } = await start(scenario);
-        const heading = page().querySelector("h2");
-        const way = control("Pay with Bitcoin instead")!;
-        way.focus();
-        way.click();
-        flushSync();
-        // The wallets, named by the page's heading, with none of their own.
-        expect(page().querySelector("section.plan")).toBeNull();
-        const wallets = page().querySelector("section.wallet");
-        expect(wallets?.getAttribute("aria-labelledby")).toBe(heading?.id);
-        expect(wallets?.querySelector("h2")).toBeNull();
-        expect(control("Lexe")).toBeDefined();
-        // The one button, which keeps the focus.
-        expect(words(way)).toBe("Pay by card instead");
-        expect(document.activeElement).toBe(way);
+  for (const [scenario, opens, price] of ways) {
+    it(`pays from a wallet connected there, in ${scenario}`, {
+      timeout: 30_000,
+    }, async () => {
+      const { page, control, pick, said, flushSync } = await start(scenario);
+      control(opens)?.click();
+      flushSync();
+      pick("Connect a wallet");
+      // The wallets, under their row, with nothing to pay yet.
+      expect(control("Lexe")).toBeDefined();
+      expect(words(page().querySelector(".chooser .buttons"))).toBe("Cancel");
+      control("Lexe")?.click();
 
-        way.click();
-        flushSync();
-        expect(page().querySelector("section.wallet")).toBeNull();
-        expect(control(byCard)).toBeDefined();
-        expect(words(way)).toBe("Pay with Bitcoin instead");
-        expect(document.activeElement).toBe(way);
-      });
+      // Lexe's app approves it a few seconds on: the wallet is then picked.
+      const pay = `Pay ${price} with Lexe`;
+      await until(() => expect(control(pay)).toBeDefined());
+      const picked = page().querySelector<HTMLInputElement>(
+        ".chooser input:checked",
+      );
+      expect(words(picked?.closest("label")?.querySelector(".name"))).toBe(
+        "Lexe",
+      );
 
-      it("hides the way to Bitcoin while Stripe's page comes or is open", {
-        timeout: 30_000,
-      }, async () => {
-        const { page, control } = await start(scenario);
-        const panel = () => words(page().querySelector(".panel"));
-        control(byCard)?.click();
-        await until(() => expect(panel()).toBe("Opening Stripe…"));
-        expect(control("Pay with Bitcoin instead")).toBeUndefined();
-        await until(() =>
-          expect(panel()).toBe(
-            "Continue on Stripe Waiting for Stripe… Check for updates Cancel",
-          ),
-        );
-        expect(control("Pay with Bitcoin instead")).toBeUndefined();
-
-        control("Cancel")?.click();
-        await until(() =>
-          expect(control("Pay with Bitcoin instead")).toBeDefined(),
-        );
-        expect(control(byCard)).toBeDefined();
-      });
-
-      it("pays from a wallet connected in the plan's place", {
-        timeout: 30_000,
-      }, async () => {
-        const { page, control, live, flushSync } = await start(scenario);
-        control("Pay with Bitcoin instead")?.click();
-        flushSync();
-        control("Lexe")?.click();
-        // Lexe's app approves it a few seconds on: the plan shows again, to
-        // pay from that wallet alone.
-        await until(() => expect(control(fromWallet)).toBeDefined());
-        expect(page().querySelector("section.wallet")).toBeNull();
-        expect(control(byCard)).toBeUndefined();
-        expect(!control(fromWallet)?.classList.contains("secondary")).toBe(
-          filled,
-        );
-        expect(control("Pay by card instead")).toBeDefined();
-
-        control(fromWallet)?.click();
-        const heading = () => page().querySelector("h2");
-        await until(() => expect(words(heading())).toBe("What should we do?"));
-        await until(() =>
-          expect(live.message).toMatch(/^Paid\. The plan is paid until /),
-        );
-      });
+      control(pay)?.click();
+      const heading = () => page().querySelector("h2");
+      await until(() => expect(words(heading())).toBe("What should we do?"));
+      expect(said()).toEqual([
+        expect.stringMatching(/^Paid\. The plan is paid until /),
+      ]);
     });
   }
 
-  it("ends a wallet's flow left for the card", {
+  it("ends a wallet's flow, and its tab, as it's cancelled", {
     timeout: 30_000,
   }, async () => {
-    const { views, page, control, opened, tab, flushSync } =
+    const { views, control, pick, opened, tab, flushSync } =
       await start("plan_none");
-    control("Pay with Bitcoin instead")?.click();
+    control("Start the plan")?.click();
     flushSync();
+    pick("Connect a wallet");
     control("Coinos")?.click();
     // Its page, in the click's tab.
     await until(() =>
@@ -332,11 +338,11 @@ describe("paying with Bitcoin on a new chat's page, on the fake", () => {
     );
     expect(tab.close).not.toHaveBeenCalled();
 
-    control("Pay by card instead")?.click();
+    control("Cancel")?.click();
     flushSync();
     expect(tab.close).toHaveBeenCalled();
     await until(() => expect(views.credits?.connect).toBeNull());
-    expect(page().querySelector("section.wallet")).toBeNull();
-    expect(control("Start the plan")).toBeDefined();
+    // The chooser stays, its wallets to pick again.
+    await until(() => expect(control("Coinos")).toBeDefined());
   });
 });

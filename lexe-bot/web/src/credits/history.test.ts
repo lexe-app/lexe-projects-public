@@ -82,7 +82,7 @@ describe("entryLabel", () => {
     );
     expect(labels).toEqual([
       "Plan",
-      "Top-up",
+      "Extra credits",
       "Adjustment",
       "Cloud computer",
       "Models",
@@ -144,7 +144,7 @@ describe("entryAmount", () => {
     });
   });
 
-  it("says what a top-up paid beside what it bought", () => {
+  it("says what extra credits paid beside what they bought", () => {
     const topUp = entry({
       kind: "top_up",
       micro: 25_000_000,
@@ -202,10 +202,12 @@ describe("entryAmount", () => {
 
   it("says where a day's charge came from", () => {
     const allowance = entry({ from: { kind: "allowance" } });
-    expect(entryAmount(allowance, now).under).toBe("from the allowance");
+    expect(entryAmount(allowance, now).under).toBe(
+      "from your subscription credits",
+    );
     const both = entry({ from: { kind: "both", credits: "144 credits" } });
     expect(entryAmount(both, now).under).toBe(
-      "from the allowance, and 144 credits",
+      "from your subscription credits, and 144 credits",
     );
     const credits = entry({ from: { kind: "credits" } });
     expect(entryAmount(credits, now)).toEqual({
@@ -260,7 +262,7 @@ describe("the credit history on the fake", () => {
     });
     const split = first.entries.find((e) => e.from?.kind === "both");
     expect(entryAmount(split!).under).toMatch(
-      /^from the allowance, and (under 1 credit|[\d,]+ credits?)$/,
+      /^from your subscription credits, and (under 1 credit|[\d,]+ credits?)$/,
     );
 
     // The rows stay while the next page loads, which follows them.

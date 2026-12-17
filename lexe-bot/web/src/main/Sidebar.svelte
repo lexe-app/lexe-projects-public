@@ -356,7 +356,7 @@ function wake(home: HomeView, button: HTMLElement) {
     {/if}
     {#if views.credits}
       {@const credits = views.credits}
-      {@const ending = freeTimeEnding(credits.plan)}
+      {@const ending = freeTimeEnding(credits)}
       {#if ending}
         <a
           class="ending"

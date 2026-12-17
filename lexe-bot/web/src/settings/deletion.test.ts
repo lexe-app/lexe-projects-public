@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type {
   CreditsView,
+  DueView,
   HomeView,
   PlanView,
   WalletView,
@@ -19,7 +20,7 @@ const home = (
   state: HomeView["state"] = { kind: "asleep" },
 ) => ({ id: kind, kind, name: kind, selected: false, state }) as HomeView;
 
-const plan = (change: Partial<PlanView> = {}): PlanView => ({
+const plan = (standing: PlanView["standing"]): PlanView => ({
   name: "lexe.bot",
   state: "active",
   paid_until: DEC_4,
@@ -28,25 +29,27 @@ const plan = (change: Partial<PlanView> = {}): PlanView => ({
   method: "card",
   allowance: null,
   comeback: null,
-  standing: {
-    kind: "active",
-    until: DEC_4,
-    renews: true,
-    free: false,
-    breaks_at: null,
-  },
-  ...change,
+  standing,
 });
 
-const wallet = { kind: "lexe", name: "Lexe" } as WalletView;
+/** A plan paid until Dec 4, whose switch is `renews`. */
+const active = (renews = true) =>
+  plan({ kind: "active", until: DEC_4, renews, free: false, breaks_at: null });
 
-/** The credit page's view: no credit, plan or wallet, but as `change` says. */
+const wallet = (id: number) =>
+  ({ id, kind: "lexe", name: "Lexe", pays: true }) as WalletView;
+
+/**
+ * The credit page's view: no credit, plan, card or wallet, but as `change`
+ * says.
+ */
 const credits = (change: Partial<CreditsView> = {}) =>
   ({
     balance_micro: 0,
     balance: "0 credits",
     plan: null,
     wallet: null,
+    methods: { card: null, wallets: [], plan: null, top_up: null },
     ...change,
   }) as CreditsView;
 
@@ -81,22 +84,59 @@ describe("what deleting the account deletes", () => {
   });
 
   it("is the rest of an active plan, and its renewal by card", () => {
-    const active = credits({ plan: plan({ renews_by: "card" }) });
-    expect(lines([], active)).toEqual([
+    const card = { name: "Visa ending in 4242" };
+    const byCard = credits({
+      plan: active(),
+      methods: { card, wallets: [], plan: { kind: "card" }, top_up: null },
+    });
+    expect(lines([], byCard)).toEqual([
       CHATS,
       "The rest of your plan, paid until Dec 4. It is not refunded.",
       "Your saved payment method, and the plan's renewal.",
     ]);
-    const byWallet = credits({ plan: plan({ renews_by: "wallet" }) });
-    expect(lines([], byWallet)).toHaveLength(2);
-    const lapsed = credits({ plan: plan({ state: "lapsed" }) });
-    expect(lines([], lapsed)).toEqual([CHATS]);
+    // A card that renews nothing, as renewal is off, is saved all the same.
+    const off = credits({ ...byCard, plan: active(false) });
+    expect(lines([], off)).toEqual([
+      CHATS,
+      "The rest of your plan, paid until Dec 4. It is not refunded.",
+      "Your saved payment method.",
+    ]);
+    const byWallet = credits({
+      plan: active(),
+      methods: {
+        card: null,
+        wallets: [wallet(1)],
+        plan: { kind: "wallet", id: 1 },
+        top_up: null,
+      },
+    });
+    expect(lines([], byWallet)).toHaveLength(3);
+    const ended = credits({
+      plan: plan({
+        kind: "ended",
+        on: DEC_4,
+        free: false,
+        comeback: { months: 1, price: "$25", paid_until: 0, breaks_at: 0 },
+      }),
+    });
+    expect(lines([], ended)).toEqual([CHATS]);
+    const due = credits({
+      plan: plan({ kind: "due", due: {} as DueView }),
+    });
+    expect(lines([], due)).toEqual([CHATS]);
   });
 
-  it("is the connection to a wallet", () => {
-    expect(lines([], credits({ wallet }))).toEqual([
+  it("is the connection to each wallet", () => {
+    const one = { card: null, wallets: [wallet(1)], plan: null, top_up: null };
+    expect(lines([], credits({ methods: one }))).toEqual([
       CHATS,
       "lexe.bot's connection to your wallet. Revoke it in your wallet too.",
+    ]);
+    const two = { ...one, wallets: [wallet(1), wallet(2)] };
+    expect(lines([], credits({ methods: two }))).toEqual([
+      CHATS,
+      "lexe.bot's connections to your wallets. Revoke them in your wallets " +
+        "too.",
     ]);
   });
 });

@@ -5,6 +5,7 @@ import type { AccountView } from "../../wasm/lexe_bot_wasm.js";
 import ChatPage from "../chat/ChatPage.svelte";
 import { followSignIn } from "../connections/signIn";
 import CreditsPage from "../credits/CreditsPage.svelte";
+import { followCredits } from "../credits/places.svelte";
 import { checksOnReturn } from "../credits/stripe";
 import FilesPage from "../files/FilesPage.svelte";
 import { navigate, type Route } from "../lib/router.svelte";
@@ -70,6 +71,13 @@ $effect(() => {
 
 // A connect click's tab gets its sign-in here, whichever page shows by then.
 $effect(() => followSignIn(views.homes));
+
+// What a payment, a change or a wallet's flow came to is followed on any
+// page.
+$effect(() => {
+  const credits = views.credits;
+  untrack(() => followCredits(credits));
+});
 
 /**
  * Coming back, as from Stripe's page or a wallet, checks what may have

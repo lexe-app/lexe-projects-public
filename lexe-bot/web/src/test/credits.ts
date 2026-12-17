@@ -1,6 +1,13 @@
 /** An account's credit, built by hand for a test. */
 
-import type { CreditsView, WhyOut } from "../../wasm/lexe_bot_wasm.js";
+import type {
+  CreditsView,
+  DueView,
+  PlanStanding,
+  PlanView,
+  WalletView,
+  WhyOut,
+} from "../../wasm/lexe_bot_wasm.js";
 
 /**
  * An account's credit, out of it for `why_out` unless null, else with
@@ -52,3 +59,75 @@ export function creditsView(
     ...change,
   };
 }
+
+/** A plan that stands as `standing`, its old fields as an active one's. */
+export function planView(standing: PlanStanding): PlanView {
+  return {
+    name: "lexe.bot",
+    state: "active",
+    paid_until: 0,
+    renews_by: null,
+    renewal: null,
+    method: "card",
+    allowance: null,
+    comeback: null,
+    standing,
+  };
+}
+
+/** A plan paid for until `until`, which renews, but as `change` says. */
+export function activePlan(
+  until: number,
+  change: Partial<Extract<PlanStanding, { kind: "active" }>> = {},
+): PlanView {
+  return planView({
+    kind: "active",
+    until,
+    renews: true,
+    free: false,
+    breaks_at: null,
+    ...change,
+  });
+}
+
+/** A plan due since `since`, a month of $25, within its grace, failed by `failure`. */
+export function duePlan(
+  since: number,
+  change: Partial<DueView> = {},
+): PlanView {
+  const day = 86_400;
+  return planView({
+    kind: "due",
+    due: {
+      since,
+      grace_until: since + day,
+      paused: false,
+      months: 1,
+      price: "$25",
+      paid_until: since + 30 * day,
+      breaks_at: since + 45 * day,
+      failure: null,
+      ...change,
+    },
+  });
+}
+
+/** Wallet `id`, a ready Alby Hub connected Nov 2, 2026, but as `change` says. */
+export function walletView(
+  id: number,
+  change: Partial<WalletView> = {},
+): WalletView {
+  return {
+    id,
+    kind: "nwc",
+    name: "Alby Hub",
+    connected_at: Date.UTC(2026, 10, 2, 12) / 1000,
+    expires_at: null,
+    standing: { kind: "ready" },
+    pays: true,
+    ...change,
+  };
+}
+
+/** The Visa that the account's methods name. */
+export const VISA = { name: "Visa ending in 4242" };

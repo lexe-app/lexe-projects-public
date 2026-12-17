@@ -77,7 +77,7 @@ describe("the credit page's first lines, by the account's state", () => {
         "7,999 credits left",
         "None of this week's 5,000 subscription credits, and 10,000 extra, less 2,001 owed.",
       ],
-      line: "Over by 2,001 credits, paid first from the next allowance · ",
+      line: "Over by 2,001 credits, paid first from next week's subscription credits · ",
     },
     {
       state: "no plan",
