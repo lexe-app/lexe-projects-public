@@ -265,7 +265,7 @@ describe("DesktopView", () => {
     expect(shown.desktop().controls).toEqual([true, false]);
   });
 
-  it("shows no pointer view only, also once control ends", async () => {
+  it("shows the person's own pointer view only, also once control ends", async () => {
     const shown = open();
     await settle();
     await shown.step("open");

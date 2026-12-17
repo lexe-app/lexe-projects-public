@@ -412,11 +412,11 @@ function end() {
     inset: 0;
   }
 
-  /* View only shows no pointer, though noVNC keeps the desktop's own on its
-     canvas once control ends. */
+  /* View only, the person's own pointer shows: noVNC hides it, then keeps
+     the desktop's on its canvas once control ends. */
   .view-only :global(canvas) {
     /* biome-ignore lint/complexity/noImportantStyles: over noVNC's own. */
-    cursor: none !important;
+    cursor: default !important;
   }
 
   /* A state, not a fault: the reason and the icon are quiet. */
