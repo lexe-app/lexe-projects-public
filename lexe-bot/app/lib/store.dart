@@ -86,6 +86,10 @@ typedef Attach =
       Uint8List data,
     );
 
+/// Reports reply `node` to Lexe with `note`: why it couldn't, if it
+/// couldn't.
+typedef ReportReply = Future<ErrorView?> Function(String node, String note);
+
 /// Holds what the client last said of each view, and sends it intents.
 class ClientStore {
   /// A store that sends intents to `dispatch`, and applies each batch of
@@ -100,6 +104,7 @@ class ClientStore {
     this._joinWaitlist,
     this._attach,
     this._exportChat,
+    this._reportReply,
     this._loadPicture,
     this._fileCalls,
     this._liveView,
@@ -137,6 +142,7 @@ class ClientStore {
       return (await attached).attachment;
     },
     exportChat: (chat) => client.exportChat(chat: chat),
+    reportReply: (node, note) => client.reportReply(node: node, note: note),
     loadPicture: (file) => client.picture(file: file),
     fileCalls: fileCalls ?? ClientFileCalls(client),
     liveView: (chat, maxWidth) =>
@@ -166,6 +172,7 @@ class ClientStore {
   final Future<ErrorView?> Function(String email)? _joinWaitlist;
   final Attach? _attach;
   final Future<ChatExport> Function(String chat)? _exportChat;
+  final ReportReply? _reportReply;
   final Future<Uint8List> Function(AttachmentView file)? _loadPicture;
   final FileCalls? _fileCalls;
   final OpenLiveView? _liveView;
@@ -414,6 +421,11 @@ class ClientStore {
     }
     if (!this.isClosed) this._errors.add(error);
   }
+
+  /// Reports reply `node` to Lexe with `note`, which may be empty. Gives why
+  /// it couldn't, if it couldn't. Only a store over a client can.
+  Future<ErrorView?> reportReply(String node, String note) =>
+      this._reportReply!(node, note);
 
   /// The most pictures kept, each at most 1 MiB.
   static const _maxPictures = 32;

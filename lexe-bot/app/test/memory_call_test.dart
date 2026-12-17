@@ -62,6 +62,7 @@ Future<void> pumpCall(
                 dispatch: t.store.dispatch,
                 send: (_) {},
                 picture: t.store.picture,
+                report: t.store.reportReply,
                 blocks: t.store.blocks,
                 models: t.store.models,
                 homes: t.store.homes,

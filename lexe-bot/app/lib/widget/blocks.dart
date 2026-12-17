@@ -73,9 +73,8 @@ import 'package:lexe_bot/date_format.dart' as date_format;
 import 'package:lexe_bot/files.dart'
     show isHighSurrogate, textPieces, writtenFile;
 import 'package:lexe_bot/memory.dart' show memoryTools;
-import 'package:lexe_bot/report.dart'
-    show noMailApp, report, reportLink, supportAddress;
-import 'package:lexe_bot/store.dart' show BlockList;
+import 'package:lexe_bot/report.dart' show report;
+import 'package:lexe_bot/store.dart' show BlockList, ReportReply;
 import 'package:lexe_bot/style.dart'
     show Fonts, LxIcons, LxPalette, LxRadius, Space;
 import 'package:lexe_bot/tool_calls.dart'
@@ -98,7 +97,7 @@ import 'package:lexe_bot/widget/components.dart'
 import 'package:lexe_bot/widget/connections.dart'
     show ConnectFlowStatus, ConnectSteps;
 import 'package:lexe_bot/widget/markdown.dart'
-    show Markdown, PacedMarkdown, markdownText, openLink, openMail;
+    show Markdown, PacedMarkdown, markdownText, openLink;
 import 'package:lexe_bot/widget/message_cap.dart' show OverCapPaste, maxMessage;
 import 'package:lexe_bot/widget/pictures.dart' show LoadPicture, PicturesCard;
 
@@ -108,6 +107,7 @@ class BlockActions {
     required this.dispatch,
     required this.send,
     required this.picture,
+    required this.report,
     required this.blocks,
     required this.models,
     required this.homes,
@@ -130,6 +130,9 @@ class BlockActions {
 
   /// A picture's bytes, downloaded once while kept.
   final LoadPicture picture;
+
+  /// Reports a reply to Lexe.
+  final ReportReply report;
 
   /// The open chat's blocks, which tell a block's turn, approval and the
   /// effects after it.
@@ -1153,7 +1156,7 @@ class AssistantMessage extends StatelessWidget {
         showDialog<void>(
           context: context,
           builder: (_) =>
-              _ReportDialog(model: this.actions.modelName(this.reply.model)),
+              _ReportDialog(node: this.reply.node, report: this.actions.report),
         ),
       ),
     ),
@@ -1216,69 +1219,101 @@ class AssistantMessage extends StatelessWidget {
   }
 }
 
-/// How to report a reply of `model`, the model's name: in a mail that
-/// "Write an email" starts, or to the address that "Copy address" copies.
+/// Reports reply `node` to Lexe, with what the person writes of it. A
+/// failure says why and leaves it open; once sent, it closes and says so.
 class _ReportDialog extends StatefulWidget {
-  const _ReportDialog({required this.model});
+  const _ReportDialog({required this.node, required this.report});
 
-  final String model;
+  final String node;
+  final ReportReply report;
 
   @override
   State<_ReportDialog> createState() => _ReportDialogState();
 }
 
 class _ReportDialogState extends State<_ReportDialog> {
-  /// No app on the device took the mail.
-  bool untaken = false;
+  final TextEditingController note = TextEditingController();
 
-  Future<void> writeEmail() async {
-    final opened = await openMail(reportLink(this.widget.model));
+  bool sending = false;
+
+  /// Why the last send failed.
+  String? failed;
+
+  @override
+  void dispose() {
+    this.note.dispose();
+    super.dispose();
+  }
+
+  Future<void> send() async {
+    this.setState(() {
+      this.sending = true;
+      this.failed = null;
+    });
+    final error = await this.widget.report(this.widget.node, this.note.text);
     if (!this.mounted) return;
-    if (opened) {
-      Navigator.of(this.context).pop();
-    } else {
-      this.setState(() => this.untaken = true);
+    if (error != null) {
+      this.setState(() {
+        this.sending = false;
+        this.failed = error.message;
+      });
+      return;
     }
+    final messenger = ScaffoldMessenger.maybeOf(this.context);
+    Navigator.of(this.context).pop();
+    messenger
+      ?..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(content: Text(report.sent), width: isDesktop ? 280 : null),
+      );
   }
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
-    title: Text(report.title),
-    content: SizedBox(
-      width: 380,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            report.body,
-            style: Fonts.fontUI.copyWith(
-              color: LxPalette.of(context).fgSecondary,
-              height: 1.4,
+  Widget build(BuildContext context) => PopScope(
+    canPop: !this.sending,
+    child: AlertDialog(
+      title: Text(report.title),
+      content: SizedBox(
+        width: 380,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              report.body,
+              style: Fonts.fontUI.copyWith(
+                color: LxPalette.of(context).fgSecondary,
+                height: 1.4,
+              ),
             ),
-          ),
-          if (this.untaken) ...[
-            const SizedBox(height: Space.s300),
-            const ErrorLine(noMailApp),
+            const SizedBox(height: Space.s400),
+            TextField(
+              controller: this.note,
+              enabled: !this.sending,
+              minLines: 3,
+              maxLines: 6,
+              textCapitalization: TextCapitalization.sentences,
+              decoration: InputDecoration(labelText: report.note),
+            ),
+            if (this.failed case final failed?) ...[
+              const SizedBox(height: Space.s300),
+              ErrorLine(failed),
+            ],
           ],
-        ],
+        ),
       ),
+      actions: [
+        TextButton(
+          onPressed: this.sending ? null : () => Navigator.of(context).pop(),
+          child: Text(report.cancel),
+        ),
+        FilledButton(
+          onPressed: this.sending ? null : this.send,
+          style: FilledButton.styleFrom(minimumSize: const Size(96, 44)),
+          child: this.sending ? const Spinner(size: 16) : Text(report.send),
+        ),
+      ],
     ),
-    actions: [
-      TextButton(
-        onPressed: () => Navigator.of(context).pop(),
-        child: Text(report.close),
-      ),
-      TextButton(
-        onPressed: () => copyText(context, supportAddress, what: "Address"),
-        child: Text(report.copy),
-      ),
-      FilledButton(
-        onPressed: this.writeEmail,
-        style: FilledButton.styleFrom(minimumSize: const Size(96, 44)),
-        child: Text(report.write),
-      ),
-    ],
   );
 }
 

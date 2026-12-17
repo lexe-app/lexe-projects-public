@@ -63,7 +63,7 @@ import 'package:flutter/services.dart' show SystemChannels;
 import 'package:flutter_test/flutter_test.dart' show WidgetTester;
 import 'package:lexe_bot/live_view.dart' show OpenLiveView;
 import 'package:lexe_bot/store.dart'
-    show Attach, ClientStore, FakeServer, Server;
+    show Attach, ClientStore, FakeServer, ReportReply, Server;
 import 'package:lexe_bot/transfers.dart' show FileCalls, PlatformSaver, Saver;
 import 'package:lexe_bot/updater.dart' show CarriedDrafts;
 import 'package:url_launcher_platform_interface/link.dart' show LinkDelegate;
@@ -100,6 +100,10 @@ class TestStore {
         this.exported.add(chat);
         return this.answerExport(chat);
       },
+      reportReply: (node, note) {
+        this.reported.add((node: node, note: note));
+        return this.answerReport(node, note);
+      },
       loadPicture: (file) {
         this.downloaded.add(file.hash);
         return this.answerDownload(file.hash);
@@ -133,6 +137,12 @@ class TestStore {
   /// its heading.
   Future<ChatExport> Function(String chat) answerExport = (chat) async =>
       ChatExport(name: "$chat.md", data: utf8.encode("# $chat\n"));
+
+  /// Each reply reported, with its note, in order.
+  final List<({String node, String note})> reported = [];
+
+  /// What a report answers: by default, that it was sent.
+  ReportReply answerReport = (node, note) async => null;
 
   /// Each picture downloaded through the core's check, by hash, in order.
   final List<String> downloaded = [];
@@ -413,11 +423,8 @@ Block replyBlock(String key, String text, {bool streaming = false}) => Block(
 );
 
 /// Stands in for `url_launcher`'s platform: records each link the app would
-/// open, and opens none. Unless it `opens`, it answers that no app took one.
+/// open, and opens none.
 class RecordingLauncher extends UrlLauncherPlatform {
-  RecordingLauncher({this.opens = true});
-
-  final bool opens;
   final List<String> opened = [];
 
   @override
@@ -426,7 +433,7 @@ class RecordingLauncher extends UrlLauncherPlatform {
   @override
   Future<bool> launchUrl(String url, LaunchOptions options) async {
     this.opened.add(url);
-    return this.opens;
+    return true;
   }
 }
 

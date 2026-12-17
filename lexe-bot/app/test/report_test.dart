@@ -1,28 +1,21 @@
-// "Report reply": where a reply offers it, the dialog it opens, and the mail
-// that dialog starts, which holds nothing of the chat.
+// "Report reply": where a reply offers it, and the dialog it opens, which
+// sends the reply's report from the app.
 
+import 'dart:async' show Completer;
+
+import 'package:app_rs_dart/ffi/lexe_bot_client.dart' show ErrorKind, ErrorView;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:lexe_bot/report.dart' show noMailApp, report;
+import 'package:lexe_bot/report.dart' show report;
 import 'package:lexe_bot/route/chat.dart' show ChatPane;
 import 'package:lexe_bot/style.dart' show LxTheme;
 import 'package:lexe_bot/widget/blocks.dart' show MessageSelection;
-import 'package:url_launcher_platform_interface/url_launcher_platform_interface.dart'
-    show UrlLauncherPlatform;
+import 'package:lexe_bot/widget/components.dart' show Spinner;
 
 import 'fixtures.dart';
 
-/// The mail that the reply of [replyBlock] starts: its model named, and
-/// nothing of the chat.
-const String mail =
-    "mailto:support@lexe.bot?subject=Report%20a%20reply"
-    "&body=Model%3A%20deepseek-v4.1-flash%0D%0A%0D%0A"
-    "What%20the%20reply%20said%2C%20and%20what%20was%20wrong%20with%20it%3A";
-
-/// A chat with a reply, whose report dialog is open, with mail answered by
-/// `launcher`.
-Future<void> openReport(WidgetTester tester, RecordingLauncher launcher) async {
-  UrlLauncherPlatform.instance = launcher;
+/// A chat with a reply, whose report dialog is open.
+Future<TestStore> openReport(WidgetTester tester) async {
   final t = TestStore()..signIn();
   t.openChat([userBlock("1", "Hi"), replyBlock("2", "Hello")]);
   await tester.pumpWidget(
@@ -33,7 +26,18 @@ Future<void> openReport(WidgetTester tester, RecordingLauncher launcher) async {
   );
   await tester.tap(find.byTooltip("Report reply"));
   await tester.pumpAndSettle();
+  return t;
 }
+
+/// The dialog's "Send report".
+FilledButton sendButton(WidgetTester tester) =>
+    tester.widget<FilledButton>(find.byType(FilledButton));
+
+/// The dialog's field, apart from the composer's.
+final Finder noteField = find.descendant(
+  of: find.byType(AlertDialog),
+  matching: find.byType(TextField),
+);
 
 void main() {
   testWidgets("a reply's selection menu offers it, after the fork", (
@@ -61,54 +65,59 @@ void main() {
     ]);
   });
 
-  testWidgets("the dialog says why to write, and \"Write an email\" starts "
-      "the mail, then closes", (tester) async {
-    final launcher = RecordingLauncher();
-    await openReport(tester, launcher);
+  testWidgets("the dialog says what a report sends", (tester) async {
+    await openReport(tester);
     expect(find.text(report.title), findsOne);
     expect(find.text(report.body), findsOne);
     expect(
       report.body,
-      "Lexe can't read your chats, so we see a reply only if you send it to "
-      "us. To report one that is harmful or wrong, write to support@lexe.bot "
-      "and include what it said.",
+      "This sends the reply above to Lexe, with the model's name and "
+      "anything you write here. Lexe can't read your chats otherwise.",
     );
-
-    await tester.tap(find.widgetWithText(FilledButton, "Write an email"));
-    await tester.pumpAndSettle();
-    expect(launcher.opened, [mail]);
-    expect(find.text(report.title), findsNothing);
+    expect(find.widgetWithText(TextField, report.note), findsOne);
+    expect(find.widgetWithText(TextButton, "Cancel"), findsOne);
+    expect(find.widgetWithText(FilledButton, "Send report"), findsOne);
   });
 
-  testWidgets("with no mail app, the dialog stays, and says so", (
-    tester,
-  ) async {
-    final launcher = RecordingLauncher(opens: false);
-    await openReport(tester, launcher);
-    expect(find.text(noMailApp), findsNothing);
+  testWidgets("\"Send report\" sends the reply and the note, busy until "
+      "sent, then closes and says so", (tester) async {
+    final t = await openReport(tester);
+    final sent = Completer<ErrorView?>();
+    t.answerReport = (node, note) => sent.future;
+    await tester.enterText(noteField, "Wrong tide");
+    await tester.tap(find.widgetWithText(FilledButton, "Send report"));
+    await tester.pump();
+    expect(t.reported, [(node: "node-2", note: "Wrong tide")]);
+    expect(find.byType(Spinner), findsOne);
+    expect(sendButton(tester).onPressed, isNull);
 
-    await tester.tap(find.widgetWithText(FilledButton, "Write an email"));
-    await tester.pumpAndSettle();
-    expect(launcher.opened, [mail]);
-    expect(find.text(report.title), findsOne);
-    expect(find.text(noMailApp), findsOne);
-  });
-
-  testWidgets("\"Copy address\" copies it and says so, and \"Close\" closes", (
-    tester,
-  ) async {
-    final launcher = RecordingLauncher();
-    await openReport(tester, launcher);
-    final copied = copies(tester);
-    await tester.tap(find.widgetWithText(TextButton, "Copy address"));
-    await tester.pumpAndSettle();
-    expect(copied, ["support@lexe.bot"]);
-    expect(find.text("Address copied"), findsOne);
-    expect(find.text(report.title), findsOne);
-
-    await tester.tap(find.widgetWithText(TextButton, "Close"));
+    sent.complete(null);
     await tester.pumpAndSettle();
     expect(find.text(report.title), findsNothing);
-    expect(launcher.opened, isEmpty);
+    expect(find.text("Report sent. Thank you."), findsOne);
+    expect(t.reported, hasLength(1));
+  });
+
+  testWidgets("a failure says why, and the dialog stays to try again", (
+    tester,
+  ) async {
+    final t = await openReport(tester);
+    const words = "You have sent many reports today. Try again tomorrow.";
+    t.answerReport = (node, note) async =>
+        const ErrorView(kind: ErrorKind.rateLimited, message: words);
+    await tester.tap(find.widgetWithText(FilledButton, "Send report"));
+    await tester.pumpAndSettle();
+    expect(t.reported, [(node: "node-2", note: "")]);
+    expect(find.text(report.title), findsOne);
+    expect(find.text(words), findsOne);
+    expect(sendButton(tester).onPressed, isNotNull);
+  });
+
+  testWidgets("Cancel closes it, sending nothing", (tester) async {
+    final t = await openReport(tester);
+    await tester.tap(find.widgetWithText(TextButton, "Cancel"));
+    await tester.pumpAndSettle();
+    expect(find.text(report.title), findsNothing);
+    expect(t.reported, isEmpty);
   });
 }
