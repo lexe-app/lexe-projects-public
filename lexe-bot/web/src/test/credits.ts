@@ -22,16 +22,20 @@ export function creditsView(
     why_out_message: why_out && `Out: ${why_out}.`,
     plan: null,
     wallet: null,
+    methods: { card: null, wallets: [], plan: null, top_up: null },
     connect: null,
     can: {
       plan: why_out === "lapsed" ? "come_back" : "start",
       plan_by: ["card"],
       top_up_by: [],
       connect_wallet: false,
+      add_card: true,
+      invoice: false,
     },
     offer: {
       plan_price: "$25",
       allowance: "5,000 credits",
+      weekly: "5,000 subscription credits",
       top_up_min_cents: 1000,
       top_up_min: "$10",
       top_up_default_cents: 2500,
@@ -44,6 +48,7 @@ export function creditsView(
     },
     payment: null,
     portal: null,
+    changing: null,
     ...change,
   };
 }

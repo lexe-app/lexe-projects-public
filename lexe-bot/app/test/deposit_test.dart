@@ -18,6 +18,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         HomeState,
         HomesUpdate,
         KeptDepositView,
+        MethodsView,
         NeverOpenedNotKeptReason,
         NextComputer,
         NoCloudHomeDepositView,
@@ -220,6 +221,7 @@ void main() {
             plan: read.plan,
             can: read.can,
             offer: read.offer,
+            methods: MethodsView(wallets: []),
           ),
         ),
       );

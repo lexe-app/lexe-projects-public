@@ -12,7 +12,7 @@ use crate::{
     secrets::SecretUseView,
     view::{
         ApprovalMode, AttachmentView, CodeTask, ConnectionProvider, Grant,
-        NwcWallet, PayMethod, ScheduleView, SendMode,
+        NwcWallet, PayMethod, PayWith, ScheduleView, SendMode,
     },
 };
 
@@ -323,21 +323,54 @@ pub enum Intent {
     /// renews it, as the plan stands. By card, on Stripe's page; by the
     /// connected wallet, which then renews the plan, in a card's stead.
     /// Nothing while a payment is under way.
+    // TODO(ai): Remove once both UIs use `pay_plan`.
     PlanCheckout {
         method: PayMethod,
     },
     /// Buys `cents` USD cents of credit by `method`, one of `can.top_up_by`,
     /// within the offer's bounds. Nothing while a payment is under way.
+    // TODO(ai): Remove once both UIs use `buy_credits`.
     TopUp {
         cents: i64,
         method: PayMethod,
     },
+    /// Pays for the plan `by` the card or a wallet, as `credits.payment`
+    /// shows: its first month, a restart, or what is due. Once paid, `by`
+    /// pays for the plan, and its renewal is on. By card, on Stripe's page;
+    /// by a wallet, charged at once. Refused while the plan is paid for:
+    /// `set_plan_method` changes what pays next.
+    PayPlan {
+        by: PayWith,
+    },
+    /// Buys `cents` USD cents of extra credits `by` the card, a wallet or
+    /// an invoice, within the offer's bounds, while the plan is active, as
+    /// `credits.payment` shows. Once paid, `by` pays for extra credits.
+    BuyCredits {
+        cents: i64,
+        by: PayWith,
+    },
+    /// Makes `by` what pays for the plan from its next month on, charging
+    /// nothing, while the plan is paid for: a change, which `changing`
+    /// shows. The card, while none is saved, is saved on Stripe's page
+    /// first, as a payment of purpose `card`. Renewal stays as it was,
+    /// but goes on where nothing paid for the plan before.
+    SetPlanMethod {
+        by: PayWith,
+    },
+    /// Tries at once to pay what the plan owes, while it is due, by what
+    /// pays for it, as `credits.payment` shows: a wallet's charge, Stripe's
+    /// charge of the card, or Stripe's page.
+    RetryPlan,
+    /// Saves a card on Stripe's page, which pays for nothing until picked,
+    /// unless the account has nothing else, as `credits.payment` shows,
+    /// while none is saved.
+    AddCard,
     /// Asks for Stripe's page for the card and the renewal,
     /// `credits.portal`.
     OpenPortal,
-    /// Stops the plan's renewal, or resumes it, as `plan.renewal` offers.
-    /// Resuming is refused as `nothing_to_resume` where neither a card nor
-    /// the connected wallet can renew the plan: a checkout is the way then.
+    /// Turns the plan's renewal off or on: a change, which `changing`
+    /// shows. Turning it on is refused as `nothing_to_resume` unless the
+    /// plan is active and what pays for it can: a checkout is the way then.
     SetRenewal {
         renews: bool,
     },
@@ -353,19 +386,30 @@ pub enum Intent {
     /// Connects a Lexe wallet by LexeConnect: `credits.connect` shows the
     /// flow, whose link the user opens in it or scans. It replaces the flow
     /// shown.
+    // TODO(ai): Remove once both UIs use `connect_wallet`.
     ConnectLexe,
     /// Connects `wallet` by Nostr Wallet Connect, as `connect_lexe` does:
     /// the user approves on its page or in its app. Only some wallets
     /// approve so, as `NwcWallet` says.
+    // TODO(ai): Remove once both UIs use `connect_wallet`.
     ConnectNwc {
         wallet: NwcWallet,
     },
     /// Connects the NWC connection string `uri` the user pasted, which came
     /// from `wallet` if they said. It goes to the server, and stays nowhere
     /// on this device. It replaces the flow shown.
+    // TODO(ai): Remove once both UIs use `connect_wallet`.
     PasteWallet {
         uri: Secret,
         wallet: Option<NwcWallet>,
+    },
+    /// Connects a wallet `how` the user chose, as `credits.connect` shows,
+    /// in the place of the flow shown, which stops. A new one is a wallet
+    /// of its own, unless it `replaces` one, by its id, which it connects
+    /// again in its place. Once connected, the flow's `wallet` names it.
+    ConnectWallet {
+        how: ConnectHow,
+        replaces: Option<i64>,
     },
     /// An NWC wallet's page returned to `/connect/nwc/return` with `query`,
     /// its URL's query string: the flow it names, from this page or another,
@@ -377,7 +421,14 @@ pub enum Intent {
     /// it later still connects.
     DismissConnect,
     /// Disconnects the wallet, which then pays and renews nothing.
+    // TODO(ai): Remove once both UIs use `remove_wallet`.
     DisconnectWallet,
+    /// Disconnects wallet `id`, which then pays for nothing: a change,
+    /// which `changing` shows. If it paid for the plan, renewal goes off.
+    /// One already gone is no error.
+    RemoveWallet {
+        id: i64,
+    },
 
     // --- Settings and routines --- //
     /// Writes the account's settings. A UI asks before it turns `send` on,
@@ -489,6 +540,27 @@ pub enum Intent {
     /// is still to be sent, is then never sent.
     DismissSecretChange {
         home: String,
+    },
+}
+
+/// How `connect_wallet` connects a wallet, tagged by its `kind`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ConnectHow {
+    /// A Lexe wallet, by LexeConnect: the user opens the flow's link in it,
+    /// or scans it.
+    Lexe,
+    /// `wallet`, by Nostr Wallet Connect: the user approves on its page or
+    /// in its app. Only some wallets approve so, as `NwcWallet` says.
+    Nwc { wallet: NwcWallet },
+    /// The NWC connection string `uri` the user pasted, which came from
+    /// `wallet` if they said. It goes to the server, and stays nowhere on
+    /// this device.
+    Pasted {
+        uri: Secret,
+        wallet: Option<NwcWallet>,
     },
 }
 

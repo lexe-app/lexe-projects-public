@@ -263,7 +263,7 @@ export function allowanceLine(allowance: AllowanceView, now = Date.now()) {
   }
   return allowance.used_up
     ? `Used up · resets ${reset}`
-    : `${allowance.left} of ${allowance.size} left · resets ${reset}`;
+    : `${allowance.left} of ${allowance.size} credits left · resets ${reset}`;
 }
 
 /** The days from `now`'s date to `at`'s (both unix ms), in the local zone. */

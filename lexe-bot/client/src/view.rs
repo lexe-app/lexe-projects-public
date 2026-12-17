@@ -2369,9 +2369,9 @@ pub struct CreditsView {
     pub spendable: String,
     /// Where `spendable` comes from: what is left of this week's allowance
     /// and the balance, in whole credits that add up to it, less what either
-    /// owes: `3,515 of this week's 5,000, and 0 added.`, `None of this
-    /// week's 5,000, and 10,000 added, less 1,234 owed.` Absent while the
-    /// account may spend under a credit.
+    /// owes: `3,515 of this week's 5,000 subscription credits, and 0 extra.`,
+    /// `None of this week's 5,000 subscription credits, and 10,000 extra,
+    /// less 1,234 owed.` Absent while the account may spend under a credit.
     pub spendable_from: Option<String>,
     /// The account can spend nothing, so turns end and wakes are refused.
     pub out_of_credit: bool,
@@ -2381,9 +2381,12 @@ pub struct CreditsView {
     pub why_out_message: Option<String>,
     /// Its monthly plan, if it has one.
     pub plan: Option<PlanView>,
-    /// Its connected wallet, if any, which pays for the plan and top-ups
-    /// over Lightning.
+    /// The wallet that an intent naming none pays by: the plan's if a
+    /// wallet pays for it, else the top-ups', else the oldest.
+    // TODO(ai): Remove once both UIs use `methods`.
     pub wallet: Option<WalletView>,
+    /// Its card and wallets, and which of them pays for what.
+    pub methods: MethodsView,
     /// The flow this device follows that connects a wallet, until
     /// `dismiss_connect`.
     pub connect: Option<ConnectView>,
@@ -2395,6 +2398,72 @@ pub struct CreditsView {
     /// Stripe's page for the card and the renewal, as `open_portal` asks
     /// for it, until `dismiss_payment`.
     pub portal: Option<PortalView>,
+    /// The change this device asked for, while the server answers.
+    pub changing: Option<CreditsChange>,
+}
+
+/// What an account pays with, tagged by its `kind`: the card that Stripe
+/// keeps, or a connected wallet by its id, or, for extra credits alone, an
+/// invoice that any wallet pays.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PayWith {
+    Card,
+    Wallet { id: i64 },
+    Invoice,
+}
+
+impl PayWith {
+    /// As the server names it: its method, and a wallet's id.
+    pub(crate) fn wire(self) -> (api::PayMethod, Option<i64>) {
+        match self {
+            Self::Card => (api::PayMethod::Card, None),
+            Self::Wallet { id } => (api::PayMethod::Wallet, Some(id)),
+            Self::Invoice => (api::PayMethod::Invoice, None),
+        }
+    }
+}
+
+/// An account's card and wallets, and which of them pays for what. The
+/// first one added pays for both the plan and extra credits; one added
+/// later pays for nothing until picked. Nothing is charged to one that
+/// isn't picked for what it pays.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct MethodsView {
+    /// The card that Stripe keeps, which its user manages there.
+    pub card: Option<CardView>,
+    /// Oldest first.
+    pub wallets: Vec<WalletView>,
+    /// What pays for the plan's months: the card or a wallet.
+    pub plan: Option<PayWith>,
+    /// What pays for extra credits.
+    pub top_up: Option<PayWith>,
+}
+
+/// The card that Stripe keeps for the account.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct CardView {
+    /// `Visa ending in 4242`, `Card ending in 4242` for a brand this version
+    /// doesn't know, `Link`, or `Card` until Stripe says which.
+    pub name: String,
+}
+
+/// A change of the plan or of what pays, tagged by its `kind`, which this
+/// device asked for: `set_plan_method`, `set_renewal` or `remove_wallet`.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CreditsChange {
+    PlanMethod,
+    Renewal { renews: bool },
+    RemoveWallet { id: i64 },
 }
 
 /// Why an account can spend nothing.
@@ -2405,8 +2474,12 @@ pub struct CreditsView {
 pub enum WhyOut {
     /// It has no plan, which spending needs, credit or not.
     NoPlan,
-    /// Its plan lapsed: paying every month owed brings it back.
+    /// Its plan is due, and paused past its grace: paying what it owes
+    /// brings it back.
     Lapsed,
+    /// Its plan ended, as its user turned renewal off or its free time ran
+    /// out: restarting it, which pays every month since, brings it back.
+    Ended,
     /// Its plan lapsed 45 days ago or more: the next payment starts afresh.
     Broken,
     /// Its plan is active, but this week's allowance and the credit are
@@ -2435,20 +2508,22 @@ impl WhyOut {
                 "lexe.bot needs its plan to run.",
             (Self::Lapsed, true) =>
                 "The plan has lapsed. Pay what it owes to go on.",
-            (Self::Lapsed, false) => "The plan has lapsed.",
+            (Self::Ended, true) => "The plan has lapsed. Restart it to go on.",
+            (Self::Lapsed | Self::Ended, false) => "The plan has lapsed.",
             (Self::UsedUp, true) =>
-                "This week's allowance is used up. Add credits to go on now, \
-                 or wait for it to reset.",
+                "This week's subscription credits are used up. Buy extra \
+                 credits to go on now, or wait for them to reset.",
             (Self::UsedUp, false) =>
-                "This week's allowance is used up until it resets.",
+                "This week's subscription credits are used up until they \
+                 reset.",
             (Self::BelowZero, _) => {
                 let below = credit::below_zero_words(balance_micro);
                 let ask = if takes_payment {
-                    " Add credits to go on."
+                    " Buy extra credits to go on."
                 } else {
                     ""
                 };
-                return format!("Your credit is {below} below zero.{ask}");
+                return format!("Your balance is {below} below zero.{ask}");
             }
             (Self::Unknown, _) => "Out of credit.",
         };
@@ -2462,23 +2537,106 @@ impl WhyOut {
 #[cfg_attr(feature = "ts", derive(TS))]
 pub struct PlanView {
     pub name: String,
+    // TODO(ai): Remove once both UIs use `standing`.
     pub state: PlanState,
     /// When the months paid for end, in unix seconds.
+    // TODO(ai): Remove once both UIs use `standing`.
     pub paid_until: u64,
     /// What pays for the next month then. If none, the plan lapses then.
+    // TODO(ai): Remove once both UIs use `standing` and `methods.plan`.
     pub renews_by: Option<RenewsBy>,
     /// What its card says of the renewal, with the control that changes it;
     /// none where neither applies.
+    // TODO(ai): Remove once both UIs use `standing` and `methods.plan`.
     pub renewal: Option<PlanRenewal>,
     /// How the last month was paid for.
+    // TODO(ai): Remove once both UIs use `standing`.
     pub method: PayMethod,
-    /// While active, this week's allowance.
+    /// While active, this week's subscription credits.
     pub allowance: Option<AllowanceView>,
     /// While lapsed, what coming back costs.
+    // TODO(ai): Remove once both UIs use `standing`.
     pub comeback: Option<ComebackView>,
+    pub standing: PlanStanding,
+}
+
+/// Where a plan stands, and what its user may do about it, tagged by its
+/// `kind`. Times are in unix seconds.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PlanStanding {
+    /// Paid for, or `free`, until `until`. `renews` is its user's switch;
+    /// what pays then is `methods.plan`, if it can. Renewal off, its
+    /// computer is kept until `breaks_at`, which an older server doesn't
+    /// say.
+    Active {
+        until: u64,
+        renews: bool,
+        free: bool,
+        breaks_at: Option<u64>,
+    },
+    /// The months paid for ended with renewal on, so a payment is due.
+    Due { due: DueView },
+    /// It ended at `on`, as its user turned renewal off, or as its `free`
+    /// time ran out. `comeback` restarts it.
+    Ended {
+        on: u64,
+        free: bool,
+        comeback: ComebackView,
+    },
+    /// It ended at `on`, long enough ago that the next payment starts
+    /// afresh.
+    Broken { on: u64 },
+    /// A standing this version doesn't know.
+    Unknown,
+}
+
+/// What a plan that is due owes, and how the last try to pay it went.
+/// Times are in unix seconds.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct DueView {
+    /// When the months paid for ended.
+    pub since: u64,
+    /// Until when the account may spend while it is due.
+    pub grace_until: u64,
+    /// Past the grace: the account spends nothing until it is paid.
+    pub paused: bool,
+    /// The months owed now, and what they cost, in words: `$25`.
+    pub months: u32,
+    pub price: String,
+    /// When the months owed end, once paid.
+    pub paid_until: u64,
+    /// The computer is deleted on or after this, unless it is paid.
+    pub breaks_at: u64,
+    /// The last failed try, if one failed.
+    pub failure: Option<PlanFailureView>,
+}
+
+/// A failed try to pay what a plan owes.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct PlanFailureView {
+    /// When it failed, in unix seconds.
+    pub at: u64,
+    /// The name of the wallet that failed to pay, as it was then; none for
+    /// the card.
+    pub wallet: Option<String>,
+    /// What it tried to charge, in words: `$25`.
+    pub price: String,
+    /// Why, as the wallet, Stripe or lexe.bot said, if they did.
+    pub why: Option<String>,
+    /// When it is tried again by itself, in unix seconds; none if it isn't.
+    /// `retry_plan` tries at once.
+    pub next_attempt_at: Option<u64>,
 }
 
 /// Where a plan stands.
+// TODO(ai): Remove once both UIs use `PlanStanding`.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[cfg_attr(feature = "ts", derive(TS))]
@@ -2497,6 +2655,7 @@ pub enum PlanState {
 }
 
 /// A plan's renewal, as its card shows it, with `set_renewal`'s control.
+// TODO(ai): Remove once both UIs use `PlanStanding`.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[cfg_attr(feature = "ts", derive(TS))]
@@ -2510,6 +2669,7 @@ pub enum PlanRenewal {
 }
 
 /// What pays for a plan's next month.
+// TODO(ai): Remove once both UIs use `methods.plan`.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[cfg_attr(feature = "ts", derive(TS))]
@@ -2548,7 +2708,7 @@ pub enum PayMethod {
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[cfg_attr(feature = "ts", derive(TS))]
 pub struct AllowanceView {
-    /// The whole week's, in words: `5,000 credits`.
+    /// The whole week's, in whole credits, without the unit: `5,000`.
     pub size: String,
     /// What is left of it, in whole credits, without the unit: `3,515`, and
     /// `0` once `used_up`. It and the balance, each in whole credits, add up
@@ -2581,11 +2741,14 @@ pub struct ComebackView {
     pub breaks_at: u64,
 }
 
-/// The account's connected wallet.
+/// A connected wallet.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[cfg_attr(feature = "ts", derive(TS))]
 pub struct WalletView {
+    /// The server's id for it, never reused, by which intents name it. 0
+    /// from an older server.
+    pub id: i64,
     pub kind: WalletKind,
     pub name: String,
     /// In unix seconds.
@@ -2593,6 +2756,8 @@ pub struct WalletView {
     /// When its connection expires, in unix seconds, if it does.
     pub expires_at: Option<u64>,
     pub standing: WalletStanding,
+    /// It can be charged: it is `ready` or `retrying`.
+    pub pays: bool,
 }
 
 /// How a wallet is connected.
@@ -2640,6 +2805,11 @@ pub enum WalletStanding {
 pub struct ConnectView {
     pub by: ConnectBy,
     pub state: ConnectState,
+    /// The wallet it connects again, by its id, which the new connection
+    /// replaces.
+    pub replaces: Option<i64>,
+    /// Once connected, which wallet it is, by its id.
+    pub wallet: Option<i64>,
 }
 
 /// How a flow connects a wallet, tagged by its `kind`.
@@ -2676,7 +2846,8 @@ pub enum ConnectState {
     },
     /// The wallet's page returned its approval, which the server checks.
     Completing,
-    /// The wallet is connected, as `credits.wallet` shows.
+    /// The wallet is connected, as `credits.methods` shows, and `wallet`
+    /// names.
     Connected,
     /// The wallet was refused, as `why` says.
     Rejected {
@@ -2720,22 +2891,30 @@ pub enum NwcWallet {
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[cfg_attr(feature = "ts", derive(TS))]
 pub struct CanView {
+    // TODO(ai): Remove once both UIs use `plan.standing`.
     pub plan: PlanAction,
     /// How `plan_checkout` may pay now, of the offer's methods: `card`
     /// unless the card is managed at Stripe, and `wallet` while the
     /// connected one is `ready` or `retrying`, unless it renews the active
     /// plan already.
+    // TODO(ai): Remove once both UIs use `methods` and `pay_plan`.
     pub plan_by: Vec<PayMethod>,
     /// How `top_up` may pay now, of the offer's methods: none without an
     /// active plan, and `wallet` only while the connected one is `ready` or
     /// `retrying`.
+    // TODO(ai): Remove once both UIs use `methods` and `buy_credits`.
     pub top_up_by: Vec<PayMethod>,
-    /// Connect a wallet, as the offer takes one, for the plan or a top-up.
-    /// Whether one is connected, `wallet` says.
+    /// Connect a wallet, as the offer takes one, for the plan or extra
+    /// credits.
     pub connect_wallet: bool,
+    /// Add a card, as the offer takes one, and none is saved.
+    pub add_card: bool,
+    /// Buy extra credits by an invoice, as the offer takes one.
+    pub invoice: bool,
 }
 
 /// What the user may do about the plan.
+// TODO(ai): Remove once both UIs use `PlanStanding`.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[cfg_attr(feature = "ts", derive(TS))]
@@ -2761,6 +2940,8 @@ pub struct OfferView {
     pub plan_price: String,
     /// The plan's weekly allowance: `5,000 credits`.
     pub allowance: String,
+    /// The same, as the plan's: `5,000 subscription credits`.
+    pub weekly: String,
     /// The least a top-up may be.
     pub top_up_min_cents: i64,
     pub top_up_min: String,
@@ -2799,6 +2980,8 @@ pub struct PaymentView {
     /// What it costs over Lightning, in sats, once the server says.
     pub sats: Option<u64>,
     pub state: PaymentState,
+    /// The wallet it charges, by name, if known.
+    pub wallet: Option<String>,
 }
 
 /// What a payment is for.
@@ -2809,6 +2992,8 @@ pub struct PaymentView {
 pub enum PaymentPurpose {
     Plan,
     TopUp,
+    /// A card saved, for nothing now: by `set_plan_method` or `add_card`.
+    Card,
 }
 
 /// Where a payment is, tagged by its `kind`. Only the server's word marks
@@ -2824,10 +3009,7 @@ pub enum PaymentState {
     Starting,
     /// Stripe's page, which the UI opens at `url`, until it closes at
     /// `expires_at`, in unix seconds.
-    Ready {
-        url: String,
-        expires_at: u64,
-    },
+    Ready { url: String, expires_at: u64 },
     /// The connected wallet is being charged, which may take a while:
     /// there is no page to open. It stays so until the server says it was
     /// paid or failed.
@@ -2853,14 +3035,22 @@ pub enum PaymentState {
     },
     /// For the plan, when the months it bought end, in unix seconds; none
     /// for a card saved alone, or a top-up.
-    Paid {
-        paid_until: Option<u64>,
-    },
+    Paid { paid_until: Option<u64> },
     Failed {
         error: ErrorView,
+        /// Why, in `error`'s words, unless those only say that it failed.
+        why: Option<String>,
     },
     /// Its page closed unpaid.
     Expired,
+}
+
+impl PaymentState {
+    /// Failed, for the reason that `error` says.
+    pub(crate) fn failed(error: ErrorView) -> Self {
+        let why = Some(error.message.clone());
+        Self::Failed { error, why }
+    }
 }
 
 /// Stripe's page for the card and the renewal, tagged by its `kind`.

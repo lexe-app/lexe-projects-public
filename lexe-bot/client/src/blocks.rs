@@ -1254,6 +1254,7 @@ pub(crate) mod test {
     use lexe_bot_core::{
         api::{
             CreditEntry, CreditKind as CreditEntryKind, CreditsResponse, Offer,
+            PayMethods,
         },
         ids::{BlobHash, ConnectionId, HomeId, ModelId, RoutineId, WriterId},
         log::{
@@ -2924,7 +2925,7 @@ pub(crate) mod test {
                 plan: None,
                 offer,
                 wallet: None,
-                methods: Default::default(),
+                methods: PayMethods::default(),
                 entries: vec![entry],
                 next: next.map(str::to_owned),
             })

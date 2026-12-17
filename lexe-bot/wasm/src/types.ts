@@ -124,7 +124,7 @@ export type Align = "none" | "left" | "center" | "right";
  */
 export type AllowanceView = { 
 /**
- * The whole week's, in words: `5,000 credits`.
+ * The whole week's, in whole credits, without the unit: `5,000`.
  */
 size: string, 
 /**
@@ -407,10 +407,28 @@ plan_by: Array<PayMethod>,
  */
 top_up_by: Array<PayMethod>, 
 /**
- * Connect a wallet, as the offer takes one, for the plan or a top-up.
- * Whether one is connected, `wallet` says.
+ * Connect a wallet, as the offer takes one, for the plan or extra
+ * credits.
  */
-connect_wallet: boolean, };
+connect_wallet: boolean, 
+/**
+ * Add a card, as the offer takes one, and none is saved.
+ */
+add_card: boolean, 
+/**
+ * Buy extra credits by an invoice, as the offer takes one.
+ */
+invoice: boolean, };
+
+/**
+ * The card that Stripe keeps for the account.
+ */
+export type CardView = { 
+/**
+ * `Visa ending in 4242`, `Card ending in 4242` for a brand this version
+ * doesn't know, `Link`, or `Card` until Stripe says which.
+ */
+name: string, };
 
 /**
  * Who made a [`ChangeView`].
@@ -600,6 +618,11 @@ export type ConnectFlowView = { provider: ConnectionProvider, grants: Array<Gran
 state: ConnectState, };
 
 /**
+ * How `connect_wallet` connects a wallet, tagged by its `kind`.
+ */
+export type ConnectHow = { "kind": "lexe" } | { "kind": "nwc", wallet: NwcWallet, } | { "kind": "pasted", uri: Secret, wallet: NwcWallet | null, };
+
+/**
  * Where a flow that connects a wallet stands, tagged by its `kind`. A
  * pasted string goes from `starting` to `connected` or `failed`.
  */
@@ -608,7 +631,16 @@ export type ConnectState = { "kind": "starting" } | { "kind": "open", link: Secr
 /**
  * A flow that connects a wallet.
  */
-export type ConnectView = { by: ConnectBy, state: ConnectState, };
+export type ConnectView = { by: ConnectBy, state: ConnectState, 
+/**
+ * The wallet it connects again, by its id, which the new connection
+ * replaces.
+ */
+replaces: number | null, 
+/**
+ * Once connected, which wallet it is, by its id.
+ */
+wallet: number | null, };
 
 /**
  * A provider a home connects, and what a connection there can grant.
@@ -758,6 +790,12 @@ error: ErrorView | null, };
 export type CreditKind = "payment" | "top_up" | "adjustment" | "compute" | "models" | "web_search" | "other";
 
 /**
+ * A change of the plan or of what pays, tagged by its `kind`, which this
+ * device asked for: `set_plan_method`, `set_renewal` or `remove_wallet`.
+ */
+export type CreditsChange = { "kind": "plan_method" } | { "kind": "renewal", renews: boolean, } | { "kind": "remove_wallet", id: number, };
+
+/**
  * The account's credit and plan, and what the user may do about them.
  */
 export type CreditsView = { 
@@ -779,9 +817,9 @@ spendable: string,
 /**
  * Where `spendable` comes from: what is left of this week's allowance
  * and the balance, in whole credits that add up to it, less what either
- * owes: `3,515 of this week's 5,000, and 0 added.`, `None of this
- * week's 5,000, and 10,000 added, less 1,234 owed.` Absent while the
- * account may spend under a credit.
+ * owes: `3,515 of this week's 5,000 subscription credits, and 0 extra.`,
+ * `None of this week's 5,000 subscription credits, and 10,000 extra,
+ * less 1,234 owed.` Absent while the account may spend under a credit.
  */
 spendable_from: string | null, 
 /**
@@ -801,10 +839,14 @@ why_out_message: string | null,
  */
 plan: PlanView | null, 
 /**
- * Its connected wallet, if any, which pays for the plan and top-ups
- * over Lightning.
+ * The wallet that an intent naming none pays by: the plan's if a
+ * wallet pays for it, else the top-ups', else the oldest.
  */
 wallet: WalletView | null, 
+/**
+ * Its card and wallets, and which of them pays for what.
+ */
+methods: MethodsView, 
 /**
  * The flow this device follows that connects a wallet, until
  * `dismiss_connect`.
@@ -822,7 +864,11 @@ payment: PaymentView | null,
  * Stripe's page for the card and the renewal, as `open_portal` asks
  * for it, until `dismiss_payment`.
  */
-portal: PortalView | null, };
+portal: PortalView | null, 
+/**
+ * The change this device asked for, while the server answers.
+ */
+changing: CreditsChange | null, };
 
 /**
  * How far deleting a home is, tagged by its `kind`.
@@ -906,6 +952,40 @@ export type DrawnFrom = { "kind": "allowance" } | { "kind": "credits" } | { "kin
  * The part the credit paid, in words without a sign: `144 credits`.
  */
 credits: string, };
+
+/**
+ * What a plan that is due owes, and how the last try to pay it went.
+ * Times are in unix seconds.
+ */
+export type DueView = { 
+/**
+ * When the months paid for ended.
+ */
+since: number, 
+/**
+ * Until when the account may spend while it is due.
+ */
+grace_until: number, 
+/**
+ * Past the grace: the account spends nothing until it is paid.
+ */
+paused: boolean, 
+/**
+ * The months owed now, and what they cost, in words: `$25`.
+ */
+months: number, price: string, 
+/**
+ * When the months owed end, once paid.
+ */
+paid_until: number, 
+/**
+ * The computer is deleted on or after this, unless it is paid.
+ */
+breaks_at: number, 
+/**
+ * The last failed try, if one failed.
+ */
+failure: PlanFailureView | null, };
 
 /**
  * A copy on a key host that can no longer be reached.
@@ -1032,7 +1112,7 @@ error: string, };
  * What a fake client starts as, by its name, such as `sync_offline`, so
  * that a UI can show screens that the fake's flows don't reach.
  */
-export type FakeScenario = "signed_out" | "signed_in" | "invite_required" | "sign_up_unfinished" | "code_sign_up" | "code_sign_in" | "code_wrong" | "code_spent" | "email_taken" | "sync_offline" | "sync_refused" | "cloud_start_failed" | "cloud_no_host" | "delete_fails" | "delete_payment_pending" | "deleted_elsewhere" | "reset_elsewhere" | "email_none" | "email_adding" | "email_changing" | "email_refused" | "email_undeliverable" | "no_credit" | "credits_fail" | "deposit_kept" | "deposit_earlier" | "deposit_failed" | "sandbox_in_force" | "sandbox_off" | "sandbox_off_waiting" | "update_ready" | "update_refused" | "plan_none" | "plan_used_up" | "plan_lapsed" | "plan_cancelled" | "plan_comped" | "resume_refused" | "checkout_paid" | "checkout_fails" | "checkout_expires" | "routine_waits" | "routine_missed" | "computer_deleted" | "computer_deleted_active" | "computer_new" | "wallet_connected" | "wallet_retrying" | "wallet_revoked" | "wallet_expired" | "connect_rejected" | "connect_expires" | "wallet_waits" | "wallet_charge_slow" | "wallet_charge_fails" | "invoice_paid" | "invoice_expires" | "connections_none" | "mail_connected" | "send_auto" | "files_connected" | "connection_broken" | "connection_flow_open" | "connections_unavailable" | "offer_waiting" | "connection_fails" | "connection_expires" | "home_halted" | "home_unreachable" | "disk_third_used" | "disk_almost_full" | "model_quiet" | "secrets_kept" | "secrets_full" | "browser_hand_over" | "browser_elsewhere";
+export type FakeScenario = "signed_out" | "signed_in" | "invite_required" | "sign_up_unfinished" | "code_sign_up" | "code_sign_in" | "code_wrong" | "code_spent" | "email_taken" | "sync_offline" | "sync_refused" | "cloud_start_failed" | "cloud_no_host" | "delete_fails" | "delete_payment_pending" | "deleted_elsewhere" | "reset_elsewhere" | "email_none" | "email_adding" | "email_changing" | "email_refused" | "email_undeliverable" | "no_credit" | "credits_fail" | "deposit_kept" | "deposit_earlier" | "deposit_failed" | "sandbox_in_force" | "sandbox_off" | "sandbox_off_waiting" | "update_ready" | "update_refused" | "plan_none" | "plan_used_up" | "plan_lapsed" | "plan_cancelled" | "plan_comped" | "resume_refused" | "checkout_paid" | "checkout_fails" | "checkout_expires" | "routine_waits" | "routine_missed" | "computer_deleted" | "computer_deleted_active" | "computer_new" | "wallet_connected" | "wallet_retrying" | "wallet_revoked" | "wallet_expired" | "connect_rejected" | "connect_expires" | "wallet_waits" | "wallet_charge_slow" | "wallet_charge_fails" | "invoice_paid" | "invoice_expires" | "connections_none" | "mail_connected" | "send_auto" | "files_connected" | "connection_broken" | "connection_flow_open" | "connections_unavailable" | "offer_waiting" | "connection_fails" | "connection_expires" | "home_halted" | "home_unreachable" | "disk_third_used" | "disk_almost_full" | "model_quiet" | "secrets_kept" | "secrets_full" | "browser_hand_over" | "browser_elsewhere" | "methods_no_plan" | "methods" | "plan_extra_in_use" | "plan_renewal_off" | "plan_due" | "plan_due_card" | "plan_paused" | "plan_retry_fails" | "plan_ended";
 
 /**
  * How a wallet or its user ends what waits on it: a flow that connects it,
@@ -1366,7 +1446,7 @@ model: string | null,
  * or a `composer` update shows it: at most `MAX_ATTACHMENTS`. A
  * message with files may have no text.
  */
-attachments?: Array<AttachmentView>, } | { "kind": "set_time_zone", tz: string | null, } | { "kind": "stop", chat: string, } | { "kind": "rewind", chat: string, node: string, } | { "kind": "edit", chat: string, node: string, text: string, } | { "kind": "regenerate", chat: string, node: string, } | { "kind": "show_branch", chat: string, node: string, } | { "kind": "fork", chat: string, node: string | null, } | { "kind": "rename", chat: string, title: string, } | { "kind": "set_model", chat: string, model: string, } | { "kind": "delete", chat: string, } | { "kind": "approve", chat: string, call: string, allow: boolean, } | { "kind": "search", query: string, } | { "kind": "focus", chat: string | null, } | { "kind": "typing", chat: string | null, } | { "kind": "tap", chat: string | null, } | { "kind": "select_home", home: string, } | { "kind": "wake", home: string, } | { "kind": "start_over", home: string, } | { "kind": "update_lexebot", home: string, } | { "kind": "pair", home: string, code: Secret, } | { "kind": "delete_home", home: string, name: string, } | { "kind": "open_attach", link: Secret, } | { "kind": "approve_attach" } | { "kind": "cancel_attach" } | { "kind": "open_credits" } | { "kind": "more_credits" } | { "kind": "refresh_credits" } | { "kind": "plan_checkout", method: PayMethod, } | { "kind": "top_up", cents: number, method: PayMethod, } | { "kind": "open_portal" } | { "kind": "set_renewal", renews: boolean, } | { "kind": "check_payment" } | { "kind": "dismiss_payment" } | { "kind": "connect_lexe" } | { "kind": "connect_nwc", wallet: NwcWallet, } | { "kind": "paste_wallet", uri: Secret, wallet: NwcWallet | null, } | { "kind": "wallet_returned", query: string, } | { "kind": "dismiss_connect" } | { "kind": "disconnect_wallet" } | { "kind": "set_settings", model: string | null, mode: ApprovalMode, send: SendMode, memory: boolean, } | { "kind": "set_memory", home: string, text: string, } | { "kind": "set_about", field: AboutField, } | { "kind": "save_routine", id: string | null, home: string, schedule: ScheduleView, prompt: string, name: string | null, chat: string | null, enabled: boolean, auto: boolean, } | { "kind": "delete_routine", id: string, } | { "kind": "run_routine", id: string, } | { "kind": "connect", home: string, provider: ConnectionProvider, grants: Array<Grant>, } | { "kind": "dismiss_connection", home: string, } | { "kind": "disconnect", home: string, connection: string, } | { "kind": "list_files", home: string, path: string, } | { "kind": "read_file", home: string, path: string, } | { "kind": "close_file", home: string, } | { "kind": "put_secret", home: string, name: string, value: Secret, uses: Array<SecretUseView>, sites: string, } | { "kind": "delete_secret", home: string, name: string, } | { "kind": "dismiss_secret_change", home: string, };
+attachments?: Array<AttachmentView>, } | { "kind": "set_time_zone", tz: string | null, } | { "kind": "stop", chat: string, } | { "kind": "rewind", chat: string, node: string, } | { "kind": "edit", chat: string, node: string, text: string, } | { "kind": "regenerate", chat: string, node: string, } | { "kind": "show_branch", chat: string, node: string, } | { "kind": "fork", chat: string, node: string | null, } | { "kind": "rename", chat: string, title: string, } | { "kind": "set_model", chat: string, model: string, } | { "kind": "delete", chat: string, } | { "kind": "approve", chat: string, call: string, allow: boolean, } | { "kind": "search", query: string, } | { "kind": "focus", chat: string | null, } | { "kind": "typing", chat: string | null, } | { "kind": "tap", chat: string | null, } | { "kind": "select_home", home: string, } | { "kind": "wake", home: string, } | { "kind": "start_over", home: string, } | { "kind": "update_lexebot", home: string, } | { "kind": "pair", home: string, code: Secret, } | { "kind": "delete_home", home: string, name: string, } | { "kind": "open_attach", link: Secret, } | { "kind": "approve_attach" } | { "kind": "cancel_attach" } | { "kind": "open_credits" } | { "kind": "more_credits" } | { "kind": "refresh_credits" } | { "kind": "plan_checkout", method: PayMethod, } | { "kind": "top_up", cents: number, method: PayMethod, } | { "kind": "pay_plan", by: PayWith, } | { "kind": "buy_credits", cents: number, by: PayWith, } | { "kind": "set_plan_method", by: PayWith, } | { "kind": "retry_plan" } | { "kind": "add_card" } | { "kind": "open_portal" } | { "kind": "set_renewal", renews: boolean, } | { "kind": "check_payment" } | { "kind": "dismiss_payment" } | { "kind": "connect_lexe" } | { "kind": "connect_nwc", wallet: NwcWallet, } | { "kind": "paste_wallet", uri: Secret, wallet: NwcWallet | null, } | { "kind": "connect_wallet", how: ConnectHow, replaces: number | null, } | { "kind": "wallet_returned", query: string, } | { "kind": "dismiss_connect" } | { "kind": "disconnect_wallet" } | { "kind": "remove_wallet", id: number, } | { "kind": "set_settings", model: string | null, mode: ApprovalMode, send: SendMode, memory: boolean, } | { "kind": "set_memory", home: string, text: string, } | { "kind": "set_about", field: AboutField, } | { "kind": "save_routine", id: string | null, home: string, schedule: ScheduleView, prompt: string, name: string | null, chat: string | null, enabled: boolean, auto: boolean, } | { "kind": "delete_routine", id: string, } | { "kind": "run_routine", id: string, } | { "kind": "connect", home: string, provider: ConnectionProvider, grants: Array<Grant>, } | { "kind": "dismiss_connection", home: string, } | { "kind": "disconnect", home: string, connection: string, } | { "kind": "list_files", home: string, path: string, } | { "kind": "read_file", home: string, path: string, } | { "kind": "close_file", home: string, } | { "kind": "put_secret", home: string, name: string, value: Secret, uses: Array<SecretUseView>, sites: string, } | { "kind": "delete_secret", home: string, name: string, } | { "kind": "dismiss_secret_change", home: string, };
 
 /**
  * What a mailed link does.
@@ -1501,6 +1581,30 @@ max_len: number,
 changed: ChangeView | null, };
 
 /**
+ * An account's card and wallets, and which of them pays for what. The
+ * first one added pays for both the plan and extra credits; one added
+ * later pays for nothing until picked. Nothing is charged to one that
+ * isn't picked for what it pays.
+ */
+export type MethodsView = { 
+/**
+ * The card that Stripe keeps, which its user manages there.
+ */
+card: CardView | null, 
+/**
+ * Oldest first.
+ */
+wallets: Array<WalletView>, 
+/**
+ * What pays for the plan's months: the card or a wallet.
+ */
+plan: PayWith | null, 
+/**
+ * What pays for extra credits.
+ */
+top_up: PayWith | null, };
+
+/**
  * What becomes of a routine that runs once, whose time `at`, in unix
  * milliseconds, passed and that never ran, tagged by its `kind`.
  */
@@ -1601,6 +1705,10 @@ plan_price: string,
  * The plan's weekly allowance: `5,000 credits`.
  */
 allowance: string, 
+/**
+ * The same, as the plan's: `5,000 subscription credits`.
+ */
+weekly: string, 
 /**
  * The least a top-up may be.
  */
@@ -1706,9 +1814,16 @@ proof: ProofView | null, };
 export type PayMethod = "card" | "comp" | "dev" | "invoice" | "wallet" | "other";
 
 /**
+ * What an account pays with, tagged by its `kind`: the card that Stripe
+ * keeps, or a connected wallet by its id, or, for extra credits alone, an
+ * invoice that any wallet pays.
+ */
+export type PayWith = { "kind": "card" } | { "kind": "wallet", id: number, } | { "kind": "invoice" };
+
+/**
  * What a payment is for.
  */
-export type PaymentPurpose = "plan" | "top_up";
+export type PaymentPurpose = "plan" | "top_up" | "card";
 
 /**
  * Where a payment is, tagged by its `kind`. Only the server's word marks
@@ -1720,7 +1835,11 @@ export type PaymentState = { "kind": "starting" } | { "kind": "ready", url: stri
  * `dismiss_payment` came before such a read: the UI says the
  * credit can't be checked now.
  */
-cant_check: boolean, } | { "kind": "paid", paid_until: number | null, } | { "kind": "failed", error: ErrorView, } | { "kind": "expired" };
+cant_check: boolean, } | { "kind": "paid", paid_until: number | null, } | { "kind": "failed", error: ErrorView, 
+/**
+ * Why, in `error`'s words, unless those only say that it failed.
+ */
+why: string | null, } | { "kind": "expired" };
 
 /**
  * A payment this device started: on Stripe's page, or by the connected
@@ -1743,7 +1862,11 @@ buys: string | null,
 /**
  * What it costs over Lightning, in sats, once the server says.
  */
-sats: number | null, state: PaymentState, };
+sats: number | null, state: PaymentState, 
+/**
+ * The wallet it charges, by name, if known.
+ */
+wallet: string | null, };
 
 /**
  * Months of the plan, in unix seconds.
@@ -1783,9 +1906,42 @@ zone: string, };
 export type PlanAction = "start" | "come_back" | "add_card" | "manage";
 
 /**
+ * A failed try to pay what a plan owes.
+ */
+export type PlanFailureView = { 
+/**
+ * When it failed, in unix seconds.
+ */
+at: number, 
+/**
+ * The name of the wallet that failed to pay, as it was then; none for
+ * the card.
+ */
+wallet: string | null, 
+/**
+ * What it tried to charge, in words: `$25`.
+ */
+price: string, 
+/**
+ * Why, as the wallet, Stripe or lexe.bot said, if they did.
+ */
+why: string | null, 
+/**
+ * When it is tried again by itself, in unix seconds; none if it isn't.
+ * `retry_plan` tries at once.
+ */
+next_attempt_at: number | null, };
+
+/**
  * A plan's renewal, as its card shows it, with `set_renewal`'s control.
  */
 export type PlanRenewal = "renews" | "ends";
+
+/**
+ * Where a plan stands, and what its user may do about it, tagged by its
+ * `kind`. Times are in unix seconds.
+ */
+export type PlanStanding = { "kind": "active", until: number, renews: boolean, free: boolean, breaks_at: number | null, } | { "kind": "due", due: DueView, } | { "kind": "ended", on: number, free: boolean, comeback: ComebackView, } | { "kind": "broken", on: number, } | { "kind": "unknown" };
 
 /**
  * Where a plan stands.
@@ -1814,13 +1970,13 @@ renewal: PlanRenewal | null,
  */
 method: PayMethod, 
 /**
- * While active, this week's allowance.
+ * While active, this week's subscription credits.
  */
 allowance: AllowanceView | null, 
 /**
  * While lapsed, what coming back costs.
  */
-comeback: ComebackView | null, };
+comeback: ComebackView | null, standing: PlanStanding, };
 
 /**
  * Stripe's page for the card and the renewal, tagged by its `kind`.
@@ -2434,9 +2590,14 @@ export type WalletKind = "lexe" | "nwc" | "other";
 export type WalletStanding = { "kind": "ready" } | { "kind": "retrying", why: string, at: number, } | { "kind": "revoked", why: string, } | { "kind": "expired" } | { "kind": "read_only" } | { "kind": "unknown" };
 
 /**
- * The account's connected wallet.
+ * A connected wallet.
  */
-export type WalletView = { kind: WalletKind, name: string, 
+export type WalletView = { 
+/**
+ * The server's id for it, never reused, by which intents name it. 0
+ * from an older server.
+ */
+id: number, kind: WalletKind, name: string, 
 /**
  * In unix seconds.
  */
@@ -2444,12 +2605,16 @@ connected_at: number,
 /**
  * When its connection expires, in unix seconds, if it does.
  */
-expires_at: number | null, standing: WalletStanding, };
+expires_at: number | null, standing: WalletStanding, 
+/**
+ * It can be charged: it is `ready` or `retrying`.
+ */
+pays: boolean, };
 
 /**
  * Why an account can spend nothing.
  */
-export type WhyOut = "no_plan" | "lapsed" | "broken" | "used_up" | "below_zero" | "unknown";
+export type WhyOut = "no_plan" | "lapsed" | "ended" | "broken" | "used_up" | "below_zero" | "unknown";
 
 /**
  * Where an IANA time zone is.

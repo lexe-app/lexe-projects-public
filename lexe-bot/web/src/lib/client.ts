@@ -80,7 +80,7 @@ export const FAKE_SCENARIOS: Record<FakeScenario, string> = {
   update_refused: "Signed in, where Work laptop refuses its update",
   plan_none: "Signed in, with no plan",
   plan_used_up: "Signed in, owing 1,234 credits past the week's allowance",
-  plan_lapsed: "Signed in, with the plan lapsed, two months owed",
+  plan_lapsed: "Signed in, with the plan ended, renewal off, two months owed",
   plan_cancelled: "Signed in, with the plan cancelled",
   plan_comped: "Signed in, with the plan given by Lexe",
   resume_refused: "Signed in, where resuming the plan's renewal is refused",
@@ -93,7 +93,7 @@ export const FAKE_SCENARIOS: Record<FakeScenario, string> = {
   computer_deleted_active: "Signed in, with no cloud computer, made when used",
   computer_new: "Signed in, with the cloud home on a new computer",
   wallet_connected: "Signed in, with a wallet that renews the plan",
-  wallet_retrying: "Signed in, with the wallet's renewal failed, tried again",
+  wallet_retrying: "Signed in, with the plan due, its wallet's try failed",
   wallet_revoked: "Signed in, with the wallet's connection revoked",
   wallet_expired: "Signed in, with the wallet's connection expired",
   connect_rejected: "Signed in, where each wallet refuses its connection",
@@ -132,6 +132,17 @@ export const FAKE_SCENARIOS: Record<FakeScenario, string> = {
     "Signed in, with a chat waiting at the agent's hand-over of its browser",
   browser_elsewhere:
     "Signed in, at a hand-over, with another device holding the browser",
+  methods_no_plan: "Signed in, with no plan, an Alby Hub and a Visa",
+  methods:
+    "Signed in, with the plan renewed by an Alby Hub, extra credits by a " +
+    "Coinos, and a Visa",
+  plan_extra_in_use: "Signed in, with this week's credits used up, on extra",
+  plan_renewal_off: "Signed in, with renewal off and the Coinos expired",
+  plan_due: "Signed in, with the plan due, the Alby Hub's try failed",
+  plan_due_card: "Signed in, with the plan due, the Visa declined",
+  plan_paused: "Signed in, with the plan due and paused past its grace",
+  plan_retry_fails: "Signed in, with the plan due, where each retry fails",
+  plan_ended: "Signed in, with the plan ended as renewal was off",
 };
 
 /** `?fake=<name>` named a scenario the fake doesn't have. */

@@ -167,7 +167,9 @@ describe("a wallet, on the fake", () => {
       expect.stringMatching(/^Reason: ./),
     ]);
     expect(offersConnect(credits())).toBe(true);
-    expect(disconnectNote(credits())).toBeNull();
+    // A wallet that can't pay leaves the plan's renewal on: disconnecting
+    // ends it.
+    expect(disconnectNote(credits())).not.toBeNull();
   });
 
   it("offers to connect an expired one again", {

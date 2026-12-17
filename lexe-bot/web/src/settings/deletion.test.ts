@@ -28,6 +28,13 @@ const plan = (change: Partial<PlanView> = {}): PlanView => ({
   method: "card",
   allowance: null,
   comeback: null,
+  standing: {
+    kind: "active",
+    until: DEC_4,
+    renews: true,
+    free: false,
+    breaks_at: null,
+  },
   ...change,
 });
 

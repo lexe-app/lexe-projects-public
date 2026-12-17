@@ -22,6 +22,7 @@ export function standing(credits: CreditsView | null): Standing {
     case "broken":
       return "start";
     case "lapsed":
+    case "ended":
       return "come_back";
     default:
       return "out";
@@ -41,6 +42,7 @@ export function outWords({ out_of_credit, why_out }: CreditsView) {
     case "broken":
       return "No plan";
     case "lapsed":
+    case "ended":
       return "Plan lapsed";
     case "used_up":
       return "Allowance used up";

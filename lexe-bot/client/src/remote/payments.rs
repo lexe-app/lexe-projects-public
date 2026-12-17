@@ -32,8 +32,9 @@ use futures_util::{
 };
 use lexe_bot_core::{
     api::{
-        BotErrorKind, Empty, PayMethod, Payment, PaymentState as WireState,
-        PortalResponse, Renewal, RenewalRequest, TopUpRequest,
+        BotErrorKind, Empty, PayMethod, PayMethods, Payment, PaymentPurpose,
+        PaymentState as WireState, PlanMethodRequest, PortalResponse, Renewal,
+        RenewalRequest, TopUpRequest,
     },
     ids::AccountNumber,
 };
@@ -114,9 +115,10 @@ impl Ctx {
             self.forget_top_up(top_up).await;
         }
         match asked {
-            Ok(payment) =>
+            Ok(Some(payment)) =>
                 self.follow_payment(n, payment.id, Some(payment), checks)
                     .await,
+            Ok(None) => (),
             Err(TaskError::Api(e))
                 if e.bot_kind() == Some(BotErrorKind::PaymentPending)
                     && let Some(id) = e.payment_id() =>
@@ -127,7 +129,8 @@ impl Ctx {
                 self.follow_payment(n, id, None, checks).await;
             }
             Err(TaskError::Api(e))
-                if e.bot_kind() == Some(BotErrorKind::CardSubscription) =>
+                if e.bot_kind() == Some(BotErrorKind::CardSubscription)
+                    && matches!(purchase, Purchase::Checkout(_)) =>
             {
                 self.update_account(|account| {
                     account.state.card_subscription(n);
@@ -142,32 +145,58 @@ impl Ctx {
                     account.state.show_payment(n, unconfirmed);
                 });
             }
-            Err(e) => self.payment_failed(n, e),
+            // A failed try at what the plan owes changes its failure.
+            Err(e) => {
+                self.payment_failed(n, e);
+                if purchase.for_plan() {
+                    self.refresh_credit();
+                }
+            }
         }
     }
 
     /// Asks for payment `n`, `purchase`, and again after each of
-    /// [`Self::ASK_AGAIN`] while a charge of the wallet goes unanswered.
+    /// [`Self::ASK_AGAIN`] while a charge of a wallet goes unanswered. A
+    /// retry of what the plan owes is asked again only once a read of the
+    /// account finds it still due: else it was paid, or nothing is due, and
+    /// this answers `None`.
     async fn ask(
         &self,
         n: u64,
         purchase: &Purchase,
-    ) -> Result<Payment, TaskError> {
+    ) -> Result<Option<Payment>, TaskError> {
         let by_wallet = purchase.method() == PayMethod::Wallet;
         let mut waits = Self::ASK_AGAIN.iter().filter(|_| by_wallet);
         loop {
-            self.update_account(|account| account.state.payment_asked(n));
+            let again =
+                self.update_account(|account| account.state.payment_asked(n));
             let asked = async {
+                if again == Some(true) && matches!(purchase, Purchase::Retry(_))
+                {
+                    self.read_bot_account().await?;
+                    let settled = self.update_account(|account| {
+                        account.state.retry_settled(n)
+                    });
+                    if settled.unwrap_or(true) {
+                        return Ok(None);
+                    }
+                }
                 let token = self.token().await?;
                 let payment = match purchase {
-                    Purchase::Plan(plan) =>
+                    Purchase::Checkout(plan) | Purchase::Plan(plan) =>
                         self.bot
                             .post("/plan/checkout", plan, Some(&token))
                             .await?,
                     Purchase::TopUp(top_up) =>
                         self.bot.post("/topups", top_up, Some(&token)).await?,
+                    Purchase::Card(card) =>
+                        self.bot.post("/card", card, Some(&token)).await?,
+                    Purchase::Retry(_) =>
+                        self.bot
+                            .post("/plan/retry", &Empty {}, Some(&token))
+                            .await?,
                 };
-                Ok::<Payment, TaskError>(payment)
+                Ok::<_, TaskError>(Some(payment))
             };
             match (asked.await, waits.next()) {
                 (Err(e), Some(wait)) if e.unanswered() =>
@@ -179,12 +208,8 @@ impl Ctx {
 
     /// Shows payment `n` failed, as `error` says.
     fn payment_failed(&self, n: u64, error: TaskError) {
-        let error = error.view();
-        self.update_account(|account| {
-            account
-                .state
-                .show_payment(n, PaymentState::Failed { error });
-        });
+        let failed = PaymentState::failed(error.view());
+        self.update_account(|account| account.state.show_payment(n, failed));
     }
 
     /// Keeps `top_up`, a charge of the wallet not yet answered, for this
@@ -264,6 +289,12 @@ impl Ctx {
                     None => return,
                     Some(true) => return self.read_credit_again().await,
                     Some(false) => shown = Some(payment.clone()),
+                }
+                // A failed try at what the plan owes changes its failure.
+                if payment.state == WireState::Failed
+                    && payment.purpose == PaymentPurpose::Plan
+                {
+                    self.refresh_credit();
                 }
             }
             if payment
@@ -416,7 +447,7 @@ impl Ctx {
         });
     }
 
-    /// Stops or resumes the plan's renewal, then reads the account again.
+    /// Stops or resumes the plan's renewal, a change.
     pub(super) async fn set_renewal(&self, renews: bool) {
         let set = async {
             let token = self.token().await?;
@@ -426,12 +457,35 @@ impl Ctx {
                 &body,
                 Some(&token),
             );
-            Ok::<_, TaskError>(set.await?)
+            set.await?;
+            Ok::<_, TaskError>(())
         };
-        if let Err(e) = set.await {
+        self.change_made(set.await).await;
+    }
+
+    /// Picks what pays for the plan, as `request` says, a change.
+    pub(super) async fn set_plan_method(&self, request: PlanMethodRequest) {
+        let set = async {
+            let token = self.token().await?;
+            let set = self.bot.put::<_, PayMethods>(
+                "/plan/method",
+                &request,
+                Some(&token),
+            );
+            set.await?;
+            Ok::<_, TaskError>(())
+        };
+        self.change_made(set.await).await;
+    }
+
+    /// Ends the change shown, as the server answered it, once the account
+    /// is read again: a refusal shows the server's words.
+    pub(super) async fn change_made(&self, made: Result<(), TaskError>) {
+        if let Err(e) = made {
             self.error(e);
         }
         let _ = self.read_bot_account().await;
+        self.update_account(|account| account.state.changing = None);
     }
 }
 

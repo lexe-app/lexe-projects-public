@@ -27,11 +27,13 @@ const TIME = /\d{1,2}:\d\d [AP]M/.source;
 
 function wallet(change: Partial<WalletView> = {}): WalletView {
   return {
+    id: 1,
     kind: "lexe",
     name: "Lexe",
     connected_at: NOV_2,
     expires_at: null,
     standing: { kind: "ready" },
+    pays: true,
     ...change,
   };
 }
@@ -47,16 +49,20 @@ function credits(change: Partial<CreditsView> = {}): CreditsView {
     why_out_message: null,
     plan: null,
     wallet: null,
+    methods: { card: null, wallets: [], plan: null, top_up: null },
     connect: null,
     can: {
       plan: "start",
       plan_by: ["card"],
       top_up_by: [],
       connect_wallet: true,
+      add_card: false,
+      invoice: false,
     },
     offer: {
       plan_price: "$25",
       allowance: "5,000 credits",
+      weekly: "5,000 subscription credits",
       top_up_min_cents: 1000,
       top_up_min: "$10",
       top_up_default_cents: 2500,
@@ -69,12 +75,14 @@ function credits(change: Partial<CreditsView> = {}): CreditsView {
     },
     payment: null,
     portal: null,
+    changing: null,
     ...change,
   };
 }
 
 function open(by: ConnectView["by"], link: string): ConnectView {
-  return { by, state: { kind: "open", link, expires_at: NOV_15 } };
+  const state = { kind: "open", link, expires_at: NOV_15 } as const;
+  return { by, state, replaces: null, wallet: null };
 }
 
 const APP_LINK = "nostr+walletauth://wallet.invalid?secret=1";
@@ -137,7 +145,8 @@ describe("a flow that connects a wallet", () => {
     "You won't have to approve each payment",
     "Nothing is charged when you approve",
   ];
-  const panelOf = (connect: ConnectView) => flowPanel(connect, credits().offer);
+  const panelOf = ({ by, state }: Pick<ConnectView, "by" | "state">) =>
+    flowPanel({ by, state, replaces: null, wallet: null }, credits().offer);
 
   it("says it's under way", () => {
     const by = { kind: "lexe" } as const;
@@ -392,6 +401,13 @@ describe("the connected wallet", () => {
       method: "wallet",
       allowance: null,
       comeback: null,
+      standing: {
+        kind: "active",
+        until: DEC_4,
+        renews: true,
+        free: false,
+        breaks_at: null,
+      },
     });
     expect(disconnectNote(credits({ plan: plan("wallet") }), now)).toBe(
       "The plan then ends on Dec 4 unless you pay another way.",

@@ -6,6 +6,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
         AccountDeletion,
         AccountView,
+        ActivePlanStanding,
         AsleepHomeState,
         CanView,
         CreditsUpdate,
@@ -21,6 +22,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         HomeSecretsView,
         HomeView,
         MemoryView,
+        MethodsView,
         NeedsCodePairingState,
         NextComputer,
         NoComputerHomeState,
@@ -113,6 +115,7 @@ CreditsView credits({
           paidUntil: dec4,
           renewsBy: renewsBy,
           method: PayMethod.card,
+          standing: ActivePlanStanding(until: dec4, renews: true, free: false),
         ),
   wallet: connected
       ? const WalletView(
@@ -120,6 +123,8 @@ CreditsView credits({
           name: "Lexe",
           connectedAt: 0,
           standing: ReadyWalletStanding(),
+          id: 1,
+          pays: true,
         )
       : null,
   can: const CanView(
@@ -127,6 +132,8 @@ CreditsView credits({
     planBy: [],
     topUpBy: [PayMethod.card],
     connectWallet: true,
+    addCard: false,
+    invoice: false,
   ),
   offer: const OfferView(
     planPrice: r"$25",
@@ -139,7 +146,9 @@ CreditsView credits({
     topUpMax: r"$1,000",
     lexeReadOnly: false,
     planFreeMonths: 0,
+    weekly: "5,000 subscription credits",
   ),
+  methods: MethodsView(wallets: []),
 );
 
 /// `t`'s account, with its deletion `deletion`.

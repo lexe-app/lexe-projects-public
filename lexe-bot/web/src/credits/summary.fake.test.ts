@@ -37,7 +37,7 @@ describe("the credit page, on the fake", () => {
     const summary = target.querySelector(".summary");
     expect([...summary!.children].map(words)).toEqual([
       "15,345 credits left",
-      "3,000 of this week's 5,000, and 12,345 added.",
+      "3,000 of this week's 5,000 subscription credits, and 12,345 extra.",
       worth,
     ]);
     // The added credits, in plain words, and Add credits, then the plan.
@@ -88,8 +88,8 @@ describe("the credit page, on the fake", () => {
     await until(() => expect(target.querySelector(".summary")).not.toBeNull());
     const summary = target.querySelector(".summary")!;
     expect([...summary.children].map(words)).toEqual([
-      "This week's allowance is used up. Add credits to go on now, or wait " +
-        "for it to reset.",
+      "This week's subscription credits are used up. Buy extra credits to " +
+        "go on now, or wait for them to reset.",
       worth,
     ]);
   });

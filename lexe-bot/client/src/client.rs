@@ -23,8 +23,8 @@ use futures_channel::{
 use futures_core::Stream;
 use lexe_bot_core::{
     api::{
-        self, NwcCompleteRequest, PlanCheckoutRequest, ReportRequest,
-        TopUpRequest,
+        self, MethodPick, NwcCompleteRequest, PlanCheckoutRequest,
+        PlanMethodRequest, ReportRequest, SaveCardRequest, TopUpRequest,
     },
     ids::{
         AccountNumber, BlobHash, ChatId, HomeId, ModelId, RoutineId, UploadId,
@@ -45,7 +45,7 @@ use crate::{
     account::{AccountState, Asking, Changed, Paying, Purchase},
     desktop_view::{DesktopAnswer, DesktopHost, DesktopStream, DesktopView},
     files::{Call, FileRangeView, FileWrittenView},
-    intent::{Intent, Secret},
+    intent::{ConnectHow, Intent, Secret},
     keys::Keys,
     live_view::LiveView,
     picture::Kind,
@@ -54,11 +54,12 @@ use crate::{
     view::{
         AccountDeletion, AccountView, ApprovalMode, AttachmentView, Block,
         ChatExportView, ChatSummary, ChatView, CodeTask, ConnectBy,
-        ConnectState, CreditHistoryView, CreditsView, EmailChange, ErrorKind,
-        ErrorView, HomeView, LinkView, ModelView, NwcWallet, PayMethod,
-        PaymentState, PictureView, PortalView, RecoveryChange, RenewalView,
-        RoutineView, ScheduleView, SearchView, SendMode, SessionStep,
-        SessionTask, SessionView, SettingsView, SignupPolicy,
+        ConnectState, CreditHistoryView, CreditsChange, CreditsView,
+        EmailChange, ErrorKind, ErrorView, HomeView, LinkView, ModelView,
+        NwcWallet, PayMethod, PayWith, PaymentState, PictureView, PortalView,
+        RecoveryChange, RenewalView, RoutineView, ScheduleView, SearchView,
+        SendMode, SessionStep, SessionTask, SessionView, SettingsView,
+        SignupPolicy,
     },
 };
 
@@ -127,15 +128,22 @@ pub(crate) enum Effect {
     ForgetTopUp(TopUpRequest),
     /// Asks for the Customer Portal's page.
     Portal,
-    /// Stops or resumes the plan's renewal.
+    /// Stops or resumes the plan's renewal, a change.
     SetRenewal {
         renews: bool,
     },
+    /// Picks what pays for the plan, a change.
+    SetPlanMethod(PlanMethodRequest),
+    /// Removes the wallet whose id is `id`, a change.
+    RemoveWallet {
+        id: i64,
+    },
     /// Starts flow `n`, which connects a wallet by NWC, picked as `nwc`, or
-    /// else by LexeConnect, and reads it until it ends.
+    /// else by LexeConnect, as `to` says, and reads it until it ends.
     Connect {
         n: u64,
         nwc: Option<api::NwcWallet>,
+        to: ConnectTo,
     },
     /// Completes flow `n`, the server's `flow_id`, with the approval its
     /// wallet's page returned, then reads it until it ends.
@@ -150,8 +158,10 @@ pub(crate) enum Effect {
         n: u64,
         uri: Secret,
         wallet: Option<api::NwcWallet>,
+        to: ConnectTo,
     },
-    /// Disconnects the wallet.
+    /// Disconnects the wallet that a request naming none means.
+    // TODO(ai): Remove once both UIs use `remove_wallet`.
     Disconnect,
     /// Reads what the computer of flow `n` asks, from its link's `secret`.
     OpenAttach {
@@ -258,6 +268,27 @@ pub(crate) enum Effect {
         host: DesktopHost,
         answer: DesktopAnswer<DesktopStream>,
     },
+}
+
+/// What a flow connects a wallet as.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub(crate) enum ConnectTo {
+    /// The wallet that a request naming none means, which it replaces, by
+    /// the routes before several wallets.
+    // TODO(ai): Remove once both UIs use `connect_wallet`.
+    Default,
+    /// A new wallet, or the one it `replaces`, connected again.
+    Wallets { replaces: Option<i64> },
+}
+
+impl ConnectTo {
+    /// The wallet it connects again, if it names one.
+    pub fn replaces(self) -> Option<i64> {
+        match self {
+            Self::Default => None,
+            Self::Wallets { replaces } => replaces,
+        }
+    }
 }
 
 /// A file to attach to a message.
@@ -1697,6 +1728,65 @@ impl Account {
                 return Ok(state.start_payment(None, method)),
             Intent::TopUp { cents, method } =>
                 return Ok(state.start_payment(Some(cents), method)),
+            Intent::PayPlan { by } => {
+                let refusal = state.pay_plan_refusal(by);
+                let (method, wallet) = by.wire();
+                let plan = PlanCheckoutRequest { method, wallet };
+                return Ok(state.start_purchase(Purchase::Plan(plan), refusal));
+            }
+            Intent::BuyCredits { cents, by } => {
+                let refusal = state.buy_credits_refusal(cents, by);
+                let (method, wallet) = by.wire();
+                let top_up = TopUpRequest {
+                    cents,
+                    method,
+                    idempotency_key: (method == api::PayMethod::Wallet)
+                        .then(helpers::idempotency_key),
+                    wallet,
+                };
+                let purchase = Purchase::TopUp(top_up);
+                return Ok(state.start_purchase(purchase, refusal));
+            }
+            Intent::SetPlanMethod { by } => {
+                let refusal = state.plan_method_refusal(by);
+                let card_saved = state
+                    .credits
+                    .as_ref()
+                    .is_some_and(|credits| credits.methods.card.is_some());
+                // A card none is saved for is saved by a payment.
+                if by == PayWith::Card && !card_saved {
+                    let card = SaveCardRequest { for_plan: true };
+                    let purchase = Purchase::Card(card);
+                    return Ok(state.start_purchase(purchase, refusal));
+                }
+                if let Some(error) = refusal {
+                    return Err(error);
+                }
+                let (method, wallet) = by.wire();
+                let request = PlanMethodRequest { method, wallet };
+                let change = CreditsChange::PlanMethod;
+                let effect = Effect::SetPlanMethod(request);
+                return Ok(state.start_change(change, effect));
+            }
+            Intent::RetryPlan => {
+                let refusal = state.retry_plan_refusal();
+                let pick = state
+                    .credits
+                    .as_ref()
+                    .and_then(|credits| credits.methods.plan)
+                    .unwrap_or(MethodPick {
+                        method: api::PayMethod::Card,
+                        wallet: None,
+                    });
+                let purchase = Purchase::Retry(pick);
+                return Ok(state.start_purchase(purchase, refusal));
+            }
+            Intent::AddCard => {
+                let refusal = state.add_card_refusal();
+                let card = SaveCardRequest { for_plan: false };
+                let purchase = Purchase::Card(card);
+                return Ok(state.start_purchase(purchase, refusal));
+            }
             Intent::OpenPortal => {
                 if state.portal == Some(PortalView::Starting) {
                     return Ok(Vec::new());
@@ -1704,18 +1794,28 @@ impl Account {
                 state.portal = Some(PortalView::Starting);
                 return Ok(vec![Effect::Portal]);
             }
-            Intent::SetRenewal { renews } =>
-                return Ok(vec![Effect::SetRenewal { renews }]),
+            Intent::SetRenewal { renews } => {
+                let change = CreditsChange::Renewal { renews };
+                let effect = Effect::SetRenewal { renews };
+                return Ok(state.start_change(change, effect));
+            }
             Intent::CheckPayment => return Ok(state.check_payment()),
             Intent::DismissPayment => return Ok(state.dismiss_payment()),
-            Intent::ConnectLexe => return Ok(state.connect(None)),
+            Intent::ConnectLexe =>
+                return Ok(state.connect(None, ConnectTo::Default)),
             Intent::ConnectNwc { wallet } =>
-                return Ok(state.connect(Some(wallet))),
-            Intent::PasteWallet { uri, wallet } => {
-                let by = ConnectBy::Pasted;
-                let n = state.start_connect(by, None, ConnectState::Starting);
-                let wallet = wallet.map(helpers::nwc_wallet);
-                return Ok(vec![Effect::PasteWallet { n, uri, wallet }]);
+                return Ok(state.connect(Some(wallet), ConnectTo::Default)),
+            Intent::PasteWallet { uri, wallet } =>
+                return Ok(state.paste_wallet(uri, wallet, ConnectTo::Default)),
+            Intent::ConnectWallet { how, replaces } => {
+                let to = ConnectTo::Wallets { replaces };
+                return Ok(match how {
+                    ConnectHow::Lexe => state.connect(None, to),
+                    ConnectHow::Nwc { wallet } =>
+                        state.connect(Some(wallet), to),
+                    ConnectHow::Pasted { uri, wallet } =>
+                        state.paste_wallet(uri, wallet, to),
+                });
             }
             Intent::WalletReturned { query } =>
                 return Ok(state.wallet_returned(&query)),
@@ -1724,6 +1824,11 @@ impl Account {
                 return Ok(Vec::new());
             }
             Intent::DisconnectWallet => return Ok(vec![Effect::Disconnect]),
+            Intent::RemoveWallet { id } => {
+                let change = CreditsChange::RemoveWallet { id };
+                let effect = Effect::RemoveWallet { id };
+                return Ok(state.start_change(change, effect));
+            }
             Intent::OpenAttach { link } => return Ok(state.open_attach(&link)),
             Intent::ApproveAttach => return state.approve_attach(),
             Intent::CancelAttach => {
@@ -2022,23 +2127,17 @@ impl Account {
 
 impl AccountState {
     /// Starts a payment by `method`, for the plan or a `top_up` of cents,
-    /// unless one is under way. One the server would refuse fails here. A
-    /// charge of the wallet for a top-up gets the idempotency key that each
-    /// of its asks carries, so that the server charges it once.
+    /// unless one is under way. One the server would refuse fails here.
+    // TODO(ai): Remove once both UIs use `pay_plan` and `buy_credits`.
     fn start_payment(
         &mut self,
         top_up: Option<i64>,
         method: PayMethod,
     ) -> Vec<Effect> {
-        if self.paying.as_ref().is_some_and(Paying::under_way) {
-            return Vec::new();
-        }
-        self.payments += 1;
-        let n = self.payments;
         let refusal = self.payment_refusal(top_up, method);
         let method = helpers::wire_pay_method(method);
         let purchase = match top_up {
-            None => Purchase::Plan(PlanCheckoutRequest {
+            None => Purchase::Checkout(PlanCheckoutRequest {
                 method,
                 wallet: None,
             }),
@@ -2050,8 +2149,25 @@ impl AccountState {
                 wallet: None,
             }),
         };
+        self.start_purchase(purchase, refusal)
+    }
+
+    /// Starts payment `purchase`, unless one is under way, or shows it
+    /// failed as `refusal` says, if the server would refuse it. A charge of
+    /// a wallet for a top-up has the idempotency key that each of its asks
+    /// carries, so that the server charges it once.
+    fn start_purchase(
+        &mut self,
+        purchase: Purchase,
+        refusal: Option<ErrorView>,
+    ) -> Vec<Effect> {
+        if self.paying.as_ref().is_some_and(Paying::under_way) {
+            return Vec::new();
+        }
+        self.payments += 1;
+        let n = self.payments;
         let (state, effects) = match refusal {
-            Some(error) => (PaymentState::Failed { error }, Vec::new()),
+            Some(error) => (PaymentState::failed(error), Vec::new()),
             None => {
                 let purchase = purchase.clone();
                 (PaymentState::Starting, vec![Effect::Pay { n, purchase }])
@@ -2063,8 +2179,23 @@ impl AccountState {
             payment: None,
             state,
             read_since: false,
+            asked: false,
         });
         effects
+    }
+
+    /// Shows `change`, and asks for it by `effect`, unless another is
+    /// shown.
+    fn start_change(
+        &mut self,
+        change: CreditsChange,
+        effect: Effect,
+    ) -> Vec<Effect> {
+        if self.changing.is_some() {
+            return Vec::new();
+        }
+        self.changing = Some(change);
+        vec![effect]
     }
 
     /// Asks for an unconfirmed payment again, as it was asked, or else reads
@@ -2104,17 +2235,37 @@ impl AccountState {
     }
 
     /// Starts a flow that connects a wallet by NWC, picked as `nwc`, or
-    /// else by LexeConnect.
-    fn connect(&mut self, nwc: Option<NwcWallet>) -> Vec<Effect> {
+    /// else by LexeConnect, as `to` says.
+    fn connect(
+        &mut self,
+        nwc: Option<NwcWallet>,
+        to: ConnectTo,
+    ) -> Vec<Effect> {
         let by = match nwc {
             Some(wallet) => ConnectBy::Nwc {
                 wallet: Some(wallet),
             },
             None => ConnectBy::Lexe,
         };
-        let n = self.start_connect(by, None, ConnectState::Starting);
+        let starting = ConnectState::Starting;
+        let n = self.start_connect(by, to, None, starting);
         let nwc = nwc.map(helpers::nwc_wallet);
-        vec![Effect::Connect { n, nwc }]
+        vec![Effect::Connect { n, nwc, to }]
+    }
+
+    /// Connects the wallet whose connection string the user pasted, `uri`,
+    /// from `wallet` if they said, as `to` says.
+    fn paste_wallet(
+        &mut self,
+        uri: Secret,
+        wallet: Option<NwcWallet>,
+        to: ConnectTo,
+    ) -> Vec<Effect> {
+        let by = ConnectBy::Pasted;
+        let starting = ConnectState::Starting;
+        let n = self.start_connect(by, to, None, starting);
+        let wallet = wallet.map(helpers::nwc_wallet);
+        vec![Effect::PasteWallet { n, uri, wallet, to }]
     }
 
     /// Completes the flow that an NWC wallet's page returned to, with
@@ -2122,16 +2273,16 @@ impl AccountState {
     /// which replaces it.
     fn wallet_returned(&mut self, query: &str) -> Vec<Effect> {
         let (flow_id, approval) = helpers::nwc_approval(query);
-        let by = match &self.connecting {
+        let (by, to) = match &self.connecting {
             Some(c) if flow_id.is_some() && c.flow_id == flow_id =>
-                c.by.clone(),
-            _ => ConnectBy::Nwc { wallet: None },
+                (c.by.clone(), c.to),
+            _ => (ConnectBy::Nwc { wallet: None }, ConnectTo::Default),
         };
         match (flow_id, approval) {
             (Some(flow_id), Some(approval)) => {
                 let completing = ConnectState::Completing;
                 let flow = Some(flow_id.clone());
-                let n = self.start_connect(by, flow, completing);
+                let n = self.start_connect(by, to, flow, completing);
                 vec![Effect::CompleteConnect {
                     n,
                     flow_id,
@@ -2142,7 +2293,7 @@ impl AccountState {
                 let error = "The wallet's page gave no approval. Try again.";
                 let error = ErrorView::new(ErrorKind::Other, error);
                 let failed = ConnectState::Failed { error };
-                self.start_connect(by, flow_id, failed);
+                self.start_connect(by, to, flow_id, failed);
                 Vec::new()
             }
         }

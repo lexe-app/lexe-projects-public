@@ -23,16 +23,20 @@ function credits(
     why_out_message: null,
     plan,
     wallet: null,
+    methods: { card: null, wallets: [], plan: null, top_up: null },
     connect: null,
     can: {
       plan: can,
       plan_by,
       top_up_by: plan?.state === "active" ? ["card"] : [],
       connect_wallet: false,
+      add_card: false,
+      invoice: false,
     },
     offer: {
       plan_price: "$25",
       allowance: "5,000 credits",
+      weekly: "5,000 subscription credits",
       top_up_min_cents: 1000,
       top_up_min: "$10",
       top_up_default_cents: 2500,
@@ -45,6 +49,7 @@ function credits(
     },
     payment: null,
     portal: null,
+    changing: null,
   };
 }
 
@@ -58,6 +63,13 @@ function plan(change: Partial<PlanView>): PlanView {
     method: "card",
     allowance: null,
     comeback: null,
+    standing: {
+      kind: "active",
+      until: DEC_4,
+      renews: true,
+      free: false,
+      breaks_at: null,
+    },
     ...change,
   };
 }
@@ -351,7 +363,7 @@ describe("allowanceLine", () => {
     vi.stubGlobal("navigator", { language: "vi" });
     const resets_at = new Date(2026, 10, 20, 17).getTime() / 1000;
     const allowance = {
-      size: "5,000 credits",
+      size: "5,000",
       left: "3,000",
       percent_used: 40,
       used_up: false,

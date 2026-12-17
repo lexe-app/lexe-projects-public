@@ -185,6 +185,13 @@ describe("a plan Lexe gave", () => {
     method,
     allowance: null,
     comeback: null,
+    standing: {
+      kind: "active",
+      until: JAN_5,
+      renews: true,
+      free: method === "comp",
+      breaks_at: null,
+    },
   });
   const chat: ChatSummary = {
     id: "c",

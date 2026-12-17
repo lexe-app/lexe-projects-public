@@ -36,16 +36,20 @@ function credits(change: Partial<CreditsView> = {}): CreditsView {
     why_out_message: null,
     plan: null,
     wallet: null,
+    methods: { card: null, wallets: [], plan: null, top_up: null },
     connect: null,
     can: {
       plan: "start",
       plan_by: ["card"],
       top_up_by: [],
       connect_wallet: true,
+      add_card: false,
+      invoice: false,
     },
     offer: {
       plan_price: "$25",
       allowance: "5,000 credits",
+      weekly: "5,000 subscription credits",
       top_up_min_cents: 1000,
       top_up_min: "$10",
       top_up_default_cents: 2500,
@@ -58,20 +62,23 @@ function credits(change: Partial<CreditsView> = {}): CreditsView {
     },
     payment: null,
     portal: null,
+    changing: null,
     ...change,
   };
 }
 
 const wallet = (standing: WalletView["standing"]): WalletView => ({
+  id: 1,
   kind: "lexe",
   name: "My Lexe wallet",
   connected_at: DEC_4,
   expires_at: null,
   standing,
+  pays: standing.kind === "ready" || standing.kind === "retrying",
 });
 
 const flow = (by: ConnectView["by"], state: ConnectView["state"]) =>
-  credits({ connect: { by, state } });
+  credits({ connect: { by, state, replaces: null, wallet: null } });
 
 describe("the wallet card", () => {
   let open: ReturnType<typeof vi.fn>;
@@ -384,6 +391,13 @@ describe("the wallet card", () => {
       method: "wallet",
       allowance: null,
       comeback: null,
+      standing: {
+        kind: "active",
+        until: DEC_4,
+        renews: true,
+        free: false,
+        breaks_at: null,
+      },
     } as const;
     const { text, click } = render(WalletCard, {
       credits: credits({ wallet: wallet({ kind: "ready" }), plan }),

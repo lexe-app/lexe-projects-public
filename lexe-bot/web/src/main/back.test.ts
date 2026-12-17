@@ -37,6 +37,7 @@ const paying = (method: PayMethod, state: PaymentState) => ({
     buys: null,
     sats: null,
     state,
+    wallet: null,
   },
 });
 

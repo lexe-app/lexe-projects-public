@@ -15,6 +15,7 @@ import {
 const offer: OfferView = {
   plan_price: "$25",
   allowance: "5,000 credits",
+  weekly: "5,000 subscription credits",
   top_up_min_cents: 1000,
   top_up_min: "$10",
   top_up_default_cents: 2500,

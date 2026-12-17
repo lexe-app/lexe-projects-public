@@ -3,6 +3,7 @@
 
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
+        ActivePlanStanding,
         AllowanceDrawnFrom,
         AllowanceView,
         BothDrawnFrom,
@@ -33,6 +34,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         Intent,
         InvoicePaymentState,
         LiveSyncState,
+        MethodsView,
         ModelPriceView,
         ModelView,
         ModelsUpdate,
@@ -153,6 +155,7 @@ const offer = OfferView(
   topUpMax: r"$500",
   lexeReadOnly: false,
   planFreeMonths: 0,
+  weekly: "5,000 subscription credits",
 );
 
 /// An active plan's terms, from [offer].
@@ -197,10 +200,13 @@ CreditsView credits({
         topUpBy ??
         (plan?.state == PlanState.active ? const [PayMethod.card] : const []),
     connectWallet: false,
+    addCard: false,
+    invoice: false,
   ),
   offer: offerView,
   payment: payment,
   portal: portal,
+  methods: MethodsView(wallets: []),
 );
 
 /// A plan, which renews while something renews it, unless `renewal` says.
@@ -221,6 +227,11 @@ PlanView plan(
   method: method,
   allowance: allowance,
   comeback: comeback,
+  standing: ActivePlanStanding(
+    until: paidUntil ?? dec4,
+    renews: true,
+    free: false,
+  ),
 );
 
 /// Expects `credits`' plan block, as of [now], to say `lines`, and its
@@ -411,6 +422,7 @@ void main() {
         topUpMax: offer.topUpMax,
         lexeReadOnly: offer.lexeReadOnly,
         planFreeMonths: free,
+        weekly: "5,000 subscription credits",
       );
       const two = " Your first two months for the price of one.";
       final start = credits(can: PlanAction.start, offerView: offering(1));
@@ -661,8 +673,8 @@ void main() {
   group("the credit page's first lines, by the account's state", () {
     final resets = secs(DateTime(2026, 11, 16, 9));
     const usedUp =
-        "This week's allowance is used up. Add credits to go on now, or wait "
-        "for it to reset.";
+        "This week's subscription credits are used up. Buy extra credits to go "
+        "on now, or wait for them to reset.";
     const noPlan = "lexe.bot needs its plan to run. Start it to go on.";
 
     // The core's words for each state, as its tests have them, and what the
@@ -673,18 +685,24 @@ void main() {
         state: "a fresh week",
         why: null,
         spendable: "5,000 credits",
-        from: "5,000 of this week's 5,000, and 0 added.",
+        from: "5,000 of this week's 5,000 subscription credits, and 0 extra.",
         allowance: (left: "5,000", usedUp: false, over: null),
-        top: ["5,000 credits left", "5,000 of this week's 5,000, and 0 added."],
+        top: [
+          "5,000 credits left",
+          "5,000 of this week's 5,000 subscription credits, and 0 extra.",
+        ],
         line: "5,000 of 5,000 credits left · resets ",
       ),
       (
         state: "a week part used",
         why: null,
         spendable: "3,515 credits",
-        from: "3,515 of this week's 5,000, and 0 added.",
+        from: "3,515 of this week's 5,000 subscription credits, and 0 extra.",
         allowance: (left: "3,515", usedUp: false, over: null),
-        top: ["3,515 credits left", "3,515 of this week's 5,000, and 0 added."],
+        top: [
+          "3,515 credits left",
+          "3,515 of this week's 5,000 subscription credits, and 0 extra.",
+        ],
         line: "3,515 of 5,000 credits left · resets ",
       ),
       (
@@ -709,11 +727,12 @@ void main() {
         state: "owing past it, with credits added",
         why: null,
         spendable: "7,999 credits",
-        from: "None of this week's 5,000, and 10,000 added, less 2,001 owed.",
+        from:
+            "None of this week's 5,000 subscription credits, and 10,000 extra, less 2,001 owed.",
         allowance: (left: "0", usedUp: true, over: "2,001 credits"),
         top: [
           "7,999 credits left",
-          "None of this week's 5,000, and 10,000 added, less 2,001 owed.",
+          "None of this week's 5,000 subscription credits, and 10,000 extra, less 2,001 owed.",
         ],
         line: "Over by 2,001 credits, paid first from the next allowance · ",
       ),
@@ -748,7 +767,7 @@ void main() {
           return;
         }
         final shown = AllowanceView(
-          size: "5,000 credits",
+          size: "5,000",
           left: allowance.left,
           percentUsed: allowance.usedUp ? 100 : 0,
           usedUp: allowance.usedUp,
@@ -785,7 +804,7 @@ void main() {
         "and what each charge is", (tester) async {
       final resets = secs(DateTime(2026, 11, 16, 9));
       final allowance = AllowanceView(
-        size: "5,000 credits",
+        size: "5,000",
         left: "3,515",
         percentUsed: 29,
         usedUp: false,
@@ -795,7 +814,8 @@ void main() {
         tester,
         credits(
           spendable: "3,515 credits",
-          spendableFrom: "3,515 of this week's 5,000, and 0 added.",
+          spendableFrom:
+              "3,515 of this week's 5,000 subscription credits, and 0 extra.",
           plan: plan(PlanState.active, allowance: allowance),
         ),
       );
@@ -831,7 +851,7 @@ void main() {
       // Top to bottom in this order.
       final said = [
         "3,515 credits left",
-        "3,515 of this week's 5,000, and 0 added.",
+        "3,515 of this week's 5,000 subscription credits, and 0 extra.",
         worth,
         "ADDED CREDITS",
         "PLAN",
@@ -852,8 +872,8 @@ void main() {
 
     testWidgets("says why nothing is left in its place", (tester) async {
       const usedUp =
-          "This week's allowance is used up. Add credits to go on now, or "
-          "wait for it to reset.";
+          "This week's subscription credits are used up. Buy extra credits to "
+          "go on now, or wait for them to reset.";
       await openPage(
         tester,
         credits(
@@ -936,7 +956,7 @@ void main() {
         (said.left, said.from),
         (
           "15,345 credits left",
-          "3,000 of this week's 5,000, and 12,345 added.",
+          "3,000 of this week's 5,000 subscription credits, and 12,345 extra.",
         ),
       );
     });
@@ -1084,6 +1104,7 @@ void main() {
           topUpMax: offer.topUpMax,
           lexeReadOnly: false,
           planFreeMonths: 0,
+          weekly: "5,000 subscription credits",
         ),
       );
       expect([2500, 2550, 5].map(start), ["25", "25.50", "0.05"]);
@@ -1369,9 +1390,13 @@ void main() {
         "signed_in": (null, "15,345 credits"),
         "plan_none": (r"^lexe\.bot needs its plan to run", "No plan"),
         "plan_lapsed": (r"^The plan has lapsed", "Plan lapsed"),
-        "plan_used_up": (r"^This week's allowance", "Allowance used up"),
+        "plan_used_up": (
+          r"^This week's subscription credits are used up",
+          "Allowance used up",
+        ),
         "no_credit": (
-          r"^Your credit is 420 credits below zero\. Add credits to go on\.$",
+          r"^Your balance is 420 credits below zero\. "
+              r"Buy extra credits to go on\.$",
           "Credit below zero",
         ),
       };
@@ -1598,7 +1623,7 @@ void main() {
       final state = store.credits.value!.payment!.state;
       expect(
         (state as FailedPaymentState).error.message,
-        r"A top-up is from $10 to $1,000.",
+        r"You can buy from $10 to $1,000 at once.",
       );
     });
 

@@ -16,6 +16,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         ErrorKind,
         ErrorView,
         FailedSessionView,
+        MethodsView,
         OpenElsewhereSessionView,
         PayMethod,
         PaymentPurpose,
@@ -216,6 +217,7 @@ CreditsView bare(TestStore t) {
     outOfCredit: true,
     can: credits.can,
     offer: credits.offer,
+    methods: const MethodsView(wallets: []),
   );
 }
 
@@ -228,6 +230,7 @@ CreditsView unconfirmed(TestStore t, {required bool cantCheck}) {
     spendable: credits.spendable,
     outOfCredit: credits.outOfCredit,
     plan: credits.plan,
+    methods: credits.methods,
     can: credits.can,
     offer: credits.offer,
     payment: PaymentView(

@@ -26,6 +26,13 @@ const comped: PlanView = {
   method: "comp",
   allowance: null,
   comeback: null,
+  standing: {
+    kind: "active",
+    until: DEC_4,
+    renews: true,
+    free: true,
+    breaks_at: null,
+  },
 };
 
 /** Noon UTC on `day` of `month` (10 for November) of 2026, in unix ms. */

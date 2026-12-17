@@ -386,6 +386,8 @@ mixin _PaysOnStripe<T extends StatefulWidget> on State<T> {
       PaymentView(purpose: PaymentPurpose.plan, :final method) =>
         PlanCheckoutIntent(method: method),
       PaymentView(purpose: PaymentPurpose.topUp) => this.lastTopUp,
+      // A card saved alone, which this app never asks.
+      PaymentView(purpose: PaymentPurpose.card) => null,
       null => const OpenPortalIntent(),
     };
     return _PaymentPanel(

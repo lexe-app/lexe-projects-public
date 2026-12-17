@@ -30,6 +30,13 @@ const active: PlanView = {
   method: "card",
   allowance: null,
   comeback: null,
+  standing: {
+    kind: "active",
+    until: DEC_4,
+    renews: true,
+    free: false,
+    breaks_at: null,
+  },
 };
 
 function credits(
@@ -46,17 +53,21 @@ function credits(
     why_out_message: null,
     plan,
     wallet: null,
+    methods: { card: null, wallets: [], plan: null, top_up: null },
     connect: null,
     can: {
       plan: "manage",
       plan_by: [],
       top_up_by: [],
       connect_wallet: true,
+      add_card: false,
+      invoice: false,
       ...can,
     },
     offer: {
       plan_price: "$25",
       allowance: "5,000 credits",
+      weekly: "5,000 subscription credits",
       top_up_min_cents: 1000,
       top_up_min: "$10",
       top_up_default_cents: 2500,
@@ -69,6 +80,7 @@ function credits(
     },
     payment: null,
     portal: null,
+    changing: null,
   };
 }
 

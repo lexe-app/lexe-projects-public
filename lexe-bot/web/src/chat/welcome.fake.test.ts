@@ -134,8 +134,8 @@ describe("a new chat's page, on the fake", () => {
     const { page, control, cloud } = await start("plan_used_up");
     expect(words(page().querySelector("h2"))).toBe("What should we do?");
     expect(words(page().querySelector(".welcome p"))).toBe(
-      "This week's allowance is used up. Add credits to go on now, or " +
-        "wait for it to reset. See your credit",
+      "This week's subscription credits are used up. Buy extra credits to " +
+        "go on now, or wait for them to reset. See your credit",
     );
     expect(control("See your credit")?.getAttribute("href")).toBe("/credits");
     expect(page().querySelector("textarea")).not.toBeNull();
@@ -207,8 +207,8 @@ describe("a new chat's page, on the fake", () => {
     const usedUp = {
       label: "Allowance used up",
       detail:
-        "This week's allowance is used up. Add credits to go on now, or " +
-        "wait for it to reset.",
+        "This week's subscription credits are used up. Buy extra credits " +
+        "to go on now, or wait for them to reset.",
     };
     expect(waitsForCredit(cloud!, views.credits)).toEqual(usedUp);
 

@@ -68,7 +68,7 @@ String creditLine(CreditsView credits) {
 /// reason this version doesn't know.
 String? whyOutWords(WhyOut? why) => switch (why) {
   WhyOut.noPlan || WhyOut.broken => "No plan",
-  WhyOut.lapsed => "Plan lapsed",
+  WhyOut.lapsed || WhyOut.ended => "Plan lapsed",
   WhyOut.usedUp => "Allowance used up",
   WhyOut.belowZero => "Credit below zero",
   WhyOut.unknown || null => null,
@@ -80,7 +80,8 @@ String? whyOutWords(WhyOut? why) => switch (why) {
 PlanAction? planWanted(CreditsView? credits) => switch (credits) {
   CreditsView(outOfCredit: true, whyOut: WhyOut.noPlan || WhyOut.broken) =>
     PlanAction.start,
-  CreditsView(outOfCredit: true, whyOut: WhyOut.lapsed) => PlanAction.comeBack,
+  CreditsView(outOfCredit: true, whyOut: WhyOut.lapsed || WhyOut.ended) =>
+    PlanAction.comeBack,
   _ => null,
 };
 
@@ -394,7 +395,7 @@ String allowanceLine(AllowanceView allowance, {DateTime? now}) {
   }
   return allowance.usedUp
       ? "Used up · resets $reset"
-      : "${allowance.left} of ${allowance.size} left · resets $reset";
+      : "${allowance.left} of ${allowance.size} credits left · resets $reset";
 }
 
 // --- Top-ups --- //
@@ -678,10 +679,11 @@ String onWebLine(
   OfferView offer, {
   required bool linked,
 }) => switch ((purpose, linked)) {
-  (PaymentPurpose.plan, true) =>
+  (PaymentPurpose.plan || PaymentPurpose.card, true) =>
     "The plan is ${offer.planPrice} a month on the web.",
   (PaymentPurpose.topUp, true) => "Buy credits on the web.",
-  (PaymentPurpose.plan, false) => "The plan can't be bought in this app.",
+  (PaymentPurpose.plan || PaymentPurpose.card, false) =>
+    "The plan can't be bought in this app.",
   (PaymentPurpose.topUp, false) => "Credits can't be bought in this app.",
 };
 

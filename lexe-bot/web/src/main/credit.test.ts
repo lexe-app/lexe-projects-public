@@ -7,7 +7,7 @@ describe("out of credit on the fake", () => {
   beforeEach(() => vi.resetModules());
 
   const BELOW_ZERO =
-    "Your credit is 420 credits below zero. Add credits to go on.";
+    "Your balance is 420 credits below zero. Buy extra credits to go on.";
 
   const until = (check: () => void) =>
     vi.waitFor(check, { timeout: 15_000, interval: 20 });

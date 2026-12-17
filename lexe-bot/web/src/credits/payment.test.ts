@@ -26,6 +26,7 @@ function payment(change: Partial<PaymentView> = {}): PaymentView {
     buys: "25,000 credits",
     sats: null,
     state: { kind: "charging" },
+    wallet: null,
     ...change,
   };
 }

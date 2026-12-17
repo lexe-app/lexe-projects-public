@@ -23,18 +23,19 @@ use lexe_bot_core::{
         BotErrorKind, ConnectFlow, ConnectStarted, ConnectState as FlowState,
         CreditEntry, CreditKind as CreditEntryKind, CreditsResponse,
         DeleteAccountRequest, DeletedDesktop, EmailRequest, ErrorData,
-        ErrorResponse, FlowResponse, HomeConfig, HomeStatus,
+        ErrorResponse, FlowResponse, HomeConfig, HomeStatus, LexeStartRequest,
         LinkPurpose as WireLinkPurpose, LinkRequest, LinkResponse, LiveStart,
         LogEntry, LoginCodeRequest, LoginFinishRequest, LoginFinishResponse,
-        LoginStartRequest, LoginStartResponse, MailedCode, NwcCompleteRequest,
-        NwcPasteRequest, NwcStartRequest, NwcWallet as WireNwcWallet, Offer,
-        PasswordProof, PasswordResponse, PayMethod as WirePayMethod, Payment,
-        PaymentPurpose, PaymentState as WireState, Period, PlacedDesktop,
-        PlanCheckoutRequest, PlanState, PlanStatus, PortalResponse,
-        PurgeRequest, PurgeResponse, PutDesktopRequest, PutHomeRequest,
-        RELAY_WAITING, ReadResponse, RecoverStartRequest, RecoverStartResponse,
-        RecoveryPair, RemoveEmailRequest, Renewal, RenewalRequest,
-        ReportRequest, ResetResponse, ResetStartRequest, SealedRecord,
+        LoginStartRequest, LoginStartResponse, MailedCode, MethodPick,
+        NwcCompleteRequest, NwcPasteRequest, NwcStartRequest,
+        NwcWallet as WireNwcWallet, Offer, PasswordProof, PasswordResponse,
+        PayMethod as WirePayMethod, PayMethods, Payment, PaymentPurpose,
+        PaymentState as WireState, Period, PlacedDesktop, PlanCheckoutRequest,
+        PlanMethodRequest, PlanState, PlanStatus, PortalResponse, PurgeRequest,
+        PurgeResponse, PutDesktopRequest, PutHomeRequest, RELAY_WAITING,
+        ReadResponse, RecoverStartRequest, RecoverStartResponse, RecoveryPair,
+        RemoveEmailRequest, Renewal, RenewalRequest, ReportRequest,
+        ResetResponse, ResetStartRequest, SaveCardRequest, SealedRecord,
         SetEmailRequest, SetPasswordRequest, SetRecoveryRequest, SignedPayload,
         SignedRequest, SignupCodeRequest, SignupResponse, TokenMessage,
         TopUpRequest, WaitlistJoinRequest, WakeResponse, WakeTimings,
@@ -159,6 +160,7 @@ mod first_sync;
 mod halted;
 mod home_keys;
 mod live_view;
+mod methods;
 mod opened;
 mod passwords;
 mod quiet;
@@ -377,7 +379,13 @@ struct Servers {
     /// balance. A wake or a turn is refused at or below zero.
     spendable_micro: Option<i64>,
     plan: Option<PlanStatus>,
+    /// The wallet a request naming none means, for a client before several
+    /// wallets.
     wallet: Option<WalletStatus>,
+    /// The card, the wallets and the picks; the wallets are numbered from
+    /// `wallet_ids` on.
+    methods: PayMethods,
+    wallet_ids: i64,
     /// The flows that connect a wallet, by id, and how many started, which
     /// numbers them from 1.
     flows: BTreeMap<String, FakeFlow>,
@@ -394,6 +402,9 @@ struct Servers {
     disconnects: u32,
     /// The account's payments, the first numbered 1.
     payments: Vec<Payment>,
+    /// Each request of the routes that pay, or that change the plan or
+    /// the methods: its path and its body, in order.
+    paid: Vec<(String, Value)>,
     /// How long a checkout's page stays open, in seconds, if not an hour,
     /// and an invoice, if not 10 minutes.
     page_secs: Option<u64>,
@@ -523,6 +534,9 @@ struct Epochs {
 /// A flow that connects a wallet: by NWC, in `nwc`, or else by LexeConnect.
 struct FakeFlow {
     nwc: Option<WireNwcWallet>,
+    /// Started at the routes of several wallets, connecting again the one it
+    /// `replaces`, if any.
+    wallets: Option<Option<i64>>,
     flow: ConnectFlow,
     /// How many times it was read, and the approvals its page returned.
     reads: u32,
@@ -665,6 +679,11 @@ impl Servers {
         {
             return self.blob(request.method, bearer, hash, body);
         }
+        let pays = ["/v1/plan/", "/v1/topups", "/v1/card", "/v1/wallets/"];
+        if pays.iter().any(|route| path.starts_with(route)) {
+            let sent = serde_json::from_slice(&body).unwrap_or(Value::Null);
+            self.paid.push((path.to_owned(), sent));
+        }
         let answer = match (request.method, path.split('?').next().unwrap()) {
             // Before `gone`, as lexe.bot ends a token without asking whose
             // it is.
@@ -708,13 +727,31 @@ impl Servers {
             (Method::Post, "/v1/plan/portal") => self.portal(bearer),
             (Method::Put, "/v1/plan/renewal") =>
                 self.set_renewal(bearer, &body),
+            (Method::Put, "/v1/plan/method") =>
+                self.set_plan_method(bearer, &body),
+            (Method::Post, "/v1/plan/retry") => self.retry_plan(bearer, now),
+            (Method::Post, "/v1/card") => self.save_card(bearer, &body, now),
             (Method::Post, "/v1/wallet/lexe/start") =>
-                self.start_flow(bearer, None),
+                self.start_flow(bearer, None, None),
             (Method::Post, "/v1/wallet/nwc/start") =>
-                parse::<NwcStartRequest>(&body)
-                    .and_then(|start| self.start_flow(bearer, Some(start))),
+                parse::<NwcStartRequest>(&body).and_then(|start| {
+                    self.start_flow(bearer, Some(start.wallet), None)
+                }),
             (Method::Post, "/v1/wallet/nwc") =>
-                self.paste_wallet(bearer, &body),
+                self.paste_wallet(bearer, &body, false),
+            (Method::Post, "/v1/wallets/lexe/start") =>
+                parse::<LexeStartRequest>(&body).and_then(|start| {
+                    self.start_flow(bearer, None, Some(start.replaces))
+                }),
+            (Method::Post, "/v1/wallets/nwc/start") =>
+                parse::<NwcStartRequest>(&body).and_then(|start| {
+                    let replaces = Some(start.replaces);
+                    self.start_flow(bearer, Some(start.wallet), replaces)
+                }),
+            (Method::Post, "/v1/wallets/nwc") =>
+                self.paste_wallet(bearer, &body, true),
+            (Method::Delete, path) if path.starts_with("/v1/wallets/") =>
+                self.remove_wallet(bearer, path),
             (Method::Post, path)
                 if path.starts_with("/v1/wallet/nwc/flows/") =>
                 self.complete_flow(bearer, path, &body),
@@ -1536,7 +1573,7 @@ impl Servers {
             offer: OFFER.clone(),
             homes: homes.collect(),
             wallet: self.wallet.clone(),
-            methods: Default::default(),
+            methods: self.methods.clone(),
             connect: vec![WireProvider::Google, WireProvider::Microsoft],
         }))
     }
@@ -1926,7 +1963,7 @@ impl Servers {
             plan: self.plan.clone(),
             offer: OFFER.clone(),
             wallet: self.wallet.clone(),
-            methods: Default::default(),
+            methods: self.methods.clone(),
             entries: self.credit_history[start..end].to_vec(),
             next: (end < len).then(|| format!("after {end} /?&=")),
         }))
@@ -1945,10 +1982,11 @@ impl Servers {
         now: u64,
     ) -> Answer {
         let account = bot_account(bearer)?;
-        let (method, cents, key) = match purpose {
+        let (method, cents, key, wallet) = match purpose {
             PaymentPurpose::TopUp => {
                 let top_up = parse::<TopUpRequest>(body)?;
-                (top_up.method, top_up.cents, top_up.idempotency_key)
+                let key = top_up.idempotency_key;
+                (top_up.method, top_up.cents, key, top_up.wallet)
             }
             _ => {
                 let plan = parse::<PlanCheckoutRequest>(body)?;
@@ -1958,8 +1996,20 @@ impl Servers {
                     let kind = BotErrorKind::CardSubscription;
                     return Err(refused(409, kind, error));
                 }
-                (plan.method, OFFER.plan_cents, None)
+                (plan.method, OFFER.plan_cents, None, plan.wallet)
             }
+        };
+        // The wallet it charges: the one named, else the one a request
+        // naming none means.
+        let wallet = match (method, wallet) {
+            (WirePayMethod::Wallet, Some(id)) => {
+                let wallets = self.methods.wallets.iter();
+                let mut named = wallets.filter(|wallet| wallet.id == id);
+                let gone = || refused(404, BotErrorKind::NotFound, "No wallet");
+                Some(named.next().ok_or_else(gone)?.clone())
+            }
+            (WirePayMethod::Wallet, None) => self.wallet.clone(),
+            _ => None,
         };
         let key = key.map(|key| (account, key));
         if let Some(id) = key.as_ref().and_then(|key| self.top_up_keys.get(key))
@@ -2004,7 +2054,7 @@ impl Servers {
             },
             period: None,
             failure: failed.then(|| "The wallet has too little".to_owned()),
-            wallet: None,
+            wallet: wallet.map(|wallet| wallet.name),
         });
         self.charges += u32::from(method == WirePayMethod::Wallet);
         if let Some(key) = key {
@@ -2131,18 +2181,20 @@ impl Servers {
         Ok(json!(self.renewal()))
     }
 
-    /// Starts a flow that connects a wallet, by NWC as `start` asks, or else
-    /// by LexeConnect, which waits until [`Servers::grant`] or its page's
-    /// approval. Its link resolves to nothing: `.invalid` never does.
+    /// Starts a flow that connects a wallet, by NWC as `nwc`, or else by
+    /// LexeConnect, which waits until [`Servers::grant`] or its page's
+    /// approval: at the routes of several `wallets`, connecting again the
+    /// one it replaces, if set, else at those before. Its link resolves to
+    /// nothing: `.invalid` never does.
     fn start_flow(
         &mut self,
         bearer: Option<Bearer>,
-        start: Option<NwcStartRequest>,
+        nwc: Option<WireNwcWallet>,
+        wallets: Option<Option<i64>>,
     ) -> Answer {
         bot_account(bearer)?;
         self.started_flows += 1;
         let flow_id = format!("flow-{}", self.started_flows);
-        let nwc = start.map(|start| start.wallet);
         let link = match nwc {
             None => format!("https://connect.invalid/lexe/{flow_id}"),
             Some(WireNwcWallet::Alby | WireNwcWallet::Coinos) =>
@@ -2151,6 +2203,7 @@ impl Servers {
         };
         let flow = FakeFlow {
             nwc,
+            wallets,
             flow: ConnectFlow {
                 state: FlowState::Pending,
                 detail: None,
@@ -2202,24 +2255,152 @@ impl Servers {
     fn grant(&mut self, id: &str) {
         let flow = self.flows.get_mut(id).unwrap();
         flow.flow.state = FlowState::Granted;
-        self.wallet = Some(match flow.nwc {
+        let (nwc, wallets) = (flow.nwc, flow.wallets);
+        let wallet = match nwc {
             Some(_) => connected_wallet(WireWalletKind::Nwc, "Alby Hub"),
             None => connected_wallet(WireWalletKind::Lexe, "Lexe"),
-        });
+        };
+        match wallets {
+            Some(replaces) => {
+                self.connect_wallet(wallet, replaces);
+            }
+            None => self.wallet = Some(wallet),
+        }
     }
 
     /// Connects the wallet a pasted connection string names, unless told to
-    /// refuse it, with words that don't echo it.
-    fn paste_wallet(&mut self, bearer: Option<Bearer>, body: &[u8]) -> Answer {
+    /// refuse it, with words that don't echo it: among several `wallets`,
+    /// or else as the one a request naming none means.
+    fn paste_wallet(
+        &mut self,
+        bearer: Option<Bearer>,
+        body: &[u8],
+        wallets: bool,
+    ) -> Answer {
         bot_account(bearer)?;
         let pasted = parse::<NwcPasteRequest>(body)?;
+        let replaces = pasted.replaces;
         self.pasted.push(pasted);
         if let Some(why) = self.refuse_paste.take() {
             return Err(refused(400, BotErrorKind::Rejection, &why));
         }
         let wallet = connected_wallet(WireWalletKind::Nwc, "Alby Hub");
-        self.wallet = Some(wallet.clone());
+        let wallet = match wallets {
+            true => self.connect_wallet(wallet, replaces),
+            false => {
+                self.wallet = Some(wallet.clone());
+                wallet
+            }
+        };
         Ok(json!(wallet))
+    }
+
+    /// Connects `wallet` among the account's as the server does: in the
+    /// place of the one it `replaces`, if that is still there, else as a new
+    /// one, with an id never used, connected after the others.
+    fn connect_wallet(
+        &mut self,
+        wallet: WalletStatus,
+        replaces: Option<i64>,
+    ) -> WalletStatus {
+        let wallets = &mut self.methods.wallets;
+        let ids = wallets.iter().map(|wallet| wallet.id);
+        self.wallet_ids = ids.fold(self.wallet_ids, i64::max);
+        let id = match replaces.filter(|id| wallets.iter().any(|w| w.id == *id))
+        {
+            Some(id) => id,
+            None => {
+                self.wallet_ids += 1;
+                self.wallet_ids
+            }
+        };
+        let wallet = WalletStatus {
+            id,
+            connected_at: 1_800_000_000,
+            ..wallet
+        };
+        match wallets.iter_mut().find(|wallet| wallet.id == id) {
+            Some(replaced) => *replaced = wallet.clone(),
+            None => wallets.push(wallet.clone()),
+        }
+        wallet
+    }
+
+    /// Removes the wallet `path` names, and the picks that name it.
+    fn remove_wallet(&mut self, bearer: Option<Bearer>, path: &str) -> Answer {
+        bot_account(bearer)?;
+        let id = path
+            .trim_start_matches("/v1/wallets/")
+            .parse::<i64>()
+            .unwrap();
+        let methods = &mut self.methods;
+        let before = methods.wallets.len();
+        methods.wallets.retain(|wallet| wallet.id != id);
+        if methods.wallets.len() == before {
+            return Err(refused(404, BotErrorKind::NotFound, "No wallet"));
+        }
+        for pick in [&mut methods.plan, &mut methods.topup] {
+            if pick.is_some_and(|pick| pick.wallet == Some(id)) {
+                *pick = None;
+            }
+        }
+        Ok(json!({}))
+    }
+
+    /// Picks what pays for the plan, as the request says.
+    fn set_plan_method(
+        &mut self,
+        bearer: Option<Bearer>,
+        body: &[u8],
+    ) -> Answer {
+        bot_account(bearer)?;
+        let request = parse::<PlanMethodRequest>(body)?;
+        self.methods.plan = Some(MethodPick {
+            method: request.method,
+            wallet: request.wallet,
+        });
+        Ok(json!(self.methods))
+    }
+
+    /// Tries at once to pay what the plan owes, by the method picked for
+    /// it, as a checkout of it does.
+    fn retry_plan(&mut self, bearer: Option<Bearer>, now: u64) -> Answer {
+        let pick = self.methods.plan.unwrap();
+        let checkout = PlanCheckoutRequest {
+            method: pick.method,
+            wallet: pick.wallet,
+        };
+        let body = serde_json::to_vec(&checkout).unwrap();
+        self.start_payment(bearer, PaymentPurpose::Plan, &body, now)
+    }
+
+    /// Starts a card's page that saves a card alone: a payment for the
+    /// plan of no months.
+    fn save_card(
+        &mut self,
+        bearer: Option<Bearer>,
+        body: &[u8],
+        now: u64,
+    ) -> Answer {
+        bot_account(bearer)?;
+        parse::<SaveCardRequest>(body)?;
+        let id = self.payments.len() as i64 + 1;
+        self.payments.push(Payment {
+            id,
+            purpose: PaymentPurpose::Plan,
+            method: WirePayMethod::Card,
+            state: WireState::Pending,
+            periods: 0,
+            cents: 0,
+            sats: None,
+            checkout_url: Some(format!("https://checkout.invalid/pay/{id}")),
+            invoice: None,
+            expires_at: Some(now + self.page_secs.unwrap_or(60 * 60)),
+            period: None,
+            failure: None,
+            wallet: None,
+        });
+        Ok(json!(self.payments[id as usize - 1]))
     }
 
     fn disconnect_wallet(&mut self, bearer: Option<Bearer>) -> Answer {
@@ -3709,7 +3890,8 @@ impl Platform for TestPlatform {
                 return Err(PlatformError::Network("Lost".to_owned()));
             }
             let pays = url.ends_with("/v1/topups")
-                || url.ends_with("/v1/plan/checkout");
+                || url.ends_with("/v1/plan/checkout")
+                || url.ends_with("/v1/plan/retry");
             if pays && servers.lose_payment_answers > 0 {
                 servers.lose_payment_answers -= 1;
                 return Err(PlatformError::Network("Lost".to_owned()));
@@ -5669,9 +5851,7 @@ fn told(watch: &Watch, message: &str) -> bool {
 async fn takes_an_unknown_code_by_its_status() {
     let words = ErrorView::new(ErrorKind::Other, "Its words");
     let unconfirmed = PaymentState::Unconfirmed { cant_check: false };
-    let failed = PaymentState::Failed {
-        error: words.clone(),
-    };
+    let failed = PaymentState::failed(words.clone());
     for (status, asks, shown) in [(409, 1, failed), (503, 3, unconfirmed)] {
         let plan = Some(active_plan(true));
         let (client, platform, mut watch) = signed_up_with_wallet(plan).await;
@@ -7042,7 +7222,7 @@ fn active_plan(card_saved: bool) -> PlanStatus {
 /// A wallet that pays, connected as `kind` and named `name`.
 fn connected_wallet(kind: WireWalletKind, name: &str) -> WalletStatus {
     WalletStatus {
-        id: 0,
+        id: 1,
         kind,
         name: name.to_owned(),
         connected_at: 1_799_000_000,
@@ -8289,7 +8469,7 @@ async fn shows_the_connected_wallet() {
             ..active_plan(true)
         });
         servers.wallet = Some(WalletStatus {
-            id: 0,
+            id: 1,
             kind: WireWalletKind::Nwc,
             name: "Alby Hub".to_owned(),
             connected_at: 1_799_000_000,
@@ -8304,11 +8484,13 @@ async fn shows_the_connected_wallet() {
     };
     watch.until("the wallet", |w| wallet(w).is_some()).await;
     let shown = WalletView {
+        id: 1,
         kind: WalletKind::Nwc,
         name: "Alby Hub".to_owned(),
         connected_at: 1_799_000_000,
         expires_at: Some(1_830_536_000),
         standing: WalletStanding::Ready,
+        pays: true,
     };
     assert_eq!(wallet(&watch), Some(shown));
     let renews_by = |w: &Watch| w.credits.as_ref()?.plan.as_ref()?.renews_by;
@@ -9327,7 +9509,7 @@ async fn sends_a_card_subscription_to_the_portal() {
         .until("refused", |w| {
             matches!(
                 payment(w),
-                Some(PaymentState::Failed { error }) if error.message == words
+                Some(PaymentState::Failed { error, .. }) if error.message == words
             )
         })
         .await;
@@ -9411,7 +9593,7 @@ async fn refuses_a_top_up_it_cant_send() {
         move |w: &Watch| {
             matches!(
                 payment(w),
-                Some(PaymentState::Failed { error }) if error.message == message
+                Some(PaymentState::Failed { error, .. }) if error.message == message
             )
         }
     };
@@ -9420,7 +9602,7 @@ async fn refuses_a_top_up_it_cant_send() {
         method: PayMethod::Card,
     });
     watch
-        .until("no plan", failed("A top-up needs an active plan."))
+        .until("no plan", failed("Extra credits need an active plan."))
         .await;
 
     // Back from paying for the plan elsewhere, a check reads the account.
@@ -9440,7 +9622,10 @@ async fn refuses_a_top_up_it_cant_send() {
             method: PayMethod::Card,
         });
         watch
-            .until("out of range", failed("A top-up is from $10 to $1,000."))
+            .until(
+                "out of range",
+                failed("You can buy from $10 to $1,000 at once."),
+            )
             .await;
     }
     assert!(platform.servers().payments.is_empty());
@@ -9738,7 +9923,7 @@ async fn shows_a_refused_charge() {
         .until("failed", |w| {
             matches!(
                 payment(w),
-                Some(PaymentState::Failed { error })
+                Some(PaymentState::Failed { error, .. })
                     if error.message == "The wallet has too little"
             )
         })
@@ -9871,7 +10056,7 @@ async fn refuses_a_fourth_unpaid_invoice() {
         .until("refused", |w| {
             matches!(
                 payment(w),
-                Some(PaymentState::Failed { error })
+                Some(PaymentState::Failed { error, .. })
                     if error.message.starts_with("Three invoices are unpaid")
             )
         })
@@ -9961,11 +10146,12 @@ async fn wakes_once_the_plan_is_paid() {
                 home: laptop.to_string(),
             });
         }
-        let lapsed = |w: &Watch| {
+        // Lapsed with renewal off, it ended.
+        let ended = |w: &Watch| {
             let credits = w.credits.as_ref();
-            credits.is_some_and(|c| c.why_out == Some(WhyOut::Lapsed))
+            credits.is_some_and(|c| c.why_out == Some(WhyOut::Ended))
         };
-        watch.until("lapsed", lapsed).await;
+        watch.until("ended", ended).await;
 
         for _ in 0..3 {
             client.dispatch(Intent::Focus { chat: None });

@@ -4,6 +4,7 @@
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
         AccountView,
+        ActivePlanStanding,
         Block,
         CanView,
         ChatUpdate,
@@ -22,6 +23,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         HomeState,
         HomesUpdate,
         LexeConnectBy,
+        MethodsView,
         NextComputer,
         NoComputerHomeState,
         NoCreditTurnOutcome,
@@ -86,6 +88,7 @@ const offer = OfferView(
   topUpMax: r"$500",
   lexeReadOnly: false,
   planFreeMonths: 0,
+  weekly: "5,000 subscription credits",
 );
 
 /// A Lexe wallet, connected and ready.
@@ -94,6 +97,8 @@ const lexeWallet = WalletView(
   name: "My Lexe wallet",
   connectedAt: 1794700800,
   standing: ReadyWalletStanding(),
+  id: 1,
+  pays: true,
 );
 
 /// An account out of credit for `why`, which may connect a wallet if
@@ -124,12 +129,22 @@ CreditsView out(
         paidUntil: 1795000000,
         breaksAt: 1793000000,
       ),
+      standing: ActivePlanStanding(
+        until: 1790000000,
+        renews: true,
+        free: false,
+      ),
     ),
     WhyOut.usedUp => const PlanView(
       name: "lexe.bot",
       state: PlanState.active,
       paidUntil: 1795000000,
       method: PayMethod.card,
+      standing: ActivePlanStanding(
+        until: 1795000000,
+        renews: true,
+        free: false,
+      ),
     ),
     _ => null,
   },
@@ -149,8 +164,11 @@ CreditsView out(
     },
     topUpBy: why == WhyOut.usedUp ? const [PayMethod.card] : const [],
     connectWallet: wallets,
+    addCard: false,
+    invoice: false,
   ),
   offer: offer,
+  methods: MethodsView(wallets: []),
 );
 
 /// The app on a phone, signed in with `credits`, or none read yet.

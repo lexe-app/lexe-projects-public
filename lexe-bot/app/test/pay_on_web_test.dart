@@ -7,11 +7,13 @@ import 'dart:async' show Completer;
 
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
+        ActivePlanStanding,
         AllowanceView,
         CanView,
         CreditsUpdate,
         CreditsView,
         ExpiredWalletStanding,
+        MethodsView,
         OfferView,
         PayMethod,
         PaymentPurpose,
@@ -74,6 +76,7 @@ const offer = OfferView(
   topUpMax: r"$1,000",
   lexeReadOnly: false,
   planFreeMonths: 0,
+  weekly: "5,000 subscription credits",
 );
 
 const planOnWeb = r"The plan is $25.00 a month on the web.";
@@ -102,26 +105,32 @@ CreditsView active({
     renewal: renewal,
     method: PayMethod.card,
     allowance: const AllowanceView(
-      size: "5,000 credits",
+      size: "5,000",
       left: "3,000",
       percentUsed: 40,
       usedUp: false,
       resetsAt: 1794700800,
     ),
+    standing: ActivePlanStanding(until: 1795046400, renews: true, free: false),
   ),
   wallet: WalletView(
     kind: WalletKind.lexe,
     name: "My Lexe wallet",
     connectedAt: 1794700800,
     standing: standing,
+    id: 1,
+    pays: true,
   ),
   can: const CanView(
     plan: PlanAction.manage,
     planBy: [PayMethod.wallet],
     topUpBy: [PayMethod.card],
     connectWallet: true,
+    addCard: false,
+    invoice: false,
   ),
   offer: offer,
+  methods: MethodsView(wallets: []),
 );
 
 /// No plan, to start by card or wallet, with wallets on.
@@ -137,8 +146,11 @@ const noPlan = CreditsView(
     planBy: [PayMethod.card, PayMethod.wallet],
     topUpBy: [],
     connectWallet: true,
+    addCard: false,
+    invoice: false,
   ),
   offer: offer,
+  methods: MethodsView(wallets: []),
 );
 
 /// The credit page over `credits`, tall enough to build all of it, with
@@ -241,7 +253,9 @@ void main() {
           topUpMax: offer.topUpMax,
           lexeReadOnly: offer.lexeReadOnly,
           planFreeMonths: 1,
+          weekly: "5,000 subscription credits",
         ),
+        methods: MethodsView(wallets: []),
       );
       await openPage(tester, free);
       expect(find.text(r"$25.00 a month", findRichText: true), findsOneWidget);
@@ -534,11 +548,13 @@ void statesNoCallToPay(TargetPlatformVariant variant) {
     inStore(tester, "USA");
     final today = DateTime.now();
     final ends = DateTime(today.year, today.month, today.day + 3, 12);
+    final until = ends.millisecondsSinceEpoch ~/ 1000;
     final plan = PlanView(
       name: "lexe.bot",
       state: PlanState.active,
-      paidUntil: ends.millisecondsSinceEpoch ~/ 1000,
+      paidUntil: until,
       method: PayMethod.comp,
+      standing: ActivePlanStanding(until: until, renews: false, free: true),
     );
     final credits = CreditsView(
       balanceMicro: 0,
@@ -551,8 +567,11 @@ void statesNoCallToPay(TargetPlatformVariant variant) {
         planBy: [PayMethod.card],
         topUpBy: [],
         connectWallet: false,
+        addCard: true,
+        invoice: false,
       ),
       offer: offer,
+      methods: const MethodsView(wallets: []),
     );
     await pumpApp(tester, credits: credits);
     expect(

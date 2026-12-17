@@ -4,7 +4,7 @@
 use lexe_bot_core::{
     api::{
         Account as BotAccount, CreditsQuery, CreditsResponse, Offer,
-        PlanStatus, WalletStatus,
+        PayMethods, PlanStatus, WalletStatus,
     },
     ids::AccountNumber,
 };
@@ -153,6 +153,9 @@ pub(super) struct KeptCredit {
     pub plan: Option<PlanStatus>,
     pub offer: Offer,
     pub wallet: Option<WalletStatus>,
+    /// None in one kept by a version before several methods.
+    #[serde(default)]
+    pub methods: PayMethods,
 }
 
 impl KeptCredit {
@@ -164,6 +167,7 @@ impl KeptCredit {
             plan: credits.plan,
             offer: credits.offer,
             wallet: credits.wallet,
+            methods: credits.methods,
         }
     }
 }
@@ -176,6 +180,7 @@ impl From<KeptCredit> for Credits {
             plan: kept.plan,
             offer: kept.offer,
             wallet: kept.wallet,
+            methods: kept.methods,
             card_subscription: false,
         }
     }

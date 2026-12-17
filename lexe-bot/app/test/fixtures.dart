@@ -8,6 +8,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
         AboutView,
         AccountView,
+        ActivePlanStanding,
         AllowanceView,
         AsleepHomeState,
         AssistantBlockContent,
@@ -37,6 +38,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         Intent,
         LiveSyncState,
         MemoryView,
+        MethodsView,
         NeedsCodePairingState,
         OfferView,
         ParagraphMdBlock,
@@ -195,11 +197,16 @@ class TestStore {
             renewal: PlanRenewal.renews,
             method: PayMethod.card,
             allowance: AllowanceView(
-              size: "5,000 credits",
+              size: "5,000",
               left: "3,000",
               percentUsed: 40,
               usedUp: false,
               resetsAt: 1794700800,
+            ),
+            standing: ActivePlanStanding(
+              until: 1795046400,
+              renews: true,
+              free: false,
             ),
           ),
           can: CanView(
@@ -207,6 +214,8 @@ class TestStore {
             planBy: [],
             topUpBy: [PayMethod.card],
             connectWallet: true,
+            addCard: false,
+            invoice: false,
           ),
           offer: OfferView(
             planPrice: "\$25",
@@ -219,7 +228,9 @@ class TestStore {
             topUpMax: "\$1,000",
             lexeReadOnly: false,
             planFreeMonths: 0,
+            weekly: "5,000 subscription credits",
           ),
+          methods: MethodsView(wallets: []),
         ),
       ),
     );

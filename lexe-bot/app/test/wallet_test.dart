@@ -6,6 +6,7 @@ import 'dart:math' show max;
 
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
+        ActivePlanStanding,
         CanView,
         CompletingConnectState,
         ConnectBy,
@@ -25,6 +26,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         FailedConnectState,
         Intent,
         LexeConnectBy,
+        MethodsView,
         NwcConnectBy,
         NwcWallet,
         OfferView,
@@ -88,6 +90,7 @@ OfferView offer({bool lexeReadOnly = false}) => OfferView(
   topUpMax: r"$1,000",
   lexeReadOnly: lexeReadOnly,
   planFreeMonths: 0,
+  weekly: "5,000 subscription credits",
 );
 
 /// Dec 4, 2026, at noon in the local zone, in unix seconds.
@@ -111,6 +114,11 @@ CreditsView credits({
     paidUntil: paidUntil ?? dec4,
     renewsBy: renewsBy,
     method: PayMethod.card,
+    standing: ActivePlanStanding(
+      until: paidUntil ?? dec4,
+      renews: true,
+      free: false,
+    ),
   ),
   wallet: wallet,
   connect: connect,
@@ -119,8 +127,11 @@ CreditsView credits({
     planBy: const [],
     topUpBy: const [PayMethod.card],
     connectWallet: on,
+    addCard: false,
+    invoice: false,
   ),
   offer: offer(lexeReadOnly: lexeReadOnly),
+  methods: MethodsView(wallets: []),
 );
 
 WalletView wallet(
@@ -134,6 +145,8 @@ WalletView wallet(
   connectedAt: secs(DateTime(2026, 11, 12, 9, 14)),
   expiresAt: expiresAt,
   standing: standing,
+  id: 1,
+  pays: false,
 );
 
 ConnectView flow(ConnectState state, [ConnectBy by = const LexeConnectBy()]) =>

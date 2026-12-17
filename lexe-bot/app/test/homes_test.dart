@@ -19,6 +19,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         HomeUpdate,
         HomeView,
         MemoryView,
+        MethodsView,
         NeedsCodePairingState,
         NextComputer,
         NoComputerHomeState,
@@ -213,6 +214,7 @@ void main() {
       plan: read.plan,
       can: read.can,
       offer: read.offer,
+      methods: MethodsView(wallets: []),
     );
     const deleted = NoComputerHomeState(
       deletedAt: 1_700_000_000,

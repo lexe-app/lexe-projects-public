@@ -37,7 +37,8 @@ describe("top-ups on the fake", () => {
     await until(() =>
       expect(views.credits?.payment?.state).toEqual({
         kind: "failed",
-        error: { kind: "other", message: "A top-up needs an active plan." },
+        error: { kind: "other", message: "Extra credits need an active plan." },
+        why: "Extra credits need an active plan.",
       }),
     );
   });

@@ -11,10 +11,14 @@ describe("out of credit on the fake", () => {
     ["signed_in", null, "15,345 credits"],
     ["plan_none", /^lexe\.bot needs its plan to run/, "No plan"],
     ["plan_lapsed", /^The plan has lapsed/, "Plan lapsed"],
-    ["plan_used_up", /^This week's allowance is used up/, "Allowance used up"],
+    [
+      "plan_used_up",
+      /^This week's subscription credits are used up/,
+      "Allowance used up",
+    ],
     [
       "no_credit",
-      /^Your credit is 420 credits below zero\. Add credits to go on\.$/,
+      /^Your balance is 420 credits below zero\. Buy extra credits to go on\.$/,
       "Credit below zero",
     ],
   ];
