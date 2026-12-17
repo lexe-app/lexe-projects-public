@@ -41,6 +41,19 @@ describe("adding a computer, on the fake", () => {
     await shows("This page reloaded, so open the link again.");
   });
 
+  it("says what adding and pairing are before the steps", async () => {
+    const { shows, text } = await startApp("signed_in", "/add");
+    await shows("On the computer, run:");
+    const said = text().replace(/\s+/g, " ");
+    expect(said).toContain("Adding a computer links it to your account");
+    expect(said).toContain(
+      "Pairing lets one of your devices use that computer",
+    );
+    expect(said.indexOf("Pairing lets")).toBeLessThan(
+      said.indexOf("On the computer, run:"),
+    );
+  });
+
   it("shows the steps, and ends a pasted link that isn't one", async () => {
     const { shows, fill, submit, text } = await startApp("signed_in", "/add");
     await shows("On the computer, run:");

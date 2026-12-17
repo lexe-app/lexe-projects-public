@@ -1,5 +1,5 @@
-// "Add a computer": the steps, then each state of the flow as the core
-// shows it, and the intents its controls send.
+// "Add a computer": what it says first, the steps, then each state of the
+// flow as the core shows it, and the intents its controls send.
 
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
@@ -48,6 +48,10 @@ SessionUpdate attaching(AttachState attach) => SessionUpdate(
 
 void main() {
   testWidgets("shows the steps, then what the computer asks", (tester) async {
+    // Tall enough for the whole page, as a list builds only what shows.
+    tester.view.physicalSize = const Size(800, 1200);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
     final test = TestStore()..signIn();
     void show(AttachState attach) => test.apply(attaching(attach));
     await tester.pumpWidget(
@@ -56,6 +60,10 @@ void main() {
         home: AddComputerPage(store: test.store),
       ),
     );
+
+    // What the two words mean, before the steps.
+    expect(find.textContaining("Adding a computer links it"), findsOneWidget);
+    expect(find.textContaining("Pairing lets one of your"), findsOneWidget);
 
     // The fake's installer stands in as staging's.
     expect(find.text("1. On the computer, run:"), findsOneWidget);
@@ -75,6 +83,7 @@ void main() {
 
     show(const AskingAttachState(name: "Studio desktop"));
     await tester.pump();
+    expect(find.textContaining("Pairing lets one of your"), findsNothing);
     expect(find.text("Add this computer to your account?"), findsOneWidget);
     expect(find.text("Studio desktop"), findsOneWidget);
     await tester.tap(find.text("Add this computer"));

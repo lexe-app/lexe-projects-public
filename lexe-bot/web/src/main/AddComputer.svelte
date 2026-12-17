@@ -9,7 +9,8 @@ import { addLink, openAddLink } from "./addLink.svelte";
 
 /**
  * Adds a computer to the account by the link that `lexebot login` shows on
- * it: how to get the link, what the computer asks, and how it ended.
+ * it: what adding and pairing are, how to get the link, what the computer
+ * asks, and how it ended.
  */
 let {
   account,
@@ -52,6 +53,19 @@ function done() {
           This page reloaded, so open the link again.
         </p>
       {/if}
+      <div class="about">
+        <p>
+          <strong>Adding</strong> a computer links it to your account, so that
+          your agent can work on it. You add each computer once.
+        </p>
+        <p>
+          <strong>Pairing</strong> lets one of your devices use that computer.
+          Signing in to your account is not enough. This device is paired as it
+          adds the computer. To pair another device, run
+          <code>lexebot pair</code> on the computer. It shows a code, which you
+          enter in Settings on that device.
+        </p>
+      </div>
       <ol class="steps">
         <li>
           <p>On the computer, run:</p>
@@ -166,6 +180,16 @@ function done() {
     max-width: 40rem;
     margin: 0 auto;
     padding: var(--space-4) var(--gutter) var(--space-12);
+  }
+
+  .about {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+  }
+
+  .about code {
+    white-space: nowrap;
   }
 
   .steps {

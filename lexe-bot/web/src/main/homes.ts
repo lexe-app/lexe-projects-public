@@ -113,7 +113,7 @@ export function homeStatus(
         detail:
           state.pairing.kind === "checking"
             ? "Checking the code…"
-            : "Its chats show here once paired",
+            : "Usable here once paired",
       };
     case "online":
       switch (state.computer) {

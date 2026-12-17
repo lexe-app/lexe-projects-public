@@ -1,6 +1,6 @@
-// "Add a computer": the steps to the link that `lexebot login` shows on a
-// computer, a field to paste it in, then what the computer asks and how it
-// ended.
+// "Add a computer": what adding and pairing are, the steps to the link that
+// `lexebot login` shows on a computer, a field to paste it in, then what the
+// computer asks and how it ended.
 
 import 'dart:async' show unawaited;
 
@@ -130,6 +130,8 @@ class _AddComputerPageState extends State<AddComputerPage> {
     final commands = _computerCommands(store.server);
     return switch (account.attach) {
       null => [
+        const _About(),
+        const SizedBox(height: Space.s500),
         const Text("1. On the computer, run:"),
         _Command(commands.install),
         gap,
@@ -232,6 +234,53 @@ bool _ended(AttachState? attach) => switch (attach) {
   FailedAttachState() => true,
   _ => false,
 };
+
+/// What adding a computer and pairing with one are, in the web's words.
+class _About extends StatelessWidget {
+  const _About();
+
+  @override
+  Widget build(BuildContext context) {
+    const strong = TextStyle(fontWeight: FontWeight.w600);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Text.rich(
+          TextSpan(
+            children: [
+              TextSpan(text: "Adding", style: strong),
+              TextSpan(
+                text:
+                    " a computer links it to your account, so that your agent "
+                    "can work on it. You add each computer once.",
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: Space.s300),
+        Text.rich(
+          TextSpan(
+            children: [
+              const TextSpan(text: "Pairing", style: strong),
+              const TextSpan(
+                text:
+                    " lets one of your devices use that computer. Signing in "
+                    "to your account is not enough. This device is paired as "
+                    "it adds the computer. To pair another device, run ",
+              ),
+              TextSpan(text: "lexebot pair", style: Fonts.fontMono),
+              const TextSpan(
+                text:
+                    " on the computer. It shows a code, which you enter in "
+                    "Settings on that device.",
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
 
 /// A command to run, and a button to copy it.
 class _Command extends StatelessWidget {
