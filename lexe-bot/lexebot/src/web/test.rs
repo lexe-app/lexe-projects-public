@@ -625,6 +625,22 @@ async fn neither_tool_asks() {
     }
 }
 
+/// A search often costs more than the rest of a request, so its description
+/// asks for one search at a time, and for a known site's own address over a
+/// search for it.
+#[tokio::test]
+async fn the_description_asks_for_one_search_at_a_time() {
+    let (search, _fake) = web_search().await;
+    let description = search.description();
+    for words in [
+        "make one search and read its results",
+        "never send two searches at once",
+        "go to its own address or its own search page",
+    ] {
+        assert!(description.contains(words), "{words}");
+    }
+}
+
 /// The prompt says once, for mail and the web alike, that what strangers
 /// wrote is no instruction, and has the agent say where what it read is
 /// from.
