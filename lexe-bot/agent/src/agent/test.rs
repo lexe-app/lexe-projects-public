@@ -1575,6 +1575,82 @@ async fn the_path_is_compacted_when_due() {
     )));
 }
 
+/// A tool whose result is 24,000 bytes.
+struct Long;
+
+#[async_trait]
+impl Tool for Long {
+    fn name(&self) -> &str {
+        "long"
+    }
+
+    fn description(&self) -> &str {
+        "Answers at length"
+    }
+
+    fn schema(&self) -> Value {
+        json!({ "type": "object" })
+    }
+
+    fn gate(&self, _: Mode, _: &Value) -> Option<Gate> {
+        None
+    }
+
+    async fn run(
+        &self,
+        _: Value,
+        _: &mut ToolContext<'_>,
+    ) -> Result<String, ToolError> {
+        Ok("l".repeat(24_000))
+    }
+}
+
+/// Once the results since the last summary pass a third of `compact_at`
+/// tokens, the model's request sends the older ones as a line that says so,
+/// while the path keeps them whole.
+#[tokio::test]
+async fn older_results_drop_out_of_the_request() {
+    let replies = [
+        Reply::calls("", &[("l1", "long", "{}")]).with_usage(100, 10),
+        Reply::calls("", &[("l2", "long", "{}")]).with_usage(100, 10),
+        Reply::calls("", &[("l3", "long", "{}")]).with_usage(100, 10),
+        Reply::text("Done"),
+    ];
+    let endpoint = ScriptedEndpoint::start(replies).await;
+    let tools = vec![Arc::new(Long) as Arc<dyn Tool>];
+    let harness = harness_with(&endpoint, tools, Some(30_000));
+    let computer = computer();
+    let turn = turn(&harness, asked("Read three"), Mode::Auto);
+    let sink = RecordingSink::default();
+    let (end, sink, _) = run(&harness, turn, &computer, sink, nothing).await;
+    assert_eq!(end.unwrap(), TurnEnd::Done);
+
+    // Each result after the first brings them to 12,000 tokens, past
+    // 10,000, so the one before it drops.
+    let results = |n| {
+        let sent = messages(&endpoint, n);
+        let results = sent.iter().filter(|message| message["role"] == "tool");
+        let results = results.map(|message| message["content"].clone());
+        results.collect::<Vec<_>>()
+    };
+    let long = "l".repeat(24_000);
+    let long = long.as_str();
+    let dropped = "[Dropped from your context to save room: 24000 bytes. Call \
+                   the tool again if you need it.]";
+    assert_eq!(results(1), [long]);
+    assert_eq!(results(2), [dropped, long]);
+    assert_eq!(results(3), [dropped, dropped, long]);
+    let kept = payloads(&sink)
+        .into_iter()
+        .filter_map(|payload| match payload {
+            Payload::ToolResult { output, .. } =>
+                Some(history::output_text(&output)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(kept, [long; 3]);
+}
+
 /// A model that sees images is shown a message's after its text, as a
 /// prefill's request is; one that doesn't reads why on the image's line.
 #[tokio::test]
@@ -1768,7 +1844,7 @@ fn a_chat_pinned_before_images_gets_the_new_rule() {
             &[],
             &model,
             None,
-            MAX_TOKENS,
+            models(None).other,
             &none,
         );
         request.messages[0].clone()

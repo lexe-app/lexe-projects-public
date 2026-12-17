@@ -27,6 +27,9 @@
 //! - Before a model call, the path is compacted once the model's context
 //!   reaches its `compact_at` tokens, and once more if the model refuses the
 //!   request as too long.
+//! - As the tool results since the last summary grow, the older ones drop out
+//!   of the model's context, each sent as a line that says so. The path keeps
+//!   them whole.
 //! - A message's attachments are put on the computer before the model reads it:
 //!   the path's last message's as the turn starts, and a steer's once its node
 //!   is stored. A model that sees images is shown those of the messages it
@@ -253,7 +256,7 @@ impl AgentHarness {
             &turn.sections,
             &turn.model,
             helpers::chat(&turn.path).map(|chat| chat.to_string()),
-            config.max_tokens,
+            config,
             &shown,
         ))
     }
@@ -842,7 +845,7 @@ impl Run<'_> {
                 &self.sections,
                 &self.model,
                 self.chat.map(|chat| chat.to_string()),
-                self.config.max_tokens,
+                self.config,
                 &shown,
             );
             if let Some(end) = self.asking(Ask::Response).await? {
@@ -1160,15 +1163,16 @@ mod reason {
 mod helpers {
     use super::*;
 
-    /// The request for the model's next message after `items`, with the
-    /// images `shown` shows, on `prompt` with `sections` after it.
+    /// The request for the model's next message after `items`, as `config`
+    /// has it, with the images `shown` shows, on `prompt` with `sections`
+    /// after it.
     pub(super) fn request(
         items: &[Item],
         prompt: &Prompt,
         sections: &[(String, String)],
         model: &ModelId,
         cache_key: Option<String>,
-        max_tokens: u32,
+        config: ModelConfig,
         shown: &Shown,
     ) -> Request {
         let (blind, rule) =
@@ -1179,9 +1183,14 @@ mod helpers {
         }
         Request {
             model: model.clone(),
-            messages: history::messages(items, system, shown),
+            messages: history::messages(
+                items,
+                system,
+                shown,
+                config.compact_at,
+            ),
             tools: prompt.tools.clone(),
-            max_tokens: Some(max_tokens),
+            max_tokens: Some(config.max_tokens),
             cache_key,
             cache_secret: None,
             params: Map::new(),

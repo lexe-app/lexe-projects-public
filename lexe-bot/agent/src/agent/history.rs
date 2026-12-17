@@ -9,6 +9,12 @@
 //! of them still says what the rest are. A user node that lands among the
 //! calls reaches the model after the response's results, as the endpoint
 //! takes them.
+//!
+//! As the tool results since the last summary grow, the older ones drop out
+//! of the model's context ([`helpers::drops`]): the model reads a line that
+//! says so in place of each, and the path keeps them whole.
+
+use std::collections::VecDeque;
 
 use lexe_bot_core::{
     ids::NodeId,
@@ -505,11 +511,13 @@ pub(super) fn open_batch(items: &[Item]) -> Option<Batch> {
 }
 
 /// The model's messages for the path, after `system`, with the images
-/// `shown` shows.
+/// `shown` shows, and a line in place of each result that `compact_at`
+/// drops ([`helpers::drops`]).
 pub(super) fn messages(
     items: &[Item],
     system: String,
     shown: &Shown,
+    compact_at: Option<u64>,
 ) -> Vec<Message> {
     let mut messages = vec![Message::System { text: system }];
     if let Some(summary) = summary(items, shown) {
@@ -521,8 +529,10 @@ pub(super) fn messages(
         });
     }
 
+    let since = since_summary(items);
+    let drops = helpers::drops(since, compact_at);
     let mut response: Option<helpers::Response> = None;
-    for item in since_summary(items) {
+    for (item, dropped) in since.iter().zip(drops) {
         match &item.payload {
             Payload::User {
                 text, attachments, ..
@@ -559,7 +569,11 @@ pub(super) fn messages(
                 },
             Payload::ToolResult { output, .. } =>
                 if let Some(response) = &mut response {
-                    response.result(output_text(output));
+                    let text = output_text(output);
+                    response.result(match dropped {
+                        true => helpers::dropped(text.len()),
+                        false => text,
+                    });
                 },
             _ => (),
         }
@@ -762,6 +776,66 @@ mod helpers {
             }
             messages.extend(self.deferred);
         }
+    }
+
+    /// The largest result that never drops out of the model's context, in
+    /// bytes.
+    const KEPT_BYTES: usize = 1 << 10;
+
+    /// Which of `since`, the path's items after its last summary, are
+    /// results that drop out of the model's context, by `compact_at`.
+    ///
+    /// Each response sends the model its whole context again, and the
+    /// provider caches the longest unchanged start of it, so a drop costs
+    /// the cache of all that follows. Thus results drop a few at a time.
+    /// Counted oldest first, once those kept pass a third of `compact_at`
+    /// tokens, the oldest drop until those kept are a sixth. The latest
+    /// response's results never drop, nor do any of at most [`KEPT_BYTES`].
+    /// The count runs from the oldest, so a result that drops stays dropped
+    /// as the path grows.
+    pub(super) fn drops(since: &[Item], compact_at: Option<u64>) -> Vec<bool> {
+        let mut drops = vec![false; since.len()];
+        let Some(compact_at) = compact_at else {
+            return drops;
+        };
+        // The tokens of the results kept; the results that may drop, oldest
+        // first; and the latest response's that may, once another follows.
+        let mut kept = 0;
+        let mut droppable = VecDeque::new();
+        let mut latest = Vec::new();
+        for (at, item) in since.iter().enumerate() {
+            match &item.payload {
+                Payload::Assistant { .. } => droppable.extend(latest.drain(..)),
+                Payload::ToolResult { output, .. } => {
+                    let bytes = output_text(output).len();
+                    let tokens = estimate(bytes);
+                    kept += tokens;
+                    if bytes > KEPT_BYTES {
+                        latest.push((at, tokens));
+                    }
+                }
+                _ => continue,
+            }
+            if kept <= compact_at / 3 {
+                continue;
+            }
+            while kept > compact_at / 6
+                && let Some((at, tokens)) = droppable.pop_front()
+            {
+                drops[at] = true;
+                kept -= tokens;
+            }
+        }
+        drops
+    }
+
+    /// A result of `bytes` bytes that dropped out of the model's context, as
+    /// the model reads it.
+    pub(super) fn dropped(bytes: usize) -> String {
+        format!(
+            "[Dropped from your context to save room: {bytes} bytes. Call the \
+             tool again if you need it.]"
+        )
     }
 
     /// Tokens in `chars` characters, overestimated as Pi does: four a token.
@@ -999,7 +1073,7 @@ mod test {
             assistant_message("Done", &[]),
         ];
         assert_eq!(
-            messages(&items, "Be brief".to_owned(), &Shown::default()),
+            messages(&items, "Be brief".to_owned(), &Shown::default(), None),
             expected
         );
         assert!(open_batch(&items).is_none());
@@ -1061,7 +1135,7 @@ mod test {
         done.push(item(6, result("x", "Second"), None));
         assert!(open_batch(&done).is_none());
         assert_eq!(
-            messages(&done, "".to_owned(), &Shown::default())[3..],
+            messages(&done, "".to_owned(), &Shown::default(), None)[3..],
             [tool("x", "First"), tool("x", "Second"),]
         );
     }
@@ -1116,7 +1190,8 @@ mod test {
         assert!(batch.halted);
         assert_eq!(batch.next(), Some((1, &call("b"))));
         // Were the model asked now, `b` would read as not run.
-        let messages = messages(&denied, "".to_owned(), &Shown::default());
+        let messages =
+            messages(&denied, "".to_owned(), &Shown::default(), None);
         assert_eq!(messages[3..], [tool("a", "Denied"), tool("b", NOT_RUN)]);
     }
 
@@ -1168,7 +1243,8 @@ mod test {
         ];
         assert_eq!(super::prompt(&items), Some(&prompt));
         assert_eq!(
-            messages(&items, "Be brief".to_owned(), &Shown::default())[1..],
+            messages(&items, "Be brief".to_owned(), &Shown::default(), None)
+                [1..],
             [
                 user_message(&format!(
                     "{SUMMARY_PREFIX}We said hi{SUMMARY_SUFFIX}"
@@ -1176,6 +1252,111 @@ mod test {
                 user_message(&format!("And now?{SENT}")),
             ]
         );
+    }
+
+    /// A response that calls `id`, whose result is `text`, as the path's
+    /// items from `byte` on.
+    fn reading(byte: u8, id: &str, text: &str) -> [Item; 3] {
+        [
+            item(byte, assistant(""), calls(&[id])),
+            item(byte + 1, call_node(id, None), None),
+            item(byte + 2, result(id, text), None),
+        ]
+    }
+
+    /// The text of each result that `items` send the model, by
+    /// `compact_at`.
+    fn results(items: &[Item], compact_at: Option<u64>) -> Vec<String> {
+        let shown = Shown::default();
+        messages(items, String::new(), &shown, compact_at)
+            .into_iter()
+            .filter_map(|message| match message {
+                Message::Tool { text, .. } => Some(text),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Once the results since the last summary pass a third of `compact_at`
+    /// tokens, the oldest drop, together, until those kept are a sixth, and
+    /// stay dropped as the path grows. Their calls stay. Without
+    /// `compact_at`, none drops.
+    #[test]
+    fn older_results_drop_out_of_the_context() {
+        let whole = "r".repeat(1536);
+        let whole = whole.as_str();
+        let compact_at = Some(3000);
+        let mut items = vec![item(1, user("Read a, b, c and d"), None)];
+        items.extend(reading(2, "a", whole));
+        items.extend(reading(5, "b", whole));
+        assert_eq!(results(&items, compact_at), [whole, whole]);
+
+        // c brings the results to 1152 tokens, past 1000, so a and b drop,
+        // to 384, and d brings them to 768, within 1000.
+        let dropped = "[Dropped from your context to save room: 1536 bytes. \
+                       Call the tool again if you need it.]";
+        items.extend(reading(8, "c", whole));
+        items.extend(reading(11, "d", whole));
+        items.push(item(14, assistant("Done"), Some(Entry::default())));
+        let expected = [dropped, dropped, whole, whole];
+        assert_eq!(results(&items, compact_at), expected);
+        let shown = Shown::default();
+        let sent = messages(&items, String::new(), &shown, compact_at);
+        assert_eq!(sent[2], assistant_message("", &["a"]));
+        assert_eq!(results(&items, None), [whole; 4]);
+
+        // The path's start drops none that the whole path keeps.
+        let all = helpers::drops(&items, compact_at);
+        for len in 0..items.len() {
+            let start = helpers::drops(&items[..len], compact_at);
+            let undone =
+                start.iter().zip(&all).any(|(start, all)| *start && !*all);
+            assert!(!undone, "{len}");
+        }
+    }
+
+    /// The latest response's results never drop, however large, nor do
+    /// those of at most 1 KiB.
+    #[test]
+    fn the_latest_and_small_results_never_drop() {
+        let (small, large) = ("s".repeat(1024), "l".repeat(4096));
+        let (small, large) = (small.as_str(), large.as_str());
+        let compact_at = Some(300);
+        let mut items = vec![item(1, user("Read"), None)];
+        items.extend(reading(2, "a", small));
+        items.push(item(5, assistant(""), calls(&["b", "c"])));
+        items.push(item(6, call_node("b", None), None));
+        items.push(item(7, result("b", large), None));
+        items.push(item(8, call_node("c", None), None));
+        items.push(item(9, result("c", large), None));
+        assert_eq!(results(&items, compact_at), [small, large, large]);
+
+        // Once another response follows, b and c may drop.
+        items.push(item(10, assistant("Done"), Some(Entry::default())));
+        let dropped = "[Dropped from your context to save room: 4096 bytes. \
+                       Call the tool again if you need it.]";
+        let expected = [small, dropped, dropped];
+        assert_eq!(results(&items, compact_at), expected);
+    }
+
+    /// Only the results after the last summary count toward a third of
+    /// `compact_at`.
+    #[test]
+    fn only_results_after_the_summary_count() {
+        let summary = Payload::Summary {
+            text: "We read a".to_owned(),
+        };
+        let (a, b, c) = ("a".repeat(6000), "b".repeat(2000), "c".repeat(2000));
+        let mut items = vec![item(1, user("Read a"), None)];
+        items.extend(reading(2, "a", &a));
+        items.push(item(5, summary, None));
+        items.push(item(6, user("Read b and c"), None));
+        items.extend(reading(7, "b", &b));
+        items.extend(reading(10, "c", &c));
+        items.push(item(13, assistant("Done"), Some(Entry::default())));
+        // b and c take 1000 tokens, a third of 3000, and with a they would
+        // pass it.
+        assert_eq!(results(&items, Some(3000)), [b, c]);
     }
 
     #[test]
@@ -1215,7 +1396,7 @@ mod test {
             ((four, 1), Err(NotShown::Gone)),
         ];
         let shown = shown.into_iter().collect::<Shown>();
-        let last = messages(&items, String::new(), &shown).pop();
+        let last = messages(&items, String::new(), &shown, None).pop();
         let Some(Message::User { text, .. }) = last else {
             panic!("A user message");
         };
@@ -1240,7 +1421,7 @@ mod test {
                 _ => item(byte, user("Ok"), None),
             })
             .collect::<Vec<_>>();
-        let sent = messages(&items, prompt.system.clone(), &none)
+        let sent = messages(&items, prompt.system.clone(), &none, None)
             .into_iter()
             .map(|message| match message {
                 Message::System { text } | Message::User { text, .. } =>
@@ -1276,7 +1457,10 @@ mod test {
             text: format!("Look\n\n{cat}\n\n{dog}{gone}]{SENT}"),
             images: vec![image.clone()],
         };
-        assert_eq!(messages(&items, String::new(), &shown)[1..], [message]);
+        assert_eq!(
+            messages(&items, String::new(), &shown, None)[1..],
+            [message]
+        );
 
         let quote = format!("Look\n\n{cat}\n\n{dog}]");
         let text = format!("We looked\n\nThe latest, verbatim:\n\n{quote}");
@@ -1297,7 +1481,10 @@ mod test {
             text,
             images: vec![image],
         };
-        assert_eq!(messages(&items, String::new(), &shown)[1..], [message]);
+        assert_eq!(
+            messages(&items, String::new(), &shown, None)[1..],
+            [message]
+        );
         let attaching = attachments(&items).map(|(node, _)| node);
         assert_eq!(attaching.collect::<Vec<_>>(), [one]);
         let prompt = Prompt {
@@ -1417,7 +1604,8 @@ mod test {
 
         // The model reads the note after the message and its files.
         let text = |items: &[Item]| {
-            let messages = messages(items, String::new(), &Shown::default());
+            let messages =
+                messages(items, String::new(), &Shown::default(), None);
             let Message::User { text, .. } = &messages[1] else {
                 panic!("A user message");
             };
@@ -1436,7 +1624,8 @@ mod test {
     #[test]
     fn a_messages_note_is_the_same_every_rebuild() {
         let texts = |items: &[Item]| {
-            let messages = messages(items, String::new(), &Shown::default());
+            let messages =
+                messages(items, String::new(), &Shown::default(), None);
             messages[1..].to_vec()
         };
         let first = sent_from(1, DEC_3, Some("Europe/Berlin"));
