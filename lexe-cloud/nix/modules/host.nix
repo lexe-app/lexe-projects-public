@@ -114,8 +114,12 @@ let
       };
       memory = mkOption {
         type = types.str;
-        default = "3G";
-        description = "MemoryMax of the slot's container.";
+        default = "5632M";
+        description = ''
+          MemoryMax of the slot's container. The default leaves a
+          Standard_DC2es_v6 host, with 7.2 GiB and no swap, 1.7 GiB for
+          itself, above its own peak of about 1.3.
+        '';
       };
       cpu = mkOption {
         type = types.str;
