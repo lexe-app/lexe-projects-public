@@ -56,7 +56,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         UserBlockContent,
         WaitingOfferState,
         WaitingQuestionState;
-import 'package:flutter/foundation.dart' show ValueListenable;
+import 'package:flutter/foundation.dart' show ValueListenable, listEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart' show NumberFormat;
@@ -256,7 +256,7 @@ class BlockView extends StatelessWidget {
   /// The user message is being edited.
   final bool editing;
 
-  /// A line of a [StackView], which sets it out.
+  /// A line of a [StackView], or a row of a [StepsView], which sets it out.
   final bool stacked;
 
   @override
@@ -402,12 +402,55 @@ class _BlockRow extends StatelessWidget {
   );
 }
 
-// --- Calls in a row that did the same thing --- //
+// --- Calls in a row that did the same thing, and a turn's steps --- //
+
+/// A row of a chat's list: a [BlockRow], or a finished turn's [StepsRow].
+sealed class ListRow {
+  const ListRow();
+}
 
 /// A row of a chat's list, as its blocks from `start` to before `end`: one
 /// block, or three or more calls in a row that did the same thing, with the
 /// thoughts between them, which a [StackView] shows as one line.
-typedef BlockRow = ({int start, int end});
+final class BlockRow extends ListRow {
+  const BlockRow(this.start, this.end);
+
+  final int start;
+  final int end;
+
+  @override
+  bool operator ==(Object other) =>
+      other is BlockRow && other.start == this.start && other.end == this.end;
+
+  @override
+  int get hashCode => Object.hash(this.start, this.end);
+}
+
+/// A finished turn's calls, with the thoughts among them, as `rows`, which a
+/// [StepsView] shows as one line until it is opened: how many `calls`, and
+/// how many of them `failed`.
+final class StepsRow extends ListRow {
+  const StepsRow({
+    required this.rows,
+    required this.calls,
+    required this.failed,
+  });
+
+  final List<BlockRow> rows;
+  final int calls;
+  final int failed;
+
+  @override
+  bool operator ==(Object other) =>
+      other is StepsRow &&
+      listEquals(other.rows, this.rows) &&
+      other.calls == this.calls &&
+      other.failed == this.failed;
+
+  @override
+  int get hashCode =>
+      Object.hash(Object.hashAll(this.rows), this.calls, this.failed);
+}
 
 /// The fewest calls in a row that fold into a stack.
 const fewestRepeats = 3;
@@ -422,10 +465,10 @@ List<BlockRow> foldRepeats(List<BlockContent> contents) {
     final end = _runEnd(contents, at);
     final calls = contents.getRange(at, end).where((c) => _repeats(c) != null);
     if (calls.length >= fewestRepeats) {
-      rows.add((start: at, end: end));
+      rows.add(BlockRow(at, end));
     } else {
       // Each call after the first would start a shorter run.
-      rows.addAll([for (var i = at; i < end; i++) (start: i, end: i + 1)]);
+      rows.addAll([for (var i = at; i < end; i++) BlockRow(i, i + 1)]);
     }
     at = end;
   }
@@ -452,6 +495,80 @@ String? _repeats(BlockContent content) => switch (content) {
   _ => null,
 };
 
+/// `rows`, of a chat whose blocks show `contents`, with each finished turn's
+/// steps folded into one [StepsRow]. The steps of a turn whose last reply
+/// follows all its calls are the calls and thoughts from its first to the
+/// last before that reply. They fold in the last's place, just above the
+/// reply, and the other blocks among them, such as an effect or an earlier
+/// reply, keep theirs. A call that waits for the user is not a step. A turn
+/// is finished once a sent message follows it, or once nothing runs.
+List<ListRow> foldSteps(
+  List<BlockContent> contents,
+  List<BlockRow> rows, {
+  required bool running,
+}) {
+  final folded = <ListRow>[];
+  var turn = <BlockRow>[];
+  for (final row in rows) {
+    final content = contents[row.start];
+    if (content is! UserBlockContent && content is! PendingSendBlockContent) {
+      turn.add(row);
+      continue;
+    }
+    final finished = content is UserBlockContent || !running;
+    folded
+      ..addAll(finished ? _foldTurn(contents, turn) : turn)
+      ..add(row);
+    turn = [];
+  }
+  folded.addAll(running ? turn : _foldTurn(contents, turn));
+  return folded;
+}
+
+/// A finished turn's rows, its steps folded if its last reply follows them.
+List<ListRow> _foldTurn(List<BlockContent> contents, List<BlockRow> turn) {
+  Iterable<ToolCallBlockContent> callsOf(BlockRow row) =>
+      contents.getRange(row.start, row.end).whereType<ToolCallBlockContent>();
+  bool isStep(BlockRow row) =>
+      row.end - row.start > 1 ||
+      switch (contents[row.start]) {
+        ToolCallBlockContent(:final status) => status != ToolStatus.waiting,
+        ReasoningBlockContent() => true,
+        _ => false,
+      };
+
+  final reply = turn.lastIndexWhere(
+    (row) => contents[row.start] is AssistantBlockContent,
+  );
+  final first = turn.indexWhere(isStep);
+  if (first < 0 ||
+      first > reply ||
+      turn.skip(reply).any((row) => callsOf(row).isNotEmpty)) {
+    return turn;
+  }
+
+  final end = turn.sublist(0, reply).lastIndexWhere(isStep) + 1;
+  final span = turn.sublist(first, end);
+  final steps = span.where(isStep).toList();
+  final calls = steps.expand(callsOf).toList();
+  if (calls.isEmpty) return turn;
+  return [
+    ...turn.sublist(0, first),
+    ...span.where((row) => !isStep(row)),
+    StepsRow(
+      rows: steps,
+      calls: calls.length,
+      failed: calls.where((call) => call.status == ToolStatus.failed).length,
+    ),
+    ...turn.sublist(end),
+  ];
+}
+
+/// Opens the stack, or the turn's steps, keyed `key` in the list's
+/// `storage`, as it next builds.
+void openRow(BuildContext context, PageStorageBucket storage, String key) =>
+    storage.writeState(context, true, identifier: (_Disclosure, key));
+
 /// Calls in a row that did the same thing, closed until the user opens it:
 /// how many, what they did, and what each did it to, once each, in a call's
 /// box; then, opened, each line under it as it shows outside a stack, the
@@ -462,6 +579,7 @@ class StackView extends StatelessWidget {
     required this.stackKey,
     required this.lines,
     required this.actions,
+    this.stepped = false,
   });
 
   /// Its first call's key, with `-stack`, by which it keeps whether it is
@@ -471,68 +589,123 @@ class StackView extends StatelessWidget {
   final List<ValueListenable<Block>> lines;
   final BlockActions actions;
 
-  /// Opens stack `key` in the list's `storage`, as it next builds.
-  static void open(
-    BuildContext context,
-    PageStorageBucket storage,
-    String key,
-  ) => storage.writeState(context, true, identifier: (_Disclosure, key));
+  /// A row of a [StepsView], which sets it out.
+  final bool stepped;
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: Listenable.merge(this.lines),
     builder: (context, _) {
-      final p = LxPalette.of(context);
       final calls = [
         for (final line in this.lines)
           if (line.value.content case final ToolCallBlockContent call) call,
       ];
       final action = calls.first.title.action;
       final detail = {for (final call in calls) ?call.title.detail};
-      return _BlockRow(
-        padding: const EdgeInsets.symmetric(vertical: Space.s200),
-        child: _Disclosure(
-          boxed: true,
-          label: "$action, ${calls.length} times",
-          header: Row(
-            children: [
-              _Count(count: calls.length),
-              const SizedBox(width: Space.s200),
-              Expanded(
-                child: _ToolTitleLine(
-                  title: ToolTitle(
-                    action: action,
-                    detail: detail.isEmpty ? null : detail.join(", "),
-                  ),
-                  waits: false,
+      final stack = _Disclosure(
+        boxed: true,
+        label: "$action, ${calls.length} times",
+        header: Row(
+          children: [
+            _Count(count: calls.length),
+            const SizedBox(width: Space.s200),
+            Expanded(
+              child: _ToolTitleLine(
+                title: ToolTitle(
+                  action: action,
+                  detail: detail.isEmpty ? null : detail.join(", "),
                 ),
+                waits: false,
               ),
-            ],
-          ),
-          child: Container(
-            margin: const EdgeInsets.only(top: Space.s200, left: Space.s200),
-            padding: const EdgeInsets.only(left: Space.s400),
-            decoration: BoxDecoration(
-              border: Border(left: BorderSide(color: p.border, width: 2)),
             ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              spacing: Space.s200,
-              children: [
-                for (final line in this.lines)
-                  BlockView(
-                    key: ValueKey(line.value.key),
-                    block: line,
-                    actions: this.actions,
-                    last: false,
-                    stacked: true,
-                  ),
-              ],
-            ),
-          ),
+          ],
+        ),
+        child: _OpenedRows(
+          children: [
+            for (final line in this.lines)
+              BlockView(
+                key: ValueKey(line.value.key),
+                block: line,
+                actions: this.actions,
+                last: false,
+                stacked: true,
+              ),
+          ],
         ),
       );
+      if (this.stepped) return stack;
+      return _BlockRow(
+        padding: const EdgeInsets.symmetric(vertical: Space.s200),
+        child: stack,
+      );
     },
+  );
+}
+
+/// A finished turn's steps, closed until the user opens it: how many, and
+/// how many failed; then, opened, each row under it as it shows outside.
+class StepsView extends StatelessWidget {
+  const StepsView({
+    super.key,
+    required this.stepsKey,
+    required this.calls,
+    required this.failed,
+    required this.rows,
+  });
+
+  /// Its first block's key, with `-steps`, by which it keeps whether it is
+  /// open.
+  final String stepsKey;
+
+  final int calls;
+  final int failed;
+
+  /// Its rows' widgets, each set out by this view.
+  final List<Widget> rows;
+
+  @override
+  Widget build(BuildContext context) {
+    final failed = this.failed == 0 ? "" : ", ${this.failed} failed";
+    final label = "${this.calls} step${this.calls == 1 ? "" : "s"}$failed";
+    return _BlockRow(
+      padding: const EdgeInsets.symmetric(vertical: Space.s200),
+      child: _Disclosure(
+        label: label,
+        header: Text(
+          label,
+          style: Fonts.fontUI.copyWith(
+            color: LxPalette.of(context).fgSecondary,
+            fontSize: Fonts.size200,
+            fontVariations: [Fonts.weightMedium],
+          ),
+        ),
+        child: _OpenedRows(children: this.rows),
+      ),
+    );
+  }
+}
+
+/// A stack's or a turn's steps' rows, once opened: set in under its header,
+/// with a rule at their left.
+class _OpenedRows extends StatelessWidget {
+  const _OpenedRows({required this.children});
+
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    margin: const EdgeInsets.only(top: Space.s200, left: Space.s200),
+    padding: const EdgeInsets.only(left: Space.s400),
+    decoration: BoxDecoration(
+      border: Border(
+        left: BorderSide(color: LxPalette.of(context).border, width: 2),
+      ),
+    ),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      spacing: Space.s200,
+      children: this.children,
+    ),
   );
 }
 
@@ -1518,6 +1691,7 @@ String? _blockKeyOf(BuildContext context) {
     key = switch (element.widget) {
       BlockView(:final block) => block.value.key,
       StackView(:final stackKey) => stackKey,
+      StepsView(:final stepsKey) => stepsKey,
       _ => null,
     };
     return key == null;

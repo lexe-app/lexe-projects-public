@@ -37,11 +37,12 @@ Block reply(String key, int lines, {bool streaming = true}) => replyBlock(
 );
 
 /// A chat of 30 messages and a reply, or of `blocks`, with animations off if
-/// `still`.
+/// `still`, and its turn in `run`.
 Future<TestStore> pumpList(
   WidgetTester tester, {
   List<Block>? blocks,
   bool still = false,
+  RunView run = RunView.idle,
 }) async {
   final t = TestStore()..signIn();
   t.openChat(
@@ -72,7 +73,7 @@ Future<TestStore> pumpList(
             homes: t.store.homes,
             modelName: t.store.modelName,
             chat: "a",
-            run: RunView.idle,
+            run: run,
             onEdit: (_) {},
             onCredits: () {},
             onMemory: () {},
@@ -503,6 +504,9 @@ void main() {
         .evaluate()
         .isNotEmpty;
 
+    // The finished turn's call is in its steps, which open first.
+    await tester.tap(find.text("1 step"));
+    await tester.pumpAndSettle();
     await tester.tap(find.byType(ToolCallCard));
     await tester.pumpAndSettle();
     await tester.tap(wrapOutput);

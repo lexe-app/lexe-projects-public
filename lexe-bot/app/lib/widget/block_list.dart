@@ -16,8 +16,13 @@ import 'package:lexe_bot/widget/blocks.dart'
         BlockRow,
         BlockView,
         DisclosureToggled,
+        ListRow,
         StackView,
-        foldRepeats;
+        StepsRow,
+        StepsView,
+        foldRepeats,
+        foldSteps,
+        openRow;
 
 /// The open chat's blocks. While the user is at the bottom, the list follows
 /// the last block as it streams; once they scroll up, it holds still.
@@ -33,7 +38,8 @@ import 'package:lexe_bot/widget/blocks.dart'
 /// [BlockListViewState.goTo].
 ///
 /// Three or more calls in a row that did the same thing show as one row, a
-/// [StackView], and so do the thoughts between them.
+/// [StackView], and so do the thoughts between them. A finished turn's calls
+/// and thoughts show as one row too, a [StepsView], above its reply.
 class BlockListView extends StatefulWidget {
   const BlockListView({
     super.key,
@@ -67,8 +73,11 @@ class BlockListViewState extends State<BlockListView>
   final ScrollAnchor anchor = ScrollAnchor();
   final ValueNotifier<bool> scrolledUp = ValueNotifier(false);
 
-  /// The rows, which change with the blocks.
-  late _Rows _rows = _Rows(this.widget.blocks);
+  /// The rows, which change with the blocks and the run.
+  late _Rows _rows = _Rows(
+    this.widget.blocks,
+    running: this.widget.actions.running,
+  );
 
   /// What the open chat's blocks keep by key, such as which the user opened.
   PageStorageBucket storage = PageStorageBucket();
@@ -109,8 +118,12 @@ class BlockListViewState extends State<BlockListView>
     super.didUpdateWidget(oldWidget);
     if (oldWidget.blocks != this.widget.blocks) {
       this._rows.dispose();
-      this._rows = _Rows(this.widget.blocks);
+      this._rows = _Rows(
+        this.widget.blocks,
+        running: this.widget.actions.running,
+      );
     }
+    this._rows.running = this.widget.actions.running;
     if (oldWidget.jump != this.widget.jump) {
       oldWidget.jump?.removeListener(this.onJump);
       this.widget.jump?.addListener(this.onJump);
@@ -171,9 +184,12 @@ class BlockListViewState extends State<BlockListView>
       final jump = this.widget.jump!;
       final (:key, :mark, chat: _) = jump.value!;
       jump.value = null;
-      // A block in a stack is gone to in the stack, which opens.
+      // A block in a stack or a turn's steps is gone to in its row, which
+      // opens, as does a stack in the steps.
       final row = this._rows.rowOf(key);
-      if (row != null) return this.goTo(row, mark: mark, open: row != key);
+      if (row != null) {
+        return this.goTo(row, mark: mark, open: this._rows.holders(key));
+      }
     }
     if (this.hiddenToWait) this.setState(() => this.hidden = false);
   }
@@ -191,9 +207,9 @@ class BlockListViewState extends State<BlockListView>
   /// it out there, until the block is among them; then it moves to the
   /// block. While it looks, the list is hidden, so the moves don't show; a
   /// block already laid out takes one move, and hides nothing. After
-  /// [maxJumpMoves] moves, the list stays where the last left it. A stack to
-  /// `open` opens once there, downward.
-  void goTo(String key, {bool mark = true, bool open = false}) {
+  /// [maxJumpMoves] moves, the list stays where the last left it. The stacks
+  /// and steps to `open` open once there, downward.
+  void goTo(String key, {bool mark = true, List<String> open = const []}) {
     final jump = _Jump(key, mark: mark, open: open);
     this._jump = jump;
     this._move(jump);
@@ -226,12 +242,14 @@ class BlockListViewState extends State<BlockListView>
   }
 
   /// Ends the jump, showing the list, there unless `jump` is null: it marks
-  /// the block there if the jump asks to, and opens a stack to open, holding
+  /// the block there if the jump asks to, and opens the rows to open, holding
   /// its top still.
   void _end([_Jump? jump]) {
     this._jump = null;
-    if (jump != null && jump.open) {
-      StackView.open(this.context, this.storage, jump.key);
+    if (jump != null && jump.open.isNotEmpty) {
+      for (final key in jump.open) {
+        openRow(this.context, this.storage, key);
+      }
       this.anchor.hold(jump.key);
     }
     final key = jump != null && jump.mark ? jump.key : null;
@@ -311,24 +329,38 @@ class BlockListViewState extends State<BlockListView>
     return true;
   }
 
-  /// Row `row`'s widget: a block, or a stack of them.
-  Widget rowView(BlockRow row, {required bool last}) {
+  /// Row `row`'s widget: a block, a stack of them, or a turn's steps, whose
+  /// rows are `stepped`.
+  Widget rowView(ListRow row, {required bool last, bool stepped = false}) {
     final blocks = this.widget.blocks;
     final keys = this._rows.blockKeys;
-    final key = keys[row.start];
-    if (row.end - row.start == 1) {
-      return BlockView(
-        block: blocks[key],
+    return switch (row) {
+      StepsRow(:final rows, :final calls, :final failed) => StepsView(
+        stepsKey: _Rows.stepsKey(keys[rows.first.start]),
+        calls: calls,
+        failed: failed,
+        rows: [
+          for (final row in rows)
+            KeyedSubtree(
+              key: ValueKey(keys[row.start]),
+              child: this.rowView(row, last: false, stepped: true),
+            ),
+        ],
+      ),
+      BlockRow(:final start, :final end) when end - start == 1 => BlockView(
+        block: blocks[keys[start]],
         actions: this.widget.actions,
         last: last,
-        editing: key == this.widget.editing,
-      );
-    }
-    return StackView(
-      stackKey: _Rows.stackKey(key),
-      lines: [for (final key in keys.sublist(row.start, row.end)) blocks[key]],
-      actions: this.widget.actions,
-    );
+        editing: keys[start] == this.widget.editing,
+        stacked: stepped,
+      ),
+      BlockRow(:final start, :final end) => StackView(
+        stackKey: _Rows.stackKey(keys[start]),
+        lines: [for (final key in keys.sublist(start, end)) blocks[key]],
+        actions: this.widget.actions,
+        stepped: stepped,
+      ),
+    };
   }
 
   @override
@@ -414,24 +446,34 @@ class BlockListViewState extends State<BlockListView>
   );
 }
 
-/// The list's rows, oldest first, as [foldRepeats] groups the blocks:
-/// regrouped as the blocks change, or as a call comes to repeat another or
-/// stops, telling its listeners only if that changed them.
+/// The list's rows, oldest first, as [foldRepeats] and [foldSteps] group
+/// the blocks: regrouped as the blocks change, as a call comes to repeat
+/// another or stops, or as the run ends, telling its listeners only if that
+/// changed them.
 class _Rows extends ChangeNotifier {
-  _Rows(this.blocks) {
+  _Rows(this.blocks, {required this._running}) {
     this.blocks.addListener(this._regroup);
     this._regroup();
   }
 
   final BlockList blocks;
 
+  /// Whether the chat's turn runs, whose steps don't fold until it ends.
+  bool _running;
+
+  set running(bool running) {
+    if (running == this._running) return;
+    this._running = running;
+    this._regroup();
+  }
+
   /// The blocks' keys, as last grouped.
   List<String> blockKeys = const [];
 
   /// Each row, by its blocks in [blockKeys].
-  List<BlockRow> ranges = const [];
+  List<ListRow> ranges = const [];
 
-  /// Each row's key: its block's, or its stack's.
+  /// Each row's key: its block's, its stack's, or its steps'.
   List<String> keys = const [];
 
   /// The calls' blocks, each of which regroups the rows as it changes.
@@ -440,14 +482,47 @@ class _Rows extends ChangeNotifier {
   /// The key of a stack whose first call is `key`.
   static String stackKey(String key) => "$key-stack";
 
+  /// The key of a turn's steps whose first block is `key`.
+  static String stepsKey(String key) => "$key-steps";
+
   /// The key of the row that shows block `key`, if one does.
   String? rowOf(String key) {
     final at = this.blockKeys.indexOf(key);
     for (final (i, row) in this.ranges.indexed) {
-      if (row.start <= at && at < row.end) return this.keys[i];
+      final shows = switch (row) {
+        final BlockRow block => _holds(block, at),
+        StepsRow(:final rows) => rows.any((row) => _holds(row, at)),
+      };
+      if (shows) return this.keys[i];
     }
     return null;
   }
+
+  /// The keys of the stacks and steps that hold block `key`, outermost
+  /// first: none if it is a row of its own.
+  List<String> holders(String key) {
+    final at = this.blockKeys.indexOf(key);
+    for (final row in this.ranges) {
+      switch (row) {
+        case final BlockRow block when _holds(block, at):
+          final BlockRow(:start, :end) = block;
+          return end - start == 1 ? [] : [stackKey(this.blockKeys[start])];
+        case StepsRow(:final rows):
+          final inner = rows.where((row) => _holds(row, at)).firstOrNull;
+          if (inner == null) continue;
+          final first = this.blockKeys[rows.first.start];
+          final stack = inner.end - inner.start == 1
+              ? null
+              : stackKey(this.blockKeys[inner.start]);
+          return [stepsKey(first), ?stack];
+        case BlockRow():
+          continue;
+      }
+    }
+    return [];
+  }
+
+  static bool _holds(BlockRow row, int at) => row.start <= at && at < row.end;
 
   void _regroup() {
     final blockKeys = this.blocks.keys;
@@ -465,17 +540,25 @@ class _Rows extends ChangeNotifier {
         call.addListener(this._regroup);
       }
     }
-    final ranges = foldRepeats([
+    final contents = [
       for (final key in blockKeys) this.blocks[key].value.content,
-    ]);
+    ];
+    final ranges = foldSteps(
+      contents,
+      foldRepeats(contents),
+      running: this._running,
+    );
     if (!keysChanged && listEquals(ranges, this.ranges)) return;
     this.blockKeys = blockKeys;
     this.ranges = ranges;
     this.keys = List.unmodifiable([
       for (final row in ranges)
-        row.end - row.start == 1
-            ? blockKeys[row.start]
-            : stackKey(blockKeys[row.start]),
+        switch (row) {
+          BlockRow(:final start, :final end) when end - start == 1 =>
+            blockKeys[start],
+          BlockRow(:final start) => stackKey(blockKeys[start]),
+          StepsRow(:final rows) => stepsKey(blockKeys[rows.first.start]),
+        },
     ]);
     this.notifyListeners();
   }
@@ -499,8 +582,8 @@ class _Jump {
   /// Whether the block shows marked once the list is there.
   final bool mark;
 
-  /// Whether it is a stack that opens once the list is there.
-  final bool open;
+  /// The stacks and steps that open once the list is there.
+  final List<String> open;
 
   /// Where each block laid out on the way was, by index. A frame drops the
   /// blocks out of view, so this keeps what each frame laid out.
