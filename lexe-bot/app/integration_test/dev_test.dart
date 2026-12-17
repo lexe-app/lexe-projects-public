@@ -40,7 +40,7 @@ void main() {
     final h = Harness(
       tester,
       themeMode: ThemeMode.light,
-      store: cfg.openStore(dir.path),
+      store: cfg.openStore(dir.path, dir.path),
     );
     await h.start();
     final t = Tour(h);
@@ -146,7 +146,7 @@ void main() {
     final other = Harness(
       tester,
       themeMode: ThemeMode.light,
-      store: cfg.openStore(dir.path),
+      store: cfg.openStore(dir.path, dir.path),
     );
     await other.start();
     await other.until(find.text("lexe.bot is open elsewhere"), timeout: slow);

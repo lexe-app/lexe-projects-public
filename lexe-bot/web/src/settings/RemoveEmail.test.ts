@@ -17,6 +17,7 @@ const account = (email_change: EmailChange | null = null) =>
     number: "1234 567 894",
     email: "user@example.com",
     email_change,
+    file_cache: "mb100",
     model_consent: true,
   }) as AccountView;
 

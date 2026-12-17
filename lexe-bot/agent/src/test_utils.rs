@@ -5,6 +5,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
+    hash::{DefaultHasher, Hash, Hasher},
     mem,
     ops::Range,
     path::{Path, PathBuf},
@@ -32,7 +33,7 @@ pub mod endpoint;
 use crate::{
     computer::{
         self, Computer, ComputerError, Connection, DirEntry, Disk, EntryKind,
-        Exec, ExecEvent, ExecStream, ExitStatus, FileRead,
+        Exec, ExecEvent, ExecStream, ExitStatus, FileRead, FileStat,
     },
     harness::{
         Ask, AttachError, Control, Harness, HarnessError, SinkError, Turn,
@@ -787,6 +788,26 @@ impl Computer for MemoryComputer {
         let (start, end) = (clamp(range.start), clamp(range.end));
         let data = data[start..end.max(start)].to_vec();
         Ok(FileRead { data, size })
+    }
+
+    /// Its times are made of its bytes, so they move as those change.
+    async fn stat(&self, path: &Path) -> Result<FileStat, ComputerError> {
+        let path = &self.expand_home(path);
+        self.ready().await?;
+        let memory = self.0.lock().unwrap();
+        let kind = memory
+            .kind(path)
+            .ok_or_else(|| ComputerError::NotFound(path.to_owned()))?;
+        let data = memory.files.get(path).map_or(&[][..], Vec::as_slice);
+        let mut hasher = DefaultHasher::new();
+        data.hash(&mut hasher);
+        let at = hasher.finish().cast_signed();
+        Ok(FileStat {
+            kind,
+            size: data.len() as u64,
+            modified: at,
+            changed: at,
+        })
     }
 
     async fn write(

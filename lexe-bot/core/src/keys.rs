@@ -6,6 +6,8 @@
 //!             └─ "unlock" → UnlockKey: opens the sealed seed
 //!
 //! BotSeed S ─┬─ "account key"            → the account key pair
+//!            ├─ "copy key"               → CopyKey: seals a device's copies
+//!            │                             of files (`copy.rs`)
 //!            └─ "lexe.cloud root secret" → R, lexe.cloud's RootSecret,
 //!                                          from which lexe.cloud derives
 //!                                          its HostSecret H, and from that
@@ -429,7 +431,7 @@ impl BotSeed {
         Ok(Self(Secret::new(seed)))
     }
 
-    fn derive(&self, label: &[u8]) -> [u8; 32] {
+    pub(crate) fn derive(&self, label: &[u8]) -> [u8; 32] {
         helpers::derive_32(&Self::HKDF_SALT, self.0.expose_secret(), &[label])
     }
 }

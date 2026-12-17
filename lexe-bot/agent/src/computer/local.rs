@@ -9,7 +9,10 @@ use std::{
     io::{self, Read, Seek, Write},
     net::{Ipv4Addr, SocketAddr},
     ops::Range,
-    os::fd::{AsFd, BorrowedFd, OwnedFd},
+    os::{
+        fd::{AsFd, BorrowedFd, OwnedFd},
+        unix::fs::MetadataExt,
+    },
     path::{Component, Path, PathBuf},
     pin::Pin,
     process::Stdio,
@@ -34,7 +37,7 @@ use tokio::{
 
 use crate::computer::{
     self, Computer, ComputerError, Connection, DirEntry, Disk, EntryKind, Exec,
-    ExecEvent, ExecStream, ExitStatus, FileRead,
+    ExecEvent, ExecStream, ExitStatus, FileRead, FileStat,
     local::reach::{Reach, Whitelist},
 };
 
@@ -287,6 +290,11 @@ impl Computer for LocalComputer {
         .await
     }
 
+    async fn stat(&self, path: &Path) -> Result<FileStat, ComputerError> {
+        let fence = self.fence.clone();
+        helpers::blocking(self.path(path), move |path| fence.stat(path)).await
+    }
+
     async fn write(
         &self,
         path: &Path,
@@ -394,6 +402,33 @@ impl Fence {
         let file = File::open(path).map_err(|e| self.missing(path, e))?;
         self.check(&file, None, false)?;
         Ok(file)
+    }
+
+    /// What is at `path`, opened without waiting, as a pipe would for a
+    /// writer.
+    fn stat(&self, path: &Path) -> io::Result<FileStat> {
+        let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC;
+        let file = rustix::fs::openat(CWD, path, flags, Mode::empty())
+            .map_err(|e| self.missing(path, e.into()))?;
+        self.check(&file, None, false)?;
+        let stat = File::from(file).metadata()?;
+        let kind = match stat.file_type() {
+            kind if kind.is_file() => EntryKind::File,
+            kind if kind.is_dir() => EntryKind::Dir,
+            _ => EntryKind::Other,
+        };
+        let nanos = |secs: i64, nanos: i64| {
+            secs.saturating_mul(1_000_000_000).saturating_add(nanos)
+        };
+        Ok(FileStat {
+            kind,
+            size: match kind {
+                EntryKind::File => stat.len(),
+                _ => 0,
+            },
+            modified: nanos(stat.mtime(), stat.mtime_nsec()),
+            changed: nanos(stat.ctime(), stat.ctime_nsec()),
+        })
     }
 
     /// `e`, which opening `path` failed with, but the refusal of `path` if

@@ -71,7 +71,9 @@
 //!   the user came back from the provider, and the offers waiting for it go on.
 //!   A `disconnect` is answered at once: Google's revoked, Microsoft's not.
 //! - "Cloud"'s computer holds a few files, which its sessions list and read
-//!   (`files`); "Work laptop" shows none.
+//!   (`files`); "Work laptop" shows none. This device keeps copies of those it
+//!   opens, in memory, until it signs out, and "Cloud" says which of them
+//!   changed, as a real home does.
 //! - A file attached is sealed and kept in memory at once, and downloads again
 //!   from there. A message's files go into its node, as a home writes them.
 //! - Asking for a reset by email answers at once. The mailed links' tokens are
@@ -156,6 +158,7 @@ use crate::{
         ConnectFlow,
         helpers::{OFFER_CONNECTION, offered},
     },
+    copies::{Copies, WATCH_EVERY},
     credit,
     desktop_view::{DesktopAnswer, DesktopFailure},
     email::check_email,
@@ -441,6 +444,14 @@ pub enum Scenario {
     /// Signed in, with the cloud home awake and its disk almost full: 37 GB
     /// of 40 GB, past the warning at 90 %.
     DiskAlmostFull,
+    /// Signed in, with the cloud home asleep, and copies on this device of a
+    /// few files and folders that its user opened 3 hours ago, but not of the
+    /// others beside them.
+    FilesAsleep,
+    /// Signed in, with the cloud home awake, where each file opened changes
+    /// once, a few seconds later: "data.csv" is deleted, and any other gets a
+    /// line more.
+    FilesChange,
     /// Signed in, with the cloud home awake, where the model of each turn
     /// says nothing for 25 s, then answers as usual, so that its chat shows
     /// `model_quiet` for the last 5 s.
@@ -515,6 +526,7 @@ impl Client {
         world.takes_payment = takes_payment;
         let day = 24 * 60 * 60;
         let plan = world.plan.as_mut().expect("Seeded");
+        let mut kept = files::Kept::default();
         match scenario {
             Scenario::CodeSignUp | Scenario::EmailTaken =>
                 world.code =
@@ -664,9 +676,11 @@ impl Client {
             Scenario::ConnectionsNone
             | Scenario::ConnectionFails
             | Scenario::ConnectionExpires
+            | Scenario::FilesChange
             | Scenario::ModelQuiet => {
                 world.wake_cloud();
             }
+            Scenario::FilesAsleep => kept = world.files_opened(now),
             Scenario::MailConnected | Scenario::SendAuto => {
                 let cloud = world.wake_cloud();
                 let google = ConnectionProvider::Google;
@@ -757,6 +771,7 @@ impl Client {
             world: Arc::new(Mutex::new(world)),
             scenario,
             lease: Arc::default(),
+            kept: Arc::new(Mutex::new(kept)),
         };
         Self::with_backend(platform, Session::Starting, Box::new(backend))
     }
@@ -780,6 +795,8 @@ struct FakeBackend {
     scenario: Scenario,
     /// As the real client's: one client at a time has the account.
     lease: Arc<Mutex<Option<Lease>>>,
+    /// Apart from the world, which is locked as the state asks for copies.
+    kept: Arc<Mutex<files::Kept>>,
 }
 
 /// The fake server, and the fake homes it serves.
@@ -982,6 +999,7 @@ struct Ctx {
     platform: Arc<dyn Platform>,
     scenario: Scenario,
     lease: Arc<Mutex<Option<Lease>>>,
+    kept: Arc<Mutex<files::Kept>>,
 }
 
 impl Backend for FakeBackend {
@@ -1008,11 +1026,22 @@ impl Backend for FakeBackend {
                 })
             }
             Effect::Session { home, message } => {
+                // The state asks for files as it takes a home's message too,
+                // which holds the world, so a task answers.
+                if files::is_for(&message) {
+                    return ctx.answer_files(home, message);
+                }
                 // Handled now, so that no delta comes between the client
                 // forgetting what was streamed and the home's replay of it.
-                ctx.session_message(home, message);
-                return;
+                return ctx.session_message(home, message);
             }
+            Effect::Copies(job) => return ctx.do_copy_job(job),
+            Effect::WatchAgain(home) => Box::pin(async move {
+                ctx.platform.sleep(WATCH_EVERY).await;
+                if let Some(client) = ctx.client.upgrade() {
+                    client.update_account(|a| a.state.watch_again(home));
+                }
+            }),
             Effect::Wake(home) => {
                 // The user's own wake asks again, whatever was refused.
                 if let Some(client) = ctx.client.upgrade() {
@@ -1150,6 +1179,7 @@ impl FakeBackend {
             platform: inner.platform.clone(),
             scenario: self.scenario,
             lease: self.lease.clone(),
+            kept: self.kept.clone(),
         }
     }
 }
@@ -1302,6 +1332,7 @@ impl Ctx {
             // The fake keeps no seed, so the choice is all there is.
             Intent::KeepUnlocked { keep } =>
                 self.update_state(|state| state.keep_unlocked = Some(keep)),
+            Intent::SetFileCache { size } => self.kept().cache = size,
             Intent::ConsentToModels =>
                 self.update_state(|state| state.model_consent = true),
             Intent::SignOut => {
@@ -1310,6 +1341,7 @@ impl Ctx {
                     state.session = Session::SignedOut { error: None };
                     state.model_consent = false;
                 });
+                self.kept().copies.clear();
             }
             Intent::ChangePassword { current, password } =>
                 self.change_password(current, password).await,
@@ -1500,6 +1532,7 @@ impl Ctx {
         world.reset_lost = old.reset_lost;
         world.used_links = old.used_links;
         world.used_links.insert(token.to_owned());
+        self.kept().copies.clear();
         self.show_new(&mut world);
         Ok(())
     }
@@ -1946,6 +1979,7 @@ impl Ctx {
                 state.model_consent = false;
             }
         });
+        self.kept().copies.clear();
     }
 
     /// Shows `step` of `task`, for as long as such a step takes.
@@ -2072,6 +2106,8 @@ impl Ctx {
             | Scenario::HomeUnreachable
             | Scenario::DiskThirdUsed
             | Scenario::DiskAlmostFull
+            | Scenario::FilesAsleep
+            | Scenario::FilesChange
             | Scenario::ModelQuiet
             | Scenario::SecretsKept
             | Scenario::SecretsFull
@@ -2135,7 +2171,8 @@ impl Ctx {
     /// The account as a client that just read the whole log has it, and
     /// as the scenario has it stand.
     fn scenario_account(&self, world: &World) -> Account {
-        let mut account = world.account(self.platform.now_ms() / 1000);
+        let now = self.platform.now_ms() / 1000;
+        let mut account = world.account(now, self.kept().state());
         let state = &mut account.state;
         match self.scenario {
             Scenario::SyncOffline => {
@@ -2233,6 +2270,8 @@ impl Ctx {
             | Scenario::HomeHalted
             | Scenario::DiskThirdUsed
             | Scenario::DiskAlmostFull
+            | Scenario::FilesAsleep
+            | Scenario::FilesChange
             | Scenario::ModelQuiet
             | Scenario::SecretsKept
             | Scenario::SecretsFull
@@ -3165,14 +3204,14 @@ impl Ctx {
 
     /// Opens this device's session with `home`: it is online, says what it
     /// can connect, answers a start over, watches the open chat, starts the
-    /// flow this device started while it was out of reach, and answers what
-    /// it asks of its files and the change of its secrets.
+    /// flow this device started while it was out of reach, and answers the
+    /// change of its secrets.
     fn open_session(&self, home: HomeId) {
         let mut world = self.lock();
         world.home(home).session = true;
         let status = world.home(home).status();
         let connections = world.home(home).connections();
-        let (open, start, files, secret, start_over) = self
+        let (open, start, secret, start_over) = self
             .client
             .upgrade()
             .and_then(|client| {
@@ -3184,10 +3223,9 @@ impl Ctx {
                         .open
                         .filter(|chat| state.chat_home(chat) == Some(home));
                     let start = state.home_flow_start(home);
-                    let files = state.files_to_send(home);
                     let secret = state.secret_to_send(home);
                     let start_over = state.starting_over.contains_key(&home);
-                    opened = Some((open, start, files, secret, start_over));
+                    opened = Some((open, start, secret, start_over));
                 });
                 opened
             })
@@ -3207,9 +3245,6 @@ impl Ctx {
         }) = start
         {
             self.start_flow(&mut world, home, flow, provider, grants);
-        }
-        for (_, message) in files {
-            self.answer_files(&mut world, home, message);
         }
         if let Some((_, message)) = secret {
             self.answer_secret(&mut world, home, message);
@@ -3245,15 +3280,6 @@ impl Ctx {
             } => self.start_flow(&mut world, home, flow, provider, grants),
             ToHome::ConnectCancel { flow } if fake.flow == Some(flow) =>
                 fake.flow = None,
-            ToHome::ListFiles { .. }
-            | ToHome::ReadFile { .. }
-            | ToHome::ReadFileRange { .. }
-            | ToHome::WriteFile { .. }
-            | ToHome::WriteCancel { .. }
-            | ToHome::MakeFolder { .. }
-            | ToHome::RenameFile { .. }
-            | ToHome::RemoveFile { .. } =>
-                self.answer_files(&mut world, home, message),
             ToHome::PutSecret { .. } | ToHome::DeleteSecret { .. } =>
                 self.answer_secret(&mut world, home, message),
             ToHome::BrowserFrame { .. }
@@ -3336,9 +3362,10 @@ impl Ctx {
             return self.send(world, home, ToClient::StartOverRefused { why });
         }
         world.home(home).session = false;
+        let now = self.platform.now_ms();
         if let Some(client) = self.client.upgrade() {
             client.update_account(|account| {
-                account.state.session_ended(home);
+                account.state.session_ended(home, now);
                 account.state.starting_over.remove(&home);
                 account.state.disks.remove(&home);
             });
@@ -3382,9 +3409,10 @@ impl Ctx {
         }
         fake.session = false;
         fake.update = None;
+        let now = self.platform.now_ms();
         if let Some(client) = self.client.upgrade() {
             client.update_account(|account| {
-                account.state.session_ended(home);
+                account.state.session_ended(home, now);
                 account.state.set_home_state(home, HomeState::Connecting);
             });
         }
@@ -4918,6 +4946,10 @@ impl Ctx {
 impl Ctx {
     fn lock(&self) -> MutexGuard<'_, World> {
         self.world.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn kept(&self) -> MutexGuard<'_, files::Kept> {
+        self.kept.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Changes the client's session, if the client is still there.
@@ -6485,10 +6517,11 @@ impl World {
     }
 
     /// The account as a client that just read the whole log has it, at
-    /// `now`, in unix seconds.
-    fn account(&self, now: u64) -> Account {
+    /// `now`, in unix seconds, with the `copies` its device keeps.
+    fn account(&self, now: u64, copies: Copies) -> Account {
         let model = Model::new(*self.account_key.public_key(), self.epoch);
         let mut state = AccountState::new(self.device, model);
+        state.copies = copies;
         state.device_name = Some(Self::DEVICE_NAME.to_owned());
         state.takes_payment = self.takes_payment;
         for (i, record) in self.log.iter().enumerate() {
@@ -6622,6 +6655,7 @@ impl FakeHome {
             halted: self.halted.clone(),
             disk: self.disk,
             changes_files: true,
+            watches_files: self.kind == HomeKind::Cloud,
             enclaves: None,
         }
     }
@@ -9877,7 +9911,7 @@ mod test {
             },
         );
 
-        let account = world.account(0);
+        let account = world.account(0, Copies::default());
         let model = &account.state.model;
         assert_eq!(model.epoch(), Some(2));
         assert!(model.home(&home).is_some());
@@ -9961,6 +9995,8 @@ mod test {
             ("home_unreachable", Scenario::HomeUnreachable),
             ("disk_third_used", Scenario::DiskThirdUsed),
             ("disk_almost_full", Scenario::DiskAlmostFull),
+            ("files_asleep", Scenario::FilesAsleep),
+            ("files_change", Scenario::FilesChange),
             ("model_quiet", Scenario::ModelQuiet),
             ("secrets_kept", Scenario::SecretsKept),
             ("secrets_full", Scenario::SecretsFull),

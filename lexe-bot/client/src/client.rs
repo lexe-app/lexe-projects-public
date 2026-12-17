@@ -43,6 +43,7 @@ use serde_json::Map;
 
 use crate::{
     account::{AccountState, Asking, Changed, Paying, Purchase},
+    copies::CopyJob,
     desktop_view::{DesktopAnswer, DesktopHost, DesktopStream, DesktopView},
     files::{Call, FileRangeView, FileWrittenView},
     intent::{ConnectHow, Intent, Secret},
@@ -193,6 +194,12 @@ pub(crate) enum Effect {
         home: HomeId,
         request: u64,
     },
+    /// Has the platform do `job` about the copies of the homes' files, after
+    /// those before it.
+    Copies(CopyJob),
+    /// Says once [`WATCH_EVERY`](crate::copies::WATCH_EVERY) passed, for the
+    /// home to be told anew which files to watch.
+    WatchAgain(HomeId),
     /// Waits out count `count` of the quiet of `chat`'s run, which then
     /// shows: [`AccountState::quiet_left`] says how long.
     ModelQuiet {
@@ -578,7 +585,9 @@ impl Client {
 
     /// Reads up to `len` bytes, at most [`MAX_FILE_CHUNK_LEN`], from
     /// `offset` of the file at `path` on `home`, with the file's size as it
-    /// is now.
+    /// is now. Of the file that shows on a cloud home, this reads what the
+    /// client has read of it, as of one whose view has a `copy` while the
+    /// home is out of reach.
     pub async fn read_file_range(
         &self,
         home: String,
@@ -587,13 +596,10 @@ impl Client {
         len: u64,
     ) -> Result<FileRangeView, ErrorView> {
         let len = len.min(MAX_FILE_CHUNK_LEN);
-        let message = |request| ToHome::ReadFileRange {
-            request,
-            path,
-            offset,
-            len,
-        };
-        self.call_files(&home, message, Call::Range).await
+        self.call_files(|state, answer| {
+            state.read_file_range(&home, path, offset, len, answer)
+        })
+        .await
     }
 
     /// Uploads `data`, at most [`MAX_FILE_CHUNK_LEN`] bytes, at `offset` of
@@ -632,19 +638,19 @@ impl Client {
             last,
             replace,
         };
-        let call = |answer| Call::Write { upload, answer };
-        self.call_files(&home, message, call).await
+        self.call_files(|state, answer| {
+            state.call_files(&home, message, Call::Write { upload, answer })
+        })
+        .await
     }
 
     /// Cancels upload `upload` to `home`, which leaves nothing. The home
     /// isn't told while its session is closed, and drops the upload as the
     /// session ends.
     pub fn cancel_upload(&self, home: String, upload: String) {
-        let effects = match self.inner.lock().session.account_mut() {
-            Some(account) => account.state.cancel_upload(&home, &upload),
-            None => Vec::new(),
-        };
-        self.inner.run(effects);
+        self.inner.update_unseen(|account| {
+            account.state.cancel_upload(&home, &upload);
+        });
     }
 
     /// Makes a folder at `path` on `home`, in a folder that is there.
@@ -655,7 +661,10 @@ impl Client {
         path: String,
     ) -> Result<(), ErrorView> {
         let message = |request| ToHome::MakeFolder { request, path };
-        self.call_files(&home, message, Call::Change).await
+        self.call_files(|state, answer| {
+            state.call_files(&home, message, Call::Change(answer))
+        })
+        .await
     }
 
     /// Renames the file or folder at `from` on `home` to `to`, which may be
@@ -668,7 +677,10 @@ impl Client {
         to: String,
     ) -> Result<(), ErrorView> {
         let message = |request| ToHome::RenameFile { request, from, to };
-        self.call_files(&home, message, Call::Change).await
+        self.call_files(|state, answer| {
+            state.call_files(&home, message, Call::Change(answer))
+        })
+        .await
     }
 
     /// Removes the file at `path` on `home`, or the folder: with what is in
@@ -684,28 +696,24 @@ impl Client {
             path,
             recursive,
         };
-        self.call_files(&home, message, Call::Change).await
+        self.call_files(|state, answer| {
+            state.call_files(&home, message, Call::Change(answer))
+        })
+        .await
     }
 
-    /// Sends `home` the call that `message` makes of its request number, and
-    /// awaits its answer, which `call` routes.
+    /// Makes `call`, which sends a home a call with where its answer goes,
+    /// and awaits the answer.
     async fn call_files<T>(
         &self,
-        home: &str,
-        message: impl FnOnce(u64) -> ToHome,
-        call: impl FnOnce(Answer<T>) -> Call,
+        call: impl FnOnce(&mut AccountState, Answer<T>),
     ) -> Result<T, ErrorView> {
         let (answer, answered) = oneshot::channel();
-        let call = call(answer);
         // No view changes until the answer, so none is rendered.
-        let effects = match self.inner.lock().session.account_mut() {
-            Some(account) => account.state.call_files(home, message, call),
-            None => {
-                call.fail(ErrorView::locked());
-                Vec::new()
-            }
-        };
-        self.inner.run(effects);
+        let called = self
+            .inner
+            .update_unseen(|account| call(&mut account.state, answer));
+        called.ok_or_else(ErrorView::locked)?;
         let stopped = ErrorView::new(ErrorKind::Other, "Stopped");
         answered.await.unwrap_or(Err(stopped))
     }
@@ -870,14 +878,17 @@ impl Inner {
         let result = change(&mut state);
         let now = self.platform.now_ms();
         // What the user did while the client started runs once it has.
-        let effects = match state.session {
+        let mut effects = match state.session {
             Session::Starting => Vec::new(),
             _ => {
                 let held = std::mem::take(&mut state.held).into_iter();
                 held.flat_map(|intent| state.dispatch(intent, now))
-                    .collect()
+                    .collect::<Vec<_>>()
             }
         };
+        if let Some(account) = state.session.account_mut() {
+            effects.append(&mut account.state.effects);
+        }
         state.emit(now);
         drop(state);
         self.run(effects);
@@ -913,7 +924,13 @@ impl Inner {
         &self,
         change: impl FnOnce(&mut Account) -> R,
     ) -> Option<R> {
-        self.lock().session.account_mut().map(change)
+        let mut state = self.lock();
+        let account = state.session.account_mut()?;
+        let result = change(account);
+        let effects = std::mem::take(&mut account.state.effects);
+        drop(state);
+        self.run(effects);
+        Some(result)
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -1003,6 +1020,13 @@ impl State {
                 Some(_) => vec![Effect::Account(intent)],
                 None => Vec::new(),
             },
+            Intent::SetFileCache { size } => {
+                let Session::Ready(account) = &mut self.session else {
+                    return Vec::new();
+                };
+                account.state.set_file_cache(size);
+                vec![Effect::Account(intent)]
+            }
             Intent::ConsentToModels => match self.session {
                 Session::Ready(_) => vec![Effect::Account(intent)],
                 _ => Vec::new(),
@@ -1368,6 +1392,7 @@ impl State {
                     sync: account.state.sync_view(),
                     erases: account.state.erases,
                     keep_unlocked: self.keep_unlocked,
+                    file_cache: account.state.copies.cache,
                     model_consent: self.model_consent,
                 },
             },
@@ -1852,6 +1877,7 @@ impl Account {
                     let error = "Only the cloud home wakes";
                     return Err(ErrorView::new(ErrorKind::Other, error));
                 }
+                state.list_on_wake(home);
                 return Ok(vec![Effect::Wake(home)]);
             }
             Intent::Pair { home, code } => {
@@ -2014,11 +2040,13 @@ impl Account {
             }
             Intent::ListFiles { home, path } => {
                 let home = state.known_home(&home)?;
-                return Ok(state.list_files(home, path));
+                state.list_files(home, path, now);
+                return Ok(Vec::new());
             }
             Intent::ReadFile { home, path } => {
                 let home = state.known_home(&home)?;
-                return Ok(state.read_file(home, path));
+                state.read_file(home, path, now);
+                return Ok(Vec::new());
             }
             Intent::CloseFile { home } => {
                 state.close_file(state.known_home(&home)?);
@@ -2057,6 +2085,7 @@ impl Account {
             | Intent::Unlock { .. }
             | Intent::Lock
             | Intent::KeepUnlocked { .. }
+            | Intent::SetFileCache { .. }
             | Intent::ConsentToModels
             | Intent::SignOut
             | Intent::ChangePassword { .. }

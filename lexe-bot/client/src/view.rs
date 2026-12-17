@@ -20,8 +20,9 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::{
-    credit, files::HomeFilesView, intent::Secret, markdown::MdBlock,
-    picture::Kind, secrets::HomeSecretsView, verification::VerificationView,
+    copies::FileCache, credit, files::HomeFilesView, intent::Secret,
+    markdown::MdBlock, picture::Kind, secrets::HomeSecretsView,
+    verification::VerificationView,
 };
 
 // --- Session --- //
@@ -222,6 +223,9 @@ pub struct AccountView {
     /// As the `signed_out` session's. Switched off, the device forgets the
     /// seed at once, and the session goes on; on, it keeps it at once.
     pub keep_unlocked: Option<bool>,
+    /// How much this device keeps of the files opened on cloud homes, which
+    /// open while their home sleeps: `set_file_cache` sets it.
+    pub file_cache: FileCache,
     /// Whether the user agreed, on this device since signing in, that what
     /// they send goes to the AI models, as `consent_to_models` does. Until
     /// they have, the iOS app shows nothing else of the account. No other

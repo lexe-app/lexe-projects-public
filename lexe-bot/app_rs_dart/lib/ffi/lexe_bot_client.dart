@@ -10,16 +10,68 @@ import "dart:isolate";
 import "dart:typed_data";
 import "package:ffi/ffi.dart";
 
+class CopyView {
+  final int matchedAt;
+  const CopyView({required this.matchedAt});
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is CopyView && matchedAt == other.matchedAt;
+  @override
+  get hashCode => matchedAt.hashCode;
+}
+
+class FfiConverterCopyView {
+  static CopyView lift(RustBuffer buf) {
+    return FfiConverterCopyView.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<CopyView> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final matchedAt_lifted = FfiConverterUInt64.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final matchedAt = matchedAt_lifted.value;
+    new_offset += matchedAt_lifted.bytesRead;
+    return LiftRetVal(
+      CopyView(matchedAt: matchedAt),
+      new_offset - buf.offsetInBytes,
+    );
+  }
+
+  static RustBuffer lower(CopyView value) {
+    final total_length = FfiConverterUInt64.allocationSize(value.matchedAt) + 0;
+    final buf = Uint8List(total_length);
+    write(value, buf);
+    return toRustBuffer(buf);
+  }
+
+  static int write(CopyView value, Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    new_offset += FfiConverterUInt64.write(
+      value.matchedAt,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset - buf.offsetInBytes;
+  }
+
+  static int allocationSize(CopyView value) {
+    return FfiConverterUInt64.allocationSize(value.matchedAt) + 0;
+  }
+}
+
 class FileEntryView {
   final String name;
   final FileKind kind;
   final int? size;
   final bool hidden;
+  final bool kept;
   const FileEntryView({
     required this.name,
     required this.kind,
     this.size,
     required this.hidden,
+    required this.kept,
   });
   @override
   operator ==(other) =>
@@ -28,9 +80,10 @@ class FileEntryView {
           name == other.name &&
           kind == other.kind &&
           size == other.size &&
-          hidden == other.hidden;
+          hidden == other.hidden &&
+          kept == other.kept;
   @override
-  get hashCode => (name, kind, size, hidden).hashCode;
+  get hashCode => (name, kind, size, hidden, kept).hashCode;
 }
 
 class FfiConverterFileEntryView {
@@ -60,8 +113,19 @@ class FfiConverterFileEntryView {
     );
     final hidden = hidden_lifted.value;
     new_offset += hidden_lifted.bytesRead;
+    final kept_lifted = FfiConverterBool.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final kept = kept_lifted.value;
+    new_offset += kept_lifted.bytesRead;
     return LiftRetVal(
-      FileEntryView(name: name, kind: kind, size: size, hidden: hidden),
+      FileEntryView(
+        name: name,
+        kind: kind,
+        size: size,
+        hidden: hidden,
+        kept: kept,
+      ),
       new_offset - buf.offsetInBytes,
     );
   }
@@ -72,6 +136,7 @@ class FfiConverterFileEntryView {
         FfiConverterFileKind.allocationSize(value.kind) +
         FfiConverterOptionalUInt64.allocationSize(value.size) +
         FfiConverterBool.allocationSize(value.hidden) +
+        FfiConverterBool.allocationSize(value.kept) +
         0;
     final buf = Uint8List(total_length);
     write(value, buf);
@@ -96,6 +161,10 @@ class FfiConverterFileEntryView {
       value.hidden,
       Uint8List.view(buf.buffer, new_offset),
     );
+    new_offset += FfiConverterBool.write(
+      value.kept,
+      Uint8List.view(buf.buffer, new_offset),
+    );
     return new_offset - buf.offsetInBytes;
   }
 
@@ -104,6 +173,7 @@ class FfiConverterFileEntryView {
         FfiConverterFileKind.allocationSize(value.kind) +
         FfiConverterOptionalUInt64.allocationSize(value.size) +
         FfiConverterBool.allocationSize(value.hidden) +
+        FfiConverterBool.allocationSize(value.kept) +
         0;
   }
 }
@@ -196,16 +266,26 @@ class FileView {
   final String path;
   final String name;
   final FileState state;
-  const FileView({required this.path, required this.name, required this.state});
+  final CopyView? copy;
+  final Newer? newer;
+  const FileView({
+    required this.path,
+    required this.name,
+    required this.state,
+    this.copy,
+    this.newer,
+  });
   @override
   operator ==(other) =>
       identical(this, other) ||
       other is FileView &&
           path == other.path &&
           name == other.name &&
-          state == other.state;
+          state == other.state &&
+          copy == other.copy &&
+          newer == other.newer;
   @override
-  get hashCode => (path, name, state).hashCode;
+  get hashCode => (path, name, state, copy, newer).hashCode;
 }
 
 class FfiConverterFileView {
@@ -230,8 +310,18 @@ class FfiConverterFileView {
     );
     final state = state_lifted.value;
     new_offset += state_lifted.bytesRead;
+    final copy_lifted = FfiConverterOptionalCopyView.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final copy = copy_lifted.value;
+    new_offset += copy_lifted.bytesRead;
+    final newer_lifted = FfiConverterOptionalNewer.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final newer = newer_lifted.value;
+    new_offset += newer_lifted.bytesRead;
     return LiftRetVal(
-      FileView(path: path, name: name, state: state),
+      FileView(path: path, name: name, state: state, copy: copy, newer: newer),
       new_offset - buf.offsetInBytes,
     );
   }
@@ -241,6 +331,8 @@ class FfiConverterFileView {
         FfiConverterString.allocationSize(value.path) +
         FfiConverterString.allocationSize(value.name) +
         FfiConverterFileState.allocationSize(value.state) +
+        FfiConverterOptionalCopyView.allocationSize(value.copy) +
+        FfiConverterOptionalNewer.allocationSize(value.newer) +
         0;
     final buf = Uint8List(total_length);
     write(value, buf);
@@ -261,6 +353,14 @@ class FfiConverterFileView {
       value.state,
       Uint8List.view(buf.buffer, new_offset),
     );
+    new_offset += FfiConverterOptionalCopyView.write(
+      value.copy,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterOptionalNewer.write(
+      value.newer,
+      Uint8List.view(buf.buffer, new_offset),
+    );
     return new_offset - buf.offsetInBytes;
   }
 
@@ -268,6 +368,8 @@ class FfiConverterFileView {
     return FfiConverterString.allocationSize(value.path) +
         FfiConverterString.allocationSize(value.name) +
         FfiConverterFileState.allocationSize(value.state) +
+        FfiConverterOptionalCopyView.allocationSize(value.copy) +
+        FfiConverterOptionalNewer.allocationSize(value.newer) +
         0;
   }
 }
@@ -343,16 +445,23 @@ class FolderView {
   final String path;
   final String? share;
   final FolderState state;
-  const FolderView({required this.path, this.share, required this.state});
+  final CopyView? copy;
+  const FolderView({
+    required this.path,
+    this.share,
+    required this.state,
+    this.copy,
+  });
   @override
   operator ==(other) =>
       identical(this, other) ||
       other is FolderView &&
           path == other.path &&
           share == other.share &&
-          state == other.state;
+          state == other.state &&
+          copy == other.copy;
   @override
-  get hashCode => (path, share, state).hashCode;
+  get hashCode => (path, share, state, copy).hashCode;
 }
 
 class FfiConverterFolderView {
@@ -377,8 +486,13 @@ class FfiConverterFolderView {
     );
     final state = state_lifted.value;
     new_offset += state_lifted.bytesRead;
+    final copy_lifted = FfiConverterOptionalCopyView.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final copy = copy_lifted.value;
+    new_offset += copy_lifted.bytesRead;
     return LiftRetVal(
-      FolderView(path: path, share: share, state: state),
+      FolderView(path: path, share: share, state: state, copy: copy),
       new_offset - buf.offsetInBytes,
     );
   }
@@ -388,6 +502,7 @@ class FfiConverterFolderView {
         FfiConverterString.allocationSize(value.path) +
         FfiConverterOptionalString.allocationSize(value.share) +
         FfiConverterFolderState.allocationSize(value.state) +
+        FfiConverterOptionalCopyView.allocationSize(value.copy) +
         0;
     final buf = Uint8List(total_length);
     write(value, buf);
@@ -408,6 +523,10 @@ class FfiConverterFolderView {
       value.state,
       Uint8List.view(buf.buffer, new_offset),
     );
+    new_offset += FfiConverterOptionalCopyView.write(
+      value.copy,
+      Uint8List.view(buf.buffer, new_offset),
+    );
     return new_offset - buf.offsetInBytes;
   }
 
@@ -415,6 +534,7 @@ class FfiConverterFolderView {
     return FfiConverterString.allocationSize(value.path) +
         FfiConverterOptionalString.allocationSize(value.share) +
         FfiConverterFolderState.allocationSize(value.state) +
+        FfiConverterOptionalCopyView.allocationSize(value.copy) +
         0;
   }
 }
@@ -2095,6 +2215,7 @@ class AccountView {
   final SyncView sync_;
   final bool erases;
   final bool? keepUnlocked;
+  final FileCache fileCache;
   final bool modelConsent;
   const AccountView({
     required this.number,
@@ -2109,6 +2230,7 @@ class AccountView {
     required this.sync_,
     required this.erases,
     this.keepUnlocked,
+    required this.fileCache,
     required this.modelConsent,
   });
   @override
@@ -2127,6 +2249,7 @@ class AccountView {
           sync_ == other.sync_ &&
           erases == other.erases &&
           keepUnlocked == other.keepUnlocked &&
+          fileCache == other.fileCache &&
           modelConsent == other.modelConsent;
   @override
   get hashCode => (
@@ -2142,6 +2265,7 @@ class AccountView {
     sync_,
     erases,
     keepUnlocked,
+    fileCache,
     modelConsent,
   ).hashCode;
 }
@@ -2213,6 +2337,11 @@ class FfiConverterAccountView {
     );
     final keepUnlocked = keepUnlocked_lifted.value;
     new_offset += keepUnlocked_lifted.bytesRead;
+    final fileCache_lifted = FfiConverterFileCache.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final fileCache = fileCache_lifted.value;
+    new_offset += fileCache_lifted.bytesRead;
     final modelConsent_lifted = FfiConverterBool.read(
       Uint8List.view(buf.buffer, new_offset),
     );
@@ -2232,6 +2361,7 @@ class FfiConverterAccountView {
         sync_: sync_,
         erases: erases,
         keepUnlocked: keepUnlocked,
+        fileCache: fileCache,
         modelConsent: modelConsent,
       ),
       new_offset - buf.offsetInBytes,
@@ -2254,6 +2384,7 @@ class FfiConverterAccountView {
         FfiConverterSyncView.allocationSize(value.sync_) +
         FfiConverterBool.allocationSize(value.erases) +
         FfiConverterOptionalBool.allocationSize(value.keepUnlocked) +
+        FfiConverterFileCache.allocationSize(value.fileCache) +
         FfiConverterBool.allocationSize(value.modelConsent) +
         0;
     final buf = Uint8List(total_length);
@@ -2311,6 +2442,10 @@ class FfiConverterAccountView {
       value.keepUnlocked,
       Uint8List.view(buf.buffer, new_offset),
     );
+    new_offset += FfiConverterFileCache.write(
+      value.fileCache,
+      Uint8List.view(buf.buffer, new_offset),
+    );
     new_offset += FfiConverterBool.write(
       value.modelConsent,
       Uint8List.view(buf.buffer, new_offset),
@@ -2333,6 +2468,7 @@ class FfiConverterAccountView {
         FfiConverterSyncView.allocationSize(value.sync_) +
         FfiConverterBool.allocationSize(value.erases) +
         FfiConverterOptionalBool.allocationSize(value.keepUnlocked) +
+        FfiConverterFileCache.allocationSize(value.fileCache) +
         FfiConverterBool.allocationSize(value.modelConsent) +
         0;
   }
@@ -8705,6 +8841,46 @@ class FfiConverterZoneView {
   }
 }
 
+enum FileCache { off, mb100, mb500, gb1 }
+
+class FfiConverterFileCache {
+  static LiftRetVal<FileCache> read(Uint8List buf) {
+    final index = buf.buffer.asByteData(buf.offsetInBytes).getInt32(0);
+    switch (index) {
+      case 1:
+        return LiftRetVal(FileCache.off, 4);
+      case 2:
+        return LiftRetVal(FileCache.mb100, 4);
+      case 3:
+        return LiftRetVal(FileCache.mb500, 4);
+      case 4:
+        return LiftRetVal(FileCache.gb1, 4);
+      default:
+        throw UniffiInternalError(
+          UniffiInternalError.unexpectedEnumCase,
+          "Unable to determine enum variant",
+        );
+    }
+  }
+
+  static FileCache lift(RustBuffer buffer) {
+    return FfiConverterFileCache.read(buffer.asUint8List()).value;
+  }
+
+  static RustBuffer lower(FileCache input) {
+    return toRustBuffer(createUint8ListFromInt(input.index + 1));
+  }
+
+  static int allocationSize(FileCache _value) {
+    return 4;
+  }
+
+  static int write(FileCache value, Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, value.index + 1);
+    return 4;
+  }
+}
+
 enum FileKind { file, dir, other }
 
 class FfiConverterFileKind {
@@ -9289,6 +9465,42 @@ class FailedFolderState extends FolderState {
   get hashCode => why.hashCode;
 }
 
+enum Newer { changed, gone }
+
+class FfiConverterNewer {
+  static LiftRetVal<Newer> read(Uint8List buf) {
+    final index = buf.buffer.asByteData(buf.offsetInBytes).getInt32(0);
+    switch (index) {
+      case 1:
+        return LiftRetVal(Newer.changed, 4);
+      case 2:
+        return LiftRetVal(Newer.gone, 4);
+      default:
+        throw UniffiInternalError(
+          UniffiInternalError.unexpectedEnumCase,
+          "Unable to determine enum variant",
+        );
+    }
+  }
+
+  static Newer lift(RustBuffer buffer) {
+    return FfiConverterNewer.read(buffer.asUint8List()).value;
+  }
+
+  static RustBuffer lower(Newer input) {
+    return toRustBuffer(createUint8ListFromInt(input.index + 1));
+  }
+
+  static int allocationSize(Newer _value) {
+    return 4;
+  }
+
+  static int write(Newer value, Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, value.index + 1);
+    return 4;
+  }
+}
+
 sealed class AboutField {
   const AboutField();
   RustBuffer lower();
@@ -9719,450 +9931,456 @@ class FfiConverterIntent {
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 15:
-        final lifted = ConsentToModelsIntent.read(subview);
+        final lifted = SetFileCacheIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 16:
-        final lifted = SignOutIntent.read(subview);
+        final lifted = ConsentToModelsIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 17:
-        final lifted = ChangePasswordIntent.read(subview);
+        final lifted = SignOutIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 18:
-        final lifted = ReplaceRecoveryCodeIntent.read(subview);
+        final lifted = ChangePasswordIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 19:
-        final lifted = CancelRecoveryCodeIntent.read(subview);
+        final lifted = ReplaceRecoveryCodeIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 20:
-        final lifted = DeleteAccountIntent.read(subview);
+        final lifted = CancelRecoveryCodeIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 21:
-        final lifted = DismissAccountDeletionIntent.read(subview);
+        final lifted = DeleteAccountIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 22:
-        final lifted = SetEmailIntent.read(subview);
+        final lifted = DismissAccountDeletionIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 23:
-        final lifted = ConfirmEmailIntent.read(subview);
+        final lifted = SetEmailIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 24:
-        final lifted = ResendEmailCodeIntent.read(subview);
+        final lifted = ConfirmEmailIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 25:
-        final lifted = CancelEmailChangeIntent.read(subview);
+        final lifted = ResendEmailCodeIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 26:
-        final lifted = RemoveEmailIntent.read(subview);
+        final lifted = CancelEmailChangeIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 27:
-        final lifted = OpenChatIntent.read(subview);
+        final lifted = RemoveEmailIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 28:
-        final lifted = SendIntent.read(subview);
+        final lifted = OpenChatIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 29:
-        final lifted = SetTimeZoneIntent.read(subview);
+        final lifted = SendIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 30:
-        final lifted = StopIntent.read(subview);
+        final lifted = SetTimeZoneIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 31:
-        final lifted = RewindIntent.read(subview);
+        final lifted = StopIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 32:
-        final lifted = EditIntent.read(subview);
+        final lifted = RewindIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 33:
-        final lifted = RegenerateIntent.read(subview);
+        final lifted = EditIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 34:
-        final lifted = ShowBranchIntent.read(subview);
+        final lifted = RegenerateIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 35:
-        final lifted = ForkIntent.read(subview);
+        final lifted = ShowBranchIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 36:
-        final lifted = RenameIntent.read(subview);
+        final lifted = ForkIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 37:
-        final lifted = SetModelIntent.read(subview);
+        final lifted = RenameIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 38:
-        final lifted = DeleteIntent.read(subview);
+        final lifted = SetModelIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 39:
-        final lifted = ApproveIntent.read(subview);
+        final lifted = DeleteIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 40:
-        final lifted = SearchIntent.read(subview);
+        final lifted = ApproveIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 41:
-        final lifted = FocusIntent.read(subview);
+        final lifted = SearchIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 42:
-        final lifted = TypingIntent.read(subview);
+        final lifted = FocusIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 43:
-        final lifted = TapIntent.read(subview);
+        final lifted = TypingIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 44:
-        final lifted = SelectHomeIntent.read(subview);
+        final lifted = TapIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 45:
-        final lifted = WakeIntent.read(subview);
+        final lifted = SelectHomeIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 46:
-        final lifted = StartOverIntent.read(subview);
+        final lifted = WakeIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 47:
-        final lifted = UpdateLexebotIntent.read(subview);
+        final lifted = StartOverIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 48:
-        final lifted = PairIntent.read(subview);
+        final lifted = UpdateLexebotIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 49:
-        final lifted = DeleteHomeIntent.read(subview);
+        final lifted = PairIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 50:
-        final lifted = OpenAttachIntent.read(subview);
+        final lifted = DeleteHomeIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 51:
-        final lifted = ApproveAttachIntent.read(subview);
+        final lifted = OpenAttachIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 52:
-        final lifted = CancelAttachIntent.read(subview);
+        final lifted = ApproveAttachIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 53:
-        final lifted = OpenCreditsIntent.read(subview);
+        final lifted = CancelAttachIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 54:
-        final lifted = MoreCreditsIntent.read(subview);
+        final lifted = OpenCreditsIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 55:
-        final lifted = RefreshCreditsIntent.read(subview);
+        final lifted = MoreCreditsIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 56:
-        final lifted = PlanCheckoutIntent.read(subview);
+        final lifted = RefreshCreditsIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 57:
-        final lifted = TopUpIntent.read(subview);
+        final lifted = PlanCheckoutIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 58:
-        final lifted = PayPlanIntent.read(subview);
+        final lifted = TopUpIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 59:
-        final lifted = BuyCreditsIntent.read(subview);
+        final lifted = PayPlanIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 60:
-        final lifted = SetPlanMethodIntent.read(subview);
+        final lifted = BuyCreditsIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 61:
-        final lifted = RetryPlanIntent.read(subview);
+        final lifted = SetPlanMethodIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 62:
-        final lifted = AddCardIntent.read(subview);
+        final lifted = RetryPlanIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 63:
-        final lifted = OpenPortalIntent.read(subview);
+        final lifted = AddCardIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 64:
-        final lifted = SetRenewalIntent.read(subview);
+        final lifted = OpenPortalIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 65:
-        final lifted = CheckPaymentIntent.read(subview);
+        final lifted = SetRenewalIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 66:
-        final lifted = DismissPaymentIntent.read(subview);
+        final lifted = CheckPaymentIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 67:
-        final lifted = ConnectLexeIntent.read(subview);
+        final lifted = DismissPaymentIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 68:
-        final lifted = ConnectNwcIntent.read(subview);
+        final lifted = ConnectLexeIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 69:
-        final lifted = PasteWalletIntent.read(subview);
+        final lifted = ConnectNwcIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 70:
-        final lifted = ConnectWalletIntent.read(subview);
+        final lifted = PasteWalletIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 71:
-        final lifted = WalletReturnedIntent.read(subview);
+        final lifted = ConnectWalletIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 72:
-        final lifted = DismissConnectIntent.read(subview);
+        final lifted = WalletReturnedIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 73:
-        final lifted = DisconnectWalletIntent.read(subview);
+        final lifted = DismissConnectIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 74:
-        final lifted = RemoveWalletIntent.read(subview);
+        final lifted = DisconnectWalletIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 75:
-        final lifted = SetSettingsIntent.read(subview);
+        final lifted = RemoveWalletIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 76:
-        final lifted = SetMemoryIntent.read(subview);
+        final lifted = SetSettingsIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 77:
-        final lifted = SetAboutIntent.read(subview);
+        final lifted = SetMemoryIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 78:
-        final lifted = SaveRoutineIntent.read(subview);
+        final lifted = SetAboutIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 79:
-        final lifted = DeleteRoutineIntent.read(subview);
+        final lifted = SaveRoutineIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 80:
-        final lifted = RunRoutineIntent.read(subview);
+        final lifted = DeleteRoutineIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 81:
-        final lifted = ConnectIntent.read(subview);
+        final lifted = RunRoutineIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 82:
-        final lifted = DismissConnectionIntent.read(subview);
+        final lifted = ConnectIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 83:
-        final lifted = DisconnectIntent.read(subview);
+        final lifted = DismissConnectionIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 84:
-        final lifted = ListFilesIntent.read(subview);
+        final lifted = DisconnectIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 85:
-        final lifted = ReadFileIntent.read(subview);
+        final lifted = ListFilesIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 86:
-        final lifted = CloseFileIntent.read(subview);
+        final lifted = ReadFileIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 87:
-        final lifted = PutSecretIntent.read(subview);
+        final lifted = CloseFileIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 88:
-        final lifted = DeleteSecretIntent.read(subview);
+        final lifted = PutSecretIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 89:
+        final lifted = DeleteSecretIntent.read(subview);
+        return LiftRetVal<Intent>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 90:
         final lifted = DismissSecretChangeIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
@@ -10916,6 +11134,51 @@ class KeepUnlockedIntent extends Intent {
   get hashCode => keep.hashCode;
 }
 
+class SetFileCacheIntent extends Intent {
+  final FileCache size;
+  const SetFileCacheIntent({required this.size});
+  SetFileCacheIntent._(FileCache this.size);
+  static LiftRetVal<SetFileCacheIntent> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final size_int = buf.buffer.asByteData(new_offset).getInt32(0);
+    final size = FfiConverterFileCache.lift(
+      toRustBuffer(createUint8ListFromInt(size_int)),
+    );
+    new_offset += 4;
+    return LiftRetVal(SetFileCacheIntent._(size), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return 4 + 4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 15);
+    int new_offset = buf.offsetInBytes + 4;
+    final size_buffer = FfiConverterFileCache.lower(size);
+    final size_int = size_buffer.asUint8List().buffer.asByteData().getInt32(0);
+    buf.buffer.asByteData(new_offset).setInt32(0, size_int);
+    new_offset += 4;
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is SetFileCacheIntent && size == other.size;
+  @override
+  get hashCode => size.hashCode;
+}
+
 class ConsentToModelsIntent extends Intent {
   const ConsentToModelsIntent();
   ConsentToModelsIntent._();
@@ -10938,7 +11201,7 @@ class ConsentToModelsIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 15);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 16);
     int new_offset = buf.offsetInBytes + 4;
     return new_offset;
   }
@@ -10972,7 +11235,7 @@ class SignOutIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 16);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 17);
     int new_offset = buf.offsetInBytes + 4;
     return new_offset;
   }
@@ -11019,7 +11282,7 @@ class ChangePasswordIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 17);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 18);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterSecret.write(
       current,
@@ -11070,7 +11333,7 @@ class ReplaceRecoveryCodeIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 18);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 19);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterSecret.write(
       password,
@@ -11109,7 +11372,7 @@ class CancelRecoveryCodeIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 19);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 20);
     int new_offset = buf.offsetInBytes + 4;
     return new_offset;
   }
@@ -11149,7 +11412,7 @@ class DeleteAccountIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 20);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 21);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterSecret.write(
       password,
@@ -11188,7 +11451,7 @@ class DismissAccountDeletionIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 21);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 22);
     int new_offset = buf.offsetInBytes + 4;
     return new_offset;
   }
@@ -11228,7 +11491,7 @@ class SetEmailIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 22);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 23);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       email,
@@ -11280,7 +11543,7 @@ class ConfirmEmailIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 23);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 24);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterSecret.write(
       code,
@@ -11325,7 +11588,7 @@ class ResendEmailCodeIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 24);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 25);
     int new_offset = buf.offsetInBytes + 4;
     return new_offset;
   }
@@ -11359,7 +11622,7 @@ class CancelEmailChangeIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 25);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 26);
     int new_offset = buf.offsetInBytes + 4;
     return new_offset;
   }
@@ -11399,7 +11662,7 @@ class RemoveEmailIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 26);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 27);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterSecret.write(
       password,
@@ -11444,7 +11707,7 @@ class OpenChatIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 27);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 28);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterOptionalString.write(
       chat,
@@ -11520,7 +11783,7 @@ class SendIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 28);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 29);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterOptionalString.write(
       chat,
@@ -11581,7 +11844,7 @@ class SetTimeZoneIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 29);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 30);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterOptionalString.write(
       tz,
@@ -11625,7 +11888,7 @@ class StopIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 30);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 31);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       chat,
@@ -11677,7 +11940,7 @@ class RewindIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 31);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 32);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       chat,
@@ -11745,7 +12008,7 @@ class EditIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 32);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 33);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       chat,
@@ -11809,7 +12072,7 @@ class RegenerateIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 33);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 34);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       chat,
@@ -11866,7 +12129,7 @@ class ShowBranchIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 34);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 35);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       chat,
@@ -11923,7 +12186,7 @@ class ForkIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 35);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 36);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       chat,
@@ -11980,7 +12243,7 @@ class RenameIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 36);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 37);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       chat,
@@ -12037,7 +12300,7 @@ class SetModelIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 37);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 38);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       chat,
@@ -12086,7 +12349,7 @@ class DeleteIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 38);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 39);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       chat,
@@ -12149,7 +12412,7 @@ class ApproveIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 39);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 40);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       chat,
@@ -12205,7 +12468,7 @@ class SearchIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 40);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 41);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       query,
@@ -12249,7 +12512,7 @@ class FocusIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 41);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 42);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterOptionalString.write(
       chat,
@@ -12293,7 +12556,7 @@ class TypingIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 42);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 43);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterOptionalString.write(
       chat,
@@ -12337,7 +12600,7 @@ class TapIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 43);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 44);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterOptionalString.write(
       chat,
@@ -12381,7 +12644,7 @@ class SelectHomeIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 44);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 45);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       home,
@@ -12425,7 +12688,7 @@ class WakeIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 45);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 46);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       home,
@@ -12469,7 +12732,7 @@ class StartOverIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 46);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 47);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       home,
@@ -12513,7 +12776,7 @@ class UpdateLexebotIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 47);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 48);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       home,
@@ -12566,7 +12829,7 @@ class PairIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 48);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 49);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       home,
@@ -12623,7 +12886,7 @@ class DeleteHomeIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 49);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 50);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       home,
@@ -12672,7 +12935,7 @@ class OpenAttachIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 50);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 51);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterSecret.write(
       link,
@@ -12710,7 +12973,7 @@ class ApproveAttachIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 51);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 52);
     int new_offset = buf.offsetInBytes + 4;
     return new_offset;
   }
@@ -12743,7 +13006,7 @@ class CancelAttachIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 52);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 53);
     int new_offset = buf.offsetInBytes + 4;
     return new_offset;
   }
@@ -12776,7 +13039,7 @@ class OpenCreditsIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 53);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 54);
     int new_offset = buf.offsetInBytes + 4;
     return new_offset;
   }
@@ -12809,7 +13072,7 @@ class MoreCreditsIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 54);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 55);
     int new_offset = buf.offsetInBytes + 4;
     return new_offset;
   }
@@ -12842,7 +13105,7 @@ class RefreshCreditsIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 55);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 56);
     int new_offset = buf.offsetInBytes + 4;
     return new_offset;
   }
@@ -12881,7 +13144,7 @@ class PlanCheckoutIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 56);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 57);
     int new_offset = buf.offsetInBytes + 4;
     final method_buffer = FfiConverterPayMethod.lower(method);
     final method_int = method_buffer.asUint8List().buffer.asByteData().getInt32(
@@ -12934,7 +13197,7 @@ class TopUpIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 57);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 58);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterInt64.write(
       cents,
@@ -12985,7 +13248,7 @@ class PayPlanIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 58);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 59);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterPayWith.write(
       by,
@@ -13037,7 +13300,7 @@ class BuyCreditsIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 59);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 60);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterInt64.write(
       cents,
@@ -13086,7 +13349,7 @@ class SetPlanMethodIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 60);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 61);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterPayWith.write(
       by,
@@ -13124,7 +13387,7 @@ class RetryPlanIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 61);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 62);
     int new_offset = buf.offsetInBytes + 4;
     return new_offset;
   }
@@ -13157,7 +13420,7 @@ class AddCardIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 62);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 63);
     int new_offset = buf.offsetInBytes + 4;
     return new_offset;
   }
@@ -13190,7 +13453,7 @@ class OpenPortalIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 63);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 64);
     int new_offset = buf.offsetInBytes + 4;
     return new_offset;
   }
@@ -13229,7 +13492,7 @@ class SetRenewalIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 64);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 65);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterBool.write(
       renews,
@@ -13268,7 +13531,7 @@ class CheckPaymentIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 65);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 66);
     int new_offset = buf.offsetInBytes + 4;
     return new_offset;
   }
@@ -13301,7 +13564,7 @@ class DismissPaymentIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 66);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 67);
     int new_offset = buf.offsetInBytes + 4;
     return new_offset;
   }
@@ -13334,7 +13597,7 @@ class ConnectLexeIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 67);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 68);
     int new_offset = buf.offsetInBytes + 4;
     return new_offset;
   }
@@ -13373,7 +13636,7 @@ class ConnectNwcIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 68);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 69);
     int new_offset = buf.offsetInBytes + 4;
     final wallet_buffer = FfiConverterNwcWallet.lower(wallet);
     final wallet_int = wallet_buffer.asUint8List().buffer.asByteData().getInt32(
@@ -13428,7 +13691,7 @@ class PasteWalletIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 69);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 70);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterSecret.write(
       uri,
@@ -13485,7 +13748,7 @@ class ConnectWalletIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 70);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 71);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterConnectHow.write(
       how,
@@ -13536,7 +13799,7 @@ class WalletReturnedIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 71);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 72);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       query,
@@ -13575,7 +13838,7 @@ class DismissConnectIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 72);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 73);
     int new_offset = buf.offsetInBytes + 4;
     return new_offset;
   }
@@ -13608,7 +13871,7 @@ class DisconnectWalletIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 73);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 74);
     int new_offset = buf.offsetInBytes + 4;
     return new_offset;
   }
@@ -13648,7 +13911,7 @@ class RemoveWalletIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 74);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 75);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterInt64.write(
       id,
@@ -13727,7 +13990,7 @@ class SetSettingsIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 75);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 76);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterOptionalString.write(
       model,
@@ -13796,7 +14059,7 @@ class SetMemoryIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 76);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 77);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       home,
@@ -13845,7 +14108,7 @@ class SetAboutIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 77);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 78);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterAboutField.write(
       field,
@@ -13969,7 +14232,7 @@ class SaveRoutineIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 78);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 79);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterOptionalString.write(
       id,
@@ -14051,7 +14314,7 @@ class DeleteRoutineIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 79);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 80);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       id,
@@ -14095,7 +14358,7 @@ class RunRoutineIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 80);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 81);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       id,
@@ -14162,7 +14425,7 @@ class ConnectIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 81);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 82);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       home,
@@ -14222,7 +14485,7 @@ class DismissConnectionIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 82);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 83);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       home,
@@ -14275,7 +14538,7 @@ class DisconnectIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 83);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 84);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       home,
@@ -14334,7 +14597,7 @@ class ListFilesIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 84);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 85);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       home,
@@ -14391,7 +14654,7 @@ class ReadFileIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 85);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 86);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       home,
@@ -14440,7 +14703,7 @@ class CloseFileIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 86);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 87);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       home,
@@ -14528,7 +14791,7 @@ class PutSecretIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 87);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 88);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       home,
@@ -14602,7 +14865,7 @@ class DeleteSecretIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 88);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 89);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       home,
@@ -14651,7 +14914,7 @@ class DismissSecretChangeIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 89);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 90);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       home,
@@ -30277,6 +30540,56 @@ class FfiConverterOptionalConnectionProvider {
   }
 }
 
+class FfiConverterOptionalCopyView {
+  static CopyView? lift(RustBuffer buf) {
+    return FfiConverterOptionalCopyView.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<CopyView?> read(Uint8List buf) {
+    if (ByteData.view(buf.buffer, buf.offsetInBytes).getInt8(0) == 0) {
+      return LiftRetVal(null, 1);
+    }
+    final result = FfiConverterCopyView.read(
+      Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
+    );
+    return LiftRetVal<CopyView?>(result.value, result.bytesRead + 1);
+  }
+
+  static int allocationSize([CopyView? value]) {
+    if (value == null) {
+      return 1;
+    }
+    return FfiConverterCopyView.allocationSize(value) + 1;
+  }
+
+  static RustBuffer lower(CopyView? value) {
+    if (value == null) {
+      return toRustBuffer(Uint8List.fromList([0]));
+    }
+    final length = FfiConverterOptionalCopyView.allocationSize(value);
+    final Pointer<Uint8> frameData = calloc<Uint8>(length);
+    final buf = frameData.asTypedList(length);
+    FfiConverterOptionalCopyView.write(value, buf);
+    final bytes = calloc<ForeignBytes>();
+    bytes.ref.len = length;
+    bytes.ref.data = frameData;
+    return RustBuffer.fromBytes(bytes.ref);
+  }
+
+  static int write(CopyView? value, Uint8List buf) {
+    if (value == null) {
+      buf[0] = 0;
+      return 1;
+    }
+    buf[0] = 1;
+    return FfiConverterCopyView.write(
+          value,
+          Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
+        ) +
+        1;
+  }
+}
+
 class FfiConverterOptionalCreditHistoryView {
   static CreditHistoryView? lift(RustBuffer buf) {
     return FfiConverterOptionalCreditHistoryView.read(buf.asUint8List()).value;
@@ -31320,6 +31633,56 @@ class FfiConverterOptionalModelPriceView {
     }
     buf[0] = 1;
     return FfiConverterModelPriceView.write(
+          value,
+          Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
+        ) +
+        1;
+  }
+}
+
+class FfiConverterOptionalNewer {
+  static Newer? lift(RustBuffer buf) {
+    return FfiConverterOptionalNewer.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<Newer?> read(Uint8List buf) {
+    if (ByteData.view(buf.buffer, buf.offsetInBytes).getInt8(0) == 0) {
+      return LiftRetVal(null, 1);
+    }
+    final result = FfiConverterNewer.read(
+      Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
+    );
+    return LiftRetVal<Newer?>(result.value, result.bytesRead + 1);
+  }
+
+  static int allocationSize([Newer? value]) {
+    if (value == null) {
+      return 1;
+    }
+    return FfiConverterNewer.allocationSize(value) + 1;
+  }
+
+  static RustBuffer lower(Newer? value) {
+    if (value == null) {
+      return toRustBuffer(Uint8List.fromList([0]));
+    }
+    final length = FfiConverterOptionalNewer.allocationSize(value);
+    final Pointer<Uint8> frameData = calloc<Uint8>(length);
+    final buf = frameData.asTypedList(length);
+    FfiConverterOptionalNewer.write(value, buf);
+    final bytes = calloc<ForeignBytes>();
+    bytes.ref.len = length;
+    bytes.ref.data = frameData;
+    return RustBuffer.fromBytes(bytes.ref);
+  }
+
+  static int write(Newer? value, Uint8List buf) {
+    if (value == null) {
+      buf[0] = 0;
+      return 1;
+    }
+    buf[0] = 1;
+    return FfiConverterNewer.write(
           value,
           Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
         ) +

@@ -50,6 +50,7 @@ use serde_json::Map;
 use crate::{
     client::{ConnectTo, Effect},
     connections::ConnectFlow,
+    copies::Copies,
     credit,
     files::Files,
     intent::{AboutField, Secret},
@@ -318,6 +319,11 @@ pub(crate) struct AccountState {
     pub last_disconnected: BTreeMap<HomeId, ConnectionId>,
     /// What this device browses on each home's computer.
     pub files: Files,
+    /// The copies this device keeps of what it browsed.
+    pub copies: Copies,
+    /// What [`Self::files`] and [`Self::copies`] ask of the backend, which
+    /// the client runs after each change.
+    pub effects: Vec<Effect>,
     /// What this device's live views ask of their homes' browsers.
     pub live_calls: LiveCalls,
     /// The change this device asked of each cloud home's secrets.
@@ -796,6 +802,8 @@ impl AccountState {
             connect_flows: BTreeMap::new(),
             last_disconnected: BTreeMap::new(),
             files: Files::default(),
+            copies: Copies::default(),
+            effects: Vec::new(),
             live_calls: LiveCalls::default(),
             secret_changes: SecretChanges::default(),
             credit_history: None,
@@ -1209,10 +1217,12 @@ impl AccountState {
                 halted,
                 disk,
                 changes_files,
+                watches_files,
                 // The session keeps a cloud home's, for Settings.
                 enclaves: _,
             } => {
                 self.files_status(home, changes_files);
+                self.watch_status(home, watches_files);
                 match sandbox {
                     Some(sandbox) => self.sandboxes.insert(home, sandbox),
                     None => self.sandboxes.remove(&home),
@@ -1363,15 +1373,17 @@ impl AccountState {
             ToClient::ConnectEnded { flow, outcome } =>
                 self.home_flow_ended(home, flow, outcome),
             ToClient::Files { request, outcome } =>
-                self.files_listed(home, request, outcome),
+                self.files_listed(home, request, outcome, now),
             ToClient::File { request, outcome } =>
-                self.file_read(home, request, outcome),
+                self.file_read(home, request, outcome, now),
             ToClient::FileRange { request, outcome } =>
-                self.file_range_read(home, request, outcome),
+                self.file_range_read(home, request, outcome, now),
             ToClient::FileWritten { request, outcome } =>
                 self.file_written(home, request, outcome),
             ToClient::FileChanged { request, outcome } =>
                 self.file_changed(home, request, outcome),
+            ToClient::FileDiffers { path, change } =>
+                self.file_differs(home, &path, change, now),
             // Its next status says what it is.
             ToClient::StartOverRefused { .. } => {
                 self.starting_over.remove(&home);
@@ -1488,10 +1500,10 @@ impl AccountState {
         }
     }
 
-    /// Forgets what `home`'s session said, once it ends. A halted home
-    /// shows connecting in the same update, never online.
-    pub fn session_ended(&mut self, home: HomeId) {
-        self.files_session_ended(home);
+    /// Forgets what `home`'s session said, once it ends, at `now`. A halted
+    /// home shows connecting in the same update, never online.
+    pub fn session_ended(&mut self, home: HomeId, now: u64) {
+        self.files_session_ended(home, now);
         self.secrets_session_ended(home);
         self.live_calls.session_ended(home);
         self.unheard.remove(&home);
@@ -1601,14 +1613,16 @@ impl AccountState {
     }
 
     /// Notes that `home`'s session opened, which the client acts on at
-    /// once. A home greets a session with its `status`, which says what
-    /// runs, so it shows as before until its first message: what waits on
-    /// it then goes from its wake straight to its run.
+    /// once, and asks it for the files that wait for it. A home greets a
+    /// session with its `status`, which says what runs, so it shows as before
+    /// until its first message: what waits on it then goes from its wake
+    /// straight to its run.
     pub fn session_opened(&mut self, home: HomeId) {
         let shown = self.home_states.get(&home).cloned();
         let computer = ComputerView::Absent;
         self.set_home_state(home, HomeState::Online { computer });
         self.unheard.insert(home, shown);
+        self.send_files(home);
     }
 
     /// Stores how `home` shows. A start over asked of it rides the session,
@@ -4757,8 +4771,8 @@ mod test {
         assert_eq!(can(&state, cloud), Some(unavailable));
         assert_eq!(can(&state, machine), Some(ready(&google)));
 
-        state.session_ended(cloud);
-        state.session_ended(machine);
+        state.session_ended(cloud, 0);
+        state.session_ended(machine, 0);
         state.set_home_state(cloud, HomeState::Asleep);
         assert_eq!(can(&state, cloud), Some(ready(&both)));
         assert_eq!(can(&state, machine), None);

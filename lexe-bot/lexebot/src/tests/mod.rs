@@ -16,6 +16,7 @@ mod desktop;
 mod disk;
 mod early;
 mod erase;
+mod file_watch;
 mod files;
 mod folders;
 mod forged;

@@ -5,6 +5,7 @@
 //! - [`attach`]: adding a machine to the account from a signed-in device.
 //! - [`browser`]: the agent's browser, as the clients show it: the hand-over,
 //!   and a call waiting for the user.
+//! - [`copy`]: the copies a device keeps of a cloud home's files, sealed.
 //! - [`deploy`]: each deployment's origins and release keys.
 //! - [`enclave`]: what a home's checkers verified of the enclaves it calls.
 //! - [`folders`]: the command that shares a folder of the user's computer.
@@ -34,6 +35,7 @@
 pub mod api;
 pub mod attach;
 pub mod browser;
+pub mod copy;
 pub mod deploy;
 pub mod enclave;
 pub mod folders;

@@ -8,6 +8,7 @@ use std::{fmt, str::FromStr};
 use lexe_byte_array::ByteArray;
 use lexe_crypto::rng::{Crng, RngExt};
 use lexe_serde::hexstr_or_bytes;
+use lexe_sha256::sha256;
 use serde::{Deserialize, Deserializer, Serialize, de};
 
 /// An account: a 10-digit number the server assigns, shown as
@@ -68,12 +69,22 @@ pub struct ConnectFlowId(#[serde(with = "hexstr_or_bytes")] [u8; 16]);
 #[derive(Serialize, Deserialize)]
 pub struct UploadId(#[serde(with = "hexstr_or_bytes")] [u8; 16]);
 
+/// A copy of a home's file that a device keeps, which that device draws.
+#[derive(Copy, Clone, Eq, PartialEq, Hash, Ord, PartialOrd)]
+#[derive(Serialize, Deserialize)]
+pub struct CopyId(#[serde(with = "hexstr_or_bytes")] [u8; 16]);
+
 /// A sealed blob's name: the SHA-256 of its ciphertext, which the server
 /// checks.
 /// Serialized as a 64-character hex string.
 #[derive(Copy, Clone, Eq, PartialEq, Hash, Ord, PartialOrd)]
 #[derive(Serialize, Deserialize)]
 pub struct BlobHash(#[serde(with = "hexstr_or_bytes")] [u8; 32]);
+
+/// The SHA-256 of a file on a home's computer, or of the copy of one.
+#[derive(Copy, Clone, Eq, PartialEq, Hash, Ord, PartialOrd)]
+#[derive(Serialize, Deserialize)]
+pub struct FileHash(#[serde(with = "hexstr_or_bytes")] [u8; 32]);
 
 /// A model, as the provider names it, e.g. `deepseek-v4.1-flash`.
 #[derive(Clone, Debug, Eq, PartialEq, Hash, Ord, PartialOrd)]
@@ -183,6 +194,13 @@ impl<'de> Deserialize<'de> for AccountNumber {
     }
 }
 
+impl FileHash {
+    /// The hash of `data`.
+    pub fn of(data: &[u8]) -> Self {
+        Self(sha256::digest(data).to_array())
+    }
+}
+
 impl From<HomeId> for WriterId {
     fn from(home: HomeId) -> Self {
         Self(home.0)
@@ -223,7 +241,8 @@ impl_from_rng!(
     RoutineId,
     ConnectionId,
     ConnectFlowId,
-    UploadId
+    UploadId,
+    CopyId
 );
 
 // --- Boilerplate: ByteArray / FromStr / Display / Debug --- //
@@ -236,7 +255,9 @@ lexe_byte_array::impl_byte_array!(RoutineId, 16);
 lexe_byte_array::impl_byte_array!(ConnectionId, 16);
 lexe_byte_array::impl_byte_array!(ConnectFlowId, 16);
 lexe_byte_array::impl_byte_array!(UploadId, 16);
+lexe_byte_array::impl_byte_array!(CopyId, 16);
 lexe_byte_array::impl_byte_array!(BlobHash, 32);
+lexe_byte_array::impl_byte_array!(FileHash, 32);
 
 lexe_byte_array::impl_fromstr_fromhex!(HomeId, 16);
 lexe_byte_array::impl_fromstr_fromhex!(ChatId, 16);
@@ -246,7 +267,9 @@ lexe_byte_array::impl_fromstr_fromhex!(RoutineId, 16);
 lexe_byte_array::impl_fromstr_fromhex!(ConnectionId, 16);
 lexe_byte_array::impl_fromstr_fromhex!(ConnectFlowId, 16);
 lexe_byte_array::impl_fromstr_fromhex!(UploadId, 16);
+lexe_byte_array::impl_fromstr_fromhex!(CopyId, 16);
 lexe_byte_array::impl_fromstr_fromhex!(BlobHash, 32);
+lexe_byte_array::impl_fromstr_fromhex!(FileHash, 32);
 
 lexe_byte_array::impl_debug_display_as_hex!(HomeId);
 lexe_byte_array::impl_debug_display_as_hex!(ChatId);
@@ -256,7 +279,9 @@ lexe_byte_array::impl_debug_display_as_hex!(RoutineId);
 lexe_byte_array::impl_debug_display_as_hex!(ConnectionId);
 lexe_byte_array::impl_debug_display_as_hex!(ConnectFlowId);
 lexe_byte_array::impl_debug_display_as_hex!(UploadId);
+lexe_byte_array::impl_debug_display_as_hex!(CopyId);
 lexe_byte_array::impl_debug_display_as_hex!(BlobHash);
+lexe_byte_array::impl_debug_display_as_hex!(FileHash);
 
 /// The Damm check digit, which catches every single wrong digit and every
 /// swap of two neighbouring digits: H. Michael Damm, "Total

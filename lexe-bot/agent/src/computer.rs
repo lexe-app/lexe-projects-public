@@ -53,6 +53,9 @@ pub trait Computer: Send + Sync {
         range: Option<Range<u64>>,
     ) -> Result<FileRead, ComputerError>;
 
+    /// What is at `path`, or what a link there leads to.
+    async fn stat(&self, path: &Path) -> Result<FileStat, ComputerError>;
+
     /// Writes `data`, at most [`MAX_WRITE`] bytes, to `path`, replacing the
     /// file, and creating it and its parent directories if missing.
     async fn write(
@@ -163,6 +166,20 @@ pub struct FileRead {
     pub data: Vec<u8>,
     /// The whole file's size, in bytes, as it was read.
     pub size: u64,
+}
+
+/// What a [`Computer::stat`] found. A file whose bytes change has another
+/// one from then on.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub struct FileStat {
+    pub kind: EntryKind,
+    /// In bytes, for a file.
+    pub size: u64,
+    /// When its bytes were last written, in nanoseconds since 1970, which a
+    /// program may set.
+    pub modified: i64,
+    /// When anything of it last changed, likewise, which none may.
+    pub changed: i64,
 }
 
 /// An entry of a directory.

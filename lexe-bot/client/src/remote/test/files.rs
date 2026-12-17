@@ -5,8 +5,8 @@
 use std::collections::BTreeSet;
 
 use lexe_bot_core::session::{
-    FileChangedOutcome, FileEntry, FileKind, FileRangeOutcome,
-    FileWrittenOutcome, FilesOutcome, MAX_FILE_CHUNK_LEN,
+    FileChangedOutcome, FileEntry, FileKind, FileOutcome, FileRangeOutcome,
+    FileWrittenOutcome, FilesOutcome, MAX_FILE_CHUNK_LEN, MAX_FILE_LEN,
 };
 
 use super::*;
@@ -188,6 +188,7 @@ async fn shows_the_shared_folder_that_holds_a_folder() {
             path: path.to_owned(),
             share: loading.map(str::to_owned),
             state: FolderState::Loading,
+            copy: None,
         };
         watch
             .until(path, |w| folder(w).as_ref() == Some(&loading))
@@ -218,14 +219,20 @@ async fn shows_the_shared_folder_that_holds_a_folder() {
             kind: crate::files::FileKind::Dir,
             size: None,
             hidden: false,
+            kept: false,
         });
         let state = FolderState::Listed {
             entries: entries.collect(),
             more: false,
             read_only,
         };
-        let path = path.to_owned();
-        (outcome, FolderView { path, share, state })
+        let after = FolderView {
+            path: path.to_owned(),
+            share,
+            state,
+            copy: None,
+        };
+        (outcome, after)
     };
 
     let shares = ["~/lexebot", "~/code", "~/code/lib"];
@@ -248,6 +255,7 @@ async fn shows_the_shared_folder_that_holds_a_folder() {
         state: FolderState::Failed {
             why: why.to_owned(),
         },
+        copy: None,
     };
     step("~/code/lib", Some("~/code/lib"), outcome, after).await;
 
@@ -265,8 +273,8 @@ async fn shows_the_shared_folder_that_holds_a_folder() {
 /// A computer's files, as a `lexebot` that takes calls serves them: a file
 /// or folder by path, with no `/` at the end.
 #[derive(Default)]
-struct Disk {
-    files: BTreeMap<String, Vec<u8>>,
+pub(super) struct Disk {
+    pub files: BTreeMap<String, Vec<u8>>,
     folders: BTreeSet<String>,
     /// The uploads under way, and the bytes each took.
     uploads: BTreeMap<String, Vec<u8>>,
@@ -277,7 +285,7 @@ struct Disk {
 }
 
 impl Disk {
-    /// The answer to `message`, if a call's.
+    /// The answer to `message`, if about files.
     fn answer(&mut self, message: &ToHome) -> Option<ToClient> {
         if self.silent {
             return None;
@@ -288,11 +296,46 @@ impl Disk {
             Err(why) => FileChangedOutcome::Failed { why },
         };
         let answer = match message.clone() {
+            ToHome::ListFiles { request, path } => {
+                let under = match path.is_empty() {
+                    true => String::new(),
+                    false => format!("{path}/"),
+                };
+                let entries = self.files.iter().filter_map(|(at, data)| {
+                    let name = at.strip_prefix(&under)?.to_owned();
+                    let (kind, size) = (FileKind::File, data.len() as u64);
+                    let size = Some(size);
+                    let entry = FileEntry { name, kind, size };
+                    (!entry.name.contains('/')).then_some(entry)
+                });
+                let outcome = FilesOutcome::Listed {
+                    entries: entries.collect(),
+                    path,
+                    more: false,
+                    share: None,
+                    read_only: false,
+                };
+                ToClient::Files { request, outcome }
+            }
+            ToHome::ReadFile { request, path } => {
+                let (data, limit) = (self.files.get(&path), MAX_FILE_LEN);
+                let size = data.map_or(0, |data| data.len() as u64);
+                let outcome = match data.cloned() {
+                    Some(_) if size > limit =>
+                        FileOutcome::TooLarge { size, limit },
+                    Some(data) => FileOutcome::Read { path, size, data },
+                    None => FileOutcome::Failed {
+                        why: failed("No such file."),
+                    },
+                };
+                ToClient::File { request, outcome }
+            }
             ToHome::ReadFileRange {
                 request,
                 path,
                 offset,
                 len,
+                refresh: _,
             } => {
                 let outcome = match self.files.get(&path) {
                     Some(data) => {
@@ -420,10 +463,10 @@ impl Disk {
     }
 }
 
-/// Brings the cloud home's `lexebot` up, taking calls if `takes_calls`, and
-/// serving `disk`, then waits until it is online; returns its id, as its view
-/// names it.
-async fn serving(
+/// Brings the cloud home's `lexebot` up, taking calls and watching files if
+/// `takes_calls`, and serving `disk`, then waits until it is online; returns
+/// its id, as its view names it.
+pub(super) async fn serving(
     platform: &TestPlatform,
     client: &Client,
     watch: &mut Watch,
@@ -440,6 +483,7 @@ async fn serving(
         halted: None,
         disk: None,
         changes_files: takes_calls,
+        watches_files: takes_calls,
         enclaves: None,
     };
     lexebot_greets(platform, client, cloud, vec![status]);
@@ -461,7 +505,7 @@ async fn serving(
 }
 
 /// `len` bytes that differ from one range to the next.
-fn bytes(len: usize) -> Vec<u8> {
+pub(super) fn bytes(len: usize) -> Vec<u8> {
     (0..len).map(|at| (at % 251) as u8).collect()
 }
 

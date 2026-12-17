@@ -909,6 +909,7 @@ fn status(computer: ComputerState) -> ToClient {
         halted: None,
         disk: None,
         changes_files: false,
+        watches_files: false,
         enclaves: None,
     }
 }

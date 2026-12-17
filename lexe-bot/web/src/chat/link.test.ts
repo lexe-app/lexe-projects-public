@@ -61,6 +61,7 @@ const ready = (state: SyncState, firstSync = false): Update => ({
       changing_password: false,
       deletion: null,
       sync: { state, first_sync: firstSync },
+      file_cache: "mb100",
       model_consent: true,
     } as AccountView,
   },

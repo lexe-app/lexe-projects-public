@@ -7,6 +7,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
         AccountView,
         ConsentToModelsIntent,
+        FileCache,
         ReadySessionView,
         SessionUpdate,
         SignOutIntent;
@@ -29,6 +30,7 @@ AccountView account({required bool consent}) => AccountView(
   emailRefused: false,
   changingPassword: false,
   noRecoveryCode: false,
+  fileCache: FileCache.mb100,
   modelConsent: consent,
   erases: false,
   sync_: readyAccount.sync_,

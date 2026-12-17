@@ -13,6 +13,7 @@
 //! - [`update`]: what changed.
 //! - [`view`]: the view models.
 //! - [`verification`]: what this device checked of the hosts.
+//! - [`copies`]: what this device keeps of them, to open while a home sleeps.
 //! - [`files`]: the files on the homes' computers, and their view models.
 //! - [`markdown`]: messages parsed into blocks, as they stream.
 //! - [`password`]: a new password's check, as the user types it.
@@ -32,6 +33,7 @@ uniffi::setup_scaffolding!("lexe_bot_client");
 
 pub mod client;
 pub mod config;
+pub mod copies;
 pub mod credit;
 pub mod desktop_view;
 pub mod files;

@@ -30,6 +30,7 @@ fn status(
         halted: None,
         disk,
         changes_files: false,
+        watches_files: false,
         enclaves,
     }
 }

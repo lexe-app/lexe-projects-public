@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::{
+    copies::FileCache,
     secrets::SecretUseView,
     view::{
         ApprovalMode, AttachmentView, CodeTask, ConnectionProvider, Grant,
@@ -101,6 +102,12 @@ pub enum Intent {
     /// restarts, where the session's `keep_unlocked` shows a choice.
     KeepUnlocked {
         keep: bool,
+    },
+    /// Sets how much this device keeps of the files opened on cloud homes,
+    /// as the account's `file_cache` shows. Less than it keeps drops at once
+    /// what was opened longest ago. A sign-out leaves the choice.
+    SetFileCache {
+        size: FileCache,
     },
     /// Agrees that what the user sends goes to the AI models, as the
     /// account's `model_consent` shows. The device keeps the agreement until

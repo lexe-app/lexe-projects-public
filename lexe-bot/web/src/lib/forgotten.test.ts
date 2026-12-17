@@ -88,6 +88,7 @@ const READY: Update = {
       changing_password: false,
       deletion: null,
       sync: { state: { kind: "live" }, first_sync: false },
+      file_cache: "mb100",
       model_consent: true,
       erases: true,
     } as AccountView,

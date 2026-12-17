@@ -26,6 +26,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         DeletionView,
         DiskView,
         ErrorView,
+        FileCache,
         HaltView,
         HomeConnectView,
         HomeFilesView,
@@ -255,6 +256,7 @@ const AccountView readyAccount = AccountView(
   emailRefused: false,
   changingPassword: false,
   noRecoveryCode: false,
+  fileCache: FileCache.mb100,
   modelConsent: true,
   erases: false,
   sync_: SyncView(
@@ -274,6 +276,7 @@ SessionUpdate syncing(SyncState state, {bool firstSync = false}) =>
           emailRefused: false,
           changingPassword: false,
           noRecoveryCode: false,
+          fileCache: FileCache.mb100,
           modelConsent: true,
           erases: false,
           sync_: SyncView(
@@ -294,6 +297,7 @@ SessionUpdate erasing(bool erases) => SessionUpdate(
       emailRefused: false,
       changingPassword: false,
       noRecoveryCode: false,
+      fileCache: FileCache.mb100,
       modelConsent: true,
       erases: erases,
       sync_: readyAccount.sync_,

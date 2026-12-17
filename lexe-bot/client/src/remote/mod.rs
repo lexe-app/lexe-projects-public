@@ -53,6 +53,7 @@ use crate::{
         Account, Answer, Backend, Client, Effect, File, Inner, Session, State,
     },
     config::Config,
+    copies::{CopyJob, WATCH_EVERY},
     intent::{Intent, Secret},
     keys::{Device, Keys},
     platform::{
@@ -74,6 +75,7 @@ mod accounts;
 mod attach;
 mod blobs;
 mod cloud;
+mod copies;
 mod credits;
 mod desktop;
 mod home_keys;
@@ -176,6 +178,9 @@ struct Shared {
     /// The unlocked account's files to upload, which one task uploads in
     /// turn.
     uploads: Option<UnboundedSender<(File, Answer<AttachmentView>)>>,
+    /// What the unlocked account asks of the copies of the homes' files,
+    /// which one task does in turn.
+    copies: Option<UnboundedSender<CopyJob>>,
     /// The account's intents, which one task runs in turn.
     intents: Option<UnboundedSender<Job>>,
     /// Asks the task that reads the last payment started to read it now.
@@ -594,6 +599,19 @@ impl Backend for Remote {
                     ctx.files_deadline(home, request, wait).await
                 })
             }
+            Effect::Copies(job) => {
+                if let Some(copies) = &ctx.lock().copies {
+                    let _ = copies.unbounded_send(job);
+                }
+                return;
+            }
+            Effect::WatchAgain(home) => {
+                let ctx = ctx.clone();
+                Box::pin(async move {
+                    ctx.platform.sleep(WATCH_EVERY).await;
+                    ctx.update_account(|a| a.state.watch_again(home));
+                })
+            }
             Effect::SecretDeadline { home, request } => {
                 let ctx = ctx.clone();
                 Box::pin(
@@ -906,14 +924,20 @@ impl Ctx {
     }
 
     /// Deletes everything the device keeps, then gives it a new identity, as
-    /// the last was the account's. The choice to keep an account unlocked is
-    /// the device's, so it is kept again. The consent to the models was given
-    /// for the account's sign-in here, so it goes.
+    /// the last was the account's. The choices to keep an account unlocked,
+    /// and how much to keep of homes' files, are the device's, so they are
+    /// kept again. The consent to the models was given for the account's
+    /// sign-in here, so it goes.
     async fn clear_device(&self) -> Result<(), TaskError> {
+        let file_cache = self.platform.load(Self::FILE_CACHE.into()).await;
         self.write(|p| p.clear()).await?;
         self.update(|state| state.model_consent = false);
         let device = self.new_device().await?;
         self.lock().device = Some(device);
+        if let Ok(Some(size)) = file_cache {
+            self.write(|p| p.store(Self::FILE_CACHE.into(), Some(size)))
+                .await?;
+        }
         match self.read_state(|state| state.keep_unlocked).flatten() {
             Some(keep) =>
                 self.keep_json(Self::KEEP_UNLOCKED, Some(&keep)).await,
@@ -1085,6 +1109,7 @@ impl Ctx {
             verification.cloud_home = ctx.kept_checks(Host::CloudHome).await;
             verification.key_host = ctx.kept_checks(Host::KeyHost).await;
             verification.enclaves = ctx.kept_enclave_checks().await;
+            account.state.copies = ctx.kept_copies(&account.keys).await;
             Ok(account)
         };
         let session = match read.await {
@@ -1116,6 +1141,7 @@ impl Ctx {
         let (kept, sendable) = mpsc::unbounded();
         let (sync_retries, retries) = mpsc::unbounded();
         let (uploads, files) = mpsc::unbounded();
+        let (copies, copy_jobs) = mpsc::unbounded();
         let mut shared = self.lock();
         if shared.epoch != me.epoch {
             return;
@@ -1123,6 +1149,7 @@ impl Ctx {
         shared.outbox = Some(outbox);
         shared.sync_retries = Some(sync_retries);
         shared.uploads = Some(uploads);
+        shared.copies = Some(copies);
         shared.unlocked = Some(me);
         drop(shared);
 
@@ -1134,6 +1161,9 @@ impl Ctx {
         self.spawn_task(Box::pin(sync));
         let ctx = self.clone();
         self.spawn_task(Box::pin(async move { ctx.upload_each(files).await }));
+        let ctx = self.clone();
+        let copies = async move { ctx.keep_copies(copy_jobs).await };
+        self.spawn_task(Box::pin(copies));
         let ctx = self.clone();
         self.spawn_task(Box::pin(async move { ctx.watch_homes().await }));
         let ctx = self.clone();
@@ -1228,6 +1258,7 @@ impl Ctx {
             shared.outbox = None;
             shared.sync_retries = None;
             shared.uploads = None;
+            shared.copies = None;
             (std::mem::take(&mut shared.tasks), shared.account.clone())
         };
         for task in &tasks {

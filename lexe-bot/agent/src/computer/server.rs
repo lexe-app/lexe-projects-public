@@ -75,6 +75,9 @@ async fn answer(
                 size: Some(read.size),
             })
         }
+        Call::Stat { path } => beating(&mut stream, computer.stat(&path))
+            .await?
+            .map(Reply::from),
         Call::Write { path, data } =>
             beating(&mut stream, computer.write(&path, &data))
                 .await?

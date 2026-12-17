@@ -2,7 +2,8 @@
 //! tokio-tungstenite, both over rustls with ring and the webpki roots; and
 //! storage in one SQLite database, with secrets in the app's [`SecretStore`],
 //! such as the OS keychain, or else in the database, which only its user can
-//! read.
+//! read. The copies of homes' files have a database of their own, in the OS's
+//! cache directory.
 
 use std::{
     fs::{File, OpenOptions},
@@ -16,6 +17,8 @@ use std::{
 
 use futures_channel::mpsc;
 use futures_util::{SinkExt, StreamExt, future};
+use lexe_bot_core::ids::CopyId;
+use lexe_byte_array::ByteArray;
 use rusqlite::{Connection, OptionalExtension, config::DbConfig, params};
 use tokio::runtime::Handle;
 use tokio_tungstenite::{
@@ -25,19 +28,20 @@ use tokio_tungstenite::{
 
 use crate::platform::{
     BoxFuture, CONNECT_TIMEOUT, HttpRequest, HttpResponse, Kept, KeptData,
-    Lease, Method, Platform, PlatformError, SeedKept, Socket, SocketMessage,
+    Lease, Method, Platform, PlatformError, SealedCopy, SeedKept, Socket,
+    SocketMessage,
 };
 
-/// The app's [`Platform`]. A clone shares its database.
+/// The app's [`Platform`]. A clone shares its databases.
 #[derive(Clone)]
 pub struct NativePlatform {
     runtime: Handle,
     http: reqwest::Client,
     tls: Arc<rustls::ClientConfig>,
-    db: Arc<Mutex<Connection>>,
-    /// Counts the database's clears: what was asked of it before one isn't
-    /// done after it.
-    clears: Arc<AtomicU64>,
+    store: Database,
+    /// The copies' database; `None` where it couldn't be opened, and none
+    /// are kept.
+    copies: Option<Database>,
     /// Whether a newer build laid out the database, which this one leaves
     /// as it is and can't read until a clear.
     newer: Arc<AtomicBool>,
@@ -46,6 +50,16 @@ pub struct NativePlatform {
     /// The file whose lock is the lease; `None` in memory, where this
     /// client is the only one.
     lock: Option<PathBuf>,
+}
+
+/// A database, which its clones share.
+#[derive(Clone)]
+struct Database {
+    runtime: Handle,
+    db: Arc<Mutex<Connection>>,
+    /// Counts the database's clears: what was asked of it before one isn't
+    /// done after it.
+    clears: Arc<AtomicU64>,
 }
 
 /// Where the app keeps secrets, such as the OS keychain.
@@ -100,6 +114,16 @@ impl NativePlatform {
         "CREATE TABLE IF NOT EXISTS marks (mark TEXT PRIMARY KEY);";
     /// The mark that the database's secrets are in a [`SecretStore`].
     const SECRETS_IN_STORE: &str = "secrets_in_store";
+    /// The copies' database's layout, in its `user_version`. One of another
+    /// layout is deleted, not upgraded.
+    const COPIES_VERSION: u32 = 1;
+    /// A deleted copy's space goes back to the device at once.
+    const COPIES: &str = "PRAGMA auto_vacuum = FULL;
+         CREATE TABLE copies (
+             id BLOB PRIMARY KEY,
+             head BLOB NOT NULL,
+             body BLOB NOT NULL
+         );";
 
     /// A platform that keeps everything in memory, as the fake client needs.
     /// Spawns on `runtime`, whose timer must be enabled, and its IO too for
@@ -130,6 +154,23 @@ impl NativePlatform {
             lock: Some(lock),
             ..platform
         })
+    }
+
+    /// This platform, with its copies of homes' files in directory `dir`, the
+    /// OS's cache, rather than in memory. A database there that doesn't open
+    /// is made anew; where that fails too, no copies are kept.
+    pub fn with_copies_in(self, dir: &Path) -> Self {
+        let path = dir.join("lexe-bot-copies.sqlite");
+        let opened = helpers::open_copies(dir, &path).or_else(|e| {
+            tracing::warn!("The copies of files are made anew: {e}");
+            helpers::remove_database(&path).map_err(storage)?;
+            helpers::open_copies(dir, &path)
+        });
+        let copies = opened
+            .inspect_err(|e| tracing::warn!("No files are copied: {e}"))
+            .ok()
+            .map(|db| Database::new(self.runtime.clone(), db));
+        Self { copies, ..self }
     }
 
     /// A platform that keeps its database in `dir`, as [`Self::open`] does,
@@ -222,12 +263,15 @@ impl NativePlatform {
             .build()
             .expect("The HTTP client builds");
 
+        let copies = Connection::open_in_memory().map_err(storage)?;
+        helpers::lay_out_copies(&copies).map_err(storage)?;
+
         Ok(Self {
-            runtime,
             http,
             tls: Arc::new(tls),
-            db: Arc::new(Mutex::new(db)),
-            clears: Arc::new(AtomicU64::new(0)),
+            store: Database::new(runtime.clone(), db),
+            copies: Some(Database::new(runtime.clone(), copies)),
+            runtime,
             newer: Arc::new(AtomicBool::new(newer)),
             secrets,
             lock: None,
@@ -241,15 +285,8 @@ impl NativePlatform {
         &self,
         query: impl FnOnce(&mut Connection) -> rusqlite::Result<T> + Send + 'static,
     ) -> BoxFuture<'static, Result<T, PlatformError>> {
-        let asked = self.clears.load(Ordering::SeqCst);
-        let (clears, newer) = (self.clears.clone(), self.newer.clone());
-        self.holding_db(move |db| {
-            // Checked holding the database, so no clear comes between this
-            // and the commit.
-            if clears.load(Ordering::SeqCst) != asked {
-                let error = "The database was cleared meanwhile";
-                return Err(PlatformError::Storage(error.to_owned()));
-            }
+        let newer = self.newer.clone();
+        self.store.run(move |db| {
             if newer.load(Ordering::SeqCst) {
                 return Err(PlatformError::newer());
             }
@@ -257,8 +294,66 @@ impl NativePlatform {
         })
     }
 
+    /// Runs `query` on the copies' database, as [`Self::db`] does.
+    fn copies<T: Send + 'static>(
+        &self,
+        query: impl FnOnce(&mut Connection) -> rusqlite::Result<T> + Send + 'static,
+    ) -> BoxFuture<'static, Result<T, PlatformError>> {
+        let Some(copies) = &self.copies else {
+            let unsupported = PlatformError::Unsupported("Copies of files");
+            return Box::pin(future::ready(Err(unsupported)));
+        };
+        copies.run(move |db| query(db).map_err(storage))
+    }
+}
+
+impl Database {
+    fn new(runtime: Handle, db: Connection) -> Self {
+        Self {
+            runtime,
+            db: Arc::new(Mutex::new(db)),
+            clears: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
+    /// Runs `job` as [`Self::holding`] does, unless the database is cleared
+    /// before its turn.
+    fn run<T: Send + 'static>(
+        &self,
+        job: impl FnOnce(&mut Connection) -> Result<T, PlatformError>
+        + Send
+        + 'static,
+    ) -> BoxFuture<'static, Result<T, PlatformError>> {
+        let asked = self.clears.load(Ordering::SeqCst);
+        let clears = self.clears.clone();
+        self.holding(move |db| {
+            // Checked holding the database, so no clear comes between this
+            // and the commit.
+            if clears.load(Ordering::SeqCst) != asked {
+                let error = "The database was cleared meanwhile";
+                return Err(PlatformError::Storage(error.to_owned()));
+            }
+            job(db)
+        })
+    }
+
+    /// Clears the database with `job`. Holding it waits for the job that
+    /// holds it; any asked for before then is turned away.
+    fn clear(
+        &self,
+        job: impl FnOnce(&mut Connection) -> Result<(), PlatformError>
+        + Send
+        + 'static,
+    ) -> BoxFuture<'static, Result<(), PlatformError>> {
+        let clears = self.clears.clone();
+        self.holding(move |db| {
+            clears.fetch_add(1, Ordering::SeqCst);
+            job(db)
+        })
+    }
+
     /// Runs `job` holding the database, off the runtime's workers.
-    fn holding_db<T: Send + 'static>(
+    fn holding<T: Send + 'static>(
         &self,
         job: impl FnOnce(&mut Connection) -> Result<T, PlatformError>
         + Send
@@ -624,24 +719,33 @@ impl Platform for NativePlatform {
 
     /// The secret store first, then the database in one transaction, once
     /// the store is clear: a clear that fails part way leaves the account's
-    /// record, never its seed without it.
+    /// record, never its seed without it. A failure to clear the copies, as
+    /// where the OS deleted their database, fails nothing: what is left is
+    /// sealed under a key that goes, and the next account's client deletes
+    /// what it can't open.
     fn clear(&self) -> BoxFuture<'static, Result<(), PlatformError>> {
         let platform = self.clone();
         Box::pin(async move {
             if let Some(secrets) = &platform.secrets {
                 secrets.clear().await?;
             }
-            // Holding the database waits for the job that holds it; any
-            // asked for before then is turned away.
-            let (clears, newer) =
-                (platform.clears.clone(), platform.newer.clone());
+            if let Some(copies) = &platform.copies {
+                let clear = |db: &mut Connection| {
+                    helpers::empty(db).map_err(storage)?;
+                    helpers::lay_out_copies(db).map_err(storage)
+                };
+                if let Err(e) = copies.clear(clear).await {
+                    tracing::warn!("Couldn't clear the copies of files: {e}");
+                }
+            }
+            let newer = platform.newer.clone();
             let in_store = platform.secrets.is_some();
-            let db = platform.holding_db(move |db| {
-                clears.fetch_add(1, Ordering::SeqCst);
+            let db = platform.store.clear(move |db| {
                 // A newer build's layout, which this one can't know, goes
                 // whole, its marks too.
                 if newer.load(Ordering::SeqCst) {
-                    helpers::reset(db).map_err(storage)?;
+                    helpers::empty(db).map_err(storage)?;
+                    helpers::upgrade(db).map_err(storage)?;
                     if in_store {
                         let mark = NativePlatform::SECRETS_IN_STORE;
                         helpers::mark(db, mark).map_err(storage)?;
@@ -657,6 +761,67 @@ impl Platform for NativePlatform {
                 tx.commit().map_err(storage)
             });
             db.await
+        })
+    }
+
+    fn copy_heads(
+        &self,
+    ) -> BoxFuture<'static, Result<Vec<(CopyId, Vec<u8>)>, PlatformError>> {
+        self.copies(|db| {
+            let mut query = db.prepare("SELECT id, head FROM copies")?;
+            let rows = query.query_map([], |row| {
+                Ok((CopyId::from_array(row.get(0)?), row.get(1)?))
+            })?;
+            rows.collect()
+        })
+    }
+
+    fn copy_body(
+        &self,
+        id: CopyId,
+    ) -> BoxFuture<'static, Result<Option<Vec<u8>>, PlatformError>> {
+        self.copies(move |db| {
+            let query = "SELECT body FROM copies WHERE id = ?1";
+            let body = db.query_row(query, [id.as_array()], |row| row.get(0));
+            body.optional()
+        })
+    }
+
+    fn store_copies(
+        &self,
+        copies: Vec<SealedCopy>,
+    ) -> BoxFuture<'static, Result<(), PlatformError>> {
+        self.copies(move |db| {
+            let tx = db.transaction()?;
+            for SealedCopy { id, head, body } in &copies {
+                let id = id.as_array();
+                match body {
+                    Some(body) => tx.execute(
+                        "INSERT OR REPLACE INTO copies (id, head, body)
+                         VALUES (?1, ?2, ?3)",
+                        params![id, head, body],
+                    )?,
+                    None => tx.execute(
+                        "UPDATE copies SET head = ?2 WHERE id = ?1",
+                        params![id, head],
+                    )?,
+                };
+            }
+            tx.commit()
+        })
+    }
+
+    fn remove_copies(
+        &self,
+        ids: Vec<CopyId>,
+    ) -> BoxFuture<'static, Result<(), PlatformError>> {
+        self.copies(move |db| {
+            let tx = db.transaction()?;
+            for id in &ids {
+                let query = "DELETE FROM copies WHERE id = ?1";
+                tx.execute(query, [id.as_array()])?;
+            }
+            tx.commit()
         })
     }
 }
@@ -710,6 +875,45 @@ mod helpers {
             options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
         }
         options.open(path).map(drop)
+    }
+
+    /// Opens the copies' database at `path` in `dir`, both made if they
+    /// aren't there.
+    pub(super) fn open_copies(
+        dir: &Path,
+        path: &Path,
+    ) -> Result<Connection, PlatformError> {
+        std::fs::create_dir_all(dir).map_err(storage)?;
+        create_private(path).map_err(storage)?;
+        let db = Connection::open(path).map_err(storage)?;
+        lay_out_copies(&db).map_err(storage)?;
+        Ok(db)
+    }
+
+    /// Lays out a new copies' database. Fails for one of another layout.
+    pub(super) fn lay_out_copies(db: &Connection) -> rusqlite::Result<()> {
+        let version = db.pragma_query_value(None, "user_version", |row| {
+            row.get::<_, u32>(0)
+        })?;
+        if version != NativePlatform::COPIES_VERSION {
+            db.execute_batch(NativePlatform::COPIES)?;
+            let version = NativePlatform::COPIES_VERSION;
+            db.pragma_update(None, "user_version", version)?;
+        }
+        Ok(())
+    }
+
+    /// Deletes the database at `path`, with its journal.
+    pub(super) fn remove_database(path: &Path) -> io::Result<()> {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        for suffix in ["", "-journal"] {
+            let file = path.with_file_name(format!("{name}{suffix}"));
+            match std::fs::remove_file(file) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+                _ => (),
+            }
+        }
+        Ok(())
     }
 
     /// Makes `dir` this user's alone, and the database at `path` in it with
@@ -775,14 +979,13 @@ mod helpers {
         Ok(newer)
     }
 
-    /// Empties `db`, its layout too, then lays it out as this build does.
-    pub(super) fn reset(db: &mut Connection) -> rusqlite::Result<()> {
+    /// Empties `db`, its layout too.
+    pub(super) fn empty(db: &Connection) -> rusqlite::Result<()> {
         let reset = DbConfig::SQLITE_DBCONFIG_RESET_DATABASE;
         db.set_db_config(reset, true)?;
         let vacuumed = db.execute_batch("VACUUM");
         db.set_db_config(reset, false)?;
-        vacuumed?;
-        upgrade(db).map(drop)
+        vacuumed
     }
 
     pub(super) fn entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<Kept> {
@@ -972,6 +1175,102 @@ mod test {
         }
     }
 
+    fn copy(id: u8, head: u8, body: Option<u8>) -> SealedCopy {
+        SealedCopy {
+            id: CopyId::from_array([id; 16]),
+            head: vec![head; 3],
+            body: body.map(|byte| vec![byte; 5]),
+        }
+    }
+
+    /// The heads and bodies `platform` keeps, by their ids' and own bytes.
+    async fn kept_copies(platform: &NativePlatform) -> Vec<(u8, u8, u8)> {
+        let mut kept = Vec::new();
+        for (id, head) in platform.copy_heads().await.unwrap() {
+            let body = platform.copy_body(id).await.unwrap().unwrap();
+            kept.push((id.as_array()[0], head[0], body[0]));
+        }
+        kept.sort_unstable();
+        kept
+    }
+
+    #[tokio::test]
+    async fn keeps_copies_apart() {
+        let [data, cache] = [(); 2].map(|()| tempfile::tempdir().unwrap());
+        let open = || {
+            let opened =
+                NativePlatform::open(Handle::current(), data.path(), None);
+            opened.unwrap().with_copies_in(cache.path())
+        };
+        let platform = open();
+        let copies = vec![copy(1, 10, Some(11)), copy(2, 20, Some(21))];
+        platform.store_copies(copies).await.unwrap();
+        // One in place of the last, a head alone, and one of no copy kept.
+        let copies = vec![copy(1, 12, Some(13)), copy(2, 22, None)];
+        platform.store_copies(copies).await.unwrap();
+        platform
+            .store_copies(vec![copy(3, 30, None)])
+            .await
+            .unwrap();
+        let kept = [(1, 12, 13), (2, 22, 21)];
+        assert_eq!(kept_copies(&platform).await, kept);
+
+        // They survive a restart, and go one by one.
+        drop(platform);
+        let platform = open();
+        assert_eq!(kept_copies(&platform).await, kept);
+        let ids = [1, 3].map(|id| CopyId::from_array([id; 16])).to_vec();
+        platform.remove_copies(ids).await.unwrap();
+        assert_eq!(kept_copies(&platform).await, [(2, 22, 21)]);
+        let removed = CopyId::from_array([1; 16]);
+        assert_eq!(platform.copy_body(removed).await.unwrap(), None);
+
+        // Another layout's, a corrupt one and none are each made anew, the
+        // rest of what is stored as it was.
+        platform.store("k".to_owned(), Some(vec![1])).await.unwrap();
+        drop(platform);
+        let path = cache.path().join("lexe-bot-copies.sqlite");
+        let other = Connection::open(&path).unwrap();
+        other.pragma_update(None, "user_version", 9).unwrap();
+        drop(other);
+        for spoil in [None, Some(b"not a database, not even nearly".as_slice())]
+        {
+            if let Some(bytes) = spoil {
+                std::fs::write(&path, bytes).unwrap();
+            }
+            let platform = open();
+            assert_eq!(kept_copies(&platform).await, []);
+            platform
+                .store_copies(vec![copy(4, 40, Some(41))])
+                .await
+                .unwrap();
+            assert_eq!(kept_copies(&platform).await, [(4, 40, 41)]);
+        }
+        std::fs::remove_file(&path).unwrap();
+        let platform = open();
+        assert_eq!(kept_copies(&platform).await, []);
+        let value = platform.load("k".to_owned()).await.unwrap();
+        assert_eq!(value, Some(vec![1]));
+
+        // A clear deletes them with the rest.
+        platform
+            .store_copies(vec![copy(5, 50, Some(51))])
+            .await
+            .unwrap();
+        platform.clear().await.unwrap();
+        assert_eq!(kept_copies(&platform).await, []);
+        platform
+            .store_copies(vec![copy(6, 60, Some(61))])
+            .await
+            .unwrap();
+        assert_eq!(kept_copies(&platform).await, [(6, 60, 61)]);
+
+        // Their database deleted while it is open fails no clear.
+        std::fs::remove_file(&path).unwrap();
+        platform.clear().await.unwrap();
+        assert_eq!(platform.load("k".to_owned()).await.unwrap(), None);
+    }
+
     /// A database from before versions, with the table that once kept the
     /// log, is upgraded to this build's layout, its values kept.
     #[tokio::test]
@@ -1076,7 +1375,7 @@ mod test {
         let platform = NativePlatform::new(Handle::current());
         let (holding, held) = tokio::sync::oneshot::channel();
         let (release, released) = std::sync::mpsc::channel::<()>();
-        let holder = platform.holding_db(move |_| {
+        let holder = platform.store.holding(move |_| {
             let _ = holding.send(());
             let _ = released.recv();
             Ok(())
@@ -1085,7 +1384,7 @@ mod test {
 
         // Asked while the database is held, then cleared before it runs.
         let stored = platform.store("key".to_owned(), Some(b"value".to_vec()));
-        platform.clears.fetch_add(1, Ordering::SeqCst);
+        platform.store.clears.fetch_add(1, Ordering::SeqCst);
         release.send(()).unwrap();
         holder.await.unwrap();
         assert!(stored.await.is_err());
@@ -1093,7 +1392,7 @@ mod test {
 
         // A clear counts, and what is asked after it is done.
         platform.clear().await.unwrap();
-        assert_eq!(platform.clears.load(Ordering::SeqCst), 2);
+        assert_eq!(platform.store.clears.load(Ordering::SeqCst), 2);
         let stored = platform.store("key".to_owned(), Some(b"value".to_vec()));
         stored.await.unwrap();
         assert!(platform.load("key".to_owned()).await.unwrap().is_some());

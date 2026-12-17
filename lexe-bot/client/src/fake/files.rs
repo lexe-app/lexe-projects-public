@@ -1,19 +1,21 @@
 //! The fake homes' files, which their sessions list, read and change a
 //! moment after they are asked, as a real home's do: "Cloud"'s, a small tree
 //! on its computer; "Work laptop"'s, the two folders it shares, one to read
-//! only, beneath the list of them.
+//! only, beneath the list of them. "Cloud" watches the files it is told to,
+//! and what this device keeps of them stays in memory ([`Kept`]).
 
 use std::{borrow::Cow, ops::Range};
 
 use lexe_bot_core::{
-    ids::UploadId,
+    ids::{CopyId, FileHash, UploadId},
     session::{
-        FileChangedOutcome, FileEntry, FileKind, FileOutcome, FileRangeOutcome,
-        FileWrittenOutcome, FilesOutcome, MAX_FILE_LEN,
+        FileChange, FileChangedOutcome, FileEntry, FileKind, FileOutcome,
+        FileRangeOutcome, FileWrittenOutcome, FilesOutcome, MAX_FILE_LEN,
     },
 };
 
 use super::*;
+use crate::copies::{CopyHead, CopyJob, CopyKind, FileCache};
 
 /// A home's files, by path from the agent's working directory or on a
 /// computer from its home folder, each folder listed as well as what is in
@@ -25,6 +27,11 @@ pub(super) struct Tree {
     /// each with whether to read only; none on a cloud home.
     shares: Vec<(&'static str, bool)>,
     uploads: BTreeMap<UploadId, Upload>,
+    /// The files to watch, with the hash this device has of each, or was
+    /// last told of.
+    watched: BTreeMap<String, FileHash>,
+    /// The files that [`Scenario::FilesChange`] changed, or is about to.
+    edited: BTreeSet<String>,
 }
 
 /// A file of the tree, or a folder, or a link.
@@ -52,6 +59,14 @@ enum Content {
 struct Upload {
     path: String,
     data: Vec<u8>,
+}
+
+/// What this device keeps of the homes' files, as a platform does, though not
+/// sealed.
+#[derive(Default)]
+pub(super) struct Kept {
+    pub cache: FileCache,
+    pub copies: BTreeMap<CopyId, (CopyHead, Vec<u8>)>,
 }
 
 /// What "Cloud" starts with, by path. The folders that hold these are made
@@ -335,29 +350,141 @@ mod server_log {
         )
     }
 }
+
+/// Whether `message` is about a home's files.
+pub(super) fn is_for(message: &ToHome) -> bool {
+    matches!(
+        message,
+        ToHome::ListFiles { .. }
+            | ToHome::ReadFile { .. }
+            | ToHome::ReadFileRange { .. }
+            | ToHome::WatchFiles { .. }
+            | ToHome::WriteFile { .. }
+            | ToHome::WriteCancel { .. }
+            | ToHome::MakeFolder { .. }
+            | ToHome::RenameFile { .. }
+            | ToHome::RemoveFile { .. }
+    )
+}
+
 impl Ctx {
+    /// How long after a file is opened [`Scenario::FilesChange`] changes it.
+    const EDITED_AFTER: Duration = Duration::from_secs(4);
+
     /// Answers `message`, a request of this device's session with `home` for
     /// its files, a moment later. A cancelled upload is gone at once.
-    pub(super) fn answer_files(
-        &self,
-        world: &mut World,
-        home: HomeId,
-        message: ToHome,
-    ) {
-        if let ToHome::WriteCancel { upload } = message {
-            world.home(home).files.uploads.remove(&upload);
-            return;
-        }
+    pub(super) fn answer_files(&self, home: HomeId, message: ToHome) {
         let ctx = self.clone();
         self.platform.spawn(Box::pin(async move {
-            ctx.platform.sleep(Self::LATENCY).await;
-            let mut world = ctx.lock();
-            let fake = world.home(home);
-            let answer = fake.files.answer(message);
-            if let Some(answer) = answer {
-                ctx.send(&mut world, home, answer);
+            if !matches!(message, ToHome::WriteCancel { .. }) {
+                ctx.platform.sleep(Self::LATENCY).await;
+            }
+            {
+                let mut world = ctx.lock();
+                if !world.home(home).session {
+                    return;
+                }
+                let answer = world.home(home).files.answer(message);
+                if let Some(answer) = answer {
+                    ctx.send(&mut world, home, answer);
+                }
+                ctx.report_changes(&mut world, home);
+            }
+            if ctx.scenario == Scenario::FilesChange {
+                ctx.edit_watched(home).await;
             }
         }));
+    }
+
+    /// Says which of the files that `home` watches changed.
+    fn report_changes(&self, world: &mut World, home: HomeId) {
+        for report in world.home(home).files.changes() {
+            self.send(world, home, report);
+        }
+    }
+
+    /// Changes each file that `home` was just told to watch, a while later.
+    async fn edit_watched(&self, home: HomeId) {
+        let paths = self.lock().home(home).files.take_unedited();
+        if paths.is_empty() {
+            return;
+        }
+        self.platform.sleep(Self::EDITED_AFTER).await;
+        let mut world = self.lock();
+        for path in paths {
+            world.home(home).files.edit(path);
+        }
+        self.report_changes(&mut world, home);
+    }
+
+    /// Does `job` at once, as the remote backend does in a task.
+    pub(super) fn do_copy_job(&self, job: CopyJob) {
+        let mut kept = self.kept();
+        match job {
+            CopyJob::Keep(copies) =>
+                for (id, head, body) in copies {
+                    let last = kept.copies.remove(&id);
+                    let body = body.or(last.map(|(_, body)| body));
+                    let copy = (head, body.unwrap_or_default());
+                    kept.copies.insert(id, copy);
+                },
+            CopyJob::Remove(ids) =>
+                kept.copies.retain(|id, _| !ids.contains(id)),
+            CopyJob::Load(id) => {
+                let body = kept.copies.get(&id).map(|(_, body)| body.clone());
+                drop(kept);
+                if let Some(client) = self.client.upgrade() {
+                    client.update_account(|account| {
+                        account.state.copy_loaded(id, body);
+                    });
+                }
+            }
+        }
+    }
+}
+
+impl Kept {
+    /// The copies, as the account's state has them.
+    pub(super) fn state(&self) -> Copies {
+        let copies = self.copies.iter();
+        let heads = copies.map(|(id, (head, _))| (*id, head.clone()));
+        Copies::new(self.cache, heads.collect()).0
+    }
+}
+
+impl World {
+    /// What this device keeps at `now`, having opened a few of "Cloud"'s
+    /// folders and files 3 hours ago.
+    pub(super) fn files_opened(&mut self, now: u64) -> Kept {
+        let cloud = self.homes.values_mut().find(|h| h.kind == HomeKind::Cloud);
+        let cloud = cloud.expect("Seeded");
+        let folders = ["", "companies", "companies/acme", "notes"];
+        let folders = folders.map(|path| (CopyKind::Folder, path));
+        let files =
+            ["companies/acme/brief.md", "heatmap.svg", "notes/summary.md"];
+        let files = files.map(|path| (CopyKind::File, path));
+        let mut kept = Kept::default();
+        for (kind, path) in folders.into_iter().chain(files) {
+            let data = match kind {
+                CopyKind::Folder =>
+                    serde_json::to_vec(&cloud.files.list(path)).ok(),
+                CopyKind::File => cloud.files.bytes(path),
+            };
+            let data = data.expect("Seeded");
+            let at = now - 3 * 60 * 60 * 1000;
+            let head = CopyHead {
+                home: cloud.id,
+                kind,
+                path: path.to_owned(),
+                hash: FileHash::of(&data),
+                size: data.len() as u64,
+                matched_at: at,
+                opened_at: at,
+            };
+            let id = CopyId::from_rng(&mut SysRng::new());
+            kept.copies.insert(id, (head, data));
+        }
+        kept
     }
 }
 
@@ -437,12 +564,23 @@ impl Tree {
                 path,
                 offset,
                 len,
+                refresh: _,
             } => ToClient::FileRange {
                 request,
                 outcome: self
                     .read_range(&path, offset, len)
                     .unwrap_or_else(|why| FileRangeOutcome::Failed { why }),
             },
+            ToHome::WatchFiles { files } => {
+                let files = files.into_iter();
+                let files = files.map(|file| (file.path, file.hash));
+                self.watched = files.collect();
+                return None;
+            }
+            ToHome::WriteCancel { upload } => {
+                self.uploads.remove(&upload);
+                return None;
+            }
             ToHome::WriteFile {
                 request,
                 path,
@@ -483,6 +621,59 @@ impl Tree {
             _ => return None,
         };
         Some(answer)
+    }
+
+    /// What to say of the files watched that aren't as this device has them,
+    /// each once.
+    fn changes(&mut self) -> Vec<ToClient> {
+        let mut changes = Vec::new();
+        let mut watched = std::mem::take(&mut self.watched);
+        watched.retain(|path, hash| {
+            let data = self.bytes(path);
+            let found = data.map(|data| FileHash::of(&data));
+            let change = match found {
+                None => FileChange::Gone,
+                Some(found) if found == *hash => return true,
+                Some(found) => {
+                    *hash = found;
+                    FileChange::Changed
+                }
+            };
+            let path = path.clone();
+            changes.push(ToClient::FileDiffers { path, change });
+            found.is_some()
+        });
+        self.watched = watched;
+        changes
+    }
+
+    /// Takes the files watched that [`Scenario::FilesChange`] is still to
+    /// change.
+    fn take_unedited(&mut self) -> Vec<String> {
+        let watched = self.watched.keys();
+        let paths = watched.filter(|path| !self.edited.contains(*path));
+        let paths = paths.cloned().collect::<Vec<_>>();
+        self.edited.extend(paths.iter().cloned());
+        paths
+    }
+
+    /// Changes the file at `path`, as [`Scenario::FilesChange`] says.
+    fn edit(&mut self, path: String) {
+        if path == "data.csv" {
+            self.entries.remove(&path);
+        } else if let Some(mut data) = self.bytes(&path) {
+            data.extend(b"\nAdded after you opened this file.\n");
+            self.entries.insert(path, Content::File(data.into()));
+        }
+    }
+
+    /// The bytes of the file at `path`, if there is one.
+    fn bytes(&self, path: &str) -> Option<Vec<u8>> {
+        match self.entries.get(&resolve(path))? {
+            Content::File(data) => Some(data.to_vec()),
+            Content::Made { size, make, .. } => Some(make(0..*size)),
+            _ => None,
+        }
     }
 
     /// The folder at `path`: folders first, then by name. On a computer,

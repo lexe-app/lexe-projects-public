@@ -92,8 +92,13 @@ Future<Updater?> openUpdater(String dataDir) async {
 }
 
 /// Opens the client of the app's [flavor], which keeps what the device holds
-/// in `dataDir`, with the drafts that a restart into an update `carried`.
-ClientStore openStore(String dataDir, {CarriedDrafts? carried}) {
+/// in `dataDir`, and copies of files in `cacheDir`, with the drafts that a
+/// restart into an update `carried`.
+ClientStore openStore(
+  String dataDir,
+  String cacheDir, {
+  CarriedDrafts? carried,
+}) {
   try {
     return switch (flavor) {
       "design" => ClientStore.client(
@@ -106,6 +111,7 @@ ClientStore openStore(String dataDir, {CarriedDrafts? carried}) {
           cloudUrl: "http://127.0.0.1:${3100 + devOffset}",
           deviceName: deviceName,
           dataDir: dataDir,
+          cacheDir: cacheDir,
           takesPayment: takesPayment,
         ),
         server: const RemoteServer(devBackend),
@@ -115,6 +121,7 @@ ClientStore openStore(String dataDir, {CarriedDrafts? carried}) {
         AppClient.staging(
           deviceName: deviceName,
           dataDir: dataDir,
+          cacheDir: cacheDir,
           macKeychain: macKeychain,
           takesPayment: takesPayment,
         ),
@@ -125,6 +132,7 @@ ClientStore openStore(String dataDir, {CarriedDrafts? carried}) {
         AppClient.prod(
           deviceName: deviceName,
           dataDir: dataDir,
+          cacheDir: cacheDir,
           takesPayment: takesPayment,
         ),
         carried: carried,

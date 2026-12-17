@@ -2,6 +2,7 @@
 //! identity.
 
 use lexe_bot_core::{
+    copy::CopyKey,
     ids::WriterId,
     keys::{AgentSecret, BotSeed},
     seal::LogKey,
@@ -25,6 +26,8 @@ pub(crate) struct Keys {
     pub agent: AgentSecret,
     /// Seals the log's records and blobs.
     pub log: LogKey,
+    /// Seals this device's copies of the homes' files.
+    pub copies: CopyKey,
 }
 
 /// This install of the client: the writer it is in the log, and the key it
@@ -44,6 +47,7 @@ impl Keys {
             account: seed.derive_account_key_pair(),
             root,
             log: agent.derive_log_key(),
+            copies: CopyKey::derive(&seed),
             agent,
             seed,
         }

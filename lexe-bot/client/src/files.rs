@@ -1,6 +1,6 @@
 //! The files on the homes' computers, which this device browses: a folder
 //! and a file per home, listed and read live through the home's session,
-//! and kept in memory alone.
+//! and kept in memory.
 //!
 //! A request goes to a home only while its session is open, so a listing
 //! wakes no computer; one asked of a home out of reach goes once its session
@@ -8,13 +8,21 @@
 //! it is to the latest sent for its folder or file. One unanswered for
 //! [`ANSWER_WAIT`], as from a home too old to know the request, fails.
 //!
+//! What shows of a cloud home stays as its session ends, and what is opened
+//! while it is out of reach shows this device's copy ([`copies`]), until the
+//! home answers. Each says so in its view, as `copy`.
+//!
+//! [`copies`]: crate::copies
+//!
 //! The calls that read a file by ranges, upload one in pieces, and make,
 //! rename and remove files answer their caller rather than a view, as a
 //! file's bytes can't ride a view. Each is sent at once, to a home whose
 //! session is open and whose status says it takes them, and fails
 //! otherwise; it fails too if the session ends before its answer, or none
 //! comes in [`CALL_WAIT`]. The UI drives a transfer, a call at a time: the
-//! client keeps nothing of it but the call in flight.
+//! client keeps nothing of it but the call in flight. Only the file that
+//! shows, if this device copies it, is read whole by the client itself, once,
+//! and the UI's reads of it are answered from that.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -22,10 +30,11 @@ use std::{
 };
 
 use lexe_bot_core::{
-    ids::{HomeId, UploadId},
+    ids::{FileHash, HomeId, UploadId},
     session::{
         FileChangedOutcome, FileKind as WireKind, FileOutcome,
-        FileRangeOutcome, FileWrittenOutcome, FilesOutcome, ToHome,
+        FileRangeOutcome, FileWrittenOutcome, FilesOutcome, MAX_COPY_LEN,
+        MAX_FILE_CHUNK_LEN, MAX_FILE_LEN, ToHome, WatchedFile,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -35,6 +44,7 @@ use ts_rs::TS;
 use crate::{
     account::AccountState,
     client::{Answer, Effect},
+    copies::{CopyHead, CopyKind},
     markdown::{self, MdBlock},
     view::{ErrorKind, ErrorView, HomeState},
 };
@@ -84,6 +94,19 @@ pub struct FolderView {
     /// folder it replaced implies.
     pub share: Option<String>,
     pub state: FolderState,
+    /// What shows isn't known to be current.
+    pub copy: Option<CopyView>,
+}
+
+/// A folder or a file that shows as this device has it, while what its home
+/// has isn't known: a copy, or what showed as the home went out of reach.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct CopyView {
+    /// When the home last had it as it shows, as far as this device knows,
+    /// in unix milliseconds.
+    pub matched_at: u64,
 }
 
 /// Where a folder's listing is, tagged by its `kind`.
@@ -119,6 +142,9 @@ pub struct FileEntryView {
     /// Not put there by a person: a name that begins with `.`, or
     /// `lost+found` at the home's root. A UI leaves it out until asked.
     pub hidden: bool,
+    /// This device has a copy of it, which opens while its home is out of
+    /// reach: never so on a machine home.
+    pub kept: bool,
 }
 
 impl FileEntryView {
@@ -151,6 +177,24 @@ pub struct FileView {
     /// The path's last part, under which it downloads.
     pub name: String,
     pub state: FileState,
+    /// What shows isn't known to be current. One too large to show from here
+    /// is then read by `read_file_range`, though its home is out of reach.
+    pub copy: Option<CopyView>,
+    /// What its home has in its place, if it said so since: `read_file`
+    /// shows it.
+    pub newer: Option<Newer>,
+}
+
+/// What a home has in the place of a file that shows.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(rename_all = "snake_case")]
+pub enum Newer {
+    /// Another version.
+    Changed,
+    /// Nothing, or no longer a file.
+    Gone,
 }
 
 /// Where a file is, tagged by its `kind`.
@@ -233,6 +277,11 @@ pub(crate) enum Call {
     },
     /// A folder made, a rename or a removal.
     Change(Answer<()>),
+    /// The next range of a [`Download`]: that of the copied file that a home
+    /// said changed, if `refresh`, or else that of the file that shows.
+    Download {
+        refresh: bool,
+    },
 }
 
 #[derive(Default)]
@@ -240,15 +289,74 @@ struct HomeFiles {
     folder: Option<Asked<FolderState>>,
     /// On a computer, the shared folder that holds `folder`.
     share: Option<String>,
-    file: Option<Asked<FileState>>,
+    file: Option<ShownFile>,
 }
 
 /// A folder or a file asked for.
 struct Asked<S> {
     path: String,
     state: S,
-    /// The latest request sent for it, if any.
+    ask: Ask,
+    /// When the home last had it as it shows, in unix milliseconds.
+    matched_at: u64,
+    /// What shows isn't known to be current: a copy, or what showed as the
+    /// home's session ended.
+    stale: bool,
+}
+
+/// Where a home is with what was asked of it.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+enum Ask {
+    /// To be sent once the home's session is open.
+    Waiting,
+    /// The request sent last, if its session is still open.
+    Sent(u64),
+    /// Answered, or left unanswered too long.
+    Over,
+}
+
+/// The file that `read_file` asked for last.
+pub(crate) struct ShownFile {
+    asked: Asked<FileState>,
+    /// The SHA-256 of what shows, once it is read whole.
+    hash: Option<FileHash>,
+    /// What the home has in its place since.
+    newer: Option<Newer>,
+    /// The bytes of one too large for a view, where this device reads it
+    /// whole, for its copy: the UI's reads of it are answered from them.
+    download: Option<Download>,
+    /// Those that wait for more of them.
+    reads: Vec<RangeRead>,
+}
+
+/// A read of a range that waits for a [`Download`].
+struct RangeRead {
+    offset: u64,
+    len: u64,
+    answer: Answer<FileRangeView>,
+}
+
+/// The bytes of a file that this device reads whole, a range at a time, or
+/// loads from its copy.
+pub(crate) struct Download {
+    /// As the home resolves it.
+    path: String,
+    /// The request for the next range, while one is under way.
     request: Option<u64>,
+    /// The file's, once known.
+    size: Option<u64>,
+    /// As far as read.
+    data: Vec<u8>,
+}
+
+/// What a range made of its [`Download`].
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub(crate) enum Read {
+    /// More is to be read.
+    More,
+    Whole,
+    /// The file changed as it was read, or is too large to copy.
+    Changed,
 }
 
 impl AccountState {
@@ -263,40 +371,53 @@ impl AccountState {
         home: &str,
         message: impl FnOnce(u64) -> ToHome,
         call: Call,
-    ) -> Vec<Effect> {
+    ) {
         let reads = matches!(call, Call::Range(_));
-        let home = match self.callable_home(home, reads) {
-            Ok(home) => home,
-            Err(error) => {
-                call.fail(error);
-                return Vec::new();
-            }
-        };
+        match self.callable_home(home, reads) {
+            Ok(home) => _ = self.send_call(home, message, call),
+            Err(error) => call.fail(error),
+        }
+    }
+
+    /// Sends `home` the call that `message` makes of its request number,
+    /// which this gives.
+    fn send_call(
+        &mut self,
+        home: HomeId,
+        message: impl FnOnce(u64) -> ToHome,
+        call: Call,
+    ) -> u64 {
         self.files.requests += 1;
         let request = self.files.requests;
         self.files.calls.insert(request, (home, call));
-        let message = message(request);
-        let wait = CALL_WAIT;
-        vec![
-            Effect::Session { home, message },
-            Effect::FilesDeadline {
-                home,
-                request,
-                wait,
-            },
-        ]
+        self.send_request(home, request, message(request), CALL_WAIT);
+        request
+    }
+
+    /// Sends `home` `message`, which has `wait` to be answered.
+    fn send_request(
+        &mut self,
+        home: HomeId,
+        request: u64,
+        message: ToHome,
+        wait: Duration,
+    ) {
+        self.effects.push(Effect::Session { home, message });
+        self.effects.push(Effect::FilesDeadline {
+            home,
+            request,
+            wait,
+        });
     }
 
     /// Cancels upload `upload` to `home`, if the home can be told.
-    pub fn cancel_upload(&self, home: &str, upload: &str) -> Vec<Effect> {
-        let Ok(upload) = upload.parse::<UploadId>() else {
-            return Vec::new();
-        };
-        let Ok(home) = self.callable_home(home, false) else {
-            return Vec::new();
-        };
-        let message = ToHome::WriteCancel { upload };
-        vec![Effect::Session { home, message }]
+    pub fn cancel_upload(&mut self, home: &str, upload: &str) {
+        if let Ok(upload) = upload.parse::<UploadId>()
+            && let Ok(home) = self.callable_home(home, false)
+        {
+            let message = ToHome::WriteCancel { upload };
+            self.effects.push(Effect::Session { home, message });
+        }
     }
 
     /// `home`, if a call can go to it now: one that only `reads`, or one
@@ -307,11 +428,7 @@ impl AccountState {
         reads: bool,
     ) -> Result<HomeId, ErrorView> {
         let home = self.known_home(home)?;
-        let online = matches!(
-            self.home_states.get(&home),
-            Some(HomeState::Online { .. })
-        );
-        if !online {
+        if !self.is_online(home) {
             let why = "This computer isn't online, so its files can't be \
                        reached now.";
             return Err(ErrorView::new(ErrorKind::Other, why));
@@ -330,12 +447,18 @@ impl AccountState {
         Ok(home)
     }
 
-    /// `home` answered `read_file_range` `request` with `outcome`.
+    fn is_online(&self, home: HomeId) -> bool {
+        let state = self.home_states.get(&home);
+        matches!(state, Some(HomeState::Online { .. }))
+    }
+
+    /// `home` answered `read_file_range` `request` with `outcome`, at `now`.
     pub fn file_range_read(
         &mut self,
         home: HomeId,
         request: u64,
         outcome: FileRangeOutcome,
+        now: u64,
     ) {
         let answer = match outcome {
             FileRangeOutcome::Read { offset, size, data } =>
@@ -347,6 +470,8 @@ impl AccountState {
             Some(Call::Range(call)) => {
                 let _ = call.send(answer);
             }
+            Some(Call::Download { refresh }) =>
+                self.downloaded(home, request, refresh, answer, now),
             Some(call) => call.fail(helpers::unknown()),
             None => (),
         }
@@ -412,14 +537,32 @@ impl AccountState {
         for call in ended {
             call.fail(why.clone());
         }
+        if let Some(file) = self.files.shown(home) {
+            file.fail_download(why);
+        }
     }
 
-    /// `home`'s session ended: its calls in flight fail, and whether it
-    /// takes calls waits for its next status.
-    pub fn files_session_ended(&mut self, home: HomeId) {
+    /// `home`'s session ended, at `now`: its calls in flight fail, and
+    /// whether it takes calls waits for its next status. What shows of a
+    /// cloud home stays, as a copy does, and what still loads of one shows
+    /// its copy.
+    pub fn files_session_ended(&mut self, home: HomeId, now: u64) {
         let why = "The connection to this computer broke. Try again.";
         self.fail_calls(home, ErrorView::new(ErrorKind::Network, why));
         self.files.takes_calls.remove(&home);
+        self.watch_ended(home, now);
+        if !self.is_cloud(&home) {
+            return;
+        }
+        if let Some(files) = self.files.homes.get_mut(&home) {
+            if let Some(folder) = &mut files.folder {
+                folder.stale = true;
+            }
+            if let Some(file) = &mut files.file {
+                file.asked.stale = true;
+            }
+        }
+        self.load_shown(home, now);
     }
 
     /// The call of `home`'s that `request` names, which its answer ends.
@@ -429,98 +572,527 @@ impl AccountState {
         (*on == home).then(|| calls.remove(&request).expect("Just got").1)
     }
 
+    // --- Files read whole --- //
+
+    /// Starts to read the file at `path` on `home` whole, as [`Call`]'s
+    /// `refresh` says why.
+    pub fn download(
+        &mut self,
+        home: HomeId,
+        path: String,
+        refresh: bool,
+    ) -> Download {
+        let mut download = Download::new(path);
+        self.read_on(home, &mut download, refresh);
+        download
+    }
+
+    /// Asks `home` for the next range of `download`.
+    pub fn read_on(
+        &mut self,
+        home: HomeId,
+        download: &mut Download,
+        refresh: bool,
+    ) {
+        let (path, offset) = (download.path.clone(), download.read());
+        let message = |request| ToHome::ReadFileRange {
+            request,
+            path,
+            offset,
+            len: MAX_FILE_CHUNK_LEN,
+            refresh,
+        };
+        let call = Call::Download { refresh };
+        download.request = Some(self.send_call(home, message, call));
+    }
+
+    /// `home` answered `request`, for the next range of a [`Download`], at
+    /// `now`.
+    fn downloaded(
+        &mut self,
+        home: HomeId,
+        request: u64,
+        refresh: bool,
+        answer: Result<FileRangeView, ErrorView>,
+        now: u64,
+    ) {
+        if refresh {
+            return self.changed_file_read(home, request, answer.ok(), now);
+        }
+        let Some(file) = self.files.shown(home) else {
+            return;
+        };
+        // One given up since is another file's, or an earlier read's.
+        let asked = |download: &mut Download| download.is_asked(request);
+        let Some(mut download) = file.download.take_if(asked) else {
+            return;
+        };
+        let range = match answer {
+            Ok(range) => range,
+            Err(error) => {
+                file.download = Some(download);
+                return file.fail_download(error);
+            }
+        };
+        match download.take(range) {
+            Read::More => {
+                self.read_on(home, &mut download, false);
+                if let Some(file) = self.files.shown(home) {
+                    file.download = Some(download);
+                    file.answer_reads();
+                }
+            }
+            Read::Whole => {
+                let (path, data) = (download.path.clone(), &download.data);
+                let (hash, data) = (FileHash::of(data), data.clone());
+                file.hash = Some(hash);
+                file.asked.matched_at = now;
+                file.download = Some(download);
+                file.answer_reads();
+                self.keep_copy(home, CopyKind::File, path, hash, data, now);
+                self.watch_files(home);
+            }
+            // The page finds that it changed, as it reads on by itself.
+            Read::Changed => {
+                let reads = std::mem::take(&mut file.reads);
+                self.pass_reads(home, download.path, reads);
+            }
+        }
+    }
+
+    /// Reads up to `len` bytes from `offset` of the file at `path` on
+    /// `home`, for `answer`: from what this device reads or has read whole
+    /// of the file that shows, if it is that one, or else from the home.
+    pub fn read_file_range(
+        &mut self,
+        home: &str,
+        path: String,
+        offset: u64,
+        len: u64,
+        answer: Answer<FileRangeView>,
+    ) {
+        let read = RangeRead {
+            offset,
+            len,
+            answer,
+        };
+        if let Ok(home) = self.known_home(home)
+            && let Some(file) = self.files.shown(home)
+            && file.download.is_some()
+            && file.resolved() == helpers::resolve(&path)
+        {
+            file.reads.push(read);
+            return file.answer_reads();
+        }
+        self.pass_read(home, path, read);
+    }
+
+    /// Passes `reads` of the file at `path`, whose [`Download`] ended, on to
+    /// `home`.
+    fn pass_reads(
+        &mut self,
+        home: HomeId,
+        path: String,
+        reads: Vec<RangeRead>,
+    ) {
+        for read in reads {
+            self.pass_read(&home.to_string(), path.clone(), read);
+        }
+    }
+
+    fn pass_read(&mut self, home: &str, path: String, read: RangeRead) {
+        let RangeRead {
+            offset,
+            len,
+            answer,
+        } = read;
+        let message = |request| ToHome::ReadFileRange {
+            request,
+            path,
+            offset,
+            len,
+            refresh: false,
+        };
+        self.call_files(home, message, Call::Range(answer));
+    }
+
     // --- Intents --- //
 
     /// Lists the folder at `path` on `home`, in the place of the one shown.
-    pub fn list_files(&mut self, home: HomeId, path: String) -> Vec<Effect> {
+    pub fn list_files(&mut self, home: HomeId, path: String, now: u64) {
         let files = self.files.homes.entry(home).or_default();
         files.share = files.share_of(&path);
         files.folder = Some(Asked::new(path, FolderState::Loading));
-        self.send_files(home)
+        self.ask_files(home, now);
     }
 
     /// Reads the file at `path` on `home`, in the place of the one shown.
-    pub fn read_file(&mut self, home: HomeId, path: String) -> Vec<Effect> {
+    pub fn read_file(&mut self, home: HomeId, path: String, now: u64) {
+        self.close_file(home);
         let files = self.files.homes.entry(home).or_default();
-        files.file = Some(Asked::new(path, FileState::Loading));
-        self.send_files(home)
+        files.file = Some(ShownFile::new(path));
+        self.ask_files(home, now);
     }
 
     /// Closes the file shown on `home`.
     pub fn close_file(&mut self, home: HomeId) {
-        if let Some(files) = self.files.homes.get_mut(&home) {
-            files.file = None;
+        let files = self.files.homes.get_mut(&home);
+        let Some(file) = files.and_then(|files| files.file.take()) else {
+            return;
+        };
+        // A download to save goes on without the page.
+        self.pass_reads(home, file.resolved(), file.reads);
+        self.watch_files(home);
+    }
+
+    /// The user wakes `home`, so a copy of a folder that shows is to be
+    /// listed again. A file is watched instead, so that its text doesn't
+    /// move.
+    pub fn list_on_wake(&mut self, home: HomeId) {
+        let files = self.files.homes.get_mut(&home);
+        if let Some(folder) = files.and_then(|files| files.folder.as_mut())
+            && folder.stale
+        {
+            folder.ask = Ask::Waiting;
         }
     }
 
-    /// The requests for what loads on `home`, each sent anew, if its session
-    /// is open, with a deadline for its answer.
-    fn send_files(&mut self, home: HomeId) -> Vec<Effect> {
-        if !matches!(
-            self.home_states.get(&home),
-            Some(HomeState::Online { .. })
-        ) {
-            return Vec::new();
+    /// Asks `home` for what loads, or while its session isn't open, loads
+    /// its copies.
+    fn ask_files(&mut self, home: HomeId, now: u64) {
+        match self.is_online(home) {
+            true => self.send_files(home),
+            false => self.load_shown(home, now),
         }
-        self.files_to_send(home)
-            .into_iter()
-            .flat_map(|(request, message)| {
-                let session = Effect::Session { home, message };
-                let wait = ANSWER_WAIT;
-                let deadline = Effect::FilesDeadline {
-                    home,
-                    request,
-                    wait,
-                };
-                [session, deadline]
-            })
-            .collect()
+    }
+
+    /// Loads the copies, if this device has them, of what still loads on
+    /// `home`.
+    fn load_shown(&mut self, home: HomeId, now: u64) {
+        let Some(files) = self.files.homes.get(&home) else {
+            return;
+        };
+        let folder = files
+            .folder
+            .as_ref()
+            .filter(|folder| matches!(folder.state, FolderState::Loading))
+            .map(|folder| (CopyKind::Folder, helpers::resolve(&folder.path)));
+        let file = files
+            .file
+            .as_ref()
+            .filter(|file| matches!(file.asked.state, FileState::Loading))
+            .map(|file| (CopyKind::File, file.resolved()));
+        for (kind, path) in folder.into_iter().chain(file) {
+            self.load_copy(home, kind, path, now);
+        }
     }
 
     // --- Session messages --- //
 
-    /// The requests for what loads on `home`, each with a new number, for a
-    /// session that opens to send.
-    pub fn files_to_send(&mut self, home: HomeId) -> Vec<(u64, ToHome)> {
+    /// Sends `home`, whose session is open, the requests that it hasn't
+    /// answered, each with a new number.
+    pub fn send_files(&mut self, home: HomeId) {
         let Some(files) = self.files.homes.get_mut(&home) else {
-            return Vec::new();
+            return;
         };
         let requests = &mut self.files.requests;
-        let mut next = || {
+        let mut next = |ask: &mut Ask| {
             *requests += 1;
+            *ask = Ask::Sent(*requests);
             *requests
         };
         let mut sends = Vec::new();
         if let Some(folder) = &mut files.folder
-            && matches!(folder.state, FolderState::Loading)
+            && folder.ask != Ask::Over
         {
-            let request = next();
-            folder.request = Some(request);
+            let request = next(&mut folder.ask);
             let path = folder.path.clone();
             sends.push((request, ToHome::ListFiles { request, path }));
         }
-        if let Some(file) = &mut files.file
-            && matches!(file.state, FileState::Loading)
+        if let Some(ShownFile { asked: file, .. }) = &mut files.file
+            && file.ask != Ask::Over
         {
-            let request = next();
-            file.request = Some(request);
+            let request = next(&mut file.ask);
             let path = file.path.clone();
             sends.push((request, ToHome::ReadFile { request, path }));
         }
-        sends
+        for (request, message) in sends {
+            self.send_request(home, request, message, ANSWER_WAIT);
+        }
     }
 
-    /// `home` answered `list_files` `request` with `outcome`, which shows if
-    /// it is to the folder's latest request.
+    /// `home` answered `list_files` `request` with `outcome`, at `now`,
+    /// which shows if it is to the folder's latest request.
     pub fn files_listed(
         &mut self,
         home: HomeId,
         request: u64,
         outcome: FilesOutcome,
+        now: u64,
     ) {
-        let Some((folder, held)) = self.folder_asked(home, request) else {
+        let Some(files) = self.files.homes.get_mut(&home) else {
             return;
         };
+        if files.folder.as_mut().is_some_and(|f| f.answered(request)) {
+            files.list(outcome.clone(), now, false);
+            self.folder_listed(home, &outcome, now);
+        }
+    }
+
+    /// `home` answered `read_file` `request` with `outcome`, at `now`, which
+    /// shows if it is to the file's latest request.
+    pub fn file_read(
+        &mut self,
+        home: HomeId,
+        request: u64,
+        outcome: FileOutcome,
+        now: u64,
+    ) {
+        let Some(file) = self.files.shown(home) else {
+            return;
+        };
+        if !file.asked.answered(request) {
+            return;
+        }
+        match outcome {
+            FileOutcome::Read { path, size, data } => {
+                let hash = FileHash::of(&data);
+                let copy = data.clone();
+                let state = helpers::read_state(&path, size, data);
+                file.show(path, state, now);
+                file.hash = Some(hash);
+                file.download = None;
+                let path = file.resolved();
+                self.keep_copy(home, CopyKind::File, path, hash, copy, now);
+            }
+            FileOutcome::TooLarge { size, limit } =>
+                self.large_file(home, size, limit, now),
+            FileOutcome::Failed { why } => file.asked.failed(why),
+            FileOutcome::Unknown =>
+                file.asked.failed(helpers::UNKNOWN.to_owned()),
+        }
+        self.watch_files(home);
+    }
+
+    /// The file that shows on `home` is too large to send: `size` bytes, over
+    /// the `limit`, at `now`. One that this device copies is read whole, at
+    /// once, unless its copy is still the home's.
+    fn large_file(&mut self, home: HomeId, size: u64, limit: u64, now: u64) {
+        let copies = self.copies_of(home)
+            && size <= MAX_COPY_LEN
+            && self.files.takes_calls.contains(&home);
+        let Some(file) = self.files.shown(home) else {
+            return;
+        };
+        let (path, hash) = (file.resolved(), file.hash);
+        let state = FileState::TooLarge { size, limit };
+        file.show(file.asked.path.clone(), state, now);
+        let copy = self.copies.current(home, &path, size);
+        if copy.is_some() && copy == hash {
+            return;
+        }
+        let download = match copy {
+            Some(_) => {
+                self.load_copy(home, CopyKind::File, path.clone(), now);
+                Some(Download::new(path))
+            }
+            None => copies.then(|| self.download(home, path, false)),
+        };
+        if let Some(file) = self.files.shown(home) {
+            file.hash = None;
+            file.download = download;
+        }
+    }
+
+    /// `home` left `request` unanswered for as long as it had, at `now`:
+    /// what it was for fails, if it still waits for it and shows no copy.
+    pub fn files_unanswered(&mut self, home: HomeId, request: u64, now: u64) {
+        let why = || helpers::UNANSWERED.to_owned();
+        if let Some(files) = self.files.homes.get_mut(&home) {
+            if let Some(folder) = &mut files.folder
+                && folder.answered(request)
+            {
+                folder.failed(why());
+            }
+            if let Some(ShownFile { asked: file, .. }) = &mut files.file
+                && file.answered(request)
+            {
+                file.failed(why());
+                self.watch_files(home);
+            }
+        }
+        let Some(call) = self.take_call(home, request) else {
+            return;
+        };
+        let why = "This computer didn't answer in time. Try again.";
+        let why = ErrorView::new(ErrorKind::Other, why);
+        match call {
+            Call::Download { refresh } =>
+                self.downloaded(home, request, refresh, Err(why), now),
+            call => call.fail(why),
+        }
+    }
+
+    // --- Copies --- //
+
+    /// Shows `data`, the copy of `head`'s file, if that still loads, or
+    /// answers the reads that wait for it.
+    pub fn show_file_copy(&mut self, head: &CopyHead, data: Vec<u8>) {
+        let Some(file) = self.files.shown(head.home) else {
+            return;
+        };
+        let loading = matches!(file.asked.state, FileState::Loading);
+        let awaited = file.download.as_ref().is_some_and(Download::is_new);
+        if file.resolved() != head.path || !(loading || awaited) {
+            return;
+        }
+        let (path, size) = (head.path.clone(), data.len() as u64);
+        if loading {
+            let state = match size > MAX_FILE_LEN {
+                true => FileState::TooLarge {
+                    size,
+                    limit: MAX_FILE_LEN,
+                },
+                false => helpers::read_state(&path, size, data.clone()),
+            };
+            file.show(path.clone(), state, head.matched_at);
+            file.asked.stale = true;
+        }
+        if matches!(file.asked.state, FileState::TooLarge { .. }) {
+            file.download = Some(Download {
+                size: Some(size),
+                data,
+                ..Download::new(path)
+            });
+            file.answer_reads();
+        }
+        file.hash = Some(head.hash);
+        self.watch_files(head.home);
+    }
+
+    /// Shows the copy of `head`'s folder, whose listing is `body`, if that
+    /// still loads: whether the listing reads.
+    pub fn show_folder_copy(&mut self, head: &CopyHead, body: &[u8]) -> bool {
+        let listed = serde_json::from_slice::<FilesOutcome>(body);
+        let Ok(listed @ FilesOutcome::Listed { .. }) = listed else {
+            return false;
+        };
+        if let Some(files) = self.files.homes.get_mut(&head.home)
+            && let Some(folder) = &files.folder
+            && matches!(folder.state, FolderState::Loading)
+            && helpers::resolve(&folder.path) == head.path
+        {
+            files.list(listed, head.matched_at, true);
+        }
+        true
+    }
+
+    /// The copy of the file at `path` on `home` is missing, so if the file
+    /// that shows waits for it, it is read from the home.
+    pub fn copy_missing(&mut self, home: HomeId, path: &str) {
+        let Some(file) = self.files.shown(home) else {
+            return;
+        };
+        let awaited = file.download.as_ref().is_some_and(Download::is_new);
+        if awaited && file.resolved() == path {
+            let download = self.download(home, path.to_owned(), false);
+            if let Some(file) = self.files.shown(home) {
+                file.download = Some(download);
+            }
+        }
+    }
+
+    // --- Views --- //
+
+    /// What this device browses on `home`.
+    pub fn home_files_view(&self, home: HomeId) -> HomeFilesView {
+        let changes_files = self.files.takes_calls.contains(&home);
+        let Some(files) = self.files.homes.get(&home) else {
+            return HomeFilesView {
+                changes_files,
+                ..HomeFilesView::default()
+            };
+        };
+        let folder = files.folder.as_ref().map(|folder| {
+            let mut state = folder.state.clone();
+            if let FolderState::Listed { entries, .. } = &mut state {
+                for entry in entries {
+                    entry.kept = self.is_kept(home, &folder.path, entry);
+                }
+            }
+            let shows = matches!(folder.state, FolderState::Listed { .. });
+            FolderView {
+                path: folder.path.clone(),
+                share: files.share.clone(),
+                state,
+                copy: folder.copy(shows),
+            }
+        });
+        let file = files.file.as_ref().map(|file| FileView {
+            path: file.asked.path.clone(),
+            name: helpers::name(&file.asked.path).to_owned(),
+            state: file.asked.state.clone(),
+            copy: file.asked.copy(file.hash.is_some()),
+            newer: file.newer,
+        });
+        HomeFilesView {
+            folder,
+            file,
+            changes_files,
+        }
+    }
+
+    /// Whether this device has a copy of `entry` of `folder` on `home`.
+    fn is_kept(
+        &self,
+        home: HomeId,
+        folder: &str,
+        entry: &FileEntryView,
+    ) -> bool {
+        let kind = match entry.kind {
+            FileKind::File => CopyKind::File,
+            FileKind::Dir => CopyKind::Folder,
+            FileKind::Other => return false,
+        };
+        let name = &entry.name;
+        let path = match folder {
+            "" => name.clone(),
+            folder => helpers::resolve(&format!("{folder}/{name}")),
+        };
+        self.copies.has(home, kind, path)
+    }
+}
+
+impl Files {
+    /// The file that shows on `home`.
+    pub fn shown(&mut self, home: HomeId) -> Option<&mut ShownFile> {
+        self.homes.get_mut(&home)?.file.as_mut()
+    }
+}
+
+impl Call {
+    /// Answers the caller with `error`.
+    pub fn fail(self, error: ErrorView) {
+        // A caller that stopped waiting needs no answer.
+        let _ = match self {
+            Self::Range(answer) => answer.send(Err(error)).is_ok(),
+            Self::Write { answer, .. } => answer.send(Err(error)).is_ok(),
+            Self::Change(answer) => answer.send(Err(error)).is_ok(),
+            // Whoever fails it ends its download too.
+            Self::Download { .. } => true,
+        };
+    }
+}
+
+impl HomeFiles {
+    /// Shows `outcome` in the place of the folder asked for, as the home had
+    /// it `at`: `stale` if from its copy.
+    fn list(&mut self, outcome: FilesOutcome, at: u64, stale: bool) {
+        let Some(folder) = &mut self.folder else {
+            return;
+        };
+        folder.matched_at = at;
+        folder.stale = stale;
         folder.state = match outcome {
             FilesOutcome::Listed {
                 path,
@@ -531,7 +1103,7 @@ impl AccountState {
             } => {
                 let root = path.is_empty();
                 folder.path = path;
-                *held = share;
+                self.share = share;
                 let entries = entries.into_iter().map(|entry| FileEntryView {
                     hidden: FileEntryView::is_hidden(&entry.name, root),
                     name: entry.name,
@@ -541,6 +1113,8 @@ impl AccountState {
                         WireKind::Other | WireKind::Unknown => FileKind::Other,
                     },
                     size: entry.size,
+                    // The view says.
+                    kept: false,
                 });
                 FolderState::Listed {
                     entries: entries.collect(),
@@ -555,114 +1129,6 @@ impl AccountState {
         };
     }
 
-    /// `home` answered `read_file` `request` with `outcome`, which shows if
-    /// it is to the file's latest request.
-    pub fn file_read(
-        &mut self,
-        home: HomeId,
-        request: u64,
-        outcome: FileOutcome,
-    ) {
-        let Some(file) = self.file_asked(home, request) else {
-            return;
-        };
-        file.state = match outcome {
-            FileOutcome::Read { path, size, data } => {
-                file.path = path;
-                helpers::read_state(&file.path, size, data)
-            }
-            FileOutcome::TooLarge { size, limit } =>
-                FileState::TooLarge { size, limit },
-            FileOutcome::Failed { why } => FileState::Failed { why },
-            FileOutcome::Unknown => FileState::Failed {
-                why: helpers::UNKNOWN.to_owned(),
-            },
-        };
-    }
-
-    /// `home` left `request` unanswered for as long as it had: what it was
-    /// for fails, if it still waits for it.
-    pub fn files_unanswered(&mut self, home: HomeId, request: u64) {
-        let why = || helpers::UNANSWERED.to_owned();
-        if let Some((folder, _)) = self.folder_asked(home, request) {
-            folder.state = FolderState::Failed { why: why() };
-        }
-        if let Some(file) = self.file_asked(home, request) {
-            file.state = FileState::Failed { why: why() };
-        }
-        if let Some(call) = self.take_call(home, request) {
-            let why = "This computer didn't answer in time. Try again.";
-            call.fail(ErrorView::new(ErrorKind::Other, why));
-        }
-    }
-
-    /// `home`'s folder and the share that holds it, if the folder waits for
-    /// `request`'s answer.
-    fn folder_asked(
-        &mut self,
-        home: HomeId,
-        request: u64,
-    ) -> Option<(&mut Asked<FolderState>, &mut Option<String>)> {
-        let files = self.files.homes.get_mut(&home)?;
-        let folder = files.folder.as_mut()?;
-        let loading = matches!(folder.state, FolderState::Loading);
-        let waits = loading && folder.request == Some(request);
-        waits.then_some((folder, &mut files.share))
-    }
-
-    /// `home`'s file, if it waits for `request`'s answer.
-    fn file_asked(
-        &mut self,
-        home: HomeId,
-        request: u64,
-    ) -> Option<&mut Asked<FileState>> {
-        let file = self.files.homes.get_mut(&home)?.file.as_mut()?;
-        let loading = matches!(file.state, FileState::Loading);
-        (loading && file.request == Some(request)).then_some(file)
-    }
-
-    // --- Views --- //
-
-    /// What this device browses on `home`.
-    pub fn home_files_view(&self, home: HomeId) -> HomeFilesView {
-        let changes_files = self.files.takes_calls.contains(&home);
-        let Some(files) = self.files.homes.get(&home) else {
-            return HomeFilesView {
-                changes_files,
-                ..HomeFilesView::default()
-            };
-        };
-        let folder = files.folder.as_ref().map(|folder| FolderView {
-            path: folder.path.clone(),
-            share: files.share.clone(),
-            state: folder.state.clone(),
-        });
-        let file = files.file.as_ref().map(|file| FileView {
-            path: file.path.clone(),
-            name: helpers::name(&file.path).to_owned(),
-            state: file.state.clone(),
-        });
-        HomeFilesView {
-            folder,
-            file,
-            changes_files,
-        }
-    }
-}
-
-impl Call {
-    /// Answers the caller with `error`.
-    pub fn fail(self, error: ErrorView) {
-        // A caller that stopped waiting needs no answer.
-        let _ = match self {
-            Self::Range(answer) => answer.send(Err(error)).is_ok(),
-            Self::Write { answer, .. } => answer.send(Err(error)).is_ok(),
-            Self::Change(answer) => answer.send(Err(error)).is_ok(),
-        };
-    }
-}
-
-impl HomeFiles {
     /// The shared folder that holds `path` on a computer, as the folder
     /// shown implies: the one that holds that folder too, or if that is the
     /// list of them, the deepest it lists that holds `path`.
@@ -703,7 +1169,215 @@ impl<S> Asked<S> {
         Self {
             path,
             state,
+            ask: Ask::Waiting,
+            matched_at: 0,
+            stale: false,
+        }
+    }
+
+    /// Takes the answer to `request`, if it is the latest sent: whether it
+    /// is.
+    fn answered(&mut self, request: u64) -> bool {
+        let answered = self.ask == Ask::Sent(request);
+        if answered {
+            self.ask = Ask::Over;
+        }
+        answered
+    }
+
+    /// As its view says, if it `shows` what the home has.
+    fn copy(&self, shows: bool) -> Option<CopyView> {
+        let matched_at = self.matched_at;
+        (shows && self.stale).then_some(CopyView { matched_at })
+    }
+}
+
+impl Asked<FolderState> {
+    /// The home didn't list it, as `why` says: a copy of it stays.
+    fn failed(&mut self, why: String) {
+        if matches!(self.state, FolderState::Loading) {
+            self.state = FolderState::Failed { why };
+        }
+    }
+}
+
+impl Asked<FileState> {
+    /// The home didn't read it, as `why` says: a copy of it stays.
+    fn failed(&mut self, why: String) {
+        if matches!(self.state, FileState::Loading) {
+            self.state = FileState::Failed { why };
+        }
+    }
+}
+
+impl ShownFile {
+    fn new(path: String) -> Self {
+        Self {
+            asked: Asked::new(path, FileState::Loading),
+            hash: None,
+            newer: None,
+            download: None,
+            reads: Vec::new(),
+        }
+    }
+
+    /// Its path, as its cloud home resolves it.
+    fn resolved(&self) -> String {
+        helpers::resolve(&self.asked.path)
+    }
+
+    /// Shows `state`, as the home had the file at `path` `at`.
+    fn show(&mut self, path: String, state: FileState, at: u64) {
+        self.asked.path = path;
+        self.asked.state = state;
+        self.asked.matched_at = at;
+        self.asked.stale = false;
+        self.newer = None;
+    }
+
+    /// What its home is to watch, once it is read whole.
+    pub fn to_watch(&self) -> Option<WatchedFile> {
+        let (path, hash) = (self.resolved(), self.hash?);
+        Some(WatchedFile { path, hash })
+    }
+
+    /// Its home watches `files`. If it is one of them, it is current until
+    /// the home says otherwise, unless the home is still to answer for it.
+    /// One that has a newer version says that instead.
+    pub fn watched(&mut self, files: &[WatchedFile]) {
+        let Some(shown) = self.to_watch() else {
+            return;
+        };
+        let watched = files.iter().find(|file| file.path == shown.path);
+        if self.asked.ask == Ask::Over
+            && watched.is_some_and(|w| *w == shown || self.newer.is_some())
+        {
+            self.asked.stale = false;
+        }
+    }
+
+    /// Its home stopped watching `files` at `now`. If it is one of them, it
+    /// was current until then, unless the home said otherwise.
+    pub fn unwatched(&mut self, files: &[WatchedFile], now: u64) {
+        if !self.asked.stale
+            && self.newer.is_none()
+            && self.to_watch().is_some_and(|file| files.contains(&file))
+        {
+            self.asked.matched_at = now;
+        }
+    }
+
+    /// The file at `path` is `newer` on its home than what shows, as the
+    /// home said at `now`, if it is this one.
+    pub fn outdate(&mut self, path: &str, newer: Newer, now: u64) {
+        if self.hash.is_none() || self.resolved() != path {
+            return;
+        }
+        if !self.asked.stale && self.newer.is_none() {
+            self.asked.matched_at = now;
+        }
+        self.newer = Some(newer);
+    }
+
+    /// The file at `path`, if it is this one, reads as `hash` on its home at
+    /// `now`.
+    pub fn compare(&mut self, path: &str, hash: FileHash, now: u64) {
+        if self.hash == Some(hash) && self.resolved() == path {
+            self.newer = None;
+        } else {
+            self.outdate(path, Newer::Changed, now);
+        }
+    }
+
+    /// It is gone from its home, if that deleted what matched when `gone`
+    /// says.
+    pub fn outdate_if(&mut self, gone: impl Fn(u64) -> bool) {
+        if self.hash.is_some() && gone(self.asked.matched_at) {
+            self.newer = Some(Newer::Gone);
+        }
+    }
+
+    /// Answers the reads that the bytes read so far hold.
+    fn answer_reads(&mut self) {
+        let Some(download) = &self.download else {
+            return;
+        };
+        let Some(size) = download.size else {
+            return;
+        };
+        let held = |read: &mut RangeRead| {
+            let end = read.offset.saturating_add(read.len).min(size);
+            end <= download.read()
+        };
+        for read in self.reads.extract_if(.., held) {
+            let offset = read.offset.min(size);
+            let end = offset.saturating_add(read.len).min(size);
+            let data = download.data[offset as usize..end as usize].to_vec();
+            let _ = read.answer.send(Ok(FileRangeView { offset, size, data }));
+        }
+    }
+
+    /// Ends a download under way, whose reads fail as `why` says.
+    fn fail_download(&mut self, why: ErrorView) {
+        let under_way = |download: &mut Download| download.request.is_some();
+        if self.download.take_if(under_way).is_some() {
+            for read in self.reads.drain(..) {
+                let _ = read.answer.send(Err(why.clone()));
+            }
+        }
+    }
+}
+
+impl Download {
+    fn new(path: String) -> Self {
+        Self {
+            path,
             request: None,
+            size: None,
+            data: Vec::new(),
+        }
+    }
+
+    /// Nothing is read yet, nor asked of the home: its copy loads.
+    fn is_new(&self) -> bool {
+        self.request.is_none() && self.size.is_none()
+    }
+
+    /// Whether `request` asked for its next range.
+    pub fn is_asked(&self, request: u64) -> bool {
+        self.request == Some(request)
+    }
+
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    pub fn into_data(self) -> Vec<u8> {
+        self.data
+    }
+
+    /// How many bytes are read.
+    fn read(&self) -> u64 {
+        self.data.len() as u64
+    }
+
+    /// Adds `range`, which answers its request.
+    pub fn take(&mut self, range: FileRangeView) -> Read {
+        self.request = None;
+        let size = *self.size.get_or_insert(range.size);
+        let end = self.read() + range.data.len() as u64;
+        if range.offset != self.read()
+            || range.size != size
+            || size > MAX_COPY_LEN
+            || end > size
+            || (range.data.is_empty() && end < size)
+        {
+            return Read::Changed;
+        }
+        self.data.extend(range.data);
+        match end < size {
+            true => Read::More,
+            false => Read::Whole,
         }
     }
 }
@@ -726,6 +1400,23 @@ mod helpers {
     /// A call answered in a way this version doesn't know.
     pub(super) fn unknown() -> ErrorView {
         ErrorView::new(ErrorKind::Other, UNKNOWN)
+    }
+
+    /// `path` as a cloud home resolves it: relative to the agent's working
+    /// directory, its home, or absolute, without any `.`.
+    pub(super) fn resolve(path: &str) -> String {
+        let path = path.strip_prefix('@').unwrap_or(path);
+        let path = match path.strip_prefix('~') {
+            Some(rest) if rest.is_empty() || rest.starts_with('/') =>
+                rest.trim_start_matches('/'),
+            _ => path,
+        };
+        let parts = path.split('/').filter(|p| !matches!(*p, "" | "."));
+        let parts = parts.collect::<Vec<_>>().join("/");
+        match path.starts_with('/') {
+            true => format!("/{parts}"),
+            false => parts,
+        }
     }
 
     /// The last part of `path`.
@@ -755,6 +1446,62 @@ mod helpers {
             size,
             text,
             markdown,
+        }
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::{helpers::resolve, *};
+
+    /// A file reads whole range by range, unless it changes meanwhile, or
+    /// its home breaks the protocol.
+    #[test]
+    fn reads_a_file_whole() {
+        let range = |offset, size, data: &[u8]| FileRangeView {
+            offset,
+            size,
+            data: data.to_vec(),
+        };
+        let mut download = Download::new("a.md".to_owned());
+        assert_eq!(download.take(range(0, 5, b"abc")), Read::More);
+        assert_eq!(download.take(range(3, 5, b"de")), Read::Whole);
+        assert_eq!(download.into_data(), b"abcde");
+        let mut empty = Download::new("empty".to_owned());
+        assert_eq!(empty.take(range(0, 0, b"")), Read::Whole);
+
+        for changed in [
+            range(3, 6, b"de"),
+            range(2, 5, b"cde"),
+            range(3, 5, b"def"),
+            range(3, 5, b""),
+        ] {
+            let mut download = Download::new("a.md".to_owned());
+            assert_eq!(download.take(range(0, 5, b"abc")), Read::More);
+            assert_eq!(download.take(changed), Read::Changed);
+        }
+        let mut download = Download::new("a.md".to_owned());
+        let large = range(0, MAX_COPY_LEN + 1, b"abc");
+        assert_eq!(download.take(large), Read::Changed);
+    }
+
+    /// Paths of one file resolve alike, as its cloud home does.
+    #[test]
+    fn resolves_a_path_as_its_home_does() {
+        for (path, resolved) in [
+            ("", ""),
+            (".", ""),
+            ("~", ""),
+            ("notes/", "notes"),
+            ("./notes//a.md", "notes/a.md"),
+            ("~/notes/a.md", "notes/a.md"),
+            ("@notes/a.md", "notes/a.md"),
+            ("~notes", "~notes"),
+            ("/", "/"),
+            ("/etc/./hosts", "/etc/hosts"),
+            ("../a.md", "../a.md"),
+        ] {
+            assert_eq!(resolve(path), resolved, "{path:?}");
         }
     }
 }

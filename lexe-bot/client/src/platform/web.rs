@@ -19,6 +19,7 @@ use futures_util::{
     future::{self, Either},
 };
 use js_sys::{Promise, Uint8Array};
+use lexe_bot_core::ids::CopyId;
 use wasm_bindgen::{JsCast, prelude::*};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{
@@ -31,7 +32,8 @@ use web_sys::{
 
 use crate::platform::{
     BoxFuture, CONNECT_TIMEOUT, HttpRequest, HttpResponse, Kept, KeptData,
-    Lease, Method, Platform, PlatformError, SeedKept, Socket, SocketMessage,
+    Lease, Method, Platform, PlatformError, SealedCopy, SeedKept, Socket,
+    SocketMessage,
 };
 
 /// The browser's [`Platform`].
@@ -76,12 +78,16 @@ extern "C" {
 
 impl WebPlatform {
     const DB_NAME: &str = "lexe-bot";
-    const DB_VERSION: u32 = 2;
+    const DB_VERSION: u32 = 3;
     /// The Web Lock that is the lease, and the channel that asks for it.
     const LEASE: &str = "lexe-bot";
     const LOG: &str = "replica";
     const KV: &str = "kv";
     const SECRETS: &str = "secrets";
+    /// Each copy's head and body, under `head/` and `body/` and its id.
+    const COPIES: &str = "copies";
+    const STORES: [&str; 4] =
+        [Self::LOG, Self::KV, Self::SECRETS, Self::COPIES];
 
     pub fn new() -> Self {
         Self::default()
@@ -179,18 +185,21 @@ impl WebPlatform {
     /// Lays out the database that `open` upgrades from version `old`.
     fn upgrade(open: &IdbOpenDbRequest, old: f64) -> Result<(), JsValue> {
         let db = open.result()?.unchecked_into::<IdbDatabase>();
-        match old as u32 {
-            0 =>
-                for name in [Self::LOG, Self::KV, Self::SECRETS] {
-                    db.create_object_store(name)?;
-                },
-            // compat: Version 1, from before the replica, kept the log in
-            // `log`.
-            1 => {
-                db.delete_object_store("log")?;
-                db.create_object_store(Self::LOG)?;
+        let old = old as u32;
+        if old == 0 {
+            for name in Self::STORES {
+                db.create_object_store(name)?;
             }
-            _ => (),
+            return Ok(());
+        }
+        // compat: Version 1, from before the replica, kept the log in `log`.
+        if old < 2 {
+            db.delete_object_store("log")?;
+            db.create_object_store(Self::LOG)?;
+        }
+        // compat: Version 2 is from before the copies of homes' files.
+        if old < 3 {
+            db.create_object_store(Self::COPIES)?;
         }
         Ok(())
     }
@@ -742,20 +751,79 @@ impl Platform for WebPlatform {
                 return Self::delete(db).await;
             }
             let db = opened?;
-            let names = [Self::LOG, Self::KV, Self::SECRETS];
-            let stores = names.iter().map(|name| JsValue::from(*name));
+            let stores = Self::STORES.map(JsValue::from).into_iter();
             let stores = stores.collect::<js_sys::Array>();
             let mode = IdbTransactionMode::Readwrite;
             let tx = db
                 .transaction_with_str_sequence_and_mode(&stores, mode)
                 .map_err(storage)?;
             let committed = helpers::committed(&tx);
-            for name in names {
+            for name in Self::STORES {
                 let store = tx.object_store(name).map_err(storage)?;
                 store.clear().map_err(storage)?;
             }
             committed.await
         })
+    }
+
+    fn copy_heads(
+        &self,
+    ) -> BoxFuture<'static, Result<Vec<(CopyId, Vec<u8>)>, PlatformError>> {
+        let mode = IdbTransactionMode::Readonly;
+        self.with_store(Self::COPIES, mode, async move |store| {
+            // `0` follows `/`.
+            let [from, to] = ["head/", "head0"].map(JsValue::from);
+            let range = IdbKeyRange::bound(&from, &to).map_err(storage)?;
+            let request =
+                store.open_cursor_with_range(&range).map_err(storage)?;
+            let mut heads = Vec::new();
+            loop {
+                let cursor = helpers::done(&request).await?;
+                let Ok(cursor) = cursor.dyn_into::<IdbCursorWithValue>() else {
+                    return Ok(heads);
+                };
+                let key = cursor.key().map_err(storage)?.as_string();
+                let id = key.as_deref().and_then(|k| k.strip_prefix("head/"));
+                if let Some(id) = id.and_then(|id| id.parse().ok()) {
+                    let head = cursor.value().map_err(storage)?;
+                    heads.push((id, Uint8Array::new(&head).to_vec()));
+                }
+                cursor.continue_().map_err(storage)?;
+            }
+        })
+    }
+
+    fn copy_body(
+        &self,
+        id: CopyId,
+    ) -> BoxFuture<'static, Result<Option<Vec<u8>>, PlatformError>> {
+        self.get(Self::COPIES, format!("body/{id}"))
+    }
+
+    fn store_copies(
+        &self,
+        copies: Vec<SealedCopy>,
+    ) -> BoxFuture<'static, Result<(), PlatformError>> {
+        let writes =
+            copies
+                .into_iter()
+                .flat_map(|SealedCopy { id, head, body }| {
+                    let head = (format!("head/{id}"), Some(head));
+                    let body =
+                        body.map(|body| (format!("body/{id}"), Some(body)));
+                    [Some(head), body].into_iter().flatten()
+                });
+        self.set_all(Self::COPIES, writes.collect())
+    }
+
+    fn remove_copies(
+        &self,
+        ids: Vec<CopyId>,
+    ) -> BoxFuture<'static, Result<(), PlatformError>> {
+        let keys = ids.iter().flat_map(|id| {
+            [format!("head/{id}"), format!("body/{id}")].map(|key| (key, None))
+        });
+        self.set_all(Self::COPIES, keys.collect())
     }
 
     /// A Web Lock, held until the promise its callback gives settles, which
@@ -974,6 +1042,7 @@ mod helpers {
 
 #[cfg(test)]
 mod test {
+    use lexe_byte_array::ByteArray;
     use wasm_bindgen_test::wasm_bindgen_test;
 
     use super::*;
@@ -1204,7 +1273,27 @@ mod test {
         platform.store(key(), None).await.unwrap();
         assert_eq!(platform.load(key()).await.unwrap(), None);
 
+        let [one, two] = [1, 2].map(|id| CopyId::from_array([id; 16]));
+        let copy = |id, head: u8, body: Option<u8>| SealedCopy {
+            id,
+            head: vec![head],
+            body: body.map(|body| vec![body]),
+        };
+        let copies = vec![copy(one, 10, Some(11)), copy(two, 20, Some(21))];
+        platform.store_copies(copies).await.unwrap();
+        platform
+            .store_copies(vec![copy(two, 22, None)])
+            .await
+            .unwrap();
+        let heads = platform.copy_heads().await.unwrap();
+        assert_eq!(heads, [(one, vec![10]), (two, vec![22])]);
+        let body = platform.copy_body(two).await.unwrap();
+        assert_eq!(body, Some(vec![21]));
+        platform.remove_copies(vec![one]).await.unwrap();
+        assert_eq!(platform.copy_body(one).await.unwrap(), None);
+
         platform.clear().await.unwrap();
+        assert_eq!(platform.copy_heads().await.unwrap(), []);
         assert_eq!(platform.last_log().await.unwrap(), None);
         assert_eq!(platform.load_secret(key()).await.unwrap(), None);
     }

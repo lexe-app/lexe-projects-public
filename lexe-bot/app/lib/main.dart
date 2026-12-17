@@ -28,18 +28,20 @@ Future<void> main() async {
   // Dates and times in the device's locale.
   await intl_standalone.findSystemLocale();
   await date_format.initializeDateLocaleData();
+  final cacheDir = await getApplicationCacheDirectory();
   // Each flavor installs apart, with a directory of its own. On Windows, a
   // domain's roaming profiles carry the support directory, in %APPDATA%, to
   // the user's other PCs, with the device's own secret. So there the app
   // keeps its data in the local profile instead, which path_provider gives
   // as the cache directory: `%LOCALAPPDATA%\<company>\<product>`.
   final dir = defaultTargetPlatform == TargetPlatform.windows
-      ? await getApplicationCacheDirectory()
+      ? cacheDir
       : await getApplicationSupportDirectory();
   final dataDir = dir.path;
   runApp(
     _Main(
       dataDir: dataDir,
+      cacheDir: cacheDir.path,
       appearance: Appearance.open(dataDir),
       updater: await cfg.openUpdater(dataDir),
       carried: SparkleUpdater.takeDrafts(dataDir),
@@ -52,12 +54,14 @@ Future<void> main() async {
 class _Main extends StatefulWidget {
   const _Main({
     required this.dataDir,
+    required this.cacheDir,
     required this.appearance,
     required this.updater,
     required this.carried,
   });
 
   final String dataDir;
+  final String cacheDir;
   final Appearance appearance;
   final Updater? updater;
 
@@ -71,12 +75,16 @@ class _Main extends StatefulWidget {
 class _MainState extends State<_Main> {
   late ClientStore store = cfg.openStore(
     this.widget.dataDir,
+    this.widget.cacheDir,
     carried: this.widget.carried,
   );
 
   void restart() {
     this.store.close();
-    this.setState(() => this.store = cfg.openStore(this.widget.dataDir));
+    this.setState(
+      () =>
+          this.store = cfg.openStore(this.widget.dataDir, this.widget.cacheDir),
+    );
   }
 
   @override

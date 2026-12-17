@@ -21,6 +21,7 @@ function sync(state: SyncState, first_sync = false) {
     number: "1234 567 894",
     email: null,
     sync: { state, first_sync },
+    file_cache: "mb100",
     model_consent: true,
   } as unknown as AccountView;
   const { target } = render(Sidebar, {

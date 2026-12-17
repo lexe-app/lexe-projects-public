@@ -48,7 +48,9 @@ use spake2::{Ed25519Group, Identity, Password, Spake2};
 
 use crate::{
     enclave::Enclaves,
-    ids::{ChatId, ConnectFlowId, ConnectionId, HomeId, NodeId, UploadId},
+    ids::{
+        ChatId, ConnectFlowId, ConnectionId, FileHash, HomeId, NodeId, UploadId,
+    },
     keys::SessionPsk,
     log::{ConnectionProvider, Grant, SecretUse},
     release::Release,
@@ -69,6 +71,11 @@ pub const MAX_FILE_ENTRIES: usize = 1000;
 /// carries. Its base64 is about a third of a message, in about 22 pieces,
 /// so that one in flight fits in the relay's queue of 64 messages.
 pub const MAX_FILE_CHUNK_LEN: u64 = 1024 * 1024;
+/// The most files a `watch_files` names.
+pub const MAX_WATCHED_FILES: usize = 1000;
+/// The largest file that a client keeps a copy of, and thus the most that a
+/// home reads of one it watches.
+pub const MAX_COPY_LEN: u64 = 32 * 1024 * 1024;
 
 // --- Messages --- //
 
@@ -139,7 +146,20 @@ pub enum ToHome {
         path: String,
         offset: u64,
         len: u64,
+        /// The client reads by itself, to refresh its copy of the file, so
+        /// this isn't a person's act. Absent when false, and sent only to a
+        /// home whose status says `watches_files`.
+        // compat: Absent from a client older than the field.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        refresh: bool,
     },
+    /// Report, as `file_differs`, each of `files`, the files this client
+    /// has copies of, that differs from its copy. It is the whole set, in
+    /// place of the one before: an empty one ends the watch, as the
+    /// session's end does. The home ignores those past the first
+    /// [`MAX_WATCHED_FILES`]. Unanswered, not a person's act, and sent only
+    /// to a home whose status says `watches_files`.
+    WatchFiles { files: Vec<WatchedFile> },
     /// A piece of upload `upload`, the file to be at `path`, resolved as for
     /// `list_files`: `data` at `offset`. Its pieces come in order, one at a
     /// time, the first at 0 and each where the one before ended. The home
@@ -291,6 +311,11 @@ pub enum ToClient {
         // ignores them.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         changes_files: bool,
+        /// The home takes `watch_files`, and `refresh` in a
+        /// `read_file_range`. Only a cloud home does. Absent when false.
+        // compat: Absent from a home older than these, which ignores them.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        watches_files: bool,
         /// What the home's checkers last verified of the enclaves it calls.
         /// `None` if it isn't [`Enclaves`], so that the status still reads.
         // compat: Absent from a home older than the field.
@@ -364,6 +389,10 @@ pub enum ToClient {
         request: u64,
         outcome: FileChangedOutcome,
     },
+    /// The file at `path`, as a `watch_files` names it, differs from the
+    /// copy whose hash that gave, then from what was last reported. Sent
+    /// once per difference, to the client that watches alone.
+    FileDiffers { path: String, change: FileChange },
     /// Why the home didn't start over, as `start_over` asked, in words for
     /// its user, to the client that asked alone. The home changed nothing.
     StartOverRefused { why: String },
@@ -665,6 +694,28 @@ pub enum FileChangedOutcome {
         why: String,
     },
     /// An outcome this version doesn't know.
+    #[serde(other)]
+    Unknown,
+}
+
+/// A file that a client has a copy of, for the home to watch.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct WatchedFile {
+    /// As the home resolved it.
+    pub path: String,
+    /// Of the copy's bytes.
+    pub hash: FileHash,
+}
+
+/// How a watched file differs from what its client has.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FileChange {
+    /// It holds other bytes.
+    Changed,
+    /// Nothing is there, or no longer a plain file.
+    Gone,
+    /// A change this version doesn't know.
     #[serde(other)]
     Unknown,
 }
@@ -1046,6 +1097,7 @@ impl ClientSession {
             | ToHome::ListFiles { .. }
             | ToHome::ReadFile { .. }
             | ToHome::ReadFileRange { .. }
+            | ToHome::WatchFiles { .. }
             | ToHome::WriteFile { .. }
             | ToHome::WriteCancel { .. }
             | ToHome::MakeFolder { .. }
@@ -2073,6 +2125,7 @@ mod test {
                 used_bytes: 12 << 30,
             }),
             changes_files: true,
+            watches_files: true,
             enclaves: Some(Enclaves {
                 models: EnclaveCheck::Checking,
                 search: Some(EnclaveCheck::Failed),
@@ -2703,6 +2756,12 @@ mod test {
             "outcome": { "kind": "locked", "by": "vim" },
         });
         channel.send(&later_file, &mut home.outgoing).unwrap();
+        let later_change = json!({
+            "kind": "file_differs",
+            "path": "notes.md",
+            "change": "locked",
+        });
+        channel.send(&later_change, &mut home.outgoing).unwrap();
         let (events, _) = pump(&mut client, &mut home).unwrap();
         assert_eq!(
             events,
@@ -2720,6 +2779,7 @@ mod test {
                     halted: None,
                     disk: None,
                     changes_files: false,
+                    watches_files: false,
                     enclaves: None,
                 }),
                 ClientEvent::Message(ToClient::Delta {
@@ -2753,6 +2813,10 @@ mod test {
                     request: 2,
                     outcome: FileOutcome::Unknown,
                 }),
+                ClientEvent::Message(ToClient::FileDiffers {
+                    path: "notes.md".to_owned(),
+                    change: FileChange::Unknown,
+                }),
             ]
         );
         assert_eq!(
@@ -2765,8 +2829,8 @@ mod test {
         );
     }
 
-    /// An older home's status, without the sandbox, a halt, a disk or the
-    /// files' changes, still parses.
+    /// An older home's status, without the sandbox, a halt, a disk, or the
+    /// files' changes and watch, still parses.
     #[test]
     fn an_older_homes_status_parses() {
         let older =
@@ -2780,9 +2844,31 @@ mod test {
             halted: None,
             disk: None,
             changes_files: false,
+            watches_files: false,
             enclaves: None,
         };
         assert_eq!(serde_json::from_value::<ToClient>(older).unwrap(), status);
+    }
+
+    /// An older client's read of a range, which says nothing of a refresh,
+    /// is a person's.
+    #[test]
+    fn an_older_clients_range_parses() {
+        let older = json!({
+            "kind": "read_file_range",
+            "request": 1,
+            "path": "recording.wav",
+            "offset": 0,
+            "len": 4,
+        });
+        let range = ToHome::ReadFileRange {
+            request: 1,
+            path: "recording.wav".to_owned(),
+            offset: 0,
+            len: 4,
+            refresh: false,
+        };
+        assert_eq!(serde_json::from_value::<ToHome>(older).unwrap(), range);
     }
 
     /// A status whose `enclaves` isn't the checks still parses, without
@@ -2965,6 +3051,7 @@ mod test {
                     path: "recording.wav".to_owned(),
                     offset: 1 << 20,
                     len: 1 << 20,
+                    refresh: false,
                 },
                 json!({
                     "kind": "read_file_range",
@@ -2973,6 +3060,42 @@ mod test {
                     "offset": 1_048_576,
                     "len": 1_048_576,
                 }),
+            ),
+            (
+                ToHome::ReadFileRange {
+                    request: 19,
+                    path: "/home/agent/notes.md".to_owned(),
+                    offset: 0,
+                    len: 1 << 20,
+                    refresh: true,
+                },
+                json!({
+                    "kind": "read_file_range",
+                    "request": 19,
+                    "path": "/home/agent/notes.md",
+                    "offset": 0,
+                    "len": 1_048_576,
+                    "refresh": true,
+                }),
+            ),
+            (
+                ToHome::WatchFiles {
+                    files: vec![WatchedFile {
+                        path: "/home/agent/notes.md".to_owned(),
+                        hash: FileHash::from_array([0xab; 32]),
+                    }],
+                },
+                json!({
+                    "kind": "watch_files",
+                    "files": [{
+                        "path": "/home/agent/notes.md",
+                        "hash": "ab".repeat(32),
+                    }],
+                }),
+            ),
+            (
+                ToHome::WatchFiles { files: Vec::new() },
+                json!({ "kind": "watch_files", "files": [] }),
             ),
             (
                 ToHome::WriteFile {
@@ -3203,6 +3326,7 @@ mod test {
                         "used_bytes": 12u64 << 30,
                     },
                     "changes_files": true,
+                    "watches_files": true,
                     "enclaves": {
                         "models": { "state": "checking" },
                         "search": { "state": "failed" },
@@ -3219,6 +3343,7 @@ mod test {
                     halted: None,
                     disk: None,
                     changes_files: false,
+                    watches_files: false,
                     enclaves: None,
                 },
                 json!({
@@ -3242,6 +3367,7 @@ mod test {
                     halted: None,
                     disk: None,
                     changes_files: false,
+                    watches_files: false,
                     enclaves: None,
                 },
                 json!({
@@ -3620,6 +3746,28 @@ mod test {
                         "kind": "failed",
                         "why": "Something is already there.",
                     },
+                }),
+            ),
+            (
+                ToClient::FileDiffers {
+                    path: "/home/agent/notes.md".to_owned(),
+                    change: FileChange::Changed,
+                },
+                json!({
+                    "kind": "file_differs",
+                    "path": "/home/agent/notes.md",
+                    "change": "changed",
+                }),
+            ),
+            (
+                ToClient::FileDiffers {
+                    path: "/home/agent/data.csv".to_owned(),
+                    change: FileChange::Gone,
+                },
+                json!({
+                    "kind": "file_differs",
+                    "path": "/home/agent/data.csv",
+                    "change": "gone",
                 }),
             ),
             (

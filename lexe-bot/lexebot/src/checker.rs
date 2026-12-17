@@ -440,8 +440,12 @@ mod test {
             models: Checker::Proxy(Proxied::fake(proxy)),
             search: None,
         };
-        let hub =
-            Arc::new(Hub::new(ComputerState::Ready, checkers.enclaves(), None));
+        let hub = Arc::new(Hub::new(
+            ComputerState::Ready,
+            checkers.enclaves(),
+            None,
+            false,
+        ));
         let (tx, mut rx) = mpsc::channel(Hub::CLIENT_QUEUE);
         hub.connect(tx);
         let reporting = tokio::spawn({
@@ -498,8 +502,12 @@ mod test {
             models: Checker::Proxy(Proxied::fake(proxy)),
             search: None,
         };
-        let hub =
-            Arc::new(Hub::new(ComputerState::Ready, checkers.enclaves(), None));
+        let hub = Arc::new(Hub::new(
+            ComputerState::Ready,
+            checkers.enclaves(),
+            None,
+            false,
+        ));
         let (tx, mut rx) = mpsc::channel(Hub::CLIENT_QUEUE);
         hub.connect(tx);
         let reporting = tokio::spawn({

@@ -596,6 +596,7 @@ class AppClient implements AppClientInterface {
     required String cloudUrl,
     required String deviceName,
     required String dataDir,
+    required String cacheDir,
     required bool takesPayment,
   }) : _ptr = rustCall(
          (status) => uniffi_lexe_bot_app_rs_fn_constructor_appclient_dev(
@@ -603,6 +604,7 @@ class AppClient implements AppClientInterface {
            FfiConverterString.lower(cloudUrl),
            FfiConverterString.lower(deviceName),
            FfiConverterString.lower(dataDir),
+           FfiConverterString.lower(cacheDir),
            FfiConverterBool.lower(takesPayment),
            status,
          ),
@@ -624,11 +626,13 @@ class AppClient implements AppClientInterface {
   AppClient.prod({
     required String deviceName,
     required String dataDir,
+    required String cacheDir,
     required bool takesPayment,
   }) : _ptr = rustCall(
          (status) => uniffi_lexe_bot_app_rs_fn_constructor_appclient_prod(
            FfiConverterString.lower(deviceName),
            FfiConverterString.lower(dataDir),
+           FfiConverterString.lower(cacheDir),
            FfiConverterBool.lower(takesPayment),
            status,
          ),
@@ -639,12 +643,14 @@ class AppClient implements AppClientInterface {
   AppClient.staging({
     required String deviceName,
     required String dataDir,
+    required String cacheDir,
     required bool macKeychain,
     required bool takesPayment,
   }) : _ptr = rustCall(
          (status) => uniffi_lexe_bot_app_rs_fn_constructor_appclient_staging(
            FfiConverterString.lower(deviceName),
            FfiConverterString.lower(dataDir),
+           FfiConverterString.lower(cacheDir),
            FfiConverterBool.lower(macKeychain),
            FfiConverterBool.lower(takesPayment),
            status,
@@ -2117,6 +2123,7 @@ external void uniffi_lexe_bot_app_rs_fn_free_appclient(
     RustBuffer,
     RustBuffer,
     RustBuffer,
+    RustBuffer,
     Int8,
     Pointer<RustCallStatus>,
   )
@@ -2126,6 +2133,7 @@ external Pointer<Void> uniffi_lexe_bot_app_rs_fn_constructor_appclient_dev(
   RustBuffer cloud_url,
   RustBuffer device_name,
   RustBuffer data_dir,
+  RustBuffer cache_dir,
   int takes_payment,
   Pointer<RustCallStatus> uniffiStatus,
 );
@@ -2140,17 +2148,25 @@ external Pointer<Void> uniffi_lexe_bot_app_rs_fn_constructor_appclient_fake(
 );
 
 @Native<
-  Pointer<Void> Function(RustBuffer, RustBuffer, Int8, Pointer<RustCallStatus>)
+  Pointer<Void> Function(
+    RustBuffer,
+    RustBuffer,
+    RustBuffer,
+    Int8,
+    Pointer<RustCallStatus>,
+  )
 >(assetId: _uniffiAssetId)
 external Pointer<Void> uniffi_lexe_bot_app_rs_fn_constructor_appclient_prod(
   RustBuffer device_name,
   RustBuffer data_dir,
+  RustBuffer cache_dir,
   int takes_payment,
   Pointer<RustCallStatus> uniffiStatus,
 );
 
 @Native<
   Pointer<Void> Function(
+    RustBuffer,
     RustBuffer,
     RustBuffer,
     Int8,
@@ -2161,6 +2177,7 @@ external Pointer<Void> uniffi_lexe_bot_app_rs_fn_constructor_appclient_prod(
 external Pointer<Void> uniffi_lexe_bot_app_rs_fn_constructor_appclient_staging(
   RustBuffer device_name,
   RustBuffer data_dir,
+  RustBuffer cache_dir,
   int mac_keychain,
   int takes_payment,
   Pointer<RustCallStatus> uniffiStatus,
@@ -3066,16 +3083,17 @@ void _checkApiChecksums() {
       33572) {
     throw UniffiInternalError.panicked("UniFFI API checksum mismatch");
   }
-  if (uniffi_lexe_bot_app_rs_checksum_constructor_appclient_dev() != 64989) {
+  if (uniffi_lexe_bot_app_rs_checksum_constructor_appclient_dev() != 29959) {
     throw UniffiInternalError.panicked("UniFFI API checksum mismatch");
   }
   if (uniffi_lexe_bot_app_rs_checksum_constructor_appclient_fake() != 27409) {
     throw UniffiInternalError.panicked("UniFFI API checksum mismatch");
   }
-  if (uniffi_lexe_bot_app_rs_checksum_constructor_appclient_prod() != 38136) {
+  if (uniffi_lexe_bot_app_rs_checksum_constructor_appclient_prod() != 53720) {
     throw UniffiInternalError.panicked("UniFFI API checksum mismatch");
   }
-  if (uniffi_lexe_bot_app_rs_checksum_constructor_appclient_staging() != 6966) {
+  if (uniffi_lexe_bot_app_rs_checksum_constructor_appclient_staging() !=
+      45181) {
     throw UniffiInternalError.panicked("UniFFI API checksum mismatch");
   }
 }

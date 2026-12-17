@@ -32,7 +32,7 @@ use crate::{
 
 impl RelayClient {
     /// A client of the world's home whose session is open.
-    async fn admitted(world: &World) -> Self {
+    pub(super) async fn admitted(world: &World) -> Self {
         let mut client = Self::connect(world, device_key()).await;
         assert_eq!(client.event().await, ClientEvent::Open);
         client
@@ -98,6 +98,7 @@ impl RelayClient {
             path,
             offset,
             len,
+            refresh: false,
         };
         self.send(read).await;
         self.message(|message| match message {
@@ -189,7 +190,7 @@ fn listed(path: &str, entries: Vec<FileEntry>) -> FilesOutcome {
 }
 
 /// Writes `files` to the world's computer.
-async fn write(world: &World, files: &[(&str, &[u8])]) {
+pub(super) async fn write(world: &World, files: &[(&str, &[u8])]) {
     for (path, data) in files {
         world.computer.write(Path::new(path), data).await.unwrap();
     }

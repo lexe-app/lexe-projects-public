@@ -271,6 +271,9 @@ impl Ctx {
                 Some((status.home, status.deleted.clone()?))
             });
             account.state.deleted_desktops = deleted.collect();
+            for (home, deleted) in account.state.deleted_desktops.clone() {
+                account.state.desktop_deleted(home, &deleted);
+            }
         });
         // A machine home the log retired, which the server still lists, as
         // when the app closed before it was deleted, is deleted now. One this
@@ -634,13 +637,14 @@ impl Ctx {
             let up = self.hear_retry(home);
             let scheduled = start_tries.is_some();
             let ended = self.session(home, scheduled, &mut commands).await;
+            let now = self.platform.now_ms();
             self.update_account(|account| {
                 // A call in flight fails as the session did, such as for a
                 // read budget spent; else as `session_ended` says.
                 if let Err(e) = &ended {
                     account.state.fail_calls(home, e.view());
                 }
-                account.state.session_ended(home);
+                account.state.session_ended(home, now);
             });
             match ended {
                 Ok(Ended::Stopped) | Err(TaskError::Stopped) => return,
@@ -852,21 +856,6 @@ impl Ctx {
                             let _ = session.send(&start);
                             flow_sent = Some(start);
                         }
-                        // What this device asks of the home's files, anew.
-                        if opened
-                            && let Some(files) = self
-                                .update_account(|a| a.state.files_to_send(home))
-                        {
-                            for (request, message) in files {
-                                let _ = session.send(&message);
-                                let ctx = self.clone();
-                                let wait = files::ANSWER_WAIT;
-                                self.spawn_task(Box::pin(async move {
-                                    ctx.files_deadline(home, request, wait)
-                                        .await
-                                }));
-                            }
-                        }
                         // A change of the home's secrets asked while it was
                         // out of reach.
                         if opened
@@ -994,8 +983,9 @@ impl Ctx {
         wait: Duration,
     ) {
         self.platform.sleep(wait).await;
+        let now = self.platform.now_ms();
         self.update_account(|account| {
-            account.state.files_unanswered(home, request);
+            account.state.files_unanswered(home, request, now);
         });
     }
 

@@ -313,6 +313,12 @@ impl Ctx {
             Intent::Unlock { password } => self.unlock(password).await,
             Intent::Lock => self.lock_account().await,
             Intent::KeepUnlocked { keep } => self.keep_unlocked(keep).await,
+            Intent::SetFileCache { size } => {
+                let kept = self.keep_json(Self::FILE_CACHE, Some(&size)).await;
+                if let Err(e) = kept {
+                    self.error(e);
+                }
+            }
             Intent::ConsentToModels => self.consent_to_models().await,
             Intent::SignOut => self.sign_out().await,
             Intent::ChangePassword { current, password } =>
@@ -532,6 +538,7 @@ impl Ctx {
         self.keep_sign_up(None).await?;
         let code = Secret::new(code.to_text().expose_secret().clone());
         let mut account = self.open(&account, keys, epoch)?;
+        account.state.copies = self.kept_copies(&account.keys).await;
 
         // The account starts with its cloud home, which the outbox adds to
         // the log once it syncs.

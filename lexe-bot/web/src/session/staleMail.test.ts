@@ -126,6 +126,7 @@ describe("the mail box of Settings' email dialog", () => {
       deletion: null,
       email_change,
       sync: { state: { kind: "live" } },
+      file_cache: "mb100",
       model_consent: true,
     }) as AccountView;
   const sent = (email: string, mail_kept = true): EmailChange => ({

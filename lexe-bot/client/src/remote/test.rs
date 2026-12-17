@@ -45,8 +45,8 @@ use lexe_bot_core::{
     attach::{AttachMessage, MachineAttach},
     deploy,
     ids::{
-        AccountNumber, BlobHash, ChatId, ConnectFlowId, ConnectionId, HomeId,
-        ModelId, NodeId, RoutineId, WriterId,
+        AccountNumber, BlobHash, ChatId, ConnectFlowId, ConnectionId, CopyId,
+        HomeId, ModelId, NodeId, RoutineId, WriterId,
     },
     keys::{
         AgentSecret, AuthSecret, BotSeed, HomeKey, InvalidRecoveryCode,
@@ -127,7 +127,7 @@ use crate::{
     intent::{AboutField, Intent, Secret},
     platform::{
         BoxFuture, DEVICE_SECRET, HttpRequest, HttpResponse, Kept, KeptData,
-        Lease, Method, Platform, PlatformError, SeedKept, Socket,
+        Lease, Method, Platform, PlatformError, SealedCopy, SeedKept, Socket,
         SocketMessage, native::NativePlatform,
     },
     update::Update,
@@ -151,6 +151,7 @@ mod attach;
 mod blobs;
 mod browser;
 mod consent;
+mod copies;
 mod desktop_view;
 mod disk;
 mod enclaves;
@@ -573,6 +574,7 @@ impl FakeLexebot {
             halted: None,
             disk: None,
             changes_files: false,
+            watches_files: false,
             enclaves: None,
         }]
     }
@@ -4089,6 +4091,33 @@ impl Platform for TestPlatform {
             let _held = gate.lock().await;
             native.clear().await
         })
+    }
+
+    fn copy_heads(
+        &self,
+    ) -> BoxFuture<'static, Result<Vec<(CopyId, Vec<u8>)>, PlatformError>> {
+        self.native.copy_heads()
+    }
+
+    fn copy_body(
+        &self,
+        id: CopyId,
+    ) -> BoxFuture<'static, Result<Option<Vec<u8>>, PlatformError>> {
+        self.native.copy_body(id)
+    }
+
+    fn store_copies(
+        &self,
+        copies: Vec<SealedCopy>,
+    ) -> BoxFuture<'static, Result<(), PlatformError>> {
+        self.native.store_copies(copies)
+    }
+
+    fn remove_copies(
+        &self,
+        ids: Vec<CopyId>,
+    ) -> BoxFuture<'static, Result<(), PlatformError>> {
+        self.native.remove_copies(ids)
     }
 
     fn lease(

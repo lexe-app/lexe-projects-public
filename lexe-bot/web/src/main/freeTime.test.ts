@@ -15,6 +15,7 @@ const account = {
   number: "1234 567 894",
   email: null,
   sync: { state: { kind: "live" } },
+  file_cache: "mb100",
   model_consent: true,
 } as unknown as AccountView;
 

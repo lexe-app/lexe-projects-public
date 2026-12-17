@@ -8,6 +8,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         ErrorKind,
         ErrorView,
         FailedSessionView,
+        FileCache,
         HomesUpdate,
         OpenElsewhereSessionView,
         ReadySessionView,
@@ -239,6 +240,7 @@ void main() {
           emailRefused: false,
           changingPassword: false,
           noRecoveryCode: false,
+          fileCache: FileCache.mb100,
           modelConsent: true,
           erases: false,
           sync_: SyncView(

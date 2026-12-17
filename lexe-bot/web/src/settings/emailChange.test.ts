@@ -47,6 +47,7 @@ const account = (
     deletion: null,
     email_change,
     sync: { state: { kind: "live" } },
+    file_cache: "mb100",
     model_consent: true,
   }) as AccountView;
 

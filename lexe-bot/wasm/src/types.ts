@@ -106,6 +106,11 @@ erases: boolean,
  */
 keep_unlocked: boolean | null, 
 /**
+ * How much this device keeps of the files opened on cloud homes, which
+ * open while their home sleeps: `set_file_cache` sets it.
+ */
+file_cache: FileCache, 
+/**
  * Whether the user agreed, on this device since signing in, that what
  * they send goes to the AI models, as `consent_to_models` does. Until
  * they have, the iOS app shows nothing else of the account. No other
@@ -688,6 +693,17 @@ also_on: Array<string>,
 revoke_at: string | null, };
 
 /**
+ * A folder or a file that shows as this device has it, while what its home
+ * has isn't known: a copy, or what showed as the home went out of reach.
+ */
+export type CopyView = { 
+/**
+ * When the home last had it as it shows, as far as this device knows,
+ * in unix milliseconds.
+ */
+matched_at: number, };
+
+/**
  * A country, for a list to pick from.
  */
 export type CountryView = { 
@@ -1112,13 +1128,19 @@ error: string, };
  * What a fake client starts as, by its name, such as `sync_offline`, so
  * that a UI can show screens that the fake's flows don't reach.
  */
-export type FakeScenario = "signed_out" | "signed_in" | "invite_required" | "sign_up_unfinished" | "code_sign_up" | "code_sign_in" | "code_wrong" | "code_spent" | "email_taken" | "sync_offline" | "sync_refused" | "cloud_start_failed" | "cloud_no_host" | "delete_fails" | "delete_payment_pending" | "deleted_elsewhere" | "reset_elsewhere" | "email_none" | "email_adding" | "email_changing" | "email_refused" | "email_undeliverable" | "no_credit" | "credits_fail" | "deposit_kept" | "deposit_earlier" | "deposit_failed" | "sandbox_in_force" | "sandbox_off" | "sandbox_off_waiting" | "update_ready" | "update_refused" | "plan_none" | "plan_used_up" | "plan_lapsed" | "plan_cancelled" | "plan_comped" | "resume_refused" | "checkout_paid" | "checkout_fails" | "checkout_expires" | "routine_waits" | "routine_missed" | "computer_deleted" | "computer_deleted_active" | "computer_new" | "wallet_connected" | "wallet_retrying" | "wallet_revoked" | "wallet_expired" | "connect_rejected" | "connect_expires" | "wallet_waits" | "wallet_charge_slow" | "wallet_charge_fails" | "invoice_paid" | "invoice_expires" | "connections_none" | "mail_connected" | "send_auto" | "files_connected" | "connection_broken" | "connection_flow_open" | "connections_unavailable" | "offer_waiting" | "connection_fails" | "connection_expires" | "home_halted" | "home_unreachable" | "disk_third_used" | "disk_almost_full" | "model_quiet" | "secrets_kept" | "secrets_full" | "browser_hand_over" | "browser_elsewhere" | "methods_no_plan" | "methods" | "plan_extra_in_use" | "plan_renewal_off" | "plan_due" | "plan_due_card" | "plan_paused" | "plan_retry_fails" | "plan_ended";
+export type FakeScenario = "signed_out" | "signed_in" | "invite_required" | "sign_up_unfinished" | "code_sign_up" | "code_sign_in" | "code_wrong" | "code_spent" | "email_taken" | "sync_offline" | "sync_refused" | "cloud_start_failed" | "cloud_no_host" | "delete_fails" | "delete_payment_pending" | "deleted_elsewhere" | "reset_elsewhere" | "email_none" | "email_adding" | "email_changing" | "email_refused" | "email_undeliverable" | "no_credit" | "credits_fail" | "deposit_kept" | "deposit_earlier" | "deposit_failed" | "sandbox_in_force" | "sandbox_off" | "sandbox_off_waiting" | "update_ready" | "update_refused" | "plan_none" | "plan_used_up" | "plan_lapsed" | "plan_cancelled" | "plan_comped" | "resume_refused" | "checkout_paid" | "checkout_fails" | "checkout_expires" | "routine_waits" | "routine_missed" | "computer_deleted" | "computer_deleted_active" | "computer_new" | "wallet_connected" | "wallet_retrying" | "wallet_revoked" | "wallet_expired" | "connect_rejected" | "connect_expires" | "wallet_waits" | "wallet_charge_slow" | "wallet_charge_fails" | "invoice_paid" | "invoice_expires" | "connections_none" | "mail_connected" | "send_auto" | "files_connected" | "connection_broken" | "connection_flow_open" | "connections_unavailable" | "offer_waiting" | "connection_fails" | "connection_expires" | "home_halted" | "home_unreachable" | "disk_third_used" | "disk_almost_full" | "files_asleep" | "files_change" | "model_quiet" | "secrets_kept" | "secrets_full" | "browser_hand_over" | "browser_elsewhere" | "methods_no_plan" | "methods" | "plan_extra_in_use" | "plan_renewal_off" | "plan_due" | "plan_due_card" | "plan_paused" | "plan_retry_fails" | "plan_ended";
 
 /**
  * How a wallet or its user ends what waits on it: a flow that connects it,
  * a charge, or an invoice.
  */
 export type FakeWalletEnd = "approve" | "refuse" | "expire";
+
+/**
+ * How much of the homes' files this device keeps copies of, so that they
+ * open while their home sleeps.
+ */
+export type FileCache = "off" | "mb100" | "mb500" | "gb1";
 
 /**
  * An entry of a folder.
@@ -1132,7 +1154,12 @@ size: number | null,
  * Not put there by a person: a name that begins with `.`, or
  * `lost+found` at the home's root. A UI leaves it out until asked.
  */
-hidden: boolean, };
+hidden: boolean, 
+/**
+ * This device has a copy of it, which opens while its home is out of
+ * reach: never so on a machine home.
+ */
+kept: boolean, };
 
 export type FileKind = "file" | "dir" | "other";
 
@@ -1179,7 +1206,17 @@ path: string,
 /**
  * The path's last part, under which it downloads.
  */
-name: string, state: FileState, };
+name: string, state: FileState, 
+/**
+ * What shows isn't known to be current. One too large to show from here
+ * is then read by `read_file_range`, though its home is out of reach.
+ */
+copy: CopyView | null, 
+/**
+ * What its home has in its place, if it said so since: `read_file`
+ * shows it.
+ */
+newer: Newer | null, };
 
 /**
  * How far an upload is, as `write_file` answers.
@@ -1220,7 +1257,11 @@ path: string,
  * shows whole: as the home's listing said, or until it lists, as the
  * folder it replaced implies.
  */
-share: string | null, state: FolderState, };
+share: string | null, state: FolderState, 
+/**
+ * What shows isn't known to be current.
+ */
+copy: CopyView | null, };
 
 /**
  * What a connection gives the agent.
@@ -1431,7 +1472,7 @@ password: Secret | null, } | { "kind": "resend_code",
  * As for `enter_code`, for a sign-in: lexe.bot mails it another
  * code only for its password.
  */
-password: Secret | null, } | { "kind": "resume_code", task: CodeTask, flow: Secret, email: string, mail_kept: boolean, invite: string | null, invite_months: number, mailed_at: number, } | { "kind": "cancel_code" } | { "kind": "recovery_code_saved" } | { "kind": "unlock", password: Secret, } | { "kind": "lock" } | { "kind": "keep_unlocked", keep: boolean, } | { "kind": "consent_to_models" } | { "kind": "sign_out" } | { "kind": "change_password", current: Secret, password: Secret, } | { "kind": "replace_recovery_code", password: Secret, } | { "kind": "cancel_recovery_code" } | { "kind": "delete_account", password: Secret, } | { "kind": "dismiss_account_deletion" } | { "kind": "set_email", email: string, } | { "kind": "confirm_email", 
+password: Secret | null, } | { "kind": "resume_code", task: CodeTask, flow: Secret, email: string, mail_kept: boolean, invite: string | null, invite_months: number, mailed_at: number, } | { "kind": "cancel_code" } | { "kind": "recovery_code_saved" } | { "kind": "unlock", password: Secret, } | { "kind": "lock" } | { "kind": "keep_unlocked", keep: boolean, } | { "kind": "set_file_cache", size: FileCache, } | { "kind": "consent_to_models" } | { "kind": "sign_out" } | { "kind": "change_password", current: Secret, password: Secret, } | { "kind": "replace_recovery_code", password: Secret, } | { "kind": "cancel_recovery_code" } | { "kind": "delete_account", password: Secret, } | { "kind": "dismiss_account_deletion" } | { "kind": "set_email", email: string, } | { "kind": "confirm_email", 
 /**
  * As typed: case, spaces and dashes don't matter.
  */
@@ -1661,6 +1702,11 @@ price: ModelPriceView | null,
  * image's file alone, which a composer says.
  */
 sees_images: boolean, };
+
+/**
+ * What a home has in the place of a file that shows.
+ */
+export type Newer = "changed" | "gone";
 
 /**
  * When a cloud home with no computer gets a new one.

@@ -11,6 +11,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         ErrorView,
         ExpiredAttachState,
         FailedAttachState,
+        FileCache,
         LiveSyncState,
         OpenAttachIntent,
         ReadySessionView,
@@ -33,6 +34,7 @@ SessionUpdate attaching(AttachState attach) => SessionUpdate(
       emailRefused: false,
       changingPassword: false,
       noRecoveryCode: false,
+      fileCache: FileCache.mb100,
       modelConsent: true,
       erases: false,
       sync_: const SyncView(

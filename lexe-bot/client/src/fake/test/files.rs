@@ -5,7 +5,10 @@ use std::{sync::mpsc, thread};
 use lexe_bot_core::session::MAX_FILE_LEN;
 
 use super::*;
-use crate::files::{FileKind, FileState, FolderState, HomeFilesView};
+use crate::{
+    copies::FileCache,
+    files::{FileKind, FileState, FileView, FolderState, HomeFilesView, Newer},
+};
 
 /// The files that `name`'s view shows.
 fn files<'a>(mirror: &'a Mirror, name: &str) -> &'a HomeFilesView {
@@ -393,9 +396,9 @@ async fn cancels_an_upload() {
     };
     let first = write(None, 0, b"Hello, ", false).await.unwrap();
 
-    // The fake answers a cancel on the calling thread, so a cancel that
-    // never returns would hang the test's runtime. Made from a thread of its
-    // own, it fails the test instead.
+    // A cancel runs on the calling thread, so one that never returns would
+    // hang the test's runtime. Made from a thread of its own, it fails the
+    // test instead.
     let (cancelled, done) = mpsc::channel();
     let (canceller, at) = (client.clone(), home.clone());
     let upload = first.upload.clone();
@@ -409,4 +412,117 @@ async fn cancels_an_upload() {
     let upload = Some(first.upload);
     let error = write(upload, 7, b"world", true).await.unwrap_err();
     assert_eq!(error.message, "This upload broke off. Try again.");
+}
+
+/// Asleep, the home's files that this device has copies of open, its large
+/// picture whole, and the others wait; the listing says which is which.
+/// Signing out leaves no copy, but the setting stays.
+#[tokio::test(start_paused = true)]
+async fn opens_copies_while_asleep() {
+    let client = client(Scenario::FilesAsleep);
+    let mut ui = Ui::new(&client);
+    ui.until("ready", ready).await;
+    let home = home_id(&ui.mirror, "Cloud");
+    let list = |path: &str| {
+        let (home, path) = (home.clone(), path.to_owned());
+        client.dispatch(Intent::ListFiles { home, path });
+    };
+    let read_file = |path: &str| {
+        let (home, path) = (home.clone(), path.to_owned());
+        client.dispatch(Intent::ReadFile { home, path });
+    };
+    let shown = |ui: &Ui| files(&ui.mirror, "Cloud").file.clone().unwrap();
+
+    list("companies/acme");
+    ui.until("acme", listed("Cloud", "companies/acme")).await;
+    let folder = files(&ui.mirror, "Cloud").folder.clone().unwrap();
+    assert!(folder.copy.is_some());
+    let FolderState::Listed { entries, .. } = folder.state else {
+        panic!("Not listed: {folder:?}");
+    };
+    let kept = entries.iter().filter(|e| e.kept).map(|e| e.name.as_str());
+    assert_eq!(kept.collect::<Vec<_>>(), ["brief.md"]);
+
+    read_file("companies/acme/brief.md");
+    ui.until("the brief", read("Cloud", "companies/acme/brief.md"))
+        .await;
+    assert!(shown(&ui).copy.is_some());
+    read_file("heatmap.svg");
+    ui.until("the picture", read("Cloud", "heatmap.svg")).await;
+    assert!(shown(&ui).copy.is_some());
+    let path = "heatmap.svg".to_owned();
+    let range = client.read_file_range(home.clone(), path, 0, 1 << 20).await;
+    assert!(range.unwrap().data.starts_with(b"<svg "));
+
+    read_file("data.csv");
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    ui.drain();
+    assert_eq!(shown(&ui).state, FileState::Loading);
+    client.dispatch(Intent::Wake { home: home.clone() });
+    ui.until("the data", read("Cloud", "data.csv")).await;
+    assert_eq!(shown(&ui).copy, None);
+
+    let size = FileCache::Mb500;
+    client.dispatch(Intent::SetFileCache { size });
+    client.dispatch(Intent::SignOut);
+    ui.until("signed out", |m| {
+        matches!(m.session, Some(SessionView::SignedOut { .. }))
+    })
+    .await;
+    client.dispatch(Intent::SignIn {
+        name: "1234 567 894".to_owned(),
+        password: Secret::new("a long and unusual passphrase"),
+    });
+    ui.until("ready again", ready).await;
+    let Some(SessionView::Ready { account }) = &ui.mirror.session else {
+        unreachable!("Just ready");
+    };
+    assert_eq!(account.file_cache, size);
+    ui.until("the home", |m| m.homes.iter().any(|h| h.name == "Cloud"))
+        .await;
+}
+
+/// An open file that changes says so, and shows the change once asked; one
+/// that is deleted says that.
+#[tokio::test(start_paused = true)]
+async fn says_that_an_open_file_changed() {
+    let client = client(Scenario::FilesChange);
+    let mut ui = Ui::new(&client);
+    ui.until("online", online("Cloud")).await;
+    let home = home_id(&ui.mirror, "Cloud");
+    let read_file = |path: &str| {
+        let (home, path) = (home.clone(), path.to_owned());
+        client.dispatch(Intent::ReadFile { home, path });
+    };
+    let newer = |newer: Option<Newer>| {
+        move |m: &Mirror| {
+            let file = files(m, "Cloud").file.as_ref();
+            file.is_some_and(|file| file.newer == newer)
+        }
+    };
+    let text = |ui: &Ui| match files(&ui.mirror, "Cloud").file.clone() {
+        Some(FileView {
+            state: FileState::Text { text, .. },
+            ..
+        }) => text,
+        file => panic!("Not text: {file:?}"),
+    };
+
+    read_file("notes/summary.md");
+    ui.until("the summary", read("Cloud", "notes/summary.md"))
+        .await;
+    let before = text(&ui);
+    ui.until("changed", newer(Some(Newer::Changed))).await;
+    assert_eq!(text(&ui), before);
+    read_file("notes/summary.md");
+    ui.until("the change", |m| {
+        read("Cloud", "notes/summary.md")(m) && newer(None)(m)
+    })
+    .await;
+    let after = text(&ui);
+    assert!(after.starts_with(&before) && after.len() > before.len());
+
+    read_file("data.csv");
+    ui.until("the data", read("Cloud", "data.csv")).await;
+    ui.until("gone", newer(Some(Newer::Gone))).await;
 }

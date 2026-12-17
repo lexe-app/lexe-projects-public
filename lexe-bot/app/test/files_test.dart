@@ -290,6 +290,7 @@ void main() {
             kind: FileKind.file,
             size: 10,
             hidden: false,
+            kept: false,
           ),
       ];
       t.apply(HomesUpdate(homes: [_withFiles(homes.first, entries: entries)]));
@@ -938,6 +939,7 @@ HomeView _withFiles(
       kind: FileKind.file,
       size: 1200,
       hidden: false,
+      kept: false,
     ),
   ],
 }) => HomeView(

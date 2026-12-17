@@ -123,6 +123,10 @@ export const FAKE_SCENARIOS: Record<FakeScenario, string> = {
   home_unreachable: "Signed in, with the cloud home unreachable",
   disk_third_used: "Signed in, with the cloud home's disk a third used",
   disk_almost_full: "Signed in, with the cloud home's disk almost full",
+  files_asleep:
+    "Signed in, with the cloud home asleep, and copies here of a few files " +
+    "opened there",
+  files_change: "Signed in, where each file opened changes a little later",
   model_quiet: "Signed in, where the model says nothing for 25 s each turn",
   secrets_kept:
     "Signed in, with the cloud home asleep, keeping three secrets, one of " +

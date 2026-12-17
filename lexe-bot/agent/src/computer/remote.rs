@@ -14,7 +14,7 @@ use tokio::{net::TcpStream, sync::watch};
 
 use crate::computer::{
     self, Computer, ComputerError, Connection, DirEntry, Disk, Exec,
-    ExecStream, FileRead,
+    ExecStream, FileRead, FileStat,
     protocol::{self, Call, Reply},
 };
 
@@ -145,6 +145,26 @@ impl Computer for RemoteComputer {
             }
         };
         Ok(FileRead { data, size })
+    }
+
+    async fn stat(&self, path: &Path) -> Result<FileStat, ComputerError> {
+        let call = Call::Stat {
+            path: self.expand_home(path),
+        };
+        match self.call_once(&call).await? {
+            Reply::Stat {
+                entry,
+                size,
+                modified,
+                changed,
+            } => Ok(FileStat {
+                kind: entry.into(),
+                size,
+                modified,
+                changed,
+            }),
+            other => Err(helpers::unexpected(other)),
+        }
     }
 
     async fn write(
@@ -445,6 +465,10 @@ mod test {
             Ok(FileRead { data, size: 4 })
         }
 
+        async fn stat(&self, _: &Path) -> Result<FileStat, ComputerError> {
+            Err(ComputerError::Unavailable)
+        }
+
         async fn write(&self, _: &Path, _: &[u8]) -> Result<(), ComputerError> {
             Err(ComputerError::Unavailable)
         }
@@ -534,10 +558,10 @@ mod test {
         assert_eq!(read.await.unwrap().unwrap(), 0);
     }
 
-    /// A tool server older than the disk's measure hangs up on it, as on
-    /// any call it can't read, which fails the measure.
+    /// A tool server older than the disk's measure, or than `stat`, hangs
+    /// up on it, as on any call it can't read, which fails it.
     #[tokio::test]
-    async fn an_older_tool_server_fails_the_measure() {
+    async fn an_older_tool_server_fails_newer_calls() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move {
@@ -548,6 +572,8 @@ mod test {
         let remote = RemoteComputer::new(addr, ComputerState::Ready);
         let disk = remote.disk().await;
         assert!(matches!(disk, Err(ComputerError::Other(_))), "{disk:?}");
+        let stat = remote.stat(Path::new("a")).await;
+        assert!(matches!(stat, Err(ComputerError::Other(_))), "{stat:?}");
     }
 
     /// A tool server older than the size leaves it out of a read, which has

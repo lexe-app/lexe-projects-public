@@ -39,6 +39,8 @@ use crate::{
     start::Place,
 };
 
+pub(crate) mod watch;
+
 /// How long a request waits for the computer to be ready, as a tool call
 /// does, before it fails.
 const READY_WAIT: Duration = if cfg!(test) {

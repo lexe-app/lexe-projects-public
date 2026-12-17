@@ -6,6 +6,7 @@
 //!
 //! - `ping`, `write`, `append`, `create_dir`, `rename`, `remove`: `ok`.
 //! - `read`: `data`, with the file's size.
+//! - `stat`: `stat`.
 //! - `list`: `entries`.
 //! - `disk`: `disk`, the filesystem that holds the agent's home.
 //! - `exec`: `ok` once the command has started, then `stdout` and `stderr` as
@@ -39,7 +40,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use crate::{
     computer::{
         ComputerError, DirEntry, Disk, EntryKind, EnvNames, Exec, ExecEvent,
-        ExitStatus, MAX_WRITE,
+        ExitStatus, FileStat, MAX_WRITE,
     },
     json,
 };
@@ -87,6 +88,9 @@ pub(super) enum Call {
         /// From and to, in bytes.
         range: Option<(u64, u64)>,
     },
+    Stat {
+        path: PathBuf,
+    },
     Write {
         path: PathBuf,
         #[serde(with = "lexe_serde::base64_or_bytes")]
@@ -133,6 +137,13 @@ pub(super) enum Reply {
         #[serde(default)]
         size: Option<u64>,
     },
+    /// Times are in nanoseconds since 1970.
+    Stat {
+        entry: Kind,
+        size: u64,
+        modified: i64,
+        changed: i64,
+    },
     Entries {
         entries: Vec<Entry>,
     },
@@ -167,7 +178,7 @@ pub(super) struct Entry {
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum Kind {
+pub(super) enum Kind {
     File,
     Dir,
     Symlink,
@@ -242,12 +253,7 @@ impl Reply {
             .into_iter()
             .map(|entry| Entry {
                 name: entry.name,
-                kind: match entry.kind {
-                    EntryKind::File => Kind::File,
-                    EntryKind::Dir => Kind::Dir,
-                    EntryKind::Symlink => Kind::Symlink,
-                    EntryKind::Other => Kind::Other,
-                },
+                kind: entry.kind.into(),
                 size: entry.size,
             })
             .collect();
@@ -264,16 +270,44 @@ impl From<Disk> for Reply {
     }
 }
 
+impl From<FileStat> for Reply {
+    fn from(stat: FileStat) -> Self {
+        Self::Stat {
+            entry: stat.kind.into(),
+            size: stat.size,
+            modified: stat.modified,
+            changed: stat.changed,
+        }
+    }
+}
+
+impl From<EntryKind> for Kind {
+    fn from(kind: EntryKind) -> Self {
+        match kind {
+            EntryKind::File => Self::File,
+            EntryKind::Dir => Self::Dir,
+            EntryKind::Symlink => Self::Symlink,
+            EntryKind::Other => Self::Other,
+        }
+    }
+}
+
+impl From<Kind> for EntryKind {
+    fn from(kind: Kind) -> Self {
+        match kind {
+            Kind::File => Self::File,
+            Kind::Dir => Self::Dir,
+            Kind::Symlink => Self::Symlink,
+            Kind::Other => Self::Other,
+        }
+    }
+}
+
 impl From<Entry> for DirEntry {
     fn from(entry: Entry) -> Self {
         Self {
             name: entry.name,
-            kind: match entry.kind {
-                Kind::File => EntryKind::File,
-                Kind::Dir => EntryKind::Dir,
-                Kind::Symlink => EntryKind::Symlink,
-                Kind::Other => EntryKind::Other,
-            },
+            kind: entry.kind.into(),
             size: entry.size,
         }
     }

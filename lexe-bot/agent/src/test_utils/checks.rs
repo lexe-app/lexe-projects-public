@@ -107,6 +107,32 @@ pub async fn check_computer(computer: &dyn Computer, home: &Path) {
     assert_eq!((&read.data[..], read.size), (&b"el"[..], 5));
     let read = computer.read(&absolute, Some(4..99)).await;
     assert_eq!(read.unwrap().data, b"o");
+    let stat = computer.stat(Path::new("docs/a.txt")).await.unwrap();
+    assert_eq!((stat.kind, stat.size), (EntryKind::File, 5));
+    // Other bytes of the same size, under the same modified time.
+    let modified = std::fs::metadata(&absolute).unwrap().modified().unwrap();
+    std::fs::write(&absolute, b"jello").unwrap();
+    let file = std::fs::File::options().write(true).open(&absolute);
+    file.unwrap().set_modified(modified).unwrap();
+    let moved = computer.stat(Path::new("docs/a.txt")).await.unwrap();
+    assert_eq!((moved.size, moved.modified), (5, stat.modified));
+    assert_ne!(moved.changed, stat.changed);
+    std::fs::write(&absolute, b"hello").unwrap();
+    // A directory, what a link leads to, and a pipe no one writes to.
+    let stat = computer.stat(Path::new("docs")).await.unwrap();
+    assert_eq!((stat.kind, stat.size), (EntryKind::Dir, 0));
+    let (link, pipe) = (home.join("sub/link"), home.join("sub/pipe"));
+    std::os::unix::fs::symlink(&absolute, &link).unwrap();
+    assert_eq!(computer.stat(&link).await.unwrap().kind, EntryKind::File);
+    let made = computer.exec(sh("mkfifo sub/pipe")).await.unwrap();
+    assert_eq!(made.output().await.2, Some(ExitStatus::Code(0)));
+    assert_eq!(computer.stat(&pipe).await.unwrap().kind, EntryKind::Other);
+    let missing = computer.stat(Path::new("docs/b.txt")).await;
+    assert_eq!(
+        missing,
+        Err(ComputerError::NotFound(home.join("docs/b.txt")))
+    );
+
     let missing = computer.read(Path::new("docs/b.txt"), None).await;
     assert_eq!(
         missing,

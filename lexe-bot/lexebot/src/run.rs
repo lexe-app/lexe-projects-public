@@ -47,7 +47,7 @@ use crate::{
     cards,
     checker::Checkers,
     connections::{self, ConnectionSource, Connections},
-    files::{InFlight, Uploads},
+    files::{InFlight, Uploads, watch::Watches},
     home::Home,
     hub::Hub,
     in_use::InUse,
@@ -883,6 +883,7 @@ impl Running {
             helpers::computer_shown(&log, &*computer),
             checkers.enclaves(),
             sandbox,
+            matches!(place, Place::Cloud { .. }),
         );
         let home = Arc::new(Home {
             psk: session_psk,
@@ -909,6 +910,7 @@ impl Running {
             clock,
             files: InFlight::default(),
             uploads: Uploads::default(),
+            watches: Watches::default(),
             shutdown: watch::channel(false).0,
             panicked: tasks.0.clone(),
             starting_over: watch::channel(false).0,

@@ -155,31 +155,34 @@ pub struct AppClient {
 impl AppClient {
     /// A client of a dev stack, which runs lexe.bot's backend and
     /// lexe.cloud's at these URLs. It keeps what the device holds
-    /// in `data_dir`, and fails if it can't open it, or if lexe.cloud's URL
-    /// names no site.
+    /// in `data_dir`, and copies of the files its user opened in `cache_dir`,
+    /// the OS's, and fails if it can't open `data_dir`, or if lexe.cloud's
+    /// URL names no site.
     #[uniffi::constructor]
     pub fn dev(
         backend_url: String,
         cloud_url: String,
         device_name: String,
         data_dir: String,
+        cache_dir: String,
         takes_payment: bool,
     ) -> Result<Arc<Self>, OpenError> {
         let config = Config {
             takes_payment,
             ..Config::dev(backend_url, cloud_url, device_name, app())
         };
-        Self::open(config, "dev", &data_dir, false)
+        Self::open(config, "dev", &data_dir, &cache_dir, false)
     }
 
     /// A client of staging's servers, which keeps what the device holds in
-    /// `data_dir`, and fails if it can't open it. On macOS, it keeps the
-    /// account's secrets in the login keychain if `mac_keychain`, as only a
-    /// build signed for release may.
+    /// `data_dir` and `cache_dir`, as [`Self::dev`] does. On macOS, it keeps
+    /// the account's secrets in the login keychain if `mac_keychain`, as only
+    /// a build signed for release may.
     #[uniffi::constructor]
     pub fn staging(
         device_name: String,
         data_dir: String,
+        cache_dir: String,
         mac_keychain: bool,
         takes_payment: bool,
     ) -> Result<Arc<Self>, OpenError> {
@@ -187,24 +190,25 @@ impl AppClient {
             takes_payment,
             ..Config::deployed(Deployment::Staging, device_name, app())
         };
-        Self::open(config, "staging", &data_dir, mac_keychain)
+        Self::open(config, "staging", &data_dir, &cache_dir, mac_keychain)
     }
 
     /// A client of prod's servers, which keeps what the device holds in
-    /// `data_dir`, and fails if it can't open it. On macOS, it keeps the
-    /// account's secrets in the login keychain, as every prod build is
+    /// `data_dir` and `cache_dir`, as [`Self::dev`] does. On macOS, it keeps
+    /// the account's secrets in the login keychain, as every prod build is
     /// signed for release.
     #[uniffi::constructor]
     pub fn prod(
         device_name: String,
         data_dir: String,
+        cache_dir: String,
         takes_payment: bool,
     ) -> Result<Arc<Self>, OpenError> {
         let config = Config {
             takes_payment,
             ..Config::deployed(Deployment::Prod, device_name, app())
         };
-        Self::open(config, "prod", &data_dir, true)
+        Self::open(config, "prod", &data_dir, &cache_dir, true)
     }
 
     /// A client of an in-memory account with a scripted agent, for showing
@@ -512,18 +516,20 @@ impl AppLiveView {
 
 impl AppClient {
     /// A client of `env`, such as `staging`, which keeps what the device
-    /// holds in `data_dir`, and its secrets where [`secret_store::open`]
-    /// says.
+    /// holds in `data_dir`, but for the copies of files in `cache_dir`, and
+    /// its secrets where [`secret_store::open`] says.
     fn open(
         config: Config,
         env: &str,
         data_dir: &str,
+        cache_dir: &str,
         mac_keychain: bool,
     ) -> Result<Arc<Self>, OpenError> {
         let runtime = RUNTIME.handle().clone();
         let dir = Path::new(data_dir);
         let platform = secret_store::open(runtime, env, dir, mac_keychain)
-            .map_err(|e| failed(e.to_string()))?;
+            .map_err(|e| failed(e.to_string()))?
+            .with_copies_in(Path::new(cache_dir));
         info!(data_dir, mac_keychain, "Opened what the device keeps");
         let backend_url = Some(config.backend_url.clone());
         let client = Client::new(config, Arc::new(platform))

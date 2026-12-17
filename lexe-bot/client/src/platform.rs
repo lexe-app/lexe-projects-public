@@ -10,6 +10,7 @@
 use std::time::Duration;
 
 use futures_channel::mpsc::{Receiver, UnboundedSender};
+use lexe_bot_core::ids::CopyId;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod native;
@@ -175,10 +176,37 @@ pub trait Platform: MaybeSendSync + 'static {
         value: Option<Vec<u8>>,
     ) -> BoxFuture<'static, Result<(), PlatformError>>;
 
-    /// Deletes everything stored: the replica, values and secrets. One that
-    /// fails must keep the replica and values whole, so that the client can
-    /// tell from a kept value that it must clear again.
+    /// Deletes everything stored: the copies, the replica, values and
+    /// secrets. One that fails must keep the replica and values whole, so
+    /// that the client can tell from a kept value that it must clear again.
     fn clear(&self) -> BoxFuture<'static, Result<(), PlatformError>>;
+
+    // --- The copies of homes' files --- //
+    // Apart from the rest, as a home has what they hold: they stay out of
+    // the device's backups, and the OS may delete them to make room.
+
+    /// Each copy kept, by its sealed head.
+    fn copy_heads(
+        &self,
+    ) -> BoxFuture<'static, Result<Vec<(CopyId, Vec<u8>)>, PlatformError>>;
+
+    /// The sealed body of copy `id`, if it is kept.
+    fn copy_body(
+        &self,
+        id: CopyId,
+    ) -> BoxFuture<'static, Result<Option<Vec<u8>>, PlatformError>>;
+
+    /// Keeps `copies`, all or none, each in place of any under its id.
+    fn store_copies(
+        &self,
+        copies: Vec<SealedCopy>,
+    ) -> BoxFuture<'static, Result<(), PlatformError>>;
+
+    /// Deletes the copies `ids`, if they are kept.
+    fn remove_copies(
+        &self,
+        ids: Vec<CopyId>,
+    ) -> BoxFuture<'static, Result<(), PlatformError>>;
 
     // --- The lease --- //
 
@@ -199,6 +227,15 @@ pub trait Platform: MaybeSendSync + 'static {
     /// newer layout, as a newer build's tab can on the web. This one then
     /// can't read it until it reloads.
     fn newer_layout(&self) -> BoxFuture<'static, ()>;
+}
+
+/// A copy of a home's file or folder, as a [`Platform`] keeps it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SealedCopy {
+    pub id: CopyId,
+    pub head: Vec<u8>,
+    /// `None` for that of the copy already kept.
+    pub body: Option<Vec<u8>>,
 }
 
 /// When a [`Platform`]'s client keeps the account's seed across restarts.

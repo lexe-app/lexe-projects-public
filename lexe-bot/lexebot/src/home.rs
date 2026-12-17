@@ -29,7 +29,10 @@ use crate::{
     backend::Backend,
     browser::{self, Browser},
     connections::{Connections, flow},
-    files::{self, InFlight, Piece, Uploads},
+    files::{
+        self, InFlight, Piece, Uploads,
+        watch::{self as file_watch, Watches},
+    },
     folders::Folders,
     hub::{ClientId, Hub},
     in_use::InUse,
@@ -90,6 +93,8 @@ pub struct Home {
     pub files: InFlight,
     /// The clients' uploads under way.
     pub uploads: Uploads,
+    /// The files on a cloud home's computer that its clients watch.
+    pub watches: Watches,
     /// Set once the home starts to stop.
     pub shutdown: watch::Sender<bool>,
     /// Set once a task of the home panicked, or a panic poisoned the state
@@ -249,6 +254,7 @@ impl Home {
             || self.connections.is_poisoned()
             || self.files.is_poisoned()
             || self.uploads.is_poisoned()
+            || self.watches.is_poisoned()
             || self.in_use.is_poisoned()
             || self.secrets.is_poisoned()
             || self.browser.as_ref().is_some_and(Browser::is_poisoned)
@@ -346,7 +352,7 @@ impl Home {
     /// Takes a message from admitted client `client`.
     pub fn take(self: &Arc<Self>, client: ClientId, message: ToHome) {
         // What a person does at a client, not what the client does by
-        // itself, as a `watch` when it reconnects.
+        // itself, as a `watch` when it reconnects, or the refresh of a copy.
         let acted = matches!(
             message,
             ToHome::Focus { .. }
@@ -356,7 +362,7 @@ impl Home {
                 | ToHome::ConnectCancel { .. }
                 | ToHome::ListFiles { .. }
                 | ToHome::ReadFile { .. }
-                | ToHome::ReadFileRange { .. }
+                | ToHome::ReadFileRange { refresh: false, .. }
                 | ToHome::WriteFile { .. }
                 | ToHome::WriteCancel { .. }
                 | ToHome::MakeFolder { .. }
@@ -393,7 +399,10 @@ impl Home {
                 path,
                 offset,
                 len,
+                refresh: _,
             } => files::read_range(self, client, request, path, offset, len),
+            ToHome::WatchFiles { files } =>
+                file_watch::watch(self, client, files),
             ToHome::WriteFile {
                 request,
                 path,
@@ -464,11 +473,12 @@ impl Home {
         }
     }
 
-    /// Forgets `client`, which has gone, stops its uploads, and ends its
-    /// view of the browser.
+    /// Forgets `client`, which has gone, stops its uploads and its watch of
+    /// files, and ends its view of the browser.
     pub fn disconnect(self: &Arc<Self>, client: ClientId) {
         self.hub.disconnect(client);
         files::client_gone(self, client);
+        self.watches.remove(client);
         browser::client_gone(self, client);
     }
 

@@ -4349,6 +4349,7 @@ pub(crate) mod test {
             halted: halted.map(str::to_owned),
             disk: None,
             changes_files: false,
+            watches_files: false,
             enclaves: None,
         };
         log.delta(id(3), DeltaField::Text, "Cut");
