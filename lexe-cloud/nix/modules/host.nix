@@ -639,6 +639,56 @@ in
     # The kernel log is host-wide; keep it from container root.
     boot.kernel.sysctl."kernel.dmesg_restrict" = 1;
 
+    # Kernel hardening that costs a desktop nothing, mostly from nixpkgs'
+    # former hardened profile.
+    boot.kernel.sysctl = {
+      # Nothing on the host uses io_uring, and only systemd, as root, uses
+      # BPF. The second can't be undone until reboot.
+      "kernel.io_uring_disabled" = 2;
+      "kernel.unprivileged_bpf_disabled" = 1;
+      # The kernel's default, kept: without CAP_SYS_PTRACE, a userfaultfd
+      # catches faults in user space alone.
+      "vm.unprivileged_userfaultfd" = 0;
+      # Kernel addresses hidden even from CAP_SYSLOG, and constants blinded
+      # in the BPF programs the JIT compiles, seccomp's filters among them,
+      # against JIT spraying.
+      "kernel.kptr_restrict" = 2;
+      "net.core.bpf_jit_harden" = 2;
+      # No magic SysRq, which Azure's serial console can send.
+      "kernel.sysrq" = 0;
+      # Setting a tty's line discipline loads no module for it.
+      "dev.tty.ldisc_autoload" = 0;
+      # ICMP redirects neither taken nor sent: nothing on a network changes
+      # the host's routes, nor does the host suggest its containers'.
+      "net.ipv4.conf.all.accept_redirects" = 0;
+      "net.ipv4.conf.default.accept_redirects" = 0;
+      "net.ipv4.conf.all.secure_redirects" = 0;
+      "net.ipv4.conf.default.secure_redirects" = 0;
+      "net.ipv6.conf.all.accept_redirects" = 0;
+      "net.ipv6.conf.default.accept_redirects" = 0;
+      "net.ipv4.conf.all.send_redirects" = 0;
+      "net.ipv4.conf.default.send_redirects" = 0;
+    };
+    # No kexec (`kernel.kexec_load_disabled`) and no hibernation: the
+    # running kernel can't be replaced but by a reboot.
+    security.protectKernelImage = true;
+    boot.kernelParams = [
+      # Each slab cache apart, so that an overflow of one kind of object
+      # can't reach objects of another.
+      "slab_nomerge"
+      # The kernel's defaults, kept: memory zeroed as it is allocated, and
+      # the kernel stack at a random offset at each system call.
+      "init_on_alloc=1"
+      "randomize_kstack_offset=on"
+      # Free pages handed out in a random order.
+      "page_alloc.shuffle=1"
+      # No vsyscall page, code at a fixed address that exploits jump to. It
+      # costs 64-bit programs linked against glibc older than 2.14 (2011).
+      "vsyscall=none"
+      # No debugfs, the kernel's debugging internals.
+      "debugfs=off"
+    ];
+
     # Containers' and hostd's memory holds their secrets. systemd-coredump
     # would write a crashed process's core to /var in the clear, and even
     # when it keeps no core, log its environment, command line and open

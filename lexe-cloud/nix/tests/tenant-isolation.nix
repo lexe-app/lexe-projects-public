@@ -11,7 +11,7 @@
 #   families' filter, can't run there though it runs on the host;
 # - on the host, that modules are locked before hostd starts, that a module
 #   not loaded by then can't be, and that sockets of the families whose
-#   modules aren't loaded load none;
+#   modules aren't loaded load none; and the kernel's settings;
 # - that root in one container sees none of the other's processes, files,
 #   System V and POSIX IPC objects, or its hostname;
 # - that what a desktop needs still works in a container: a nested user
@@ -107,6 +107,21 @@ in
         before = host.succeed("lsmod | sort")
         print(host.succeed(f"{kernel_probe} families"))
         assert host.succeed("lsmod | sort") == before, "a module loaded"
+
+    with subtest("the kernel's settings"):
+        for key, value in [
+            ("kernel.io_uring_disabled", "2"),
+            ("kernel.unprivileged_bpf_disabled", "1"),
+            ("kernel.kexec_load_disabled", "1"),
+            ("kernel.kptr_restrict", "2"),
+            ("net.core.bpf_jit_harden", "2"),
+            ("kernel.sysrq", "0"),
+            ("dev.tty.ldisc_autoload", "0"),
+        ]:
+            assert host.succeed(f"sysctl -n {key}").strip() == value, key
+        cmdline = host.succeed("cat /proc/cmdline").split()
+        for param in ["slab_nomerge", "vsyscall=none", "debugfs=off"]:
+            assert param in cmdline, param
 
     for s in slots:
         host.succeed(
