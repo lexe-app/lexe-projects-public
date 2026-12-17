@@ -4,8 +4,9 @@ set -euo pipefail
 # Upload a flavor's Android app bundle to its app's internal track on Google
 # Play, released to its testers at once, if not already uploaded for this
 # version code. The bundle is by default where `just build appbundle --flavor
-# <flavor> --release` writes it. Needs fastlane, and the service account's JSON
-# key in SUPPLY_JSON_KEY_DATA.
+# <flavor> --release` writes it, built with
+# `--dart-define=LEXE_BOT_GOOGLE_PLAY=true` so that it takes no payment.
+# Needs fastlane, and the service account's JSON key in SUPPLY_JSON_KEY_DATA.
 
 if [ "$#" -lt 2 ] || [ "$#" -gt 3 ]; then
   echo >&2 "usage: $0 <staging|prod> <version_code> [<path/to/app.aab>]"

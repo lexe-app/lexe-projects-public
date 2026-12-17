@@ -191,7 +191,9 @@ android-google-play-has-version-code flavor version_code:
       | jq --argjson code "$2" 'any(. == $code)'
 
 # `path` is relative to this directory, and by default where `build
-# appbundle --flavor <flavor> --release` writes the bundle.
+# appbundle --flavor <flavor> --release` writes the bundle. Build it with
+# `--dart-define=LEXE_BOT_GOOGLE_PLAY=true`, as CI does, so that it takes no
+# payment.
 [doc("Uploads `flavor`'s bundle to Google Play's internal track")]
 android-upload-google-play flavor version_code path="":
     ./android-upload-google-play.sh "$@"
