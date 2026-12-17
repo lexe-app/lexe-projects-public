@@ -493,9 +493,11 @@ impl Driver {
         "--remote-debugging-port=0",
         "--no-first-run",
         "--no-default-browser-check",
-        // Xfce's keyring would ask for a password before the first cookie
-        // is kept. Chromium's own key keeps them instead, which any
-        // program of the agent's can read, as it can the keyring.
+        // Cookies and passwords under Chromium's own key, as tenant.nix
+        // keeps them: a key in the desktop's keyring, which has no
+        // password, would add nothing to the disk's encryption, and they
+        // would be lost if the keyring ever failed to start. Any program
+        // of the agent's can read them either way.
         "--password-store=basic",
         // Its tabs, whether it closed or was killed, without asking.
         "--restore-last-session",
