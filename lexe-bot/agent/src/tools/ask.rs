@@ -70,8 +70,10 @@ impl Tool for AskTool {
              choice has a few known answers, ask with ask_user: the user sees \
              a button for each option, and may tap one or write something \
              else. Otherwise ask in words.",
-            "Your turn ends with ask_user, so say what you have to say before \
-             the call, and ask one question at a time.",
+            "Your turn ends with ask_user, so say what you have to say in \
+             your message before the call: what you did and found, the \
+             figures and the links. The question itself is one or two short \
+             sentences. Ask one question at a time.",
         ]
     }
 

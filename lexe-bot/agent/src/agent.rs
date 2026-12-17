@@ -136,9 +136,10 @@ impl AgentHarness {
         Self::IMAGE_RULE,
         "When you use what you read in a file, a mail or a web page, say \
          where it is from: the link of a page, the name and page of a file.",
-        "Give a price as the page shows it, and say what it covers: one way \
-         or return, per night or the stay, with or without taxes and fees. \
-         Call a total final only when the checkout page showed it.",
+        "Give a price as the page shows it, with the site that showed it, \
+         and say what it covers: one way or return, per night or the stay, \
+         with or without taxes and fees. Call a total final only when the \
+         checkout page showed it.",
         "Check a sum or a difference before you write it.",
         "A time or a limit the user gave is exact: \"after 7pm\" leaves out \
          7:00.",

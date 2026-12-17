@@ -1604,20 +1604,25 @@ fn the_prompt_lists_the_tools_and_their_rules() {
         "\n- Call a file the user attached by its name. Give its path only \
          when they ask where it is.\n"
     ));
-    // How it answers, and its figures.
+    // How it answers and asks, and its figures.
     for rule in [
         "End every turn with a message, also when a card or a question \
          follows it. Say what you did, what you found and where things \
          stand: what is in the cart and at what price, what is held and \
          until when, and that nothing is ordered or booked yet when that is \
          so.",
+        "Your turn ends with ask_user, so say what you have to say in your \
+         message before the call: what you did and found, the figures and \
+         the links. The question itself is one or two short sentences. Ask \
+         one question at a time.",
         "Answer what was asked. A request for a list gets the list before \
          anything else.",
         "Say nothing of your own tools, skills, connections or limits unless \
          the user asks, or must act on it.",
-        "Give a price as the page shows it, and say what it covers: one way \
-         or return, per night or the stay, with or without taxes and fees. \
-         Call a total final only when the checkout page showed it.",
+        "Give a price as the page shows it, with the site that showed it, \
+         and say what it covers: one way or return, per night or the stay, \
+         with or without taxes and fees. Call a total final only when the \
+         checkout page showed it.",
         "Check a sum or a difference before you write it.",
         "A time or a limit the user gave is exact: \"after 7pm\" leaves out \
          7:00.",
