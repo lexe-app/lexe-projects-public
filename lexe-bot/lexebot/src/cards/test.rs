@@ -238,7 +238,8 @@ async fn a_bad_input_fails_before_anything_runs() {
 /// The tools are declared: neither waits for approval in any mode or ends
 /// the turn, only `show_products` runs a program, and the model is told
 /// where a card's values come from, not to repeat them, to say which
-/// product it would take, and that the user can't answer on a card.
+/// product it would take, to show a set of products once, and that the user
+/// can't answer on a card.
 #[tokio::test]
 async fn the_tools_are_declared() {
     let world = World::new().await;
@@ -259,6 +260,7 @@ async fn the_tools_are_declared() {
         "a value none showed is left out",
         "your reply doesn't repeat it",
         "say which you would take and why",
+        "Show a set of products once, in one show_products call",
         "to ask, use ask_user",
     ] {
         assert!(guidelines.contains(words), "{words}");

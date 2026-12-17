@@ -52,8 +52,9 @@ impl ShowProducts {
          mail read in this chat, never from memory, and a value none \
          showed is left out.",
         "A card shows what it holds, so your reply doesn't repeat it: after \
-         products, say which you would take and why. The user can't answer \
-         on a card; to ask, use ask_user.",
+         products, say which you would take and why. Show a set of products \
+         once, in one show_products call. The user can't answer on a card; \
+         to ask, use ask_user.",
     ];
 
     /// Shows `pictures`, each a product's place and its picture's address,
