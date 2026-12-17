@@ -283,6 +283,30 @@ describe("the Files page, on the fake", () => {
     await until(() => expect(document.activeElement).toBe(here));
   });
 
+  it("keeps the path at the top of a long file, with the way back up", {
+    timeout: 30_000,
+  }, async () => {
+    const page = await start(awake);
+    page.show("companies/acme", "companies/acme/brief.md");
+    await until(() => expect(page.control("Download")).toBeTruthy());
+    const scroller = page.target.querySelector<HTMLElement>(".files")!;
+    const bar = page.target.querySelector(".path-bar")!;
+    /** Scrolls the page to `top`. */
+    const scroll = (top: number) => {
+      scroller.scrollTop = top;
+      scroller.dispatchEvent(new Event("scroll"));
+    };
+    expect(bar.classList).not.toContain("scrolled");
+    scroll(500);
+    await until(() => expect(bar.classList).toContain("scrolled"));
+
+    page.click("Back to top");
+    await until(() => expect(scroller.scrollTop).toBe(0));
+    expect(words(document.activeElement!)).toBe("brief.md");
+    scroll(0);
+    await until(() => expect(bar.classList).not.toContain("scrolled"));
+  });
+
   it("links a home not there to where new chats go", {
     timeout: 30_000,
   }, async () => {

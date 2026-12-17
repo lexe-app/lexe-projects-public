@@ -1,5 +1,6 @@
 <script lang="ts">
 import { type Snippet, tick } from "svelte";
+import { prefersReducedMotion } from "svelte/motion";
 import type {
   Client,
   ErrorView,
@@ -75,7 +76,11 @@ const notice = $derived(home ? unreachable(home, views.credits) : null);
 const away = $derived(home && cantReach(home));
 const action = $derived(home && homeStatus(home, views.credits).action);
 const id = $props.id();
+let page = $state<HTMLElement>();
+let head = $state<HTMLElement>();
 let where = $state<HTMLElement>();
+/** Whether the page has scrolled its head away, its path then at the top. */
+let scrolled = $state(false);
 /** The home whose pairing form was asked for. */
 let pairing = $state<string>();
 const pairFormShown = $derived(!!home && pairShown(home, pairing === home.id));
@@ -166,10 +171,21 @@ async function go(e: MouseEvent, to: string) {
   if (followLink(e, to)) await focusHere();
 }
 
-/** Focuses the path's last crumb, which says where the page now is. */
-async function focusHere() {
+/**
+ * Scrolls up, and focuses the path's last crumb, which says where the page
+ * now is.
+ */
+async function focusHere(behavior: ScrollBehavior = "instant") {
   await tick();
-  where?.querySelector<HTMLElement>("[aria-current='page']")?.focus();
+  page?.scrollTo({ top: 0, behavior });
+  where
+    ?.querySelector<HTMLElement>("[aria-current='page']")
+    ?.focus({ preventScroll: true });
+}
+
+/** Goes back to the top, where the button pressed for it hides. */
+function toTop() {
+  focusHere(prefersReducedMotion.current ? "instant" : "smooth");
 }
 
 /** Uploads `files` into the folder shown. */
@@ -268,10 +284,15 @@ async function pair() {
 </script>
 
 <!-- Back and Forward focus where they went, as the page's links do. -->
-<svelte:window onpopstate={focusHere} />
+<svelte:window onpopstate={() => focusHere()} />
 
-<div class="files">
-  <header class="files-head">
+<div
+  class="files"
+  bind:this={page}
+  onscroll={(e) =>
+    (scrolled = e.currentTarget.scrollTop > (head?.offsetHeight ?? 0))}
+>
+  <header class="files-head" bind:this={head}>
     {@render menuButton?.()}
     <h1>Files</h1>
     {#if home && views.homes.length > 1}
@@ -342,6 +363,38 @@ async function pair() {
     {/if}
   </header>
 
+  {#if home}
+    <!-- Stays at the top as the rest scrolls, so that a long file or folder
+    can be left from anywhere in it. -->
+    <div class={["path-bar", scrolled && "scrolled"]}>
+    <nav class="crumbs" aria-label="Folder path" bind:this={where}>
+      <ol>
+        {#each parts as part, i (part.path)}
+          {@const here = i === parts.length - 1 && filePath === null}
+          {@const to = filesPath(home.id, part.path)}
+          <li>
+            {#if here}
+              <span aria-current="page" tabindex="-1">{part.label}</span>
+            {:else}
+              <a href={to} onclick={(e) => go(e, to)}>{part.label}</a>
+            {/if}
+          </li>
+        {/each}
+        {#if filePath !== null}
+          <li>
+            <span aria-current="page" tabindex="-1">
+              {baseName(filePath)}
+            </span>
+          </li>
+        {/if}
+      </ol>
+    </nav>
+      <button type="button" class="link to-top" onclick={toTop}>
+        Back to top
+      </button>
+    </div>
+  {/if}
+
   <div class="sections">
     {#if !home}
       {#if newChats}
@@ -357,29 +410,6 @@ async function pair() {
         <p class="none">Loading your homes</p>
       {/if}
     {:else}
-      <nav class="crumbs" aria-label="Folder path" bind:this={where}>
-        <ol>
-          {#each parts as part, i (part.path)}
-            {@const here = i === parts.length - 1 && filePath === null}
-            {@const to = filesPath(home.id, part.path)}
-            <li>
-              {#if here}
-                <span aria-current="page" tabindex="-1">{part.label}</span>
-              {:else}
-                <a href={to} onclick={(e) => go(e, to)}>{part.label}</a>
-              {/if}
-            </li>
-          {/each}
-          {#if filePath !== null}
-            <li>
-              <span aria-current="page" tabindex="-1">
-                {baseName(filePath)}
-              </span>
-            </li>
-          {/if}
-        </ol>
-      </nav>
-
       <TransferList />
       {#if problem}
         <div class="callout bad" role="alert">
@@ -630,6 +660,46 @@ async function pair() {
     max-width: 48rem;
     margin: 0 auto;
     padding: var(--space-2) var(--gutter) var(--space-12);
+  }
+
+  /* As wide as the page, its path in line with what is under it. */
+  .path-bar {
+    position: sticky;
+    z-index: 10;
+    top: 0;
+    display: flex;
+    flex: none;
+    gap: var(--space-4);
+    align-items: baseline;
+    padding: var(--space-2)
+      max(var(--gutter), calc((100% - 48rem) / 2 + var(--gutter)));
+    background: var(--bg);
+  }
+
+  .path-bar.scrolled {
+    box-shadow: 0 1px var(--border);
+  }
+
+  /* Keeps its room while hidden, so that the path wraps alike. */
+  .to-top {
+    flex: none;
+    margin: calc(-1 * var(--space-2)) 0 calc(-1 * var(--space-2)) auto;
+    padding: var(--space-2) 0;
+    font-size: var(--fs-sm);
+    text-decoration: none;
+    visibility: hidden;
+  }
+
+  .to-top:hover {
+    text-decoration: underline;
+  }
+
+  .scrolled .to-top {
+    visibility: visible;
+  }
+
+  .crumbs {
+    min-width: 0;
   }
 
   .crumbs ol {
