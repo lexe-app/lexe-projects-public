@@ -105,7 +105,7 @@ async fn lexe_clouds_requests_name_the_site_of_its_url() {
     sign_up(&client, &mut watch).await;
     assert!(platform.servers().cloud_user.is_some());
 
-    let home = *platform.servers().homes.keys().next().unwrap();
+    let home = cloud_home(&platform).await;
     client.dispatch(Intent::Wake {
         home: home.to_string(),
     });

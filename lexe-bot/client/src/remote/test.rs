@@ -4171,6 +4171,14 @@ async fn sign_up(client: &Client, watch: &mut Watch) -> Secret {
     code
 }
 
+/// The cloud home that [`sign_up`] made, once the server has its
+/// registration, which may come after the account is ready.
+async fn cloud_home(platform: &TestPlatform) -> HomeId {
+    let registered = |s: &Servers| !s.homes.is_empty();
+    servers_hold(platform, "the cloud home's registration", registered).await;
+    *platform.servers().homes.keys().next().unwrap()
+}
+
 impl TestPlatform {
     fn servers(&self) -> MutexGuard<'_, Servers> {
         self.servers.lock().unwrap()
@@ -4589,7 +4597,7 @@ async fn signs_out_once_the_device_is_clear() {
     // While the clear takes its time, the device still holds the account,
     // the session is working on signing out, and a send goes nowhere.
     let number = *platform.servers().accounts.keys().next().unwrap();
-    let home = *platform.servers().homes.keys().next().unwrap();
+    let home = cloud_home(&platform).await;
     watch.until("the cloud home", shows(home)).await;
     let held = platform.clearing.gate.clone().lock_owned().await;
     client.dispatch(Intent::SignOut);
@@ -5315,7 +5323,7 @@ async fn acts_on_a_deletion_whichever_request_learns_it() {
     ];
     let refused = cases.map(async |(route, trigger)| {
         let (client, platform, mut watch) = signed_up_to_top_up().await;
-        let home = *platform.servers().homes.keys().next().unwrap();
+        let home = cloud_home(&platform).await;
         watch.until("the cloud home", shows(home)).await;
         platform.servers().gone_on = Some(route);
         for intent in trigger(home) {
@@ -6598,7 +6606,7 @@ async fn an_edited_routine_keeps_what_a_later_device_wrote() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
     sign_up(&client, &mut watch).await;
-    let home = *platform.servers().homes.keys().next().unwrap();
+    let home = cloud_home(&platform).await;
     // The routine is the cloud home's, which writes it once the log has it.
     let number = *platform.servers().accounts.keys().next().unwrap();
     log_holds(&platform, number, 1).await;
@@ -6661,7 +6669,7 @@ async fn a_routines_name_is_shown_and_saved_as_a_label() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
     sign_up(&client, &mut watch).await;
-    let home = *platform.servers().homes.keys().next().unwrap();
+    let home = cloud_home(&platform).await;
     let number = *platform.servers().accounts.keys().next().unwrap();
     log_holds(&platform, number, 1).await;
     let daily = Schedule::Cron {
@@ -7059,7 +7067,7 @@ async fn sign_up_shown(
 ) -> (Client, Arc<TestPlatform>, Watch) {
     let mut watch = Watch::new(&client);
     sign_up(&client, &mut watch).await;
-    let home = *platform.servers().homes.keys().next().unwrap();
+    let home = cloud_home(&platform).await;
     watch.until("the cloud home", shows(home)).await;
     (client, platform, watch)
 }
@@ -7666,7 +7674,7 @@ async fn a_send_wakes_its_home_once_the_account_may_spend() {
     let mut watch = Watch::new(&client);
     platform.servers().spendable_micro = Some(0);
     sign_up(&client, &mut watch).await;
-    let home = *platform.servers().homes.keys().next().unwrap();
+    let home = cloud_home(&platform).await;
     watch.until("the cloud home", shows(home)).await;
     let out = |out: bool| {
         move |w: &Watch| {
@@ -7707,7 +7715,7 @@ async fn a_send_that_finds_credit_wakes_once() {
     let mut watch = Watch::new(&client);
     platform.servers().spendable_micro = Some(0);
     sign_up(&client, &mut watch).await;
-    let home = *platform.servers().homes.keys().next().unwrap();
+    let home = cloud_home(&platform).await;
     watch.until("the cloud home", shows(home)).await;
     let out = |w: &Watch| w.credits.as_ref().is_some_and(|c| c.out_of_credit);
     watch.until("no credit", out).await;
@@ -8740,7 +8748,7 @@ async fn runs_out_of_credit() {
     let mut watch = Watch::new(&client);
     platform.servers().balance_micro = -1;
     sign_up(&client, &mut watch).await;
-    let home = *platform.servers().homes.keys().next().unwrap();
+    let home = cloud_home(&platform).await;
     let number = *platform.servers().accounts.keys().next().unwrap();
     let writer = Writer::of(&client);
     let balance = |micro| {
@@ -8803,7 +8811,7 @@ async fn focus_doesnt_wake_a_home_out_of_credit() {
     let mut watch = Watch::new(&client);
     platform.servers().balance_micro = -1;
     sign_up(&client, &mut watch).await;
-    let home = *platform.servers().homes.keys().next().unwrap();
+    let home = cloud_home(&platform).await;
     watch.until("the cloud home", shows(home)).await;
     let wakes = |refused, woken| {
         move |s: &Servers| s.refused_wakes == refused && s.wakes == woken
@@ -8866,7 +8874,7 @@ async fn a_wake_refused_before_the_credit_read_shows_the_credit() {
         servers.hold_homes = true;
     }
     sign_up(&client, &mut watch).await;
-    let home = *platform.servers().homes.keys().next().unwrap();
+    let home = cloud_home(&platform).await;
     client.dispatch(Intent::Focus { chat: None });
     let shown = shown_until(&mut watch, home, failed).await;
     let refused = |why| HomeState::Failed {
@@ -9108,7 +9116,7 @@ async fn a_read_that_may_spend_after_a_kept_one_that_couldnt_wakes() {
         let mut watch = Watch::new(&client);
         platform.servers().spendable_micro = Some(0);
         sign_up(&client, &mut watch).await;
-        let home = *platform.servers().homes.keys().next().unwrap();
+        let home = cloud_home(&platform).await;
         watch.until("the cloud home", shows(home)).await;
         kept_until(&platform, "kept", |k| k.spendable_micro == 0).await;
         lock_unread(&client, &mut watch, &platform).await;
@@ -9141,7 +9149,7 @@ async fn shows_a_refused_home_asleep_once_paid() {
     let mut watch = Watch::new(&client);
     platform.servers().balance_micro = -1;
     sign_up(&client, &mut watch).await;
-    let cloud = *platform.servers().homes.keys().next().unwrap();
+    let cloud = cloud_home(&platform).await;
     watch.until("the cloud home", shows(cloud)).await;
     let laptop = machine_home(&platform, &Writer::of(&client), "Laptop", false);
     watch.until("the laptop", shows(laptop)).await;
@@ -9926,7 +9934,7 @@ async fn wakes_once_the_plan_is_paid() {
             servers.spendable_micro = Some(0);
         }
         sign_up(&client, &mut watch).await;
-        let home = *platform.servers().homes.keys().next().unwrap();
+        let home = cloud_home(&platform).await;
         watch.until("the cloud home", shows(home)).await;
         if on_laptop {
             let writer = Writer::of(&client);
@@ -11558,7 +11566,7 @@ async fn wakes_and_provisions_the_cloud_home() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
     sign_up(&client, &mut watch).await;
-    let home = *platform.servers().homes.keys().next().unwrap();
+    let home = cloud_home(&platform).await;
     let number = *platform.servers().accounts.keys().next().unwrap();
 
     watch.until("the cloud home", shows(home)).await;
@@ -11639,7 +11647,7 @@ async fn shows_why_a_wake_failed() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
     sign_up(&client, &mut watch).await;
-    let home = *platform.servers().homes.keys().next().unwrap();
+    let home = cloud_home(&platform).await;
     watch.until("the cloud home", shows(home)).await;
     let state = |w: &Watch| w.homes.first().map(|h| h.state.clone());
 
@@ -11687,7 +11695,7 @@ async fn reads_lexe_clouds_codes_as_its_own() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
     sign_up(&client, &mut watch).await;
-    let home = *platform.servers().homes.keys().next().unwrap();
+    let home = cloud_home(&platform).await;
     watch.until("the cloud home", shows(home)).await;
     let failed = |error: ErrorView| {
         move |w: &Watch| match w.homes.first().map(|h| &h.state) {
@@ -11761,7 +11769,7 @@ async fn acts_on_the_first_answer_about_the_homes() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
     sign_up(&client, &mut watch).await;
-    let home = *platform.servers().homes.keys().next().unwrap();
+    let home = cloud_home(&platform).await;
     let number = *platform.servers().accounts.keys().next().unwrap();
     watch.until("the cloud home", shows(home)).await;
     let writer = Writer::of(&client);
@@ -11863,7 +11871,7 @@ async fn waits_for_a_woken_home_to_start() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
     sign_up(&client, &mut watch).await;
-    let home = *platform.servers().homes.keys().next().unwrap();
+    let home = cloud_home(&platform).await;
     watch.until("the cloud home", shows(home)).await;
     let state = |w: &Watch| w.homes.first().map(|h| h.state.clone());
     let asleep = std::cell::Cell::new(false);
@@ -11918,7 +11926,7 @@ async fn opens_sessions_and_pairs() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
     sign_up(&client, &mut watch).await;
-    let cloud = *platform.servers().homes.keys().next().unwrap();
+    let cloud = cloud_home(&platform).await;
     let machine = HomeId::from_rng(&mut SysRng::new());
     let home = Home {
         home: machine,
@@ -12049,7 +12057,7 @@ async fn syncs_a_chat_across_devices() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
     sign_up(&client, &mut watch).await;
-    let home = *platform.servers().homes.keys().next().unwrap();
+    let home = cloud_home(&platform).await;
     let number = *platform.servers().accounts.keys().next().unwrap();
     let writer = Writer::of(&client);
     watch.until("the cloud home", shows(home)).await;
@@ -12118,7 +12126,7 @@ async fn refuses_a_log_that_shrinks() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
     sign_up(&client, &mut watch).await;
-    let home = *platform.servers().homes.keys().next().unwrap();
+    let home = cloud_home(&platform).await;
     watch.until("the cloud home", shows(home)).await;
     let number = *platform.servers().accounts.keys().next().unwrap();
 
@@ -12143,7 +12151,7 @@ async fn stays_refused_across_a_restart() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
     sign_up(&client, &mut watch).await;
-    let home = *platform.servers().homes.keys().next().unwrap();
+    let home = cloud_home(&platform).await;
     let number = *platform.servers().accounts.keys().next().unwrap();
     watch.until("the cloud home", shows(home)).await;
     log_holds(&platform, number, 1).await;
@@ -12367,7 +12375,7 @@ async fn keeps_the_outbox_across_a_restart() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
     sign_up(&client, &mut watch).await;
-    let home = *platform.servers().homes.keys().next().unwrap();
+    let home = cloud_home(&platform).await;
     let number = *platform.servers().accounts.keys().next().unwrap();
     watch.until("the cloud home", shows(home)).await;
 
@@ -12407,7 +12415,7 @@ async fn rebuilds_a_replica_a_newer_build_stamped() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
     sign_up(&client, &mut watch).await;
-    let home = *platform.servers().homes.keys().next().unwrap();
+    let home = cloud_home(&platform).await;
     let number = *platform.servers().accounts.keys().next().unwrap();
     watch.until("the cloud home", shows(home)).await;
     let send = |text: &str| {
@@ -12470,7 +12478,7 @@ async fn holds_a_rebuild_to_the_old_replicas_end() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
     sign_up(&client, &mut watch).await;
-    let home = *platform.servers().homes.keys().next().unwrap();
+    let home = cloud_home(&platform).await;
     let number = *platform.servers().accounts.keys().next().unwrap();
     watch.until("the cloud home", shows(home)).await;
     client.dispatch(Intent::Send {
@@ -12551,7 +12559,7 @@ async fn resets_a_device_it_cant_read() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
     sign_up(&client, &mut watch).await;
-    let home = *platform.servers().homes.keys().next().unwrap();
+    let home = cloud_home(&platform).await;
     watch.until("the cloud home", shows(home)).await;
     client.dispatch(Intent::ResetDevice);
     tokio::time::sleep(Duration::from_millis(100)).await;
@@ -12614,7 +12622,7 @@ async fn ignores_a_reset_while_it_loads() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
     sign_up(&client, &mut watch).await;
-    let home = *platform.servers().homes.keys().next().unwrap();
+    let home = cloud_home(&platform).await;
     watch.until("the cloud home", shows(home)).await;
     drop(client);
 
@@ -12716,7 +12724,7 @@ async fn a_restored_phone_is_another_device() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
     sign_up(&client, &mut watch).await;
-    let home = *platform.servers().homes.keys().next().unwrap();
+    let home = cloud_home(&platform).await;
     let number = *platform.servers().accounts.keys().next().unwrap();
     watch.until("the cloud home", shows(home)).await;
     let old = client
@@ -12760,7 +12768,7 @@ async fn drops_what_a_lost_device_hadnt_sent() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
     sign_up(&client, &mut watch).await;
-    let home = *platform.servers().homes.keys().next().unwrap();
+    let home = cloud_home(&platform).await;
     watch.until("the cloud home", shows(home)).await;
     let lost = client
         .inner()
@@ -12880,7 +12888,7 @@ async fn chats_before_its_home_syncs() {
     );
 
     platform.servers().hold_appends = false;
-    let home = *platform.servers().homes.keys().next().unwrap();
+    let home = cloud_home(&platform).await;
     watch.until("the cloud home", shows(home)).await;
     assert_eq!(watch.errors, []);
     let writer = Writer::of(&client);
@@ -12950,7 +12958,7 @@ async fn an_accounts_tasks_end_with_it() {
     let mut watch = Watch::new(&client);
     sign_up(&client, &mut watch).await;
     let first = *platform.servers().accounts.keys().next().unwrap();
-    let home = *platform.servers().homes.keys().next().unwrap();
+    let home = cloud_home(&platform).await;
     watch.until("the cloud home", shows(home)).await;
     log_holds(&platform, first, 1).await;
 
@@ -13084,7 +13092,7 @@ async fn repairs_only_the_home_it_made() {
     let mut watch = Watch::new(&client);
     platform.full.store(true, Ordering::SeqCst);
     sign_up(&client, &mut watch).await;
-    let home = *platform.servers().homes.keys().next().unwrap();
+    let home = cloud_home(&platform).await;
     let number = *platform.servers().accounts.keys().next().unwrap();
     drop(watch);
     drop(client);
@@ -13131,7 +13139,7 @@ async fn sends_a_write_once_stored() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
     sign_up(&client, &mut watch).await;
-    let home = *platform.servers().homes.keys().next().unwrap();
+    let home = cloud_home(&platform).await;
     let number = *platform.servers().accounts.keys().next().unwrap();
     watch.until("the cloud home", shows(home)).await;
     log_holds(&platform, number, 1).await;
@@ -13166,7 +13174,7 @@ async fn stores_what_it_wrote_before_it_lets_go() {
     let (first, platform) = client();
     let mut watch = Watch::new(&first);
     sign_up(&first, &mut watch).await;
-    let home = *platform.servers().homes.keys().next().unwrap();
+    let home = cloud_home(&platform).await;
     let number = *platform.servers().accounts.keys().next().unwrap();
     watch.until("the cloud home", shows(home)).await;
     log_holds(&platform, number, 1).await;
@@ -13219,7 +13227,7 @@ async fn refuses_a_log_past_the_limit() {
     let (client, platform) = client_with(config);
     let mut watch = Watch::new(&client);
     sign_up(&client, &mut watch).await;
-    let home = *platform.servers().homes.keys().next().unwrap();
+    let home = cloud_home(&platform).await;
     watch.until("the cloud home", shows(home)).await;
 
     client.dispatch(Intent::Send {
@@ -13245,7 +13253,7 @@ async fn keeps_only_the_hash_of_a_replay() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
     sign_up(&client, &mut watch).await;
-    let home = *platform.servers().homes.keys().next().unwrap();
+    let home = cloud_home(&platform).await;
     let number = *platform.servers().accounts.keys().next().unwrap();
     watch.until("the cloud home", shows(home)).await;
     log_holds(&platform, number, 1).await;
@@ -13356,7 +13364,7 @@ async fn reaches_only_the_homes_the_log_names() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
     sign_up(&client, &mut watch).await;
-    let cloud = *platform.servers().homes.keys().next().unwrap();
+    let cloud = cloud_home(&platform).await;
     watch.until("the cloud home", shows(cloud)).await;
 
     let stranger = HomeId::from_rng(&mut SysRng::new());
@@ -13684,7 +13692,7 @@ async fn verifies_the_host_against_the_pinned_log() {
     let (client, platform) = client_with(config);
     let mut watch = Watch::new(&client);
     sign_up(&client, &mut watch).await;
-    let home = *platform.servers().homes.keys().next().unwrap();
+    let home = cloud_home(&platform).await;
     watch.until("the cloud home", shows(home)).await;
 
     // Each case's refusal says something else, so a new one shows.
@@ -13792,7 +13800,7 @@ async fn formats_a_new_homes_disk_once_it_attaches() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
     sign_up(&client, &mut watch).await;
-    let home = *platform.servers().homes.keys().next().unwrap();
+    let home = cloud_home(&platform).await;
     watch.until("the cloud home", shows(home)).await;
 
     platform.servers().disk = Some(DataDiskState::Absent);
@@ -13819,7 +13827,7 @@ async fn shows_a_tenant_that_failed() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
     sign_up(&client, &mut watch).await;
-    let home = *platform.servers().homes.keys().next().unwrap();
+    let home = cloud_home(&platform).await;
     watch.until("the cloud home", shows(home)).await;
     let state = |w: &Watch| w.homes.first().map(|h| h.state.clone());
     let wake = || Intent::Wake {
@@ -13860,7 +13868,7 @@ async fn waits_out_a_later_lexe_clouds_desktop_state() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
     sign_up(&client, &mut watch).await;
-    let home = *platform.servers().homes.keys().next().unwrap();
+    let home = cloud_home(&platform).await;
     watch.until("the cloud home", shows(home)).await;
 
     {
@@ -13891,7 +13899,7 @@ async fn follows_a_later_hostds_tenant() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
     sign_up(&client, &mut watch).await;
-    let home = *platform.servers().homes.keys().next().unwrap();
+    let home = cloud_home(&platform).await;
     watch.until("the cloud home", shows(home)).await;
 
     platform.servers().later_hostd = true;
@@ -13915,7 +13923,7 @@ async fn formats_a_disk_no_device_saw_open() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
     sign_up(&client, &mut watch).await;
-    let home = *platform.servers().homes.keys().next().unwrap();
+    let home = cloud_home(&platform).await;
     watch.until("the cloud home", shows(home)).await;
     let writer = Writer::of(&client);
     let body = Body::Chat {
@@ -13943,7 +13951,7 @@ async fn refuses_a_blank_disk_it_knew() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
     sign_up(&client, &mut watch).await;
-    let home = *platform.servers().homes.keys().next().unwrap();
+    let home = cloud_home(&platform).await;
     watch.until("the cloud home", shows(home)).await;
     let state = |w: &Watch| w.homes.first().map(|h| h.state.clone());
 
@@ -14184,7 +14192,7 @@ async fn a_send_during_a_read_makes_a_computer() {
     let mut watch = Watch::new(&client);
     platform.servers().hold_homes = true;
     sign_up(&client, &mut watch).await;
-    let home = *platform.servers().homes.keys().next().unwrap();
+    let home = cloud_home(&platform).await;
     watch.until("the cloud home", shows(home)).await;
     platform.servers().delete_desktop(DELETED_AT);
 
@@ -16429,7 +16437,7 @@ async fn fail_a_clear(
 ) -> (AccountNumber, AccountNumber) {
     sign_up(client, watch).await;
     let other = *platform.servers().accounts.keys().next().unwrap();
-    let home = *platform.servers().homes.keys().next().unwrap();
+    let home = cloud_home(platform).await;
     watch.until("the other's home", shows(home)).await;
     client.dispatch(Intent::Send {
         chat: None,
