@@ -179,7 +179,10 @@ struct Fake {
     /// How it refuses the account, once it was deleted or reset.
     gone: watch::Sender<Option<Gone>>,
     /// How many times it dropped every home's sockets, as a restart of the
-    /// backend drops them, and a home's removal drops the home's.
+    /// backend drops them, and a home's removal drops the home's. A socket's
+    /// token is checked as it opens, and a removal after that check must
+    /// still drop the socket, so each socket watches the count from its
+    /// request on.
     drops: watch::Sender<u64>,
     /// A route whose sockets the deletion leaves open, as if their close
     /// were lost.
@@ -1591,10 +1594,15 @@ async fn read(
 }
 
 async fn live(State(fake): State<Arc<Fake>>, ws: WebSocketUpgrade) -> Response {
-    ws.on_upgrade(move |socket| live_socket(fake, socket))
+    let drops = fake.drops.subscribe();
+    ws.on_upgrade(move |socket| live_socket(fake, drops, socket))
 }
 
-async fn live_socket(fake: Arc<Fake>, mut socket: WebSocket) {
+async fn live_socket(
+    fake: Arc<Fake>,
+    mut drops: watch::Receiver<u64>,
+    mut socket: WebSocket,
+) {
     let Some(Ok(Message::Text(first))) = socket.recv().await else {
         return;
     };
@@ -1624,7 +1632,6 @@ async fn live_socket(fake: Arc<Fake>, mut socket: WebSocket) {
     }
     let mut sent = start.after;
     let mut latest = fake.latest.subscribe();
-    let mut drops = fake.drops.subscribe();
     let mut outdated = fake.outdated.subscribe();
     loop {
         if let Some(error) = fake.closes(Route::Live, &start.token) {
@@ -2233,13 +2240,17 @@ async fn relay_home(
     Query(query): Query<HomeQuery>,
     ws: WebSocketUpgrade,
 ) -> Response {
-    ws.on_upgrade(move |socket| relay_home_socket(fake, query.home, socket))
+    let drops = fake.drops.subscribe();
+    ws.on_upgrade(move |socket| {
+        relay_home_socket(fake, query.home, drops, socket)
+    })
 }
 
 /// The home's end: replaces its old one, whose clients it hangs up on.
 async fn relay_home_socket(
     fake: Arc<Fake>,
     home: HomeId,
+    mut drops: watch::Receiver<u64>,
     mut socket: WebSocket,
 ) {
     let Some(token) = authenticate(&fake, &mut socket).await else {
@@ -2263,7 +2274,6 @@ async fn relay_home_socket(
     for message in first.unwrap_or_default() {
         let _ = socket.send(message).await;
     }
-    let mut drops = fake.drops.subscribe();
     let (tx, mut rx) = mpsc::unbounded_channel();
     {
         let mut inner = fake.inner.lock().unwrap();
