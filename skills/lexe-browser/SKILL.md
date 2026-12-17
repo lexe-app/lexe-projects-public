@@ -28,8 +28,9 @@ The person sets the CLI up once, on this computer, in three steps:
    `nix profile add 'github:lexe-app/lexe-projects-public?dir=lexe-cloud#lexe-cloud'`.
 2. `lexe-cloud login`, then paste the account's root secret, as the web
    app's Copy button gives it. It doesn't show as it is pasted. The CLI
-   keeps it in a file only they can read, and it never leaves this
-   computer.
+   signs in to lexe.cloud with a key made from it, to check that the
+   account is there, then keeps it in a file only they can read. The
+   root secret itself never leaves this computer.
 3. `lexe-cloud skill install`, which installs this skill, as of the
    CLI's version.
 

@@ -3,9 +3,13 @@
 use std::{
     fs,
     io::Write,
+    net,
     path::Path,
     process::{Command, Stdio},
+    thread,
 };
+
+use axum::{Router, routing::post};
 
 const BIN: &str = env!("CARGO_BIN_EXE_lexe-cloud");
 /// The account of the root secret `01` 32 times.
@@ -42,11 +46,13 @@ fn keygen_and_pubkey_print_the_account() {
     assert_eq!(run(&["pubkey", file]), USER_PK_01);
 }
 
-/// The binary, with its config under `config`, and none of the variables
-/// that name a step's site, root secret or policy.
+/// The binary, with its home, config and cache under `config`, and none of
+/// the variables that name a step's site, root secret or policy.
 fn lexe_cloud(config: &Path) -> Command {
     let mut command = Command::new(BIN);
+    command.env("HOME", config);
     command.env("XDG_CONFIG_HOME", config);
+    command.env("XDG_CACHE_HOME", config.join("cache"));
     for var in [
         "LEXE_CLOUD_URL",
         "LEXE_CLOUD_ROOT_SECRET_FILE",
@@ -78,20 +84,43 @@ fn output(mut command: Command, stdin: &str) -> (bool, String, String) {
     )
 }
 
-/// `login` keeps a root secret given on stdin for its site, says whether it
-/// had it already, refuses another unless told to replace it, and never
-/// prints one; `logout` removes it, and says whether there was one.
+/// A fake lexe.cloud at a loopback address, which signs any account in:
+/// its address, as `host:port`.
+fn fake_site() -> String {
+    let listener = net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let site = listener.local_addr().unwrap().to_string();
+    listener.set_nonblocking(true).unwrap();
+    let token = || async { r#"{"token":"t","expires_at":4000000000}"# };
+    let router = Router::new().route("/api/v1/auth", post(token));
+    thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+            axum::serve(listener, router).await.unwrap();
+        });
+    });
+    site
+}
+
+/// `login` signs in to its site, keeps a root secret given on stdin for it,
+/// says whether it had it already, refuses another unless told to replace
+/// it, and never prints one; `logout` removes it, and says whether there was
+/// one.
 #[test]
 fn login_keeps_a_sites_root_secret_and_logout_removes_it() {
     let tmp = tempfile::tempdir().unwrap();
     let config = tmp.path();
-    let path = config.join("lexe-cloud/staging.lexe.cloud/root-secret");
+    let site = fake_site();
+    let url = format!("http://{site}");
+    let path = config.join(format!("lexe-cloud/{site}/root-secret"));
     let kept = || fs::read_to_string(&path).unwrap();
-    let staging = ["--url", "https://staging.lexe.cloud"];
     let (one, two) = ("01".repeat(32), "02".repeat(32));
     let call = |name: &str, args: &[&str], stdin: &str| {
         let mut command = lexe_cloud(config);
-        command.arg(name).args(staging).args(args);
+        command.arg(name).args(["--url", &url]).args(args);
         let (ok, stdout, stderr) = output(command, stdin);
         for secret in [&one, &two] {
             let printed = stdout.contains(secret) || stderr.contains(secret);
@@ -102,19 +131,19 @@ fn login_keeps_a_sites_root_secret_and_logout_removes_it() {
 
     let (ok, stdout, stderr) = call("login", &[], &format!("  {one}\n"));
     assert!(ok, "{stderr}");
+    assert!(stderr.starts_with(&format!("Signed in to {site}\n")));
     assert_eq!(stdout, USER_PK_01);
     assert_eq!(kept(), format!("{one}\n"));
-    let ping = "`lexe-cloud browser ping --url https://staging.lexe.cloud`";
-    assert!(stderr.contains(ping), "{stderr}");
+    let ping = format!("`lexe-cloud browser ping --url {url}`");
+    assert!(stderr.contains(&ping), "{stderr}");
 
     let (ok, stdout, stderr) = call("login", &[], &one);
     assert!(ok && stderr.contains("holds this root secret already"));
     assert_eq!(stdout, USER_PK_01);
 
     let (ok, _, stderr) = call("login", &[], &two);
-    let replace =
-        "`lexe-cloud login --replace --url https://staging.lexe.cloud`";
-    assert!(!ok && stderr.contains(replace), "{stderr}");
+    let replace = format!("`lexe-cloud login --replace --url {url}`");
+    assert!(!ok && stderr.contains(&replace), "{stderr}");
     assert_eq!(kept(), format!("{one}\n"));
     let (ok, _, stderr) = call("login", &["--replace"], &two);
     assert!(ok && stderr.contains("Replaced"), "{stderr}");

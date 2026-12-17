@@ -20,7 +20,7 @@ use std::{
     io::{self, Write},
     path::{Path, PathBuf},
     sync::Arc,
-    time::{Duration, SystemTime},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{Context, anyhow, bail};
@@ -400,6 +400,13 @@ pub fn home_dir(
 ) -> anyhow::Result<PathBuf> {
     let home = var("HOME").filter(|home| !home.is_empty());
     home.map(PathBuf::from).context("HOME is not set")
+}
+
+/// The Unix time, in seconds.
+pub(crate) fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
 }
 
 /// Writes `contents` to `path`, readable by its user alone, in directories

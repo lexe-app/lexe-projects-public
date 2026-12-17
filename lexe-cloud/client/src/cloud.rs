@@ -8,15 +8,20 @@ use std::{net::IpAddr, str::FromStr, sync::Arc, time::Duration};
 use anyhow::{Context, anyhow};
 use dcap_qvl::QuoteCollateralV3;
 use lexe_cloud_core::{
-    api::{AttestRequest, AuthResponse, Desktop, SignedRequest, SiteName},
+    api::{
+        AttestRequest, AuthRequest, AuthResponse, Desktop, SignedPayload,
+        SignedRequest, SiteName,
+    },
     attest::{AttestationDoc, Nonce},
     hostd_api::{ContainerStatus, ErrorCode, ErrorResponse},
     ids::InstanceId,
+    keys::UserPk,
     provision::{
         ProvisionKeyRequest, ProvisionKeyResponse, SealedProvisionRequest,
     },
     session::{SessionId, SessionRequest, SessionResponse, TrustPolicy},
 };
+use lexe_crypto::ed25519;
 use reqwest::Url;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::net::TcpStream;
@@ -24,6 +29,8 @@ use tokio_tungstenite::{
     Connector, MaybeTlsStream, WebSocketStream, connect_async_tls_with_config,
     tungstenite::{self, protocol::WebSocketConfig},
 };
+
+use crate::{cache::Token, now_secs};
 
 /// How long one request may take. Starting a container waits for its desktop.
 const TIMEOUT: Duration = Duration::from_secs(120);
@@ -101,6 +108,15 @@ impl CloudError {
             Self::Other(_) => None,
         }
     }
+
+    /// The HTTP status of lexe.cloud's error, or the host's, if either
+    /// answered with one.
+    pub fn status(&self) -> Option<u16> {
+        match self {
+            Self::Api { status, .. } => Some(*status),
+            Self::Other(_) => None,
+        }
+    }
 }
 
 impl CloudClient {
@@ -167,12 +183,33 @@ impl CloudClient {
         &self.site
     }
 
-    /// `POST /auth`: a bearer token for the user who signed `request`.
-    pub async fn auth(
+    /// Signs in to the site with `user_key`: `POST /auth`, signed for the
+    /// site, for a bearer token for the key's account. 404 if the site has
+    /// no account for it.
+    pub async fn sign_in(
         &self,
-        request: &SignedRequest,
-    ) -> Result<AuthResponse, CloudError> {
-        self.post("/auth", None, request).await
+        user_key: &ed25519::KeyPair,
+    ) -> Result<Token, CloudError> {
+        let payload = SignedPayload::Auth(AuthRequest {
+            user_pk: UserPk::from(*user_key.public_key()),
+            issued_at: now_secs(),
+            lifetime_secs: AuthRequest::MAX_LIFETIME_SECS,
+        });
+        let request = SignedRequest::sign_for(user_key, &payload, &self.site);
+        let response = self.post::<AuthResponse>("/auth", None, &request);
+        let AuthResponse { token, expires_at } = response.await?;
+        Ok(Token { token, expires_at })
+    }
+
+    /// Why [`Self::sign_in`] failed, in words that name the site: a 404 is
+    /// an account the site doesn't have.
+    pub fn sign_in_failed(&self, e: CloudError) -> anyhow::Error {
+        let site = self.site.as_str();
+        match e.status() {
+            Some(404) => anyhow!("{site} has no account for this root secret"),
+            _ => anyhow::Error::from(e)
+                .context(format!("Failed to sign in to {site}")),
+        }
     }
 
     /// `GET /desktop`: the user's desktop.

@@ -25,17 +25,14 @@
 use std::{
     future::Future,
     path::PathBuf,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime},
 };
 
 use anyhow::{Context, bail};
 use lexe_byte_array::ByteArray;
 use lexe_cloud_attest::{Expect, ReleasePolicy};
 use lexe_cloud_core::{
-    api::{
-        AuthRequest, Desktop, DesktopState, SignedPayload, SignedRequest,
-        WakeFailure,
-    },
+    api::{Desktop, DesktopState, WakeFailure},
     attest::Nonce,
     hostd_api::{ContainerState, ErrorCode, HostdErrorKind, ProvisionRequest},
     keys::{RootSecret, UserPk},
@@ -57,8 +54,9 @@ use lexe_sha256::sha256;
 use ring::rand::SystemRandom;
 
 use crate::{
-    cache::{self, Cache, Token, VerifiedHost},
+    cache::{self, Cache, VerifiedHost},
     cloud::{CloudClient, CloudError},
+    now_secs,
     sealed::SealedStream,
 };
 
@@ -227,7 +225,9 @@ impl DesktopClient {
             Some(token) => token.token.clone(),
             None => {
                 let started = Instant::now();
-                let token = self.sign_in().await?;
+                let signed_in = self.cloud.sign_in(&self.user_key).await;
+                let token =
+                    signed_in.map_err(|e| self.cloud.sign_in_failed(e))?;
                 timings.sign_in = Some(started.elapsed());
                 cache.set_token(&self.account, Some(token.clone()));
                 token.token
@@ -282,26 +282,6 @@ impl DesktopClient {
             open_while_starting(just_started, SERVICE_POLL, open).await?;
         timings.session += started.elapsed();
         Ok((stream, timings))
-    }
-
-    /// A bearer token for the user key.
-    async fn sign_in(&self) -> anyhow::Result<Token> {
-        let payload = SignedPayload::Auth(AuthRequest {
-            user_pk: UserPk::from(*self.user_key.public_key()),
-            issued_at: now_secs(),
-            lifetime_secs: AuthRequest::MAX_LIFETIME_SECS,
-        });
-        let site = self.cloud.site();
-        let request = SignedRequest::sign_for(&self.user_key, &payload, site);
-        let response = self
-            .cloud
-            .auth(&request)
-            .await
-            .context("Failed to sign in to lexe.cloud")?;
-        Ok(Token {
-            token: response.token,
-            expires_at: response.expires_at,
-        })
     }
 
     /// The desktop once its host is ready, woken if it slept, and whether it
@@ -656,12 +636,6 @@ fn max_floor(a: Option<Floor>, b: Option<Floor>) -> Option<Floor> {
         }),
         (a, b) => a.or(b),
     }
-}
-
-fn now_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| since.as_secs())
 }
 
 #[cfg(test)]

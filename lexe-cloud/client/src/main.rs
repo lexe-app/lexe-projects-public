@@ -25,8 +25,8 @@ use lexe_cloud_client::{
         MAX_UPLOAD, MAX_WAIT, MIN_PORT, PROTOCOL_VERSION, ReadStep, Reply,
         Request, Screenshot, Step, View, text,
     },
-    cache,
-    cloud::CloudClient,
+    cache::{self, Cache},
+    cloud::{CloudClient, CloudError},
     desktop::{DesktopClient, Stream, Timings, Trust},
     home_dir,
     login::{self, Kept},
@@ -104,7 +104,8 @@ enum Command {
     /// Keep your account's root secret on this computer, for `--url`.
     ///
     /// The `browser` commands find it there. Asks for it without showing it,
-    /// or reads a line of stdin, and prints the account's public key.
+    /// or reads a line of stdin, signs in to `--url` to check that the
+    /// account is there, and prints the account's public key.
     Login(LoginArgs),
     /// Remove the root secret `login` kept for `--url`.
     Logout(SiteArgs),
@@ -697,7 +698,7 @@ struct SleepArgs {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
     let result = match Args::parse().command {
-        Command::Login(args) => log_in(args),
+        Command::Login(args) => log_in(args).await,
         Command::Logout(args) => log_out(&args),
         Command::Skill(SkillCommand::Install { dir }) => install_skill(dir),
         Command::Skill(SkillCommand::Print) => {
@@ -756,38 +757,136 @@ fn print_user_pk(root_secret: &RootSecret) {
 }
 
 /// Keeps the root secret a person gives where the `browser` commands find it
-/// for lexe.cloud at `--url`, and prints its account's public key. Makes no
-/// request: `browser ping` proves the account.
-fn log_in(args: LoginArgs) -> anyhow::Result<()> {
+/// for lexe.cloud at `--url`, once the site signs its account in, as
+/// [`keep_signed_in`] does, and prints the account's public key.
+async fn log_in(args: LoginArgs) -> anyhow::Result<()> {
     let LoginArgs {
         site: SiteArgs { url },
         replace,
     } = args;
     let path = login::default_path(&url, env::var_os)?;
-    let shown = path.display();
+    let cache_path = cache::default_path()?;
     let root_secret = login::parse(&read_given_secret()?)?;
-    match login::kept(&path, &root_secret)? {
-        Kept::Nothing => {
-            login::write(&path, &root_secret)?;
-            eprintln!("Saved the root secret to {shown}");
-        }
-        Kept::Same => eprintln!("{shown} holds this root secret already"),
-        Kept::Other if replace => {
-            login::write(&path, &root_secret)?;
-            eprintln!("Replaced the root secret in {shown}");
-        }
-        Kept::Other => {
-            let again = command("login --replace", &url);
-            bail!(
-                "{shown} holds another root secret: `{again}` puts this one \
-                 in its place"
-            );
-        }
+    let sites = [DEFAULT_URL, STAGING_URL];
+    let lines =
+        keep_signed_in(&url, sites, &root_secret, replace, &path, &cache_path)
+            .await?;
+    for line in lines {
+        eprintln!("{line}");
     }
     print_user_pk(&root_secret);
     let ping = command("browser ping", &url);
     eprintln!("Next, `{ping}` checks that your desktop answers.");
     Ok(())
+}
+
+/// Signs in to lexe.cloud at `url` with `root_secret`'s user key, then keeps
+/// `root_secret` at `path`, and the token in the cache at `cache_path`, for
+/// the next step: the lines that say what it did. Another root secret kept
+/// at `path` is refused before any request, unless `replace`.
+///
+/// A site with no account for the root secret keeps nothing. If `url` is one
+/// of lexe.cloud's own `sites`, the other is asked too, and the error names
+/// it if it signs the account in. A site that can't be asked, or refuses the
+/// sign-in for another reason, gets a warning, and the root secret is kept:
+/// a login never fails for the network's sake.
+async fn keep_signed_in(
+    url: &str,
+    sites: [&str; 2],
+    root_secret: &RootSecret,
+    replace: bool,
+    path: &Path,
+    cache_path: &Path,
+) -> anyhow::Result<Vec<String>> {
+    let shown = path.display();
+    let kept = login::kept(path, root_secret)?;
+    if kept == Kept::Other && !replace {
+        let again = command("login --replace", url);
+        bail!(
+            "{shown} holds another root secret: `{again}` puts this one in \
+             its place"
+        );
+    }
+
+    let cloud = CloudClient::new(url)?;
+    let site = cloud.site().as_str();
+    let user_key = root_secret.derive_user_key_pair();
+    let mut lines = Vec::new();
+    let token = match cloud.sign_in(&user_key).await {
+        Ok(token) => {
+            lines.push(format!("Signed in to {site}"));
+            Some(token)
+        }
+        Err(e) if e.status() == Some(404) => {
+            let none = cloud.sign_in_failed(e);
+            // A request signed for the other site, whose token is dropped.
+            if let Some(other) = other_site(url, sites) {
+                let other_cloud = CloudClient::new(other)?;
+                if other_cloud.sign_in(&user_key).await.is_ok() {
+                    let other_name = other_cloud.site().as_str();
+                    let run = command("login", other);
+                    bail!(
+                        "{none}, so it wasn't saved. {other_name} has one: \
+                         run `{run}`"
+                    );
+                }
+            }
+            bail!("{none}, so it wasn't saved");
+        }
+        Err(e) if unanswered(&e) => {
+            let ping = command("browser ping", url);
+            lines.push(format!(
+                "warning: Couldn't check the account at {site}: {e:#}. \
+                 `{ping}` checks it later"
+            ));
+            None
+        }
+        Err(e) => {
+            lines.push(format!(
+                "warning: {site} refused to sign the account in: {e}"
+            ));
+            None
+        }
+    };
+
+    let saved = match kept {
+        Kept::Nothing => {
+            login::write(path, root_secret)?;
+            format!("Saved the root secret to {shown}")
+        }
+        Kept::Same => format!("{shown} holds this root secret already"),
+        Kept::Other => {
+            login::write(path, root_secret)?;
+            format!("Replaced the root secret in {shown}")
+        }
+    };
+    lines.push(saved);
+
+    // The next step signs in no second time.
+    if let Some(token) = token {
+        let user_pk = root_secret.derive_user_pk().to_string();
+        let account = cache::account_key(cloud.api_url(), &user_pk);
+        let mut cache = Cache::load(cache_path);
+        cache.set_token(&account, Some(token));
+        cache.save(cache_path)?;
+    }
+    Ok(lines)
+}
+
+/// The other of lexe.cloud's own `sites`, if `url` is one of them.
+fn other_site<'a>(url: &str, [a, b]: [&'a str; 2]) -> Option<&'a str> {
+    match (same_site(url, a), same_site(url, b)) {
+        (true, _) => Some(b),
+        (_, true) => Some(a),
+        _ => None,
+    }
+}
+
+/// Whether `e`, from a sign-in, says that the site couldn't be asked: it
+/// didn't answer as lexe.cloud does, or answered that it is busy or failing.
+fn unanswered(e: &CloudError) -> bool {
+    e.status()
+        .is_none_or(|status| status == 429 || status >= 500)
 }
 
 /// The root secret a person gives: typed at a prompt that doesn't show it,
@@ -1539,11 +1638,16 @@ fn desktop(args: &DesktopArgs) -> anyhow::Result<DesktopClient> {
 /// has the scheme, host and port of one of lexe.cloud's own sites. A policy
 /// says whose releases a host may prove, so it holds at no other name.
 fn built_in_policy(url: &str) -> Option<LogPolicy> {
-    let origin = Url::parse(url).ok()?.origin();
-    let (_, policy) = BUILT_IN_POLICIES.iter().find(|(site, _)| {
-        Url::parse(site).expect("A site's URL").origin() == origin
-    })?;
+    let (_, policy) = BUILT_IN_POLICIES
+        .iter()
+        .find(|(site, _)| same_site(site, url))?;
     Some(serde_json::from_str(policy).expect("A log policy"))
+}
+
+/// Whether URLs `a` and `b` have the same scheme, host and port.
+fn same_site(a: &str, b: &str) -> bool {
+    let origin = |url: &str| Url::parse(url).ok().map(|url| url.origin());
+    origin(a).is_some_and(|a| origin(b) == Some(a))
 }
 
 /// `lexe-cloud <name>`, with `--url <url>` unless `url` is the default.
@@ -1732,20 +1836,41 @@ fn read_json<T: DeserializeOwned>(path: &Path) -> anyhow::Result<T> {
 
 #[cfg(test)]
 mod test {
-    use std::{fs, io, path::Path};
+    use std::{
+        fs, io,
+        path::{Path, PathBuf},
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
+        time::{SystemTime, UNIX_EPOCH},
+    };
 
     use anyhow::Context;
+    use axum::{Router, http::StatusCode, routing::post};
     use base64::{Engine, engine::general_purpose::STANDARD};
     use clap::{CommandFactory, Parser};
-    use lexe_cloud_client::browser::{Chunk, MAX_CHUNK};
-    use lexe_cloud_core::{hostd_api::ProvisionWait, log::LogPolicy};
+    use lexe_cloud_client::{
+        browser::{Chunk, MAX_CHUNK},
+        cache::{self, Cache},
+    };
+    use lexe_cloud_core::{
+        api::{SignedRequest, SiteName, SiteNames},
+        hostd_api::ProvisionWait,
+        keys::RootSecret,
+        log::LogPolicy,
+    };
+    use lexe_tokio::task::LxTask;
+    use secrecy::Secret;
+    use serde_json::json;
+    use tokio::net::TcpListener;
     use url::Url;
 
     use super::{
         Args, BrowserCommand, Command, DEFAULT_URL, Installed, KeysCommand,
         MAX_DOWNLOAD, NO_PIN, Reference, SKILL, SKILL_HEAD, STAGING_URL,
-        TabCommand, TabNumber, built_in_policy, parse_cert_key, parse_wait,
-        read_at_most, read_json, save_download, save_skill,
+        TabCommand, TabNumber, built_in_policy, keep_signed_in, parse_cert_key,
+        parse_wait, read_at_most, read_json, save_download, save_skill,
     };
 
     /// Verify the clap command tree (arg ids, defaults, subcommand names).
@@ -2186,6 +2311,255 @@ mod test {
         assert_eq!(read_at_most(&b"abc"[..], 3, "it").unwrap(), b"abc");
         let error = read_at_most(io::repeat(b'a'), 3, "it").unwrap_err();
         assert_eq!(error.to_string(), "Refused it: it is over 3 bytes");
+    }
+
+    /// How a fake lexe.cloud answers a sign-in signed for it.
+    #[derive(Clone, Copy)]
+    enum Answer {
+        /// A token.
+        Token,
+        /// lexe.cloud's error: its status and message.
+        Error(u16, &'static str),
+    }
+
+    /// The token a fake lexe.cloud gives, and when it expires.
+    const TOKEN: &str = "fake-token";
+    const EXPIRES_AT: u64 = 4_000_000_000;
+
+    /// A fake lexe.cloud at a loopback address, whose `POST /api/v1/auth`
+    /// answers `answer` to a request signed for it, and 401 to any other: its
+    /// URL, its site's name, and how many sign-ins it was asked for.
+    async fn fake_site(answer: Answer) -> (String, String, Arc<AtomicUsize>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let name = listener.local_addr().unwrap().to_string();
+        let sites = SiteNames {
+            names: vec![name.parse::<SiteName>().unwrap()],
+            takes_unnamed: false,
+        };
+        let asked = Arc::new(AtomicUsize::new(0));
+        let counted = asked.clone();
+        let auth = move |request: String| async move {
+            counted.fetch_add(1, Ordering::SeqCst);
+            let request = serde_json::from_str::<SignedRequest>(&request);
+            let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+            let verified = request.unwrap().verify_for(since.as_secs(), &sites);
+            let (status, body) = match (verified, answer) {
+                (Err(e), _) =>
+                    (401, json!({ "code": 102, "msg": e.to_string() })),
+                (Ok(_), Answer::Token) =>
+                    (200, json!({ "token": TOKEN, "expires_at": EXPIRES_AT })),
+                (Ok(_), Answer::Error(status, msg)) =>
+                    (status, json!({ "code": 100, "msg": msg })),
+            };
+            (StatusCode::from_u16(status).unwrap(), body.to_string())
+        };
+        let router = Router::new().route("/api/v1/auth", post(auth));
+        let serving = async move { axum::serve(listener, router).await };
+        LxTask::spawn_unlogged("fake lexe.cloud", serving).detach();
+        (format!("http://{name}"), name, asked)
+    }
+
+    /// The URL of a loopback port nothing listens on, and its site's name.
+    async fn unreachable_site() -> (String, String) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let name = listener.local_addr().unwrap().to_string();
+        (format!("http://{name}"), name)
+    }
+
+    /// A login's files, in a folder of their own.
+    struct Files {
+        _tmp: tempfile::TempDir,
+        root_secret: PathBuf,
+        cache: PathBuf,
+    }
+
+    impl Files {
+        fn new() -> Self {
+            let tmp = tempfile::tempdir().unwrap();
+            let root_secret = tmp.path().join("lexe-cloud/site/root-secret");
+            let cache = tmp.path().join("cache/lexe-cloud/cache.json");
+            Self {
+                _tmp: tmp,
+                root_secret,
+                cache,
+            }
+        }
+
+        /// `login` at `url`, `sites` being lexe.cloud's own, with the root
+        /// secret `01` 32 times.
+        async fn log_in(
+            &self,
+            url: &str,
+            sites: [&str; 2],
+        ) -> anyhow::Result<Vec<String>> {
+            let root_secret = root_secret(1);
+            let (path, cache) = (&self.root_secret, &self.cache);
+            keep_signed_in(url, sites, &root_secret, false, path, cache).await
+        }
+
+        /// The token cached for the root secret `01` 32 times at `url`.
+        fn token(&self, url: &str) -> Option<String> {
+            let user_pk = root_secret(1).derive_user_pk().to_string();
+            let account =
+                cache::account_key(&format!("{url}/api/v1"), &user_pk);
+            let cache = Cache::load(&self.cache);
+            cache.token(&account, 0).map(|token| token.token.clone())
+        }
+    }
+
+    fn root_secret(byte: u8) -> RootSecret {
+        RootSecret::new(Secret::new([byte; 32]))
+    }
+
+    /// A site that signs the account in gets the root secret kept, readable
+    /// by its user alone, and the token cached for the next step.
+    #[tokio::test]
+    async fn a_login_signs_in_then_keeps_the_root_secret() {
+        let (url, name, asked) = fake_site(Answer::Token).await;
+        let files = Files::new();
+        let lines = files.log_in(&url, [DEFAULT_URL, STAGING_URL]).await;
+        let shown = files.root_secret.display();
+        let saved = format!("Saved the root secret to {shown}");
+        assert_eq!(lines.unwrap(), [format!("Signed in to {name}"), saved]);
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+
+        let kept = fs::read_to_string(&files.root_secret).unwrap();
+        assert_eq!(kept, format!("{}\n", "01".repeat(32)));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let meta = fs::metadata(&files.root_secret).unwrap();
+            assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+        }
+        assert_eq!(files.token(&url).as_deref(), Some(TOKEN));
+    }
+
+    /// One of lexe.cloud's own sites with no account for the root secret
+    /// keeps nothing, and asks the other, with a request signed for it: one
+    /// that signs it in is named, with the command that logs in to it, and
+    /// its token is dropped. One that doesn't is not named.
+    #[tokio::test]
+    async fn an_unknown_account_is_looked_for_at_the_other_site() {
+        let not_found = Answer::Error(404, "Not found");
+        let (none_url, none_name, none_asked) = fake_site(not_found).await;
+        let (has_url, has_name, has_asked) = fake_site(Answer::Token).await;
+        let (both_url, both_name, both_asked) = fake_site(not_found).await;
+        let no_account = |name: &str| {
+            format!(
+                "{name} has no account for this root secret, so it wasn't saved"
+            )
+        };
+
+        // In either order.
+        let (none, has) = (none_url.as_str(), has_url.as_str());
+        for sites in [[none, has], [has, none]] {
+            let files = Files::new();
+            let error = files.log_in(none, sites).await.unwrap_err();
+            let run = format!("lexe-cloud login --url {has_url}");
+            let expected = format!(
+                "{}. {has_name} has one: run `{run}`",
+                no_account(&none_name)
+            );
+            assert_eq!(format!("{error:#}"), expected);
+            assert!(!files.root_secret.exists());
+            assert!(!files.cache.exists());
+            assert_eq!(files.token(&has_url), None);
+        }
+        assert_eq!(none_asked.load(Ordering::SeqCst), 2);
+        assert_eq!(has_asked.load(Ordering::SeqCst), 2);
+
+        // Neither has it.
+        let files = Files::new();
+        let error = files.log_in(none, [none, &both_url]).await.unwrap_err();
+        assert_eq!(format!("{error:#}"), no_account(&none_name));
+        assert!(!format!("{error:#}").contains(&both_name));
+        assert!(!files.root_secret.exists());
+        assert_eq!(both_asked.load(Ordering::SeqCst), 1);
+    }
+
+    /// A site that is not one of lexe.cloud's own, with no account for the
+    /// root secret, keeps nothing, and no other site is asked.
+    #[tokio::test]
+    async fn only_our_own_sites_ask_the_other() {
+        let not_found = Answer::Error(404, "Not found");
+        let (url, name, _) = fake_site(not_found).await;
+        let (prod, _, prod_asked) = fake_site(Answer::Token).await;
+        let (staging, _, staging_asked) = fake_site(Answer::Token).await;
+        let files = Files::new();
+        let sites = [prod.as_str(), &staging];
+        let error = files.log_in(&url, sites).await.unwrap_err();
+        let expected = format!(
+            "{name} has no account for this root secret, so it wasn't saved"
+        );
+        assert_eq!(format!("{error:#}"), expected);
+        assert!(!files.root_secret.exists());
+        assert_eq!(prod_asked.load(Ordering::SeqCst), 0);
+        assert_eq!(staging_asked.load(Ordering::SeqCst), 0);
+    }
+
+    /// A site that can't be asked, as it is unreachable, busy or failing,
+    /// gets a warning, and the root secret is kept, with no token; another
+    /// refusal gets the site's own words. No other site is asked.
+    #[tokio::test]
+    async fn a_login_never_fails_for_the_networks_sake() {
+        let (other, _, other_asked) = fake_site(Answer::Token).await;
+        let (unreachable, unreachable_name) = unreachable_site().await;
+        let mut sites = vec![(unreachable, unreachable_name)];
+        for answer in [
+            Answer::Error(429, "Too many requests"),
+            Answer::Error(500, "Internal error"),
+        ] {
+            let (url, name, _) = fake_site(answer).await;
+            sites.push((url, name));
+        }
+
+        for (i, (url, name)) in sites.iter().enumerate() {
+            let files = Files::new();
+            let lines = files.log_in(url, [url, &other]).await.unwrap();
+            let couldnt =
+                format!("warning: Couldn't check the account at {name}: ");
+            let ping = format!(
+                "`lexe-cloud browser ping --url {url}` checks it later"
+            );
+            assert!(lines[0].starts_with(&couldnt), "{lines:?}");
+            assert!(lines[0].ends_with(&ping), "{lines:?}");
+            let said = match i {
+                0 => "Failed to reach lexe.cloud",
+                1 => "429: Too many requests",
+                _ => "500: Internal error",
+            };
+            assert_eq!(lines[0].matches(said).count(), 1, "{lines:?}");
+            assert!(lines[1].starts_with("Saved the root secret to "));
+            assert!(files.root_secret.exists());
+            assert!(!files.cache.exists());
+        }
+
+        let forbidden = Answer::Error(403, "This account is frozen");
+        let (url, name, _) = fake_site(forbidden).await;
+        let files = Files::new();
+        let lines = files.log_in(&url, [&url, &other]).await.unwrap();
+        let refused = format!(
+            "warning: {name} refused to sign the account in: 403: This account is frozen"
+        );
+        assert_eq!(lines[0], refused);
+        assert!(files.root_secret.exists());
+        assert_eq!(other_asked.load(Ordering::SeqCst), 0);
+    }
+
+    /// Another root secret kept for the site is refused unless replaced,
+    /// before any request.
+    #[tokio::test]
+    async fn another_root_secret_is_refused_before_any_request() {
+        let (url, _, asked) = fake_site(Answer::Token).await;
+        let files = Files::new();
+        lexe_cloud_client::login::write(&files.root_secret, &root_secret(2))
+            .unwrap();
+        let error = files.log_in(&url, [&url, STAGING_URL]).await.unwrap_err();
+        let replace = format!("`lexe-cloud login --replace --url {url}`");
+        assert!(error.to_string().contains(&replace), "{error:#}");
+        assert_eq!(asked.load(Ordering::SeqCst), 0);
+        let kept = fs::read_to_string(&files.root_secret).unwrap();
+        assert_eq!(kept, format!("{}\n", "02".repeat(32)));
     }
 
     /// `--wait` takes the API's names.
