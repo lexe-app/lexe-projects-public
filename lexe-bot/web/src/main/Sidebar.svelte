@@ -24,7 +24,7 @@ import PairForm from "./PairForm.svelte";
 import UpdateNotice from "./UpdateNotice.svelte";
 
 /**
- * New chat, the search of the chats and the chats (each running or waiting
+ * The search of the chats, "New chat" and the chats (each running or waiting
  * marked), the homes and their state, the credit, and the account's menu.
  */
 let {
@@ -35,7 +35,7 @@ let {
   onclose,
 }: {
   account: AccountView;
-  /** The open chat. */
+  /** The open chat, or the one about to open; null for a new chat. */
   current: string | null;
   /** The page showing, to mark its link. */
   page: "chat" | "settings" | "routines" | "files" | "credits" | "other";
@@ -99,9 +99,6 @@ function wake(home: HomeView, button: HTMLElement) {
     {/if}
   </div>
 
-  <button type="button" class="secondary new" onclick={() => go("/")}>
-    <Icon name="plus" size={16} /> New chat
-  </button>
   <a
     class="nav"
     href="/routines"
@@ -123,6 +120,17 @@ function wake(home: HomeView, button: HTMLElement) {
   <ChatSearch current={page === "chat" ? current : null} {onnavigate} />
   <!-- While the search has words, the chats it found show in its place. -->
   {#if views.search.kind === "off"}
+    {@const open = current === null && page === "chat"}
+    <!-- Over the list, not in it, so that it stays as the list scrolls. -->
+    <div class={["chat", "new", open && "current"]}>
+      <a
+        href="/"
+        aria-current={open ? "page" : undefined}
+        onclick={(e) => follow(e, "/")}
+      >
+        <Icon name="plus" size={16} /> New chat
+      </a>
+    </div>
     {#if views.chats.length}
       <ul class="chats" aria-labelledby="chats-label">
         {#each views.chats as chat (chat.id)}
@@ -384,14 +392,6 @@ function wake(home: HomeView, button: HTMLElement) {
     padding: 0 var(--space-2);
   }
 
-  .new {
-    justify-content: flex-start;
-    margin-top: var(--space-3);
-    padding: 0 var(--space-3);
-    border-radius: var(--radius);
-    background: var(--surface);
-  }
-
   .nav {
     display: flex;
     gap: var(--space-2);
@@ -444,6 +444,10 @@ function wake(home: HomeView, button: HTMLElement) {
     border-radius: var(--radius);
   }
 
+  .new {
+    flex: none;
+  }
+
   .chat:hover,
   .chat.current {
     background: var(--surface-2);
@@ -467,6 +471,11 @@ function wake(home: HomeView, button: HTMLElement) {
 
   .chat a:focus-visible {
     outline-offset: -2px;
+  }
+
+  /* Its icon under the search's. */
+  .new a {
+    padding: 0 var(--space-3);
   }
 
   .chat.current a {

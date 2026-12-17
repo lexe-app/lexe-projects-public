@@ -21,7 +21,7 @@ import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/style.dart'
     show Fonts, LxIcons, LxPalette, LxRadius, Space;
 import 'package:lexe_bot/widget/components.dart'
-    show SectionLabel, Spinner, confirmForGood, isDesktop;
+    show SectionLabel, Spinner, confirmForGood, isApple, isDesktop;
 import 'package:lexe_bot/widget/homes.dart'
     show HomeTile, haltOf, restartToUpdate, showPairDialog;
 import 'package:lexe_bot/widget/sync.dart' show erasesDeleted, inFirstSync;
@@ -41,6 +41,7 @@ class ChatsList extends StatelessWidget {
     required this.onCredits,
     required this.onDisk,
     required this.onVerification,
+    this.onNewChat,
     this.selected,
     this.plan,
     this.padding = EdgeInsets.zero,
@@ -60,7 +61,11 @@ class ChatsList extends StatelessWidget {
   /// Opens Verification, from the cloud home's verified line.
   final VoidCallback onVerification;
 
-  /// The open chat, highlighted on a wide screen.
+  /// Starts a new chat, from a row above the chats. None on a phone, whose
+  /// button for it is at the bottom of the page.
+  final VoidCallback? onNewChat;
+
+  /// The open chat, highlighted on a wide screen; none for a new chat.
   final String? selected;
 
   /// On a phone, the plan, shown above the chats while the account can't
@@ -166,6 +171,13 @@ class ChatsList extends StatelessWidget {
                 ),
               )
             else ...[
+              if (this.onNewChat case final onNewChat?)
+                SliverToBoxAdapter(
+                  child: NewChatTile(
+                    selected: this.selected == null,
+                    onTap: onNewChat,
+                  ),
+                ),
               if (chats.isNotEmpty)
                 SliverPadding(
                   padding: this.padding.copyWith(top: 0),
@@ -441,6 +453,48 @@ enum ChatMarker {
     rs.RunView.waitingApproval => ChatMarker.you,
     _ => ChatMarker.working,
   };
+}
+
+/// "New chat", as the first of the chats.
+class NewChatTile extends StatelessWidget {
+  const NewChatTile({super.key, required this.selected, required this.onTap});
+
+  /// A new chat is what is open.
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    final tile = ListTile(
+      dense: true,
+      selected: this.selected,
+      selectedTileColor: p.foreground.withValues(alpha: 0.07),
+      selectedColor: p.foreground,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(LxRadius.r200),
+      ),
+      contentPadding: const EdgeInsets.symmetric(horizontal: Space.s300),
+      minLeadingWidth: 0,
+      horizontalTitleGap: Space.s400,
+      onTap: this.onTap,
+      leading: const Icon(LxIcons.newChat, size: 18),
+      title: const Text("New chat"),
+    );
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: Space.s200),
+      child: Material(
+        type: MaterialType.transparency,
+        child: isDesktop
+            ? Tooltip(
+                message: "New chat (${isApple ? "⌘" : "Ctrl+"}N)",
+                excludeFromSemantics: true,
+                child: tile,
+              )
+            : tile,
+      ),
+    );
+  }
 }
 
 /// A chat in the list: its title, when it last changed, and whether its

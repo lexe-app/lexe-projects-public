@@ -3,6 +3,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         ErrorKind,
         ErrorView,
         FailedHomeState,
+        HitsSearchView,
         HomeConnectView,
         HomeFilesView,
         HomeKind,
@@ -11,13 +12,15 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         HomesUpdate,
         MemoryView,
         OpenChatIntent,
+        SearchUpdate,
         WakeIntent;
 import 'package:flutter/material.dart' hide Intent;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/app.dart' show LexeBotApp;
 import 'package:lexe_bot/route/chat.dart' show ChatPane, NewChatWelcome;
 import 'package:lexe_bot/widget/blocks.dart' show AssistantMessage, UserMessage;
-import 'package:lexe_bot/widget/chats.dart' show ChatTile, ChatsList;
+import 'package:lexe_bot/widget/chats.dart'
+    show ChatSearchField, ChatTile, ChatsList, NewChatTile;
 
 import 'fixtures.dart';
 
@@ -51,6 +54,44 @@ void main() {
     await tester.pumpAndSettle();
     expect(t.dispatched.last, const OpenChatIntent());
     expect(find.byType(ChatsList), findsOneWidget);
+  });
+
+  testWidgets("a wide window has New chat between the search and the chats", (
+    tester,
+  ) async {
+    final t = await pumpApp(tester, const Size(1280, 800));
+    final row = find.byType(NewChatTile);
+    ListTile tile() => tester.widget<ListTile>(
+      find.descendant(of: row, matching: find.byType(ListTile)),
+    );
+    final search = tester.getRect(find.byType(ChatSearchField));
+    final chat = tester.getRect(find.byType(ChatTile).first);
+    expect(search.bottom <= tester.getRect(row).top, isTrue);
+    expect(tester.getRect(row).bottom <= chat.top, isTrue);
+    expect(tile().selected, isTrue);
+
+    t.openChat([userBlock("1", "Hi"), replyBlock("2", "Hello")]);
+    await tester.pump();
+    expect(tile().selected, isFalse);
+    await tester.tap(row);
+    expect(t.dispatched.last, const OpenChatIntent());
+
+    // The chats found show in the chats' place, and so in its own.
+    t.apply(
+      const SearchUpdate(
+        search: HitsSearchView(query: "notes", hits: [], more: false),
+      ),
+    );
+    await tester.pump();
+    expect(row, findsNothing);
+  });
+
+  testWidgets("a phone's New chat is the button under the chats", (
+    tester,
+  ) async {
+    await pumpApp(tester, const Size(390, 844));
+    expect(find.byType(NewChatTile), findsNothing);
+    expect(find.widgetWithText(FilledButton, "New chat"), findsOneWidget);
   });
 
   testWidgets("a wide window shows the chats beside the chat", (tester) async {

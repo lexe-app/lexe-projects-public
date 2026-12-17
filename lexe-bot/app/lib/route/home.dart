@@ -97,10 +97,7 @@ class _WideHome extends StatelessWidget {
                   children: [
                     SafeArea(
                       bottom: false,
-                      child: _SidebarHeader(
-                        onNewChat: commands.newChat,
-                        onFiles: commands.files,
-                      ),
+                      child: _SidebarHeader(onFiles: commands.files),
                     ),
                     Expanded(
                       child: ValueListenableBuilder(
@@ -110,6 +107,7 @@ class _WideHome extends StatelessWidget {
                           selected: chat?.id,
                           padding: const EdgeInsets.only(bottom: Space.s400),
                           onOpen: openChat,
+                          onNewChat: commands.newChat,
                           onCredits: commands.credits,
                           onDisk: (home) => openSettings(
                             context,
@@ -143,9 +141,8 @@ class _WideHome extends StatelessWidget {
 }
 
 class _SidebarHeader extends StatelessWidget {
-  const _SidebarHeader({required this.onNewChat, required this.onFiles});
+  const _SidebarHeader({required this.onFiles});
 
-  final VoidCallback onNewChat;
   final VoidCallback onFiles;
 
   @override
@@ -161,13 +158,6 @@ class _SidebarHeader extends StatelessWidget {
             tooltip: "Files",
             onPressed: this.onFiles,
             icon: const Icon(LxIcons.files, size: 20),
-          ),
-          IconButton(
-            tooltip: isDesktop
-                ? "New chat (${isApple ? "⌘" : "Ctrl+"}N)"
-                : "New chat",
-            onPressed: this.onNewChat,
-            icon: const Icon(LxIcons.newChat, size: 20),
           ),
         ],
       ),

@@ -139,7 +139,7 @@ const SCENARIOS = {
     const laptop = page.getByRole("button", { name: /^Work laptop/ });
     await laptop.getByText("Online").waitFor();
     await laptop.click();
-    await page.getByRole("button", { name: "New chat" }).click();
+    await page.getByRole("link", { name: "New chat" }).click();
     await send(page, "Give me a quick fact");
     await chat.getByRole("note").getByText("credits below zero").waitFor();
     await shot("turn");

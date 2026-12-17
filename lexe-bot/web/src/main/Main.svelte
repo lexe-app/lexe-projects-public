@@ -111,7 +111,7 @@ function back() {
   {#snippet sidebar(onclose?: () => void)}
     <Sidebar
       {account}
-      current={views.chat?.id ?? null}
+      current={views.chat?.id ?? (route.page === "chat" ? route.chat : null)}
       {page}
       onnavigate={() => drawerOpen && closeDrawer({ refocus: false })}
       {onclose}
