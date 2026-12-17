@@ -399,9 +399,10 @@ mixin _PaysOnStripe<T extends StatefulWidget> on State<T> {
 }
 
 /// The plan, where an account that can't run for want of one would write:
-/// what it must do, and the plan's card as the credit page shows it. To pay
-/// in bitcoin, a wallet is connected in the card's place, then pays for the
-/// plan. Nothing while the account has a plan, or its credit is unread.
+/// a heading, which says what it must do where the app takes payment, and
+/// the plan's card as the credit page shows it. To pay in bitcoin, a wallet
+/// is connected in the card's place, then pays for the plan. Nothing while
+/// the account has a plan, or its credit is unread.
 class PlanPrompt extends StatefulWidget {
   const PlanPrompt({super.key, required this.store, this.centered = false});
 
@@ -461,9 +462,12 @@ class _PlanPromptState extends State<PlanPrompt>
             Semantics(
               header: true,
               child: Text(
-                action == PlanAction.start
-                    ? "Start your plan"
-                    : "Your plan has lapsed",
+                switch (action) {
+                  // The credit line says there is none.
+                  PlanAction.start when !takesPayment => "Plan",
+                  PlanAction.start => "Start your plan",
+                  _ => "Your plan has lapsed",
+                },
                 textAlign: textAlign,
                 style: Fonts.fontHeadline.copyWith(
                   color: p.foreground,

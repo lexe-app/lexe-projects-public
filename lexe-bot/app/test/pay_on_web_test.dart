@@ -351,13 +351,12 @@ void main() {
   });
 
   group("on iOS, the plan where an account can't run without one", () {
-    testWidgets("says what is wrong, and sells the plan on the web", (
-      tester,
-    ) async {
+    testWidgets("names the plan, and sells it on the web", (tester) async {
       inStore(tester, "USA");
       final t = await pumpPane(tester, noPlan);
       await tester.pump();
-      expect(find.text("Start your plan"), findsOneWidget);
+      expect(find.text("Plan"), findsOneWidget);
+      expect(find.text("Start your plan"), findsNothing);
       expect(find.text(planOnWeb), findsOneWidget);
       expect(buttons(tester, within: find.byType(PlanPrompt)), [
         "Open app.lexe.bot",
@@ -374,7 +373,10 @@ void main() {
       inStore(tester, "DEU");
       await pumpApp(tester, credits: noPlan);
       await tester.pump();
-      expect(find.text("Start your plan"), findsOneWidget);
+      // The heading, under the credit line that says "No plan".
+      expect(find.text("Plan"), findsOneWidget);
+      expect(find.text("No plan"), findsWidgets);
+      expect(find.text("Start your plan"), findsNothing);
       expect(find.text(planElsewhere), findsOneWidget);
       expect(find.text("Start the plan"), findsNothing);
       expect(find.text("Pay with Bitcoin instead"), findsNothing);
@@ -434,7 +436,8 @@ void main() {
       final asked = inStore(tester, "USA");
       await pumpPane(tester, noPlan);
       await tester.pump();
-      expect(find.text("Start your plan"), findsOneWidget);
+      expect(find.text("Plan"), findsOneWidget);
+      expect(find.text("Start your plan"), findsNothing);
       expect(find.text(planElsewhere), findsOneWidget);
       expect(buttons(tester, within: find.byType(PlanPrompt)), isEmpty);
       expect(find.text("Pay with Bitcoin instead"), findsNothing);
@@ -488,9 +491,11 @@ void main() {
       expect(buttons(tester).first, "Resume renewal");
     }, variant: others);
 
-    testWidgets("the plan offers Bitcoin beside its buttons", (tester) async {
+    testWidgets("the plan asks to be started, and offers Bitcoin beside its "
+        "buttons", (tester) async {
       final asked = inStore(tester, "USA");
       await pumpPane(tester, noPlan);
+      expect(find.text("Start your plan"), findsOneWidget);
       expect(buttons(tester, within: find.byType(PlanPrompt)), [
         "Start the plan",
         "Start the plan from wallet",
