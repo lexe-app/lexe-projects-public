@@ -1,6 +1,7 @@
-// Settings: the account, what the user set about themselves, its password,
-// the homes, the recovery code, locking or signing out, and deleting the
-// account, with a menu that goes to each section.
+// Settings: the account's sign-in (its number, email, password and recovery
+// code), what the user set about themselves, the agent, the homes,
+// verification, this device's appearance, locking or signing out, and
+// deleting the account, with a menu that goes to each section.
 
 import 'dart:async' show StreamSubscription, unawaited;
 
@@ -41,6 +42,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
 import 'package:flutter/material.dart';
 import 'package:flutter/semantics.dart' show FocusSemanticEvent;
 import 'package:lexe_bot/appearance.dart' show Appearance;
+import 'package:lexe_bot/connections.dart' show showsConnections;
 import 'package:lexe_bot/date_format.dart' as date_format;
 import 'package:lexe_bot/models.dart' show hasPrices, modelChoices;
 import 'package:lexe_bot/route/add_computer.dart' show openAddComputer;
@@ -53,7 +55,6 @@ import 'package:lexe_bot/route/verification.dart' show openVerification;
 import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/style.dart' show Fonts, LxIcons, LxPalette, Space;
 import 'package:lexe_bot/widget/about.dart' show AboutYou;
-import 'package:lexe_bot/widget/chats.dart' show CreditsLabel;
 import 'package:lexe_bot/widget/components.dart'
     show
         AccountNumber,
@@ -61,6 +62,7 @@ import 'package:lexe_bot/widget/components.dart'
         ErrorLine,
         ErrorMessage,
         ErrorMessageSection,
+        PartTitle,
         PasswordField,
         PasswordVerdict,
         ScrollableSinglePageBody,
@@ -194,7 +196,8 @@ class _SettingsPageState extends State<SettingsPage> {
             // So the disk's row is built to scroll to, however far down.
             lazy: false,
             body: [
-              const _Heading("Account", LxIcons.account),
+              const _Heading("Sign-in", LxIcons.login),
+              const _PartHeading("Account ID", LxIcons.account),
               ListTile(
                 title: const Text("Account number"),
                 subtitle: AccountNumber(account.number),
@@ -209,11 +212,21 @@ class _SettingsPageState extends State<SettingsPage> {
                 ),
               ),
               EmailSetting(store: store, account: account),
-              ListTile(
-                title: const Text("Credits"),
-                trailing: CreditsLabel(credits: store.credits),
-                onTap: () => openCredits(context, store),
+              const _PartHeading("Password", LxIcons.lock),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(
+                  Space.s400,
+                  Space.s100,
+                  Space.s400,
+                  0,
+                ),
+                child: ChangePasswordForm(
+                  store: store,
+                  changing: account.changingPassword,
+                ),
               ),
+              const _PartHeading("Recovery code", LxIcons.key),
+              RecoveryCodeSetting(store: store, account: account),
               ValueListenableBuilder(
                 valueListenable: store.settings,
                 builder: (context, settings, _) => settings == null
@@ -228,15 +241,26 @@ class _SettingsPageState extends State<SettingsPage> {
               ),
               const _Heading("Agent", LxIcons.agent),
               _AgentSettings(store: store, onChat: this.widget.onChat),
-              const _Heading("Password", LxIcons.lock),
+              const _Heading("Homes", LxIcons.home),
+              // What the page says of all the homes, as About you's intro.
               Padding(
-                padding: const EdgeInsets.symmetric(horizontal: Space.s400),
-                child: ChangePasswordForm(
-                  store: store,
-                  changing: account.changingPassword,
+                padding: const EdgeInsets.fromLTRB(
+                  Space.s400,
+                  0,
+                  Space.s400,
+                  Space.s200,
+                ),
+                child: Text(
+                  "New chats run on the home that is checked. A machine home "
+                  "is the agent on your own computer: pair this device with "
+                  "it to use it.",
+                  style: Fonts.fontUI.copyWith(
+                    color: p.fgSecondary,
+                    fontSize: Fonts.size200,
+                    height: 1.35,
+                  ),
                 ),
               ),
-              const _Heading("Homes", LxIcons.home),
               ListenableBuilder(
                 listenable: Listenable.merge([
                   store.homes,
@@ -256,7 +280,7 @@ class _SettingsPageState extends State<SettingsPage> {
                             _Place(
                               name: home.name,
                               icon: homeIcon(home),
-                              home: true,
+                              under: true,
                               child: HomeTile(
                                 home: home,
                                 credits: store.readCredit,
@@ -274,10 +298,11 @@ class _SettingsPageState extends State<SettingsPage> {
                                 disk: disk,
                                 reveal: home.id == this.widget.diskOf,
                               ),
-                            HomeConnections(
-                              home: home,
-                              dispatch: store.dispatch,
-                            ),
+                            if (showsConnections(home))
+                              HomeConnections(
+                                home: home,
+                                dispatch: store.dispatch,
+                              ),
                             if (!removing(home))
                               HomeMemory(
                                 home: home,
@@ -320,34 +345,24 @@ class _SettingsPageState extends State<SettingsPage> {
                 title: const Text("Add a computer"),
                 onTap: () => openAddComputer(context, store),
               ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(
-                  Space.s400,
-                  Space.s100,
-                  Space.s400,
-                  0,
-                ),
-                child: Text(
-                  "New chats run on the home that is checked. A machine home "
-                  "is the agent on your own computer: pair this device with "
-                  "it to use it.",
-                  style: Fonts.fontUI.copyWith(
-                    color: p.fgTertiary,
-                    fontSize: Fonts.size100,
-                    height: 1.4,
-                  ),
+              // Verification, a section of its own that its tile names, apart
+              // from the homes.
+              Divider(height: Space.s600, color: p.border),
+              _Place(
+                name: "Verification",
+                icon: LxIcons.shield,
+                child: ListTile(
+                  leading: const Icon(LxIcons.shield),
+                  title: const Text("Verification"),
+                  subtitle: const Text("What this device checked of the hosts"),
+                  onTap: () => openVerification(context, store),
                 ),
               ),
-              const _Heading("Appearance", LxIcons.appearance),
+              const _Heading("This device", LxIcons.monitor),
+              const _PartHeading("Appearance"),
               const _AppearanceSetting(),
-              const _Heading("Security", LxIcons.shield),
-              RecoveryCodeSetting(store: store, account: account),
-              ListTile(
-                leading: const Icon(LxIcons.shield),
-                title: const Text("Verification"),
-                subtitle: const Text("What this device checked of the hosts"),
-                onTap: () => openVerification(context, store),
-              ),
+              // Lock and Sign out apart from the appearance's choices.
+              const SizedBox(height: Space.s300),
               ListTile(
                 leading: const Icon(LxIcons.lock),
                 title: const Text("Lock"),
@@ -407,21 +422,52 @@ class _Heading extends StatelessWidget {
   );
 }
 
+/// The title of a part of a section, as Sign-in's "Password", which the
+/// menu of sections lists under the section by `icon`, if given.
+class _PartHeading extends StatelessWidget {
+  const _PartHeading(this.name, [this.icon]);
+
+  final String name;
+  final IconData? icon;
+
+  @override
+  Widget build(BuildContext context) {
+    final heading = Semantics(
+      header: true,
+      // Nearer to what it names than to what is above it, past a tile's own
+      // padding.
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(
+          Space.s400,
+          Space.s450,
+          Space.s400,
+          0,
+        ),
+        child: PartTitle(this.name),
+      ),
+    );
+    final icon = this.icon;
+    if (icon == null) return heading;
+    return _Place(name: this.name, icon: icon, under: true, child: heading);
+  }
+}
+
 /// Where the menu of sections goes: `child`, which it lists as `name` by
 /// `icon`.
 class _Place extends StatefulWidget {
   const _Place({
     required this.name,
     required this.icon,
-    this.home = false,
+    this.under = false,
     required this.child,
   });
 
   final String name;
   final IconData icon;
 
-  /// A home's tile, which the menu lists under Homes.
-  final bool home;
+  /// A part of a section, or a home's tile, which the menu lists under the
+  /// section.
+  final bool under;
 
   final Widget child;
 
@@ -487,8 +533,8 @@ class _PlaceState extends State<_Place> {
   );
 }
 
-/// The app bar's menu of the page's sections, each home under Homes, which
-/// goes to the one picked.
+/// The app bar's menu of the page's sections, with Sign-in's parts and each
+/// home under theirs, which goes to the one picked.
 class _SectionsMenu extends StatelessWidget {
   const _SectionsMenu();
 
@@ -505,9 +551,9 @@ class _SectionsMenu extends StatelessWidget {
         for (final place in _SettingsPageState.of(context).inOrder)
           PopupMenuItem(
             value: place,
-            // A home's icon under its section's name.
+            // A part's or a home's icon under its section's name.
             padding: EdgeInsets.only(
-              left: place.widget.home
+              left: place.widget.under
                   ? Space.s300 + iconSize + Space.s300
                   : Space.s300,
               right: Space.s300,
@@ -531,8 +577,9 @@ class _SectionsMenu extends StatelessWidget {
   }
 }
 
-/// The recovery code's row, which replaces it, or makes an account's first
-/// (`no_recovery_code`), and says once lexe.bot took the new one.
+/// The recovery code's part of Settings, under its title: why to replace it,
+/// the button that replaces it, or makes an account's first
+/// (`no_recovery_code`), and a note once lexe.bot took the new one.
 class RecoveryCodeSetting extends StatefulWidget {
   const RecoveryCodeSetting({
     super.key,
@@ -583,29 +630,47 @@ class _RecoveryCodeSettingState extends State<RecoveryCodeSetting> {
         : first
         ? "Your old recovery code no longer works. Make a new one."
         : null;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        ListTile(
-          leading: const Icon(LxIcons.key),
-          title: Text(first ? "Make a recovery code" : "Replace recovery code"),
-          subtitle: warning != null
-              ? Text(warning, style: TextStyle(color: p.warning))
-              : const Text(
-                  "If you lost your recovery code, or someone else may have "
-                  "seen it, replace it. The old one then stops working.",
-                ),
-          onTap: () {
-            this.setState(() => this.taken = null);
-            openReplaceRecoveryCode(context, this.widget.store);
-          },
-        ),
-        if (this.taken == _Taken.yes)
-          const Padding(
-            padding: EdgeInsets.fromLTRB(Space.s400, 0, Space.s400, Space.s200),
-            child: DoneNote(replacedNote),
+    final secondary = Fonts.fontUI.copyWith(
+      color: p.fgSecondary,
+      fontSize: Fonts.size200,
+      height: 1.35,
+    );
+    // Under its title, which names it: why, then a button, as the password's
+    // part has, with room under it as the email's buttons have.
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+        Space.s400,
+        Space.s100,
+        Space.s400,
+        Space.s300,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (warning != null)
+            Text(warning, style: secondary.copyWith(color: p.warning))
+          else
+            Text(
+              "If you lost your recovery code, or someone else may have seen "
+              "it, replace it. The old one then stops working.",
+              style: secondary,
+            ),
+          const SizedBox(height: Space.s300),
+          OutlinedButton(
+            onPressed: () {
+              this.setState(() => this.taken = null);
+              openReplaceRecoveryCode(context, this.widget.store);
+            },
+            child: Text(
+              first ? "Make a recovery code" : "Replace recovery code",
+            ),
           ),
-      ],
+          if (this.taken == _Taken.yes) ...[
+            const SizedBox(height: Space.s300),
+            const DoneNote(replacedNote),
+          ],
+        ],
+      ),
     );
   }
 }

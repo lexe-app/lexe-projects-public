@@ -7,7 +7,7 @@ import 'package:lexe_bot/memory.dart'
     show changedLine, memoryCount, memoryIntro;
 import 'package:lexe_bot/style.dart' show Fonts, LxIcons, LxPalette, Space;
 import 'package:lexe_bot/widget/components.dart'
-    show confirmForGood, smallButton;
+    show PartTitle, confirmForGood, smallButton;
 
 /// What `home`'s agent remembers: the text, which the user may edit, save or
 /// clear, and who changed it last. `on` is the account's switch, off of
@@ -142,14 +142,7 @@ class _HomeMemoryState extends State<HomeMemory> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Text(
-            "What it remembers",
-            style: Fonts.fontUI.copyWith(
-              color: p.fgSecondary,
-              fontSize: Fonts.size100,
-              fontVariations: [Fonts.weightSemiBold],
-            ),
-          ),
+          const PartTitle("What it remembers"),
           const SizedBox(height: Space.s200),
           Text.rich(
             TextSpan(

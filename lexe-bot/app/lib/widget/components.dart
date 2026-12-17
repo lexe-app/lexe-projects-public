@@ -416,6 +416,24 @@ class SectionLabel extends StatelessWidget {
   }
 }
 
+/// The title of a part of a section, quieter than a [SectionLabel]: a home's
+/// "Secrets" in Settings, or Sign-in's "Password".
+class PartTitle extends StatelessWidget {
+  const PartTitle(this.title, {super.key});
+
+  final String title;
+
+  @override
+  Widget build(BuildContext context) => Text(
+    this.title,
+    style: Fonts.fontUI.copyWith(
+      color: LxPalette.of(context).fgSecondary,
+      fontSize: Fonts.size100,
+      fontVariations: [Fonts.weightSemiBold],
+    ),
+  );
+}
+
 /// A card's button, smaller than a page's: the answers to an approval, and
 /// the ways to connect mail or calendar.
 final ButtonStyle smallButton = ButtonStyle(

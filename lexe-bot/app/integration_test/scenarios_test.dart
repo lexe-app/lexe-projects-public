@@ -1377,7 +1377,7 @@ Future<void> enterCode(Tour t, String button) async {
 
 /// Scrolls Settings back up to the account's email, as its form closed.
 Future<void> settingsEmail(Tour t) =>
-    t.scrollSettingsTo(find.text("ACCOUNT"), up: true);
+    t.scrollSettingsTo(find.text("SIGN-IN"), up: true);
 
 /// Sends a code to new@example.com from the email's open form.
 Future<void> sendEmailCode(Tour t) async {

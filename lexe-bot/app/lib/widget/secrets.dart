@@ -22,7 +22,7 @@ import 'package:lexe_bot/secrets.dart'
     show fieldError, savingWait, secretUses, usesLine;
 import 'package:lexe_bot/style.dart' show Fonts, LxIcons, LxPalette, Space;
 import 'package:lexe_bot/widget/components.dart'
-    show ErrorLine, confirmForGood, smallButton;
+    show ErrorLine, PartTitle, confirmForGood, smallButton;
 
 /// The secrets `home` keeps for its agent to use by name: each with its
 /// uses and sites, never a value, and the form that adds one. A machine
@@ -180,14 +180,7 @@ class _HomeSecretsState extends State<HomeSecrets> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            "Secrets",
-            style: Fonts.fontUI.copyWith(
-              color: p.fgSecondary,
-              fontSize: Fonts.size100,
-              fontVariations: [Fonts.weightSemiBold],
-            ),
-          ),
+          const PartTitle("Secrets"),
           const SizedBox(height: Space.s200),
           Text(
             "Keys and tokens your agent uses by name. Add one here, never in "

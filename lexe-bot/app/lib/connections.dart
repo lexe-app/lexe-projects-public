@@ -150,6 +150,13 @@ const List<String> disclosed = [
       null => (null, null),
     };
 
+/// Whether Settings has anything to say of `home`'s connections: not of one
+/// without any that never said what it can connect, as before it is paired.
+bool showsConnections(HomeView home) =>
+    home.connections.isNotEmpty ||
+    home.connect.flow != null ||
+    home.connect.can != null;
+
 /// Whether the ways to start a flow show beside the home's `flow`: while it
 /// has none, or once it ended. A flow that connected leaves them too, for a
 /// grant it may not have given.

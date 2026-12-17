@@ -118,11 +118,13 @@ void main() {
     expect(bar(tester).color, p.foreground);
     expect(inRow(find.byType(WarningCallout)), findsNothing);
 
-    // Under the cloud home's tile, before its connections.
+    // Under the cloud home's tile, before what it remembers: a home that
+    // never said what it can connect has no connections to show.
     double top(Finder finder) => tester.getTopLeft(finder).dy;
     final row = top(find.byType(DiskRow));
     expect(row, greaterThan(top(find.text("Cloud"))));
-    expect(row, lessThan(top(find.text("Connections").first)));
+    expect(find.text("Connections"), findsNothing);
+    expect(row, lessThan(top(find.text("What it remembers").first)));
   });
 
   testWidgets("with no disk, no row", (tester) async {

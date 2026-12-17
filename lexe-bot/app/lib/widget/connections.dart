@@ -51,7 +51,7 @@ import 'package:lexe_bot/connections.dart'
 import 'package:lexe_bot/style.dart'
     show Fonts, LxColors, LxIcons, LxPalette, LxRadius, Space;
 import 'package:lexe_bot/widget/components.dart'
-    show ErrorLine, Spinner, smallButton;
+    show ErrorLine, PartTitle, Spinner, smallButton;
 import 'package:lexe_bot/widget/markdown.dart' show openLink;
 
 /// A home's flow: busy while it starts, the way back to its sign-in while
@@ -557,14 +557,7 @@ class _HomeConnectionsState extends State<HomeConnections> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            "Connections",
-            style: Fonts.fontUI.copyWith(
-              color: p.fgSecondary,
-              fontSize: Fonts.size100,
-              fontVariations: [Fonts.weightSemiBold],
-            ),
-          ),
+          const PartTitle("Connections"),
           for (final connection in home.connections)
             Padding(
               padding: const EdgeInsets.only(top: Space.s300),

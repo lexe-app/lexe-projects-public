@@ -67,6 +67,7 @@ import 'package:lexe_bot/connections.dart'
         privacyPolicy,
         providerName,
         sentence,
+        showsConnections,
         stepTitle;
 import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/style.dart' show LxTheme;
@@ -1159,6 +1160,23 @@ void main() {
       await open(tester, google);
       expect(find.byType(Checkbox), findsNWidgets(2));
       expect(find.text("Drive"), findsNothing);
+    });
+
+    test("show in Settings once a home has a connection or a flow, or said "
+        "what it can connect", () {
+      expect(showsConnections(cloud(const HomeConnectView())), isFalse);
+      expect(showsConnections(cloud(ready)), isTrue);
+      expect(
+        showsConnections(cloud(flowIn(const StartingConnectState()))),
+        isTrue,
+      );
+      final connected = mail(const ConnectedConnectionState());
+      expect(
+        showsConnections(
+          cloud(const HomeConnectView(), connections: [connected]),
+        ),
+        isTrue,
+      );
     });
 
     testWidgets("what a home can connect, or a line saying it can't", (
