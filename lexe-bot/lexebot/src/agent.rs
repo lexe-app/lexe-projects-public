@@ -303,8 +303,9 @@ impl Agent for AgentHarness {
 /// `seeing` see images.
 pub fn models(served: &[ModelId], seeing: &[ModelId]) -> Models {
     /// Tinfoil's chat models, whose windows are 128k tokens or more.
-    const KNOWN: [&str; 6] = [
+    const KNOWN: [&str; 7] = [
         "deepseek-v4-1-flash",
+        "deepseek-v4-1-flash-1214",
         "gemma4-31b",
         "glm-5-3",
         "gpt-oss-120b",
