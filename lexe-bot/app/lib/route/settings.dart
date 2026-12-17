@@ -358,7 +358,12 @@ class _SettingsPageState extends State<SettingsPage> {
               const _Heading("This device", LxIcons.monitor),
               const _PartHeading("Appearance"),
               const _AppearanceSetting(),
-              // Lock and Sign out apart from the appearance's choices.
+              const _PartHeading("Copies of files"),
+              _FileCacheSetting(
+                cache: account.fileCache,
+                dispatch: store.dispatch,
+              ),
+              // Lock and Sign out apart from the choices above.
               const SizedBox(height: Space.s300),
               ListTile(
                 leading: const Icon(LxIcons.lock),
@@ -700,6 +705,63 @@ class _AppearanceSetting extends StatelessWidget {
           RadioListTile.adaptive(value: ThemeMode.dark, title: Text("Dark")),
         ],
       ),
+    );
+  }
+}
+
+/// How much of the cloud home's files this device keeps, so that they open
+/// while it sleeps.
+class _FileCacheSetting extends StatelessWidget {
+  const _FileCacheSetting({required this.cache, required this.dispatch});
+
+  final rs.FileCache cache;
+  final ValueChanged<rs.Intent> dispatch;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        RadioGroup<rs.FileCache>(
+          groupValue: this.cache,
+          onChanged: (size) {
+            if (size != null) this.dispatch(rs.SetFileCacheIntent(size: size));
+          },
+          child: const Column(
+            children: [
+              RadioListTile.adaptive(
+                value: rs.FileCache.off,
+                title: Text("Off"),
+              ),
+              RadioListTile.adaptive(
+                value: rs.FileCache.mb100,
+                title: Text("100 MB"),
+              ),
+              RadioListTile.adaptive(
+                value: rs.FileCache.mb500,
+                title: Text("500 MB"),
+              ),
+              RadioListTile.adaptive(
+                value: rs.FileCache.gb1,
+                title: Text("1 GB"),
+              ),
+            ],
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(Space.s400, 0, Space.s400, 0),
+          child: Text(
+            "Files you open on your cloud computer stay on this device, so "
+            "they open while it sleeps. Those opened longest ago go first.",
+            style: Fonts.fontUI.copyWith(
+              color: p.fgSecondary,
+              fontSize: Fonts.size200,
+              height: 1.35,
+            ),
+          ),
+        ),
+      ],
     );
   }
 }

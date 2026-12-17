@@ -3,6 +3,7 @@ import { type Snippet, tick } from "svelte";
 import type {
   AccountView,
   ErrorView,
+  FileCache,
   HomeView,
   Intent,
   SettingsView,
@@ -74,6 +75,12 @@ const THEMES: [Theme, string][] = [
   ["system", "System"],
   ["light", "Light"],
   ["dark", "Dark"],
+];
+const FILE_CACHES: [FileCache, string][] = [
+  ["off", "Off"],
+  ["mb100", "100 MB"],
+  ["mb500", "500 MB"],
+  ["gb1", "1 GB"],
 ];
 
 let current = $state("");
@@ -735,6 +742,24 @@ function wake(home: HomeView, next: HTMLElement | null | undefined) {
             {/each}
           </fieldset>
           <NotifySetting />
+          <fieldset class="choice" aria-describedby="file-cache-hint">
+            <legend>Copies of files</legend>
+            {#each FILE_CACHES as [size, label] (size)}
+              <label class="radio">
+                <input
+                  type="radio"
+                  name="file-cache"
+                  checked={account.file_cache === size}
+                  onchange={() => dispatch({ kind: "set_file_cache", size })}
+                />
+                {label}
+              </label>
+            {/each}
+            <p class="hint" id="file-cache-hint">
+              Files you open on your cloud computer stay on this device, so
+              they open while it sleeps. Those opened longest ago go first.
+            </p>
+          </fieldset>
           {#if account.keep_unlocked !== null}
             <KeepUnlocked
               bind:keep={

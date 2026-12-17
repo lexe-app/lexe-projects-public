@@ -11,6 +11,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
         BinaryFileState,
         CloseFileIntent,
+        CopyView,
         FailedFileState,
         FailedFolderState,
         FileEntryView,
@@ -25,6 +26,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         LoadingFileState,
         LoadingFolderState,
         MdBlock,
+        Newer,
         ReadFileIntent,
         TextFileState,
         TooLargeFileState,
@@ -39,6 +41,7 @@ import 'package:lexe_bot/files.dart'
         badName,
         baseName,
         childPath,
+        copyNotice,
         crumbs,
         filesNotice,
         isPdf,
@@ -52,7 +55,14 @@ import 'package:lexe_bot/style.dart'
 import 'package:lexe_bot/transfers.dart' show FileCalls, openPdf;
 import 'package:lexe_bot/widget/blocks.dart' show MessageSelection, formatBytes;
 import 'package:lexe_bot/widget/components.dart'
-    show ErrorLine, Spinner, confirmForGood, isDesktop, openPage, smallOutlined;
+    show
+        ErrorLine,
+        Spinner,
+        WarningCallout,
+        confirmForGood,
+        isDesktop,
+        openPage,
+        smallOutlined;
 import 'package:lexe_bot/widget/composer.dart' show PickFiles;
 import 'package:lexe_bot/widget/drop.dart'
     show DashedOutline, Dropped, FileDrop;
@@ -78,7 +88,8 @@ Future<void> openFilesPage(
 /// A home's files: the folder shown, its path as a trail up, and what it
 /// holds; or a file, in the list's place, as the home reads it whole or
 /// by ranges. A home out of reach says so, and
-/// offers its wake or pairing, but the page itself wakes nothing. A home
+/// offers its wake or pairing, but the page itself wakes nothing, over what
+/// this device has of the folder or file, if it has it. A home
 /// that takes the calls that change files offers to upload, make a folder,
 /// and download, rename or delete each entry. As a page, not a dialog, the
 /// system's back goes up a folder, or closes the file, before it leaves.
@@ -389,6 +400,11 @@ class _FilesPageState extends State<FilesPage> {
         final notice = home == null
             ? null
             : filesNotice(home, this.store.readCredit);
+        // What shows as this device has it, while what the home has isn't
+        // known.
+        final copy = this.open == null
+            ? home?.files.folder?.copy
+            : home?.files.file?.copy;
         final listing = switch (home?.files.folder?.state) {
           final ListedFolderState listed => listed,
           LoadingFolderState() => this.kept,
@@ -494,6 +510,7 @@ class _FilesPageState extends State<FilesPage> {
                                 context,
                                 home: home,
                                 notice: notice,
+                                copy: copy,
                                 listing: listing,
                                 callable: callable,
                                 changeable: changeable,
@@ -556,6 +573,7 @@ class _FilesPageState extends State<FilesPage> {
     BuildContext context, {
     required HomeView home,
     required FilesNotice? notice,
+    required CopyView? copy,
     required ListedFolderState? listing,
     required bool callable,
     required bool changeable,
@@ -566,28 +584,35 @@ class _FilesPageState extends State<FilesPage> {
     final parts = crumbs(home.name, folder, home.files.folder?.share);
     final open = this.open;
 
-    final List<Widget> shown;
-    if (notice != null) {
-      shown = [
-        SliverToBoxAdapter(
-          child: _Notice(
-            notice: notice,
-            home: home,
-            onAction: switch (notice.action) {
-              NoticeAction.wake => () => this.store.dispatch(
-                WakeIntent(home: home.id),
-              ),
-              NoticeAction.credits => () => unawaited(
-                openCredits(context, this.store),
-              ),
-              NoticeAction.pair => () => unawaited(
-                showPairDialog(context, this.store, home.id),
-              ),
-              null => null,
-            },
-          ),
+    // Why the home can't be asked, or when a copy is from, and what mends it.
+    Widget homeNote(FilesNotice notice) => _Notice(
+      icon: home.kind == HomeKind.cloud ? LxIcons.cloud : LxIcons.laptop,
+      title: notice.title,
+      text: notice.text,
+      action: switch (notice.action) {
+        NoticeAction.wake => OutlinedButton(
+          onPressed: () => this.store.dispatch(WakeIntent(home: home.id)),
+          style: smallOutlined(),
+          child: Text(notice.wakeLabel ?? "Wake now"),
         ),
-      ];
+        NoticeAction.credits => TextButton(
+          onPressed: () => unawaited(openCredits(context, this.store)),
+          style: TextButton.styleFrom(padding: EdgeInsets.zero),
+          child: const Text("See your credit"),
+        ),
+        NoticeAction.pair => OutlinedButton(
+          onPressed: () =>
+              unawaited(showPairDialog(context, this.store, home.id)),
+          style: smallOutlined(),
+          child: const Text("Pair this device"),
+        ),
+        null => null,
+      },
+    );
+
+    final List<Widget> shown;
+    if (notice != null && copy == null) {
+      shown = [SliverToBoxAdapter(child: homeNote(notice))];
     } else if (open != null) {
       shown = [
         SliverList.list(
@@ -613,7 +638,8 @@ class _FilesPageState extends State<FilesPage> {
           if (this.showHidden || !entry.hidden) entry,
       ];
       shown = [
-        if (!home.files.changesFiles)
+        // Whether it does is known only while its session is open.
+        if (!home.files.changesFiles && notice == null)
           SliverPadding(
             padding: const EdgeInsets.only(bottom: Space.s300),
             sliver: SliverToBoxAdapter(
@@ -630,6 +656,8 @@ class _FilesPageState extends State<FilesPage> {
           _Entries(
             label: "In ${parts.last.label}",
             entries: entries,
+            // What has no copy opens only from the home.
+            wake: notice != null && copy != null ? home.name : null,
             callable: callable,
             changeable: changeable,
             onOpen: (entry) {
@@ -696,6 +724,15 @@ class _FilesPageState extends State<FilesPage> {
               ),
             ),
           const SizedBox(height: Space.s300),
+          if (copy != null)
+            SelectionContainer.disabled(
+              child: Padding(
+                padding: const EdgeInsets.only(bottom: Space.s300),
+                child: homeNote(
+                  copyNotice(home, this.store.readCredit, copy.matchedAt),
+                ),
+              ),
+            ),
         ],
       ),
       ...shown,
@@ -724,8 +761,9 @@ class _FilesPageState extends State<FilesPage> {
       _ => open.size,
     };
     // A file larger than its home sends whole is read by ranges, from a
-    // home that takes them.
-    final ranges = home.files.changesFiles;
+    // home that takes them, or from this device's copy, which the core
+    // reads in the home's place.
+    final ranges = home.files.changesFiles || home.files.file?.copy != null;
     final download = switch (state) {
       TextFileState(:final text) => () => this.download(
         home.id,
@@ -805,6 +843,13 @@ class _FilesPageState extends State<FilesPage> {
     };
 
     return [
+      if (home.files.file?.newer case final newer?)
+        SelectionContainer.disabled(
+          child: Padding(
+            padding: const EdgeInsets.only(bottom: Space.s300),
+            child: _NewerBar(newer: newer, onShow: this.readFile),
+          ),
+        ),
       SelectionContainer.disabled(
         child: _FileHead(
           name: name,
@@ -968,12 +1013,14 @@ class _Trail extends StatelessWidget {
 }
 
 /// A folder's entries, as a sliver that lays out only those in view: each
-/// folder and file opens on a tap, and with `callable`, its menu downloads
-/// a file, and with `changeable`, renames or deletes it.
+/// folder and file opens on a tap, but with `wake`, one this device has no
+/// copy of is greyed out until that home wakes; and with `callable`, its
+/// menu downloads a file, and with `changeable`, renames or deletes it.
 class _Entries extends StatelessWidget {
   const _Entries({
     required this.label,
     required this.entries,
+    required this.wake,
     required this.callable,
     required this.changeable,
     required this.onOpen,
@@ -985,6 +1032,10 @@ class _Entries extends StatelessWidget {
   /// What the list is, for a screen reader.
   final String label;
   final List<FileEntryView> entries;
+
+  /// The name of the home out of reach, while the folder shows from its
+  /// copy.
+  final String? wake;
   final bool callable;
   final bool changeable;
   final ValueChanged<FileEntryView> onOpen;
@@ -1009,6 +1060,8 @@ class _Entries extends StatelessWidget {
         itemCount: this.entries.length,
         itemBuilder: (context, i) {
           final entry = this.entries[i];
+          final unkept =
+              this.wake != null && !entry.kept && entry.kind != FileKind.other;
           final first = i == 0;
           final last = i == this.entries.length - 1;
           // Each its part of one box: a line under it, and the box's
@@ -1032,7 +1085,7 @@ class _Entries extends StatelessWidget {
               type: MaterialType.transparency,
               child: ListTile(
                 key: ValueKey(entry.name),
-                onTap: entry.kind == FileKind.other
+                onTap: entry.kind == FileKind.other || unkept
                     ? null
                     : () => this.onOpen(entry),
                 contentPadding: const EdgeInsets.only(
@@ -1042,16 +1095,21 @@ class _Entries extends StatelessWidget {
                 leading: Icon(
                   entry.kind == FileKind.dir ? LxIcons.folder : LxIcons.file,
                   size: 20,
-                  color: p.fgSecondary,
+                  color: unkept ? p.fgTertiary : p.fgSecondary,
                 ),
                 title: Text(
                   entry.name,
+                  semanticsLabel: unkept
+                      ? "${entry.name}. Wake ${this.wake} to open it."
+                      : null,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    color: entry.kind == FileKind.other
-                        ? p.fgSecondary
-                        : p.foreground,
+                    color: switch (entry.kind) {
+                      _ when unkept => p.fgTertiary,
+                      FileKind.other => p.fgSecondary,
+                      _ => p.foreground,
+                    },
                   ),
                 ),
                 subtitle: entry.kind == FileKind.other
@@ -1061,7 +1119,12 @@ class _Entries extends StatelessWidget {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     if (entry.size case final size?)
-                      Text(formatBytes(size), style: detail),
+                      Text(
+                        formatBytes(size),
+                        style: unkept
+                            ? detail.copyWith(color: p.fgTertiary)
+                            : detail,
+                      ),
                     if (this.callable &&
                         (this.changeable || entry.kind == FileKind.file))
                       _EntryMenu(
@@ -1134,25 +1197,25 @@ class _EntryMenu extends StatelessWidget {
   }
 }
 
-/// Why a home's files can't show, and what mends it.
+/// A bar over a home's files, in a neutral style: why they can't show, when
+/// a copy is from, or that a file changed; with the `action` that follows,
+/// if any.
 class _Notice extends StatelessWidget {
   const _Notice({
-    required this.notice,
-    required this.home,
-    required this.onAction,
+    required this.icon,
+    this.title,
+    required this.text,
+    required this.action,
   });
 
-  final FilesNotice notice;
-  final HomeView home;
-
-  /// Does what mends it; none if nothing here does.
-  final VoidCallback? onAction;
+  final IconData icon;
+  final String? title;
+  final String text;
+  final Widget? action;
 
   @override
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
-    final notice = this.notice;
-    final onAction = this.onAction;
     final style = Fonts.fontUI.copyWith(color: p.foreground, height: 1.4);
     return Container(
       padding: const EdgeInsets.all(Space.s400),
@@ -1163,49 +1226,63 @@ class _Notice extends StatelessWidget {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Icon(
-            this.home.kind == HomeKind.cloud ? LxIcons.cloud : LxIcons.laptop,
-            size: 20,
-            color: p.fgSecondary,
-          ),
+          Icon(this.icon, size: 20, color: p.fgSecondary),
           const SizedBox(width: Space.s300),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                if (notice.title case final title?)
+                if (this.title case final title?)
                   Text(
                     title,
                     style: style.copyWith(
                       fontVariations: [Fonts.weightSemiBold],
                     ),
                   ),
-                Text(notice.text, style: style),
-                if (onAction != null) ...[
+                Text(this.text, style: style),
+                if (this.action case final action?) ...[
                   const SizedBox(height: Space.s300),
-                  switch (notice.action) {
-                    NoticeAction.credits => TextButton(
-                      onPressed: onAction,
-                      style: TextButton.styleFrom(padding: EdgeInsets.zero),
-                      child: const Text("See your credit"),
-                    ),
-                    NoticeAction.pair => OutlinedButton(
-                      onPressed: onAction,
-                      style: smallOutlined(),
-                      child: const Text("Pair this device"),
-                    ),
-                    _ => OutlinedButton(
-                      onPressed: onAction,
-                      style: smallOutlined(),
-                      child: Text(notice.wakeLabel ?? "Wake now"),
-                    ),
-                  },
+                  action,
                 ],
               ],
             ),
           ),
         ],
       ),
+    );
+  }
+}
+
+/// What its home has in the place of the open file: another version, which
+/// `onShow` reads, as news; or nothing, as a warning.
+class _NewerBar extends StatelessWidget {
+  const _NewerBar({required this.newer, required this.onShow});
+
+  final Newer newer;
+  final VoidCallback onShow;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    return Semantics(
+      liveRegion: true,
+      child: switch (this.newer) {
+        Newer.changed => _Notice(
+          icon: LxIcons.regenerate,
+          text: "This file has changed.",
+          action: OutlinedButton(
+            onPressed: this.onShow,
+            style: smallOutlined(),
+            child: const Text("Show new version"),
+          ),
+        ),
+        Newer.gone => WarningCallout(
+          child: Text(
+            "This file is no longer there.",
+            style: Fonts.fontUI.copyWith(color: p.foreground, height: 1.4),
+          ),
+        ),
+      },
     );
   }
 }

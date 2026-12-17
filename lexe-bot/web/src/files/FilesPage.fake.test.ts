@@ -659,3 +659,114 @@ describe("the Files page, on the fake", () => {
     expect(target.querySelector("[aria-label^='More for']")).toBeNull();
   });
 });
+
+describe("the Files page from this device's copies, on the fake", () => {
+  const fromCopy = /^This is your copy from .+\.$/;
+  const asleepCopy = /^Cloud is asleep\. This is your copy from .+\.$/;
+
+  it("shows a folder from its copy while its home sleeps, greying the rest", {
+    timeout: 30_000,
+  }, async () => {
+    const { show, all, control, target } = await start("files_asleep");
+    show();
+    await until(() => expect(all(".entries li")).toHaveLength(9));
+    expect(all("[role=note] p")).toEqual([expect.stringMatching(asleepCopy)]);
+    await until(() => expect(control("Wake now")).toBeDefined());
+
+    const links = [...target.querySelectorAll("a.entry")].map(words);
+    expect(links).toEqual(["companies", "notes", "heatmap.svg 2.5 MB"]);
+    const greyed = [...target.querySelectorAll<HTMLElement>(".entry.unkept")];
+    expect(greyed.map((entry) => entry.dataset.entry)).toEqual([
+      "private",
+      "archive.zip",
+      "data.csv",
+      "logo.png",
+      "recording.wav",
+      "server.log",
+    ]);
+    for (const entry of greyed) {
+      expect(entry.title).toBe("Wake Cloud to open it.");
+      expect(words(entry)).toMatch(/ Wake Cloud to open it\.$/);
+      expect(entry.closest("a, [tabindex]")).toBeNull();
+    }
+  });
+
+  it("opens a file from its copy while its home sleeps, then the home's", {
+    timeout: 60_000,
+  }, async () => {
+    const { show, all, click, control, text } = await start("files_asleep");
+    show("notes", "notes/summary.md");
+    await until(() => expect(text()).toContain("Ideas: a reading list"));
+    expect(all("[role=note] p")).toEqual([expect.stringMatching(asleepCopy)]);
+    await until(() => expect(control("Wake now")).toBeDefined());
+
+    // While it wakes, the copy says only when it is from.
+    click("Wake now");
+    await until(() =>
+      expect(all("[role=note] p")).toEqual([expect.stringMatching(fromCopy)]),
+    );
+    expect(control("Wake now")).toBeUndefined();
+    await until(() => expect(all("[role=note] p")).toEqual([]), 40_000);
+    expect(text()).toContain("Ideas: a reading list");
+  });
+
+  it("shows a large picture from its copy while its home sleeps", {
+    timeout: 30_000,
+  }, async () => {
+    const { show, target } = await start("files_asleep");
+    show("", "heatmap.svg");
+    await until(() =>
+      expect(target.querySelector("img")?.getAttribute("src")).toMatch(
+        /^blob:/,
+      ),
+    );
+  });
+
+  it("says a home asleep must wake for a file it has no copy of", {
+    timeout: 30_000,
+  }, async () => {
+    const { show, all } = await start("files_asleep");
+    show("", "data.csv");
+    await until(() =>
+      expect(all("[role=note] p")).toEqual([
+        "Cloud is asleep. Wake it to see its files.",
+      ]),
+    );
+  });
+
+  it("says that an open file changed, and shows the new version once asked", {
+    timeout: 30_000,
+  }, async () => {
+    const { show, all, click, text } = await start("files_change");
+    show("notes", "notes/summary.md");
+    await until(() => expect(text()).toContain("Ideas: a reading list"));
+    await until(
+      () => expect(all(".callout p")).toEqual(["This file has changed."]),
+      20_000,
+    );
+    expect(all(".callout.warn")).toEqual([]);
+    expect(text()).not.toContain("Added after you opened this file.");
+    click("Show new version");
+    await until(() =>
+      expect(text()).toContain("Added after you opened this file."),
+    );
+    expect(all(".callout p")).toEqual([]);
+  });
+
+  it("says that an open file is no longer there, and keeps it on screen", {
+    timeout: 30_000,
+  }, async () => {
+    const { show, all, control, text } = await start("files_change");
+    show("", "data.csv");
+    await until(() => expect(text()).toContain("Germany,42,EUR"));
+    await until(
+      () =>
+        expect(all(".callout.warn p")).toEqual([
+          "This file is no longer there.",
+        ]),
+      20_000,
+    );
+    expect(control("Show new version")).toBeUndefined();
+    expect(text()).toContain("Germany,42,EUR");
+  });
+});

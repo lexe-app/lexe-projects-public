@@ -1,5 +1,5 @@
 // How a home's files read on the Files page: their paths, the pictures it
-// shows, and why none show.
+// shows, why none show, and when a copy of them is from.
 
 import 'dart:convert' show jsonDecode, utf8;
 
@@ -21,6 +21,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         UnpairedHomeState,
         UnreachableHomeState,
         WakingHomeState;
+import 'package:lexe_bot/date_format.dart' show formatWhen;
 import 'package:lexe_bot/widget/homes.dart'
     show removing, unreachableWords, wakeRefused;
 
@@ -283,4 +284,35 @@ FilesNotice? filesNotice(HomeView home, CreditsView? credits) {
       _ => notice("$name didn't start: ${error.message}"),
     },
   };
+}
+
+/// What a bar over `home`'s folder or file says while it shows as this
+/// device has it, which matched what the home had at `matchedAt` (unix ms),
+/// with the account's `credits`, and what mends it: why the home can't be
+/// asked, as [filesNotice] says it but for the files that don't show, then
+/// when the copy is from.
+FilesNotice copyNotice(
+  HomeView home,
+  CreditsView? credits,
+  int matchedAt, {
+  DateTime? now,
+}) {
+  final copy = "This is your copy from ${formatWhen(matchedAt, now: now)}.";
+  final notice = filesNotice(home, credits);
+  final (title, text) = switch (home.state) {
+    AsleepHomeState() => switch (wakeRefused(home, credits)
+        ? credits?.whyOutMessage
+        : null) {
+      final why? => (null, "${home.name} is asleep. $why $copy"),
+      null => (null, "${home.name} is asleep. $copy"),
+    },
+    WakingHomeState() || ConnectingHomeState() => (null, copy),
+    _ => (notice?.title, notice == null ? copy : "${notice.text} $copy"),
+  };
+  return (
+    title: title,
+    text: text,
+    action: notice?.action,
+    wakeLabel: notice?.wakeLabel,
+  );
 }

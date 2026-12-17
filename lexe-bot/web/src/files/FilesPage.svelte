@@ -25,6 +25,7 @@ import {
   badName,
   baseName,
   childPath,
+  copyNotice,
   crumbs,
   formatSize,
   unreachable,
@@ -39,8 +40,9 @@ import { changed, startDownload, upload } from "./transfers.svelte";
  * what it holds, folders first; or the file the address names, in the
  * list's place. Read live from the home's computer, while its session is
  * open: a home out of reach says so, and offers its wake or pairing, as the
- * sidebar does. A home that takes the calls that change files offers to
- * upload, make a folder, and download, rename or delete each entry.
+ * sidebar does, over what this device has of the folder or file, if it has
+ * it. A home that takes the calls that change files offers to upload, make a
+ * folder, and download, rename or delete each entry.
  */
 let {
   route,
@@ -72,6 +74,19 @@ const parts = $derived(
 );
 /** Why the home's files can't show now. */
 const notice = $derived(home ? unreachable(home, views.credits) : null);
+/**
+ * What shows of the folder or file as this device has it, while what its
+ * home has isn't known, and the words of the bar over it, in the notice's
+ * place.
+ */
+const copy = $derived(
+  filePath === null ? folder?.copy : home?.files.file?.copy,
+);
+const copyWords = $derived(
+  home && copy ? copyNotice(home, views.credits, copy.matched_at) : null,
+);
+/** Whether the folder shows from a copy, its home out of reach. */
+const fromCopy = $derived(!!notice && !!folder?.copy);
 /** The notice's heading, for a home the client can't reach. */
 const away = $derived(home && cantReach(home));
 const action = $derived(home && homeStatus(home, views.credits).action);
@@ -286,6 +301,35 @@ async function pair() {
 <!-- Back and Forward focus where they went, as the page's links do. -->
 <svelte:window onpopstate={() => focusHere()} />
 
+<!-- Why the home's files can't be asked of it, in `words`, and what mends
+it. -->
+{#snippet homeNote(home: HomeView, words: string)}
+  <div class="callout" role="note">
+    <Icon name={homeIcon(home)} size={16} />
+    <p>
+      {#if away}<span class="title">{away.label}</span>{/if}
+      {words}
+    </p>
+    {#if action?.kind === "wake"}
+      <button
+        type="button"
+        class="secondary sm"
+        onclick={() => dispatch({ kind: "wake", home: home.id })}
+      >
+        {action.label}
+      </button>
+    {:else if action?.kind === "credits"}
+      <a href="/credits" onclick={(e) => followLink(e, "/credits")}>
+        See your credit
+      </a>
+    {:else if home.state.kind === "unpaired" && !pairFormShown}
+      <button type="button" class="secondary sm" onclick={pair}>
+        Pair this device
+      </button>
+    {/if}
+  </div>
+{/snippet}
+
 <div
   class="files"
   bind:this={page}
@@ -307,7 +351,7 @@ async function pair() {
         {/each}
       </select>
     {/if}
-    {#if home && !notice}
+    {#if home && (!notice || copy)}
       <div class="head-actions">
         {#if changeable}
           <button
@@ -350,15 +394,17 @@ async function pair() {
             </span>
           </button>
         {/if}
-        <button
-          type="button"
-          class="ghost icon"
-          aria-label="Refresh"
-          title="Refresh"
-          onclick={refresh}
-        >
-          <Icon name="refresh" size={18} />
-        </button>
+        {#if !notice}
+          <button
+            type="button"
+            class="ghost icon"
+            aria-label="Refresh"
+            title="Refresh"
+            onclick={refresh}
+          >
+            <Icon name="refresh" size={18} />
+          </button>
+        {/if}
       </div>
     {/if}
   </header>
@@ -425,35 +471,30 @@ async function pair() {
         </div>
       {/if}
 
-      {#if notice}
-        <div class="callout" role="note">
-          <Icon name={homeIcon(home)} size={16} />
-          <p>
-            {#if away}<span class="title">{away.label}</span>{/if}
-            {notice}
-          </p>
-          {#if action?.kind === "wake"}
-            <button
-              type="button"
-              class="secondary sm"
-              onclick={() => dispatch({ kind: "wake", home: home.id })}
-            >
-              {action.label}
-            </button>
-          {:else if action?.kind === "credits"}
-            <a href="/credits" onclick={(e) => followLink(e, "/credits")}>
-              See your credit
-            </a>
-          {:else if home.state.kind === "unpaired" && !pairFormShown}
-            <button type="button" class="secondary sm" onclick={pair}>
-              Pair this device
-            </button>
-          {/if}
-        </div>
+      {#if copyWords}
+        {@render homeNote(home, copyWords)}
+      {/if}
+      {#if notice && !copyWords}
+        {@render homeNote(home, notice)}
         {#if pairFormShown}
           <div class="pair" bind:this={pairBox}><PairForm {home} /></div>
         {/if}
       {:else if filePath !== null}
+        {@const newer = home.files.file?.newer}
+        {#if newer === "changed"}
+          <div class="callout" role="status">
+            <Icon name="refresh" size={16} />
+            <p>This file has changed.</p>
+            <button type="button" class="secondary sm" onclick={reread}>
+              Show new version
+            </button>
+          </div>
+        {:else if newer === "gone"}
+          <div class="callout warn" role="status">
+            <Icon name="alert" size={16} />
+            <p>This file is no longer there.</p>
+          </div>
+        {/if}
         <OpenFile
           {home}
           name={baseName(filePath)}
@@ -491,7 +532,8 @@ async function pair() {
           }}
           {ondrop}
         >
-          {#if !home.files.changes_files}
+          <!-- Whether it does is known only while its session is open. -->
+          {#if !home.files.changes_files && !notice}
             <p class="none">
               This computer needs an update before files can be changed
               there.
@@ -535,6 +577,20 @@ async function pair() {
                       <Icon name="file" size={16} />
                       <span class="name">{entry.name}</span>
                       <span class="detail">Can't be opened here</span>
+                    </span>
+                  {:else if fromCopy && !entry.kept}
+                    {@const why = `Wake ${home.name} to open it.`}
+                    <span
+                      class="entry unkept"
+                      data-entry={entry.name}
+                      title={why}
+                    >
+                      <Icon name={icon} size={16} />
+                      <span class="name">{entry.name}</span>
+                      {#if entry.size !== null}
+                        <span class="detail">{formatSize(entry.size)}</span>
+                      {/if}
+                      <span class="sr-only">{why}</span>
                     </span>
                   {:else}
                     <a
@@ -824,8 +880,14 @@ async function pair() {
     white-space: nowrap;
   }
 
-  .entry.other .name {
+  .entry.other .name,
+  .entry.unkept .name {
     color: var(--text-muted);
+  }
+
+  /* Greyed out: no copy of it opens until its home is awake. */
+  .entry.unkept {
+    opacity: 0.6;
   }
 
   /* A file's size, or why an entry can't be opened. */

@@ -7,6 +7,7 @@ import {
   badName,
   baseName,
   childPath,
+  copyNotice,
   crumbs,
   formatSize,
   parentPath,
@@ -119,6 +120,41 @@ describe("unreachable", () => {
     );
     expect(unreachable(asleep, creditsView("used_up"))).toBe(
       "Cloud is asleep. Out: used_up.",
+    );
+  });
+});
+
+describe("copyNotice", () => {
+  const home = (state: HomeView["state"]) =>
+    ({ name: "Cloud", kind: "cloud", state }) as HomeView;
+  // 3:12 PM, seen later that day and the next.
+  const at = new Date(2026, 11, 15, 15, 12).getTime();
+  const later = new Date(2026, 11, 15, 18).getTime();
+  const nextDay = new Date(2026, 11, 16, 9).getTime();
+
+  it("says the home is asleep, and when the copy is from", () => {
+    expect(copyNotice(home({ kind: "asleep" }), null, at, later)).toMatch(
+      /^Cloud is asleep\. This is your copy from 3:12\sPM\.$/,
+    );
+    expect(copyNotice(home({ kind: "asleep" }), null, at, nextDay)).toMatch(
+      /^Cloud is asleep\. This is your copy from Dec 15, 3:12\sPM\.$/,
+    );
+  });
+
+  it("says only when the copy is from while the home wakes", () => {
+    const waking = home({ kind: "waking", step: "placing" });
+    expect(copyNotice(waking, null, at, later)).toMatch(
+      /^This is your copy from 3:12\sPM\.$/,
+    );
+    expect(copyNotice(home({ kind: "connecting" }), null, at, later)).toMatch(
+      /^This is your copy from 3:12\sPM\.$/,
+    );
+  });
+
+  it("says why the credit refuses a wake, then when the copy is from", () => {
+    const asleep = home({ kind: "asleep" });
+    expect(copyNotice(asleep, creditsView("used_up"), at, later)).toMatch(
+      /^Cloud is asleep\. Out: used_up\. This is your copy from 3:12\sPM\.$/,
     );
   });
 });

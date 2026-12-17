@@ -6,6 +6,7 @@ import type {
   ToolStatus,
 } from "../../wasm/lexe_bot_wasm.js";
 import { parseArgs } from "../chat/tool";
+import { when } from "../lib/format";
 import { tryingAgain, wakeRefused } from "../main/homes";
 
 /** A part of a folder's path, which goes to that folder. */
@@ -110,6 +111,34 @@ export function unreachable(
       return `${name} has no computer, so it has no files.`;
     case "failed":
       return `${name} didn't start: ${state.error.message}`;
+  }
+}
+
+/**
+ * What a bar over `home`'s folder or file says while it shows as this device
+ * has it, which matched what the home had at `matchedAt` (unix ms), with the
+ * account's `credits`: why the home can't be asked, as `unreachable` says it
+ * but for the files that don't show, then when the copy is from.
+ */
+export function copyNotice(
+  home: HomeView,
+  credits: CreditsView | null,
+  matchedAt: number,
+  now = Date.now(),
+): string {
+  const copy = `This is your copy from ${when(matchedAt, now)}.`;
+  switch (home.state.kind) {
+    case "asleep": {
+      const why = wakeRefused(home, credits) && credits?.why_out_message;
+      return [`${home.name} is asleep.`, why, copy].filter(Boolean).join(" ");
+    }
+    case "waking":
+    case "connecting":
+      return copy;
+    default: {
+      const why = unreachable(home, credits);
+      return why ? `${why} ${copy}` : copy;
+    }
   }
 }
 

@@ -55,9 +55,12 @@ const size = $derived(
     : null,
 );
 const shown = $derived(shownAs(named));
-/** Too large for `read_file`, from a home that reads it by ranges. */
+/**
+ * Too large for `read_file`, from a home that reads it by ranges, or from
+ * this device's copy of it, which the core reads in the home's place.
+ */
 const large = $derived(
-  contents.kind === "too_large" && home.files.changes_files,
+  contents.kind === "too_large" && (home.files.changes_files || !!file?.copy),
 );
 const saveable = $derived(
   contents.kind === "text" ||

@@ -275,7 +275,7 @@ void main() {
     /// Settings for `t`'s account, tall enough to build all of it.
     Future<void> settings(WidgetTester tester, TestStore t) async {
       tester.view.physicalSize =
-          const Size(800, 3000) * tester.view.devicePixelRatio;
+          const Size(800, 3600) * tester.view.devicePixelRatio;
       addTearDown(tester.view.resetPhysicalSize);
       await tester.pumpWidget(
         AppearanceScope(

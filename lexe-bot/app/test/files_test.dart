@@ -1,6 +1,7 @@
 // The Files page on the fake: each state of a home, "Cloud"'s folders and
 // files, uploads, new folders, renames and deletions with their refusals, a
-// file open as text, markdown or a picture, and the system's back.
+// file open as text, markdown or a picture, the copies this device keeps,
+// and the system's back.
 
 import 'dart:convert' show utf8;
 import 'dart:io' show File;
@@ -10,6 +11,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
         AsleepHomeState,
         ComputerView,
+        CreditsView,
         FileEntryView,
         FileKind,
         FileState,
@@ -23,13 +25,16 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         OnlineHomeState,
         ReadFileIntent,
         TextFileState,
-        TooLargeFileState;
+        TooLargeFileState,
+        WakeStep,
+        WakingHomeState,
+        WhyOut;
 import 'package:file_selector/file_selector.dart' show XFile;
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart' show SvgPicture;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/files.dart'
-    show filesNotice, safeFileName, safePdfName;
+    show copyNotice, filesNotice, safeFileName, safePdfName;
 import 'package:lexe_bot/route/files.dart' show FilesPage, openFilesPage;
 import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/style.dart' show Fonts, LxIcons, LxTheme;
@@ -825,6 +830,181 @@ void main() {
     await untilShown(tester, find.text("archive.zip"));
     await tapAndList(tester, "notes", "summary.md");
   }
+
+  group("copies", () {
+    final asleepCopy = RegExp(
+      r"^Cloud is asleep\. This is your copy from .+\.$",
+    );
+    final fromCopy = RegExp(r"^This is your copy from .+\.$");
+
+    /// "Cloud"'s files, asleep, from this device's copies.
+    Future<ClientStore> asleep(WidgetTester tester) async {
+      final store = await start(tester, "files_asleep");
+      await show(tester, store);
+      await untilShown(tester, find.text("archive.zip"));
+      return store;
+    }
+
+    testWidgets("a folder shows from its copy, the rest greyed out", (
+      tester,
+    ) async {
+      await asleep(tester);
+      expect(find.textContaining(asleepCopy), findsOneWidget);
+      expect(find.text("Wake now"), findsOneWidget);
+      ListTile tile(String name) =>
+          tester.widget<ListTile>(find.byKey(ValueKey(name)));
+      for (final name in ["companies", "notes", "heatmap.svg"]) {
+        expect(tile(name).onTap, isNotNull, reason: name);
+      }
+      for (final name in [
+        "private",
+        "archive.zip",
+        "data.csv",
+        "logo.png",
+        "recording.wav",
+        "server.log",
+      ]) {
+        expect(tile(name).onTap, isNull, reason: name);
+        expect(
+          tester.widget<Text>(find.text(name)).semanticsLabel,
+          "$name. Wake Cloud to open it.",
+        );
+      }
+    });
+
+    testWidgets("a file opens from its copy, then from its home once awake", (
+      tester,
+    ) async {
+      await asleep(tester);
+      await tapAndList(tester, "notes", "summary.md");
+      await tapAndList(tester, "summary.md", "To do: book flights");
+      expect(find.textContaining(asleepCopy), findsOneWidget);
+
+      // While it wakes, the copy says only when it is from.
+      await tester.tap(find.text("Wake now"));
+      await tester.pump();
+      await untilShown(tester, find.textContaining(fromCopy));
+      expect(find.text("Wake now"), findsNothing);
+      await drawUntil(
+        tester,
+        () => find.textContaining("This is your copy").evaluate().isEmpty,
+        what: "the home's own",
+      );
+      expect(find.text("To do: book flights"), findsOneWidget);
+    });
+
+    testWidgets("a large picture shows from its copy", (tester) async {
+      await asleep(tester);
+      await tapAndList(tester, "heatmap.svg", "Download");
+      await untilShown(tester, picture("heatmap.svg"));
+    });
+
+    testWidgets("a file it has no copy of waits for its home's wake", (
+      tester,
+    ) async {
+      final store = await start(tester, "files_asleep");
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: LxTheme.light(),
+          home: FilesPage(store: store, file: "data.csv"),
+        ),
+      );
+      await untilShown(
+        tester,
+        find.text("Cloud is asleep. Wake it to see its files."),
+      );
+    });
+
+    testWidgets("a file that changed says so, and shows the new version "
+        "once asked", (tester) async {
+      final store = await start(tester, "files_change");
+      await show(tester, store);
+      await untilShown(tester, find.text("notes"));
+      await tapAndList(tester, "notes", "summary.md");
+      await tapAndList(tester, "summary.md", "To do: book flights");
+      await untilShown(tester, find.text("This file has changed."));
+      const added = "Added after you opened this file.";
+      expect(find.text(added), findsNothing);
+
+      await tester.tap(find.text("Show new version"));
+      await tester.pump();
+      await untilShown(tester, find.text(added));
+      expect(find.text("This file has changed."), findsNothing);
+    });
+
+    testWidgets("a file that's gone says so, and stays on screen", (
+      tester,
+    ) async {
+      final store = await start(tester, "files_change");
+      await show(tester, store);
+      final csv = find.textContaining("Germany,42,EUR");
+      await untilShown(tester, find.text("data.csv"));
+      await tester.tap(find.text("data.csv"));
+      await tester.pump();
+      await untilShown(tester, csv);
+      await untilShown(tester, find.text("This file is no longer there."));
+      expect(find.text("Show new version"), findsNothing);
+      expect(csv, findsOneWidget);
+    });
+
+    test("a copy says when it's from, and why its home can't be asked", () {
+      final store = (TestStore()..signIn()).store;
+      final asleep = homes.first;
+      // 3:12 PM, seen later that day and the next.
+      final at = DateTime(2026, 12, 15, 15, 12).millisecondsSinceEpoch;
+      final later = DateTime(2026, 12, 15, 18);
+      final nextDay = DateTime(2026, 12, 16, 9);
+      String says(HomeView home, {CreditsView? credits, DateTime? now}) =>
+          copyNotice(home, credits, at, now: now ?? later).text;
+
+      expect(
+        says(asleep),
+        matches(r"^Cloud is asleep\. This is your copy from 3:12\sPM\.$"),
+      );
+      expect(
+        says(asleep, now: nextDay),
+        matches(
+          r"^Cloud is asleep\. This is your copy from Dec 15, 3:12\sPM\.$",
+        ),
+      );
+      final waking = HomeView(
+        id: asleep.id,
+        kind: asleep.kind,
+        name: asleep.name,
+        selected: asleep.selected,
+        connections: asleep.connections,
+        connect: asleep.connect,
+        memory: asleep.memory,
+        secrets: asleep.secrets,
+        state: const WakingHomeState(step: WakeStep.placing),
+        files: asleep.files,
+      );
+      expect(says(waking), matches(r"^This is your copy from 3:12\sPM\.$"));
+      expect(copyNotice(waking, null, at).action, isNull);
+
+      // Out of credit, it says why first, and offers the credit's page.
+      final read = store.readCredit!;
+      final out = CreditsView(
+        balanceMicro: 0,
+        balance: "0 credits",
+        spendable: "0 credits",
+        outOfCredit: true,
+        whyOut: WhyOut.usedUp,
+        whyOutMessage: "The plan's credit is used up.",
+        plan: read.plan,
+        can: read.can,
+        offer: read.offer,
+        methods: read.methods,
+      );
+      expect(
+        says(asleep, credits: out),
+        matches(
+          r"^Cloud is asleep\. The plan's credit is used up\. This is your "
+          r"copy from 3:12\sPM\.$",
+        ),
+      );
+    });
+  });
 
   testWidgets("an X leaves the page from any folder", (tester) async {
     await openNotes(tester);
