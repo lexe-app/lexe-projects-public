@@ -125,13 +125,7 @@ async fn refuses_a_computer_naming_a_home_of_the_account() {
 /// record. The home keeps its name.
 #[tokio::test]
 async fn ends_as_not_valid_when_the_backend_has_the_home() {
-    let (client, platform) = client();
-    let mut watch = Watch::new(&client);
-    sign_up(&client, &mut watch).await;
-    watch.until("live", live).await;
-    // The cloud home's record, which the account appends after sign-up.
-    let appended = |s: &Servers| s.urls.iter().any(|u| u.ends_with("/append"));
-    servers_hold(&platform, "the cloud home's record", appended).await;
+    let (client, platform, mut watch) = signed_up_writes_sent().await;
 
     let laptop = HomeId::from_rng(&mut SysRng::new());
     let put = PutHomeRequest {
@@ -218,10 +212,7 @@ async fn adds_a_computer_with_its_keys_alone() {
 /// device writes it no reply, and neither registers nor records it.
 #[tokio::test]
 async fn refuses_a_computer_whose_lexebot_is_too_old() {
-    let (client, platform) = client();
-    let mut watch = Watch::new(&client);
-    sign_up(&client, &mut watch).await;
-    watch.until("live", live).await;
+    let (client, platform, mut watch) = signed_up_writes_sent().await;
 
     let home = HomeId::from_rng(&mut SysRng::new());
     let home_key = HomeKey::from_rng(&mut SysRng::new());
@@ -247,6 +238,23 @@ async fn refuses_a_computer_whose_lexebot_is_too_old() {
     assert!(!servers.homes.contains_key(&home));
     drop(servers);
     assert!(!shows(home)(&watch));
+}
+
+/// Signs up, then waits until the log is live and the sign-up's writes have
+/// been sent: the cloud home's registration and its record. Either may be
+/// sent after the log is live, so a test that counts writes from here on
+/// counts only its own.
+async fn signed_up_writes_sent() -> (Client, Arc<TestPlatform>, Watch) {
+    let (client, platform) = client();
+    let mut watch = Watch::new(&client);
+    sign_up(&client, &mut watch).await;
+    watch.until("live", live).await;
+    let sent = |s: &Servers| {
+        let appended = |url: &String| url.ends_with("/v1/log/append");
+        !s.homes.is_empty() && s.urls.iter().any(appended)
+    };
+    servers_hold(&platform, "the sign-up's writes", sent).await;
+    (client, platform, watch)
 }
 
 /// Signs up, then locks and unlocks while the log's reads wait, so the
