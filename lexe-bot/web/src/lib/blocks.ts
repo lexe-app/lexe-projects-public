@@ -208,3 +208,111 @@ function runEnd(items: readonly Block[], start: number): number {
 function repeats({ content }: Block): string | null {
   return content.kind === "tool_call" ? content.repeats : null;
 }
+
+/**
+ * A finished turn's calls, with the thoughts among them, which show as one
+ * line until it is opened: how many calls, and how many of them failed. Its
+ * key is its first block's, with `-steps`.
+ */
+export interface Steps {
+  key: string;
+  rows: (Line | Stack)[];
+  calls: number;
+  failed: number;
+}
+
+/**
+ * `rows` with each finished turn's steps folded into one `Steps` row. The
+ * steps of a turn whose last reply follows all its calls are the calls and
+ * thoughts from its first to the last before that reply. They fold in the
+ * last's place, just above the reply, and the other blocks among them, such
+ * as an effect or an earlier reply, keep theirs. A call that waits for the
+ * user is not a step. A turn is finished once a sent message follows it, or
+ * once nothing runs.
+ */
+export function foldSteps(
+  rows: readonly (Line | Stack)[],
+  running: boolean,
+): (Line | Stack | Steps)[] {
+  const folded: (Line | Stack | Steps)[] = [];
+  let turn: (Line | Stack)[] = [];
+  for (const row of rows) {
+    const kind = "block" in row ? row.block.content.kind : null;
+    if (kind !== "user" && kind !== "pending_send") {
+      turn.push(row);
+      continue;
+    }
+    folded.push(...(kind === "user" || !running ? foldTurn(turn) : turn), row);
+    turn = [];
+  }
+  folded.push(...(running ? turn : foldTurn(turn)));
+  return folded;
+}
+
+/** A finished turn's rows, its steps folded if its last reply follows them. */
+function foldTurn(turn: (Line | Stack)[]): (Line | Stack | Steps)[] {
+  const reply = turn.findLastIndex(
+    (row) => "block" in row && row.block.content.kind === "assistant",
+  );
+  const first = turn.findIndex(isStep);
+  const callAfter = turn.slice(reply).some((row) => callsOf(row).length);
+  if (first < 0 || first > reply || callAfter) return turn;
+
+  const end = turn.slice(0, reply).findLastIndex(isStep) + 1;
+  const span = turn.slice(first, end);
+  const steps = span.filter(isStep);
+  const calls = steps.flatMap(callsOf);
+  if (!calls.length) return turn;
+  const firstBlock =
+    "block" in steps[0] ? steps[0].block : steps[0].lines[0].block;
+  const fold: Steps = {
+    key: `${firstBlock.key}-steps`,
+    rows: steps,
+    calls: calls.length,
+    failed: calls.filter((call) => call.status === "failed").length,
+  };
+  return [
+    ...turn.slice(0, first),
+    ...span.filter((row) => !isStep(row)),
+    fold,
+    ...turn.slice(end),
+  ];
+}
+
+/**
+ * The rows among `rows` that hold block `key`, outermost first: a stack, or a
+ * turn's steps and any stack in them. None if the block is a row of its own.
+ */
+export function holders(
+  rows: readonly (Line | Stack | Steps)[],
+  key: string,
+): (Stack | Steps)[] {
+  for (const row of rows) {
+    if ("block" in row) continue;
+    if ("lines" in row) {
+      if (row.lines.some(({ block }) => block.key === key)) return [row];
+      continue;
+    }
+    const inner = holders(row.rows, key);
+    const own = row.rows.some((r) => "block" in r && r.block.key === key);
+    if (own || inner.length) return [row, ...inner];
+  }
+  return [];
+}
+
+/** Whether `row` folds into its turn's steps. */
+function isStep(row: Line | Stack): boolean {
+  if (!("block" in row)) return true;
+  const content = row.block.content;
+  if (content.kind === "tool_call") return content.status !== "waiting";
+  return content.kind === "reasoning";
+}
+
+type Call = Extract<Block["content"], { kind: "tool_call" }>;
+
+/** The calls `row` shows. */
+function callsOf(row: Line | Stack): Call[] {
+  return ("block" in row ? [row] : row.lines).flatMap(({ block }) =>
+    block.content.kind === "tool_call" ? [block.content] : [],
+  );
+}

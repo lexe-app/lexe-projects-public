@@ -24,23 +24,27 @@ describe("a row the user opened or closed, on the fake", () => {
       .find((a) => words(a)?.includes("Tidy Downloads"))
       ?.click();
 
-    // The chat's reasoning and its listing, which start closed.
+    // The turn's steps, and in them its reasoning and its listing, which
+    // start closed.
     const toggle = (name: string) =>
       [...target.querySelectorAll<HTMLElement>(".toggle")].find((t) =>
         words(t)?.startsWith(name),
       );
     const opened = () =>
-      ["Thought", "Ran ls ~/Downloads"].map((name) =>
+      ["2 steps", "Thought", "Ran ls ~/Downloads"].map((name) =>
         toggle(name)?.getAttribute("aria-expanded"),
       );
     await until(() => {
       flushSync();
-      expect(opened()).toEqual(["false", "false"]);
+      expect(opened()).toEqual(["false", undefined, undefined]);
     });
+    toggle("2 steps")?.click();
+    flushSync();
+    expect(opened()).toEqual(["true", "false", "false"]);
     toggle("Thought")?.click();
     toggle("Ran ls ~/Downloads")?.click();
     flushSync();
-    expect(opened()).toEqual(["true", "true"]);
+    expect(opened()).toEqual(["true", "true", "true"]);
 
     const box =
       target.querySelector<HTMLTextAreaElement>(".composer textarea")!;
@@ -52,6 +56,6 @@ describe("a row the user opened or closed, on the fake", () => {
     await shows("Sure! Here is a quick answer");
     await until(() => expect(views.chat?.run).toBe("idle"));
     flushSync();
-    expect(opened()).toEqual(["true", "true"]);
+    expect(opened()).toEqual(["true", "true", "true"]);
   });
 });

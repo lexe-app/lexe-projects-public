@@ -13,8 +13,11 @@ import {
   endsTurn,
   foldApprovals,
   foldRepeats,
+  foldSteps,
+  holders,
   type Line,
   type Stack,
+  type Steps,
   tryAgainFrom,
   versionPlace,
 } from "../lib/blocks";
@@ -46,6 +49,7 @@ import { exportChat } from "./export";
 import RenameField from "./RenameField.svelte";
 import { chatMarker } from "./run";
 import StackView from "./StackView.svelte";
+import StepsView from "./StepsView.svelte";
 import { switched } from "./switched";
 import VirtualList from "./VirtualList.svelte";
 import { openLiveView } from "./watch";
@@ -82,12 +86,13 @@ interface Status {
 
 /**
  * A row of the list: a block, at its index in the blocks, calls in a row
- * that did the same thing, what the agent is doing after them, or the cloud
- * home's verified line before them.
+ * that did the same thing, a finished turn's steps, what the agent is doing
+ * after them, or the cloud home's verified line before them.
  */
 type Row =
   | Line
   | Stack
+  | Steps
   | { key: "status"; status: Status }
   | { key: "verified"; check: HostCheckView };
 
@@ -209,8 +214,11 @@ const status = $derived.by((): Status | null => {
   return { label: chat.run === "tool" ? "Working" : "Thinking", since };
 });
 
+/** The blocks as rows: each alone, in a stack, or in a turn's steps. */
+const blockRows = $derived(foldSteps(foldRepeats(blocks), running));
+
 const rows = $derived.by((): Row[] => {
-  const rows: Row[] = foldRepeats(blocks);
+  const rows: Row[] = [...blockRows];
   if (check) rows.unshift({ key: "verified", check });
   if (status) rows.push({ key: "status", status });
   return rows;
@@ -312,17 +320,15 @@ $effect.pre(() => {
   switched.to = null;
 });
 
-// A jump to a block inside a stack goes to the stack, opened.
+// A jump to a block inside a stack or a turn's steps goes to the row that
+// holds it, opened, and to the stack inside, opened too.
 $effect.pre(() => {
   const to = jump;
   if (!to) return;
-  const stack = rows.find(
-    (row): row is Stack =>
-      "lines" in row && row.lines.some(({ block }) => block.key === to.key),
-  );
-  if (!stack) return;
-  expanded.set(stack.key, true);
-  jump = { ...to, key: stack.key };
+  const opened = holders(blockRows, to.key);
+  if (!opened.length) return;
+  for (const { key } of opened) expanded.set(key, true);
+  jump = { ...to, key: opened[0].key };
 });
 
 // After a switch of versions, the message they hang from shows at the top of
@@ -474,6 +480,8 @@ $effect.pre(() => {
               {@render line(row)}
             {:else if "lines" in row}
               <StackView stack={row} {line} />
+            {:else if "rows" in row}
+              <StepsView steps={row} {line} />
             {:else if "check" in row}
               <p class="verified-row"><VerifiedLine check={row.check} /></p>
             {:else}

@@ -7,6 +7,8 @@ import {
   endsTurn,
   foldApprovals,
   foldRepeats,
+  foldSteps,
+  holders,
   NO_BLOCKS,
   openChat,
   tryAgainFrom,
@@ -267,60 +269,60 @@ describe("foldApprovals", () => {
   });
 });
 
+type Call = Extract<Block["content"], { kind: "tool_call" }>;
+/** A call that added an event, or that `repeats` something else. */
+const call = (
+  key: string,
+  change: Partial<Call> = {},
+  repeats: string | null = "Added an event",
+): Block => ({
+  key,
+  at: 1,
+  content: {
+    kind: "tool_call",
+    node: key,
+    name: "create_event",
+    title: { action: "Added an event", detail: key },
+    repeats,
+    input: "{}",
+    status: "done",
+    exit_code: null,
+    working_since: null,
+    output: [],
+    watch: false,
+    branches: null,
+    ...change,
+  },
+});
+const thought = (key: string): Block => ({
+  key,
+  at: 1,
+  content: {
+    kind: "reasoning",
+    node: key,
+    markdown: [],
+    streaming: false,
+    branches: null,
+  },
+});
+const reply = (key: string): Block => ({
+  key,
+  at: 1,
+  content: {
+    kind: "assistant",
+    node: key,
+    markdown: [],
+    streaming: false,
+    model: "",
+    branches: null,
+  },
+});
+const effect = (key: string): Block => ({
+  key,
+  at: 1,
+  content: { kind: "effect", node: key, what: "Paid", detail: "{}" },
+});
 describe("foldRepeats", () => {
-  type Call = Extract<Block["content"], { kind: "tool_call" }>;
-  /** A call that added an event, or that `repeats` something else. */
-  const call = (
-    key: string,
-    change: Partial<Call> = {},
-    repeats: string | null = "Added an event",
-  ): Block => ({
-    key,
-    at: 1,
-    content: {
-      kind: "tool_call",
-      node: key,
-      name: "create_event",
-      title: { action: "Added an event", detail: key },
-      repeats,
-      input: "{}",
-      status: "done",
-      exit_code: null,
-      working_since: null,
-      output: [],
-      watch: false,
-      branches: null,
-      ...change,
-    },
-  });
-  const thought = (key: string): Block => ({
-    key,
-    at: 1,
-    content: {
-      kind: "reasoning",
-      node: key,
-      markdown: [],
-      streaming: false,
-      branches: null,
-    },
-  });
-  const reply = (key: string): Block => ({
-    key,
-    at: 1,
-    content: {
-      kind: "assistant",
-      node: key,
-      markdown: [],
-      streaming: false,
-      model: "",
-      branches: null,
-    },
-  });
-  const effect = (key: string): Block => ({
-    key,
-    at: 1,
-    content: { kind: "effect", node: key, what: "Paid", detail: "{}" },
-  });
   /** Each row of `items`: a line's key, or a stack's lines' keys. */
   const rows = (items: Block[]) =>
     foldRepeats(items).map((row) =>
@@ -392,5 +394,116 @@ describe("foldRepeats", () => {
     expect("lines" in stack && stack.lines.map((line) => line.at)).toEqual([
       1, 2, 3, 4,
     ]);
+  });
+});
+
+describe("foldSteps", () => {
+  const approval = (key: string, call: string): Block => ({
+    key,
+    at: 1,
+    content: {
+      kind: "approval",
+      call,
+      name: "send_email",
+      title: { action: "Sent an email", detail: null },
+      input: "{}",
+      why: null,
+      state: { kind: "asked", signed: false },
+    },
+  });
+  /** Each row of `items`, folded: a line's key, or a fold's or stack's. */
+  const rows = (items: Block[], running = false) =>
+    foldSteps(foldRepeats(items), running).map((row) =>
+      "block" in row ? row.block.key : row.key,
+    );
+
+  it("folds a finished turn's calls and thoughts above its reply", () => {
+    const turn = [user("u"), thought("t"), call("a", {}, null), reply("r")];
+    expect(rows(turn)).toEqual(["u", "t-steps", "r"]);
+    const [, steps] = foldSteps(foldRepeats(turn), false);
+    expect(steps).toMatchObject({ calls: 1, failed: 0 });
+    expect("rows" in steps && steps.rows).toEqual([
+      { block: turn[1], at: 1 },
+      { block: turn[2], at: 2 },
+    ]);
+  });
+
+  it("counts the calls in a stack, and those that failed", () => {
+    const failed = call("f", { status: "failed" }, null);
+    const items = [user("u"), call("a"), call("b"), call("c"), failed];
+    const [, steps] = foldSteps(foldRepeats([...items, reply("r")]), false);
+    expect(steps).toMatchObject({ key: "a-steps", calls: 4, failed: 1 });
+  });
+
+  it("keeps an earlier reply, an effect and a waiting call out", () => {
+    const items = [
+      user("u"),
+      reply("r1"),
+      call("a", {}, null),
+      effect("e"),
+      reply("r2"),
+      call("w", { status: "waiting" }, null),
+      approval("p", "w"),
+      call("b", {}, null),
+      reply("r3"),
+    ];
+    expect(rows(items)).toEqual([
+      "u",
+      "r1",
+      "e",
+      "r2",
+      "w",
+      "p",
+      "a-steps",
+      "r3",
+    ]);
+  });
+
+  it("leaves a turn whose reply hasn't come, or that only thought", () => {
+    const calls = [user("u"), reply("r"), call("a", {}, null)];
+    expect(rows(calls)).toEqual(["u", "r", "a"]);
+    const thinking = [user("u"), thought("t"), reply("r")];
+    expect(rows(thinking)).toEqual(["u", "t", "r"]);
+  });
+
+  it("leaves the last turn while it runs, and folds those before it", () => {
+    const turn = (n: string) => [
+      user(`u${n}`),
+      call(`a${n}`, {}, null),
+      reply(`r${n}`),
+    ];
+    const items = [...turn("1"), ...turn("2")];
+    expect(rows(items, true)).toEqual([
+      "u1",
+      "a1-steps",
+      "r1",
+      "u2",
+      "a2",
+      "r2",
+    ]);
+    expect(rows(items)).toEqual([
+      "u1",
+      "a1-steps",
+      "r1",
+      "u2",
+      "a2-steps",
+      "r2",
+    ]);
+  });
+
+  it("finds the rows that hold a block, outermost first", () => {
+    const items = [
+      user("u"),
+      call("a"),
+      call("b"),
+      call("c"),
+      thought("t"),
+      reply("r"),
+    ];
+    const folded = foldSteps(foldRepeats(items), false);
+    const keys = (key: string) => holders(folded, key).map((row) => row.key);
+    expect(keys("b")).toEqual(["a-steps", "a-stack"]);
+    expect(keys("t")).toEqual(["a-steps"]);
+    expect(keys("r")).toEqual([]);
   });
 });
