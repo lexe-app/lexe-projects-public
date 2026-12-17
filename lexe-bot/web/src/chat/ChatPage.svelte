@@ -1,5 +1,6 @@
 <script lang="ts">
 import { type Snippet, untrack } from "svelte";
+import { MediaQuery } from "svelte/reactivity";
 import type { HomeView, HostCheckView } from "../../wasm/lexe_bot_wasm.js";
 import { needsPlan, standing } from "../credits/out";
 import PlanWelcome from "../credits/PlanWelcome.svelte";
@@ -97,6 +98,12 @@ type Row =
   | { key: "verified"; check: HostCheckView };
 
 const rowKey = (row: Row) => ("block" in row ? row.block.key : row.key);
+
+/**
+ * A phone's width, where the header gives the title the room: the home moves
+ * into the chat's menu, and Browser and Desktop show as icons.
+ */
+const phone = new MediaQuery("max-width: 639px");
 
 const SUGGESTIONS = [
   "Help me understand my blood test results",
@@ -388,60 +395,74 @@ $effect.pre(() => {
     {#if chat && chatMarker(chat) === "you"}
       <span class="pill warn you">Waiting for you</span>
     {/if}
-    {#if home}
+    {#if home && !(chat && phone.current)}
       <span class="where" title="Where this chat runs">
         <Icon name={homeIcon(home)} size={14} />
         {home.name}
       </span>
     {/if}
-    {#if chat?.browser}
-      <button
-        type="button"
-        class="ghost sm"
-        aria-label="See the agent's browser"
-        onclick={() => openLiveView(chat.id, chat.home, false)}
-      >
-        <Icon name="eye" size={16} /> Browser
-      </button>
-    {/if}
-    {#if chat && home?.kind === "cloud"}
-      <button
-        type="button"
-        class="ghost sm"
-        onclick={(e) => void openDesktopView(home.id, e.currentTarget)}
-      >
-        <Icon name="monitor" size={16} /> Desktop
-      </button>
-    {/if}
-    {#if chat}
-      <Menu label="Chat actions">
+    <div class="actions">
+      {#if chat?.browser}
         <button
           type="button"
-          role="menuitem"
-          onclick={() => dispatch({ kind: "fork", chat: chat.id, node: null })}
+          class={["ghost sm", phone.current && "icon"]}
+          aria-label="See the agent's browser"
+          title={phone.current ? "Browser" : undefined}
+          onclick={() => openLiveView(chat.id, chat.home, false)}
         >
-          <Icon name="branch" size={16} /> New chat on this home
+          <Icon name="eye" size={16} />
+          {#if !phone.current}Browser{/if}
         </button>
-        {#if chat.held}
+      {/if}
+      {#if chat && home?.kind === "cloud"}
+        <button
+          type="button"
+          class={["ghost sm", phone.current && "icon"]}
+          aria-label="Desktop"
+          title={phone.current ? "Desktop" : undefined}
+          onclick={(e) => void openDesktopView(home.id, e.currentTarget)}
+        >
+          <Icon name="monitor" size={16} />
+          {#if !phone.current}Desktop{/if}
+        </button>
+      {/if}
+      {#if chat}
+        <Menu label="Chat actions">
+          {#if phone.current && home}
+            <p class="menu-where">
+              <Icon name={homeIcon(home)} size={16} /> Runs on {home.name}
+            </p>
+            <hr />
+          {/if}
           <button
             type="button"
             role="menuitem"
-            onclick={() => exportChat(chat.id)}
+            onclick={() =>
+              dispatch({ kind: "fork", chat: chat.id, node: null })}
           >
-            <Icon name="download" size={16} /> Export
+            <Icon name="branch" size={16} /> New chat on this home
           </button>
-        {/if}
-        <hr />
-        <button
-          type="button"
-          role="menuitem"
-          class="danger"
-          onclick={() => deleteChat(chat)}
-        >
-          <Icon name="trash" size={16} /> Delete
-        </button>
-      </Menu>
-    {/if}
+          {#if chat.held}
+            <button
+              type="button"
+              role="menuitem"
+              onclick={() => exportChat(chat.id)}
+            >
+              <Icon name="download" size={16} /> Export
+            </button>
+          {/if}
+          <hr />
+          <button
+            type="button"
+            role="menuitem"
+            class="danger"
+            onclick={() => deleteChat(chat)}
+          >
+            <Icon name="trash" size={16} /> Delete
+          </button>
+        </Menu>
+      {/if}
+    </div>
   </header>
 
   <div class="body">
@@ -661,7 +682,6 @@ $effect.pre(() => {
     flex: none;
     gap: var(--space-1);
     align-items: center;
-    margin-right: auto;
     padding: 0 var(--space-2);
     height: 1.5rem;
     border-radius: var(--radius-pill);
@@ -669,6 +689,25 @@ $effect.pre(() => {
     color: var(--text-muted);
     font-size: var(--fs-xs);
     font-weight: var(--fw-label);
+  }
+
+  .actions {
+    display: flex;
+    flex: none;
+    gap: var(--space-2);
+    align-items: center;
+    margin-left: auto;
+  }
+
+  /* The chat's home, atop its menu on a phone: a line, not an action. */
+  .menu-where {
+    display: flex;
+    gap: var(--space-2);
+    align-items: center;
+    height: 2.25rem;
+    padding: 0 var(--space-3);
+    color: var(--text-muted);
+    font-size: var(--fs-sm);
   }
 
   .body {
