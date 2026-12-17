@@ -34,8 +34,18 @@ export function signedIn(): boolean {
 /** A token is minted anew once it has less than this left, in seconds. */
 const TOKEN_MARGIN_SECS = 60;
 
+/** How long a refused sign-in stands for its key, in milliseconds. */
+const REFUSAL_MS = 30_000;
+
 /** The last token minted, and the key it was minted for. */
 let token: { userPk: string; auth: api.AuthResponse } | null = null;
+
+/**
+ * The last sign-in the site refused with a 4xx, the key it was for, and when.
+ * The site counts each sign-in against the address's limit, and a page that
+ * polls would otherwise ask again at every poll.
+ */
+let refused: { userPk: string; error: api.ApiError; at: number } | null = null;
 
 /** Loads this device's key and its account. */
 export async function loadSession(): Promise<void> {
@@ -71,13 +81,19 @@ export async function signUp(
   const key = deriveUserKey(rootSecret);
   saveRootSecret(rootSecret);
   session.key = key;
-  return api.signup(key, email);
+  try {
+    return await api.signup(key, email);
+  } finally {
+    // The 404 of the sign-in before, which the account now answers.
+    refused = null;
+  }
 }
 
 /** Forgets `R` on this device. Without a backup, the account is gone. */
 export function forget(): void {
   forgetRootSecret();
   token = null;
+  refused = null;
   session.key = null;
   session.account = null;
   session.deleted = false;
@@ -95,14 +111,32 @@ export async function bearer(): Promise<string> {
   return tokenFor(session.key);
 }
 
-/** The last token, unless it's for another key or expiring, else a new one. */
+/**
+ * The last token, unless it's for another key or expiring, else a new one.
+ * For `REFUSAL_MS` after the site refuses `key` a sign-in with a 4xx, its
+ * error, without asking again.
+ */
 async function tokenFor(key: UserKey): Promise<string> {
-  const now = Date.now() / 1000;
+  const now = Date.now();
   const fresh =
     token?.userPk === key.userPk &&
-    token.auth.expires_at - TOKEN_MARGIN_SECS > now;
-  if (!fresh) token = { userPk: key.userPk, auth: await api.auth(key) };
-  return token!.auth.token;
+    token.auth.expires_at - TOKEN_MARGIN_SECS > now / 1000;
+  if (fresh) return token!.auth.token;
+  if (refused?.userPk === key.userPk && now - refused.at < REFUSAL_MS) {
+    throw refused.error;
+  }
+
+  try {
+    token = { userPk: key.userPk, auth: await api.auth(key) };
+  } catch (e) {
+    // A failure to reach the site, or its 5xx, is asked again at once.
+    if (e instanceof api.ApiError && e.status < 500) {
+      refused = { userPk: key.userPk, error: e, at: Date.now() };
+    }
+    throw e;
+  }
+  refused = null;
+  return token.auth.token;
 }
 
 /** `key`'s account, or `null` if it has none. */
