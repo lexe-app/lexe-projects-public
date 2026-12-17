@@ -422,12 +422,15 @@ async fn an_erased_chats_turn_leaves_nothing_owed() {
     erase(&mut world);
     world.backend.release();
 
+    // The released reply lands only once the fake takes it, which may be
+    // after the turn ends.
     let home = world.home;
     world
-        .until("the turn to end", |model| {
+        .until("the turn to end and its reply to be owed", |model| {
             let pending = model.pending(&home).any(|p| p.re == new);
             let idle = running.home.lanes.lock().unwrap().is_empty();
-            (!pending && idle).then_some(())
+            let owed = !model.owed().is_empty();
+            (!pending && idle && owed).then_some(())
         })
         .await;
     erase(&mut world);
