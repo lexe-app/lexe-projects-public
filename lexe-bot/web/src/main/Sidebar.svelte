@@ -421,6 +421,12 @@ function wake(home: HomeView, button: HTMLElement) {
     letter-spacing: 0;
   }
 
+  /* With the foot, at the bottom, however few chats there are. */
+  #homes-label {
+    margin-top: auto;
+    padding-top: var(--space-5);
+  }
+
   ul {
     margin: 0;
     padding: 0;
@@ -744,7 +750,6 @@ function wake(home: HomeView, button: HTMLElement) {
     display: flex;
     flex-direction: column;
     gap: var(--space-2);
-    margin-top: auto;
     padding-top: var(--space-4);
   }
 
