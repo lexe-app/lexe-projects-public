@@ -23,12 +23,26 @@ const PREFACE: &str = "Skills are your own methods for tasks that need more \
 
 /// Every built-in skill, in the order the prompt lists them, which is
 /// that of [`lexe_bot_core::skills::NAMES`] too.
-static SKILLS: [Skill; 1] = [Skill {
-    name: "shopping",
-    when: "The user wants to find, compare or buy a product, asks whether \
-           a price is good, or wants an order followed.",
-    text: include_str!("skills/shopping.md"),
-}];
+static SKILLS: [Skill; 3] = [
+    Skill {
+        name: "shopping",
+        when: "The user wants to find, compare or buy a product, asks \
+               whether a price is good, or wants an order followed.",
+        text: include_str!("skills/shopping.md"),
+    },
+    Skill {
+        name: "booking",
+        when: "The user wants to find or book a table at a restaurant, or \
+               tickets for a film, a show or an event.",
+        text: include_str!("skills/booking.md"),
+    },
+    Skill {
+        name: "travel",
+        when: "The user wants to find, compare or book a flight or a place \
+               to stay, such as a hotel.",
+        text: include_str!("skills/travel.md"),
+    },
+];
 
 /// A built-in skill.
 struct Skill {

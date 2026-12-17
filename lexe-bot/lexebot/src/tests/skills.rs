@@ -57,6 +57,6 @@ async fn the_model_reads_a_skill_whole() {
     let file = fs::read_to_string(dir.join("src/skills/shopping.md"));
     let requests = endpoint.requests();
     assert_eq!(last(&requests[1]), file.unwrap());
-    let unknown = "No such skill. Yours are: shopping";
+    let unknown = "No such skill. Yours are: shopping, booking, travel";
     assert_eq!(last(&requests[2]), unknown);
 }

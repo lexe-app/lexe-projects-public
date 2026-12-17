@@ -28,7 +28,11 @@ async fn a_new_chat_lists_the_skills_and_a_cloud_home_its_computer() {
                   read_skill, and follow it where it differs from what you \
                   would have done.\n\n- shopping: The user wants to find, \
                   compare or buy a product, asks whether a price is good, \
-                  or wants an order followed.";
+                  or wants an order followed.\n- booking: The user wants to \
+                  find or book a table at a restaurant, or tickets for a \
+                  film, a show or an event.\n- travel: The user wants to \
+                  find, compare or book a flight or a place to stay, such \
+                  as a hotel.";
     let skills = format!("\n\n<skills>\n{skills}\n</skills>");
     let sleep = "Your computer sleeps a few minutes after your work ends \
                  and the user stops writing, and wakes when they write \
