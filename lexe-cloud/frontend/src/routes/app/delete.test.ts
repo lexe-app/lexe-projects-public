@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { deleteWarning } from "./delete";
+import { deleteWarning, dialogWarning } from "./delete";
 
 const DELETES =
   "This deletes your account and your desktop, with its disk and everything on it.";
@@ -18,4 +18,13 @@ test("says nothing of an asleep desktop", () => {
     `${DELETES} Your credit of $4.95 is lost. ${KEPT}`,
   );
   expect(deleteWarning(false, 0)).toBe(`${DELETES} ${KEPT}`);
+});
+
+test("keeps what it said at the press while the delete runs", () => {
+  const atPress = dialogWarning(null, true, 495);
+  expect(atPress).toBe(deleteWarning(true, 495));
+  // The delete puts the desktop to sleep, and the dashboard sees it.
+  expect(dialogWarning(atPress, false, 495)).toBe(atPress);
+  // Once the delete fails, the dialog says what is so.
+  expect(dialogWarning(null, false, 495)).toBe(deleteWarning(false, 495));
 });

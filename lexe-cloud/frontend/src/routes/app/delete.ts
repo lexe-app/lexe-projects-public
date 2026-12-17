@@ -16,3 +16,16 @@ export function deleteWarning(awake: boolean, balanceCents: number): string {
     .filter(Boolean)
     .join(" ");
 }
+
+/**
+ * What the dialog says: once Delete account is pressed, what it said then
+ * (`atPress`), as the delete puts an awake desktop to sleep while it runs;
+ * else `deleteWarning`'s.
+ */
+export function dialogWarning(
+  atPress: string | null,
+  awake: boolean,
+  balanceCents: number,
+): string {
+  return atPress ?? deleteWarning(awake, balanceCents);
+}
