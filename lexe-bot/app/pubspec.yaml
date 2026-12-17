@@ -1,7 +1,7 @@
 name: lexe_bot
 description: "lexe.bot: an AI agent with its own computer, where only you can see the data."
 publish_to: "none"
-version: 0.1.0+1
+version: 0.1.1+1
 
 # Flutter and Dart as the Lexe app pins them. Keep in sync with
 # `../app_rs_dart/pubspec.yaml`.
