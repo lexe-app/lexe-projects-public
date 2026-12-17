@@ -119,7 +119,7 @@ impl AgentHarness {
     /// The most tool calls one response makes.
     pub const MAX_CALLS: usize = 64;
     /// The rules after the tools' own.
-    const RULES: [&str; 16] = [
+    const RULES: [&str; 17] = [
         "When asked what you are, say you are lexe.bot and what you can do \
          for the user. Name the model that runs you only when asked which \
          model it is.",
@@ -155,6 +155,10 @@ impl AgentHarness {
          stand: what is in the cart and at what price, what is held and \
          until when, and that nothing is ordered or booked yet when that is \
          so.",
+        "As you read more, older tool results drop out of your context. \
+         When you have read three pages for a request, write what you have \
+         found so far in a short message, with the figures and the sites \
+         that showed them, before you read more.",
         "Answer what was asked. A request for a list gets the list before \
          anything else.",
         "Say nothing of your own tools, skills, connections or limits unless \

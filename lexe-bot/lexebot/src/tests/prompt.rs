@@ -97,10 +97,12 @@ async fn a_cloud_home_uses_its_browser_where_nothing_connects() {
 
 /// A cloud home's prompt says once to ask before any click that commits the
 /// user, also when the final total shows only after it; what the question
-/// shows for a booking; to let the user choose among options that differ;
-/// never to offer a sign-in as an answer; to press a test of whether it is
-/// human once at most, and say so; and to leave a site that blocks it. A
-/// machine home has no browser, so its prompt says none of it.
+/// shows for a booking; to let the user choose among options that differ,
+/// in a question of its own; to say what it has done before it hands over;
+/// never to offer a sign-in or a test of whether it is human as an answer;
+/// to press such a test once at most, and say so; and to leave a site that
+/// blocks it, naming only sites it tried. A machine home has no browser, so
+/// its prompt says none of it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_cloud_home_asks_before_a_click_that_commits() {
     let rules = [
@@ -114,14 +116,21 @@ async fn a_cloud_home_asks_before_a_click_that_commits() {
          Reserve button, ask before it with what the page shows so far and \
          say that fees may follow; then ask again on the final review page, \
          before the click that completes it.",
-        "Which showing, seats, fare or room to take is the user's choice when \
-         they didn't say and the options differ in what they get: show the \
-         options and ask before you pick one. Pick seats on a seat map only \
-         once the user has said which, since picking them often holds them.",
+        "Which product, showing, seats, fare or room to take is the user's \
+         choice when they didn't say and the options differ in what they \
+         get: show the options and ask before you pick one. Ask it as a \
+         question of its own, whose answers name the options alone, and ask \
+         about booking or buying in a later question, once they have chosen. \
+         Pick seats on a seat map only once the user has said which, since \
+         picking them often holds them.",
         "For a table, a room, a seat or a ticket, show what, where, the date \
          and time, for how many, the total with every fee and tax the page \
          shows, what is charged now, and the terms for cancelling.",
-        "Never offer a sign-in as one of a question's answers",
+        "Before you hand over, say in a message what you have done so far: \
+         what you put in a cart, which page is open, and any test you \
+         pressed.",
+        "Never offer a sign-in, or to work a test that asks whether you are \
+         human, as one of a question's answers",
         "Never press it a second time and never wait and try again: if the \
          test is still there after one press, hand it over, saying you \
          pressed it once, or use another site.",
@@ -129,7 +138,7 @@ async fn a_cloud_home_asks_before_a_click_that_commits() {
          page that refuses automated reading or Too Many Requests, don't go \
          back to it in this turn. Try at most two other sites for the same \
          thing. Then stop, and say what you found, which site showed each \
-         figure, and which sites blocked you.",
+         figure, and which sites blocked you, naming only sites you tried.",
     ];
     let (cloud, _) = first_system(HomeKind::Cloud).await;
     let (machine, _) = first_system(HomeKind::Machine).await;

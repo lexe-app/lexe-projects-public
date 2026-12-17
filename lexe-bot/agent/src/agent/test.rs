@@ -1775,6 +1775,10 @@ fn the_prompt_lists_the_tools_and_their_rules() {
          stand: what is in the cart and at what price, what is held and \
          until when, and that nothing is ordered or booked yet when that is \
          so.",
+        "As you read more, older tool results drop out of your context. \
+         When you have read three pages for a request, write what you have \
+         found so far in a short message, with the figures and the sites \
+         that showed them, before you read more.",
         "Your turn ends with ask_user, so say what you have to say in your \
          message before the call: what you did and found, the figures and \
          the links. The question itself is one or two short sentences. Ask \
