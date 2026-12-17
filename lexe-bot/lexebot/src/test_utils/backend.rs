@@ -1800,6 +1800,7 @@ async fn account(
         },
         homes: Vec::new(),
         wallet: None,
+        methods: Default::default(),
         connect: Vec::new(),
     })
     .into_response()

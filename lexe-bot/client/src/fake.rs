@@ -2689,6 +2689,7 @@ impl Ctx {
         let credits = (ended == ConnectState::Connected).then(|| {
             let mut world = self.lock();
             world.wallet = Some(WalletStatus {
+                id: 0,
                 kind,
                 name: name.to_owned(),
                 connected_at: self.platform.now_ms() / 1000,
@@ -2791,6 +2792,7 @@ impl Ctx {
                 plan: world.plan.clone(),
                 offer: world.offer.clone(),
                 wallet: world.wallet.clone(),
+                methods: Default::default(),
                 entries: world.history[start..end].to_vec(),
                 next: (end < len)
                     .then(|| format!("{}{end}", Self::PAGE_PREFIX)),
@@ -4913,6 +4915,8 @@ impl World {
                     resets_at: now / 1000 + Self::WEEK_SECS,
                 }),
                 comeback: None,
+                breaks_at: None,
+                due: None,
             }),
             wallet: None,
             wallet_end: None,
@@ -5245,6 +5249,7 @@ impl World {
     /// Connects a Lexe wallet a month before `now`, in unix milliseconds.
     fn connect_wallet(&mut self, now: u64) {
         self.wallet = Some(WalletStatus {
+            id: 0,
             kind: WalletKind::Lexe,
             name: "Lexe".to_owned(),
             connected_at: now / 1000 - Self::MONTH_SECS,
@@ -5612,6 +5617,7 @@ impl World {
             expires_at: (card || invoice).then_some(closes_at),
             period: None,
             failure: None,
+            wallet: None,
         })
     }
 
@@ -5686,6 +5692,8 @@ impl World {
                 resets_at: now + Self::WEEK_SECS,
             })),
             comeback: None,
+            breaks_at: None,
+            due: None,
         });
         if settled.periods > 0 {
             let period = Period { from, to };

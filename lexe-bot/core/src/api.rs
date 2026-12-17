@@ -81,8 +81,28 @@
 //! - `POST /v1/plan/checkout`, account: [`PlanCheckoutRequest`] → [`Payment`].
 //! - `POST /v1/plan/portal`, account: → [`PortalResponse`].
 //! - `PUT /v1/plan/renewal`, account: [`RenewalRequest`] → [`Renewal`].
+//! - `PUT /v1/plan/method`, account: [`PlanMethodRequest`] → [`PayMethods`].
+//! - `POST /v1/plan/retry`, account: → [`Payment`].
+//! - `POST /v1/card`, account: [`SaveCardRequest`] → [`Payment`].
 //! - `POST /v1/topups`, account: [`TopUpRequest`] → [`Payment`].
 //! - `GET /v1/payments/{id}`, account: → [`Payment`].
+//! - `POST /v1/wallets/lexe/start`, account: [`LexeStartRequest`] →
+//!   [`ConnectStarted`].
+//! - `POST /v1/wallets/nwc/start`, account: [`NwcStartRequest`] →
+//!   [`ConnectStarted`].
+//! - `POST /v1/wallets/nwc`, account: [`NwcPasteRequest`] → [`WalletStatus`].
+//! - `POST /v1/wallets/fake`, account, in dev: [`FakeWalletRequest`] →
+//!   [`WalletStatus`].
+//! - `DELETE /v1/wallets/{id}`, account: → [`Empty`].
+//! - `POST /v1/wallet/lexe/callback/{flow_id}`, public: a Lexe wallet's
+//!   LexeConnect answer → nothing.
+//! - `POST /v1/wallet/nwc/flows/{flow_id}/complete`, account:
+//!   [`NwcCompleteRequest`] → [`ConnectFlow`].
+//! - `GET /v1/wallet/flows/{flow_id}`, account: → [`ConnectFlow`].
+//! - `DELETE /v1/wallet`, `POST /v1/wallet/fake`, `POST /v1/wallet/lexe/start`,
+//!   `POST /v1/wallet/nwc` and `POST /v1/wallet/nwc/start`, account: as the
+//!   `/v1/wallets/...` routes, for clients before several wallets, on the
+//!   wallet that a request naming none means ([`CreditsResponse::wallet`]).
 //! - `POST /v1/stripe/webhook`, signed by Stripe: an event → nothing.
 //! - `POST /v1/postmark/webhook`, Postmark's, by HTTP Basic auth: a notice →
 //!   nothing.
@@ -520,8 +540,11 @@ pub struct Account {
     pub plan: Option<PlanStatus>,
     pub offer: Offer,
     pub homes: Vec<HomeStatus>,
-    /// Its connected wallet, if any.
+    /// As [`CreditsResponse::wallet`].
     pub wallet: Option<WalletStatus>,
+    /// As [`CreditsResponse::methods`].
+    #[serde(default)]
+    pub methods: PayMethods,
     /// The providers the backend connects the user's mail and calendar at,
     /// by name: those [`HomeStartResponse::connect`] gives clients for.
     /// Empty from an older server.
@@ -790,8 +813,14 @@ pub struct CreditsResponse {
     /// Its monthly plan, if it has one.
     pub plan: Option<PlanStatus>,
     pub offer: Offer,
-    /// Its connected wallet, if any.
+    /// The wallet that a request naming none means, if it has one: the
+    /// plan's pick if a wallet, else the top-ups' pick if a wallet, else
+    /// its oldest. A client before several wallets knows only this one.
     pub wallet: Option<WalletStatus>,
+    /// Its card, its wallets, and which pays for what. None of them from an
+    /// older server.
+    #[serde(default)]
+    pub methods: PayMethods,
     /// Newest first.
     pub entries: Vec<CreditEntry>,
     /// The next page's `before`, or `None` if this page is the last.
@@ -805,26 +834,81 @@ pub struct PlanStatus {
     pub name: String,
     /// When the months paid for end, in unix seconds.
     pub paid_until: u64,
-    /// Whether a payment for the next month is due then. If not, it lapses
-    /// then. A card saved while active renews it, but not a subscription set
-    /// to cancel.
+    /// Whether its renewal is on, which is the user's to switch: a payment
+    /// for the next month is due then, by the method picked for the plan
+    /// ([`PayMethods::plan`]), and if it fails the plan is due
+    /// ([`Self::due`]) rather than ended. On from a checkout that pays for
+    /// the plan; off once the user stops it, removes the method picked for
+    /// the plan, or cancels its subscription at Stripe. A failed payment
+    /// leaves it on. False once the chain is broken.
     pub renews: bool,
-    /// What pays for the next month while it renews: `card`, by the
-    /// subscription lexe.bot makes as the last month paid for starts, or
-    /// `wallet`, the connected wallet's, which lexe.bot charges at
-    /// `paid_until`.
+    /// What pays for the next month while it renews, the plan's pick:
+    /// `card`, by the subscription lexe.bot makes as the last month paid
+    /// for starts, or `wallet`, which lexe.bot charges at `paid_until`.
     pub renews_by: Option<PayMethod>,
     pub state: PlanState,
     /// How the last month was paid for.
     pub method: PayMethod,
-    /// Whether a card is saved for the plan, by a checkout or as its
-    /// subscription's, which the user then manages at Stripe. It renews the
-    /// plan, as `renews` says, until its subscription is set to cancel.
+    /// Whether the card is the plan's pick, and saved: the user manages it
+    /// at Stripe.
     pub card_saved: bool,
     /// While active, this week's allowance.
     pub allowance: Option<Allowance>,
     /// While lapsed, what coming back costs.
     pub comeback: Option<Comeback>,
+    /// When the chain breaks, or broke, in unix seconds: 45 days after
+    /// `paid_until`. From then the next payment starts a new chain, owing
+    /// nothing for the gap. `None` from an older server.
+    #[serde(default)]
+    pub breaks_at: Option<u64>,
+    /// From `paid_until` on, while it renews: what is owed, and how the
+    /// last try to pay it went. `None` from an older server.
+    #[serde(default)]
+    pub due: Option<PlanDue>,
+}
+
+/// What a plan whose renewal is on owes once its months end, until it is
+/// paid or its chain breaks.
+///
+/// `POST /v1/plan/retry` tries at once to pay it, by the method picked for
+/// the plan, and answers with the payment: by a wallet, its charge, as a
+/// checkout's; by card, with a subscription whose invoices are open,
+/// Stripe's charge of the card, paid or failed; else a card's Checkout
+/// page. 400 unless the plan is due.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct PlanDue {
+    /// How many months are owed now: each from `paid_until` through the
+    /// current one.
+    pub periods: u32,
+    /// What they cost, in USD cents.
+    pub cents: i64,
+    /// When they end once paid, in unix seconds.
+    pub paid_until: u64,
+    /// Until when the account may spend while the plan is due, in unix
+    /// seconds: a day after [`PlanStatus::paid_until`]. After it, the plan
+    /// is lapsed (paused) until paid.
+    pub grace_until: u64,
+    /// The last try to pay, if it failed. `None` before the first try, or
+    /// while it is under way.
+    pub failure: Option<PlanFailure>,
+}
+
+/// A failed try to pay for a plan that is due.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct PlanFailure {
+    /// When it failed, in unix seconds.
+    pub at: u64,
+    /// What was charged: `card` or `wallet`.
+    pub method: PayMethod,
+    /// The wallet's name, for `wallet`, as it was then.
+    pub wallet: Option<String>,
+    /// What it tried to charge, in USD cents.
+    pub cents: i64,
+    /// Why, as the wallet, Stripe or our node said, if any of them did.
+    pub why: Option<String>,
+    /// When it is tried again by itself, in unix seconds; `None` if it
+    /// isn't. `POST /v1/plan/retry` tries at once.
+    pub next_attempt_at: Option<u64>,
 }
 
 /// An active plan's weekly allowance, which charges draw on before the
@@ -918,7 +1002,7 @@ pub enum PayMethod {
     Dev,
     /// A Lightning invoice the user pays from any wallet: top-ups only.
     Invoice,
-    /// From the account's connected wallet, over Lightning.
+    /// From one of the account's connected wallets, over Lightning.
     Wallet,
     /// A method this version doesn't know.
     #[serde(other)]
@@ -954,21 +1038,73 @@ pub enum PaymentState {
 
 /// `POST /v1/plan/checkout`: pays for the plan: each month from the end of
 /// those paid for through the current one, or a month from now without a
-/// plan or once its chain is broken; then `method` renews the plan. Until
-/// the months paid for end, it pays nothing now: a card is saved for its
-/// subscription, or the wallet is charged at `paid_until`. While a payment
-/// for the plan is pending, it answers with that one, but for a card's
-/// while the wallet is asked, which then expires. 409 `CardSubscription`
-/// while a card subscription renews the active plan and a card is asked;
-/// 409 `PaymentPending`, naming the payment, while the wallet's payment is
-/// pending and a card is asked, or a top-up's charge and the wallet is
-/// asked. A charge of the wallet answers within about 20 seconds, with the
-/// payment paid or failed if the wallet answered by then, else pending:
-/// read it at `GET /v1/payments/{id}`.
+/// plan or once its chain is broken. Once paid, `method` is the plan's pick
+/// and its renewal is on. Until the months paid for end, it pays nothing
+/// now: a card is saved for its subscription, or the wallet is charged at
+/// `paid_until`. A checkout by wallet ends a card's subscription first.
+///
+/// An account has one pending payment for the plan at most. A card's page
+/// that pays the same, to the same end, is answered again; one that
+/// doesn't is given up for the new one, as it is when a wallet is asked. A
+/// wallet's charge is answered again if the same wallet is asked.
+///
+/// 404 for a `wallet` that isn't the account's. 409 `CardSubscription`
+/// while a card subscription renews the plan and a card is asked, until its
+/// months ended and Stripe failed to charge it; from then, the checkout
+/// ends the subscription first. 409 `PaymentPending`, naming the payment,
+/// while a wallet's payment for the plan is pending and a card or another
+/// wallet is asked, or a top-up's charge of the wallet asked. A charge of a
+/// wallet answers within about 20 seconds, with the payment paid or failed
+/// if the wallet answered by then, else pending: read it at
+/// `GET /v1/payments/{id}`.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct PlanCheckoutRequest {
     /// `card` or `wallet`.
     pub method: PayMethod,
+    /// For `wallet`: which, by [`WalletStatus::id`]; if `None`, the wallet
+    /// that a request naming none means ([`CreditsResponse::wallet`]). The
+    /// other methods ignore it.
+    #[serde(default)]
+    pub wallet: Option<i64>,
+}
+
+/// `PUT /v1/plan/method`: picks what pays for the plan from its next month
+/// on, charging nothing now. Answers with the account's [`PayMethods`].
+/// 400 unless the plan is active and its months haven't ended (a checkout
+/// pays what is due), or, saying why, for a method that can't pay, as a
+/// card the account hasn't saved (`POST /v1/card` saves one for the plan).
+/// 404 for a `wallet` that isn't the account's. 409 `PaymentPending`,
+/// naming the payment, while a wallet's payment for the plan is pending.
+/// Moving off the card ends its subscription. The renewal stays as it was,
+/// but goes on where nothing paid for the plan before: nothing was picked,
+/// or its last month was free ([`PlanStatus::method`] `comp`), even if the
+/// method is picked already.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct PlanMethodRequest {
+    /// `card` or `wallet`.
+    pub method: PayMethod,
+    /// For `wallet`: which, by [`WalletStatus::id`]; if `None`, the wallet
+    /// that a request naming none means ([`CreditsResponse::wallet`]).
+    #[serde(default)]
+    pub wallet: Option<i64>,
+}
+
+/// `POST /v1/card`: a Checkout page that saves a card, charging nothing,
+/// answered with its payment of 0 months. 400 if the account has a card,
+/// which its user manages at Stripe (`POST /v1/plan/portal`). A pending
+/// card page for the plan is given up for it; 409 `PaymentPending`,
+/// naming the payment, while a wallet's is pending. The card, once saved,
+/// pays for nothing until picked, unless the account had no method, so
+/// that it pays for both the plan and top-ups.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SaveCardRequest {
+    /// Whether the card, once saved, is the plan's pick, as
+    /// `PUT /v1/plan/method` would make it then, turning the renewal on
+    /// where nothing paid for the plan before, even if the plan's months
+    /// have ended by then: it charges nothing by itself. 400 at the start
+    /// unless the plan is active and its months haven't ended.
+    #[serde(default)]
+    pub for_plan: bool,
 }
 
 /// `POST /v1/plan/portal`: where the account's user manages its card and
@@ -978,12 +1114,14 @@ pub struct PortalResponse {
     pub url: String,
 }
 
-/// `PUT /v1/plan/renewal`: stops or resumes the plan's renewal. A card's
-/// subscription is set to end with its period, or not, and a card saved for
-/// a subscription not yet made is dropped. The wallet stops renewing the
-/// plan, staying connected, or renews it again. Resuming is 409
-/// `NothingToResume` unless the plan is active and a card or a connected
-/// wallet can renew it, so that a checkout is the way then.
+/// `PUT /v1/plan/renewal`: turns the plan's renewal ([`PlanStatus::renews`])
+/// off or on, leaving the methods and their picks as they are. Off: a
+/// card's subscription is set to end with its period, or once the months
+/// paid for ended, ends now, collecting nothing more; a wallet's charge for
+/// the plan still in flight no longer turns it on. On: a card's
+/// subscription is set not to end. Turning it on is 409 `NothingToResume`
+/// unless the plan is active and the method picked for it can pay, so
+/// that a checkout is the way then.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct RenewalRequest {
     pub renews: bool,
@@ -991,7 +1129,8 @@ pub struct RenewalRequest {
 
 /// `POST /v1/topups`: buys credit, which never expires, and is spent once
 /// the week's allowance is. 400 unless the plan is active, and `cents` is
-/// within [`Offer`]'s bounds. An `invoice` of the same amount with 2
+/// within [`Offer`]'s bounds. Once paid, its method is the top-ups' pick
+/// ([`PayMethods::topup`]). An `invoice` of the same amount with 2
 /// minutes left is returned again; 409 `InvoicesUnpaid` with 3 unpaid. 409
 /// `PaymentPending`, naming the payment, while the wallet's last charge is
 /// in flight. A charge of the `wallet` answers within about 20 seconds,
@@ -1009,6 +1148,11 @@ pub struct TopUpRequest {
     /// other `cents`, 400. The other methods ignore it.
     #[serde(default)]
     pub idempotency_key: Option<String>,
+    /// For `wallet`: which, by [`WalletStatus::id`]; if `None`, the wallet
+    /// that a request naming none means ([`CreditsResponse::wallet`]). 404
+    /// for one that isn't the account's. The other methods ignore it.
+    #[serde(default)]
+    pub wallet: Option<i64>,
 }
 
 /// A payment, and while it is pending, where to pay it.
@@ -1037,6 +1181,10 @@ pub struct Payment {
     pub period: Option<Period>,
     /// Once failed: why, as the wallet or our node said.
     pub failure: Option<String>,
+    /// For `wallet`: the name of the wallet it charges, while that is
+    /// connected.
+    #[serde(default)]
+    pub wallet: Option<String>,
 }
 
 /// Months of a plan, from one end of its chain to a later one, in unix
@@ -1093,12 +1241,53 @@ pub enum CreditKind {
     Unknown,
 }
 
+// --- Payment methods --- //
+
+/// What an account pays with: a card, saved at Stripe, and up to 10
+/// wallets; and which of them pays for the plan, and which for top-ups.
+/// The first method added is picked for both; one added later pays for
+/// nothing until it is picked. Nothing is charged to a method that isn't
+/// picked for what it pays.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct PayMethods {
+    pub card: Option<CardStatus>,
+    /// Oldest first.
+    pub wallets: Vec<WalletStatus>,
+    /// What pays for the plan: the card or a wallet.
+    pub plan: Option<MethodPick>,
+    /// What pays for top-ups: the card, a wallet or an invoice.
+    pub topup: Option<MethodPick>,
+}
+
+/// The account's saved card, as Stripe last had it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct CardStatus {
+    /// Stripe's brand, as `visa` or `mastercard`, or `link` for a Link
+    /// payment method; `None` until read from Stripe.
+    pub brand: Option<String>,
+    /// The card number's last 4 digits; `None` for Link, and until read.
+    pub last4: Option<String>,
+}
+
+/// A method picked to pay for something.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+pub struct MethodPick {
+    /// `card`, `wallet`, or for top-ups, `invoice`.
+    pub method: PayMethod,
+    /// For `wallet`: which, by [`WalletStatus::id`].
+    pub wallet: Option<i64>,
+}
+
 // --- Wallet --- //
 
-/// The account's connected wallet, which pays for the plan and top-ups over
-/// Lightning. An account has one at most: connecting another replaces it.
+/// A connected wallet, which pays over Lightning for what it is picked for
+/// ([`PayMethods`]).
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct WalletStatus {
+    /// Its id, never reused, by which requests name it. 0 from an older
+    /// server.
+    #[serde(default)]
+    pub id: i64,
     pub kind: WalletKind,
     pub name: String,
     /// In unix seconds.
@@ -1147,8 +1336,12 @@ pub enum WalletKind {
     Unknown,
 }
 
-/// `POST /v1/wallet/lexe/start` and `POST /v1/wallet/nwc/start`: a flow
+/// `POST /v1/wallets/lexe/start` and `POST /v1/wallets/nwc/start`: a flow
 /// that connects a wallet once its user approves there, within 10 minutes.
+/// A wallet whose credential the account has already is that wallet,
+/// connected again; any other is a new wallet. An account's wallets have
+/// different names: a second "Alby Hub" is "Alby Hub 2". 400 for an
+/// eleventh wallet, at the start and once approved.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ConnectStarted {
     pub flow_id: String,
@@ -1158,10 +1351,24 @@ pub struct ConnectStarted {
     pub link: String,
 }
 
-/// `POST /v1/wallet/nwc/start`.
+/// `POST /v1/wallets/lexe/start`.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct LexeStartRequest {
+    /// As [`NwcStartRequest::replaces`].
+    #[serde(default)]
+    pub replaces: Option<i64>,
+}
+
+/// `POST /v1/wallets/nwc/start`.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct NwcStartRequest {
     pub wallet: NwcWallet,
+    /// The wallet, by [`WalletStatus::id`], to connect again: the new
+    /// connection takes its place, its id and its picks. 404 if it isn't
+    /// the account's. If it is gone by the time the user approves, the
+    /// connection is a new wallet.
+    #[serde(default)]
+    pub replaces: Option<i64>,
 }
 
 /// The NWC wallet the user picked. Alby Hub and Coinos approve on their
@@ -1190,14 +1397,18 @@ pub struct NwcCompleteRequest {
     pub wallet_pubkey: String,
 }
 
-/// `POST /v1/wallet/nwc`: connects the wallet whose connection string the
-/// user pasted. Answers with its [`WalletStatus`].
+/// `POST /v1/wallets/nwc`: connects the wallet whose connection string the
+/// user pasted, as [`ConnectStarted`] says. Answers with its
+/// [`WalletStatus`].
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct NwcPasteRequest {
     /// `nostr+walletconnect://...`. Secret.
     pub uri: String,
     /// Where the string came from, which names the wallet.
     pub wallet: Option<NwcWallet>,
+    /// As [`NwcStartRequest::replaces`].
+    #[serde(default)]
+    pub replaces: Option<i64>,
 }
 
 /// `GET /v1/wallet/flows/{flow_id}`: where a flow that connects a wallet
@@ -1223,14 +1434,17 @@ pub enum ConnectState {
     Unknown,
 }
 
-/// `POST /v1/wallet/fake`: in dev, which fakes money, connects a made-up
-/// wallet. Answers with its [`WalletStatus`].
+/// `POST /v1/wallets/fake`: in dev, which fakes money, connects a made-up
+/// wallet, as [`ConnectStarted`] says. Answers with its [`WalletStatus`].
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct FakeWalletRequest {
     /// Its name, whose start says how it pays: `empty...` refuses, as an
     /// empty wallet does, `revoked...` as a revoked connection does, and any
-    /// other pays.
+    /// other pays. The same name is the same wallet, connected again.
     pub name: String,
+    /// As [`NwcStartRequest::replaces`].
+    #[serde(default)]
+    pub replaces: Option<i64>,
 }
 
 // --- Log --- //
@@ -1954,7 +2168,11 @@ pub struct AccountDetail {
     /// As [`CreditsResponse::spendable_micro`].
     pub spendable_micro: i64,
     pub plan: Option<PlanDetail>,
+    /// As [`CreditsResponse::wallet`].
     pub wallet: Option<WalletStatus>,
+    /// As [`CreditsResponse::methods`].
+    #[serde(default)]
+    pub methods: PayMethods,
     pub router_hold: RouterHold,
     /// Until when the backend reads its hold back from lexerouter, after a
     /// call whose outcome it never learned.
@@ -3212,7 +3430,7 @@ pub enum BotErrorKind {
     /// The plan has a card subscription, so it can't be paid for or comped
     /// another way until that ends.
     CardSubscription = 114,
-    /// A charge of the wallet is in flight, which [`ErrorData::payment_id`]
+    /// A charge of a wallet is in flight, which [`ErrorData::payment_id`]
     /// names: wait until it is paid or fails.
     PaymentPending = 115,
     /// The cloud home has no desktop, as its last was deleted:
@@ -3252,8 +3470,9 @@ pub enum BotErrorKind {
     /// The mailed link is unknown, expired or used. The page says so, and
     /// that the sign-in page can mail another.
     LinkGone = 125,
-    /// Nothing can renew the plan: it isn't active, or neither a card nor a
-    /// connected wallet can pay for it. A checkout pays, or saves a card.
+    /// Nothing can renew the plan: it isn't active, or nothing is picked to
+    /// pay for it, or what is picked can't pay. A checkout pays, or saves a
+    /// card.
     NothingToResume = 126,
     /// A sign-up needs no invite, so there is no waiting list: sign up.
     SignupOpen = 127,
@@ -3398,6 +3617,7 @@ impl fmt::Debug for NwcPasteRequest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("NwcPasteRequest")
             .field("wallet", &self.wallet)
+            .field("replaces", &self.replaces)
             .finish_non_exhaustive()
     }
 }
@@ -4062,6 +4282,7 @@ mod test {
             "offer": offer_json(),
             "homes": [home_json.clone()],
             "wallet": null,
+            "methods": { "card": null, "wallets": [], "plan": null, "topup": null },
             "connect": ["google", "microsoft"],
         });
         assert_round_trips(
@@ -4076,6 +4297,7 @@ mod test {
                 offer: offer(),
                 homes: vec![home.clone()],
                 wallet: None,
+                methods: PayMethods::default(),
                 connect: vec![
                     ConnectionProvider::Google,
                     ConnectionProvider::Microsoft,
@@ -4084,14 +4306,17 @@ mod test {
             account_json.clone(),
         );
         // An older server's account, without `email_refused`,
-        // `no_recovery_code` or `connect`.
+        // `no_recovery_code`, `methods` or `connect`.
         let mut older = account_json;
-        for field in ["email_refused", "no_recovery_code", "connect"] {
+        let fields =
+            ["email_refused", "no_recovery_code", "methods", "connect"];
+        for field in fields {
             older.as_object_mut().unwrap().remove(field);
         }
         let older = serde_json::from_value::<Account>(older).unwrap();
         assert!(!older.email_refused);
         assert!(!older.no_recovery_code);
+        assert_eq!(older.methods, PayMethods::default());
         assert_eq!(older.connect, []);
         assert_round_trips(
             &HomesResponse { homes: vec![home] },
@@ -5090,6 +5315,29 @@ mod test {
 
     #[test]
     fn credits_json_snapshots() {
+        let wallet = WalletStatus {
+            id: 3,
+            kind: WalletKind::Lexe,
+            name: "Lexe".to_owned(),
+            connected_at: NOW - 86_400,
+            expires_at: None,
+            standing: WalletStanding::Retrying {
+                problem: "Wallet is empty".to_owned(),
+                next_attempt_at: NOW + 3_600,
+            },
+        };
+        let wallet_json = json!({
+            "id": 3,
+            "kind": "lexe",
+            "name": "Lexe",
+            "connected_at": NOW - 86_400,
+            "expires_at": null,
+            "standing": {
+                "state": "retrying",
+                "problem": "Wallet is empty",
+                "next_attempt_at": NOW + 3_600,
+            },
+        });
         let credits = CreditsResponse {
             balance_micro: 4_990_000,
             spendable_micro: 8_990_000,
@@ -5107,18 +5355,39 @@ mod test {
                     resets_at: NOW - 3_600,
                 }),
                 comeback: None,
+                breaks_at: Some(NOW + 3_888_000),
+                due: Some(PlanDue {
+                    periods: 1,
+                    cents: 2_500,
+                    paid_until: NOW + 2_592_000,
+                    grace_until: NOW + 86_400,
+                    failure: Some(PlanFailure {
+                        at: NOW - 60,
+                        method: PayMethod::Wallet,
+                        wallet: Some("Lexe".to_owned()),
+                        cents: 2_500,
+                        why: Some("Wallet is empty".to_owned()),
+                        next_attempt_at: Some(NOW + 3_600),
+                    }),
+                }),
             }),
             offer: offer(),
-            wallet: Some(WalletStatus {
-                kind: WalletKind::Lexe,
-                name: "Lexe".to_owned(),
-                connected_at: NOW - 86_400,
-                expires_at: None,
-                standing: WalletStanding::Retrying {
-                    problem: "Wallet is empty".to_owned(),
-                    next_attempt_at: NOW + 3_600,
-                },
-            }),
+            wallet: Some(wallet.clone()),
+            methods: PayMethods {
+                card: Some(CardStatus {
+                    brand: Some("visa".to_owned()),
+                    last4: Some("4242".to_owned()),
+                }),
+                wallets: vec![wallet],
+                plan: Some(MethodPick {
+                    method: PayMethod::Wallet,
+                    wallet: Some(3),
+                }),
+                topup: Some(MethodPick {
+                    method: PayMethod::Invoice,
+                    wallet: None,
+                }),
+            },
             entries: vec![
                 CreditEntry {
                     kind: CreditKind::Models,
@@ -5163,18 +5432,29 @@ mod test {
                         "resets_at": NOW - 3_600,
                     },
                     "comeback": null,
+                    "breaks_at": NOW + 3_888_000,
+                    "due": {
+                        "periods": 1,
+                        "cents": 2_500,
+                        "paid_until": NOW + 2_592_000,
+                        "grace_until": NOW + 86_400,
+                        "failure": {
+                            "at": NOW - 60,
+                            "method": "wallet",
+                            "wallet": "Lexe",
+                            "cents": 2_500,
+                            "why": "Wallet is empty",
+                            "next_attempt_at": NOW + 3_600,
+                        },
+                    },
                 },
                 "offer": offer_json(),
-                "wallet": {
-                    "kind": "lexe",
-                    "name": "Lexe",
-                    "connected_at": NOW - 86_400,
-                    "expires_at": null,
-                    "standing": {
-                        "state": "retrying",
-                        "problem": "Wallet is empty",
-                        "next_attempt_at": NOW + 3_600,
-                    },
+                "wallet": wallet_json.clone(),
+                "methods": {
+                    "card": { "brand": "visa", "last4": "4242" },
+                    "wallets": [wallet_json],
+                    "plan": { "method": "wallet", "wallet": 3 },
+                    "topup": { "method": "invoice", "wallet": null },
                 },
                 "entries": [
                     {
@@ -5199,6 +5479,19 @@ mod test {
                 "next": "cursor",
             }),
         );
+        // An older server's credits, without a plan's `breaks_at` and
+        // `due`, a wallet's `id`, or `methods`.
+        let mut older = serde_json::to_value(&credits).unwrap();
+        let plan = older["plan"].as_object_mut().unwrap();
+        plan.remove("breaks_at");
+        plan.remove("due");
+        older["wallet"].as_object_mut().unwrap().remove("id");
+        older.as_object_mut().unwrap().remove("methods");
+        let older = serde_json::from_value::<CreditsResponse>(older).unwrap();
+        let plan = older.plan.unwrap();
+        assert_eq!((plan.breaks_at, plan.due), (None, None));
+        assert_eq!(older.wallet.unwrap().id, 0);
+        assert_eq!(older.methods, PayMethods::default());
         let revoked = WalletStanding::Revoked {
             problem: "Revoked".to_owned(),
         };
@@ -5216,9 +5509,36 @@ mod test {
         assert_eq!(later, WalletStanding::Unknown);
         assert_round_trips(
             &PlanCheckoutRequest {
-                method: PayMethod::Card,
+                method: PayMethod::Wallet,
+                wallet: Some(3),
             },
-            json!({ "method": "card" }),
+            json!({ "method": "wallet", "wallet": 3 }),
+        );
+        // An older client's, naming no wallet.
+        assert_eq!(
+            serde_json::from_value::<PlanCheckoutRequest>(
+                json!({ "method": "card" })
+            )
+            .unwrap(),
+            PlanCheckoutRequest {
+                method: PayMethod::Card,
+                wallet: None,
+            }
+        );
+        assert_round_trips(
+            &PlanMethodRequest {
+                method: PayMethod::Wallet,
+                wallet: Some(3),
+            },
+            json!({ "method": "wallet", "wallet": 3 }),
+        );
+        assert_round_trips(
+            &SaveCardRequest { for_plan: true },
+            json!({ "for_plan": true }),
+        );
+        assert_eq!(
+            serde_json::from_value::<SaveCardRequest>(json!({})).unwrap(),
+            SaveCardRequest { for_plan: false }
         );
         let url = "https://checkout.stripe.com/c/pay/cs_test_a1";
         assert_round_trips(
@@ -5235,6 +5555,7 @@ mod test {
                 expires_at: Some(NOW + 3_600),
                 period: None,
                 failure: None,
+                wallet: None,
             },
             json!({
                 "id": 7,
@@ -5249,13 +5570,14 @@ mod test {
                 "expires_at": NOW + 3_600,
                 "period": null,
                 "failure": null,
+                "wallet": null,
             }),
         );
         assert_round_trips(
             &Payment {
                 id: 8,
                 purpose: PaymentPurpose::TopUp,
-                method: PayMethod::Invoice,
+                method: PayMethod::Wallet,
                 state: PaymentState::Failed,
                 periods: 0,
                 cents: 2_500,
@@ -5265,11 +5587,12 @@ mod test {
                 expires_at: None,
                 period: None,
                 failure: Some("Wallet is empty".to_owned()),
+                wallet: Some("Lexe".to_owned()),
             },
             json!({
                 "id": 8,
                 "purpose": "top_up",
-                "method": "invoice",
+                "method": "wallet",
                 "state": "failed",
                 "periods": 0,
                 "cents": 2_500,
@@ -5279,18 +5602,38 @@ mod test {
                 "expires_at": null,
                 "period": null,
                 "failure": "Wallet is empty",
+                "wallet": "Lexe",
             }),
         );
+        // An older server's payment, naming no wallet.
+        let older = json!({
+            "id": 8,
+            "purpose": "top_up",
+            "method": "invoice",
+            "state": "pending",
+            "periods": 0,
+            "cents": 2_500,
+            "sats": 25_000,
+            "checkout_url": null,
+            "invoice": "lnbc1",
+            "expires_at": NOW + 3_600,
+            "period": null,
+            "failure": null,
+        });
+        let older = serde_json::from_value::<Payment>(older).unwrap();
+        assert_eq!(older.wallet, None);
         assert_round_trips(
             &TopUpRequest {
                 cents: 2_500,
                 method: PayMethod::Wallet,
                 idempotency_key: Some("topup-7f3a9c1e".to_owned()),
+                wallet: Some(3),
             },
             json!({
                 "cents": 2_500,
                 "method": "wallet",
                 "idempotency_key": "topup-7f3a9c1e",
+                "wallet": 3,
             }),
         );
         let unkeyed = json!({ "cents": 2_500, "method": "card" });
@@ -5300,6 +5643,7 @@ mod test {
                 cents: 2_500,
                 method: PayMethod::Card,
                 idempotency_key: None,
+                wallet: None,
             }
         );
         assert_round_trips(
@@ -5348,9 +5692,20 @@ mod test {
         assert_round_trips(
             &NwcStartRequest {
                 wallet: NwcWallet::AlbyGo,
+                replaces: Some(3),
             },
-            json!({ "wallet": "alby_go" }),
+            json!({ "wallet": "alby_go", "replaces": 3 }),
         );
+        // An older client's, which replaces nothing it names.
+        let older = json!({ "wallet": "alby_go" });
+        let older = serde_json::from_value::<NwcStartRequest>(older).unwrap();
+        assert_eq!(older.replaces, None);
+        assert_round_trips(
+            &LexeStartRequest { replaces: None },
+            json!({ "replaces": null }),
+        );
+        let new = serde_json::from_value::<LexeStartRequest>(json!({}));
+        assert_eq!(new.unwrap(), LexeStartRequest::default());
         assert_round_trips(
             &NwcCompleteRequest {
                 relay_url: "wss://relay.coinos.io".to_owned(),
@@ -5367,8 +5722,14 @@ mod test {
         let paste = NwcPasteRequest {
             uri: uri.to_owned(),
             wallet: Some(NwcWallet::Coinos),
+            replaces: None,
         };
-        assert_round_trips(&paste, json!({ "uri": uri, "wallet": "coinos" }));
+        let paste_json = json!({ "uri": uri, "wallet": "coinos" });
+        let older = serde_json::from_value::<NwcPasteRequest>(paste_json);
+        assert!(older.unwrap() == paste);
+        let paste_json =
+            json!({ "uri": uri, "wallet": "coinos", "replaces": null });
+        assert_round_trips(&paste, paste_json);
         assert!(!format!("{paste:?}").contains("secret"));
         assert_round_trips(
             &ConnectFlow {
@@ -5380,8 +5741,9 @@ mod test {
         assert_round_trips(
             &FakeWalletRequest {
                 name: "empty-1".to_owned(),
+                replaces: Some(3),
             },
-            json!({ "name": "empty-1" }),
+            json!({ "name": "empty-1", "replaces": 3 }),
         );
         let kind = serde_json::from_value::<WalletKind>(json!("ark"));
         assert_eq!(kind.unwrap(), WalletKind::Unknown);
@@ -5551,12 +5913,29 @@ mod test {
                         resets_at: NOW + 3_600,
                     }),
                     comeback: None,
+                    breaks_at: Some(NOW + 6_480_000),
+                    due: None,
                 },
                 chain_start: NOW - 86_400,
                 price_cents: 2_500,
                 stripe_subscription: Some("sub_1".to_owned()),
             }),
             wallet: None,
+            methods: PayMethods {
+                card: Some(CardStatus {
+                    brand: Some("link".to_owned()),
+                    last4: None,
+                }),
+                wallets: Vec::new(),
+                plan: Some(MethodPick {
+                    method: PayMethod::Card,
+                    wallet: None,
+                }),
+                topup: Some(MethodPick {
+                    method: PayMethod::Card,
+                    wallet: None,
+                }),
+            },
             router_hold: RouterHold::Released,
             router_unsure_until: None,
             log_bytes: 512,
@@ -5680,12 +6059,20 @@ mod test {
                             "resets_at": NOW + 3_600,
                         },
                         "comeback": null,
+                        "breaks_at": NOW + 6_480_000,
+                        "due": null,
                     },
                     "chain_start": NOW - 86_400,
                     "price_cents": 2_500,
                     "stripe_subscription": "sub_1",
                 },
                 "wallet": null,
+                "methods": {
+                    "card": { "brand": "link", "last4": null },
+                    "wallets": [],
+                    "plan": { "method": "card", "wallet": null },
+                    "topup": { "method": "card", "wallet": null },
+                },
                 "router_hold": "released",
                 "router_unsure_until": null,
                 "log_bytes": 512,

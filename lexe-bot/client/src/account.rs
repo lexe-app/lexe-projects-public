@@ -4591,6 +4591,8 @@ mod test {
                 card_saved: false,
                 allowance: None,
                 comeback: None,
+                breaks_at: None,
+                due: None,
             };
             let plan = helpers::plan_view(&plan, None, 0);
             assert_eq!(plan.method, expected, "{method:?}");
@@ -4602,6 +4604,7 @@ mod test {
     #[test]
     fn offers_the_renewal_a_plan_can_take() {
         let wallet = |standing| WalletStatus {
+            id: 0,
             kind: api::WalletKind::Nwc,
             name: "Wallet".to_owned(),
             connected_at: 0,
@@ -4633,6 +4636,8 @@ mod test {
                 card_saved,
                 allowance: None,
                 comeback: None,
+                breaks_at: None,
+                due: None,
             };
             let credits = Credits {
                 plan: Some(plan),
@@ -4920,6 +4925,8 @@ mod test {
             card_saved: true,
             allowance: active.then_some(allowance),
             comeback: None,
+            breaks_at: None,
+            due: None,
         });
         let spendable_micro = match active {
             true => ALLOWANCE_MICRO - used_micro + balance_micro,

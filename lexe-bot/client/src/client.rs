@@ -2038,12 +2038,16 @@ impl AccountState {
         let refusal = self.payment_refusal(top_up, method);
         let method = helpers::wire_pay_method(method);
         let purchase = match top_up {
-            None => Purchase::Plan(PlanCheckoutRequest { method }),
+            None => Purchase::Plan(PlanCheckoutRequest {
+                method,
+                wallet: None,
+            }),
             Some(cents) => Purchase::TopUp(TopUpRequest {
                 cents,
                 method,
                 idempotency_key: (method == api::PayMethod::Wallet)
                     .then(helpers::idempotency_key),
+                wallet: None,
             }),
         };
         let (state, effects) = match refusal {

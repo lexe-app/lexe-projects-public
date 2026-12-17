@@ -1536,6 +1536,7 @@ impl Servers {
             offer: OFFER.clone(),
             homes: homes.collect(),
             wallet: self.wallet.clone(),
+            methods: Default::default(),
             connect: vec![WireProvider::Google, WireProvider::Microsoft],
         }))
     }
@@ -1925,6 +1926,7 @@ impl Servers {
             plan: self.plan.clone(),
             offer: OFFER.clone(),
             wallet: self.wallet.clone(),
+            methods: Default::default(),
             entries: self.credit_history[start..end].to_vec(),
             next: (end < len).then(|| format!("after {end} /?&=")),
         }))
@@ -2002,6 +2004,7 @@ impl Servers {
             },
             period: None,
             failure: failed.then(|| "The wallet has too little".to_owned()),
+            wallet: None,
         });
         self.charges += u32::from(method == WirePayMethod::Wallet);
         if let Some(key) = key {
@@ -7031,12 +7034,15 @@ fn active_plan(card_saved: bool) -> PlanStatus {
             resets_at: 1_800_604_800,
         }),
         comeback: None,
+        breaks_at: None,
+        due: None,
     }
 }
 
 /// A wallet that pays, connected as `kind` and named `name`.
 fn connected_wallet(kind: WireWalletKind, name: &str) -> WalletStatus {
     WalletStatus {
+        id: 0,
         kind,
         name: name.to_owned(),
         connected_at: 1_799_000_000,
@@ -8283,6 +8289,7 @@ async fn shows_the_connected_wallet() {
             ..active_plan(true)
         });
         servers.wallet = Some(WalletStatus {
+            id: 0,
             kind: WireWalletKind::Nwc,
             name: "Alby Hub".to_owned(),
             connected_at: 1_799_000_000,
@@ -9935,6 +9942,8 @@ async fn wakes_once_the_plan_is_paid() {
             card_saved: false,
             allowance: None,
             comeback: None,
+            breaks_at: None,
+            due: None,
         };
         {
             let mut servers = platform.servers();

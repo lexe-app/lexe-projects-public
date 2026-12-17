@@ -43,7 +43,10 @@ impl Ctx {
             let token = self.token().await?;
             let started = match nwc {
                 Some(wallet) => {
-                    let request = NwcStartRequest { wallet };
+                    let request = NwcStartRequest {
+                        wallet,
+                        replaces: None,
+                    };
                     let path = "/wallet/nwc/start";
                     self.bot.post(path, &request, Some(&token)).await?
                 }
@@ -183,6 +186,7 @@ impl Ctx {
             let request = NwcPasteRequest {
                 uri: uri.expose().to_owned(),
                 wallet,
+                replaces: None,
             };
             let wallet = self.bot.post(path, &request, Some(&token));
             Ok::<WalletStatus, TaskError>(wallet.await?)

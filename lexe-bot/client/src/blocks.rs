@@ -2924,6 +2924,7 @@ pub(crate) mod test {
                 plan: None,
                 offer,
                 wallet: None,
+                methods: Default::default(),
                 entries: vec![entry],
                 next: next.map(str::to_owned),
             })
