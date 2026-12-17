@@ -342,6 +342,22 @@ in
             # (tenant.nix), plus 10 s for the rest of the shutdown, which
             # takes 3 to 7.5 s on a test VM without KVM.
             TimeoutStopSec = "17s";
+            # nspawn and every process of the container inherit these. A
+            # container makes sockets of four families alone: any other
+            # family is kernel code that only exploits reach for (SCTP,
+            # AF_ALG, CAN and the like), and its first socket would load
+            # its module. It costs packet capture (AF_PACKET, as tcpdump
+            # uses).
+            RestrictAddressFamilies = [
+              "AF_UNIX"
+              "AF_INET"
+              "AF_INET6"
+              "AF_NETLINK"
+            ];
+            # Native system calls alone, since a 32-bit program's
+            # `socketcall` would pass the families' filter. 32-bit programs
+            # can't run.
+            SystemCallArchitectures = "native";
           };
         }
       ) cfg.tenantSlots

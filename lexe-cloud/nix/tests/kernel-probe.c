@@ -4,6 +4,8 @@
  *
  *   kernel-probe calls      `<call> ok|<errno>` for each call a container
  *                           is denied (host.nix).
+ *   kernel-probe families   `<family> ok|<errno>` for socket families 0 to
+ *                           45: ok if any of the usual types makes one.
  *   kernel-probe ipc-make   Makes a System V shared memory segment,
  *                           semaphore set and message queue under key
  *                           0x4c454345, and POSIX shared memory and a
@@ -79,6 +81,27 @@ static void calls(void) {
   if (r >= 0) close((int)r);
 }
 
+static void families(void) {
+  int types[] = {SOCK_STREAM, SOCK_DGRAM, SOCK_RAW, SOCK_SEQPACKET, SOCK_RDM};
+  for (int f = 0; f <= 45; f++) {
+    int err = 0;
+    for (unsigned i = 0; i < sizeof types / sizeof *types; i++) {
+      int fd = socket(f, types[i] | SOCK_CLOEXEC, 0);
+      if (fd >= 0) {
+        close(fd);
+        err = 0;
+        break;
+      }
+      /* The family's own errno over a type's or protocol's. */
+      if (!err || errno == EAFNOSUPPORT || errno == EPERM) err = errno;
+    }
+    if (err)
+      printf("%d %s\n", f, strerrorname_np(err));
+    else
+      printf("%d ok\n", f);
+  }
+}
+
 static int ipc_make(void) {
   if (shmget(KEY, 4096, IPC_CREAT | 0600) < 0 || semget(KEY, 1, IPC_CREAT | 0600) < 0 ||
       msgget(KEY, IPC_CREAT | 0600) < 0 || shm_open(NAME, O_CREAT | O_RDWR, 0600) < 0 ||
@@ -105,10 +128,11 @@ static void ipc_look(void) {
 int main(int argc, char **argv) {
   const char *mode = argc > 1 ? argv[1] : "";
   if (!strcmp(mode, "calls")) calls();
+  else if (!strcmp(mode, "families")) families();
   else if (!strcmp(mode, "ipc-make")) return ipc_make();
   else if (!strcmp(mode, "ipc-look")) ipc_look();
   else {
-    fprintf(stderr, "usage: kernel-probe calls|ipc-make|ipc-look\n");
+    fprintf(stderr, "usage: kernel-probe calls|families|ipc-make|ipc-look\n");
     return 2;
   }
   return 0;

@@ -5,7 +5,10 @@
 # this file, it checks:
 #
 # - from root in a container, that each system call host.nix denies
-#   containers fails with EPERM;
+#   containers fails with EPERM, that a socket of each family but the
+#   internet's, Unix's and netlink's fails with EAFNOSUPPORT, and that those
+#   four work; and that a 32-bit program, whose `socketcall` would pass the
+#   families' filter, can't run there though it runs on the host;
 # - that root in one container sees none of the other's processes, files,
 #   System V and POSIX IPC objects, or its hostname;
 # - that what a desktop needs still works in a container: a nested user
@@ -20,6 +23,12 @@ let
   probe = pkgs.runCommandCC "kernel-probe" { } ''
     mkdir -p $out/bin
     $CC -O2 -Wall -Werror -o $out/bin/kernel-probe ${./kernel-probe.c}
+  '';
+  # A 32-bit program that does nothing.
+  true32 = pkgs.pkgsi686Linux.runCommandCC "true32" { } ''
+    mkdir -p $out/bin
+    echo 'int main(void) { return 0; }' > true.c
+    $CC -O2 -o $out/bin/true32 true.c
   '';
 in
 {
@@ -39,7 +48,10 @@ in
     systemd.services.lexe-bot-search-proxy.serviceConfig.ExecStart =
       lib.mkForce "${pkgs.coreutils}/bin/sleep infinity";
     # In the store, which containers share.
-    environment.systemPackages = [ probe ];
+    environment.systemPackages = [
+      probe
+      true32
+    ];
     # As `image.nix`: containers bind these in, from a host with no Nix.
     systemd.tmpfiles.rules = [
       "d /nix/var/nix/db 0755 root root -"
@@ -57,6 +69,7 @@ in
 
   testScript = ''
     kernel_probe = "${probe}/bin/kernel-probe"
+    true32 = "${true32}/bin/true32"
     slots = ["slot1", "slot2"]
     root = {s: f"lexe-cloud-tenant run {s} --" for s in slots}
     agent = {s: f"lexe-cloud-tenant run {s} --uid=agent --" for s in slots}
@@ -76,10 +89,17 @@ in
             f"systemctl start container@{s}",
         )
 
-    with subtest("container root is denied the calls"):
+    with subtest("container root is denied the calls and the families"):
         calls = results(host.succeed(f"{root['slot1']} {kernel_probe} calls"))
         print(calls)
         assert set(calls.values()) == {"EPERM"}, calls
+        families = results(host.succeed(f"{root['slot1']} {kernel_probe} families"))
+        print(families)
+        for family, result in families.items():
+            expected = "ok" if family in {"1", "2", "10", "16"} else "EAFNOSUPPORT"
+            assert result == expected, f"family {family}: {result}"
+        host.succeed(true32)
+        host.fail(f"{root['slot1']} {true32}")
 
     with subtest("a container sees nothing of the other's"):
         host.succeed(
