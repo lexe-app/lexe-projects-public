@@ -1212,13 +1212,19 @@ WantedBy=default.target
             .expect("sleep is on PATH");
         let sleep = sleep.display();
         let fake = Fake::new(Some(format!("exec '{sleep}' 30").as_str()));
-        let started = Instant::now();
-        let said = fake.run("ask");
         let expected = "ask: Err(\"systemctl --user is-system-running didn't \
                         answer within 300ms\"), no child left";
-        assert_eq!(said, [expected]);
-        // Far less than the 30 s it sleeps.
-        assert!(started.elapsed() < Duration::from_secs(20));
+        // On a busy machine the call may kill the fake before its shell
+        // logs its arguments, so ask again until the fake has logged them.
+        for _ in 0..10 {
+            let started = Instant::now();
+            assert_eq!(fake.run("ask"), [expected]);
+            // Far less than the 30 s it sleeps.
+            assert!(started.elapsed() < Duration::from_secs(20));
+            if !fake.ran().is_empty() {
+                break;
+            }
+        }
         assert_eq!(fake.ran(), ["--user is-system-running"]);
     }
 
