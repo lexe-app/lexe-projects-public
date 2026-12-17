@@ -1,24 +1,47 @@
 <script lang="ts">
 import { onMount } from "svelte";
-import { copyWithToast } from "../ui/clipboard";
-import { REPORT, reportLink, SUPPORT_ADDRESS } from "./report";
+import type { ErrorView } from "../../wasm/lexe_bot_wasm.js";
+import { connected } from "../lib/views.svelte";
+import Spinner from "../ui/Spinner.svelte";
+import { toast } from "../ui/toast.svelte";
+import { REPORT } from "./report";
 
 /**
- * A modal dialog on reporting a reply by `model`, named as under the reply:
- * where to write, a link that starts the mail, and the address to copy. It
- * opens on mount and calls `onclose` once closed, by Close, Escape, a click
- * outside or Back.
+ * A modal dialog that reports reply `node` to Lexe, with what the person
+ * writes of it. A failure says why and leaves it open; once sent, it closes
+ * and a toast says so. It opens on mount and calls `onclose` once closed, by
+ * Cancel, Escape, a click outside or Back, of which only Back works while it
+ * sends.
  */
-let { model, onclose }: { model: string; onclose: () => void } = $props();
+let { node, onclose }: { node: string; onclose: () => void } = $props();
 
 const id = $props.id();
 let dialog: HTMLDialogElement;
+let note = $state("");
+let sending = $state(false);
+/** Why the last send failed. */
+let failed = $state("");
 
 onMount(() => dialog.showModal());
 
+async function send() {
+  if (sending) return;
+  sending = true;
+  failed = "";
+  try {
+    await (await connected()).reportReply(node, note);
+    dialog.close();
+    toast({ message: REPORT.sent, tone: "success" });
+  } catch (e) {
+    failed = (e as ErrorView).message;
+  } finally {
+    sending = false;
+  }
+}
+
 /** Closes on a click on the backdrop, which targets the dialog itself. */
 function closeOnBackdrop(e: MouseEvent) {
-  if (e.target === dialog) dialog.close();
+  if (e.target === dialog && !sending) dialog.close();
 }
 </script>
 
@@ -31,25 +54,35 @@ function closeOnBackdrop(e: MouseEvent) {
   aria-labelledby="{id}-title"
   aria-describedby="{id}-body"
   onclick={closeOnBackdrop}
+  oncancel={(e) => sending && e.preventDefault()}
   {onclose}
 >
-  <div class="panel">
+  <!-- Enter in the field starts a line, so sending takes the button. -->
+  <form class="panel" onsubmit={(e) => e.preventDefault()}>
     <h2 id="{id}-title">{REPORT.title}</h2>
     <p id="{id}-body">{REPORT.body}</p>
+    <div class="field">
+      <label for="{id}-note">{REPORT.note}</label>
+      <textarea id="{id}-note" rows="4" disabled={sending} bind:value={note}
+      ></textarea>
+    </div>
+    {#if failed}<p class="error-text" role="alert">{failed}</p>{/if}
     <div class="buttons">
-      <button type="button" class="ghost" onclick={() => dialog.close()}>
-        {REPORT.close}
-      </button>
       <button
         type="button"
-        class="secondary"
-        onclick={() => copyWithToast(SUPPORT_ADDRESS)}
+        class="ghost"
+        disabled={sending}
+        onclick={() => dialog.close()}
       >
-        {REPORT.copy}
+        {REPORT.cancel}
       </button>
-      <a class="button" href={reportLink(model)}>{REPORT.write}</a>
+      <!-- Busy, not disabled, so that focus stays on it while it sends. -->
+      <button type="button" aria-disabled={sending} onclick={send}>
+        {#if sending}<Spinner size={14} />{/if}
+        {REPORT.send}
+      </button>
     </div>
-  </div>
+  </form>
 </dialog>
 
 <style>
@@ -60,6 +93,9 @@ function closeOnBackdrop(e: MouseEvent) {
   }
 
   .panel {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-4);
     padding: var(--space-6);
   }
 
@@ -67,16 +103,19 @@ function closeOnBackdrop(e: MouseEvent) {
     margin: 0;
   }
 
+  textarea {
+    resize: vertical;
+  }
+
   .buttons {
     display: flex;
-    flex-wrap: wrap;
     gap: var(--space-2);
     justify-content: flex-end;
-    margin-top: var(--space-6);
+    margin-top: var(--space-2);
   }
 
   @media (max-width: 639px) {
-    .buttons > * {
+    .buttons button {
       flex: 1;
       height: 2.75rem;
     }

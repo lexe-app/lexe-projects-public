@@ -77,7 +77,8 @@ export function connect(connected: Client): void {
 /**
  * The client, once connected, for its calls that answer with a promise
  * rather than in the views: those of a mailed link, those that attach and
- * download a message's files, and those that move and change a home's files.
+ * download a message's files, those that move and change a home's files, and
+ * the one that reports a reply.
  */
 export function connected(): Promise<Client> {
   return client ? Promise.resolve(client) : first.promise;

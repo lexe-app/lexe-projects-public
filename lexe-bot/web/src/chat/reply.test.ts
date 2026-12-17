@@ -4,13 +4,16 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BlockContent, MdBlock } from "../../wasm/lexe_bot_wasm.js";
 import { views } from "../lib/views.svelte";
 import { render } from "../test/mount.svelte";
+import { toasts } from "../ui/toast.svelte";
 import BlockView from "./BlockView.svelte";
 import { expanded } from "./expanded.svelte";
 import Reply from "./Reply.svelte";
 
-const copied = vi.hoisted(() => [] as string[]);
-vi.mock("../ui/clipboard", () => ({
-  copyWithToast: (text: string) => copied.push(text),
+/** The client, whose reports each test answers. */
+const client = vi.hoisted(() => ({ reportReply: vi.fn() }));
+vi.mock("../lib/views.svelte", async (original) => ({
+  ...(await original<typeof import("../lib/views.svelte")>()),
+  connected: async () => client,
 }));
 
 const reply = (
@@ -37,7 +40,8 @@ const show = (model: string) =>
 afterEach(() => {
   views.models = [];
   expanded.clear();
-  copied.length = 0;
+  client.reportReply.mockReset();
+  toasts.length = 0;
 });
 
 describe("the model under a reply", () => {
@@ -144,6 +148,11 @@ describe("reporting a reply", () => {
     flushSync();
     return target.querySelector("dialog")!;
   };
+  const until = (check: () => void) =>
+    vi.waitFor(check, { timeout: 5_000, interval: 5 });
+  /** "Send report" is busy. */
+  const busy = (shown: ReturnType<typeof show>) =>
+    shown.control("Send report").getAttribute("aria-disabled") === "true";
 
   it("is an action of a turn's last reply, after Fork", () => {
     expect(actions(show("m").target)).toEqual([
@@ -171,70 +180,68 @@ describe("reporting a reply", () => {
     for (const { target } of shown) expect(actions(target)).toEqual([]);
   });
 
-  it("opens a dialog that says where to write", () => {
+  it("opens a dialog that says what a report sends", () => {
     const shown = show("m");
     const dialog = report(shown.target);
     expect(dialog.open).toBe(true);
     expect(dialog.querySelector("h2")?.textContent).toBe("Report this reply");
     expect(shown.lines()).toEqual([
-      "Lexe can't read your chats, so we see a reply only if you send it " +
-        "to us. To report one that is harmful or wrong, write to " +
-        "support@lexe.bot and include what it said.",
+      "This sends the reply above to Lexe, with the model's name and " +
+        "anything you write here. Lexe can't read your chats otherwise.",
     ]);
-    expect(
-      [...dialog.querySelectorAll("button, a")].map((e) =>
-        e.textContent?.trim(),
-      ),
-    ).toEqual(["Close", "Copy address", "Write an email"]);
-  });
-
-  it("starts a mail to support that names only the reply's model", () => {
-    views.models = [
-      {
-        id: "glm-5.3",
-        name: "GLM 5.3",
-        default: true,
-        relative_cost: null,
-        price: null,
-        sees_images: false,
-      },
-    ];
-    const markdown: MdBlock[] = [
-      { kind: "paragraph", inlines: [{ kind: "text", text: "Sail at noon." }] },
-    ];
-    const shown = render(Reply, {
-      key: "k",
-      chat: "c1",
-      content: { ...reply("glm-5.3"), markdown },
-      running: false,
-      endsTurn: true,
-      effectsAfter: () => [],
-    });
-    report(shown.target);
-
-    const href = shown.control("Write an email").getAttribute("href")!;
-    const url = new URL(href);
-    const query = new URLSearchParams(url.search);
-    expect(url.protocol).toBe("mailto:");
-    expect(url.pathname).toBe("support@lexe.bot");
-    expect([...query.keys()]).toEqual(["subject", "body"]);
-    expect(query.get("subject")).toBe("Report a reply");
-    expect(query.get("body")).toBe(
-      "Model: GLM 5.3\r\n\r\nWhat the reply said, and what was wrong with it:",
+    expect(dialog.querySelector("label")?.textContent).toBe(
+      "What was wrong (optional)",
     );
-    // Spaces are %20, since a mail app reads "+" as a plus.
-    expect(href).not.toContain("+");
-    expect(decodeURIComponent(href)).not.toContain("noon");
+    expect(
+      [...dialog.querySelectorAll("button")].map((e) => e.textContent?.trim()),
+    ).toEqual(["Cancel", "Send report"]);
   });
 
-  it("copies the address, and closes by Close", () => {
+  it("sends the reply and the note, busy until sent, then closes and says so", async () => {
+    let answer = () => {};
+    client.reportReply.mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        answer = resolve;
+      }),
+    );
+    const shown = show("m");
+    report(shown.target);
+    shown.fill("textarea", "Wrong tide");
+    shown.click("Send report");
+    await until(() =>
+      expect(client.reportReply).toHaveBeenCalledWith("n1", "Wrong tide"),
+    );
+    expect(busy(shown)).toBe(true);
+    expect(shown.target.querySelector("textarea")?.disabled).toBe(true);
+    expect(toasts).toEqual([]);
+
+    answer();
+    await until(() => expect(shown.target.querySelector("dialog")).toBeNull());
+    expect(toasts.map((t) => t.message)).toEqual(["Report sent. Thank you."]);
+    expect(client.reportReply).toHaveBeenCalledTimes(1);
+  });
+
+  it("says why a report failed, and stays open to try again", async () => {
+    const words = "You have sent many reports today. Try again tomorrow.";
+    client.reportReply.mockRejectedValueOnce({
+      kind: "rate_limited",
+      message: words,
+    });
     const shown = show("m");
     const dialog = report(shown.target);
-    shown.click("Copy address");
-    expect(copied).toEqual(["support@lexe.bot"]);
+    shown.click("Send report");
+    await until(() => expect(shown.lines()).toContain(words));
+    expect(client.reportReply).toHaveBeenCalledWith("n1", "");
     expect(dialog.open).toBe(true);
+    expect(busy(shown)).toBe(false);
+    expect(toasts).toEqual([]);
+  });
 
-    shown.click("Close");
+  it("closes by Cancel, sending nothing", () => {
+    const shown = show("m");
+    report(shown.target);
+    shown.click("Cancel");
     expect(shown.target.querySelector("dialog")).toBeNull();
+    expect(client.reportReply).not.toHaveBeenCalled();
   });
 });

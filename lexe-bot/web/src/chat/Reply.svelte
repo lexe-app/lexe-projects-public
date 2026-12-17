@@ -113,7 +113,7 @@ async function fork() {
     </div>
   {/if}
   {#if reporting}
-    <ReportReply {model} onclose={() => (reporting = false)} />
+    <ReportReply node={content.node} onclose={() => (reporting = false)} />
   {/if}
 </div>
 
