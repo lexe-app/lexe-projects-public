@@ -544,9 +544,11 @@ export function deleteAccount(token: string, userPk: string): Promise<void> {
 }
 
 /**
- * Deletes the caller's own account once its desktop is asleep, with its
- * desktop and its disk, and closes out its balance; its ledger and top-ups
- * are kept.
+ * Deletes the caller's own account, with its desktop and its disk, and
+ * closes out its balance; its ledger and top-ups are kept. An awake desktop
+ * is put to sleep first, which the request waits for: if it is still going
+ * to sleep after 30 s, a 503 leaves the account held, and a second delete
+ * finishes it.
  */
 export function deleteMe(token: string): Promise<void> {
   return request("DELETE", "/me", { token });

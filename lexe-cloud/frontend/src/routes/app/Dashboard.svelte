@@ -219,5 +219,8 @@ function forgetDevice() {
 {/if}
 
 {#if deleting}
-  <DeleteAccount onclose={() => (deleting = false)} />
+  <DeleteAccount
+    awake={desktop?.state === "waking" || desktop?.state === "awake"}
+    onclose={() => (deleting = false)}
+  />
 {/if}

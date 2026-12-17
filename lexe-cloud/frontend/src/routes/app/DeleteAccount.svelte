@@ -2,15 +2,16 @@
 import { onMount } from "svelte";
 import * as api from "../../lib/api";
 import * as credits from "../../lib/credits/api";
-import { usd } from "../../lib/credits/money";
 import { bearer, forgetDeleted } from "../../lib/session.svelte";
+import { deleteWarning } from "./delete";
 
 /**
  * Deletes the user's own account, in a modal dialog that says first what
- * goes with it, then forgets it on this device. `onclose` is called if the
- * dialog closes without deleting it.
+ * goes with it, then forgets it on this device. `awake` says whether its
+ * desktop is awake or waking, which the delete puts to sleep. `onclose` is
+ * called if the dialog closes without deleting it.
  */
-let { onclose }: { onclose: () => void } = $props();
+let { awake, onclose }: { awake: boolean; onclose: () => void } = $props();
 
 let dialog: HTMLDialogElement;
 /** The credit lost with the account, once read. */
@@ -50,14 +51,7 @@ async function submit(e: SubmitEvent) {
 >
   <form onsubmit={submit}>
     <h2 id="delete-title">Delete your account</h2>
-    <p>
-      This deletes your account and your desktop, with its disk and everything
-      on it.
-      {#if balanceCents !== undefined && balanceCents > 0}
-        Your credit of {usd(balanceCents)} is lost.
-      {/if}
-      We keep your payment history. It can't be undone.
-    </p>
+    <p>{deleteWarning(awake, balanceCents ?? 0)}</p>
 
     <div class="actions">
       <!-- Not before the credit it loses is shown. -->
