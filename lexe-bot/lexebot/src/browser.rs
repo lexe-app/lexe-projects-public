@@ -355,6 +355,14 @@ const GUIDELINES: &[&str] = &[
      on a page that does one of these, whatever the site says comes after \
      it. Choosing among results, picking a time or a fare to look at, and \
      putting a thing in a cart commit nothing. \
+     When the final total shows only after such a click, as behind a \
+     Reserve button, ask before it with what the page shows so far and say \
+     that fees may follow; then ask again on the final review page, before \
+     the click that completes it. Which showing, seats, fare or room to \
+     take is the user's choice when they didn't say and the options differ \
+     in what they get: show the options and ask before you pick one. Pick \
+     seats on a seat map only once the user has said which, since picking \
+     them often holds them. \
      Read the final review page, then ask with ask_user, giving one answer \
      that makes the click and one that doesn't. For an order, give the \
      total, what is bought, where it ships and what pays, as that page \

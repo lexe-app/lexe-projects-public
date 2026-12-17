@@ -96,9 +96,11 @@ async fn a_cloud_home_uses_its_browser_where_nothing_connects() {
 }
 
 /// A cloud home's prompt says once to ask before any click that commits the
-/// user, what the question shows for a booking, never to offer a sign-in as
-/// an answer, and to press a test of whether it is human once at most. A
-/// machine home has no browser, so its prompt says none of it.
+/// user, also when the final total shows only after it; what the question
+/// shows for a booking; to let the user choose among options that differ;
+/// never to offer a sign-in as an answer; and to press a test of whether it
+/// is human once at most. A machine home has no browser, so its prompt says
+/// none of it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_cloud_home_asks_before_a_click_that_commits() {
     let rules = [
@@ -108,6 +110,14 @@ async fn a_cloud_home_asks_before_a_click_that_commits() {
          order, Pay, Subscribe or Apply is such a click, and so is Confirm or \
          Submit on a page that does one of these, whatever the site says \
          comes after it.",
+        "When the final total shows only after such a click, as behind a \
+         Reserve button, ask before it with what the page shows so far and \
+         say that fees may follow; then ask again on the final review page, \
+         before the click that completes it.",
+        "Which showing, seats, fare or room to take is the user's choice when \
+         they didn't say and the options differ in what they get: show the \
+         options and ask before you pick one. Pick seats on a seat map only \
+         once the user has said which, since picking them often holds them.",
         "For a table, a room, a seat or a ticket, show what, where, the date \
          and time, for how many, the total with every fee and tax the page \
          shows, what is charged now, and the terms for cancelling.",

@@ -46,7 +46,7 @@ for the user when they say to:
   insurance or membership the site offers on the way.
 - Where the site asks to sign in, use the user's secret for that
   site if they have one. Else hand over that one step, before you
-  ask anything about the booking.
+  ask anything more about the booking.
 - Ask on the review page, as your browser's rules say.
 - After their yes, see that the page still shows the same, book,
   and read the confirmation back: its number, the time, and what

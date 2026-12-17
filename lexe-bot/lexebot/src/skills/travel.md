@@ -51,7 +51,7 @@ for the user when they say to:
   other extra the site offers on the way, unless they asked.
 - Where the site asks to sign in, use the user's secret for that
   site if they have one. Else hand over that one step, before you
-  ask anything about the booking.
+  ask anything more about the booking.
 - Fill in each traveller as the user gave them, or as the site has
   them saved. Never fill in a traveller's name, birth date or
   passport from memory without showing it in the question.
