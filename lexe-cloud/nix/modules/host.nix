@@ -52,6 +52,31 @@ let
   ]
   ++ cfg.tenantDeniedNetworks;
 
+  # System calls a container is denied, on top of those nspawn denies it
+  # already. Each reaches a part of the kernel with a long record of
+  # privilege escalations that a desktop has no use for.
+  deniedCalls = [
+    # io_uring, a second way into most of the kernel's I/O. Programs that
+    # try it, as libuv does, fall back to ordinary calls.
+    "io_uring_setup"
+    "io_uring_enter"
+    "io_uring_register"
+    # BPF programs and perf events, which nspawn denies already: no
+    # bpftrace and no `perf` in a desktop.
+    "bpf"
+    "perf_event_open"
+    # A userfaultfd stalls the kernel at a page fault of the caller's
+    # choosing, which holds open the races exploits need. Only live
+    # migration and a few debuggers use one.
+    "userfaultfd"
+    # The kernel's keyring. systemd in the container then gives its units
+    # no session keyring, which nothing there reads; no Kerberos or NFS
+    # credentials can be kept there either.
+    "add_key"
+    "keyctl"
+    "request_key"
+  ];
+
   # Each uid range also picks the slot's /24: uid base 131072 is
   # 10.231.2.0/24, with .1 on the host's side of the veth and .2 the
   # container's.
@@ -249,7 +274,10 @@ in
         # directory; with a fixed base the default is `off`, and container
         # root could not write to its own /.
         "--private-users-ownership=map"
-      ];
+      ]
+      # One flag a call: NixOS splits the flags at spaces. Denied calls fail
+      # with EPERM.
+      ++ map (call: "--system-call-filter=~${call}") deniedCalls;
       config = {
         imports = [ cfg.tenantModule ];
         # Reuse the host's package set, and with it its unfree allowlist.

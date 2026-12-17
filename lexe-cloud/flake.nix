@@ -358,6 +358,11 @@
         tenant-egress = pkgs.testers.runNixOSTest (
           import ./nix/tests/tenant-egress.nix { hostModules = hostModules "staging"; }
         );
+        # What a container may ask of its host's kernel, and what it sees of
+        # the container beside it, on a VM (`nix/tests/tenant-isolation.nix`).
+        tenant-isolation = pkgs.testers.runNixOSTest (
+          import ./nix/tests/tenant-isolation.nix { hostModules = hostModules "staging"; }
+        );
         # The image's /var is new at each boot, and the Azure agent runs no
         # agent planted on its disk, on a VM booted from the image's disk
         # (`nix/tests/fresh-var.nix`).
