@@ -4,13 +4,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   ChatSummary,
   ChatView,
+  Client,
   HomeView,
+  Intent,
+  ModelView,
   SessionView,
+  SettingsView,
 } from "../../wasm/lexe_bot_wasm.js";
-import { views } from "../lib/views.svelte";
+import { connect, views } from "../lib/views.svelte";
 import { computerDeleted } from "../main/homes";
 import { activePlan, creditsView } from "../test/credits";
 import { render } from "../test/mount.svelte";
+import { verificationView } from "../test/verification";
 import ChatPage from "./ChatPage.svelte";
 
 const cloud: HomeView = {
@@ -239,5 +244,114 @@ describe("a plan Lexe gave", () => {
       "Your free plan ends Jan 5. Add a payment method to keep the plan.",
     );
     expect(text()).not.toContain("is free for you");
+  });
+});
+
+describe("a model picked in the composer", () => {
+  const FLASH: ModelView = {
+    id: "deepseek-v4-1-flash",
+    name: "DeepSeek V4.1 Flash",
+    default: true,
+    relative_cost: null,
+    price: null,
+    sees_images: true,
+  };
+  const GLM: ModelView = { ...FLASH, id: "glm-5.3", name: "GLM 5.3" };
+  /** The settings, naming `model` for new chats, with the rest they need. */
+  const settings = (model: string | null) =>
+    ({
+      model,
+      new_chat_model: model ?? FLASH.id,
+      mode: "auto",
+      send: { mode: "ask" },
+      memory: false,
+      verification: verificationView(),
+    }) as SettingsView;
+  const chat: ChatView = {
+    id: "c",
+    home: "h",
+    title: "Notes",
+    model: null,
+    run: "idle",
+    model_quiet: false,
+    waiting_since: null,
+    pending: false,
+    held: true,
+    browser: false,
+  };
+  /** The intents sent, of `kind`. */
+  let sent: (kind: Intent["kind"]) => Intent[];
+
+  beforeEach(() => {
+    const intents: Intent[] = [];
+    const dispatch = (intent: Intent) => intents.push(intent);
+    connect({ subscribe() {}, dispatch } as unknown as Client);
+    sent = (kind) => intents.filter((intent) => intent.kind === kind);
+    views.homes = [cloud];
+    views.credits = creditsView(null);
+    views.models = [FLASH, GLM];
+  });
+  afterEach(() => {
+    views.models = [];
+    views.settings = null;
+  });
+
+  /** The composer's model picker, its label naming the model shown. */
+  const picker = (target: HTMLElement) =>
+    target.querySelector<HTMLElement>(".composer [aria-label^='Model:']")!;
+
+  /** Picks the model named `name` in the composer's picker. */
+  async function pick(target: HTMLElement, name: string) {
+    picker(target).click();
+    flushSync();
+    const row = () =>
+      [...document.querySelectorAll<HTMLElement>("[role=menuitemradio]")].find(
+        (r) => r.querySelector(".name")?.textContent === name,
+      );
+    await vi.waitFor(() => expect(row()).toBeDefined());
+    row()!.click();
+    flushSync();
+  }
+
+  it("for a new chat, is the settings' too, the rest as is", async () => {
+    views.settings = settings(null);
+    const { target } = render(ChatPage, {});
+    await pick(target, "GLM 5.3");
+    expect(sent("set_settings")).toEqual([
+      {
+        kind: "set_settings",
+        model: GLM.id,
+        mode: "auto",
+        send: "ask",
+        memory: false,
+      },
+    ]);
+    // It shows at once, before the settings come back.
+    expect(picker(target).getAttribute("aria-label")).toBe("Model: GLM 5.3");
+  });
+
+  it("writes nothing that the settings name already", async () => {
+    views.settings = settings(GLM.id);
+    const { target } = render(ChatPage, {});
+    await pick(target, "GLM 5.3");
+    expect(sent("set_settings")).toEqual([]);
+  });
+
+  it("is a new chat's alone until the settings are read", async () => {
+    const { target } = render(ChatPage, {});
+    await pick(target, "GLM 5.3");
+    expect(sent("set_settings")).toEqual([]);
+    expect(picker(target).getAttribute("aria-label")).toBe("Model: GLM 5.3");
+  });
+
+  it("is an open chat's alone", async () => {
+    views.settings = settings(null);
+    views.chat = chat;
+    const { target } = render(ChatPage, { routed: chat.id });
+    await pick(target, "GLM 5.3");
+    expect(sent("set_model")).toEqual([
+      { kind: "set_model", chat: chat.id, model: GLM.id },
+    ]);
+    expect(sent("set_settings")).toEqual([]);
   });
 });

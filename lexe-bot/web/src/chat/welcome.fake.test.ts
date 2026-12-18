@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { FakeScenario } from "../../wasm/lexe_bot_wasm.js";
+import type { FakeScenario, Intent } from "../../wasm/lexe_bot_wasm.js";
+import type { Route } from "../lib/router.svelte";
 import { startFake } from "../test/fake";
 
 const until = (check: () => void, timeout = 10_000) =>
@@ -18,7 +19,7 @@ afterEach(() => {
 /**
  * The fake in `scenario`, signed in on a new chat's page, once its credit
  * is read, with Stripe's and wallets' pages opened in a blank tab that
- * records them.
+ * records them, and the intents sent from then on.
  */
 async function start(scenario: FakeScenario) {
   vi.resetModules();
@@ -29,6 +30,7 @@ async function start(scenario: FakeScenario) {
   });
   vi.spyOn(window, "open").mockImplementation(() => tab as unknown as Window);
   const { views, dispatch } = await startFake(scenario);
+  const { Client } = await import("../../wasm/lexe_bot_wasm.js");
   // The app, after the fake, so that both use the same Svelte and views.
   const { flushSync, mount, unmount } = await import("svelte");
   const Main = (await import("../main/Main.svelte")).default;
@@ -36,15 +38,25 @@ async function start(scenario: FakeScenario) {
   await until(() => expect(views.credits).not.toBeNull());
   const session = views.session;
   if (session?.kind !== "ready") throw new Error("Not signed in");
+  const account = session.account;
 
   const target = document.body.appendChild(document.createElement("div"));
   const route = { page: "chat", chat: null } as const;
-  const shown = mount(Main, {
-    target,
-    props: { route, account: session.account },
-  });
+  let shown = mount(Main, { target, props: { route, account } });
   unmountApp = () => unmount(shown);
   flushSync();
+  /** Shows the page of `route`, in place of the one shown. */
+  const show = (route: Route) => {
+    unmount(shown);
+    shown = mount(Main, { target, props: { route, account } });
+    flushSync();
+  };
+  const intents = vi.spyOn(Client.prototype, "dispatch");
+  /** The intents sent, of `kind`. */
+  const sent = (kind: Intent["kind"]) =>
+    intents.mock.calls
+      .map(([intent]) => intent as Intent)
+      .filter((intent) => intent.kind === kind);
 
   const page = () => target.querySelector(".chat-page")!;
   const control = (name: string) =>
@@ -69,11 +81,34 @@ async function start(scenario: FakeScenario) {
     radio.dispatchEvent(new Event("change", { bubbles: true }));
     flushSync();
   };
+  /** The label of the model picker it starts, naming the model shown. */
+  const picker = (label: string) =>
+    target
+      .querySelector(`[aria-label^="${label}: "]`)
+      ?.getAttribute("aria-label");
+  /** Picks the model named `name` in the composer's picker. */
+  const choose = async (name: string) => {
+    page()
+      .querySelector<HTMLElement>(".composer [aria-label^='Model: ']")!
+      .click();
+    flushSync();
+    const row = () =>
+      [...document.querySelectorAll<HTMLElement>("[role=menuitemradio]")].find(
+        (r) => words(r.querySelector(".name")) === name,
+      );
+    await until(() => expect(row()).toBeDefined());
+    row()!.click();
+    flushSync();
+  };
   return {
     views,
     dispatch,
+    sent,
+    show,
     said,
     pick,
+    picker,
+    choose,
     page,
     control,
     cloud,
@@ -279,6 +314,54 @@ describe("a new chat's page, on the fake", () => {
     dispatch({ kind: "open_chat", chat: views.chats[0].id });
     await until(() => expect(page().querySelector("textarea")).not.toBeNull());
     expect(page().querySelector(".plan-welcome")).toBeNull();
+  });
+});
+
+describe("a model picked on a new chat's page, on the fake", () => {
+  /** The fake signed in on a new chat's page, once its settings are read. */
+  async function started() {
+    const shown = await start("signed_in");
+    await until(() => expect(shown.views.settings).not.toBeNull());
+    return shown;
+  }
+
+  it("is then Settings' model for new chats, and the next new chat's", {
+    timeout: 30_000,
+  }, async () => {
+    const { views, show, picker, choose } = await started();
+    expect(views.settings?.model).not.toBe("glm-5.3");
+    await choose("GLM 5.3");
+    expect(picker("Model")).toBe("Model: GLM 5.3");
+    await until(() => expect(views.settings?.model).toBe("glm-5.3"));
+
+    show({ page: "settings" });
+    expect(picker("Model for new chats")).toBe("Model for new chats: GLM 5.3");
+    show({ page: "chat", chat: null });
+    expect(picker("Model")).toBe("Model: GLM 5.3");
+  });
+
+  it("writes nothing that the settings name already", {
+    timeout: 30_000,
+  }, async () => {
+    const { views, sent, choose } = await started();
+    await choose("GLM 5.3");
+    await until(() => expect(views.settings?.model).toBe("glm-5.3"));
+    await choose("GLM 5.3");
+    expect(sent("set_settings")).toHaveLength(1);
+  });
+
+  it("leaves the settings alone, picked in an open chat", {
+    timeout: 30_000,
+  }, async () => {
+    const { views, dispatch, sent, picker, choose } = await started();
+    const before = views.settings?.model;
+    dispatch({ kind: "send", chat: null, text: "Hi", model: null });
+    await until(() => expect(views.chat?.held).toBe(true));
+    await choose("GLM 5.3");
+    await until(() => expect(views.chat?.model).toBe("glm-5.3"));
+    expect(picker("Model")).toBe("Model: GLM 5.3");
+    expect(sent("set_settings")).toEqual([]);
+    expect(views.settings?.model).toBe(before);
   });
 });
 

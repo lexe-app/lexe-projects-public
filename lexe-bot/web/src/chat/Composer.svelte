@@ -1,7 +1,7 @@
 <script lang="ts">
 import { untrack } from "svelte";
 import type { ChatView } from "../../wasm/lexe_bot_wasm.js";
-import { dispatch, views } from "../lib/views.svelte";
+import { dispatch, setSettings, views } from "../lib/views.svelte";
 import Icon from "../ui/Icon.svelte";
 import { composerKey, pastedName, pastesPastCap } from "./composer";
 import { draftOf, isImage } from "./drafts.svelte";
@@ -56,17 +56,24 @@ const seesImages = $derived(
   views.models.find((m) => m.id === model)?.sees_images ?? false,
 );
 
-// A picked model is the next new chat's alone, and refusals are the last
-// chat's.
+// A pick and refusals are the chat's they were made for. The settings keep
+// the pick for the new chats after it.
 $effect(() => {
   void id;
   picked = null;
   refused = [];
 });
 
+/**
+ * Sets the open chat's model. With none open, sets the new chat's and, once
+ * the settings are there, their model for new chats.
+ */
 function pick(next: string) {
-  if (chat) dispatch({ kind: "set_model", chat: chat.id, model: next });
-  else picked = next;
+  if (chat) return dispatch({ kind: "set_model", chat: chat.id, model: next });
+  picked = next;
+  const settings = views.settings;
+  if (!settings || settings.model === next) return;
+  setSettings(settings, { model: next });
 }
 
 /** Attaches `files`, saying why for each one refused. */

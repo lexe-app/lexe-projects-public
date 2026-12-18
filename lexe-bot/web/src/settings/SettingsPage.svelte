@@ -5,7 +5,6 @@ import type {
   ErrorView,
   FileCache,
   HomeView,
-  Intent,
   SettingsView,
 } from "../../wasm/lexe_bot_wasm.js";
 import ModelPicker from "../chat/ModelPicker.svelte";
@@ -16,7 +15,7 @@ import { signOut } from "../lib/actions";
 import { checkPassword } from "../lib/client";
 import { device, type Theme } from "../lib/device.svelte";
 import { followLink } from "../lib/router.svelte";
-import { dispatch, views } from "../lib/views.svelte";
+import { dispatch, setSettings, views } from "../lib/views.svelte";
 import HaltNotice from "../main/HaltNotice.svelte";
 import {
   computerDeleted,
@@ -138,28 +137,18 @@ async function closePasswordForm() {
   changePasswordButton?.focus();
 }
 
-/** Changes the account's `settings` by `change`, the rest as they are. */
-function set(
-  settings: SettingsView,
-  change: Partial<Extract<Intent, { kind: "set_settings" }>>,
-) {
-  const { model, mode, send, memory } = settings;
-  const kept = { model, mode, send: send.mode, memory };
-  dispatch({ kind: "set_settings", ...kept, ...change });
-}
-
 /** Turns sending without asking off, or on once the user confirms. */
 async function setSend(settings: SettingsView, input: HTMLInputElement) {
   // The switch shows the setting, so the tap is undone until the setting
   // moves it.
   const on = settings.send.mode === "auto";
   input.checked = on;
-  if (on) return set(settings, { send: "ask" });
+  if (on) return setSettings(settings, { send: "ask" });
 
   const { title, body, action } = settings.send.confirm;
   if (!(await confirmDialog({ title, body, confirmLabel: action }))) return;
   // The others may have changed while it asked, so keep them as they are now.
-  if (views.settings) set(views.settings, { send: "auto" });
+  if (views.settings) setSettings(views.settings, { send: "auto" });
 }
 
 /** The user asked to add or change the email. */
@@ -476,7 +465,7 @@ function wake(home: HomeView, next: HTMLElement | null | undefined) {
                 models={views.models}
                 value={settings.new_chat_model}
                 label="Model for new chats"
-                onpick={(model) => set(settings, { model })}
+                onpick={(model) => setSettings(settings, { model })}
               />
             </div>
             <fieldset class="choice">
@@ -486,7 +475,7 @@ function wake(home: HomeView, next: HTMLElement | null | undefined) {
                   type="radio"
                   name="mode"
                   checked={settings.mode === "ask"}
-                  onchange={() => set(settings, { mode: "ask" })}
+                  onchange={() => setSettings(settings, { mode: "ask" })}
                 />
                 Ask me first
               </label>
@@ -495,7 +484,7 @@ function wake(home: HomeView, next: HTMLElement | null | undefined) {
                   type="radio"
                   name="mode"
                   checked={settings.mode === "auto"}
-                  onchange={() => set(settings, { mode: "auto" })}
+                  onchange={() => setSettings(settings, { mode: "auto" })}
                 />
                 Go ahead without asking
               </label>
@@ -542,7 +531,7 @@ function wake(home: HomeView, next: HTMLElement | null | undefined) {
                 type="checkbox"
                 checked={settings.memory}
                 onchange={(e) =>
-                  set(settings, { memory: e.currentTarget.checked })}
+                  setSettings(settings, { memory: e.currentTarget.checked })}
               />
               <span>
                 Remember across chats

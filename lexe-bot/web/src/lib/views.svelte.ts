@@ -93,6 +93,16 @@ export function dispatch(intent: Intent): void {
   }
 }
 
+/** Changes the account's `settings` by `change`, the rest as they are. */
+export function setSettings(
+  settings: SettingsView,
+  change: Partial<Extract<Intent, { kind: "set_settings" }>>,
+): void {
+  const { model, mode, send, memory } = settings;
+  const kept = { model, mode, send: send.mode, memory };
+  dispatch({ kind: "set_settings", ...kept, ...change });
+}
+
 /** The chat last asked for, until the core opens it. */
 let opening: string | null | undefined;
 /**
