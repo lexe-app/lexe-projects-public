@@ -83,6 +83,9 @@ let checked = $state(false);
 /** How the last change ended: a weak new password, or a wrong current one. */
 let failed = $state<ErrorView | null>(null);
 let changed = $state(false);
+/** The password's form is open, from "Change password" until it changes. */
+let changingPassword = $state(false);
+let changePasswordButton = $state<HTMLButtonElement>();
 /** "While you're away", where focus goes from the wake in it. */
 let awayBlock = $state<HTMLElement>();
 
@@ -100,17 +103,34 @@ function changePassword(e: SubmitEvent) {
   dispatch({ kind: "change_password", current, password });
 }
 
-// A change's outcome, once: its error, or the fields clear.
+// A change's outcome, once: its error, or the form closes.
 $effect(() => {
   const outcome = views.passwordChanged;
   if (!outcome) return;
   views.passwordChanged = null;
   failed = outcome.error;
   changed = !outcome.error;
-  if (!changed) return;
+  if (changed) void closePasswordForm();
+});
+
+/** Opens the password's form, at its first field. */
+async function openPasswordForm() {
+  changingPassword = true;
+  changed = false;
+  await tick();
+  const field = "form.password [autocomplete=current-password]";
+  document.querySelector<HTMLInputElement>(field)?.focus();
+}
+
+/** Closes the password's form, empty, and focuses the button that opens it. */
+async function closePasswordForm() {
+  changingPassword = false;
   current = password = confirm = "";
   checked = false;
-});
+  failed = null;
+  await tick();
+  changePasswordButton?.focus();
+}
 
 /** Changes the account's `settings` by `change`, the rest as they are. */
 function set(
@@ -292,52 +312,15 @@ function wake(home: HomeView, next: HTMLElement | null | undefined) {
 
           <section class="card" aria-labelledby="password-title">
             <h3 id="password-title" tabindex="-1">Password</h3>
-            <p class="muted small">
-              Your password encrypts your account. Your recovery code stays the
-              same when you change it. Changing your password signs out your
-              other devices. Your agent keeps running.
-            </p>
-            <form class="password" onsubmit={changePassword}>
-              <!-- For password managers, which file a password by its
-                account. -->
-              <input
-                type="text"
-                autocomplete="username"
-                value={signInName(account)}
-                hidden
-                readonly
-              />
-              <PasswordField
-                label="Current password"
-                autocomplete="current-password"
-                error={failed && failed.kind !== "password"
-                  ? failed.message
-                  : ""}
-                bind:value={current}
-              />
-              <PasswordField
-                label="New password"
-                autocomplete="new-password"
-                error={failed?.kind === "password" ? failed.message : ""}
-                {verdict}
-                bind:value={password}
-              />
-              <PasswordField
-                label="Confirm new password"
-                autocomplete="new-password"
-                error={mismatch}
-                bind:value={confirm}
-              />
+            {#if !changingPassword}
               <div class="row">
                 <button
-                  type="submit"
-                  disabled={account.changing_password || !current || !password}
+                  type="button"
+                  class="secondary sm"
+                  bind:this={changePasswordButton}
+                  onclick={openPasswordForm}
                 >
-                  {#if account.changing_password}
-                    <Spinner size={14} /> Changing…
-                  {:else}
-                    Change password
-                  {/if}
+                  Change password
                 </button>
                 {#if changed}
                   <p class="done" role="status">
@@ -345,7 +328,67 @@ function wake(home: HomeView, next: HTMLElement | null | undefined) {
                   </p>
                 {/if}
               </div>
-            </form>
+            {:else}
+              <p class="muted small">
+                Your password encrypts your account. Your recovery code stays
+                the same when you change it. Changing your password signs out
+                your other devices. Your agent keeps running.
+              </p>
+              <form class="password" onsubmit={changePassword}>
+                <!-- For password managers, which file a password by its
+                  account. -->
+                <input
+                  type="text"
+                  autocomplete="username"
+                  value={signInName(account)}
+                  hidden
+                  readonly
+                />
+                <PasswordField
+                  label="Current password"
+                  autocomplete="current-password"
+                  error={failed && failed.kind !== "password"
+                    ? failed.message
+                    : ""}
+                  bind:value={current}
+                />
+                <PasswordField
+                  label="New password"
+                  autocomplete="new-password"
+                  error={failed?.kind === "password" ? failed.message : ""}
+                  {verdict}
+                  bind:value={password}
+                />
+                <PasswordField
+                  label="Confirm new password"
+                  autocomplete="new-password"
+                  error={mismatch}
+                  bind:value={confirm}
+                />
+                <div class="row">
+                  <button
+                    type="submit"
+                    disabled={account.changing_password ||
+                      !current ||
+                      !password}
+                  >
+                    {#if account.changing_password}
+                      <Spinner size={14} /> Changing…
+                    {:else}
+                      Change password
+                    {/if}
+                  </button>
+                  <button
+                    type="button"
+                    class="ghost"
+                    disabled={account.changing_password}
+                    onclick={closePasswordForm}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </form>
+            {/if}
           </section>
 
           <section class="card" aria-labelledby="recovery-title">

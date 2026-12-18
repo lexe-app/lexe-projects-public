@@ -120,7 +120,8 @@ describe("the account's email, in Settings", () => {
   });
 
   it("files the password by it", () => {
-    const { target } = settings("user@example.com");
+    const { target, click } = settings("user@example.com");
+    click("Change password");
     const name = target.querySelector<HTMLInputElement>(
       "input[autocomplete=username]",
     );

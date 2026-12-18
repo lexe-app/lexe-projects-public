@@ -44,8 +44,14 @@ describe("an account number, signed in", () => {
     // The sidebar's, then Settings'.
     expect(numbers(target)).toEqual({
       shown: ["1234567894", "1234567894"],
-      filed: ["1234567894"],
+      filed: [],
     });
+    // The password form's, once open.
+    [...target.querySelectorAll("button")]
+      .find((button) => button.textContent?.trim() === "Change password")
+      ?.click();
+    flushSync();
+    expect(numbers(target).filed).toEqual(["1234567894"]);
     // Settings' own button, which its nav's entry of that name goes to.
     target
       .querySelector<HTMLElement>("section[aria-label='Delete account'] button")
