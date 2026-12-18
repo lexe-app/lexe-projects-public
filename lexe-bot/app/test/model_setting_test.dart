@@ -1,25 +1,34 @@
 // Settings' model for new chats, at a small phone's width: its layout, and a
-// model the server no longer lists.
+// model the server no longer lists. On the fake: "Last used", the choice
+// until a model is chosen there, and whether a new chat's pick is written
+// as the setting.
 
+import 'package:app_rs_dart/ffi/app_rs.dart' show AppClient;
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
         ApprovalMode,
         CheckingDepositView,
+        Intent,
         ModelView,
         ModelsUpdate,
+        SetSettingsIntent,
         SettingsUpdate,
         SettingsView;
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart' hide Intent;
 import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/appearance.dart' show Appearance, AppearanceScope;
 import 'package:lexe_bot/route/settings.dart' show SettingsPage;
+import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/style.dart' show LxTheme;
+import 'package:lexe_bot/widget/composer.dart' show Composer;
+import 'package:lexe_bot/widget/models.dart' show ModelPicker;
 
+import 'fake.dart' show until, waitFor;
 import 'fixtures.dart';
 
-/// The settings page at 360 wide, its model for new chats `model`, and
-/// `models` offered.
+/// The settings page at 360 wide, its model for new chats `model`, fixed,
+/// and `models` offered.
 Future<void> pumpSettings(
   WidgetTester tester, {
   String? model,
@@ -33,7 +42,7 @@ Future<void> pumpSettings(
     SettingsUpdate(
       settings: SettingsView(
         model: model,
-        modelFixed: false,
+        modelFixed: true,
         mode: ApprovalMode.ask,
         send: sendAsk,
         memory: true,
@@ -62,6 +71,104 @@ Future<void> pumpSettings(
 }
 
 const title = "Model for new chats";
+
+/// A store over the fake, signed in, once its settings and models are read,
+/// and each intent sent through it, tall enough to build all of Settings.
+Future<({ClientStore store, List<Intent> sent})> startOnFake(
+  WidgetTester tester,
+) async {
+  tester.view.physicalSize =
+      const Size(800, 3000) * tester.view.devicePixelRatio;
+  addTearDown(tester.view.resetPhysicalSize);
+  final sent = <Intent>[];
+  // The fake starts outside the test's fake clock, which would hold its
+  // replies.
+  final store = await tester.runAsync(() async {
+    final client = AppClient.fake(scenario: "signed_in", takesPayment: true);
+    final store = ClientStore(
+      dispatch: (intent) {
+        sent.add(intent);
+        client.dispatch(intent: intent);
+      },
+      nextUpdates: client.nextUpdates,
+      onClose: () {
+        client.close();
+        client.dispose();
+      },
+    );
+    addTearDown(store.close);
+    await until(
+      () => store.models.value.isNotEmpty && store.settings.value != null,
+    );
+    return store;
+  });
+  return (store: store!, sent: sent);
+}
+
+/// Settings over `store`.
+Future<void> showSettings(WidgetTester tester, ClientStore store) async {
+  await tester.pumpWidget(
+    AppearanceScope(
+      appearance: Appearance(ThemeMode.system),
+      child: MaterialApp(
+        theme: LxTheme.light(),
+        home: SettingsPage(store: store, onChat: (_) {}),
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+}
+
+/// A new chat's composer over `store`.
+Future<void> showNewChat(WidgetTester tester, ClientStore store) async {
+  await tester.pumpWidget(
+    MaterialApp(
+      theme: LxTheme.light(),
+      home: Scaffold(body: Composer(store: store, chat: null, run: null)),
+    ),
+  );
+  await tester.pump();
+}
+
+final menu = find.byType(DropdownButton<String?>);
+
+/// The closed menu's name of its choice, `name`.
+Finder showing(String name) =>
+    find.descendant(of: menu, matching: find.text(name));
+
+/// Chooses `name` in Settings' menu.
+Future<void> choose(WidgetTester tester, String name) async {
+  await tester.tap(menu);
+  await tester.pumpAndSettle();
+  // The open menu's, over the closed one's.
+  await tester.tap(find.text(name).last);
+  await tester.pumpAndSettle();
+}
+
+/// Picks `name` in a new chat's model picker.
+Future<void> pickForNewChat(WidgetTester tester, String name) async {
+  await tester.tap(find.byType(ModelPicker));
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 500));
+  await tester.tap(
+    find.descendant(of: find.byType(MenuItemButton), matching: find.text(name)),
+  );
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 500));
+}
+
+/// The settings `settings` with `model` and `modelFixed`, as written.
+SetSettingsIntent written(
+  SettingsView settings, {
+  required String? model,
+  required bool modelFixed,
+}) => SetSettingsIntent(
+  model: model,
+  modelFixed: modelFixed,
+  mode: settings.mode,
+  send: settings.send.mode,
+  memory: settings.memory,
+);
 
 void main() {
   testWidgets("at 360 wide, the label takes one line, the menu under it", (
@@ -121,5 +228,84 @@ void main() {
     );
     expect(tester.takeException(), isNull);
     expect(find.text("Default (DeepSeek V4.1 Flash)"), findsOne);
+  });
+
+  group("on the fake", () {
+    testWidgets("is Last used at first, the first choice, above the default", (
+      tester,
+    ) async {
+      final (:store, sent: _) = await startOnFake(tester);
+      await showSettings(tester, store);
+      expect(showing("Last used"), findsOne);
+
+      await tester.tap(menu);
+      await tester.pumpAndSettle();
+      final lastUsed = tester.getRect(find.text("Last used").last);
+      final byDefault = tester.getRect(
+        find.text("Default (DeepSeek V4.1 Flash)").last,
+      );
+      expect(lastUsed.bottom, lessThanOrEqualTo(byDefault.top));
+      expect(lastUsed.left, byDefault.left);
+    });
+
+    testWidgets("is fixed by a model chosen there, which a new chat's pick "
+        "then leaves", (tester) async {
+      final (:store, :sent) = await startOnFake(tester);
+      final before = store.settings.value!;
+      await showSettings(tester, store);
+      await choose(tester, "GLM 5.3");
+      expect(sent.whereType<SetSettingsIntent>(), [
+        written(before, model: "glm-5.3", modelFixed: true),
+      ]);
+      await waitFor(tester, () => store.settings.value!.modelFixed);
+      expect(showing("GLM 5.3"), findsOne);
+
+      await showNewChat(tester, store);
+      expect(find.byTooltip("Model: GLM 5.3"), findsOne);
+      await pickForNewChat(tester, "Kimi K3.1 Pro");
+      expect(find.byTooltip("Model: Kimi K3.1 Pro"), findsOne);
+      expect(sent.whereType<SetSettingsIntent>(), hasLength(1));
+      expect(store.settings.value!.model, "glm-5.3");
+    });
+
+    testWidgets("follows a new chat's pick again once Last used is chosen", (
+      tester,
+    ) async {
+      final (:store, :sent) = await startOnFake(tester);
+      final before = store.settings.value!;
+      await showSettings(tester, store);
+      await choose(tester, "GLM 5.3");
+      await waitFor(tester, () => store.settings.value!.modelFixed);
+      await choose(tester, "Last used");
+      expect(
+        sent.whereType<SetSettingsIntent>().last,
+        written(before, model: "glm-5.3", modelFixed: false),
+      );
+      await waitFor(tester, () => !store.settings.value!.modelFixed);
+      expect(showing("Last used"), findsOne);
+
+      await showNewChat(tester, store);
+      await pickForNewChat(tester, "Kimi K3.1 Pro");
+      expect(
+        sent.whereType<SetSettingsIntent>().last,
+        written(before, model: "kimi-k3.1-pro", modelFixed: false),
+      );
+      await waitFor(
+        tester,
+        () => store.settings.value!.model == "kimi-k3.1-pro",
+      );
+
+      await showSettings(tester, store);
+      expect(showing("Last used"), findsOne);
+
+      // The next new chat, after this one's first message, starts on it.
+      await showNewChat(tester, store);
+      await tester.enterText(find.byType(TextField), "Hello");
+      await tester.pump();
+      await tester.tap(find.byTooltip("Send"));
+      await tester.pump();
+      expect(store.newChatModel.value, isNull);
+      expect(find.byTooltip("Model: Kimi K3.1 Pro"), findsOne);
+    });
   });
 }

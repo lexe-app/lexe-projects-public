@@ -255,7 +255,7 @@ void main() {
       expect(sets(sent), [
         SetSettingsIntent(
           model: model.id,
-          modelFixed: before.modelFixed,
+          modelFixed: true,
           mode: before.mode,
           send: SendMode.auto,
           memory: before.memory,

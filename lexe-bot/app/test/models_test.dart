@@ -284,7 +284,7 @@ void main() {
     t.apply(
       const SettingsUpdate(
         settings: SettingsView(
-          modelFixed: false,
+          modelFixed: true,
           mode: ApprovalMode.ask,
           send: sendAsk,
           memory: true,

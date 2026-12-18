@@ -852,8 +852,8 @@ void main() {
       expect(find.byTooltip("Model: GLM 5.3"), findsOne);
     });
 
-    testWidgets("for a new chat, is then Settings' model for new chats, on "
-        "the fake", (tester) async {
+    testWidgets("for a new chat, is then the settings' model for new chats, "
+        "on the fake", (tester) async {
       // All of Settings, built.
       tester.view.physicalSize =
           const Size(800, 3000) * tester.view.devicePixelRatio;
@@ -887,8 +887,12 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      // Settings goes on following the last pick.
       final menu = find.byType(DropdownButton<String?>);
-      expect(tester.widget<DropdownButton<String?>>(menu).value, "glm-5.3");
+      expect(
+        find.descendant(of: menu, matching: find.text("Last used")),
+        findsOne,
+      );
     });
 
     testWidgets("sets an open chat's model, and leaves the settings alone", (

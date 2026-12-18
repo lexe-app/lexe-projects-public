@@ -1283,6 +1283,10 @@ ErrorView? _changeError(EmailChange? change) => switch (change) {
 /// The model menu's value for its caption, which no model's id is.
 const String _captionValue = "";
 
+/// The model menu's value for "Last used", which no model's id is, as none
+/// has a space.
+const String _lastUsedValue = " last used";
+
 /// The model menu's value for its item that opens the models' prices, which
 /// no model's id is, as none has a space.
 const String _pricesValue = " prices";
@@ -1324,9 +1328,10 @@ class _AgentSettings extends StatelessWidget {
         final defaultModel = models
             .where((model) => model.default_)
             .firstOrNull;
-        // Each row's value, name and model, the default's first. The closed
-        // menu shows the chosen one's name alone.
+        // Each row's value, name and model: "Last used", then the default's,
+        // then the others. The closed menu shows the chosen one's name alone.
         final choices = [
+          (_lastUsedValue, "Last used", null),
           (
             null,
             defaultModel == null ? "Default" : "Default (${defaultModel.name})",
@@ -1335,9 +1340,11 @@ class _AgentSettings extends StatelessWidget {
           for (final model in modelChoices(models, settings.model))
             (model.id, model.name, model),
         ];
-        // A model the server no longer lists reads as the default, which new
-        // chats then run on.
-        final chosen = choices.any((choice) => choice.$1 == settings.model)
+        // "Last used" until the user fixes a model. A model the server no
+        // longer lists reads as the default, which new chats then run on.
+        final chosen = !settings.modelFixed
+            ? _lastUsedValue
+            : choices.any((choice) => choice.$1 == settings.model)
             ? settings.model
             : null;
         return Column(
@@ -1354,9 +1361,11 @@ class _AgentSettings extends StatelessWidget {
                 onChanged: (model) {
                   if (model == _pricesValue) {
                     openModelPrices(context, models);
-                    return;
+                  } else if (model == _lastUsedValue) {
+                    store.setSettings(modelFixed: false);
+                  } else {
+                    store.setSettings(model: (id: model), modelFixed: true);
                   }
-                  store.setSettings(model: (id: model));
                 },
                 selectedItemBuilder: (context) => [
                   const SizedBox.shrink(),
