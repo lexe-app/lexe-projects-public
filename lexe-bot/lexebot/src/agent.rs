@@ -483,8 +483,9 @@ impl Tool for AlwaysAsk {
         &self,
         input: &Value,
         computer: &dyn Computer,
+        time_zone: Option<&str>,
     ) -> Result<Value, ToolError> {
-        self.0.bind(input, computer).await
+        self.0.bind(input, computer, time_zone).await
     }
 
     async fn run(

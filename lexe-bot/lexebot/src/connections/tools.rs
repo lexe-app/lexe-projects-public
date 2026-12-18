@@ -311,12 +311,45 @@ struct Moves {
     repeat: Option<RepeatInput>,
 }
 
+/// A change of an event as the provider had it when planned, not yet
+/// made.
+struct PlannedUpdate {
+    reached: Reached,
+    calendar: Box<dyn Calendar>,
+    /// The id of the calendar the event is on: the main one if `None`.
+    on: Option<String>,
+    id: String,
+    notify: bool,
+    change: EventChange,
+    /// The event, as the provider had it.
+    event: Event,
+    /// Whether the change moves the event.
+    moved: bool,
+    /// Whether the change tells anyone besides the user.
+    others: bool,
+}
+
 #[derive(Deserialize)]
 struct DeleteInput {
     account: Option<String>,
     calendar: Option<String>,
     id: String,
     notify: bool,
+}
+
+/// A delete of an event as the provider had it when planned, not yet
+/// made.
+struct PlannedDelete {
+    reached: Reached,
+    calendar: Box<dyn Calendar>,
+    /// The id of the calendar the event is on: the main one if `None`.
+    on: Option<String>,
+    id: String,
+    notify: bool,
+    /// The event, as the provider had it.
+    event: Event,
+    /// Whether the delete tells anyone besides the user.
+    others: bool,
 }
 
 /// One address or several, as a model may give them.
@@ -864,6 +897,7 @@ impl Tool for OfferConnection {
         &self,
         input: &Value,
         _: &dyn Computer,
+        _: Option<&str>,
     ) -> Result<Value, ToolError> {
         let named = Self::parse(&input.to_string()).and_then(|offer| {
             let account = offer.account?;
@@ -1452,6 +1486,7 @@ impl Tool for DraftMail {
         &self,
         input: &Value,
         computer: &dyn Computer,
+        _: Option<&str>,
     ) -> Result<Value, ToolError> {
         helpers::bind(input, computer).await
     }
@@ -1554,6 +1589,7 @@ impl Tool for SendMail {
         &self,
         input: &Value,
         computer: &dyn Computer,
+        _: Option<&str>,
     ) -> Result<Value, ToolError> {
         helpers::bind(input, computer).await
     }
@@ -1937,15 +1973,29 @@ impl Tool for CreateEvent {
     }
 }
 
+impl PlannedUpdate {
+    /// Refuses the change if the provider would before it writes, as the
+    /// write itself does.
+    async fn check(&self) -> Result<(), String> {
+        let (on, change) = (self.on.as_deref(), Some(&self.change));
+        let checked = self.calendar.check(on, &self.id, change, self.notify);
+        let failed = helpers::failed(Grant::Calendar, &self.reached.name);
+        checked.await.map_err(failed)
+    }
+}
+
 impl UpdateEvent {
-    async fn update(
+    /// The change `input` asks for of the event as the provider has it
+    /// now, for a user in IANA zone `time_zone`, if known; or why the tool
+    /// refuses it. Nothing is written, and what the provider would refuse
+    /// is left to [`PlannedUpdate::check`] and to the write.
+    async fn plan(
         &self,
         input: Value,
-        cx: &mut ToolContext<'_>,
-    ) -> Result<String, String> {
+        time_zone: Option<&str>,
+    ) -> Result<PlannedUpdate, String> {
         let input = helpers::input::<UpdateInput>(input)?;
-        let (Reached { name, address }, calendar) =
-            self.0.calendar(input.account.as_deref())?;
+        let (reached, calendar) = self.0.calendar(input.account.as_deref())?;
         let given = |field: &str, text: Option<String>| {
             text.map(|text| Given::parse(field, &text)).transpose()
         };
@@ -1978,19 +2028,17 @@ impl UpdateEvent {
         // Who the change tells, and where it moves to, from the event as
         // the provider has it.
         let on = input.calendar.as_deref();
-        let event = calendar
-            .event(on, &input.id)
-            .await
-            .map_err(helpers::failed(Grant::Calendar, &name))?;
+        let failed = helpers::failed(Grant::Calendar, &reached.name);
+        let event = calendar.event(on, &input.id).await.map_err(failed)?;
         if moved {
-            let user = cx.time_zone().and_then(Zone::get);
+            let user = time_zone.and_then(Zone::get);
             change.span = Some(helpers::moved(&event, moves, user.as_ref())?);
         }
         // A guest added is invited, which tells them.
         let adds_guest = change.attendees.iter().flatten().any(|attendee| {
             let named = attendee.address();
             let invited = |a: &Attendee| a.address.eq_ignore_ascii_case(named);
-            !named.eq_ignore_ascii_case(&address)
+            !named.eq_ignore_ascii_case(&reached.address)
                 && !event.attendees.iter().any(invited)
         });
         if adds_guest && !input.notify {
@@ -2001,11 +2049,46 @@ impl UpdateEvent {
             );
         }
         // Whether the change tells anyone besides the user.
+        let notify = input.notify;
         let others =
-            input.notify && (event.reaches_others(&address) || adds_guest);
+            notify && (event.reaches_others(&reached.address) || adds_guest);
 
-        let changed =
-            calendar.update(on, &input.id, &change, input.notify).await;
+        Ok(PlannedUpdate {
+            reached,
+            calendar,
+            on: input.calendar,
+            id: input.id,
+            notify,
+            change,
+            event,
+            moved,
+            others,
+        })
+    }
+
+    /// Plans the change `input` asks for, again if it was asked, then makes
+    /// it, if the event's guests are those its approval, if any, was asked
+    /// with.
+    async fn update(
+        &self,
+        input: Value,
+        cx: &mut ToolContext<'_>,
+    ) -> Result<String, String> {
+        let PlannedUpdate {
+            reached: Reached { name, address },
+            calendar,
+            on,
+            id,
+            notify,
+            change,
+            event,
+            moved,
+            others,
+        } = self.plan(input, cx.time_zone()).await?;
+        helpers::guests_as_asked(&event, &address, cx.bound())?;
+
+        let on = on.as_deref();
+        let changed = calendar.update(on, &id, &change, notify).await;
         let changed =
             changed.map_err(helpers::failed(Grant::Calendar, &name))?;
         if others {
@@ -2172,6 +2255,21 @@ impl Tool for UpdateEvent {
         self.0.source.ready().await
     }
 
+    /// Refuses, before anyone is asked, what the run would refuse before
+    /// it writes, and binds the approval to the event's guests.
+    async fn bind(
+        &self,
+        input: &Value,
+        _: &dyn Computer,
+        time_zone: Option<&str>,
+    ) -> Result<Value, ToolError> {
+        let planned = self.plan(input.clone(), time_zone).await;
+        let planned = planned.map_err(ToolError::Failed)?;
+        planned.check().await.map_err(ToolError::Failed)?;
+        let PlannedUpdate { reached, event, .. } = &planned;
+        Ok(helpers::bind_guests(event, &reached.address))
+    }
+
     async fn run(
         &self,
         input: Value,
@@ -2181,24 +2279,63 @@ impl Tool for UpdateEvent {
     }
 }
 
+impl PlannedDelete {
+    /// Refuses the delete if the provider would before it deletes, as the
+    /// delete itself does.
+    async fn check(&self) -> Result<(), String> {
+        let on = self.on.as_deref();
+        let checked = self.calendar.check(on, &self.id, None, self.notify);
+        let failed = helpers::failed(Grant::Calendar, &self.reached.name);
+        checked.await.map_err(failed)
+    }
+}
+
 impl DeleteEvent {
+    /// The delete `input` asks for of the event as the provider has it
+    /// now; or why the tool refuses it. Nothing is written, and what the
+    /// provider would refuse is left to [`PlannedDelete::check`] and to the
+    /// write.
+    async fn plan(&self, input: Value) -> Result<PlannedDelete, String> {
+        let input = helpers::input::<DeleteInput>(input)?;
+        let (reached, calendar) = self.0.calendar(input.account.as_deref())?;
+        let on = input.calendar.as_deref();
+        let failed = helpers::failed(Grant::Calendar, &reached.name);
+        let event = calendar.event(on, &input.id).await.map_err(failed)?;
+        // Whether the delete tells anyone besides the user.
+        let others = input.notify && event.reaches_others(&reached.address);
+
+        Ok(PlannedDelete {
+            reached,
+            calendar,
+            on: input.calendar,
+            id: input.id,
+            notify: input.notify,
+            event,
+            others,
+        })
+    }
+
+    /// Plans the delete `input` asks for, again if it was asked, then makes
+    /// it, if the event's guests are those its approval, if any, was asked
+    /// with.
     async fn delete(
         &self,
         input: Value,
         cx: &mut ToolContext<'_>,
     ) -> Result<String, String> {
-        let input = helpers::input::<DeleteInput>(input)?;
-        let (Reached { name, address }, calendar) =
-            self.0.calendar(input.account.as_deref())?;
-        let on = input.calendar.as_deref();
-        let event = calendar
-            .event(on, &input.id)
-            .await
-            .map_err(helpers::failed(Grant::Calendar, &name))?;
-        // Whether the delete tells anyone besides the user.
-        let others = input.notify && event.reaches_others(&address);
+        let PlannedDelete {
+            reached: Reached { name, address },
+            calendar,
+            on,
+            id,
+            notify,
+            event,
+            others,
+        } = self.plan(input).await?;
+        helpers::guests_as_asked(&event, &address, cx.bound())?;
 
-        let deleted = calendar.delete(on, &input.id, input.notify).await;
+        let on = on.as_deref();
+        let deleted = calendar.delete(on, &id, notify).await;
         let deleted =
             deleted.map_err(helpers::failed(Grant::Calendar, &name))?;
         if others {
@@ -2213,7 +2350,7 @@ impl DeleteEvent {
         }
         match deleted {
             Wrote::Done(()) | Wrote::Unread => {
-                let deleted = json!({ "account": name, "deleted": input.id });
+                let deleted = json!({ "account": name, "deleted": id });
                 Ok(deleted.to_string())
             }
             Wrote::Unanswered => {
@@ -2272,6 +2409,21 @@ impl Tool for DeleteEvent {
 
     async fn ready(&self) {
         self.0.source.ready().await
+    }
+
+    /// Refuses, before anyone is asked, what the run would refuse before
+    /// it deletes, and binds the approval to the event's guests.
+    async fn bind(
+        &self,
+        input: &Value,
+        _: &dyn Computer,
+        _: Option<&str>,
+    ) -> Result<Value, ToolError> {
+        let planned = self.plan(input.clone()).await;
+        let planned = planned.map_err(ToolError::Failed)?;
+        planned.check().await.map_err(ToolError::Failed)?;
+        let PlannedDelete { reached, event, .. } = &planned;
+        Ok(helpers::bind_guests(event, &reached.address))
     }
 
     async fn run(
@@ -2646,6 +2798,34 @@ mod helpers {
             organizer: None,
             attendees: attendees.collect(),
             repeats,
+        }
+    }
+
+    /// What a change or a delete of `event`, reached at `address`, binds
+    /// its approval to: whom the event reaches besides the account, as
+    /// [`Event::guests`] lists them.
+    pub(super) fn bind_guests(event: &Event, address: &str) -> Value {
+        json!({ "guests": event.guests(address) })
+    }
+
+    /// Refuses a change or a delete of `event`, reached at `address`, if
+    /// whom the event reaches changed since its approval, which bound
+    /// `bound`, was asked. A call run unasked has no approval to keep to.
+    pub(super) fn guests_as_asked(
+        event: &Event,
+        address: &str,
+        bound: Option<&Value>,
+    ) -> Result<(), String> {
+        // A call that an older home planned bound nothing.
+        let asked = bound.and_then(|bound| bound.get("guests"));
+        let Some(asked) = asked.filter(|asked| asked.is_array()) else {
+            return Ok(());
+        };
+        match *asked == json!(event.guests(address)) {
+            true => Ok(()),
+            false => Err("Nothing was changed: the event's guests changed \
+                          after the approval was asked. Ask again."
+                .to_owned()),
         }
     }
 

@@ -2551,6 +2551,7 @@ impl Tool for Binds {
         &self,
         _: &Value,
         computer: &dyn Computer,
+        _: Option<&str>,
     ) -> Result<Value, ToolError> {
         let read = computer.read(Path::new("a.txt"), None).await;
         let read =

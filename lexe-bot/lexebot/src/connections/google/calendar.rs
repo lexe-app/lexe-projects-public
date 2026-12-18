@@ -170,6 +170,63 @@ impl GoogleCalendar {
         entry.ok()?.time_zone
     }
 
+    /// The properties that `change` of event `id` sets, reading the event
+    /// now if the change keeps some of what it has; or why it can't be
+    /// made. Both [`Calendar::update`] and [`Calendar::check`] refuse by it,
+    /// so that they agree.
+    async fn change(
+        &self,
+        calendar: Option<&str>,
+        id: &str,
+        change: &EventChange,
+    ) -> Result<Map<String, Value>, ApiError> {
+        let mut body = Map::new();
+        if let Some(title) = &change.title {
+            body.insert("summary".to_owned(), json!(title));
+        }
+        if let Some(location) = &change.location {
+            body.insert("location".to_owned(), json!(location));
+        }
+        if let Some(description) = &change.description {
+            body.insert("description".to_owned(), json!(description));
+        }
+        let lists = change.attendees.is_some() || change.response.is_some();
+        let current = match change.span.is_some() || lists {
+            true => self.raw(calendar, id).await?,
+            false => Value::Null,
+        };
+        if let Some(span) = &change.span {
+            let (start, end, rule) = helpers::span(span);
+            body.insert("start".to_owned(), start);
+            body.insert("end".to_owned(), end);
+            let lines = current["recurrence"].as_array().into_iter().flatten();
+            let lines = lines.filter_map(Value::as_str).collect::<Vec<_>>();
+            let rules = match (rule, span) {
+                (Some(rule), _) => Some(vec![rule]),
+                // A series at a time keeps its rule, moved with it.
+                (None, Span::At { start, zone, .. }) if !lines.is_empty() => {
+                    let from = helpers::first(&current["start"])?;
+                    let to = start.to_zoned(zone.tz().clone());
+                    let moved = helpers::moved(&lines, &from, &to);
+                    Some(moved.map_err(ApiError::Refused)?)
+                }
+                (None, _) => None,
+            };
+            if let Some(rules) = rules {
+                body.insert("recurrence".to_owned(), json!(rules));
+            }
+        }
+        if lists {
+            let current = current["attendees"].as_array().cloned();
+            let attendees =
+                self.attendees(&current.unwrap_or_default(), change)?;
+            if let Some(attendees) = attendees {
+                body.insert("attendees".to_owned(), Value::Array(attendees));
+            }
+        }
+        Ok(body)
+    }
+
     /// The attendees `change` leaves the event with, which has `current`,
     /// if it changes them.
     fn attendees(
@@ -308,50 +365,7 @@ impl Calendar for GoogleCalendar {
         change: &EventChange,
         notify: bool,
     ) -> Result<Wrote<Event>, ApiError> {
-        let mut body = Map::new();
-        if let Some(title) = &change.title {
-            body.insert("summary".to_owned(), json!(title));
-        }
-        if let Some(location) = &change.location {
-            body.insert("location".to_owned(), json!(location));
-        }
-        if let Some(description) = &change.description {
-            body.insert("description".to_owned(), json!(description));
-        }
-        let lists = change.attendees.is_some() || change.response.is_some();
-        let current = match change.span.is_some() || lists {
-            true => self.raw(calendar, id).await?,
-            false => Value::Null,
-        };
-        if let Some(span) = &change.span {
-            let (start, end, rule) = helpers::span(span);
-            body.insert("start".to_owned(), start);
-            body.insert("end".to_owned(), end);
-            let lines = current["recurrence"].as_array().into_iter().flatten();
-            let lines = lines.filter_map(Value::as_str).collect::<Vec<_>>();
-            let rules = match (rule, span) {
-                (Some(rule), _) => Some(vec![rule]),
-                // A series at a time keeps its rule, moved with it.
-                (None, Span::At { start, zone, .. }) if !lines.is_empty() => {
-                    let from = helpers::first(&current["start"])?;
-                    let to = start.to_zoned(zone.tz().clone());
-                    let moved = helpers::moved(&lines, &from, &to);
-                    Some(moved.map_err(ApiError::Refused)?)
-                }
-                (None, _) => None,
-            };
-            if let Some(rules) = rules {
-                body.insert("recurrence".to_owned(), json!(rules));
-            }
-        }
-        if lists {
-            let current = current["attendees"].as_array().cloned();
-            let attendees =
-                self.attendees(&current.unwrap_or_default(), change)?;
-            if let Some(attendees) = attendees {
-                body.insert("attendees".to_owned(), Value::Array(attendees));
-            }
-        }
+        let body = self.change(calendar, id, change).await?;
         let path = helpers::path(calendar, &[id]);
         let query = [helpers::send_updates(notify)];
         let body = Value::Object(body);
@@ -368,6 +382,21 @@ impl Calendar for GoogleCalendar {
         let path = helpers::path(calendar, &[id]);
         let query = [helpers::send_updates(notify)];
         self.api.act(Method::DELETE, &path, &query, None).await
+    }
+
+    /// Google tells whom `notify` says of any write, so a change is refused
+    /// only as it can't be made, and a delete never.
+    async fn check(
+        &self,
+        calendar: Option<&str>,
+        id: &str,
+        change: Option<&EventChange>,
+        _notify: bool,
+    ) -> Result<(), ApiError> {
+        if let Some(change) = change {
+            self.change(calendar, id, change).await?;
+        }
+        Ok(())
     }
 
     fn missing_day(&self) -> &'static str {

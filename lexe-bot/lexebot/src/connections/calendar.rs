@@ -60,6 +60,17 @@ pub trait Calendar: Send + Sync {
         notify: bool,
     ) -> Result<Wrote<()>, ApiError>;
 
+    /// Refuses what [`Self::update`] of event `id` as `change` says would
+    /// refuse before it writes, or [`Self::delete`] of it with no `change`,
+    /// telling its attendees if `notify`. Nothing is written.
+    async fn check(
+        &self,
+        calendar: Option<&str>,
+        id: &str,
+        change: Option<&EventChange>,
+        notify: bool,
+    ) -> Result<(), ApiError>;
+
     /// What the provider says a series does in the months or years that lack
     /// its day, as the 31st or 29 February: words for the model, which call
     /// those months or years "them".
@@ -413,14 +424,27 @@ impl Event {
         Some(own.response)
     }
 
+    /// Whom a change to it reaches besides the account, at `account`: its
+    /// organizer, if someone else, and each attendee who isn't the account,
+    /// by address, in lowercase, sorted, each once.
+    pub fn guests(&self, account: &str) -> Vec<String> {
+        let organizer = self.organizer.iter().map(|o| (&o.address, o.own));
+        let attendees = self.attendees.iter().map(|a| (&a.address, a.own));
+        let mut guests = organizer
+            .chain(attendees)
+            .filter(|(address, own)| {
+                !own && !address.eq_ignore_ascii_case(account)
+            })
+            .map(|(address, _)| address.to_ascii_lowercase())
+            .collect::<Vec<_>>();
+        guests.sort();
+        guests.dedup();
+        guests
+    }
+
     /// Whether a change to it reaches anyone besides the account, at
     /// `account`: someone else organizes it, or is invited.
     pub fn reaches_others(&self, account: &str) -> bool {
-        let other = |address: &str, own: bool| {
-            !own && !address.eq_ignore_ascii_case(account)
-        };
-        let organizer = self.organizer.as_ref();
-        organizer.is_some_and(|o| other(&o.address, o.own))
-            || self.attendees.iter().any(|a| other(&a.address, a.own))
+        !self.guests(account).is_empty()
     }
 }

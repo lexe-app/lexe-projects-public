@@ -100,6 +100,23 @@ impl FakeMicrosoft {
         })
     }
 
+    /// Changes `account`'s event `id`, a series or a single one, as `edit`
+    /// does, as someone else may at Graph.
+    pub fn edit_event(
+        &self,
+        account: &MicrosoftAccount,
+        id: &str,
+        edit: impl FnOnce(&mut Value),
+    ) {
+        self.calendars(account, |fake| {
+            let mut events = fake.events.iter_mut().map(|(_, event)| event);
+            let event = events.find(|event| event["id"] == id);
+            let event = event.expect("An event");
+            edit(event);
+            helpers::unanswered(event);
+        })
+    }
+
     /// What Graph mailed others of `account`'s events.
     pub fn told(&self, account: &MicrosoftAccount) -> Vec<Told> {
         self.calendars(account, |fake| fake.told.clone())
@@ -220,13 +237,7 @@ impl FakeCalendars {
                 object.insert(name.clone(), value.clone());
             }
         }
-        let attendees = event["attendees"].as_array_mut().unwrap();
-        for attendee in attendees {
-            if attendee["status"].is_null() {
-                let none = json!({ "response": "none", "time": NEVER });
-                attendee["status"] = none;
-            }
-        }
+        helpers::unanswered(&mut event);
         self.events.push((calendar.to_owned(), event));
         id
     }
@@ -798,5 +809,17 @@ mod helpers {
         let addresses =
             attendees.map(|a| a["emailAddress"]["address"].as_str());
         addresses.flatten().map(str::to_owned).collect()
+    }
+
+    /// Gives each of `event`'s attendees that has no answer Graph's answer
+    /// of one not yet asked.
+    pub(super) fn unanswered(event: &mut Value) {
+        let attendees = event["attendees"].as_array_mut().into_iter().flatten();
+        for attendee in attendees {
+            if attendee["status"].is_null() {
+                let none = json!({ "response": "none", "time": NEVER });
+                attendee["status"] = none;
+            }
+        }
     }
 }

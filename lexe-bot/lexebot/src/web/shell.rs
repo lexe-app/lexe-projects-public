@@ -137,9 +137,10 @@ impl Tool for GuardedShell {
         &self,
         input: &Value,
         computer: &dyn Computer,
+        time_zone: Option<&str>,
     ) -> Result<Value, ToolError> {
         self.check(input)?;
-        self.shell.bind(input, computer).await
+        self.shell.bind(input, computer, time_zone).await
     }
 
     async fn run(

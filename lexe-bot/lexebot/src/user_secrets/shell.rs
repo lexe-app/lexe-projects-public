@@ -103,8 +103,9 @@ impl Tool for SecretShell {
         &self,
         input: &Value,
         computer: &dyn Computer,
+        time_zone: Option<&str>,
     ) -> Result<Value, ToolError> {
-        self.shell.bind(input, computer).await
+        self.shell.bind(input, computer, time_zone).await
     }
 
     async fn run(

@@ -702,6 +702,7 @@ impl Tool for UploadFile {
         &self,
         input: &Value,
         computer: &dyn Computer,
+        _: Option<&str>,
     ) -> Result<Value, ToolError> {
         let input = helpers::input::<UploadInput>(input.clone())
             .map_err(ToolError::Failed)?;

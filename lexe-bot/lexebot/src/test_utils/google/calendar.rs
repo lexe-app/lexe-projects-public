@@ -125,6 +125,24 @@ impl FakeGoogle {
             .cloned()
     }
 
+    /// Changes `account`'s event `id` in `calendar`, the main one if
+    /// `None`, as `edit` does, as someone else may at Google.
+    pub fn edit_event(
+        &self,
+        account: &GoogleAccount,
+        calendar: Option<&str>,
+        id: &str,
+        edit: impl FnOnce(&mut Value),
+    ) {
+        let mut inner = self.state.inner.lock().unwrap();
+        let fake = FakeCalendar::of(&mut inner, &account.subject);
+        let calendar = calendar.unwrap_or(account.address.as_str());
+        let mut events = fake.events.get_mut(calendar).into_iter().flatten();
+        let event = events.find(|e| e["id"] == id).expect("An event");
+        edit(event);
+        mark(&fake.address, event);
+    }
+
     /// Puts `account`'s calendars in `zone`.
     pub fn set_zone(&self, account: &GoogleAccount, zone: &str) {
         let mut inner = self.state.inner.lock().unwrap();

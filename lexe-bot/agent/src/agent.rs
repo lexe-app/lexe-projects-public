@@ -600,7 +600,9 @@ impl Run<'_> {
         let reason = tool.gate_reason(self.mode, &input);
         let bound = match gate {
             Some(Gate::Approval | Gate::SignedApproval) => {
-                let bind = tool.bind(&input, self.computer);
+                let time_zone = self.time_zone();
+                let bind =
+                    tool.bind(&input, self.computer, time_zone.as_deref());
                 match self.ctl.until_stopped(bind).await {
                     Some(Ok(bound)) => bound,
                     Some(Err(e)) => return self.unbound(index, &call, e).await,

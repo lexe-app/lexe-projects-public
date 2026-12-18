@@ -220,6 +220,49 @@ impl OutlookCalendar {
         Ok(body)
     }
 
+    /// The properties that `change` of event `id` sets, as Graph has the
+    /// event now, or its delete with no `change`, which sets none; or why
+    /// Graph can't make it tell others as `notify` says. Both writes and
+    /// [`Calendar::check`] refuse by it alone, so that they agree.
+    async fn checked(
+        &self,
+        calendar: Option<&str>,
+        id: &str,
+        change: Option<&EventChange>,
+        notify: bool,
+    ) -> Result<Map<String, Value>, ApiError> {
+        let current = self.graph_event(calendar, id).await?;
+        let Some(change) = change else {
+            self.check_notify(&current, &[], notify)?;
+            return Ok(Map::new());
+        };
+        let body = self.change(&current, change)?;
+
+        // An answer is an attendee's alone, and their other changes would
+        // tell nobody.
+        if change.response.is_some() {
+            if current.is_organizer {
+                return Err(ApiError::Refused(
+                    "The account organizes this event, so it has no answer \
+                     to give"
+                        .to_owned(),
+                ));
+            }
+            if !body.is_empty() {
+                return Err(ApiError::Refused(
+                    "Nothing was changed: on Outlook, answer an invitation in \
+                     a call that changes nothing else"
+                        .to_owned(),
+                ));
+            }
+            return Ok(body);
+        }
+
+        let named = change.attendees.as_deref().unwrap_or_default();
+        self.check_notify(&current, named, notify)?;
+        Ok(body)
+    }
+
     /// Refuses a change to `event` that adds `named`, or its delete, if
     /// Graph can't make it tell others as `notify` says.
     fn check_notify(
@@ -457,31 +500,10 @@ impl Calendar for OutlookCalendar {
         change: &EventChange,
         notify: bool,
     ) -> Result<Wrote<Event>, ApiError> {
-        let current = self.graph_event(calendar, id).await?;
-        let body = self.change(&current, change)?;
-
-        // An answer is an attendee's alone, and their other changes would
-        // tell nobody.
+        let body = self.checked(calendar, id, Some(change), notify).await?;
         if let Some(response) = change.response {
-            if current.is_organizer {
-                return Err(ApiError::Refused(
-                    "The account organizes this event, so it has no answer \
-                     to give"
-                        .to_owned(),
-                ));
-            }
-            if !body.is_empty() {
-                return Err(ApiError::Refused(
-                    "Nothing was changed: on Outlook, answer an invitation in \
-                     a call that changes nothing else"
-                        .to_owned(),
-                ));
-            }
             return self.answer(calendar, id, response, notify).await;
         }
-
-        let named = change.attendees.as_deref().unwrap_or_default();
-        self.check_notify(&current, named, notify)?;
         let path = helpers::path(calendar, &["events", id]);
         let body = Value::Object(body);
         let changed = self.api.write(Method::PATCH, &path, &[], &body).await?;
@@ -494,10 +516,20 @@ impl Calendar for OutlookCalendar {
         id: &str,
         notify: bool,
     ) -> Result<Wrote<()>, ApiError> {
-        let current = self.graph_event(calendar, id).await?;
-        self.check_notify(&current, &[], notify)?;
+        self.checked(calendar, id, None, notify).await?;
         let path = helpers::path(calendar, &["events", id]);
         self.api.act(Method::DELETE, &path, &[], None).await
+    }
+
+    async fn check(
+        &self,
+        calendar: Option<&str>,
+        id: &str,
+        change: Option<&EventChange>,
+        notify: bool,
+    ) -> Result<(), ApiError> {
+        self.checked(calendar, id, change, notify).await?;
+        Ok(())
     }
 
     /// Graph's `recurrencePattern` page doesn't say. Exchange Web Services'
@@ -1230,6 +1262,54 @@ mod test {
         told_.push(told("cancellation", &id, &everyone));
         assert_eq!(world.told(), told_);
         assert!(world.microsoft.event(&carol(), &id).is_none());
+    }
+
+    /// A check refuses as the writes do, in their words, and writes
+    /// nothing: an attendee's change or delete that is to tell others, an
+    /// answer with other changes, an organizer's answer, and an organizer's
+    /// change or delete that is to tell nobody of an event with attendees,
+    /// or that adds one.
+    #[tokio::test]
+    async fn a_check_refuses_as_the_writes_do() {
+        let world = World::new().await;
+        let invited = world.microsoft.add_event(&carol(), None, invitation());
+        let mut review = graph_event("Review", DAY);
+        review["attendees"] = json!([attendee("bob@example.com", "required")]);
+        let review = world.microsoft.add_event(&carol(), None, review);
+        let run = graph_event("Run", 0);
+        let alone = world.microsoft.add_event(&carol(), None, run);
+        let both = EventChange {
+            response: Some(Response::Declined),
+            ..retitle("Mine")
+        };
+        let invite = EventChange {
+            attendees: Some(vec![Address::parse("erin@example.com").unwrap()]),
+            ..EventChange::default()
+        };
+        let changes = [
+            (&invited, retitle("Mine"), true),
+            (&invited, both, true),
+            (&review, answer(Response::Accepted), true),
+            (&review, retitle("Final"), false),
+            (&alone, invite, false),
+        ];
+        for (id, change, notify) in changes {
+            let checked = world.calendar.check(None, id, Some(&change), notify);
+            let checked = checked.await;
+            assert!(checked.is_err(), "{change:?}");
+            let written = world.calendar.update(None, id, &change, notify);
+            let written = written.await;
+            assert_eq!(written.map(drop), checked, "{change:?}");
+        }
+        for (id, notify) in [(&invited, true), (&review, false)] {
+            let checked = world.calendar.check(None, id, None, notify).await;
+            assert!(checked.is_err(), "{id}");
+            let deleted = world.calendar.delete(None, id, notify).await;
+            assert_eq!(deleted.map(drop), checked, "{id}");
+        }
+        for write in ["PATCH", "POST", "DELETE"] {
+            assert!(world.calls(write).is_empty(), "{write}");
+        }
     }
 
     /// A throttled call says when to try again; Graph's errors say why,

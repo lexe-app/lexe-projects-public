@@ -301,6 +301,28 @@ impl World {
         }
     }
 
+    /// Has someone else make `attendees` those of Ada's event `id`, at the
+    /// provider.
+    fn set_attendees(&self, id: &str, attendees: &[&str]) {
+        match &self.fake {
+            Fake::Google(google) => {
+                let attendees = attendees.iter().map(|a| json!({ "email": a }));
+                let attendees = Value::Array(attendees.collect());
+                let set = |event: &mut Value| event["attendees"] = attendees;
+                google.edit_event(&ada(), None, id, set);
+            }
+            Fake::Microsoft(microsoft) => {
+                let attendees = attendees.iter().map(|a| {
+                    let email = json!({ "name": a, "address": a });
+                    json!({ "emailAddress": email, "type": "required" })
+                });
+                let attendees = Value::Array(attendees.collect());
+                let set = |event: &mut Value| event["attendees"] = attendees;
+                microsoft.edit_event(&microsoft_account(&ada()), id, set);
+            }
+        }
+    }
+
     /// The event of each write to Ada's calendars that told others.
     fn told(&self) -> Vec<String> {
         match &self.fake {
@@ -575,6 +597,44 @@ async fn approve(
         turn(&harness, computer, path, Mode::Auto, after, Some(approval)).await;
     assert_eq!(end, TurnEnd::Done);
     payloads(&after)
+}
+
+/// Runs a call of `name` with `input` through the harness in `mode`, which
+/// gates it, expecting it refused before anyone is asked: the turn goes on
+/// to its end, waiting for no approval. Why it was refused.
+async fn refused_unasked(
+    world: &World,
+    mode: Mode,
+    name: &str,
+    input: Value,
+) -> String {
+    let gate = world.tool(name).gate(mode, &input);
+    assert!(gate.is_some(), "{name} {input} isn't gated in {mode:?}");
+    let input = input.to_string();
+    let calls = [("c1", name, input.as_str())];
+    let replies = vec![Reply::calls("", &calls), Reply::text("Done")];
+    let (harness, _endpoint) = world.harness(replies).await;
+    let computer = MemoryComputer::new(ComputerState::Ready);
+    let sink = RecordingSink::default();
+    let (end, sink) =
+        turn(&harness, &computer, asked("Go"), mode, sink, None).await;
+    assert_eq!(end, TurnEnd::Done, "{name} {input}");
+    let (why, is_error) = result(&payloads(&sink));
+    assert!(is_error, "{why}");
+    why
+}
+
+/// `path`, with the bound stripped from `call`'s node, as a harness older
+/// than [`Tool::bind`] left the node, and whether there was one.
+fn unbound(mut path: Vec<Node>, call: NodeId) -> (Vec<Node>, bool) {
+    let node = path.iter_mut().find(|node| node.id == call).unwrap();
+    let mut took = false;
+    if let Some(entry) = &node.harness {
+        let mut entry = serde_json::from_str::<Value>(entry).unwrap();
+        took = entry.as_object_mut().unwrap().remove("bound").is_some();
+        node.harness = Some(entry.to_string());
+    }
+    (path, took)
 }
 
 /// The text of the first result among `payloads`, and whether it is an
@@ -1649,18 +1709,6 @@ async fn an_approval_asked_before_binding_covers_no_files() {
         json!({ "to": "bob@example.com", "subject": "Hi", "text": "Hi" });
     let mut with_file = mail.clone();
     with_file["attachments"] = json!(["notes.txt"]);
-    // Strips the bound from `call`'s node in `path`, as an older harness
-    // left the node, and says whether there was one.
-    let unbound = |mut path: Vec<Node>, call: NodeId| {
-        let node = path.iter_mut().find(|node| node.id == call).unwrap();
-        let mut took = false;
-        if let Some(entry) = &node.harness {
-            let mut entry = serde_json::from_str::<Value>(entry).unwrap();
-            took = entry.as_object_mut().unwrap().remove("bound").is_some();
-            node.harness = Some(entry.to_string());
-        }
-        (path, took)
-    };
 
     let (path, sink, call) = ask(&world, &computer, "send_mail", mail).await;
     let (path, took) = unbound(path, call);
@@ -1971,9 +2019,9 @@ async fn a_response_answers_an_invitation() {
 
 /// An invitation from someone else that lists the user alone, as one whose
 /// guest list is hidden does, still reaches its organizer: with `notify`,
-/// an answer, a change and a delete ask, signed. An answer tells the
-/// organizer; a change or a delete does at Google, and is refused at
-/// Microsoft, which wouldn't.
+/// an answer, a change and a delete are gated, signed. An answer tells the
+/// organizer; a change or a delete does at Google, and at Microsoft, which
+/// wouldn't, is refused before anyone is asked.
 #[tokio::test]
 async fn an_organizer_is_someone_else_too() {
     for provider in PROVIDERS {
@@ -1998,12 +2046,12 @@ async fn an_organizer_is_someone_else_too() {
         };
         assert_eq!(what, "Answered an invitation");
         assert_eq!(detail["organizer"], json!("bob@example.com"));
-        let changed = approved(&world, "update_event", change).await;
-        let deleted = approved(&world, "delete_event", delete).await;
-        let (changed_why, changed_error) = result(&changed);
         match provider {
             // Google lets only the organizer change what every guest sees.
             ConnectionProvider::Google => {
+                let changed = approved(&world, "update_event", change).await;
+                let deleted = approved(&world, "delete_event", delete).await;
+                let (changed_why, changed_error) = result(&changed);
                 assert!(changed_error, "{changed_why}");
                 assert!(changed_why.contains("by the organizer"));
                 let deleted = &effects(&deleted)[0].0;
@@ -2012,19 +2060,195 @@ async fn an_organizer_is_someone_else_too() {
             }
             // Microsoft would change or delete the user's copy alone.
             _ => {
-                let (deleted_why, deleted_error) = result(&deleted);
-                for (why, is_error) in
-                    [(changed_why, changed_error), (deleted_why, deleted_error)]
+                let writes = world.writes();
+                for (tool, input) in
+                    [("update_event", change), ("delete_event", delete)]
                 {
-                    assert!(is_error, "{why}");
+                    let why = refused_unasked(&world, Mode::Auto, tool, input);
+                    let why = why.await;
                     assert!(why.contains("Call again with `notify` false"));
                 }
-                assert!(effects(&changed).is_empty());
-                assert!(effects(&deleted).is_empty());
+                assert_eq!(world.writes(), writes);
                 assert_eq!(world.told(), [id]);
             }
         }
     }
+}
+
+/// A change that adds a guest without `notify` is refused before anyone is
+/// asked, in a mode that asks, at either provider.
+#[tokio::test]
+async fn a_guest_added_untold_is_refused_before_asking() {
+    for provider in PROVIDERS {
+        let world = World::ada_at(provider).await;
+        let (start, end) = ("2026-11-20T12:00:00Z", "2026-11-20T13:00:00Z");
+        let guests = ["ada@example.com", "bob@example.com"];
+        let id = world.add_event(event("Lunch", start, end, &guests));
+
+        let invite = json!({
+            "id": id,
+            "notify": false,
+            "attendees": ["bob@example.com", "erin@example.com"],
+        });
+        let refused =
+            refused_unasked(&world, Mode::Ask, "update_event", invite);
+        let why = "Nothing was changed: inviting someone tells them, so a \
+                   change that adds a guest needs `notify` true";
+        assert_eq!(refused.await, why, "{provider:?}");
+        assert_eq!(world.writes(), 0, "{:?}", world.calls());
+    }
+}
+
+/// At Outlook, a change or a delete that Microsoft can't make tell whom
+/// `notify` says is refused before anyone is asked, in a mode that asks:
+/// one without `notify` of an event the user organizes with a guest, and
+/// one with `notify` of an event someone else organizes.
+#[tokio::test]
+async fn an_outlook_refusal_comes_before_asking() {
+    let world = World::ada_at(ConnectionProvider::Microsoft).await;
+    let (start, end) = ("2026-11-20T15:00:00Z", "2026-11-20T16:00:00Z");
+    let guests = ["ada@example.com", "bob@example.com"];
+    let own = world.add_event(event("Review", start, end, &guests));
+    let mut invite = event("Review", start, end, &guests);
+    invite["organizer"] = json!({ "email": "bob@example.com" });
+    let invite = world.add_event(invite);
+
+    let untold = "Nothing was changed: Microsoft emails an event's guests of \
+                  every change its organizer makes, so this needs `notify` \
+                  true";
+    let told = "Nothing was changed: someone else organizes this event, so \
+                Microsoft changes or deletes only the user's own copy of it \
+                and tells nobody. Call again with `notify` false, or answer \
+                the invitation to tell the organizer";
+    for (id, notify, why) in [(&own, false, untold), (&invite, true, told)] {
+        let change = json!({ "id": id, "notify": notify, "title": "Mine" });
+        let delete = json!({ "id": id, "notify": notify });
+        for (tool, input) in
+            [("update_event", change), ("delete_event", delete)]
+        {
+            let refused = refused_unasked(&world, Mode::Ask, tool, input);
+            assert_eq!(refused.await, why, "{tool} {notify}");
+        }
+    }
+    assert_eq!(world.writes(), 0, "{:?}", world.calls());
+}
+
+/// A move whose zone is unclear, as the event's clock and the user's differ
+/// and no `tz` is given, is refused before anyone is asked, in a mode that
+/// asks: the planned call knows the user's zone.
+#[tokio::test]
+async fn an_unclear_zone_is_refused_before_asking() {
+    for provider in PROVIDERS {
+        let world = World::ada_at(provider).await;
+        let id = call_at_nine(&world, "America/Los_Angeles", json!({})).await;
+        let writes = world.writes();
+
+        let change = json!({ "id": id, "notify": false, "start": "21:00" });
+        let refused =
+            refused_unasked(&world, Mode::Ask, "update_event", change);
+        let why = "Nothing was changed: this event is in America/Los_Angeles, \
+                   and the user is in Europe/Berlin. Ask which they mean, then \
+                   give it as `tz`.";
+        assert_eq!(refused.await, why, "{provider:?}");
+        assert_eq!(world.writes(), writes, "{:?}", world.calls());
+    }
+}
+
+/// Why a call whose event's guests changed since its approval was asked is
+/// refused.
+const GUESTS_CHANGED: &str = "Nothing was changed: the event's guests \
+                              changed after the approval was asked. Ask \
+                              again.";
+
+/// An approval binds the event's guests as they were when it was asked,
+/// through a restart: a change of an event that someone invited a guest to
+/// since, or took one off, is refused, writing nothing, and one asked
+/// again is made.
+#[tokio::test]
+async fn an_approval_binds_the_events_guests() {
+    for provider in PROVIDERS {
+        let world = World::ada_at(provider).await;
+        let computer = MemoryComputer::new(ComputerState::Ready);
+        let (start, end) = ("2026-11-20T12:00:00Z", "2026-11-20T13:00:00Z");
+        let guests = ["ada@example.com", "bob@example.com"];
+        let id = world.add_event(event("Lunch", start, end, &guests));
+        let change = json!({ "id": id, "notify": true, "title": "Brunch" });
+
+        let invited =
+            ["ada@example.com", "bob@example.com", "erin@example.com"];
+        let took_off = ["ada@example.com", "erin@example.com"];
+        for attendees in [&invited[..], &took_off[..]] {
+            let (path, sink, call) =
+                ask(&world, &computer, "update_event", change.clone()).await;
+            world.set_attendees(&id, attendees);
+            let writes = world.writes();
+            let refused = approve(&world, &computer, path, &sink, call).await;
+            let why = (GUESTS_CHANGED.to_owned(), true);
+            assert_eq!(result(&refused), why, "{provider:?} {attendees:?}");
+            assert!(effects(&refused).is_empty());
+            assert_eq!(world.writes(), writes, "{:?}", world.calls());
+
+            let changed = approved(&world, "update_event", change.clone());
+            let changed = effects(&changed.await);
+            assert_eq!(changed[0].0, "Changed an event with guests");
+        }
+    }
+}
+
+/// An approval of a delete binds the event's guests as a change's does: a
+/// delete of an event that someone invited a guest to since is refused,
+/// deleting nothing, and one asked again deletes it.
+#[tokio::test]
+async fn an_approval_binds_a_deleted_events_guests() {
+    for provider in PROVIDERS {
+        let world = World::ada_at(provider).await;
+        let computer = MemoryComputer::new(ComputerState::Ready);
+        let (start, end) = ("2026-11-20T12:00:00Z", "2026-11-20T13:00:00Z");
+        let guests = ["ada@example.com", "bob@example.com"];
+        let id = world.add_event(event("Lunch", start, end, &guests));
+        let delete = json!({ "id": id, "notify": true });
+
+        let (path, sink, call) =
+            ask(&world, &computer, "delete_event", delete.clone()).await;
+        let invited =
+            ["ada@example.com", "bob@example.com", "erin@example.com"];
+        world.set_attendees(&id, &invited);
+        let refused = approve(&world, &computer, path, &sink, call).await;
+        let why = (GUESTS_CHANGED.to_owned(), true);
+        assert_eq!(result(&refused), why, "{provider:?}");
+        assert_eq!(world.writes(), 0, "{:?}", world.calls());
+        assert!(world.has_event(&id));
+
+        let deleted = approved(&world, "delete_event", delete).await;
+        let (output, is_error) = result(&deleted);
+        assert!(!is_error, "{output}");
+        assert!(!world.has_event(&id));
+    }
+}
+
+/// An approval asked by a home that bound no guests, as before approvals
+/// bound them, covers the call as it did: the change is made, though the
+/// event's guests changed since.
+#[tokio::test]
+async fn an_approval_that_bound_no_guests_covers_the_call() {
+    let world = World::ada().await;
+    let computer = MemoryComputer::new(ComputerState::Ready);
+    let (start, end) = ("2026-11-20T12:00:00Z", "2026-11-20T13:00:00Z");
+    let guests = ["ada@example.com", "bob@example.com"];
+    let id = world.add_event(event("Lunch", start, end, &guests));
+    let change = json!({ "id": id, "notify": true, "title": "Brunch" });
+
+    let (path, sink, call) =
+        ask(&world, &computer, "update_event", change).await;
+    let (path, took) = unbound(path, call);
+    assert!(took);
+    let invited = ["ada@example.com", "bob@example.com", "erin@example.com"];
+    world.set_attendees(&id, &invited);
+    let changed = approve(&world, &computer, path, &sink, call).await;
+    let (output, is_error) = result(&changed);
+    assert!(!is_error, "{output}");
+    assert_eq!(effects(&changed)[0].0, "Changed an event with guests");
+    assert_eq!(world.google().notified(&ada()), [(id, "all".to_owned())]);
 }
 
 /// An event's description shows its first 2,000 characters, where a

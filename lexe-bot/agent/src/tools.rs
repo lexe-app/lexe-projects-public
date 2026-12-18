@@ -98,14 +98,16 @@ pub trait Tool: Send + Sync {
 
     /// What a gated call with `input` binds its approval to besides its
     /// input, such as the hashes of the files it sends, read on `computer`
-    /// when the call is planned, before anyone is asked. The harness keeps
-    /// it on the call's node, so it outlasts a restart, and the run reads it
-    /// as [`ToolContext::bound`]. A failure fails the call, and nobody is
-    /// asked. `Null` binds nothing more.
+    /// when the call is planned, before anyone is asked, for a user in IANA
+    /// zone `time_zone`, as [`ToolContext::time_zone`] gives it. The harness
+    /// keeps it on the call's node, so it outlasts a restart, and the run
+    /// reads it as [`ToolContext::bound`]. A failure fails the call, and
+    /// nobody is asked. `Null` binds nothing more.
     async fn bind(
         &self,
         _input: &Value,
         _computer: &dyn Computer,
+        _time_zone: Option<&str>,
     ) -> Result<Value, ToolError> {
         Ok(Value::Null)
     }
