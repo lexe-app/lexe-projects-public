@@ -46,7 +46,9 @@
 //!   account starts with neither set.
 //! - A message with "choose" in it gets a question of a shirt's size, an
 //!   `ask_user` call that ends the turn; a message that is just one of the
-//!   sizes gets a short reply.
+//!   sizes gets a short reply. One with "fumble" in it gets the same question
+//!   after calls that fail as a model's can: it reads three past orders and
+//!   fails to read a fourth, then asks four times in ways `ask_user` refuses.
 //! - A message with "picture" in it gets a `show_pictures` call that shows
 //!   three made-up pictures of mugs, kept as blobs. With "broken" in it too,
 //!   the third's blob is a PNG whose header claims 30,000 by 30,000 pixels, as
@@ -4018,6 +4020,8 @@ impl Ctx {
             self.fail(home, chat).await
         } else if words.contains("loop") {
             self.keep_going(home, chat).await
+        } else if words.contains("fumble") {
+            self.fumble(home, chat).await
         } else if words.contains("quick") {
             self.say(home, chat, script::QUICK_REPLY).await
         } else if words.contains("long") {
@@ -4385,6 +4389,46 @@ impl Ctx {
         }
         let steps = script::MOST_STEPS;
         Ok(Some(Outcome::Steps { steps }))
+    }
+
+    /// Reads three of the user's orders and fails to read a fourth, then
+    /// asks which size of shirt four times in ways `ask_user` refuses, as a
+    /// model that gets a call wrong tries it again, before it asks right,
+    /// which ends the turn.
+    async fn fumble(
+        &self,
+        home: HomeId,
+        chat: ChatId,
+    ) -> Result<Option<Outcome>, Stopped> {
+        self.assistant(home, chat, None, script::FUMBLE_REPLY)
+            .await?;
+        for (path, said) in script::ORDERS {
+            let input = json!({ "path": path }).to_string();
+            let call = self.tool_call(home, chat, "read", &input, None).await?;
+            let missing = format!("No such file: {path}");
+            let output = said.unwrap_or(&missing);
+            self.tool_result(home, chat, &call, output, said.is_none())
+                .await?;
+        }
+        for (question, options) in script::FUMBLED_QUESTIONS {
+            let input =
+                json!({ "question": question, "options": options }).to_string();
+            // In the tool's own words, so one it would take isn't asked.
+            let Err(refused) = Question::parse(&input) else {
+                continue;
+            };
+            let call = self
+                .tool_call(home, chat, Question::TOOL, &input, None)
+                .await?;
+            self.tool_result(home, chat, &call, &refused, true).await?;
+        }
+        let input = script::question();
+        let call = self
+            .tool_call(home, chat, Question::TOOL, &input, None)
+            .await?;
+        self.tool_result(home, chat, &call, script::ASKED, false)
+            .await?;
+        Ok(Some(Outcome::Done))
     }
 
     /// Offers to connect the user's `kind`, which waits for the user, unless
@@ -7580,6 +7624,31 @@ I can save a one-page summary of all three to `~/notes/summary.md`.";
     /// What a home's `ask_user` says once it asked.
     pub(super) const ASKED: &str =
         "Asked. The user's answer comes as their next message.";
+
+    /// A turn that fumbles says this first.
+    pub(super) const FUMBLE_REPLY: &str =
+        "Let me find your size in your past orders.";
+
+    /// The orders a turn that fumbles reads, each with what it says: three,
+    /// and a fourth that isn't there.
+    pub(super) const ORDERS: [(&str, Option<&str>); 4] = [
+        ("orders/2026.md", Some("A T-shirt, Medium.")),
+        ("orders/2025.md", Some("A hoodie, Large.")),
+        ("orders/2024.md", Some("Two T-shirts, Medium.")),
+        ("orders/2023.md", None),
+    ];
+
+    /// The questions of a shirt's size that a turn that fumbles asks first,
+    /// each with its options, which `ask_user` refuses.
+    pub(super) const FUMBLED_QUESTIONS: [(&str, &[&str]); 4] = [
+        ("Which size?", &["Medium"]),
+        ("What size this time?", &[]),
+        (
+            "Which size do you take?",
+            &["XS", "S", "M", "L", "XL", "XXL", "XXXL"],
+        ),
+        ("Medium or Large?", &["Medium", "medium"]),
+    ];
 
     /// The mugs the fake shows pictures of: each one's caption, and its
     /// color.
