@@ -277,7 +277,7 @@ struct UpdateInput {
     account: Option<String>,
     calendar: Option<String>,
     id: String,
-    with_others: bool,
+    notify: bool,
     title: Option<String>,
     start: Option<String>,
     end: Option<String>,
@@ -316,7 +316,7 @@ struct DeleteInput {
     account: Option<String>,
     calendar: Option<String>,
     id: String,
-    with_others: bool,
+    notify: bool,
 }
 
 /// One address or several, as a model may give them.
@@ -393,9 +393,9 @@ impl Reach {
     }
 
     /// The gate of a change of an event: as [`Self::others_gate`] if
-    /// `with_others`, else as `changes`.
+    /// `notify`, else as `changes`.
     fn event_gate(&self, mode: Mode, input: &Value) -> Option<Gate> {
-        match input["with_others"].as_bool() {
+        match input["notify"].as_bool() {
             Some(true) => self.others_gate(mode),
             _ => helpers::changes(mode),
         }
@@ -1986,14 +1986,26 @@ impl UpdateEvent {
             let user = cx.time_zone().and_then(Zone::get);
             change.span = Some(helpers::moved(&event, moves, user.as_ref())?);
         }
-        let invites =
-            change.attendees.iter().flatten().any(|attendee| {
-                !attendee.address().eq_ignore_ascii_case(&address)
-            });
-        let others = event.reaches_others(&address) || invites;
-        helpers::check_others(others, input.with_others, &address)?;
+        // A guest added is invited, which tells them.
+        let adds_guest = change.attendees.iter().flatten().any(|attendee| {
+            let named = attendee.address();
+            let invited = |a: &Attendee| a.address.eq_ignore_ascii_case(named);
+            !named.eq_ignore_ascii_case(&address)
+                && !event.attendees.iter().any(invited)
+        });
+        if adds_guest && !input.notify {
+            return Err(
+                "Nothing was changed: inviting someone tells them, so a \
+                 change that adds a guest needs `notify` true"
+                    .to_owned(),
+            );
+        }
+        // Whether the change tells anyone besides the user.
+        let others =
+            input.notify && (event.reaches_others(&address) || adds_guest);
 
-        let changed = calendar.update(on, &input.id, &change, others).await;
+        let changed =
+            calendar.update(on, &input.id, &change, input.notify).await;
         let changed =
             changed.map_err(helpers::failed(Grant::Calendar, &name))?;
         if others {
@@ -2075,12 +2087,11 @@ impl Tool for UpdateEvent {
 
     fn description(&self) -> &str {
         "Change an event in one of the user's calendars, or the user's answer \
-         to an invitation. Set `with_others` to whether the change reaches \
-         anyone besides the user: the event has, or will have, attendees \
-         besides them, or someone else organizes it. They are told of the \
-         change, and the user approves it on their device first, unless \
-         they turned that off. A call whose `with_others` is wrong is \
-         refused before anything changes."
+         to an invitation. `notify` says whether the event's guests are \
+         emailed about the change; for an answer, whether its organizer is. \
+         The user approves the call on their device first, unless they \
+         turned that off. A call the calendar can't carry out as `notify` \
+         says is refused before anything changes, and says why."
     }
 
     fn schema(&self) -> Value {
@@ -2090,7 +2101,7 @@ impl Tool for UpdateEvent {
                 "account": helpers::account(),
                 "calendar": helpers::calendar(),
                 "id": helpers::event(),
-                "with_others": helpers::with_others(),
+                "notify": helpers::notify(),
                 "title": { "type": "string" },
                 "start": {
                     "type": "string",
@@ -2135,7 +2146,7 @@ impl Tool for UpdateEvent {
                     "description": "The user's answer to the invitation.",
                 },
             },
-            "required": ["id", "with_others"],
+            "required": ["id", "notify"],
         })
     }
 
@@ -2184,10 +2195,10 @@ impl DeleteEvent {
             .event(on, &input.id)
             .await
             .map_err(helpers::failed(Grant::Calendar, &name))?;
-        let others = event.reaches_others(&address);
-        helpers::check_others(others, input.with_others, &address)?;
+        // Whether the delete tells anyone besides the user.
+        let others = input.notify && event.reaches_others(&address);
 
-        let deleted = calendar.delete(on, &input.id, others).await;
+        let deleted = calendar.delete(on, &input.id, input.notify).await;
         let deleted =
             deleted.map_err(helpers::failed(Grant::Calendar, &name))?;
         if others {
@@ -2221,11 +2232,11 @@ impl Tool for DeleteEvent {
     }
 
     fn description(&self) -> &str {
-        "Delete an event from one of the user's calendars. Set `with_others` \
-         to whether anyone besides the user organizes or attends it: they \
-         are told, and the user approves it on their device first, unless \
-         they turned that off. A call whose `with_others` is wrong is \
-         refused before anything changes."
+        "Delete an event from one of the user's calendars. `notify` says \
+         whether its guests are emailed that it is cancelled. The user \
+         approves the call on their device first, unless they turned that \
+         off. A call the calendar can't carry out as `notify` says is \
+         refused before anything is deleted, and says why."
     }
 
     fn schema(&self) -> Value {
@@ -2235,9 +2246,9 @@ impl Tool for DeleteEvent {
                 "account": helpers::account(),
                 "calendar": helpers::calendar(),
                 "id": helpers::event(),
-                "with_others": helpers::with_others(),
+                "notify": helpers::notify(),
             },
-            "required": ["id", "with_others"],
+            "required": ["id", "notify"],
         })
     }
 
@@ -2508,12 +2519,17 @@ mod helpers {
         })
     }
 
-    pub(super) fn with_others() -> Value {
+    /// Whether a change or a delete of an event emails its guests.
+    pub(super) fn notify() -> Value {
         json!({
             "type": "boolean",
-            "description": "Whether the change reaches anyone besides the \
-                            user: the event has, or will have, attendees \
-                            besides them, or someone else organizes it.",
+            "description": "Whether the event's guests are emailed about \
+                            it. Do as the user said. If they didn't say: \
+                            true for what the guests need to know, such as \
+                            a new time or place, or a cancellation; false \
+                            for what they don't, such as a fixed typo, and \
+                            for an event with no guests. Adding a guest \
+                            invites them, so it needs true.",
         })
     }
 
@@ -2530,27 +2546,6 @@ mod helpers {
         match mode {
             Mode::Auto => None,
             Mode::Ask | Mode::Unknown => Some(Gate::Approval),
-        }
-    }
-
-    /// Refuses a call whose `with_others`, `claimed`, isn't whether the
-    /// change reaches anyone besides the account, `address`: `others`.
-    pub(super) fn check_others(
-        others: bool,
-        claimed: bool,
-        address: &str,
-    ) -> Result<(), String> {
-        match (others, claimed) {
-            (true, false) => Err(format!(
-                "Nothing was changed: the event is organized by, or has or \
-                 would have attendees, besides {address}, who would be told. \
-                 Call again with `with_others` true"
-            )),
-            (false, true) => Err(format!(
-                "Nothing was changed: nobody besides {address} organizes or \
-                 attends the event. Call again with `with_others` false"
-            )),
-            _ => Ok(()),
         }
     }
 

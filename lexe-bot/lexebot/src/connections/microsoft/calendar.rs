@@ -252,8 +252,9 @@ impl OutlookCalendar {
         let others = attendees.any(|a| !a.eq_ignore_ascii_case(account));
         match others && !notify {
             true => Err(ApiError::Refused(
-                "Microsoft tells an event's attendees of every change to \
-                 it, so this can't be done without telling them"
+                "Nothing was changed: Microsoft emails an event's guests of \
+                 every change its organizer makes, so this needs `notify` \
+                 true"
                     .to_owned(),
             )),
             false => Ok(()),
@@ -470,7 +471,11 @@ impl Calendar for OutlookCalendar {
                 ));
             }
             if !body.is_empty() {
-                return Err(helpers::not_organizer());
+                return Err(ApiError::Refused(
+                    "Nothing was changed: on Outlook, answer an invitation in \
+                     a call that changes nothing else"
+                        .to_owned(),
+                ));
             }
             return self.answer(calendar, id, response, notify).await;
         }
@@ -530,9 +535,10 @@ mod helpers {
     /// account doesn't organize.
     pub(super) fn not_organizer() -> ApiError {
         ApiError::Refused(
-            "Someone else organizes this event, and Microsoft changes or \
-             deletes only the account's own copy of it, telling nobody. \
-             Answer the invitation instead"
+            "Nothing was changed: someone else organizes this event, so \
+             Microsoft changes or deletes only the user's own copy of it and \
+             tells nobody. Call again with `notify` false, or answer the \
+             invitation to tell the organizer"
                 .to_owned(),
         )
     }
@@ -1046,8 +1052,9 @@ mod test {
             attendees: vec![bob],
         };
         let untold = world.calendar.create(None, &lunch, false).await;
-        let why = "Microsoft tells an event's attendees of every change to \
-                   it, so this can't be done without telling them";
+        let why = "Nothing was changed: Microsoft emails an event's guests \
+                   of every change its organizer makes, so this needs \
+                   `notify` true";
         assert_eq!(untold, Err(ApiError::Refused(why.to_owned())));
         assert!(world.calls("POST").is_empty());
 
@@ -1137,7 +1144,8 @@ mod test {
     }
 
     /// An attendee's change or delete would reach only their own copy, so
-    /// one that is to tell others is refused, as is an organizer's answer.
+    /// one that is to tell others is refused, as are an answer with other
+    /// changes and an organizer's answer.
     #[tokio::test]
     async fn an_attendee_changes_nothing_for_others() {
         let world = World::new().await;
@@ -1150,7 +1158,9 @@ mod test {
             ..retitle("Mine")
         };
         let both = world.update(&id, both, true).await;
-        assert_eq!(both, not_organizer);
+        let why = "Nothing was changed: on Outlook, answer an invitation in a \
+                   call that changes nothing else";
+        assert_eq!(both, Err(ApiError::Refused(why.to_owned())));
         let deleted = world.calendar.delete(None, &id, true).await;
         assert_eq!(deleted, Err(helpers::not_organizer()));
         assert!(world.calls("PATCH").is_empty());
@@ -1178,8 +1188,9 @@ mod test {
         let id = world.microsoft.add_event(&carol(), None, review);
 
         let untold = world.update(&id, retitle("Final"), false);
-        let why = "Microsoft tells an event's attendees of every change to \
-                   it, so this can't be done without telling them";
+        let why = "Nothing was changed: Microsoft emails an event's guests \
+                   of every change its organizer makes, so this needs \
+                   `notify` true";
         assert_eq!(untold.await, Err(ApiError::Refused(why.to_owned())));
         let renamed = world.update(&id, retitle("Final"), true);
         let Wrote::Done(renamed) = renamed.await.unwrap() else {

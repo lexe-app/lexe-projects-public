@@ -614,8 +614,9 @@ fn ids(found: &Value, list: &str) -> Vec<String> {
 
 // --- Every tool --- //
 
-/// Reading never asks; a draft and an event of the user's alone ask in
-/// `ask`; a mail, and an event with others, ask, signed, unless the turn
+/// Reading never asks; a draft, a new event of the user's alone, and a
+/// change of an event without `notify` ask in `ask`; a mail, a new event
+/// with others, and a change with `notify` ask, signed, unless the turn
 /// asks nothing and the account's `send` is `auto`.
 #[test]
 fn each_gate_follows_its_input() {
@@ -662,20 +663,10 @@ fn each_gate_follows_its_input() {
         ("create_event", with_ada, ask, None),
         ("create_event", with_bob, signed, signed),
         ("create_event", unnamed, signed, signed),
-        ("update_event", json!({ "with_others": false }), ask, None),
-        (
-            "update_event",
-            json!({ "with_others": true }),
-            signed,
-            signed,
-        ),
-        ("delete_event", json!({ "with_others": false }), ask, None),
-        (
-            "delete_event",
-            json!({ "with_others": true }),
-            signed,
-            signed,
-        ),
+        ("update_event", json!({ "notify": false }), ask, None),
+        ("update_event", json!({ "notify": true }), signed, signed),
+        ("delete_event", json!({ "notify": false }), ask, None),
+        ("delete_event", json!({ "notify": true }), signed, signed),
     ];
     for send in [SendMode::Ask, SendMode::Auto] {
         connections.set_send_mode(send);
@@ -768,7 +759,7 @@ async fn without_a_connection_a_tool_says_to_offer_one() {
         "from": "2026-11-20T00:00:00Z",
         "to": "2026-11-21T00:00:00Z",
         "id": "e1",
-        "with_others": false,
+        "notify": false,
         "title": "Run",
         "start": "2026-11-20T09:00:00Z",
         "end": "2026-11-20T10:00:00Z",
@@ -1725,14 +1716,13 @@ async fn an_event_of_the_users_alone_tells_nobody() {
             created["created"]["location"],
             json!({ "untrusted": "The park" })
         );
-        let change =
-            json!({ "id": id, "with_others": false, "title": "Long run" });
+        let change = json!({ "id": id, "notify": false, "title": "Long run" });
         let changed = world.run("update_event", change).await.unwrap();
         assert_eq!(
             changed["changed"]["title"],
             json!({ "untrusted": "Long run" })
         );
-        let delete = json!({ "id": id, "with_others": false });
+        let delete = json!({ "id": id, "notify": false });
         world.run("delete_event", delete).await.unwrap();
 
         assert!(world.told().is_empty());
@@ -1745,8 +1735,8 @@ async fn an_event_of_the_users_alone_tells_nobody() {
     }
 }
 
-/// An event with others tells them of each change, signed, and each change
-/// writes an effect after its result.
+/// An event with guests tells them of each change made with `notify`,
+/// signed, and each change writes an effect after its result.
 #[tokio::test]
 async fn an_event_with_others_tells_them() {
     for provider in PROVIDERS {
@@ -1779,68 +1769,160 @@ async fn an_event_with_others_tells_them() {
 
         let change = json!({
             "id": id,
-            "with_others": true,
+            "notify": true,
             "start": "12:30",
         });
         let changed = approved(&world, "update_event", change).await;
         assert_eq!(effects(&changed)[0].0, "Changed an event with guests");
-        let delete = json!({ "id": id, "with_others": true });
+        let delete = json!({ "id": id, "notify": true });
         let deleted = approved(&world, "delete_event", delete).await;
         assert_eq!(effects(&deleted)[0].1["change"], json!("deleted"));
         assert_eq!(world.told(), [id.clone(), id.clone(), id]);
     }
 }
 
-/// `with_others` is checked against the event at the provider, both ways,
-/// before anything changes.
+/// A change of an event with guests without `notify`, such as a fixed
+/// typo, asks nothing in `auto`, has the provider tell nobody, and writes
+/// no effect.
 #[tokio::test]
-async fn a_wrong_with_others_is_refused() {
+async fn a_change_without_notify_tells_no_guest() {
+    let world = World::ada().await;
+    let (start, end) =
+        ("2026-11-20T12:00:00+01:00", "2026-11-20T13:00:00+01:00");
+    let guests = ["ada@example.com", "bob@example.com"];
+    let id = world.add_event(event("Lnuch", start, end, &guests));
+
+    let change = json!({ "id": id, "notify": false, "title": "Lunch" });
+    let change = change.to_string();
+    let calls = [("c1", "update_event", change.as_str())];
+    let replies = vec![Reply::calls("", &calls), Reply::text("Done")];
+    let (harness, _endpoint) = world.harness(replies).await;
+    let computer = MemoryComputer::new(ComputerState::Ready);
+    let sink = RecordingSink::default();
+    let (ended, sink) =
+        turn(&harness, &computer, asked("Go"), Mode::Auto, sink, None).await;
+    assert_eq!(ended, TurnEnd::Done);
+    let changed = payloads(&sink);
+    let (output, is_error) = result(&changed);
+    assert!(!is_error, "{output}");
+    assert!(effects(&changed).is_empty());
+    assert_eq!(world.google().notified(&ada()), [(id, "none".to_owned())]);
+}
+
+/// A change of an event with guests with `notify` has the provider tell
+/// them, and writes an effect.
+#[tokio::test]
+async fn a_change_with_notify_tells_the_guests() {
+    let world = World::ada().await;
+    let (start, end) =
+        ("2026-11-20T12:00:00+01:00", "2026-11-20T13:00:00+01:00");
+    let guests = ["ada@example.com", "bob@example.com"];
+    let id = world.add_event(event("Lunch", start, end, &guests));
+
+    let change = json!({ "id": id, "notify": true, "start": "12:30" });
+    let changed = effects(&approved(&world, "update_event", change).await);
+    let [(what, detail)] = &changed[..] else {
+        panic!()
+    };
+    assert_eq!(what, "Changed an event with guests");
+    assert_eq!(detail["id"], json!(id));
+    assert_eq!(world.google().notified(&ada()), [(id, "all".to_owned())]);
+}
+
+/// A change that adds a guest without `notify` is refused before anything
+/// is written, at either provider: inviting someone tells them.
+#[tokio::test]
+async fn a_change_that_adds_a_guest_needs_notify() {
     for provider in PROVIDERS {
         let world = World::ada_at(provider).await;
-        let start = "2026-11-20T12:00:00+01:00";
-        let end = "2026-11-20T13:00:00+01:00";
-        let shared =
-            event("Lunch", start, end, &["ada@example.com", "bob@example.com"]);
-        let shared = world.add_event(shared);
-        let own =
-            world.add_event(event("Run", start, end, &["ada@example.com"]));
+        let (start, end) = ("2026-11-20T12:00:00Z", "2026-11-20T13:00:00Z");
+        let guests = ["ada@example.com", "bob@example.com"];
+        let id = world.add_event(event("Lunch", start, end, &guests));
 
-        for tool in ["update_event", "delete_event"] {
-            let claimed_absent =
-                json!({ "id": shared, "with_others": false, "title": "X" });
-            let why = world.run(tool, claimed_absent).await.unwrap_err();
-            assert!(
-                why.contains(
-                    "has or would have attendees, besides ada@example.com"
-                ),
-                "{why}"
-            );
-            let absent_claimed =
-                json!({ "id": own, "with_others": true, "title": "X" });
-            let why = world.run(tool, absent_claimed).await.unwrap_err();
-            assert!(
-                why.contains(
-                    "nobody besides ada@example.com organizes or attends"
-                ),
-                "{why}"
-            );
-        }
-        // Inviting someone is a change with others too.
         let invite = json!({
-            "id": own,
-            "with_others": false,
-            "attendees": ["bob@example.com"],
+            "id": id,
+            "notify": false,
+            "attendees": ["bob@example.com", "erin@example.com"],
         });
-        let why = world.run("update_event", invite).await.unwrap_err();
-        assert!(why.contains("would have attendees"), "{why}");
-
-        let writes = world
-            .calls()
-            .into_iter()
-            .filter(|call| !call.starts_with("GET"));
-        assert_eq!(writes.count(), 0);
-        assert!(world.told().is_empty());
+        let refused = world.run("update_event", invite).await;
+        let why = "Nothing was changed: inviting someone tells them, so a \
+                   change that adds a guest needs `notify` true";
+        assert_eq!(refused, Err(why.to_owned()), "{provider:?}");
+        assert_eq!(world.writes(), 0, "{:?}", world.calls());
     }
+}
+
+/// A change that names only guests the event has, in any case, needs no
+/// `notify`, though it drops one: it goes through, telling nobody. At
+/// Google, as Microsoft tells an organizer's guests of any change.
+#[tokio::test]
+async fn naming_only_the_guests_it_has_needs_no_notify() {
+    let world = World::ada().await;
+    let (start, end) = ("2026-11-20T12:00:00Z", "2026-11-20T13:00:00Z");
+    let guests = ["ada@example.com", "bob@example.com", "erin@example.com"];
+    let id = world.add_event(event("Lunch", start, end, &guests));
+
+    let named = json!({
+        "id": id,
+        "notify": false,
+        "attendees": ["BOB@example.com"],
+    });
+    world.run("update_event", named).await.unwrap();
+    let stored = world.google().event(&ada(), None, &id).unwrap();
+    let stored = stored["attendees"].as_array().unwrap().iter();
+    let stored = stored.map(|a| a["email"].as_str().unwrap());
+    let kept = ["ada@example.com", "bob@example.com"];
+    assert_eq!(stored.collect::<Vec<_>>(), kept);
+    assert_eq!(world.google().notified(&ada()), [(id, "none".to_owned())]);
+}
+
+/// At Outlook, the user's copy of an event someone else organizes is
+/// changed and deleted without `notify`, telling nobody.
+#[tokio::test]
+async fn an_outlook_invitation_is_changed_and_deleted_untold() {
+    let world = World::ada_at(ConnectionProvider::Microsoft).await;
+    let (start, end) = ("2026-11-20T15:00:00Z", "2026-11-20T16:00:00Z");
+    let guests = ["ada@example.com", "bob@example.com"];
+    let mut invite = event("Review", start, end, &guests);
+    invite["organizer"] = json!({ "email": "bob@example.com" });
+    let id = world.add_event(invite);
+
+    let change = json!({ "id": id, "notify": false, "title": "Mine" });
+    world.run("update_event", change).await.unwrap();
+    let delete = json!({ "id": id, "notify": false });
+    world.run("delete_event", delete).await.unwrap();
+    let writes = world.calls().into_iter().filter(|c| !c.starts_with("GET"));
+    let expected = ["PATCH", "DELETE"]
+        .map(|method| format!("{method} calendar/events/{id}"));
+    assert_eq!(writes.collect::<Vec<_>>(), expected);
+    assert!(!world.has_event(&id));
+    assert!(world.told().is_empty());
+}
+
+/// At Outlook, a change or a delete of an event someone else organizes with
+/// `notify` is refused before anything changes, as Microsoft would change
+/// the user's copy alone, telling nobody.
+#[tokio::test]
+async fn an_outlook_invitation_isnt_changed_or_deleted_told() {
+    let world = World::ada_at(ConnectionProvider::Microsoft).await;
+    let (start, end) = ("2026-11-20T15:00:00Z", "2026-11-20T16:00:00Z");
+    let guests = ["ada@example.com", "bob@example.com"];
+    let mut invite = event("Review", start, end, &guests);
+    invite["organizer"] = json!({ "email": "bob@example.com" });
+    let id = world.add_event(invite);
+
+    let why = "Nothing was changed: someone else organizes this event, so \
+               Microsoft changes or deletes only the user's own copy of it \
+               and tells nobody. Call again with `notify` false, or answer \
+               the invitation to tell the organizer";
+    let change = json!({ "id": id, "notify": true, "title": "Mine" });
+    let delete = json!({ "id": id, "notify": true });
+    for (tool, input) in [("update_event", change), ("delete_event", delete)] {
+        let refused = world.run(tool, input).await;
+        assert_eq!(refused, Err(why.to_owned()), "{tool}");
+    }
+    assert_eq!(world.writes(), 0, "{:?}", world.calls());
+    assert!(world.has_event(&id));
 }
 
 /// `response` sets the user's own answer to an invitation, telling its
@@ -1877,7 +1959,7 @@ async fn a_response_answers_an_invitation() {
         assert_eq!(attendees().await[1], ada("needs_action"));
 
         let answer =
-            json!({ "id": id, "with_others": true, "response": "accepted" });
+            json!({ "id": id, "notify": true, "response": "accepted" });
         let answered = approved(world, "update_event", answer).await;
         assert_eq!(effects(&answered)[0].0, "Answered an invitation");
         let attendees = attendees().await;
@@ -1888,10 +1970,10 @@ async fn a_response_answers_an_invitation() {
 }
 
 /// An invitation from someone else that lists the user alone, as one whose
-/// guest list is hidden does, still reaches its organizer: an answer, a
-/// change and a delete are refused without `with_others`, and with it ask,
-/// signed. An answer tells the organizer; a change or a delete does at
-/// Google, and is refused at Microsoft, which wouldn't.
+/// guest list is hidden does, still reaches its organizer: with `notify`,
+/// an answer, a change and a delete ask, signed. An answer tells the
+/// organizer; a change or a delete does at Google, and is refused at
+/// Microsoft, which wouldn't.
 #[tokio::test]
 async fn an_organizer_is_someone_else_too() {
     for provider in PROVIDERS {
@@ -1902,25 +1984,9 @@ async fn an_organizer_is_someone_else_too() {
         let id = world.add_event(invite);
 
         let answer =
-            json!({ "id": id, "with_others": false, "response": "accepted" });
-        let change = json!({ "id": id, "with_others": false, "title": "Mine" });
-        let delete = json!({ "id": id, "with_others": false });
-        let calls = [
-            ("update_event", &answer),
-            ("update_event", &change),
-            ("delete_event", &delete),
-        ];
-        for (tool, input) in calls {
-            let why = world.run(tool, input.clone()).await.unwrap_err();
-            assert!(why.contains("is organized by"), "{tool}: {why}");
-        }
-        assert!(world.told().is_empty());
-
-        let with = |mut input: Value| {
-            input["with_others"] = json!(true);
-            input
-        };
-        let answer = with(answer);
+            json!({ "id": id, "notify": true, "response": "accepted" });
+        let change = json!({ "id": id, "notify": true, "title": "Mine" });
+        let delete = json!({ "id": id, "notify": true });
         let signed = Some(Gate::SignedApproval);
         assert_eq!(
             world.tool("update_event").gate(Mode::Auto, &answer),
@@ -1932,8 +1998,8 @@ async fn an_organizer_is_someone_else_too() {
         };
         assert_eq!(what, "Answered an invitation");
         assert_eq!(detail["organizer"], json!("bob@example.com"));
-        let changed = approved(&world, "update_event", with(change)).await;
-        let deleted = approved(&world, "delete_event", with(delete)).await;
+        let changed = approved(&world, "update_event", change).await;
+        let deleted = approved(&world, "delete_event", delete).await;
         let (changed_why, changed_error) = result(&changed);
         match provider {
             // Google lets only the organizer change what every guest sees.
@@ -1951,7 +2017,7 @@ async fn an_organizer_is_someone_else_too() {
                     [(changed_why, changed_error), (deleted_why, deleted_error)]
                 {
                     assert!(is_error, "{why}");
-                    assert!(why.contains("Answer the invitation instead"));
+                    assert!(why.contains("Call again with `notify` false"));
                 }
                 assert!(effects(&changed).is_empty());
                 assert!(effects(&deleted).is_empty());
@@ -2346,7 +2412,7 @@ async fn a_series_on_a_day_some_months_lack_says_what_they_do() {
         assert_eq!(created.get("missing_day"), None, "{provider:?}");
         let change = json!({
             "id": created["created"]["id"],
-            "with_others": false,
+            "notify": false,
             "repeat": monthly,
         });
         let changed = world.run("update_event", change).await.unwrap();
@@ -2623,7 +2689,7 @@ async fn a_series_is_deleted_by_an_occurrences_series() {
         assert_eq!(occurrence["series"], json!(series));
         assert_ne!(occurrence["id"], json!(series));
 
-        let delete = json!({ "id": occurrence["series"], "with_others": true });
+        let delete = json!({ "id": occurrence["series"], "notify": true });
         let deleted = effects(&approved(&world, "delete_event", delete).await);
         let [(what, detail)] = &deleted[..] else {
             panic!()
@@ -2670,8 +2736,7 @@ async fn a_time_on_another_clock_is_asked() {
         let id = call_at_nine(&world, la, json!({})).await;
 
         // "Move it to 9pm", from New York: whose 9pm?
-        let change =
-            json!({ "id": id, "with_others": false, "start": "21:00" });
+        let change = json!({ "id": id, "notify": false, "start": "21:00" });
         let refused = world.run_in(Some(ny), "update_event", change.clone());
         let why = "Nothing was changed: this event is in America/Los_Angeles, \
                    and the user is in America/New_York. Ask which they mean, \
@@ -2690,7 +2755,7 @@ async fn a_time_on_another_clock_is_asked() {
         assert!(moved.get("occurrences").is_none());
 
         // A zone alone: 21:00 in Los Angeles.
-        let back = json!({ "id": id, "with_others": false, "tz": la });
+        let back = json!({ "id": id, "notify": false, "tz": la });
         let moved = world.run_in(Some(ny), "update_event", back).await;
         let expected =
             ("2026-12-21T21:00:00-08:00", "2026-12-21T22:00:00-08:00", la);
@@ -2708,7 +2773,7 @@ async fn a_time_on_another_clock_is_asked() {
         assert_eq!(listed["tz"], json!(la));
 
         // An end alone keeps the start; a time before it is the next day's.
-        let end = json!({ "id": id, "with_others": false, "end": "01:00" });
+        let end = json!({ "id": id, "notify": false, "end": "01:00" });
         let moved = world.run_in(Some(la), "update_event", end).await;
         let expected =
             ("2026-12-21T21:00:00-08:00", "2026-12-22T01:00:00-08:00", la);
@@ -2727,7 +2792,7 @@ async fn the_same_clock_is_not_asked() {
         let ten = |id: &Value| {
             json!({
                 "id": id,
-                "with_others": false,
+                "notify": false,
                 "start": "10:00",
             })
         };
@@ -2786,7 +2851,7 @@ async fn a_series_is_moved_with_its_rule() {
 
         for (time, end) in [("10:00", "10:15"), ("08:00", "08:15")] {
             let change =
-                json!({ "id": series, "with_others": false, "start": time });
+                json!({ "id": series, "notify": false, "start": time });
             let moved = world.run_in(Some(la), "update_event", change).await;
             let moved = moved.unwrap();
             let expected = (
@@ -2803,7 +2868,7 @@ async fn a_series_is_moved_with_its_rule() {
         // To Tuesdays, from the next.
         let tuesdays = json!({
             "id": series,
-            "with_others": false,
+            "notify": false,
             "repeat": {
                 "every": "week",
                 "days": ["tue"],
@@ -2864,14 +2929,13 @@ async fn a_series_moves_whole_or_not_at_all() {
             ),
         ];
         for (mut change, why) in cases {
-            change["with_others"] = json!(false);
+            change["notify"] = json!(false);
             let refused = world.run_in(Some(la), "update_event", change).await;
             assert_eq!(refused, Err(why.to_owned()), "{provider:?}");
         }
         assert_eq!(world.writes(), 1, "{:?}", world.calls());
 
-        let rename =
-            json!({ "id": series, "with_others": false, "title": "Sync" });
+        let rename = json!({ "id": series, "notify": false, "title": "Sync" });
         let renamed = world.run("update_event", rename).await.unwrap();
         assert!(renamed.get("occurrences").is_none());
         let renamed = &renamed["changed"];
@@ -2899,8 +2963,7 @@ async fn a_google_series_moves_its_rule_or_is_refused() {
         standup["recurrence"] = json!(lines);
         world.add_event(standup)
     };
-    let ten =
-        |id: &str| json!({ "id": id, "with_others": false, "start": "10:00" });
+    let ten = |id: &str| json!({ "id": id, "notify": false, "start": "10:00" });
 
     let skipping = weekly(&[
         "RRULE:FREQ=WEEKLY;COUNT=4",
@@ -2961,7 +3024,7 @@ async fn an_outlook_event_is_in_its_windows_zone() {
     assert_eq!(listed["start"], json!("2026-12-21T09:00:00-08:00"));
     assert_eq!(listed["tz"], json!(la));
 
-    let later = json!({ "id": id, "with_others": false, "start": "11:00" });
+    let later = json!({ "id": id, "notify": false, "start": "11:00" });
     world.run_in(Some(la), "update_event", later).await.unwrap();
     let stored = world.microsoft().event(&account, &id).unwrap();
     let start = pacific("2026-12-21T11:00:00.0000000");
@@ -3029,7 +3092,7 @@ async fn an_older_call_means_what_it_did() {
         assert_eq!(created["tz"], json!("America/Los_Angeles"));
         let moved = json!({
             "id": created["id"],
-            "with_others": false,
+            "notify": false,
             "start": "2027-03-08T10:00:00-08:00",
         });
         let refused = world.run("update_event", moved).await.unwrap_err();

@@ -277,13 +277,13 @@ async fn an_account_on_ask_is_asked() {
 
 // --- Sending without asking --- //
 
-/// At the home, a mail, and an event change that reaches other people,
-/// wait for a signed approval unless the turn asks nothing and the latest
-/// settings say `send: auto`. A turn asks nothing in `auto` mode and in an
-/// `auto` routine's run, whatever the mode. A change of the user's alone
-/// asks as the turn does, whatever `send` is. `send: ask` is written as an
-/// older device writes no `send`, and a value this version doesn't know is
-/// `ask`.
+/// At the home, a mail, a new event with guests, and an event change with
+/// `notify` wait for a signed approval unless the turn asks nothing and the
+/// latest settings say `send: auto`. A turn asks nothing in `auto` mode and
+/// in an `auto` routine's run, whatever the mode. A new event of the user's
+/// alone, and an event change without `notify`, ask as the turn does,
+/// whatever `send` is. `send: ask` is written as an older device writes no
+/// `send`, and a value this version doesn't know is `ask`.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_send_asks_unless_the_turn_asks_nothing_and_send_is_on() {
     let mut world = World::new(HomeKind::Cloud).await;
@@ -297,13 +297,13 @@ async fn a_send_asks_unless_the_turn_asks_nothing_and_send_is_on() {
     let reaching = [
         ("send_mail", json!({})),
         ("create_event", json!({ "attendees": "bob@example.com" })),
-        ("update_event", json!({ "with_others": true })),
-        ("delete_event", json!({ "with_others": true })),
+        ("update_event", json!({ "notify": true })),
+        ("delete_event", json!({ "notify": true })),
     ];
     let alone = [
         ("create_event", json!({ "title": "Run" })),
-        ("update_event", json!({ "with_others": false })),
-        ("delete_event", json!({ "with_others": false })),
+        ("update_event", json!({ "notify": false })),
+        ("delete_event", json!({ "notify": false })),
     ];
     // A chat's turn, and the runs of a routine with `auto` and without.
     let chat = chat_id();
