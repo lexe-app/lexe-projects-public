@@ -421,6 +421,10 @@ describe("the Files page, on the fake", () => {
     const field = target.querySelector("input");
     await until(() => expect(document.activeElement).toBe(field));
     expect(all("label")).toEqual(["Pairing code for Work laptop"]);
+    expect(all(".pair .hint")).toEqual([
+      "Run lexebot pair on that computer to see its code. The code works " +
+        "for 5 minutes.",
+    ]);
     expect(control("Pair this device")).toBeUndefined();
   });
 

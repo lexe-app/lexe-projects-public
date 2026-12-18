@@ -27,7 +27,8 @@ function pair(e: SubmitEvent) {
 <form class="pair" onsubmit={pair}>
   <label for={id}>Pairing code for {home.name}</label>
   <p class="hint" id="{id}-hint">
-    Run <code>lexebot pair</code> on that computer to see its code.
+    Run <code>lexebot pair</code> on that computer to see its code. The code
+    works for 5 minutes.
   </p>
   <div class="row">
     <input
