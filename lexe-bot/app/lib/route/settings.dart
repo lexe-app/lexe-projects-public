@@ -1342,13 +1342,18 @@ class _AgentSettings extends StatelessWidget {
           for (final model in modelChoices(models, settings.model))
             (model.id, model.name, model),
         ];
+        // A model the server no longer lists reads as the default, which new
+        // chats then run on.
+        final chosen = choices.any((choice) => choice.$1 == settings.model)
+            ? settings.model
+            : null;
         return Column(
           children: [
             // The menu under its label, where a model's long name fits.
             ListTile(
               title: const Text("Model for new chats"),
               subtitle: DropdownButton<String?>(
-                value: settings.model,
+                value: chosen,
                 isExpanded: true,
                 // As tall as the caption needs.
                 itemHeight: null,
