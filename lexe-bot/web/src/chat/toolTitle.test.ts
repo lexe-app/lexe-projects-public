@@ -23,6 +23,7 @@ function row(title: ToolTitle, status: ToolStatus = "done") {
     exit_code: null,
     working_since: null,
     output: [],
+    effects: [],
     watch: false,
     branches: null,
   };

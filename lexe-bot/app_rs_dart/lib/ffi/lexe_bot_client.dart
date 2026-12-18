@@ -5352,6 +5352,71 @@ class FfiConverterEarlierDepositView {
   }
 }
 
+class EffectView {
+  final String what;
+  final String detail;
+  const EffectView({required this.what, required this.detail});
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is EffectView && what == other.what && detail == other.detail;
+  @override
+  get hashCode => (what, detail).hashCode;
+}
+
+class FfiConverterEffectView {
+  static EffectView lift(RustBuffer buf) {
+    return FfiConverterEffectView.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<EffectView> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final what_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final what = what_lifted.value;
+    new_offset += what_lifted.bytesRead;
+    final detail_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final detail = detail_lifted.value;
+    new_offset += detail_lifted.bytesRead;
+    return LiftRetVal(
+      EffectView(what: what, detail: detail),
+      new_offset - buf.offsetInBytes,
+    );
+  }
+
+  static RustBuffer lower(EffectView value) {
+    final total_length =
+        FfiConverterString.allocationSize(value.what) +
+        FfiConverterString.allocationSize(value.detail) +
+        0;
+    final buf = Uint8List(total_length);
+    write(value, buf);
+    return toRustBuffer(buf);
+  }
+
+  static int write(EffectView value, Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    new_offset += FfiConverterString.write(
+      value.what,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterString.write(
+      value.detail,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset - buf.offsetInBytes;
+  }
+
+  static int allocationSize(EffectView value) {
+    return FfiConverterString.allocationSize(value.what) +
+        FfiConverterString.allocationSize(value.detail) +
+        0;
+  }
+}
+
 class ErrorView {
   final ErrorKind kind;
   final String message;
@@ -20092,6 +20157,7 @@ class ToolCallBlockContent extends BlockContent {
   final int? exitCode;
   final int? workingSince;
   final List<OutputPart> output;
+  final List<EffectView> effects;
   final bool watch;
   final Branches? branches;
   const ToolCallBlockContent({
@@ -20104,6 +20170,7 @@ class ToolCallBlockContent extends BlockContent {
     this.exitCode,
     this.workingSince,
     required this.output,
+    required this.effects,
     required this.watch,
     this.branches,
   });
@@ -20117,6 +20184,7 @@ class ToolCallBlockContent extends BlockContent {
     int? this.exitCode,
     int? this.workingSince,
     List<OutputPart> this.output,
+    List<EffectView> this.effects,
     bool this.watch,
     Branches? this.branches,
   );
@@ -20167,6 +20235,11 @@ class ToolCallBlockContent extends BlockContent {
     );
     final output = output_lifted.value;
     new_offset += output_lifted.bytesRead;
+    final effects_lifted = FfiConverterSequenceEffectView.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final effects = effects_lifted.value;
+    new_offset += effects_lifted.bytesRead;
     final watch_lifted = FfiConverterBool.read(
       Uint8List.view(buf.buffer, new_offset),
     );
@@ -20188,6 +20261,7 @@ class ToolCallBlockContent extends BlockContent {
         exitCode,
         workingSince,
         output,
+        effects,
         watch,
         branches,
       ),
@@ -20213,6 +20287,7 @@ class ToolCallBlockContent extends BlockContent {
         FfiConverterOptionalInt32.allocationSize(exitCode) +
         FfiConverterOptionalUInt64.allocationSize(workingSince) +
         FfiConverterSequenceOutputPart.allocationSize(output) +
+        FfiConverterSequenceEffectView.allocationSize(effects) +
         FfiConverterBool.allocationSize(watch) +
         FfiConverterOptionalBranches.allocationSize(branches) +
         4;
@@ -20260,6 +20335,10 @@ class ToolCallBlockContent extends BlockContent {
       output,
       Uint8List.view(buf.buffer, new_offset),
     );
+    new_offset += FfiConverterSequenceEffectView.write(
+      effects,
+      Uint8List.view(buf.buffer, new_offset),
+    );
     new_offset += FfiConverterBool.write(
       watch,
       Uint8List.view(buf.buffer, new_offset),
@@ -20284,6 +20363,7 @@ class ToolCallBlockContent extends BlockContent {
           exitCode == other.exitCode &&
           workingSince == other.workingSince &&
           _uniffiDeepEquals(output, other.output) &&
+          _uniffiDeepEquals(effects, other.effects) &&
           watch == other.watch &&
           branches == other.branches;
   @override
@@ -20297,6 +20377,7 @@ class ToolCallBlockContent extends BlockContent {
     exitCode,
     workingSince,
     _uniffiDeepHash(output),
+    _uniffiDeepHash(effects),
     watch,
     branches,
   ).hashCode;
@@ -33891,6 +33972,51 @@ class FfiConverterSequenceEarlierDepositView {
   }
 
   static RustBuffer lower(List<EarlierDepositView> value) {
+    final buf = Uint8List(allocationSize(value));
+    write(value, buf);
+    return toRustBuffer(buf);
+  }
+}
+
+class FfiConverterSequenceEffectView {
+  static List<EffectView> lift(RustBuffer buf) {
+    return FfiConverterSequenceEffectView.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<List<EffectView>> read(Uint8List buf) {
+    List<EffectView> res = [];
+    final length = buf.buffer.asByteData(buf.offsetInBytes).getInt32(0);
+    int offset = buf.offsetInBytes + 4;
+    for (var i = 0; i < length; i++) {
+      final ret = FfiConverterEffectView.read(
+        Uint8List.view(buf.buffer, offset),
+      );
+      offset += ret.bytesRead;
+      res.add(ret.value);
+    }
+    return LiftRetVal(res, offset - buf.offsetInBytes);
+  }
+
+  static int write(List<EffectView> value, Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, value.length);
+    int offset = buf.offsetInBytes + 4;
+    for (var i = 0; i < value.length; i++) {
+      offset += FfiConverterEffectView.write(
+        value[i],
+        Uint8List.view(buf.buffer, offset),
+      );
+    }
+    return offset - buf.offsetInBytes;
+  }
+
+  static int allocationSize(List<EffectView> value) {
+    return value
+            .map((l) => FfiConverterEffectView.allocationSize(l))
+            .fold(0, (a, b) => a + b) +
+        4;
+  }
+
+  static RustBuffer lower(List<EffectView> value) {
     final buf = Uint8List(allocationSize(value));
     write(value, buf);
     return toRustBuffer(buf);

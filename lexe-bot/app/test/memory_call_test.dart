@@ -36,6 +36,7 @@ ToolCallBlockContent call(
   input: input,
   status: status,
   output: const [],
+  effects: const [],
   watch: false,
 );
 

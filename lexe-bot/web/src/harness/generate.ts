@@ -134,6 +134,7 @@ export function generateBlocks(count: number, seed = 1): Block[] {
               ).join("\n"),
             },
           ],
+          effects: [],
           watch: false,
           branches: null,
         },

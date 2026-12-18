@@ -276,6 +276,10 @@ working_since: number | null,
  */
 output: Array<OutputPart>, 
 /**
+ * What it did that can't be taken back, in order.
+ */
+effects: Array<EffectView>, 
+/**
  * Whether a UI offers to watch the call's tab in the live view: a
  * browser call's, once written, in a cloud home's chat.
  */
@@ -1008,6 +1012,16 @@ export type EarlierDepositView = {
  * When it expires, in unix seconds.
  */
 expires_at: number, };
+
+/**
+ * Something a tool call did that can't be taken back, such as a sent
+ * mail. Rewinding or forking past it doesn't undo it.
+ */
+export type EffectView = { what: string, 
+/**
+ * JSON text.
+ */
+detail: string, };
 
 /**
  * Where a change of the account's email is, tagged by its `kind`. Once

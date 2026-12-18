@@ -741,6 +741,7 @@ void main() {
               input: "{}",
               status: status,
               output: const [],
+              effects: const [],
               watch: watch,
             ),
             actions: actions(t, opened: opened),

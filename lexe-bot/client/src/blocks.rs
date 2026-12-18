@@ -11,7 +11,7 @@
 //! writer and count: `send-<writer>-<n>` for a pending send, and
 //! `end-<writer>-<n>` for how its turn ended.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use lexe_bot_core::{
     browser::{self, HandOver},
@@ -34,9 +34,9 @@ use crate::{
     preview,
     view::{
         ApprovalState, AttachmentView, Block, BlockContent, Branches,
-        FolderRequestState, OfferState, OrderView, OutputPart, PictureView,
-        ProductView, QuestionState, RunView, ToolStatus, ToolTitle,
-        TurnOutcome,
+        EffectView, FolderRequestState, OfferState, OrderView, OutputPart,
+        PictureView, ProductView, QuestionState, RunView, ToolStatus,
+        ToolTitle, TurnOutcome,
     },
 };
 
@@ -61,6 +61,7 @@ impl AccountState {
             open: self.turn_open(&chat),
             blocks: Vec::new(),
             turns: Vec::new(),
+            call_effects: HashSet::new(),
         }
         .render();
         self.markdown = markdown;
@@ -264,6 +265,8 @@ struct Renderer<'a> {
     blocks: Vec<Block>,
     /// Each turn's versions, by the index of its message's block.
     turns: Vec<(usize, Branches)>,
+    /// The effects that show on their call's block, not on their own.
+    call_effects: HashSet<NodeId>,
 }
 
 /// A turn's request whose user node isn't written yet, as its block.
@@ -445,12 +448,16 @@ impl Renderer<'_> {
                 node: node.id.to_string(),
                 markdown: self.parsed(node.id, MarkdownField::Text, text),
             },
-            Payload::Effect { what, detail } => BlockContent::Effect {
-                node: node.id.to_string(),
-                what: what.clone(),
-                detail: serde_json::to_string_pretty(detail)
-                    .expect("A JSON value serializes"),
-            },
+            Payload::Effect { .. } if self.call_effects.contains(&node.id) =>
+                return,
+            Payload::Effect { what, detail } => {
+                let EffectView { what, detail } = EffectView::of(what, detail);
+                BlockContent::Effect {
+                    node: node.id.to_string(),
+                    what,
+                    detail,
+                }
+            }
             // Shown with their call.
             Payload::Approval { .. } | Payload::ToolResult { .. } => return,
             Payload::Unknown => return,
@@ -559,10 +566,16 @@ impl Renderer<'_> {
             .unwrap_or_default();
         let title = self.title(node.id, name, input, titled);
         let branches = self.own_branches(node);
-        // A call with versions or an answer shows them on its own line.
+        let (effect_nodes, effects) = effects(node, call, rest)
+            .into_iter()
+            .unzip::<_, _, Vec<_>, Vec<_>>();
+        self.call_effects.extend(effect_nodes);
+        // A call with versions, an answer or effects shows them on its own
+        // line.
         let quiet = matches!(status, ToolStatus::Done | ToolStatus::Failed)
             && approval.is_none()
             && branches.is_none()
+            && effects.is_empty()
             && output.iter().all(|p| matches!(p, OutputPart::Text { .. }));
         let failed = status == ToolStatus::Failed;
         let repeats = quiet.then(|| repeats(name, input, &title, failed));
@@ -579,6 +592,7 @@ impl Renderer<'_> {
                 exit_code,
                 working_since: None,
                 output,
+                effects,
                 watch: self.cloud && LiveView::shows_tool(name),
                 branches,
             },
@@ -1018,6 +1032,7 @@ fn live_block(
                 exit_code: None,
                 working_since: None,
                 output: Vec::new(),
+                effects: Vec::new(),
                 watch: false,
                 branches: None,
             };
@@ -1089,6 +1104,29 @@ fn repeats(name: &str, input: &str, title: &ToolTitle, failed: bool) -> String {
     let command = args.as_ref().and_then(|args| args.get("command")?.as_str());
     // An action is on one line, so no other tool's is the same.
     format!("{mark}{action}\n{}", command.unwrap_or_default())
+}
+
+/// The effects of tool call `node`, the provider's `call`, by their nodes:
+/// those in `rest`, the path after it, before anything but its approval and
+/// its result.
+fn effects(
+    node: &Node,
+    call: &str,
+    rest: &[&Node],
+) -> Vec<(NodeId, EffectView)> {
+    rest.iter()
+        .take_while(|later| match &later.payload {
+            Payload::Approval { call: of, .. } => *of == node.id,
+            Payload::ToolResult { call: of, .. } => of == call,
+            Payload::Effect { .. } => true,
+            _ => false,
+        })
+        .filter_map(|later| match &later.payload {
+            Payload::Effect { what, detail } =>
+                Some((later.id, EffectView::of(what, detail))),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The approval of tool call `node` in `rest`, the path after it: whether it
@@ -3633,6 +3671,50 @@ pub(crate) mod test {
         assert_eq!(repeated(&mut log), repeats.map(|r| Some(r.to_owned())));
     }
 
+    /// A call's effects show on its block, whether the agent logged them
+    /// after its result or before, and so it shows its own line. An effect
+    /// that follows no call has its own block.
+    #[test]
+    fn a_call_shows_its_effects() {
+        let mail = ("send_mail", r#"{"to":"sam@example.com"}"#);
+        let effect = |what: &str| Payload::Effect {
+            what: what.to_owned(),
+            detail: serde_json::json!({ "to": "sam@example.com" }),
+        };
+        let mut log = started();
+        log.node(id(3), effect("Paid"), None);
+        called(&mut log, 4, mail, said("Sent"));
+        log.node(id(6), effect("Sent a mail"), None);
+        called(&mut log, 7, mail, None);
+        log.node(id(8), effect("Sent a mail"), None);
+        let result = Payload::ToolResult {
+            call: "call_7".to_owned(),
+            output: said("Sent").unwrap().0,
+            is_error: false,
+        };
+        log.node(id(9), result, None);
+
+        let blocks = log.blocks();
+        let shown = blocks.iter().filter_map(|block| match &block.content {
+            BlockContent::ToolCall {
+                effects, repeats, ..
+            } => {
+                let [effect] = &effects[..] else { return None };
+                Some(format!("{}, repeats: {}", effect.what, repeats.is_some()))
+            }
+            BlockContent::Effect { what, .. } => Some(what.clone()),
+            _ => None,
+        });
+        let sent = "Sent a mail, repeats: false";
+        assert_eq!(shown.collect::<Vec<_>>(), ["Paid", sent, sent]);
+        let detail = blocks.iter().find_map(|block| match &block.content {
+            BlockContent::ToolCall { effects, .. } => Some(&effects[0].detail),
+            _ => None,
+        });
+        let detail = serde_json::from_str::<serde_json::Value>(detail.unwrap());
+        assert_eq!(detail.unwrap()["to"], "sam@example.com");
+    }
+
     /// A call that shows versions shows its own line: its own, as one of
     /// two calls after the same result, or its turn's, as the last call of
     /// a turn with no reply.
@@ -4274,6 +4356,7 @@ pub(crate) mod test {
                 exit_code: None,
                 working_since: None,
                 output: Vec::new(),
+                effects: Vec::new(),
                 watch: false,
                 branches: None,
             };

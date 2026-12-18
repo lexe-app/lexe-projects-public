@@ -52,6 +52,7 @@ Block call(
       status: status,
       exitCode: exitCode,
       output: output,
+      effects: [],
       watch: false,
     ),
   );

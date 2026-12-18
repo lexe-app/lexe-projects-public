@@ -139,6 +139,7 @@ void main() {
                 input: "{}",
                 status: ToolStatus.done,
                 output: [],
+                effects: [],
                 watch: false,
               ),
             ),

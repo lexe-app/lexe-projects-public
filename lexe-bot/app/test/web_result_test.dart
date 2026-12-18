@@ -52,6 +52,7 @@ Future<void> show(
                     text: output is String ? output : jsonEncode(output),
                   ),
                 ],
+                effects: [],
                 watch: false,
               ),
               actions: BlockActions(

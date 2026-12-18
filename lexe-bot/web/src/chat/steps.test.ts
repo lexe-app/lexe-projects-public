@@ -76,6 +76,7 @@ const read = (key: string, page: string, failed = false): Block => ({
     exit_code: null,
     working_since: null,
     output: [{ kind: "text", text: failed ? "403 Forbidden" : "Read." }],
+    effects: [],
     watch: false,
     branches: null,
   },

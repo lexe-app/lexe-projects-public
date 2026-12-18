@@ -9413,16 +9413,17 @@ mod test {
         let chat = ui.mirror.chats.iter().find(|c| c.title == "Running late");
         let chat = chat.expect("Seeded").id.clone();
         client.dispatch(Intent::OpenChat { chat: Some(chat) });
-        let effect = |b: &BlockContent| matches!(b, BlockContent::Effect { what, .. } if what == "Sent a mail");
-        ui.until("the effect", |m| has(m, effect)).await;
-        let call = |b: &BlockContent| {
-            matches!(
-                b,
-                BlockContent::ToolCall { name: Some(name), .. }
-                    if name == "send_mail"
-            )
+        let sent = |b: &BlockContent| match b {
+            BlockContent::ToolCall {
+                name: Some(name),
+                effects,
+                ..
+            } =>
+                name == "send_mail"
+                    && effects.iter().any(|e| e.what == "Sent a mail"),
+            _ => false,
         };
-        assert!(has(&ui.mirror, call));
+        ui.until("the sent mail", |m| has(m, sent)).await;
         let approval =
             |b: &BlockContent| matches!(b, BlockContent::Approval { .. });
         assert!(!has(&ui.mirror, approval));
@@ -9439,8 +9440,12 @@ mod test {
         let chat = ui.mirror.chats.iter().find(plan);
         let chat = chat.expect("Seeded").id.clone();
         client.dispatch(Intent::OpenChat { chat: Some(chat) });
-        let effect = |b: &BlockContent| matches!(b, BlockContent::Effect { what, .. } if what == "Uploaded a file");
-        ui.until("the effect", |m| has(m, effect)).await;
+        let uploaded = |b: &BlockContent| match b {
+            BlockContent::ToolCall { effects, .. } =>
+                effects.iter().any(|e| e.what == "Uploaded a file"),
+            _ => false,
+        };
+        ui.until("the upload", |m| has(m, uploaded)).await;
         let titles =
             ui.mirror
                 .blocks
@@ -12106,8 +12111,8 @@ mod test {
         assert_eq!(ui.mirror, Mirror::snapshot(&client));
     }
 
-    /// The seeded report shows a failed turn, an effect and branches, and a
-    /// rewind puts a message back in the composer.
+    /// The seeded report shows a failed turn, a call's effect and branches,
+    /// and a rewind puts a message back in the composer.
     #[tokio::test(start_paused = true)]
     async fn shows_branches_and_rewinds() {
         let client = client(Scenario::SignedIn);
@@ -12131,13 +12136,17 @@ mod test {
                 "assistant",
                 "tool_call",
                 "approval",
-                "effect",
                 "assistant",
                 "user",
                 "assistant",
                 "turn_end",
             ]
         );
+        let effects = ui.mirror.blocks.iter().find_map(|b| match &b.content {
+            BlockContent::ToolCall { effects, .. } => Some(effects.len()),
+            _ => None,
+        });
+        assert_eq!(effects, Some(1));
         let Some(BlockContent::User {
             node: edited,
             branches: Some(branches),

@@ -304,6 +304,7 @@ describe("a tool call's output", () => {
       exit_code: null,
       working_since: null,
       output: [{ kind: "text", text: output }],
+      effects: [],
       watch: false,
       branches: null,
     };
@@ -409,6 +410,7 @@ describe("a tool call's output", () => {
       exit_code: null,
       working_since: null,
       output: [{ kind: "text", text: LONG }],
+      effects: [],
       watch: false,
       branches: null,
     };

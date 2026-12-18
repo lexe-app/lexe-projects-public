@@ -43,6 +43,7 @@ function show(name: string, call: Fixture, status: ToolStatus = "done") {
     exit_code: null,
     working_since: null,
     output: [{ kind: "text", text }],
+    effects: [],
     watch: false,
     branches: null,
   };

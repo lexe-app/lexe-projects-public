@@ -53,6 +53,7 @@ Future<void> pumpCall(
                 exitCode: exitCode,
                 workingSince: workingSince,
                 output: output,
+                effects: [],
                 watch: false,
               ),
               actions: BlockActions(

@@ -45,6 +45,7 @@ function link(name: string, status: ToolStatus) {
     exit_code: null,
     working_since: null,
     output: [],
+    effects: [],
     watch: false,
     branches: null,
   };

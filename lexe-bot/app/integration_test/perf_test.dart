@@ -182,6 +182,7 @@ List<Block> longChat() {
           status: ToolStatus.done,
           output: [TextOutputPart(text: "total ${random.nextInt(99)}\n")],
           watch: false,
+          effects: const [],
         ),
       ),
       Block(

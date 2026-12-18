@@ -38,6 +38,7 @@ function card(
     working_since,
     output:
       typeof output === "string" ? [{ kind: "text", text: output }] : output,
+    effects: [],
     watch: false,
     branches: null,
   };

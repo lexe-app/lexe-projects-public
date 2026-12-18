@@ -81,6 +81,7 @@ const added = (
     exit_code: null,
     working_since: null,
     output: [{ kind: "text", text: "Added." }],
+    effects: [],
     watch: false,
     branches: null,
     ...change,

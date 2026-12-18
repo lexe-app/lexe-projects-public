@@ -1401,6 +1401,8 @@ pub enum BlockContent {
         working_since: Option<u64>,
         /// What it gave back so far.
         output: Vec<OutputPart>,
+        /// What it did that can't be taken back, in order.
+        effects: Vec<EffectView>,
         /// Whether a UI offers to watch the call's tab in the live view: a
         /// browser call's, once written, in a cloud home's chat.
         watch: bool,
@@ -1534,7 +1536,8 @@ pub enum BlockContent {
         markdown: Vec<MdBlock>,
     },
     /// Something the agent did that can't be taken back, such as a payment.
-    /// Rewinding or forking past it doesn't undo it.
+    /// Rewinding or forking past it doesn't undo it. An effect of a tool
+    /// call shows on the call's block instead.
     Effect {
         node: String,
         what: String,
@@ -1569,6 +1572,27 @@ impl AttachmentView {
             name: blob.name.clone(),
             media_type: blob.media_type.clone(),
             size: blob.size,
+        }
+    }
+}
+
+/// Something a tool call did that can't be taken back, such as a sent
+/// mail. Rewinding or forking past it doesn't undo it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct EffectView {
+    pub what: String,
+    /// JSON text.
+    pub detail: String,
+}
+
+impl EffectView {
+    pub(crate) fn of(what: &str, detail: &serde_json::Value) -> Self {
+        Self {
+            what: what.to_owned(),
+            detail: serde_json::to_string_pretty(detail)
+                .expect("A JSON value serializes"),
         }
     }
 }

@@ -33,6 +33,7 @@ Future<void> pumpCard(WidgetTester tester) async {
                 input: '{"command": "uname -a"}',
                 status: ToolStatus.done,
                 output: [TextOutputPart(text: uname)],
+                effects: [],
                 watch: false,
               ),
               actions: BlockActions(

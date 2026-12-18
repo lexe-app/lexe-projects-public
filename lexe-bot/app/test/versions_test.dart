@@ -73,6 +73,7 @@ Block call(String key, {Branches? branches}) => Block(
     status: ToolStatus.done,
     output: const [],
     branches: branches,
+    effects: const [],
     watch: false,
   ),
 );

@@ -609,6 +609,7 @@ describe("a browser call's card", () => {
       exit_code: null,
       working_since: null,
       output: [],
+      effects: [],
       watch,
       branches: null,
     };
