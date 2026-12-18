@@ -3,7 +3,8 @@
 //! and reads it as text. Both only read, so neither asks for approval. A
 //! home whose models aren't Tinfoil's has no search, so its prompt doesn't
 //! promise one. What the web says reaches the model only framed
-//! ([`untrusted`]).
+//! ([`untrusted`]). A shell command can fetch pages too, so `shell` comes
+//! here, held to the limits of `read_page` ([`shell`]).
 
 use std::{
     collections::HashMap,
@@ -23,21 +24,28 @@ use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use tokio::time::Instant;
 
+use self::shell::GuardedShell;
 use crate::{html, untrusted};
 
 pub mod search;
+mod shell;
 #[cfg(test)]
 mod test;
 
-/// The web tools, `web_search` among them if given `search`. `browser` says
-/// whether the home has the browser's tools, which `read_page` points to.
+/// The web tools, `web_search` among them if given `search`, and `shell` as
+/// [`shell::GuardedShell`] guards it. `browser` says whether the home has
+/// the browser's tools, which `read_page` points to.
 pub fn tools(
     search: Option<search::WebSearch>,
     browser: bool,
+    shell: Arc<dyn Tool>,
 ) -> Vec<Arc<dyn Tool>> {
+    let read_page = ReadPage::new(browser);
+    let shell = GuardedShell::new(shell, read_page.refusals.clone());
     let search = search.map(|search| Arc::new(search) as Arc<dyn Tool>);
-    let read_page = Arc::new(ReadPage::new(browser)) as Arc<dyn Tool>;
-    search.into_iter().chain([read_page]).collect()
+    let read_page = Arc::new(read_page) as Arc<dyn Tool>;
+    let shell = Arc::new(shell) as Arc<dyn Tool>;
+    search.into_iter().chain([read_page, shell]).collect()
 }
 
 /// How the model uses the tools, which both give, so that the prompt holds
@@ -55,10 +63,14 @@ pub(crate) struct ReadPage {
     /// Whether the home has `browser_open`, which runs the JavaScript that
     /// `read_page` doesn't.
     browser: bool,
-    /// The hosts that answered 429 Too Many Requests in the last
-    /// [`Self::LEAVE_FOR`], each with when it did, by [`Self::site`].
-    refusals: Mutex<HashMap<String, Refusal>>,
+    refusals: Arc<Refusals>,
 }
+
+/// The hosts that answered `read_page` 429 Too Many Requests in the last
+/// [`Self::LEAVE_FOR`], each with when it did, by [`Self::site`]. `shell`
+/// leaves them too.
+#[derive(Default)]
+pub(crate) struct Refusals(Mutex<HashMap<String, Refusal>>);
 
 /// When a host answered `read_page` 429 Too Many Requests.
 struct Refusal {
@@ -77,9 +89,6 @@ struct ReadInput {
 impl ReadPage {
     /// The most of a page read, in bytes.
     const MAX_PAGE: usize = 4 << 20;
-    /// How long a host that answered 429 Too Many Requests is left, as a
-    /// read of it again soon would get the same.
-    const LEAVE_FOR: Duration = Duration::from_secs(10 * 60);
     /// The most of curl's standard error read, in bytes: its error, then
     /// the fetch's facts.
     const MAX_STDERR: usize = 32 << 10;
@@ -164,7 +173,8 @@ impl ReadPage {
             let answered = fetched.facts.as_ref().map(|facts| &facts.url);
             let answered = answered.and_then(|url| Url::parse(url).ok());
             let answered = answered.as_ref().and_then(Url::host_str);
-            self.refuse([Some(host), answered].into_iter().flatten());
+            let hosts = [Some(host), answered].into_iter().flatten();
+            self.refusals.refuse(hosts);
         }
         let no_text = match self.browser {
             true => Self::NO_TEXT_BROWSER,
@@ -176,24 +186,37 @@ impl ReadPage {
     }
 
     /// Why `host` isn't read, if it answered 429 Too Many Requests in the
-    /// last [`Self::LEAVE_FOR`]. The hosts that answered before that are
-    /// forgotten.
+    /// last [`Refusals::LEAVE_FOR`].
     fn refused(&self, host: &str) -> Option<String> {
-        let mut refusals = self.refusals.lock().unwrap();
-        let now = Instant::now();
-        refusals.retain(|_, refusal| refusal.until > now);
-        let at = refusals.get(Self::site(host))?.at.strftime("%H:%M:%S UTC");
-        let minutes = Self::LEAVE_FOR.as_secs() / 60;
+        let at = self.refusals.at(host)?;
+        let minutes = Refusals::LEAVE_FOR.as_secs() / 60;
         Some(format!(
             "Not read: {host} answered Too Many Requests at {at}, so \
              read_page leaves it for {minutes} minutes. Use another site."
         ))
     }
+}
+
+impl Refusals {
+    /// How long a host that answered 429 Too Many Requests is left, as a
+    /// read of it again soon would get the same.
+    const LEAVE_FOR: Duration = Duration::from_secs(10 * 60);
+
+    /// When `host` answered 429 Too Many Requests, as the model is told it,
+    /// if it did in the last [`Self::LEAVE_FOR`]. The hosts that answered
+    /// before that are forgotten.
+    fn at(&self, host: &str) -> Option<String> {
+        let mut refusals = self.0.lock().unwrap();
+        let now = Instant::now();
+        refusals.retain(|_, refusal| refusal.until > now);
+        let at = refusals.get(Self::site(host))?.at;
+        Some(at.strftime("%H:%M:%S UTC").to_string())
+    }
 
     /// Leaves `hosts`, which answered 429 Too Many Requests just now, for
     /// [`Self::LEAVE_FOR`].
     fn refuse<'a>(&self, hosts: impl Iterator<Item = &'a str>) {
-        let mut refusals = self.refusals.lock().unwrap();
+        let mut refusals = self.0.lock().unwrap();
         let at = Timestamp::now();
         let until = Instant::now() + Self::LEAVE_FOR;
         for host in hosts {

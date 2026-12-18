@@ -17,7 +17,10 @@ use std::{
 
 use anyhow::{Context, bail};
 use futures_util::{FutureExt, future};
-use lexe_bot_agent::computer::{Computer, Disk};
+use lexe_bot_agent::{
+    computer::{Computer, Disk},
+    tools::{Tool, shell::ShellTool},
+};
 use lexe_bot_core::{
     api::{
         BotErrorKind, HomeConfig, HomeStartResponse, SlowRequest, UsageReport,
@@ -832,17 +835,22 @@ impl Running {
         let browsing = browser
             .as_ref()
             .map(|browser| browser.tools(kept.clone(), wiring.sites()));
-        let user_secrets = cloud
-            .then(|| user_secrets::tools(kept, wiring.sites()))
-            .into_iter()
-            .flatten();
+        // A cloud home's `shell` sets the secrets that a call names.
+        let (user_secrets, shell) = match cloud {
+            true => {
+                let [request, shell] =
+                    user_secrets::tools(kept, wiring.sites());
+                (Some(request), shell)
+            }
+            false => (None, Arc::new(ShellTool) as Arc<dyn Tool>),
+        };
         let keeper = Keeper::new(log.clone(), backend.clone());
         let tools = connections::tools::tools(source)
             .into_iter()
             .chain(schedule::tools(log.clone(), id))
             .chain(agent_memory::tools(log.clone(), id))
             .chain(about::tools(log.clone(), id))
-            .chain(web::tools(search, cloud))
+            .chain(web::tools(search, cloud, shell))
             .chain([pictures::tool(keeper.clone())])
             .chain(cards::tools(keeper))
             .chain(browsing.unwrap_or_default())

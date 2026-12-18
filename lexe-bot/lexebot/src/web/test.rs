@@ -15,6 +15,7 @@ use lexe_bot_agent::{
     computer::{Computer, local::LocalComputer},
     provider::openai::OpenAi,
     test_utils::{ExecOutput, MemoryComputer, RecordingSink},
+    tools::{declaration, shell::ShellTool},
 };
 use lexe_bot_core::{ids::NodeId, session::ComputerState};
 use lexe_byte_array::ByteArray;
@@ -51,14 +52,41 @@ async fn run(
     computer: &dyn Computer,
     input: Value,
 ) -> Result<Value, String> {
+    let output = run_text(tool, computer, input).await?;
+    Ok(serde_json::from_str(&output).unwrap())
+}
+
+/// Runs `tool` with `input` on `computer`: its result, or why it failed.
+async fn run_text(
+    tool: &dyn Tool,
+    computer: &dyn Computer,
+    input: Value,
+) -> Result<String, String> {
     let mut sink = RecordingSink::default();
     let item = NodeId::from_array([1; 16]);
     let mut cx = ToolContext::new(computer, &mut sink, item);
     match tool.run(input, &mut cx).await {
-        Ok(output) => Ok(serde_json::from_str(&output).unwrap()),
+        Ok(output) => Ok(output),
         Err(ToolError::Failed(why)) => Err(why),
         Err(error) => panic!("{error}"),
     }
+}
+
+/// The web tools of a home without search or the browser: `read_page`, and
+/// the agent crate's `shell`, guarded.
+fn web_tools() -> [Arc<dyn Tool>; 2] {
+    let tools = tools(None, false, Arc::new(ShellTool));
+    <[_; 2]>::try_from(tools).ok().unwrap()
+}
+
+/// Runs `shell` with `command` on `computer`: what it printed, or why it
+/// failed.
+async fn command(
+    shell: &dyn Tool,
+    computer: &dyn Computer,
+    command: &str,
+) -> Result<String, String> {
+    run_text(shell, computer, json!({ "command": command })).await
 }
 
 /// `web_search` at a fake search server, as a cloud home's host's proxy,
@@ -585,7 +613,7 @@ async fn a_failed_fetch_says_why() {
 }
 
 /// A host that answered 429 Too Many Requests, and the host a redirect led
-/// to it from, aren't fetched for [`ReadPage::LEAVE_FOR`], and a read of
+/// to it from, aren't fetched for [`Refusals::LEAVE_FOR`], and a read of
 /// either says when it answered. Other hosts are read meanwhile, and these
 /// once the time is up.
 #[tokio::test(start_paused = true)]
@@ -624,7 +652,7 @@ async fn a_host_that_answered_429_is_left_for_a_while() {
         run(&read_page, &fine.computer(), json!({ "url": url })).await
     };
     assert!(read("https://example.net/quokkas").await.is_ok());
-    tokio::time::advance(ReadPage::LEAVE_FOR - Duration::from_secs(1)).await;
+    tokio::time::advance(Refusals::LEAVE_FOR - Duration::from_secs(1)).await;
     assert!(read(URL).await.is_err());
     tokio::time::advance(Duration::from_secs(1)).await;
     assert!(read(URL).await.is_ok());
@@ -653,6 +681,96 @@ async fn a_hosts_www_form_is_left_with_it() {
         assert!(why.starts_with(&start), "{why}");
         assert_eq!(busy.execs().len(), 1);
     }
+}
+
+/// `shell` runs no command that sends a browser's User-Agent, however the
+/// command sends it, and runs those that only name Mozilla, or fetch as
+/// the program that fetches.
+#[tokio::test]
+async fn the_shell_doesnt_fetch_as_a_browser() {
+    let [_, shell] = web_tools();
+    let computer = MemoryComputer::new(ComputerState::Ready);
+    let posing = [
+        "curl -sL -A \"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) \
+         Chrome/120.0\" https://example.com/jobs",
+        "curl -H 'User-Agent: Mozilla/5.0' https://example.com/jobs",
+        "python3 - <<'EOF'\nimport urllib.request as r\n\
+         r.urlopen(r.Request(URL, headers={'User-Agent': 'Mozilla/5.0'}))\n\
+         EOF",
+    ];
+    for posing in posing {
+        let why = command(&*shell, &computer, posing).await.unwrap_err();
+        assert_eq!(why, GuardedShell::AS_BROWSER, "{posing}");
+    }
+    assert!(computer.execs().is_empty());
+
+    let fetching = [
+        "curl -s 'https://api.example.com/v1/jobs?page=2'",
+        "cat ~/.mozilla/firefox/profiles.ini",
+        "grep -c Mozilla/ access.log",
+    ];
+    for fetching in fetching {
+        command(&*shell, &computer, fetching).await.unwrap();
+    }
+    assert_eq!(computer.execs().len(), fetching.len());
+}
+
+/// A host that answered `read_page` 429 Too Many Requests is left by
+/// `shell` too, with or without its `www.`, wherever a command names it.
+/// Other hosts are fetched meanwhile.
+#[tokio::test]
+async fn the_shell_leaves_a_host_that_answered_read_page_429() {
+    let [read_page, shell] = web_tools();
+    let busy = Answer {
+        code: 429,
+        ..Answer::page("text/html", "")
+    };
+    run(&*read_page, &busy.computer(), json!({ "url": URL }))
+        .await
+        .unwrap_err();
+
+    let computer = MemoryComputer::new(ComputerState::Ready);
+    let left = [
+        ("curl -s https://www.example.com/jobs", "www.example.com"),
+        (
+            "for c in a b; do curl \"https://example.com/$c\"; done",
+            "example.com",
+        ),
+        (
+            "python3 -c \"import urllib.request as r; \
+             r.urlopen('https://example.com/x')\"",
+            "example.com",
+        ),
+    ];
+    for (left, host) in left {
+        let why = command(&*shell, &computer, left).await.unwrap_err();
+        let start =
+            format!("Not run: {host} answered read_page Too Many Requests at ");
+        assert!(why.starts_with(&start), "{why}");
+    }
+    assert!(computer.execs().is_empty());
+    let other = "curl -s https://example.net/jobs";
+    command(&*shell, &computer, other).await.unwrap();
+    assert_eq!(computer.execs().len(), 1);
+}
+
+/// `shell`, guarded, is the shell it guards to the model and in each mode,
+/// and refuses a command before anyone is asked to approve it.
+#[tokio::test]
+async fn the_guarded_shell_asks_as_the_shell_does() {
+    let [_, shell] = web_tools();
+    let input = json!({ "command": "curl -A Mozilla/5.0 https://example.com" });
+    assert_eq!(declaration(&*shell), declaration(&ShellTool));
+    for mode in [Mode::Ask, Mode::Auto, Mode::Unknown] {
+        assert_eq!(shell.gate(mode, &input), ShellTool.gate(mode, &input));
+    }
+    let computer = MemoryComputer::new(ComputerState::Ready);
+    let bound = shell.bind(&input, &computer).await;
+    let why = match bound {
+        Err(ToolError::Failed(why)) => why,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(why, GuardedShell::AS_BROWSER);
 }
 
 /// A fetch whose events end without curl's exit, as its runner failed,

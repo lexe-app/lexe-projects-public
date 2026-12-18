@@ -1,0 +1,150 @@
+//! `shell`, held to the limits of `read_page` as far as a command's text
+//! shows. A command that sends a browser's User-Agent, or names a host that
+//! `read_page` leaves after a 429 Too Many Requests, isn't run. The checks
+//! read only the command, so a script it runs goes unchecked.
+
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use lexe_bot_agent::{
+    computer::Computer,
+    tools::{Tool, ToolContext, ToolError},
+};
+use lexe_bot_core::log::{Gate, GateReason, Mode};
+use reqwest::Url;
+use serde_json::Value;
+
+use super::Refusals;
+
+/// `shell`, which refuses a command that fetches as a browser, or from a
+/// host that `read_page` leaves.
+pub(super) struct GuardedShell {
+    shell: Arc<dyn Tool>,
+    refusals: Arc<Refusals>,
+}
+
+impl GuardedShell {
+    /// What a browser's User-Agent starts with, before its version.
+    const BROWSER: &str = "Mozilla/";
+    /// Why a command that sends a browser's User-Agent isn't run.
+    pub(super) const AS_BROWSER: &str = "Not run: the command sends a \
+                                         browser's User-Agent. Fetch an \
+                                         API or a file with the program's \
+                                         own, and read a web page with \
+                                         read_page.";
+
+    /// `shell`, which leaves the hosts of `refusals`.
+    pub(super) fn new(shell: Arc<dyn Tool>, refusals: Arc<Refusals>) -> Self {
+        Self { shell, refusals }
+    }
+
+    /// Fails a call with `input` that isn't run, saying why.
+    fn check(&self, input: &Value) -> Result<(), ToolError> {
+        let command = input.get("command").and_then(Value::as_str);
+        let command = command.unwrap_or_default();
+        if Self::as_browser(command) {
+            return Err(ToolError::Failed(Self::AS_BROWSER.to_owned()));
+        }
+        let left = Self::addresses(command).find_map(|url| {
+            let host = url.host_str()?;
+            let at = self.refusals.at(host)?;
+            let minutes = Refusals::LEAVE_FOR.as_secs() / 60;
+            Some(format!(
+                "Not run: {host} answered read_page Too Many Requests at \
+                 {at}, so the shell leaves it for {minutes} minutes too. Use \
+                 another site."
+            ))
+        });
+        left.map_or(Ok(()), |why| Err(ToolError::Failed(why)))
+    }
+
+    /// Whether `command` sends a browser's User-Agent, as it names
+    /// [`Self::BROWSER`] and a version.
+    fn as_browser(command: &str) -> bool {
+        command.match_indices(Self::BROWSER).any(|(at, browser)| {
+            let version = &command[at + browser.len()..];
+            version.starts_with(|c: char| c.is_ascii_digit())
+        })
+    }
+
+    /// The http and https addresses that `command` names, each up to the
+    /// next character that ends a shell word or a quoted string.
+    fn addresses(command: &str) -> impl Iterator<Item = Url> + '_ {
+        let ends = |c: char| c.is_whitespace() || "\"'`()<>|;\\".contains(c);
+        command.split(ends).filter_map(|word| {
+            let at = word.find("http://").or_else(|| word.find("https://"))?;
+            Url::parse(&word[at..]).ok()
+        })
+    }
+}
+
+#[async_trait]
+impl Tool for GuardedShell {
+    fn name(&self) -> &str {
+        self.shell.name()
+    }
+
+    fn description(&self) -> &str {
+        self.shell.description()
+    }
+
+    fn schema(&self) -> Value {
+        self.shell.schema()
+    }
+
+    fn gate(&self, mode: Mode, input: &Value) -> Option<Gate> {
+        self.shell.gate(mode, input)
+    }
+
+    fn gate_reason(&self, mode: Mode, input: &Value) -> Option<GateReason> {
+        self.shell.gate_reason(mode, input)
+    }
+
+    fn snippet(&self) -> Option<&str> {
+        self.shell.snippet()
+    }
+
+    fn guidelines(&self) -> &[&str] {
+        self.shell.guidelines()
+    }
+
+    fn runs_programs(&self) -> bool {
+        self.shell.runs_programs()
+    }
+
+    fn cancellable(&self) -> bool {
+        self.shell.cancellable()
+    }
+
+    fn ends_turn(&self) -> bool {
+        self.shell.ends_turn()
+    }
+
+    fn max_per_response(&self) -> Option<usize> {
+        self.shell.max_per_response()
+    }
+
+    async fn ready(&self) {
+        self.shell.ready().await
+    }
+
+    /// Refuses a command that isn't run before anyone is asked to approve
+    /// it.
+    async fn bind(
+        &self,
+        input: &Value,
+        computer: &dyn Computer,
+    ) -> Result<Value, ToolError> {
+        self.check(input)?;
+        self.shell.bind(input, computer).await
+    }
+
+    async fn run(
+        &self,
+        input: Value,
+        cx: &mut ToolContext<'_>,
+    ) -> Result<String, ToolError> {
+        self.check(&input)?;
+        self.shell.run(input, cx).await
+    }
+}
