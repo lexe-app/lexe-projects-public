@@ -5,69 +5,69 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::*;
-use crate::log::erase::{entry_hash, husk, replaces};
+use crate::log::erase::{HUSK_VERSION, entry_hash, husk, replaces};
 
 /// `value` as the log's JSON.
 fn to_json(value: &impl Serialize) -> Value {
     serde_json::to_value(value).expect("Records serialize")
 }
 
-/// The fields that list 1 empties in `body`, a body as JSON: its own, and
-/// those of its payload, request or outcome, under the key it names.
+/// The fields that this release's list empties in `body`, a body as JSON:
+/// its own, and those of its payload, request or outcome, under the key it
+/// names.
 /// Restated from the design apart from [`Body::blanked`], which the tests
 /// check against it.
-fn list_1(body: &Value) -> Vec<(Option<&'static str>, &'static str)> {
+fn fields_emptied(body: &Value) -> Vec<(Option<&'static str>, &'static str)> {
     let kind = |key: &str| body[key]["kind"].as_str().unwrap_or_default();
-    let (own, nested, fields): (&[&str], _, &[&str]) =
-        match body["kind"].as_str().unwrap_or_default() {
-            "node" => (
-                &["harness"],
-                Some("payload"),
-                match kind("payload") {
-                    "user" => &["text", "attachments", "tz"],
-                    "assistant" => &["text", "reasoning", "usage"],
-                    "tool_call" => &["call", "name", "input", "reason"],
-                    "approval" => &["sig"],
-                    "tool_result" => &["call", "output"],
-                    "summary" => &["text"],
-                    "effect" => &["what", "detail"],
-                    _ => &[],
-                },
-            ),
-            "chat" => (&["title"], None, &[]),
-            "request" => (
-                &[],
-                Some("request"),
-                match kind("request") {
-                    "new_chat" | "send" | "edit" =>
-                        &["text", "attachments", "tz"],
-                    "rename" => &["title"],
-                    "approve" => &["sig"],
-                    _ => &[],
-                },
-            ),
-            "ack" => (&[], Some("outcome"), &["message"]),
-            "memory" => (&["text"], None, &[]),
-            _ => (&[], None, &[]),
-        };
+    let body_kind = body["kind"].as_str().unwrap_or_default();
+    let (own, nested, fields): (&[&str], _, &[&str]) = match body_kind {
+        "node" => (
+            &["harness"],
+            Some("payload"),
+            match kind("payload") {
+                "user" => &["text", "attachments", "tz"],
+                "assistant" => &["text", "reasoning", "usage"],
+                "tool_call" => &["call", "name", "input", "reason", "preview"],
+                "approval" => &["sig"],
+                "tool_result" => &["call", "output"],
+                "summary" => &["text"],
+                "effect" => &["what", "detail"],
+                _ => &[],
+            },
+        ),
+        "chat" => (&["title"], None, &[]),
+        "request" => (
+            &[],
+            Some("request"),
+            match kind("request") {
+                "new_chat" | "send" | "edit" => &["text", "attachments", "tz"],
+                "rename" => &["title"],
+                "approve" => &["sig"],
+                _ => &[],
+            },
+        ),
+        "ack" => (&[], Some("outcome"), &["message"]),
+        "memory" => (&["text"], None, &[]),
+        _ => (&[], None, &[]),
+    };
     let own = own.iter().map(|field| (None, *field));
     own.chain(fields.iter().map(|field| (nested, *field)))
         .collect()
 }
 
-/// Whether `body`, as JSON, holds content: a field of list 1 that isn't
-/// empty.
+/// Whether `body`, as JSON, holds content: a field that this release's
+/// list empties that isn't empty.
 fn holds_content(body: &Value) -> bool {
-    list_1(body).into_iter().any(|(nested, field)| {
+    fields_emptied(body).into_iter().any(|(nested, field)| {
         let value = &nested.map_or(body, |key| &body[key])[field];
         !value.is_null() && *value != json!("") && *value != json!([])
     })
 }
 
-/// `body`, as JSON, without the fields of list 1.
+/// `body`, as JSON, without the fields that this release's list empties.
 fn kept(body: &Value) -> Value {
     let mut kept = body.clone();
-    for (nested, field) in list_1(body) {
+    for (nested, field) in fields_emptied(body) {
         let of = match nested {
             Some(key) => &mut kept[key],
             None => &mut kept,
@@ -376,11 +376,11 @@ fn a_husk_that_doesnt_hold_is_dropped() {
     }
 }
 
-/// A reader that knows only list 1 checks a husk of a later list against
-/// it: it reads one that list 1 finds empty, and drops one that holds what
-/// list 1 empties.
+/// A reader checks a husk of a later list against its own: it reads one
+/// that its list finds empty, and drops one that holds what its list
+/// empties.
 #[test]
-fn a_husk_of_a_later_list_is_checked_against_list_1() {
+fn a_husk_of_a_later_list_is_checked_against_this_releases() {
     let mut log = Log::new();
     let c = chat(1);
     log.request(new_chat(c));
@@ -391,7 +391,7 @@ fn a_husk_of_a_later_list_is_checked_against_list_1() {
     let Body::Purged { v, .. } = &mut husk.body else {
         panic!("Not a husk");
     };
-    *v = 2;
+    *v = HUSK_VERSION + 1;
 
     let mut records = log.records.clone();
     records[seq as usize - 1] =
@@ -411,12 +411,12 @@ fn a_husk_of_a_later_list_is_checked_against_list_1() {
     assert_eq!(read_full.chat(&c), None);
 }
 
-/// A husk of list 1 holds only what this release knows, as a record it
-/// erases does: one that holds a field, a kind or a version it doesn't know
-/// is dropped, and counts for nobody. One of a later list may, as a later
-/// release's: it counts for its writer.
+/// A husk of a list this release knows holds only what it knows, as a
+/// record it erases does: one that holds a field, a kind or a version it
+/// doesn't know is dropped, and counts for nobody. One of a later list may,
+/// as a later release's: it counts for its writer.
 #[test]
-fn a_husk_of_list_1_is_wholly_known() {
+fn a_husk_of_a_known_list_is_wholly_known() {
     let mut log = Log::new();
     let c = chat(1);
     let asked = log.request(new_chat(c));
@@ -443,6 +443,7 @@ fn a_husk_of_list_1_is_wholly_known() {
         message: "No credit".to_owned(),
     };
     let said = Body::Node(node(id(9), c, None, assistant_payload()));
+    let called = Body::Node(node(id(9), c, None, tool_call_payload(None)));
     let unknown = |kind: &str| json!({ "kind": kind });
     let cases = [
         (
@@ -498,6 +499,13 @@ fn a_husk_of_list_1_is_wholly_known() {
             json!([unknown("unknown_part")]),
         ),
         ("a record's version", said.clone(), "", "v", json!(2)),
+        (
+            "a call's preview, which list 1 doesn't name",
+            called,
+            "/body/was/payload",
+            "preview",
+            json!("Pays"),
+        ),
     ];
     let sign = |json: &Value| {
         let json = serde_json::to_vec(json).unwrap();
@@ -505,22 +513,36 @@ fn a_husk_of_list_1_is_wholly_known() {
         SignedRecord::parse(sig, json).unwrap()
     };
     for (why, body, at_path, field, value) in cases {
-        let mut json = husk_of(&log, body);
-        json.pointer_mut(at_path).unwrap()[field] = value;
-        let at = log.records.len() as u64 + 1;
-        let signed = sign(&json);
-        let before = view(&log.model);
-        log.records.push(Some(signed.clone()));
-        let result = log.model.apply(at, signed);
-        assert_eq!(result, Err(NotApplied::Dropped), "{why}");
-        assert_eq!(view(&log.model), before, "{why}");
-        let last = log.model.dropped().last.back();
-        assert_eq!(last, Some(&(at, DropCause::Signature)), "{why}");
+        for v in [1, HUSK_VERSION] {
+            let mut json = husk_of(&log, body.clone());
+            json["body"]["v"] = json!(v);
+            json.pointer_mut(at_path).unwrap()[field] = value.clone();
+            let at = log.records.len() as u64 + 1;
+            let signed = sign(&json);
+            let before = view(&log.model);
+            log.records.push(Some(signed.clone()));
+            let result = log.model.apply(at, signed);
+            assert_eq!(result, Err(NotApplied::Dropped), "{why}, {v}");
+            assert_eq!(view(&log.model), before, "{why}, {v}");
+            let last = log.model.dropped().last.back();
+            assert_eq!(last, Some(&(at, DropCause::Signature)), "{why}, {v}");
+        }
     }
 
-    // Of list 2, with a payload this release doesn't know.
+    // Of list 1, as an older device wrote it, holding all it knows.
+    let mut json = husk_of(&log, said.clone());
+    json["body"]["v"] = json!(1);
+    let n = log.model.next_n(&home().into());
+    let at = log.records.len() as u64 + 1;
+    let signed = sign(&json);
+    log.records.push(Some(signed.clone()));
+    let result = log.model.apply(at, signed);
+    assert_ne!(result, Err(NotApplied::Dropped));
+    assert_eq!(log.model.next_n(&home().into()), n + 1);
+
+    // Of a later list, with a payload this release doesn't know.
     let mut json = husk_of(&log, said);
-    json["body"]["v"] = json!(2);
+    json["body"]["v"] = json!(HUSK_VERSION + 1);
     json["body"]["was"]["payload"] = unknown("unknown_payload");
     let n = log.model.next_n(&home().into());
     let at = log.records.len() as u64 + 1;

@@ -13,11 +13,10 @@
 //! - H1. The account key signed it.
 //! - H2. It names the sequence number it stands at.
 //! - H3. It stands for a `chat`, `node`, `request`, `ack` or `memory`.
-//! - H4. Emptying what it stands for changes nothing. This release knows only
-//!   list 1 ([`HUSK_VERSION`]), which it checks a husk of any list against. A
-//!   husk of list 1, which this release writes, must also hold nothing it
-//!   doesn't know, as a record it erases must; one of a later list may, as a
-//!   later release's.
+//! - H4. Emptying what it stands for changes nothing. This release checks a
+//!   husk of any list against the one it writes, list 2 ([`HUSK_VERSION`]). A
+//!   husk of list 1 or 2 must also hold nothing it doesn't know, as a record it
+//!   erases must; one of a later list may, as a later release's.
 //!
 //! It drops any other, as it drops a record with a bad signature. A husk
 //! that holds is read as the record it stands for: it counts for that
@@ -28,8 +27,11 @@
 //! husk it fetches for that number against it before keeping the husk in
 //! its place ([`replaces`]). A release that adds a field or a variant to
 //! any of the five kinds a husk stands for raises [`HUSK_VERSION`], so that
-//! a husk of list 1 never holds what a reader of list 1 doesn't know; such
-//! a reader checks a husk of a later list by its kind alone.
+//! a husk of a list never holds what a reader of that list doesn't know;
+//! such a reader checks a husk of a later list by its kind alone. A husk of
+//! an earlier list is checked against this release's list: its writer
+//! couldn't husk a record that holds what was added since, so on every
+//! record it can stand for, the two lists empty the same.
 //!
 //! [`Model::owed`]: crate::log::model::Model::owed
 
@@ -53,8 +55,9 @@ use crate::{
 };
 
 /// The list of content fields that [`Body::blanked`] empties, which a husk
-/// names as its `v`.
-pub const HUSK_VERSION: u8 = 1;
+/// names as its `v`: list 2, which empties what list 1 does, and a tool
+/// call's `preview`.
+pub const HUSK_VERSION: u8 = 2;
 
 /// What a device owes to erase ([`Model::owed`]): records, by sequence
 /// number, and the files that only they refer to.
@@ -101,9 +104,10 @@ pub fn entry_hash(
 /// Whether `husk`, fetched at `seq`, may take the place of `held`, the
 /// record a reader holds there, whose ciphertext hashes to `held_hash`: it
 /// holds there (H1 to H4), names `held_hash`, keeps the record's `v`,
-/// `epoch`, `writer`, `n` and `at`, and stands for its body emptied, as list
-/// 1 empties it, or for a husk of a later list, which may empty more, for a
-/// body of its kind. A reader that holds the husk already needs no check.
+/// `epoch`, `writer`, `n` and `at`, and stands for its body emptied, as
+/// this release's list empties it, or for a husk of a later list, which may
+/// empty more, for a body of its kind. A reader that holds the husk already
+/// needs no check.
 pub fn replaces(
     account_pk: &ed25519::PublicKey,
     seq: u64,
@@ -186,11 +190,11 @@ impl Owed {
 }
 
 impl Body {
-    /// The body with its content emptied, as list 1 has it, or `None` if
-    /// that changes nothing: a body of a kind without content, a husk, a
-    /// purge, or one emptied already. What stays are the ids, kinds, times
-    /// and every field the reducer reads, so that a husk applies as the
-    /// record did.
+    /// The body with its content emptied, as this release's list
+    /// ([`HUSK_VERSION`]) has it, or `None` if that changes nothing: a body
+    /// of a kind without content, a husk, a purge, or one emptied already.
+    /// What stays are the ids, kinds, times and every field the reducer
+    /// reads, so that a husk applies as the record did.
     pub fn blanked(&self) -> Option<Self> {
         let mut body = self.clone();
         body.blank().then_some(body)
@@ -308,8 +312,14 @@ impl Node {
                 name,
                 input,
                 reason,
+                preview,
                 ..
-            } => empty(call) | empty(name) | empty(input) | empty(reason),
+            } =>
+                empty(call)
+                    | empty(name)
+                    | empty(input)
+                    | empty(reason)
+                    | empty(preview),
             Payload::Approval { sig, .. } => empty(sig),
             Payload::ToolResult { call, output, .. } =>
                 empty(call) | empty(output),
@@ -478,10 +488,10 @@ mod test {
         }
     }
 
-    /// Each kind of body that holds content, as list 1 empties it; and
-    /// those it leaves as they are.
+    /// Each kind of body that holds content, as this release's list empties
+    /// it; and those it leaves as they are.
     #[test]
-    fn blanking_empties_list_1() {
+    fn blanking_empties_the_content() {
         let author = WriterId::from_array([1; 16]);
         let call = NodeId::from_array([9; 16]);
         let sig = Some(ed25519::Signature::new([7; 64]));
@@ -548,6 +558,7 @@ mod test {
                         input: "{}".to_owned(),
                         gate: Some(Gate::Approval),
                         reason: Some(GateReason::Share),
+                        preview: Some("Deletes it".to_owned()),
                     },
                     false,
                 ),
@@ -558,6 +569,7 @@ mod test {
                         input: String::new(),
                         gate: Some(Gate::Approval),
                         reason: None,
+                        preview: None,
                     },
                     false,
                 ),
@@ -794,12 +806,13 @@ mod test {
                 },
             })
         };
+        // A husk of list 2, as this release writes.
         let record = memory("Likes tea");
         let mut emptied = memory("");
         let was = emptied["body"].take();
         emptied["body"] = json!({
             "kind": "purged",
-            "v": 1,
+            "v": 2,
             "seq": 7,
             "hash": "ab".repeat(32),
             "was": was,
@@ -849,8 +862,9 @@ mod test {
     }
 
     /// A husk fetched for a number takes the place of the record held there
-    /// only if it is that record's: emptied as list 1 empties it, or, of a
-    /// later list, of its kind.
+    /// only if it is that record's: emptied as this release's list empties
+    /// it, as an older device's of list 1 is too, or, of a later list, of
+    /// its kind.
     #[test]
     fn a_husk_replaces_only_its_record() {
         let account = ed25519::KeyPair::from_seed(&[1; 32]);
@@ -883,6 +897,11 @@ mod test {
             },
             ..good.clone()
         };
+        let later = HUSK_VERSION + 1;
+
+        // One of list 1, as an older device wrote it.
+        let older = sign(of_list(1, chat(2, "", Some("glm-5.3"))));
+        assert!(replaces(&pk, 7, &older, &held, held_hash));
 
         let other_key = ed25519::KeyPair::from_seed(&[2; 32]);
         let cases = [
@@ -898,7 +917,7 @@ mod test {
                 "the version",
                 sign(Record {
                     v: 2,
-                    ..of_list(2, chat(2, "", None))
+                    ..of_list(later, chat(2, "", None))
                 }),
                 7,
                 held_hash,
@@ -946,9 +965,15 @@ mod test {
                 held_hash,
             ),
             (
+                "this release's list emptying more",
+                sign(of_list(HUSK_VERSION, chat(2, "", None))),
+                7,
+                held_hash,
+            ),
+            (
                 "a later list's of another kind",
                 sign(of_list(
-                    2,
+                    later,
                     Body::Memory(Memory {
                         home: HomeId::from_array([3; 16]),
                         text: String::new(),
@@ -964,7 +989,7 @@ mod test {
         }
 
         // A later list's that empties more.
-        let more = sign(of_list(2, chat(2, "", None)));
+        let more = sign(of_list(later, chat(2, "", None)));
         assert!(replaces(&pk, 7, &more, &held, held_hash));
 
         // A husk of another record of the same kind and writer, at its
@@ -975,6 +1000,56 @@ mod test {
         });
         let other = sign(husk(&other, 7, held_hash).unwrap());
         assert!(!replaces(&pk, 7, &other, &held, held_hash));
+    }
+
+    /// A husk of a call's node empties its preview, which list 1 doesn't
+    /// name: one of list 1 or of this release's list that keeps it doesn't
+    /// hold, nor take the node's place.
+    #[test]
+    fn a_husk_of_a_call_empties_its_preview() {
+        let account = ed25519::KeyPair::from_seed(&[1; 32]);
+        let pk = *account.public_key();
+        let sign = |record: Record| SignedRecord::sign(&account, record);
+        let call = |input: &str, preview: Option<&str>| {
+            let payload = Payload::ToolCall {
+                call: String::new(),
+                name: String::new(),
+                input: input.to_owned(),
+                gate: Some(Gate::Approval),
+                reason: None,
+                preview: preview.map(str::to_owned),
+            };
+            node(payload, false)
+        };
+        let held = sign(Record {
+            v: Record::VERSION,
+            epoch: 0,
+            writer: WriterId::from_array([3; 16]),
+            n: 4,
+            at: 5,
+            body: call("{}", Some("Deletes it")),
+        });
+        let held_hash = [0xab; 32];
+        let good = husk(&held, 7, held_hash).unwrap();
+        let Body::Purged { was, .. } = &good.body else {
+            panic!("Not a husk");
+        };
+        assert_eq!(**was, call("", None));
+        assert!(replaces(&pk, 7, &sign(good.clone()), &held, held_hash));
+
+        for v in [1, HUSK_VERSION] {
+            let kept = sign(Record {
+                body: Body::Purged {
+                    v,
+                    seq: 7,
+                    hash: held_hash,
+                    was: Box::new(call("", Some("Deletes it"))),
+                },
+                ..good.clone()
+            });
+            assert_eq!(kept.husk_hash(&pk, 7), None, "{v}");
+            assert!(!replaces(&pk, 7, &kept, &held, held_hash), "{v}");
+        }
     }
 
     #[test]

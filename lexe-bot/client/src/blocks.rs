@@ -438,6 +438,7 @@ impl Renderer<'_> {
                 input,
                 gate,
                 reason,
+                ..
             } => {
                 let gate = gate.map(|gate| (gate, *reason));
                 return self.tool_call(node, rest, call, name, input, gate);
@@ -1686,6 +1687,7 @@ pub(crate) mod test {
                 input: input.to_owned(),
                 gate,
                 reason: None,
+                preview: None,
             };
             self.node(node, payload, None);
         }
@@ -1827,6 +1829,7 @@ pub(crate) mod test {
                 input: input.to_owned(),
                 gate: reason.map(|_| Gate::Approval),
                 reason,
+                preview: None,
             };
             self.node(node, payload, None);
         }
@@ -1931,6 +1934,7 @@ pub(crate) mod test {
             input: r#"{"command":"uname -s"}"#.to_owned(),
             gate: Some(Gate::Approval),
             reason: None,
+            preview: None,
         };
         let answerable = |content: &BlockContent| match content {
             BlockContent::Approval { state, .. } =>
@@ -2079,6 +2083,7 @@ pub(crate) mod test {
                 input: input.to_owned(),
                 gate: None,
                 reason: None,
+                preview: None,
             };
             self.node(id(n), call, None);
             let Some(is_error) = failed else { return };
@@ -2360,6 +2365,7 @@ pub(crate) mod test {
                 input: input.to_owned(),
                 gate: None,
                 reason: None,
+                preview: None,
             };
             self.node(id(n), call, None);
             let Some((said, blobs, is_error)) = result else {
@@ -3066,6 +3072,7 @@ pub(crate) mod test {
             input: "{}".to_owned(),
             gate: Some(Gate::Approval),
             reason: None,
+            preview: None,
         };
         let approve = |n: u8| {
             let request = Request::Approve {
@@ -3120,6 +3127,7 @@ pub(crate) mod test {
             input: "{}".to_owned(),
             gate: None,
             reason: None,
+            preview: None,
         };
         log.node(id(3), call, None);
         for piece in pieces {
@@ -3183,6 +3191,7 @@ pub(crate) mod test {
             input: "{}".to_owned(),
             gate: Some(Gate::Approval),
             reason: None,
+            preview: None,
         };
         log.node(id(3), call, None);
         assert!(log.keys().contains(&approval_key(id(3))));
@@ -3240,6 +3249,7 @@ pub(crate) mod test {
                 input: r#"{"command":"date"}"#.to_owned(),
                 gate: None,
                 reason: None,
+                preview: None,
             };
             log.node(id(n), call, None);
             let result = Payload::ToolResult {
@@ -3289,6 +3299,7 @@ pub(crate) mod test {
             input: "{}".to_owned(),
             gate: Some(Gate::Approval),
             reason,
+            preview: None,
         };
         log.node(id(3), call(3, Some(GateReason::Unsandboxed)), None);
         log.node(id(4), call(4, Some(GateReason::Exposed)), None);
@@ -3321,6 +3332,7 @@ pub(crate) mod test {
             input: r#"{"command":"ls -la"}"#.to_owned(),
             gate: Some(Gate::Approval),
             reason: None,
+            preview: None,
         };
         log.node(id(3), call, None);
 
@@ -3354,6 +3366,7 @@ pub(crate) mod test {
             input: input.to_owned(),
             gate: None,
             reason: None,
+            preview: None,
         };
         log.node(id(n), call, None);
         let Some((output, is_error)) = output else {
@@ -3445,6 +3458,7 @@ pub(crate) mod test {
             input: read.1.to_owned(),
             gate: Some(Gate::Approval),
             reason: None,
+            preview: None,
         };
         let answer = |n: u8, allow| Payload::Approval {
             call: id(n),
@@ -3617,6 +3631,7 @@ pub(crate) mod test {
             input: "{}".to_owned(),
             gate: None,
             reason: None,
+            preview: None,
         };
         log.node(id(3), call, None);
         assert_eq!(clocks(&mut log, 3_000), (Some(2_000), Some(3_000)));
@@ -3772,6 +3787,7 @@ pub(crate) mod test {
             input: "{}".to_owned(),
             gate: None,
             reason: None,
+            preview: None,
         };
         log.node(id(3), call, None);
         log.state.note_waits(1_000);
@@ -4180,6 +4196,7 @@ pub(crate) mod test {
             input: r#"{"command":"ls"}"#.to_owned(),
             gate: None,
             reason: None,
+            preview: None,
         };
         log.node(id(3), call, None);
         let title = |log: &mut Log| {
@@ -4225,6 +4242,7 @@ pub(crate) mod test {
             input: r#"{"command":"ls"}"#.to_owned(),
             gate: None,
             reason: None,
+            preview: None,
         };
         log.node(id(3), call, None);
         let sent = ask_turn(&mut log, message("Look"));
@@ -4682,6 +4700,7 @@ pub(crate) mod test {
             input: "{}".to_owned(),
             gate: None,
             reason: None,
+            preview: None,
         };
         log.node(id(n), call, None);
         if done {
@@ -4844,6 +4863,7 @@ pub(crate) mod test {
             input: "{}".to_owned(),
             gate: Some(Gate::Approval),
             reason: None,
+            preview: None,
         };
         log.node(id(3), gated, None);
         assert_eq!(log.state.run(&chat()), RunView::WaitingApproval);
@@ -4971,6 +4991,7 @@ pub(crate) mod test {
                     input: format!(r#"{{"command":"ls {turn}"}}"#),
                     gate: None,
                     reason: None,
+                    preview: None,
                 },
                 Payload::ToolResult {
                     call,

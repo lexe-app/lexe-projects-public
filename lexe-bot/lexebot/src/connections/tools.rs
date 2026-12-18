@@ -17,7 +17,9 @@ use jiff::{
 };
 use lexe_bot_agent::{
     computer::{Computer, ComputerError, EntryKind, MAX_WRITE},
-    tools::{self as agent_tools, Tool, ToolContext, ToolError, truncate},
+    tools::{
+        self as agent_tools, Bound, Tool, ToolContext, ToolError, truncate,
+    },
 };
 use lexe_bot_core::{
     ids::{ChatId, HomeId, NodeId},
@@ -49,6 +51,7 @@ use super::{
 use crate::untrusted;
 
 mod files;
+mod preview;
 #[cfg(test)]
 mod test;
 
@@ -325,6 +328,13 @@ struct PlannedUpdate {
     event: Event,
     /// Whether the change moves the event.
     moved: bool,
+    /// Whether the change replaces how the event repeats.
+    repeat: bool,
+    /// Whom the change invites besides the account, by address, in
+    /// lowercase, sorted, each once.
+    invited: Vec<String>,
+    /// Whom the change uninvites, as `invited` lists them.
+    uninvited: Vec<String>,
     /// Whether the change tells anyone besides the user.
     others: bool,
 }
@@ -898,12 +908,14 @@ impl Tool for OfferConnection {
         input: &Value,
         _: &dyn Computer,
         _: Option<&str>,
-    ) -> Result<Value, ToolError> {
+    ) -> Result<Bound, ToolError> {
         let named = Self::parse(&input.to_string()).and_then(|offer| {
             let account = offer.account?;
             self.0.named(&account, Some(offer.kind)).ok()
         });
-        Ok(named.map_or(Value::Null, |named| json!({ "named": named })))
+        let bound =
+            named.map_or(Value::Null, |named| json!({ "named": named }));
+        Ok(bound.into())
     }
 
     /// An approved call runs once a connection settled its card; a call
@@ -1487,8 +1499,8 @@ impl Tool for DraftMail {
         input: &Value,
         computer: &dyn Computer,
         _: Option<&str>,
-    ) -> Result<Value, ToolError> {
-        helpers::bind(input, computer).await
+    ) -> Result<Bound, ToolError> {
+        helpers::bind(input, computer).await.map(Bound::from)
     }
 
     async fn run(
@@ -1590,8 +1602,8 @@ impl Tool for SendMail {
         input: &Value,
         computer: &dyn Computer,
         _: Option<&str>,
-    ) -> Result<Value, ToolError> {
-        helpers::bind(input, computer).await
+    ) -> Result<Bound, ToolError> {
+        helpers::bind(input, computer).await.map(Bound::from)
     }
 
     async fn run(
@@ -2017,10 +2029,11 @@ impl UpdateEvent {
             attendees,
             response: input.response,
         };
+        let repeat = moves.repeat.is_some();
         let moved = moves.start.is_some()
             || moves.end.is_some()
             || moves.tz.is_some()
-            || moves.repeat.is_some();
+            || repeat;
         if change == EventChange::default() && !moved {
             return Err("Nothing to change: give a field to change".to_owned());
         }
@@ -2034,13 +2047,13 @@ impl UpdateEvent {
             let user = time_zone.and_then(Zone::get);
             change.span = Some(helpers::moved(&event, moves, user.as_ref())?);
         }
-        // A guest added is invited, which tells them.
-        let adds_guest = change.attendees.iter().flatten().any(|attendee| {
-            let named = attendee.address();
-            let invited = |a: &Attendee| a.address.eq_ignore_ascii_case(named);
-            !named.eq_ignore_ascii_case(&reached.address)
-                && !event.attendees.iter().any(invited)
-        });
+        // Whom it invites and uninvites. A guest added is invited, which
+        // tells them.
+        let (invited, uninvited) = match &change.attendees {
+            Some(named) => helpers::invites(&event, named, &reached.address),
+            None => (Vec::new(), Vec::new()),
+        };
+        let adds_guest = !invited.is_empty();
         if adds_guest && !input.notify {
             return Err(
                 "Nothing was changed: inviting someone tells them, so a \
@@ -2062,6 +2075,9 @@ impl UpdateEvent {
             change,
             event,
             moved,
+            repeat,
+            invited,
+            uninvited,
             others,
         })
     }
@@ -2084,6 +2100,7 @@ impl UpdateEvent {
             event,
             moved,
             others,
+            ..
         } = self.plan(input, cx.time_zone()).await?;
         helpers::guests_as_asked(&event, &address, cx.bound())?;
 
@@ -2256,18 +2273,23 @@ impl Tool for UpdateEvent {
     }
 
     /// Refuses, before anyone is asked, what the run would refuse before
-    /// it writes, and binds the approval to the event's guests.
+    /// it writes, binds the approval to the event's guests, and says what
+    /// the change does.
     async fn bind(
         &self,
         input: &Value,
         _: &dyn Computer,
         time_zone: Option<&str>,
-    ) -> Result<Value, ToolError> {
+    ) -> Result<Bound, ToolError> {
         let planned = self.plan(input.clone(), time_zone).await;
         let planned = planned.map_err(ToolError::Failed)?;
         planned.check().await.map_err(ToolError::Failed)?;
         let PlannedUpdate { reached, event, .. } = &planned;
-        Ok(helpers::bind_guests(event, &reached.address))
+        let user = time_zone.and_then(Zone::get);
+        Ok(Bound {
+            value: helpers::bind_guests(event, &reached.address),
+            preview: Some(preview::update(&planned, user.as_ref())),
+        })
     }
 
     async fn run(
@@ -2412,18 +2434,23 @@ impl Tool for DeleteEvent {
     }
 
     /// Refuses, before anyone is asked, what the run would refuse before
-    /// it deletes, and binds the approval to the event's guests.
+    /// it deletes, binds the approval to the event's guests, and says what
+    /// the delete does.
     async fn bind(
         &self,
         input: &Value,
         _: &dyn Computer,
-        _: Option<&str>,
-    ) -> Result<Value, ToolError> {
+        time_zone: Option<&str>,
+    ) -> Result<Bound, ToolError> {
         let planned = self.plan(input.clone()).await;
         let planned = planned.map_err(ToolError::Failed)?;
         planned.check().await.map_err(ToolError::Failed)?;
         let PlannedDelete { reached, event, .. } = &planned;
-        Ok(helpers::bind_guests(event, &reached.address))
+        let user = time_zone.and_then(Zone::get);
+        Ok(Bound {
+            value: helpers::bind_guests(event, &reached.address),
+            preview: Some(preview::delete(&planned, user.as_ref())),
+        })
     }
 
     async fn run(
@@ -2799,6 +2826,41 @@ mod helpers {
             attendees: attendees.collect(),
             repeats,
         }
+    }
+
+    /// Whom a change of `event` that makes `named` everyone invited besides
+    /// the account, at `account`, invites and uninvites: by address, in
+    /// lowercase, sorted, each once.
+    pub(super) fn invites(
+        event: &Event,
+        named: &[Address],
+        account: &str,
+    ) -> (Vec<String>, Vec<String>) {
+        let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+        let invited = |address: &str| {
+            event.attendees.iter().any(|a| same(&a.address, address))
+        };
+        let kept = |address: &str| {
+            named.iter().any(|given| same(given.address(), address))
+        };
+        let added = named
+            .iter()
+            .map(Address::address)
+            .filter(|address| !same(address, account) && !invited(address));
+        let removed = event.attendees.iter().filter(|a| {
+            !a.own && !same(&a.address, account) && !kept(&a.address)
+        });
+        let removed = removed.map(|attendee| attendee.address.as_str());
+        (lowercase(added), lowercase(removed))
+    }
+
+    /// `addresses`, in lowercase, sorted, each once.
+    fn lowercase<'a>(addresses: impl Iterator<Item = &'a str>) -> Vec<String> {
+        let mut lowercase =
+            addresses.map(str::to_ascii_lowercase).collect::<Vec<_>>();
+        lowercase.sort();
+        lowercase.dedup();
+        lowercase
     }
 
     /// What a change or a delete of `event`, reached at `address`, binds

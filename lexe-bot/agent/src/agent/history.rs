@@ -976,6 +976,7 @@ mod test {
             input: call(id).arguments.text(),
             gate,
             reason: None,
+            preview: None,
         }
     }
 

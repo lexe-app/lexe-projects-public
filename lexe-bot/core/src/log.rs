@@ -206,8 +206,8 @@ pub enum Body {
     /// signed with the account key whoever the writer is. A reader reads it
     /// as the record it stands for, if it holds ([`erase`]).
     Purged {
-        /// The list of fields `was` has emptied
-        /// ([`HUSK_VERSION`](erase::HUSK_VERSION)).
+        /// The list of fields `was` has emptied, which this release writes
+        /// as [`HUSK_VERSION`](erase::HUSK_VERSION).
         v: u8,
         /// The sequence number it stands at.
         seq: u64,
@@ -445,6 +445,11 @@ pub enum Payload {
         // compat: Calls from before reasons lack it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<GateReason>,
+        /// What the call will do, in plain words for the user who is
+        /// asked, as its tool wrote it when the call was planned.
+        // compat: Calls from before previews lack it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        preview: Option<String>,
     },
     /// The user's answer to the gated tool call `call`, its parent.
     Approval {
@@ -1836,6 +1841,7 @@ mod test {
                     input: "{\"sats\": 1000}".to_owned(),
                     gate: Some(Gate::SignedApproval),
                     reason: None,
+                    preview: None,
                 },
                 json!({
                     "kind": "tool_call",
@@ -1852,6 +1858,7 @@ mod test {
                     input: "{\"command\": \"ls\"}".to_owned(),
                     gate: Some(Gate::Approval),
                     reason: Some(GateReason::Exposed),
+                    preview: None,
                 },
                 json!({
                     "kind": "tool_call",
@@ -1869,6 +1876,7 @@ mod test {
                     input: "{\"command\": \"ls\"}".to_owned(),
                     gate: Some(Gate::Approval),
                     reason: Some(GateReason::Unsandboxed),
+                    preview: None,
                 },
                 json!({
                     "kind": "tool_call",
@@ -1886,6 +1894,7 @@ mod test {
                     input: "{\"path\": \"~/.ssh\"}".to_owned(),
                     gate: Some(Gate::Approval),
                     reason: Some(GateReason::ShareGuarded),
+                    preview: None,
                 },
                 json!({
                     "kind": "tool_call",
@@ -1894,6 +1903,27 @@ mod test {
                     "input": "{\"path\": \"~/.ssh\"}",
                     "gate": "approval",
                     "reason": "share_guarded",
+                }),
+            ),
+            (
+                Payload::ToolCall {
+                    call: "call_5".to_owned(),
+                    name: "delete_event".to_owned(),
+                    input: "{\"id\": \"e1\", \"notify\": true}".to_owned(),
+                    gate: Some(Gate::SignedApproval),
+                    reason: None,
+                    preview: Some(
+                        "“Sync”, Fri, Dec 18, 2026, 3:00 PM\nDeletes it"
+                            .to_owned(),
+                    ),
+                },
+                json!({
+                    "kind": "tool_call",
+                    "call": "call_5",
+                    "name": "delete_event",
+                    "input": "{\"id\": \"e1\", \"notify\": true}",
+                    "gate": "signed_approval",
+                    "preview": "“Sync”, Fri, Dec 18, 2026, 3:00 PM\nDeletes it",
                 }),
             ),
             (
@@ -2260,6 +2290,7 @@ mod test {
             input: "{}".to_owned(),
             gate: Some(Gate::Approval),
             reason: Some(GateReason::Exposed),
+            preview: None,
         };
         let mut later = serde_json::to_value(&call).unwrap();
         later["origin"] = json!({ "kind": "mail", "from": "a@example.com" });

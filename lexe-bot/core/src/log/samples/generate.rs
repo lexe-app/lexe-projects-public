@@ -2695,5 +2695,6 @@ fn tool_call(
         input: r#"{"invoice":"lnbc1"}"#.to_owned(),
         gate,
         reason,
+        preview: None,
     }
 }

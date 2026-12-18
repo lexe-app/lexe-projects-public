@@ -25,7 +25,7 @@ use lexe_bot_agent::{
     },
     harness::{Harness, SinkError, Turn, TurnSink},
     provider::{Request, openai::OpenAi},
-    tools::{self, Tool, ToolContext, ToolError},
+    tools::{self, Bound, Tool, ToolContext, ToolError},
 };
 use lexe_bot_core::{
     api,
@@ -484,7 +484,7 @@ impl Tool for AlwaysAsk {
         input: &Value,
         computer: &dyn Computer,
         time_zone: Option<&str>,
-    ) -> Result<Value, ToolError> {
+    ) -> Result<Bound, ToolError> {
         self.0.bind(input, computer, time_zone).await
     }
 
@@ -1089,6 +1089,7 @@ mod test {
                 input: input.clone(),
                 gate: Some(Gate::Approval),
                 reason,
+                preview: None,
             };
             assert_eq!(*call, expected, "{mode:?}");
         }

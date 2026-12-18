@@ -404,6 +404,7 @@ mod test {
             input: r#"{"query":"Lisbon tram fares"}"#.to_owned(),
             gate: None,
             reason: None,
+            preview: None,
         };
         log.node_at(id(6), MONDAY, call, None);
         let result = Payload::ToolResult {

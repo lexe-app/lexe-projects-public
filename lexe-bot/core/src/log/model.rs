@@ -1595,7 +1595,7 @@ mod test {
         log::{
             BlobRef, ConnectionProvider, ConnectionState, Gate, GateReason,
             Grant, HeldDeposit, HomeKind, KeyHost, Mode, Outcome, Part,
-            Schedule, Usage,
+            Schedule, Usage, erase::HUSK_VERSION,
         },
     };
 
@@ -1772,6 +1772,7 @@ mod test {
             input: "{}".to_owned(),
             gate,
             reason: None,
+            preview: None,
         }
     }
 
@@ -3766,8 +3767,9 @@ mod test {
             .prop_map(|(home, id, state, re)| {
                 connection_body(home, id, state, re)
             });
+        // Of each list this release knows, and of a later one.
         let husks = (
-            1u8..3,
+            1..=HUSK_VERSION + 1,
             1_000u64..1_010,
             prop_oneof![
                 node_bodies.clone(),
@@ -3945,6 +3947,7 @@ mod test {
                 input: self.mark(),
                 gate,
                 reason: gate.map(|_| GateReason::Share),
+                preview: gate.map(|_| self.mark()),
             }
         }
 

@@ -9,7 +9,7 @@ use std::{collections::BTreeSet, sync::Arc};
 use async_trait::async_trait;
 use lexe_bot_agent::{
     computer::Computer,
-    tools::{Tool, ToolContext, ToolError},
+    tools::{Bound, Tool, ToolContext, ToolError},
 };
 use lexe_bot_core::log::{Gate, GateReason, Mode};
 use reqwest::Url;
@@ -138,7 +138,7 @@ impl Tool for GuardedShell {
         input: &Value,
         computer: &dyn Computer,
         time_zone: Option<&str>,
-    ) -> Result<Value, ToolError> {
+    ) -> Result<Bound, ToolError> {
         self.check(input)?;
         self.shell.bind(input, computer, time_zone).await
     }

@@ -3462,6 +3462,7 @@ impl Writer {
             input: r#"{"command":"date"}"#.to_owned(),
             gate: Some(Gate::Approval),
             reason: None,
+            preview: None,
         };
         let mut id = None;
         for payload in [user, call] {

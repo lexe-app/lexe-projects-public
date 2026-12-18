@@ -11,7 +11,7 @@ use std::{path::Path, sync::Arc};
 use async_trait::async_trait;
 use lexe_bot_agent::{
     computer::{Computer, ComputerError, MAX_WRITE},
-    tools::{self as agent_tools, Tool, ToolContext, ToolError},
+    tools::{self as agent_tools, Bound, Tool, ToolContext, ToolError},
 };
 use lexe_bot_core::log::{ConnectionProvider, Gate, Grant, Mode};
 use serde::Deserialize;
@@ -703,12 +703,12 @@ impl Tool for UploadFile {
         input: &Value,
         computer: &dyn Computer,
         _: Option<&str>,
-    ) -> Result<Value, ToolError> {
+    ) -> Result<Bound, ToolError> {
         let input = helpers::input::<UploadInput>(input.clone())
             .map_err(ToolError::Failed)?;
         computer.ready().await?;
         let (_, data) = Self::file(computer, &input.path).await?;
-        Ok(helpers::bound(&data))
+        Ok(helpers::bound(&data).into())
     }
 
     async fn run(

@@ -174,6 +174,7 @@ impl ScriptedHarness {
             input: serde_json::to_string(&input).expect("Serializes"),
             gate,
             reason: None,
+            preview: None,
         };
         out.finish(node, payload, None).await?;
         match gate {
@@ -1146,6 +1147,7 @@ mod test {
             input: "{\"argv\":[\"echo\",\"hi\"]}".to_owned(),
             gate,
             reason: None,
+            preview: None,
         };
         vec![path_node(0xa0, user), path_node(0xa1, call)]
     }

@@ -962,6 +962,7 @@ mod test {
                 input: "{\"sats\": 1000}".to_owned(),
                 gate,
                 reason: None,
+                preview: None,
             },
             harness: None,
         }

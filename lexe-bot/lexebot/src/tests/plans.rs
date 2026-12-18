@@ -206,5 +206,6 @@ fn call(gate: Option<Gate>) -> Payload {
         input: r#"{"argv": ["ls"]}"#.to_owned(),
         gate,
         reason: None,
+        preview: None,
     }
 }

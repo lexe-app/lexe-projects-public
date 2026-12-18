@@ -236,6 +236,7 @@ fn call(id: &str, name: &str, input: &str, gate: Option<Gate>) -> Payload {
         input: input.to_owned(),
         gate,
         reason: None,
+        preview: None,
     }
 }
 
@@ -2551,11 +2552,11 @@ impl Tool for Binds {
         _: &Value,
         computer: &dyn Computer,
         _: Option<&str>,
-    ) -> Result<Value, ToolError> {
+    ) -> Result<Bound, ToolError> {
         let read = computer.read(Path::new("a.txt"), None).await;
         let read =
             read.map_err(|_| ToolError::Failed("No a.txt".to_owned()))?;
-        Ok(json!(String::from_utf8(read.data).unwrap()))
+        Ok(json!(String::from_utf8(read.data).unwrap()).into())
     }
 
     async fn run(
@@ -2674,6 +2675,96 @@ async fn a_call_asked_before_binding_runs_with_nothing_bound() {
     let (end, sink, _) = run(&harness, next, &computer(), sink, approve).await;
     assert_eq!(end.unwrap(), TurnEnd::Done);
     assert_eq!(payloads(&sink)[1], result("b1", "Bound null", false));
+}
+
+/// A tool that asks in `ask` mode, and says that a call will do what its
+/// input's `preview` says.
+struct Previews;
+
+#[async_trait]
+impl Tool for Previews {
+    fn name(&self) -> &str {
+        "previews"
+    }
+
+    fn description(&self) -> &str {
+        "Says what it will do"
+    }
+
+    fn schema(&self) -> Value {
+        json!({ "type": "object" })
+    }
+
+    fn gate(&self, mode: Mode, _: &Value) -> Option<Gate> {
+        (mode == Mode::Ask).then_some(Gate::Approval)
+    }
+
+    async fn bind(
+        &self,
+        input: &Value,
+        _: &dyn Computer,
+        _: Option<&str>,
+    ) -> Result<Bound, ToolError> {
+        Ok(Bound {
+            value: Value::Null,
+            preview: input["preview"].as_str().map(str::to_owned),
+        })
+    }
+
+    async fn run(
+        &self,
+        _: Value,
+        _: &mut ToolContext<'_>,
+    ) -> Result<String, ToolError> {
+        Ok("Done".to_owned())
+    }
+}
+
+/// A gated call's node keeps what its tool says the call will do, capped,
+/// however long the tool made it.
+#[tokio::test]
+async fn a_calls_preview_is_kept_capped() {
+    let long = format!("one \u{7}\n\n two\nthree\n{}\nfive", "é".repeat(600));
+    let input = json!({ "preview": long }).to_string();
+    let calls = [("p1", "previews", input.as_str())];
+    let endpoint = ScriptedEndpoint::start([Reply::calls("", &calls)]).await;
+    let harness = harness_with(&endpoint, vec![Arc::new(Previews)], None);
+    let ask = turn(&harness, asked("Preview"), Mode::Ask);
+    let sink = RecordingSink::default();
+    let (end, sink, _) = run(&harness, ask, &computer(), sink, nothing).await;
+    let gated = sink.finished()[1].0;
+    assert_eq!(end.unwrap(), TurnEnd::Approval { call: gated });
+    let Payload::ToolCall { preview, .. } = &payloads(&sink)[1] else {
+        panic!("Not a call");
+    };
+    let capped = format!("one\ntwo\nthree\n{}…", "é".repeat(485));
+    assert_eq!(preview.as_deref(), Some(capped.as_str()));
+}
+
+/// A call's preview keeps at most 4 lines and 500 characters in all, each
+/// line without control characters and trimmed, and no empty line. A cut
+/// ends in "…". Nothing left is none.
+#[test]
+fn a_preview_is_capped() {
+    let preview = helpers::preview;
+    assert_eq!(preview("Deletes it").as_deref(), Some("Deletes it"));
+    let messy = " a\u{1b}[1m \r\n\n\tb\u{7}\n";
+    assert_eq!(preview(messy).as_deref(), Some("a[1m\nb"));
+    assert_eq!(preview("1\n2\n3\n4\n5").as_deref(), Some("1\n2\n3\n4…"));
+
+    let most = "é".repeat(500);
+    assert_eq!(preview(&most).as_deref(), Some(most.as_str()));
+    let cut = format!("{}…", "é".repeat(499));
+    assert_eq!(preview(&format!("{most}é")), Some(cut));
+    let lines = format!("a\n{}", "b".repeat(600));
+    let cut = format!("a\n{}…", "b".repeat(497));
+    assert_eq!(preview(&lines), Some(cut));
+    let at_break = format!("{}\n{}", "x".repeat(498), "y".repeat(10));
+    let cut = format!("{}…", "x".repeat(498));
+    assert_eq!(preview(&at_break), Some(cut));
+
+    assert_eq!(preview(" \n\u{7}\n"), None);
+    assert_eq!(preview(""), None);
 }
 
 /// A path that a later version of this harness wrote to runs, without

@@ -3,6 +3,7 @@
 //!
 //! A node over the limit is cut, never silently: a reply loses its
 //! reasoning first, then its calls' arguments, largest first, then its text;
+//! a call's node, its preview, as its input shows what it does all the same;
 //! any other node, its text. A cut text ends with a note that says so, and a
 //! cut call is marked, and not run.
 
@@ -129,6 +130,24 @@ pub(super) fn fit(
             shrink(&text, |cut| fits(&summary(cut), entry.as_ref()))
                 .map(|text| (summary(&text), entry))
         }
+        Payload::ToolCall {
+            call,
+            name,
+            input,
+            gate,
+            reason,
+            preview: Some(_),
+        } => {
+            let call = Payload::ToolCall {
+                call,
+                name,
+                input,
+                gate,
+                reason,
+                preview: None,
+            };
+            fits(&call, entry.as_ref()).then_some((call, entry))
+        }
         _ => None,
     };
     fitted.ok_or_else(|| {
@@ -220,7 +239,7 @@ pub(super) fn json_len(
 
 #[cfg(test)]
 mod test {
-    use lexe_bot_core::keys::AgentSecret;
+    use lexe_bot_core::{keys::AgentSecret, log::Gate};
     use lexe_crypto::{ed25519, rng::FastRng};
     use secrecy::Secret;
 
@@ -270,6 +289,30 @@ mod test {
             assert_eq!(sealed.is_ok(), fits, "{len}");
             assert_eq!(fits, len <= longest, "{len}");
         }
+    }
+
+    /// A call's node that fits only without its preview is kept without
+    /// it, and one that fits with it, with it.
+    #[test]
+    fn a_call_drops_its_preview_to_fit() {
+        let item = NodeId::from_array([3; 16]);
+        let call = |input: &str, preview: Option<&str>| Payload::ToolCall {
+            call: "c1".to_owned(),
+            name: "delete_event".to_owned(),
+            input: input.to_owned(),
+            gate: Some(Gate::Approval),
+            reason: None,
+            preview: preview.map(str::to_owned),
+        };
+        let empty = json_len(item, &call("", None), None);
+        let longest = "a".repeat(seal::MAX_RECORD_JSON_LEN - empty);
+        let (fitted, _) =
+            fit(item, call(&longest, Some("Deletes it")), None).unwrap();
+        assert_eq!(fitted, call(&longest, None));
+
+        let (fitted, _) =
+            fit(item, call("{}", Some("Deletes it")), None).unwrap();
+        assert_eq!(fitted, call("{}", Some("Deletes it")));
     }
 
     #[test]

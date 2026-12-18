@@ -2226,6 +2226,50 @@ async fn an_approval_binds_a_deleted_events_guests() {
     }
 }
 
+/// The node of an asked change or delete of an event says, for its card,
+/// what the call does, as the tool read it, at either provider; that of an
+/// asked mail, nothing.
+#[tokio::test]
+async fn an_asked_event_call_says_what_it_does() {
+    for provider in PROVIDERS {
+        let world = World::ada_at(provider).await;
+        let computer = MemoryComputer::new(ComputerState::Ready);
+        let (start, end) = ("2026-11-20T12:00:00Z", "2026-11-20T13:00:00Z");
+        let guests = ["ada@example.com", "bob@example.com"];
+        let id = world.add_event(event("Lunch", start, end, &guests));
+        let preview_of = |path: &[Node], call: NodeId| {
+            let node = path.iter().find(|node| node.id == call).unwrap();
+            match &node.payload {
+                Payload::ToolCall { preview, .. } => preview.clone(),
+                other => panic!("Not a call: {other:?}"),
+            }
+        };
+
+        let change = json!({ "id": id, "notify": true, "title": "Brunch" });
+        let (path, _, call) =
+            ask(&world, &computer, "update_event", change).await;
+        let renames = "“Lunch”, Fri, Nov 20, 2026, 1:00 PM\n\
+                       Renames it to “Brunch”\n\
+                       Emails its guest, bob@example.com";
+        let shown = preview_of(&path, call);
+        assert_eq!(shown.as_deref(), Some(renames), "{provider:?}");
+
+        let delete = json!({ "id": id, "notify": true });
+        let (path, _, call) =
+            ask(&world, &computer, "delete_event", delete).await;
+        let deletes = "“Lunch”, Fri, Nov 20, 2026, 1:00 PM\n\
+                       Deletes it\n\
+                       Emails its guest, bob@example.com";
+        let shown = preview_of(&path, call);
+        assert_eq!(shown.as_deref(), Some(deletes), "{provider:?}");
+
+        let mail =
+            json!({ "to": "bob@example.com", "subject": "Hi", "text": "Hi" });
+        let (path, _, call) = ask(&world, &computer, "send_mail", mail).await;
+        assert_eq!(preview_of(&path, call), None, "{provider:?}");
+    }
+}
+
 /// An approval asked by a home that bound no guests, as before approvals
 /// bound them, covers the call as it did: the change is made, though the
 /// event's guests changed since.

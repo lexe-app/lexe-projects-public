@@ -352,6 +352,7 @@ mod test {
             input: format!("{{\"data\": \"{a}\"}}"),
             gate: None,
             reason: None,
+            preview: None,
         };
         secrets.scrub_payload(&mut call);
         assert!(matches!(
@@ -414,6 +415,7 @@ mod test {
             input: json!({ "text": ENCODED }).to_string(),
             gate: None,
             reason: None,
+            preview: None,
         };
         secrets.scrub_payload(&mut call);
         let Payload::ToolCall { input, .. } = call else {

@@ -2810,6 +2810,7 @@ mod test {
                         input: "{}".to_owned(),
                         gate: gated.then_some(Gate::Approval),
                         reason: None,
+                        preview: None,
                     }
                 }
                 Streamed::Output { call, .. } => Payload::ToolResult {
@@ -3576,6 +3577,7 @@ mod test {
             input: r#"{"command":"ls"}"#.to_owned(),
             gate: None,
             reason: None,
+            preview: None,
         };
         for call_first in [false, true] {
             for node in [&reply, &shell] {
@@ -3652,6 +3654,7 @@ mod test {
             input: input.to_owned(),
             gate: None,
             reason: None,
+            preview: None,
         };
         harness.update(|log, _| log.node_at(item, 0, call, None));
         assert_eq!(clock(&harness), Some((ToolStatus::Running, since)));

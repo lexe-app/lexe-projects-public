@@ -96,20 +96,18 @@ pub trait Tool: Send + Sync {
     /// turn, whether or not the call is cancellable.
     async fn ready(&self) {}
 
-    /// What a gated call with `input` binds its approval to besides its
-    /// input, such as the hashes of the files it sends, read on `computer`
-    /// when the call is planned, before anyone is asked, for a user in IANA
-    /// zone `time_zone`, as [`ToolContext::time_zone`] gives it. The harness
-    /// keeps it on the call's node, so it outlasts a restart, and the run
-    /// reads it as [`ToolContext::bound`]. A failure fails the call, and
-    /// nobody is asked. `Null` binds nothing more.
+    /// What a gated call with `input` binds its approval to, and what it
+    /// will do, as [`Bound`] says, read on `computer` when the call is
+    /// planned, before anyone is asked, for a user in IANA zone
+    /// `time_zone`, as [`ToolContext::time_zone`] gives it. A failure fails
+    /// the call, and nobody is asked.
     async fn bind(
         &self,
         _input: &Value,
         _computer: &dyn Computer,
         _time_zone: Option<&str>,
-    ) -> Result<Value, ToolError> {
-        Ok(Value::Null)
+    ) -> Result<Bound, ToolError> {
+        Ok(Bound::default())
     }
 
     /// Runs a call with `input`, returning what the model reads of it.
@@ -118,6 +116,21 @@ pub trait Tool: Send + Sync {
         input: Value,
         cx: &mut ToolContext<'_>,
     ) -> Result<String, ToolError>;
+}
+
+/// What a tool says of a gated call when it is planned, before anyone is
+/// asked.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Bound {
+    /// What the approval covers besides the call's input, such as the
+    /// hashes of the files it sends. The harness keeps it on the call's
+    /// node, so it outlasts a restart, and the run reads it as
+    /// [`ToolContext::bound`]. `Null` binds nothing more.
+    pub value: Value,
+    /// What the call will do, in plain words for the user who is asked,
+    /// as the tool knows it from what it read; none if its input says it
+    /// all.
+    pub preview: Option<String>,
 }
 
 /// What a running call acts through.
@@ -159,6 +172,16 @@ pub enum ToolError {
     /// The call failed, as the text says for the model.
     #[error("{0}")]
     Failed(String),
+}
+
+impl From<Value> for Bound {
+    /// A call that binds `value`, and whose input says what it will do.
+    fn from(value: Value) -> Self {
+        Self {
+            value,
+            preview: None,
+        }
+    }
 }
 
 impl<'a> ToolContext<'a> {
