@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { HomeState, HomeView, RunView } from "../../wasm/lexe_bot_wasm.js";
-import { canStop, chatMarker } from "./run";
+import { creditsView } from "../test/credits";
+import { canStop, chatMarker, SENDING, sendWait } from "./run";
 
 const chat = (run: RunView, pending = false) => ({ run, pending });
 
@@ -41,6 +42,53 @@ describe("chatMarker", () => {
     // But a halted home takes it only once the user starts it over.
     expect(chatMarker(chat("halted", true))).toBe("you");
     expect(chatMarker(chat("halted"))).toBe("you");
+  });
+});
+
+describe("sendWait", () => {
+  const credits = creditsView(null);
+  const wait = (state: HomeState, run: RunView = "idle") =>
+    sendWait(chat(run, true), home(state), credits, false);
+  const error = { kind: "other", message: "No" } as const;
+
+  it("sends to a home that is up, or on its way up", () => {
+    expect(wait({ kind: "online", computer: "ready" })).toEqual(SENDING);
+    expect(wait({ kind: "connecting" })).toEqual(SENDING);
+    expect(wait({ kind: "asleep" })).toEqual(SENDING);
+    expect(sendWait(chat("idle", true), undefined, null, false)).toEqual(
+      SENDING,
+    );
+  });
+
+  it("waits for a home that wakes, with a spinner", () => {
+    expect(wait({ kind: "waking", step: "placing" })).toEqual({
+      label: "Waiting for Cloud to wake",
+      busy: true,
+    });
+  });
+
+  it("waits for a home that nothing is reaching, without one", () => {
+    const held = { label: "Waiting for Cloud", busy: false };
+    expect(wait({ kind: "failed", error })).toEqual(held);
+    expect(wait({ kind: "unreachable", error })).toEqual(held);
+    expect(wait({ kind: "offline" })).toEqual(held);
+    // Asleep, out of credit, which no wake mends.
+    const out = creditsView("used_up");
+    const asleep = home({ kind: "asleep" });
+    expect(sendWait(chat("idle", true), asleep, out, false)).toEqual(held);
+  });
+
+  const online = home({ kind: "online", computer: "ready" });
+
+  it("says it isn't sent while this device doesn't sync", () => {
+    expect(sendWait(chat("idle", true), online, credits, true)).toEqual({
+      label: "Not sent",
+      busy: false,
+    });
+  });
+
+  it("says nothing by a halted home's notice", () => {
+    expect(sendWait(chat("halted", true), online, credits, false)).toBeNull();
   });
 });
 

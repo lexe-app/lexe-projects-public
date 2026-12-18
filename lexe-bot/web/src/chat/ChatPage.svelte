@@ -46,6 +46,7 @@ import { finePrint } from "./composer";
 import { expanded } from "./expanded.svelte";
 import { exportChat } from "./export";
 import RenameField from "./RenameField.svelte";
+import { sendWait } from "./run";
 import StackView from "./StackView.svelte";
 import StepsView from "./StepsView.svelte";
 import { switched } from "./switched";
@@ -160,6 +161,11 @@ const freeTime = $derived(
  * names to open. It gives way to the plan and to a halted home's notice.
  */
 const composes = $derived(at !== "unread" && !plan && !halt && !awaited);
+
+/** What a message waiting to be sent shows under it. */
+const sending = $derived(
+  chat && sendWait(chat, home, credits, sync?.kind === "refused"),
+);
 
 /** What the agent is doing, unless the last block already shows it. */
 const status = $derived.by((): Status | null => {
@@ -463,7 +469,7 @@ $effect.pre(() => {
             {block}
             chat={chat.id}
             {running}
-            halted={chat.run === "halted"}
+            {sending}
             endsTurn={endsTurn(blocks, at)}
             effectsAfter={() => effectsAfter(blocks, at)}
             answer={block.content.kind === "tool_call"

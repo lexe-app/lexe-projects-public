@@ -20,7 +20,7 @@ import ProductsCard from "./ProductsCard.svelte";
 import { confirmPastEffects } from "./past";
 import QuestionCard from "./QuestionCard.svelte";
 import Reply from "./Reply.svelte";
-import { NO_ANSWER } from "./run";
+import { NO_ANSWER, SENDING, type SendWait } from "./run";
 import Thought from "./Thought.svelte";
 import ToolCall from "./ToolCall.svelte";
 import ToolInput from "./ToolInput.svelte";
@@ -31,7 +31,7 @@ let {
   block,
   chat,
   running,
-  halted = false,
+  sending = SENDING,
   endsTurn,
   effectsAfter,
   answer,
@@ -42,8 +42,8 @@ let {
   chat: string;
   /** A turn runs in the chat. */
   running: boolean;
-  /** The chat waits on its halted home, so no send is under way. */
-  halted?: boolean;
+  /** For a message waiting to be sent: what it waits for, if anything. */
+  sending?: SendWait | null;
   /** It is the last of its turn, which a reply's actions go under. */
   endsTurn: boolean;
   /** What the agent did after this block, which a rewind can't undo. */
@@ -89,8 +89,11 @@ function goOn() {
       {#if content.attachments.length}
         <MessageFiles files={content.attachments} />
       {/if}
-      {#if !halted}
-        <span class="status"><Spinner size={10} /> Sending</span>
+      {#if sending}
+        <span class="status">
+          {#if sending.busy}<Spinner size={10} />{/if}
+          {sending.label}
+        </span>
       {/if}
     </div>
   {:else if content.kind === "assistant"}

@@ -3,8 +3,10 @@
 import type {
   ChatSummary,
   ChatView,
+  CreditsView,
   HomeView,
 } from "../../wasm/lexe_bot_wasm.js";
+import { waitedFor, waitsForCredit } from "../main/homes";
 
 /** A turn's end's notice, when the turn ended but showed nothing. */
 export const NO_ANSWER = "No answer came back.";
@@ -24,6 +26,48 @@ export function chatMarker({
   if (pending || run === "queued") return "pending";
   if (run === "waiting_approval") return "you";
   return run === "idle" ? null : "working";
+}
+
+/** What a message waiting to be sent shows under it. */
+export interface SendWait {
+  label: string;
+  /** Something runs to send it, which a spinner shows. */
+  busy: boolean;
+}
+
+/** A message on its way. */
+export const SENDING: SendWait = { label: "Sending", busy: true };
+
+/**
+ * What a message of `chat` waiting to be sent shows under it, by what holds
+ * it:
+ * - its halted home: nothing, as the home's notice says why;
+ * - this device `stopped` syncing: that it isn't sent;
+ * - `home` waking: the wake;
+ * - nothing running that would reach `home`: the home.
+ */
+export function sendWait(
+  chat: Pick<ChatView, "run">,
+  home: HomeView | undefined,
+  credits: CreditsView | null,
+  stopped: boolean,
+): SendWait | null {
+  if (chat.run === "halted") return null;
+  if (stopped) return { label: "Not sent", busy: false };
+  if (!home) return SENDING;
+  const state = home.state;
+  if (state.kind === "waking") {
+    return { label: `Waiting for ${home.name} to wake`, busy: true };
+  }
+  const held =
+    !!waitsForCredit(home, credits) ||
+    state.kind === "failed" ||
+    state.kind === "unreachable" ||
+    state.kind === "offline" ||
+    state.kind === "unpaired" ||
+    (state.kind === "no_computer" && state.next === "with_plan");
+  if (!held) return SENDING;
+  return { label: `Waiting for ${waitedFor(home)}`, busy: false };
 }
 
 /**

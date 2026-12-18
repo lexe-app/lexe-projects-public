@@ -176,6 +176,40 @@ describe("a chat waiting on a home the client can't reach", () => {
   });
 });
 
+describe("a message waiting to be sent", () => {
+  const pending: Block = {
+    key: "p",
+    at: null,
+    content: {
+      kind: "pending_send",
+      text: "And the old ones?",
+      attachments: [],
+    },
+  };
+  const status = () => document.querySelector(".pending .status");
+
+  it("says what it waits for, with a spinner only while something runs", () => {
+    const { setChat } = show([pending], {
+      ...online,
+      state: { kind: "waking", step: "placing" },
+    });
+    setChat({ run: "idle", pending: true });
+    expect(words(status())).toBe("Waiting for Cloud to wake");
+    expect(status()?.querySelector(".spinner")).not.toBeNull();
+
+    const error = { kind: "other", message: "No host started" } as const;
+    views.homes = [{ ...online, state: { kind: "failed", error } }];
+    flushSync();
+    expect(words(status())).toBe("Waiting for Cloud");
+    expect(status()?.querySelector(".spinner")).toBeNull();
+
+    views.homes = [online];
+    flushSync();
+    expect(words(status())).toBe("Sending");
+    expect(status()?.querySelector(".spinner")).not.toBeNull();
+  });
+});
+
 describe("a new chat its home took while its computer starts", () => {
   // The log doesn't have the chat yet, and the home reports its run.
   const starting: HomeView = {
