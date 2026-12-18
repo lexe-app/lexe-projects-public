@@ -150,6 +150,12 @@ function wake(home: HomeView, button: HTMLElement) {
                 onclick={(e) => follow(e, chatPath(chat.id))}
               >
                 <span class="title">{chat.title}</span>
+                {#if chat.unread}
+                  <span class="marker new" title="New reply">
+                    <span class="dot" aria-hidden="true"></span>
+                    <span class="sr-only">(new reply)</span>
+                  </span>
+                {/if}
                 {#if marker === "pending"}
                   <span class="marker" title="Waiting for its home">
                     <Icon name="clock" size={14} />
@@ -535,8 +541,9 @@ function wake(home: HomeView, button: HTMLElement) {
     color: var(--accent);
   }
 
-  /* Waiting for the user: the dot, in the spinner's place. */
-  .marker.you {
+  /* Waiting for the user: the dot, in the spinner's place. A reply the user
+   * hasn't seen: the accent's dot, before any other marker. */
+  .marker:is(.you, .new) {
     align-items: center;
     justify-content: center;
     width: 14px;
@@ -838,6 +845,11 @@ function wake(home: HomeView, button: HTMLElement) {
   .dot.connecting {
     background: var(--text-muted);
     animation: fade-in 1s ease-in-out infinite alternate;
+  }
+
+  /* A reply the user hasn't seen. */
+  .marker.new .dot {
+    background: var(--accent);
   }
 
   .ending {

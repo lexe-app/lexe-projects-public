@@ -135,6 +135,23 @@ $effect(() => {
   if (account && route.page === "chat") openRoutedChat(route.chat);
 });
 
+/** Whether the tab shows. */
+let visible = $state(document.visibilityState === "visible");
+/** The chat the user can see: a chat's page, open, in a tab that shows. */
+const viewing = $derived(
+  account && route.page === "chat" && visible && views.chat?.id === route.chat
+    ? route.chat
+    : null,
+);
+/** The chat the core was last told the user can see: none, as it starts. */
+let told: string | null = null;
+// The core reads the replies of the chat the user can see.
+$effect(() => {
+  if (viewing === told) return;
+  told = viewing;
+  dispatch({ kind: "viewing", chat: viewing });
+});
+
 /** That the account was deleted or reset, here or in another tab. */
 const gone = new GoneNotice();
 onDestroy(() => gone.close());
@@ -268,6 +285,9 @@ $effect(() => {
   onhashchange={() => {
     if (location.hash) fragments++;
   }}
+/>
+<svelte:document
+  onvisibilitychange={() => (visible = document.visibilityState === "visible")}
 />
 
 {#if route.page === "checkout_done"}
