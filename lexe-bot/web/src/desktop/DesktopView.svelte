@@ -267,14 +267,12 @@ function end() {
       {doing}
     </p>
     <div class="buttons">
-      <button
-        type="button"
-        class="sm"
-        disabled={!controlling && (step !== "open" || closed !== null)}
-        onclick={() => control(!controlling)}
-      >
-        {controlling ? "Stop controlling" : "Take control"}
-      </button>
+      <!-- Only while there is a desktop to control. -->
+      {#if controlling || (step === "open" && !closed)}
+        <button type="button" class="sm" onclick={() => control(!controlling)}>
+          {controlling ? "Stop controlling" : "Take control"}
+        </button>
+      {/if}
       <button
         type="button"
         class="ghost icon sm"

@@ -223,7 +223,8 @@ describe("DesktopView", () => {
     await shown.step("waking");
     expect(shown.text()).toContain("Waking Cloud…");
     expect(shown.status()).toBe("View only");
-    expect(shown.control("Take control").hasAttribute("disabled")).toBe(true);
+    // Nothing to control until the desktop shows.
+    expect(shown.text()).not.toContain("Take control");
 
     await shown.step("checking");
     expect(shown.text()).toContain("Checking Cloud's server…");
@@ -235,7 +236,7 @@ describe("DesktopView", () => {
     expect(shown.text()).not.toContain("Connecting");
     const [screen] = shown.screens;
     expect(screen.viewOnly).toBe(true);
-    expect(shown.control("Take control").hasAttribute("disabled")).toBe(false);
+    expect(shown.control("Take control")).toBeDefined();
 
     // The stream goes both ways through the view.
     await shown.tell({ kind: "data", data: new Uint8Array([1, 2, 3]) });
@@ -439,7 +440,7 @@ describe("DesktopView", () => {
     expect(shown.screens[0].closedWith).toBe(CLOSE_CODES.tampered);
     expect(shown.lines()).toContain(why);
     expect(shown.text()).not.toContain("Wake Cloud");
-    expect(shown.control("Take control").hasAttribute("disabled")).toBe(true);
+    expect(shown.text()).not.toContain("Take control");
   });
 
   it("closes the view when noVNC can't show the stream", async () => {
