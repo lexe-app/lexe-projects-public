@@ -308,7 +308,6 @@ impl Renderer<'_> {
             state.show_live_output(chat, call);
         }
         self.carry_versions();
-        self.hold_versions();
         self.blocks
     }
 
@@ -359,23 +358,6 @@ impl Renderer<'_> {
                     *repeats = None;
                 }
             }
-        }
-    }
-
-    /// Drops every version's `previous` and `next` while the chat's turn is
-    /// open. Its home moves the chat's head only between turns, so a move
-    /// asked for now would wait and act long after.
-    fn hold_versions(&mut self) {
-        if !self.open {
-            return;
-        }
-        let shown = self
-            .blocks
-            .iter_mut()
-            .filter_map(|block| branches_mut(&mut block.content)?.as_mut());
-        for versions in shown {
-            versions.previous = None;
-            versions.next = None;
         }
     }
 
@@ -4807,20 +4789,19 @@ pub(crate) mod test {
     }
 
     /// While a new version streams, its versions show once a block can
-    /// carry them, with no move while its turn is open, and move to its last
-    /// answer, and a piece of that answer changes its block alone, keeping
-    /// them. Once the turn ends, they offer the move back.
+    /// carry them, with the move to the other, and move to its last answer,
+    /// and a piece of that answer changes its block alone, keeping them.
     #[test]
     fn a_streaming_turns_versions_move_with_its_answer() {
         let node = |n: u8| id(n).to_string();
         let mut log = started();
         let again = ask_turn(&mut log, Request::Regenerate { node: id(1) });
         show_head(&mut log, id(1));
-        let held = of(1, 2, None, None);
+        let shown = of(1, 2, Some(2), None);
         log.delta(id(3), DeltaField::Reasoning, "Hmm");
         assert!(versions(&mut log).is_empty());
         log.delta(id(3), DeltaField::Text, "Hel");
-        assert_eq!(versions(&mut log), [(node(3), held.clone())]);
+        assert_eq!(versions(&mut log), [(node(3), shown.clone())]);
 
         let mut blocks = log.blocks();
         log.delta(id(3), DeltaField::Text, "lo");
@@ -4836,23 +4817,23 @@ pub(crate) mod test {
 
         log.delta(id(4), DeltaField::ToolName, "shell");
         log.delta(id(4), DeltaField::ToolInput, "{}");
-        assert_eq!(versions(&mut log), [(node(3), held.clone())]);
+        assert_eq!(versions(&mut log), [(node(3), shown.clone())]);
         log.delta(id(6), DeltaField::Text, "Done");
-        assert_eq!(versions(&mut log), [(node(6), held.clone())]);
+        assert_eq!(versions(&mut log), [(node(6), shown.clone())]);
 
         log.assistant(id(3), "Hello", "Hmm");
         call(&mut log, 4, true);
         log.assistant(id(6), "Done", "");
-        assert_eq!(versions(&mut log), [(node(6), held)]);
+        assert_eq!(versions(&mut log), [(node(6), shown.clone())]);
         ack(&mut log, again, Outcome::Done);
-        assert_eq!(versions(&mut log), [(node(6), of(1, 2, Some(2), None))]);
+        assert_eq!(versions(&mut log), [(node(6), shown)]);
     }
 
     /// A regenerated turn whose call waits for approval shows its versions
-    /// on the call with no move while it waits, and offers them once the
+    /// on the call, with the move to the other, while it waits and once the
     /// turn ends.
     #[test]
-    fn a_waiting_calls_versions_offer_no_move() {
+    fn a_waiting_calls_versions_show_on_the_call() {
         let node = |n: u8| id(n).to_string();
         let mut log = started();
         let again = ask_turn(&mut log, Request::Regenerate { node: id(1) });
@@ -4867,7 +4848,7 @@ pub(crate) mod test {
         };
         log.node(id(3), gated, None);
         assert_eq!(log.state.run(&chat()), RunView::WaitingApproval);
-        assert_eq!(versions(&mut log), [(node(3), of(1, 2, None, None))]);
+        assert_eq!(versions(&mut log), [(node(3), of(1, 2, Some(2), None))]);
 
         let approval = Payload::Approval {
             call: id(3),
@@ -4879,8 +4860,9 @@ pub(crate) mod test {
         assert_eq!(versions(&mut log), [(node(3), of(1, 2, Some(2), None))]);
     }
 
-    /// A message's own versions, its edits, stay on its block, with no move
-    /// while its turn is open, and its edit's only reply shows none.
+    /// A message's own versions, its edits, stay on its block, with the move
+    /// to the other while its turn is open too, and its edit's only reply
+    /// shows none.
     #[test]
     fn an_edits_versions_stay_on_its_message() {
         let mut log = started();
@@ -4899,10 +4881,10 @@ pub(crate) mod test {
         let re = ask_turn(&mut log, edit);
         log.user(id(3), "Hey", re);
         log.assistant(id(4), "Hey there", "");
-        let edited = |previous| [(id(3).to_string(), of(1, 2, previous, None))];
-        assert_eq!(versions(&mut log), edited(None));
+        let edited = [(id(3).to_string(), of(1, 2, Some(1), None))];
+        assert_eq!(versions(&mut log), edited);
         ack(&mut log, re, Outcome::Done);
-        assert_eq!(versions(&mut log), edited(Some(1)));
+        assert_eq!(versions(&mut log), edited);
     }
 
     /// A turn that shows only a thought carries its versions once it is
@@ -4944,7 +4926,7 @@ pub(crate) mod test {
         let next = ask_turn(&mut log, message("More?"));
         log.user(id(6), "More?", next);
         let shown = versions(&mut log);
-        assert_eq!(shown, [(reasoning_key(id(5)), of(3, 4, None, None))]);
+        assert_eq!(shown, [(reasoning_key(id(5)), of(3, 4, Some(4), None))]);
     }
 
     /// Chat `n` on the home, with ten turns of another device's message, a

@@ -2387,6 +2387,7 @@ impl Ctx {
         let mut world = self.lock();
         self.run_missed(&mut world);
         let mut work = Vec::new();
+        let mut stops = Vec::new();
         let homes = world.homes.values_mut().filter(|h| {
             (h.kind != HomeKind::Cloud || h.awake) && h.halted.is_none()
         });
@@ -2398,19 +2399,42 @@ impl Ctx {
                 if home.taken.contains(&pending.re) || busy {
                     continue;
                 }
-                home.taken.insert(pending.re);
                 // A turn that waits at a gated call goes on at its answer,
-                // or at a `send`, which moves past the call.
-                let awaited = chat.and_then(|chat| home.model.awaited(&chat));
+                // or at a `send`, which moves past the call: one that
+                // started there, as a seeded chat's, is taken as waiting. A
+                // move of the chat's head waits for the turn's end.
                 let send = matches!(pending.request, Request::Send { .. });
-                if pending.request.is_turn() && awaited.is_some() && !send {
+                let turn = pending.request.is_turn() && !send;
+                let awaited = chat.and_then(|chat| home.model.awaited(&chat));
+                if turn && pending.user_node.is_some() && awaited.is_some() {
+                    home.taken.insert(pending.re);
                     continue;
                 }
+                let waits = chat.is_some_and(|chat| home.turn_waits(&chat));
+                if pending.request.moves_head() && waits {
+                    continue;
+                }
+                home.taken.insert(pending.re);
                 home.busy.insert(chat);
                 work.push((home.id, pending));
             }
+
+            // A move of a chat's head behind the turn it took stops the
+            // turn, as a home does: a running one as it next streams, one
+            // waiting for an approval at once.
+            for chat in home.moved_behind() {
+                if home.busy.contains(&Some(chat)) {
+                    home.stopping.insert(chat);
+                } else {
+                    stops.push((home.id, chat));
+                }
+            }
         }
         drop(world);
+
+        for &(home, chat) in &stops {
+            self.end_turn(home, chat, Outcome::Stopped);
+        }
 
         for (home, pending) in work {
             let ctx = self.clone();
@@ -2420,6 +2444,10 @@ impl Ctx {
                 ctx.lock().home(home).busy.remove(&chat);
                 ctx.poke();
             }));
+        }
+        // The moves that waited for those turns go.
+        if !stops.is_empty() {
+            self.poke();
         }
     }
 
@@ -6638,6 +6666,30 @@ impl FakeHome {
                 pairing: PairingState::NeedsCode { error: None },
             },
         }
+    }
+
+    /// Whether `chat`'s turn waits for an approval: the home took a request
+    /// of it that isn't answered, and runs nothing of the chat.
+    fn turn_waits(&self, chat: &ChatId) -> bool {
+        !self.busy.contains(&Some(*chat))
+            && self
+                .model
+                .open_turn(chat)
+                .any(|pending| self.taken.contains(&pending.re))
+    }
+
+    /// The chats with a move of their head behind the open turn it took.
+    fn moved_behind(&self) -> BTreeSet<ChatId> {
+        let pending = self.model.pending(&self.id);
+        let moves = pending.filter(|pending| pending.request.moves_head());
+        moves
+            .filter_map(|moved| {
+                let chat = moved.chat?;
+                let opener = self.model.open_turn(&chat).next()?;
+                let behind = opener.seq < moved.seq;
+                (behind && self.taken.contains(&opener.re)).then_some(chat)
+            })
+            .collect()
     }
 
     /// What its session says it can connect.
@@ -11997,30 +12049,23 @@ mod test {
         ui.until("the second", |m| user(m, "And this", &[&plan]).is_some())
             .await;
 
-        // While a turn runs, an edit is refused, saying why, and a rewind is
-        // dropped, so each goes once the turn has ended. The edit asks for a
-        // quick reply, so that its turn ends rather than wait at a call for
+        // While a turn runs, an edit stops it, then goes. The edit asks for
+        // a quick reply, so that its turn ends rather than wait at a call for
         // approval.
         let idle = |m: &Mirror| {
             m.chat.as_ref().is_some_and(|c| c.run == RunView::Idle)
         };
         let first = user(&ui.mirror, "", &[&notes]).unwrap();
         let quick = "Read this quickly";
-        let edit = || Intent::Edit {
+        client.dispatch(Intent::Edit {
             chat: chat.id.clone(),
-            node: first.clone(),
+            node: first,
             text: quick.to_owned(),
-        };
-        client.dispatch(edit());
-        ui.drain();
-        let refused = ui.errors.drain(..).map(|e| e.message);
-        let refused = refused.collect::<Vec<_>>();
-        assert_eq!(refused, ["Not sent: wait for this turn to end"]);
-        ui.until("the second's end", idle).await;
-        client.dispatch(edit());
+        });
         ui.until("edited", |m| user(m, quick, &[&notes]).is_some())
             .await;
         ui.until("the edit's end", idle).await;
+        assert!(ui.errors.is_empty());
 
         let edited = user(&ui.mirror, quick, &[&notes]).unwrap();
         client.dispatch(Intent::Rewind {
@@ -12502,6 +12547,221 @@ mod test {
         })
         .await;
         assert_eq!(ui.mirror.chats[0].run, RunView::Idle);
+        assert_eq!(ui.mirror, Mirror::snapshot(&client));
+    }
+
+    /// Whether the open chat shows a turn that a stop ended.
+    fn shows_stopped(mirror: &Mirror) -> bool {
+        has(mirror, |b| {
+            matches!(
+                b,
+                BlockContent::TurnEnd {
+                    outcome: TurnOutcome::Stopped,
+                    ..
+                }
+            )
+        })
+    }
+
+    /// A rewind, an edit, a regeneration or a switch of versions asked for
+    /// while the chat's turn runs stops the turn, which ends as a stop ends
+    /// it, then goes.
+    #[tokio::test(start_paused = true)]
+    async fn a_head_move_stops_the_running_turn_then_goes() {
+        let (quick, again) = ("Read this quickly", "Quick, once more");
+        let send = |chat: Option<String>, text: &str| Intent::Send {
+            chat,
+            text: text.to_owned(),
+            model: None,
+            attachments: Vec::new(),
+        };
+        let idle = |m: &Mirror| {
+            m.chat.as_ref().is_some_and(|c| c.run == RunView::Idle)
+        };
+        let users = |m: &Mirror| {
+            let users = m.blocks.iter().filter_map(|b| match &b.content {
+                BlockContent::User { text, .. } => Some(text.clone()),
+                _ => None,
+            });
+            users.collect::<Vec<_>>()
+        };
+        // The versions of the first turn's reply.
+        let versions = |m: &Mirror| {
+            m.blocks.iter().find_map(|b| match &b.content {
+                BlockContent::Assistant { branches, .. } => branches.clone(),
+                _ => None,
+            })
+        };
+        for n in 0..4 {
+            let client = client(Scenario::SignedIn);
+            let mut ui = Ui::new(&client);
+            ui.until("ready", ready).await;
+
+            // A chat on "Cloud" of a quick message, its reply in two
+            // versions.
+            client.dispatch(send(None, quick));
+            ui.until("the reply", |m| idle(m) && users(m) == [quick])
+                .await;
+            let chat = ui.mirror.chat.clone().unwrap().id;
+            let Some(BlockContent::User { node: first, .. }) =
+                ui.mirror.blocks.first().map(|b| b.content.clone())
+            else {
+                panic!("Not a message");
+            };
+            client.dispatch(Intent::Regenerate {
+                chat: chat.clone(),
+                node: first.clone(),
+            });
+            let two = |m: &Mirror| versions(m).is_some_and(|v| v.count == 2);
+            ui.until("the second version", |m| idle(m) && two(m)).await;
+            let previous = versions(&ui.mirror).unwrap().previous.unwrap();
+
+            client.dispatch(send(Some(chat.clone()), "Tell me something long"));
+            ui.until("streaming", |m| {
+                has(m, |b| {
+                    matches!(
+                        b,
+                        BlockContent::Assistant {
+                            streaming: true,
+                            ..
+                        }
+                    )
+                })
+            })
+            .await;
+
+            let intent = match n {
+                0 => Intent::Rewind { chat, node: first },
+                1 => Intent::Edit {
+                    chat,
+                    node: first,
+                    text: again.to_owned(),
+                },
+                2 => Intent::Regenerate { chat, node: first },
+                _ => Intent::ShowBranch {
+                    chat,
+                    node: previous,
+                },
+            };
+            let name = format!("{intent:?}");
+            client.dispatch(intent);
+            ui.until(&format!("{name} stopped"), shows_stopped).await;
+            // Back to before the first message, the edit's reply, a third
+            // reply to the first message, or the first reply.
+            let done = |m: &Mirror| {
+                let version = versions(m).map(|v| v.index);
+                match n {
+                    0 => m.blocks.is_empty(),
+                    1 => users(m) == [again] && idle(m),
+                    2 => users(m) == [quick] && version == Some(2),
+                    _ => users(m) == [quick] && version == Some(0),
+                }
+            };
+            ui.until(&format!("{name} done"), done).await;
+            assert!(!shows_stopped(&ui.mirror), "{name}");
+            assert!(ui.errors.is_empty(), "{name}");
+        }
+    }
+
+    /// A switch of versions asked for while the turn of a chat on a home
+    /// this device has no session with runs stops the turn all the same, as
+    /// the home reads the switch from the log, then goes.
+    #[tokio::test(start_paused = true)]
+    async fn a_head_move_stops_a_turn_out_of_reach() {
+        let client = client(Scenario::SignedIn);
+        let mut ui = Ui::new(&client);
+        ui.until("ready", ready).await;
+        // The seeded report, on "Work laptop", which isn't paired with this
+        // device: its first message is in two versions.
+        let report = ui.mirror.chats[0].id.clone();
+        client.dispatch(Intent::OpenChat {
+            chat: Some(report.clone()),
+        });
+        ui.until("blocks", |m| !m.blocks.is_empty()).await;
+        let Some(BlockContent::User {
+            node: edited,
+            branches: Some(branches),
+            ..
+        }) = ui.mirror.blocks.first().map(|b| b.content.clone())
+        else {
+            panic!("Not an edited message");
+        };
+
+        let long = "Tell me something long";
+        client.dispatch(Intent::Send {
+            chat: Some(report.clone()),
+            text: long.to_owned(),
+            model: None,
+            attachments: Vec::new(),
+        });
+        let taken = |m: &Mirror| {
+            has(
+                m,
+                |b| matches!(b, BlockContent::User { text, .. } if text == long),
+            )
+        };
+        ui.until("the turn", taken).await;
+        // Its home unheard, the turn shows queued.
+        let run = ui.mirror.chat.as_ref().map(|c| c.run);
+        assert_eq!(run, Some(RunView::Queued));
+        client.dispatch(Intent::ShowBranch {
+            chat: report.clone(),
+            node: branches.previous.unwrap(),
+        });
+        ui.until("the first version", |m| m.blocks.len() == 3).await;
+
+        // Its turn ended as stopped.
+        client.dispatch(Intent::ShowBranch {
+            chat: report,
+            node: edited,
+        });
+        ui.until("the turn's end", shows_stopped).await;
+        assert!(taken(&ui.mirror));
+        assert!(ui.errors.is_empty());
+    }
+
+    /// An edit asked for while the chat's turn waits for an approval stops
+    /// the turn, then goes.
+    #[tokio::test(start_paused = true)]
+    async fn an_edit_stops_a_turn_at_an_approval_then_goes() {
+        let client = client(Scenario::SignedIn);
+        let mut ui = Ui::new(&client);
+        ui.until("ready", ready).await;
+        client.dispatch(Intent::Send {
+            chat: None,
+            text: "Look at my notes".to_owned(),
+            model: None,
+            attachments: Vec::new(),
+        });
+        ui.until("approval", |m| {
+            m.chat
+                .as_ref()
+                .is_some_and(|chat| chat.run == RunView::WaitingApproval)
+        })
+        .await;
+
+        let chat = ui.mirror.chat.clone().unwrap().id;
+        let Some(BlockContent::User { node, .. }) =
+            ui.mirror.blocks.first().map(|b| b.content.clone())
+        else {
+            panic!("Not a message");
+        };
+        let quick = "Read this quickly";
+        client.dispatch(Intent::Edit {
+            chat,
+            node,
+            text: quick.to_owned(),
+        });
+        ui.until("stopped", shows_stopped).await;
+        ui.until("edited", |m| {
+            let edited = |b: &BlockContent| {
+                matches!(b, BlockContent::User { text, .. } if text == quick)
+            };
+            m.blocks.first().is_some_and(|b| edited(&b.content))
+                && m.chat.as_ref().is_some_and(|c| c.run == RunView::Idle)
+        })
+        .await;
+        assert!(ui.errors.is_empty());
         assert_eq!(ui.mirror, Mirror::snapshot(&client));
     }
 

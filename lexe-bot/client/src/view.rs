@@ -1693,9 +1693,7 @@ pub struct RoutineRef {
 /// shows its own versions; a turn's show on one block of the turn: its last
 /// reply, else its last call, else its end's notice, else, once the turn is
 /// over, its last thought. `show_branch` with `previous` or `next` shows
-/// another. While the chat's turn is open, which is while [`ChatView::run`]
-/// isn't `Idle`, both are absent, and come back once it ends: its home
-/// moves the chat's head only between turns.
+/// another, and its home stops the chat's open turn first.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[cfg_attr(feature = "ts", derive(TS))]

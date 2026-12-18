@@ -7787,8 +7787,8 @@ async fn an_answered_chat(
     client.dispatch(Intent::OpenChat {
         chat: Some(id.clone()),
     });
-    // The client may show the reply before it reads that the turn ended,
-    // and it drops a move of the chat's head until then.
+    // The answer is in once the client reads that the turn ended, which
+    // may be after it shows the reply.
     let shown = reply.to_string();
     let answered = |w: &Watch| {
         let summary = w.chats.iter().find(|c| c.id == id);
