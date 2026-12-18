@@ -34,6 +34,7 @@ import {
   waitedFor,
   waitsForCredit,
   wakeLabel,
+  wakeNote,
 } from "../main/homes";
 import VerifiedLine from "../settings/VerifiedLine.svelte";
 import { verifiedCheck } from "../settings/verification";
@@ -72,6 +73,8 @@ let {
 interface Status {
   label: string;
   detail?: string | null;
+  /** A line under it, on what the wait asks of the person. */
+  note?: string | null;
   /** Something is wrong: an alert, not a spinner. */
   stuck?: boolean;
   /** When the wait it names began (unix ms), to show how long it has run. */
@@ -185,7 +188,8 @@ const status = $derived.by((): Status | null => {
   if (chat.run === "halted") return halt && { label: halt.title, stuck: true };
   const since = chat.waiting_since;
   if (home?.state.kind === "waking" && waiting) {
-    return { label: `Waking ${name}`, detail: wakeLabel(home), since };
+    const detail = wakeLabel(home);
+    return { label: `Waking ${name}`, detail, note: wakeNote(home), since };
   }
   const out = home && waiting && waitsForCredit(home, credits);
   if (out) return { ...out, stuck: true, action: { kind: "credits" } };
@@ -502,7 +506,8 @@ $effect.pre(() => {
             {:else if "check" in row}
               <p class="verified-row"><VerifiedLine check={row.check} /></p>
             {:else}
-              {@const { label, detail, stuck, action, since } = row.status}
+              {@const { label, detail, note, stuck, action, since } =
+                row.status}
               {@const clock = since == null ? null : waited(since, now())}
               <p class={["run", stuck && "stuck"]} tabindex="-1">
                 {#if stuck}
@@ -515,6 +520,7 @@ $effect.pre(() => {
                     {label}{clock ? ` · ${clock}` : stuck ? "" : "…"}
                   </span>
                   {#if detail}<span class="muted detail">{detail}</span>{/if}
+                  {#if note}<span class="muted note">{note}</span>{/if}
                 </span>
                 {#if action?.kind === "retry"}
                   <button
@@ -740,7 +746,8 @@ $effect.pre(() => {
     color: var(--bad);
   }
 
-  .run.stuck .detail {
+  .run.stuck .detail,
+  .run .note {
     display: block;
   }
 

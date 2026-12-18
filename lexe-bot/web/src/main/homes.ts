@@ -286,6 +286,19 @@ export function wakeLabel(home: HomeView): string | null {
 }
 
 /**
+ * While `home` wakes: about how long the wake takes, and that lexe.bot must
+ * stay open, as this client checks the host and hands the home its key.
+ */
+export function wakeNote(home: HomeView): string | null {
+  const state = home.state;
+  if (state.kind !== "waking") return null;
+  const stay = `Keep lexe.bot open until ${home.name} starts.`;
+  // A new host's step says how long it takes.
+  if (state.step === "booting") return stay;
+  return `Waking ${home.name} usually takes under a minute. ${stay}`;
+}
+
+/**
  * A new chat's lead: that what is said and kept is private, or on a home
  * that is the user's own machine, where lexe.bot works.
  */

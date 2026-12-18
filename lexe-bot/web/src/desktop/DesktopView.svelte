@@ -8,7 +8,7 @@ import type {
 } from "../../wasm/lexe_bot_wasm.js";
 import { followLink } from "../lib/router.svelte";
 import { connected, views } from "../lib/views.svelte";
-import { type HomeStatus, noWake } from "../main/homes";
+import { type HomeStatus, noWake, wakeNote } from "../main/homes";
 import Icon from "../ui/Icon.svelte";
 import Spinner from "../ui/Spinner.svelte";
 import { CLOSE_CODES, type Desktop, DesktopChannel } from "./channel";
@@ -82,6 +82,8 @@ let lapsed = $state(false);
 let stream: { channel: DesktopChannel; screen: Screen } | null = null;
 
 const homeView = $derived(views.homes.find((h) => h.id === home));
+/** While the home wakes, what the wake asks of the person. */
+const note = $derived(homeView ? wakeNote(homeView) : null);
 const doing = $derived(
   closed ? "Closed" : controlling ? "You have control" : "View only",
 );
@@ -325,6 +327,7 @@ function end() {
       <p class="over" aria-busy="true">
         <Spinner size={16} />
         {WAIT_WORDS[step]}
+        {#if step === "waking" && note}<span class="note">{note}</span>{/if}
       </p>
     {/if}
   </div>
@@ -440,6 +443,11 @@ function end() {
     color: var(--text-muted);
     text-align: center;
     background: var(--bg-sidebar);
+  }
+
+  .note {
+    max-width: 26rem;
+    font-size: var(--fs-sm);
   }
 
   @media (max-width: 639px) {

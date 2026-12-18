@@ -122,20 +122,23 @@ afterEach(() => {
 describe("a wake that waits for a new host", () => {
   it("says so in its first step's place, with a bar that doesn't count", () => {
     const { detail, bar, status } = show();
+    // The chat's status then says how long a wake takes, and to stay.
+    const stay = "Keep lexe.bot open until Cloud starts.";
+    const usual = `Waking Cloud usually takes under a minute. ${stay}`;
     setHomes({ kind: "waking", step: "placing" });
     expect(detail()).toBe("Finding a host (1 of 4)");
     expect(bar()).toBe("0.2");
-    expect(status()).toBe("Waking Cloud… Finding a host (1 of 4)");
+    expect(status()).toBe(`Waking Cloud… Finding a host (1 of 4) ${usual}`);
 
     setHomes(BOOTING);
     expect(detail()).toBe(NOTE);
     expect(bar()).toBe("unknown");
-    expect(status()).toBe(`Waking Cloud… ${NOTE}`);
+    expect(status()).toBe(`Waking Cloud… ${NOTE} ${stay}`);
 
     setHomes({ kind: "waking", step: "verifying" });
     expect(detail()).toBe("Verifying the host (2 of 4)");
     expect(bar()).toBe("0.4");
-    expect(status()).toBe("Waking Cloud… Verifying the host (2 of 4)");
+    expect(status()).toBe(`Waking Cloud… Verifying the host (2 of 4) ${usual}`);
   });
 
   it("is that home's alone", () => {

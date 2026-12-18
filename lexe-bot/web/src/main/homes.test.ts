@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type {
   DeletionState,
   HomeView,
+  WakeStep,
   WhyOut,
 } from "../../wasm/lexe_bot_wasm.js";
 import { creditsView } from "../test/credits";
@@ -17,6 +18,7 @@ import {
   removing,
   tryingAgain,
   waitedFor,
+  wakeNote,
 } from "./homes";
 
 function home(kind: HomeView["kind"], state: HomeView["state"]): HomeView {
@@ -44,6 +46,20 @@ function home(kind: HomeView["kind"], state: HomeView["state"]): HomeView {
     secrets: { kept: [], change: null, sets_uses: false },
   };
 }
+
+describe("wakeNote", () => {
+  it("says how long a wake takes, and to stay, while the home wakes", () => {
+    const at = (step: WakeStep) =>
+      wakeNote(home("cloud", { kind: "waking", step }));
+    expect(at("placing")).toBe(
+      "Waking Home usually takes under a minute. " +
+        "Keep lexe.bot open until Home starts.",
+    );
+    // A new host's step says how long it takes.
+    expect(at("booting")).toBe("Keep lexe.bot open until Home starts.");
+    expect(wakeNote(home("cloud", { kind: "asleep" }))).toBeNull();
+  });
+});
 
 describe("homeStatus", () => {
   it("wakes an asleep cloud home, and retries one that failed", () => {
