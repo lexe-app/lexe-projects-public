@@ -1223,14 +1223,17 @@ fn output_part(part: &Part) -> Option<OutputPart> {
 fn asks_why(reason: Option<GateReason>) -> Option<String> {
     let why = match reason? {
         GateReason::Exposed =>
-            "Asks first because this chat has read mail or calendar.",
+            "This chat has read your mail or calendar, so the agent asks \
+             first.",
         GateReason::Unsandboxed =>
-            "Asks first because this computer runs commands outside a sandbox.",
+            "This computer runs commands outside a sandbox, so the agent \
+             asks first.",
         GateReason::Share =>
-            "Asks first because only you can share this computer's folders.",
+            "Only you can share this computer's folders, so the agent asks \
+             first.",
         GateReason::ShareGuarded =>
-            "This folder holds keys or logins: \
-                                     whoever reads them can act as you.",
+            "This folder holds keys or logins, so anyone who reads the \
+             folder can act as you.",
         GateReason::Unknown => return None,
     };
     Some(why.to_owned())
@@ -3302,9 +3305,10 @@ pub(crate) mod test {
                 _ => None,
             })
             .collect::<Vec<_>>();
-        let unsandboxed =
-            "Asks first because this computer runs commands outside a sandbox.";
-        let exposed = "Asks first because this chat has read mail or calendar.";
+        let unsandboxed = "This computer runs commands outside a sandbox, so \
+                           the agent asks first.";
+        let exposed = "This chat has read your mail or calendar, so the agent \
+                       asks first.";
         let said = [Some(unsandboxed), Some(exposed), None, None];
         assert_eq!(whys, said.map(|why| why.map(str::to_owned)));
     }

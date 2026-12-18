@@ -606,7 +606,7 @@ impl Client {
         let upload = match upload {
             Some(upload) => upload
                 .parse::<UploadId>()
-                .map_err(|_| other("No such upload"))?,
+                .map_err(|_| other("That upload doesn't exist"))?,
             None => UploadId::from_rng(&mut SysRng::new()),
         };
         let message = |request| ToHome::WriteFile {
@@ -769,7 +769,7 @@ impl Client {
                 true => Ok((chat, home)),
                 false => Err(ErrorView::new(
                     ErrorKind::Other,
-                    "Only a cloud home's agent has a browser.",
+                    "Only Cloud's agent has a browser.",
                 )),
             }
         })?;
@@ -816,9 +816,9 @@ impl Client {
 
     /// The bytes of the file attached as blob `hash`, downloaded and opened.
     pub async fn download(&self, hash: String) -> Result<Vec<u8>, ErrorView> {
-        let hash = hash
-            .parse::<BlobHash>()
-            .map_err(|_| ErrorView::new(ErrorKind::Other, "No such file"))?;
+        let hash = hash.parse::<BlobHash>().map_err(|_| {
+            ErrorView::new(ErrorKind::Other, "That file doesn't exist")
+        })?;
         self.check_unlocked()?;
         self.ask(|answer| Effect::Download { hash, answer }).await
     }
@@ -1492,7 +1492,7 @@ impl Session {
     /// which this one can't read until the page reloads.
     pub fn newer_layout() -> Self {
         let message =
-            "A newer lexe.bot is open in another tab: reload this page";
+            "A newer lexe.bot is open in another tab, so reload this page";
         let error = ErrorView::new(ErrorKind::Other, message);
         Self::Failed {
             error,
@@ -1666,7 +1666,8 @@ impl Account {
                     let parent = node.parent.and_then(|p| state.model.node(&p));
                     node = &parent
                         .ok_or_else(|| {
-                            ErrorView::new(ErrorKind::Other, "No message")
+                            let error = "That message doesn't exist";
+                            ErrorView::new(ErrorKind::Other, error)
                         })?
                         .node;
                 }
@@ -1717,7 +1718,10 @@ impl Account {
                     name, input, gate, ..
                 } = &node.payload
                 else {
-                    let error = ErrorView::new(ErrorKind::Other, "Not a call");
+                    let error = ErrorView::new(
+                        ErrorKind::Other,
+                        "That isn't a tool call",
+                    );
                     return Err(error);
                 };
                 let sig = (*gate == Some(Gate::SignedApproval)).then(|| {
@@ -1897,7 +1901,7 @@ impl Account {
                 let home = state.known_home(&home)?;
                 let kind = state.home(&home).map(|home| *home.home_kind);
                 if kind != Some(LogHomeKind::Cloud) {
-                    let error = "Only the cloud home wakes";
+                    let error = "Only Cloud can wake";
                     return Err(ErrorView::new(ErrorKind::Other, error));
                 }
                 state.list_on_wake(home);
@@ -1979,7 +1983,7 @@ impl Account {
                 let home = state.known_home(&home)?;
                 let old = id.map(|id| state.routine(&id)).transpose()?;
                 if old.as_ref().is_some_and(|old| old.home != home) {
-                    let error = "A routine stays on its home";
+                    let error = "A routine can't move to another home";
                     return Err(ErrorView::new(ErrorKind::Other, error));
                 }
                 let schedule = match schedule {
@@ -2039,8 +2043,8 @@ impl Account {
                 let routine = state.routine(&id)?;
                 // The log takes no run of a routine that is off.
                 if !routine.enabled {
-                    let error =
-                        "This routine is off. Turn it on to run it now.";
+                    let error = "This routine is off, so it can't run. \
+                                 Turn the routine on first.";
                     return Err(ErrorView::new(ErrorKind::Other, error));
                 }
                 let request = Request::RunRoutine {
@@ -2335,7 +2339,8 @@ impl AccountState {
                 }]
             }
             (flow_id, _) => {
-                let error = "The wallet's page gave no approval. Try again.";
+                let error = "The wallet didn't approve the connection. Try \
+                             again.";
                 let error = ErrorView::new(ErrorKind::Other, error);
                 let failed = ConnectState::Failed { error };
                 self.start_connect(by, replaces, flow_id, failed);

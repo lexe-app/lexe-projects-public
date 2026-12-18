@@ -318,8 +318,8 @@ impl Host {
     /// What a check's error calls it.
     pub fn name(self) -> &'static str {
         match self {
-            Self::CloudHome => "The cloud home's host",
-            Self::KeyHost => "lexe.cloud's key host",
+            Self::CloudHome => "Cloud's server",
+            Self::KeyHost => "lexe.cloud's key server",
         }
     }
 

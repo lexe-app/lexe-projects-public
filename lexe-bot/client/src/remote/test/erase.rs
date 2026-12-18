@@ -606,7 +606,8 @@ async fn a_husk_of_another_record_refuses_the_log() {
         unreachable!("Refused");
     };
     let message = &error.message;
-    assert!(message.starts_with("The server's log differs"), "{message}");
+    let differs = "lexe.bot's server has a different copy";
+    assert!(message.starts_with(differs), "{message}");
     assert_eq!(purges_sent(&platform.servers()), 0);
 }
 

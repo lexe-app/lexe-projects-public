@@ -110,8 +110,8 @@ pub enum InvalidKdf {
     /// A later release's function, which stretching with Argon2id instead
     /// would make look like a wrong password.
     #[error(
-        "This password was set by a newer lexe.bot: update this app to \
-         sign in"
+        "A newer version of lexe.bot set this password, so update this app \
+         to sign in"
     )]
     UnknownAlg,
 }
@@ -141,7 +141,7 @@ pub struct WrongPassword;
 /// A password that breaks the rules. Its message is for the user.
 #[derive(Debug, Eq, PartialEq, thiserror::Error)]
 pub enum PasswordError {
-    #[error("Password must not start or end with whitespace")]
+    #[error("Password must not start or end with a space")]
     Whitespace,
     #[error("Password must be at least {} characters", Self::MIN_CHARS)]
     TooShort,
@@ -460,13 +460,13 @@ pub struct SealedRecoveryCode(#[serde(with = "hexstr_or_bytes")] pub Vec<u8>);
 #[derive(Debug, Eq, PartialEq, thiserror::Error)]
 pub enum InvalidRecoveryCode {
     /// Mistyped, or not a code at all.
-    #[error("Not a recovery code")]
+    #[error("That isn't a recovery code")]
     Invalid,
     /// A seed's text form ([`BotSeed::to_text`]), which recovery codes were
     /// before they could be replaced.
     #[error(
         "This is an old recovery code. Sign in with your password and make \
-         a new one in Settings, or reset by email."
+         a new recovery code in Settings, or reset by email."
     )]
     Old,
 }
@@ -1635,7 +1635,7 @@ mod test {
         assert_eq!(
             InvalidRecoveryCode::Old.to_string(),
             "This is an old recovery code. Sign in with your password and \
-             make a new one in Settings, or reset by email.",
+             make a new recovery code in Settings, or reset by email.",
         );
     }
 

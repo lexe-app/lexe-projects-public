@@ -3041,7 +3041,8 @@ fn reset_close(at: u64) -> SocketMessage {
 }
 
 /// lexe.bot's words to an app older than it takes.
-const TOO_OLD: &str = "This version of lexe.bot is too old: update it to go on";
+const TOO_OLD: &str =
+    "This version of lexe.bot is too old, so update lexe.bot to go on";
 
 /// The close of a socket of an app older than lexe.bot takes.
 fn too_old_close() -> SocketMessage {
@@ -7042,7 +7043,10 @@ async fn refuses_a_memory_over_the_limit() {
     watch.until("the refusal", |w| !w.errors.is_empty()).await;
     let messages = watch.errors.iter().map(|e| e.message.as_str());
     let messages = messages.collect::<Vec<_>>();
-    assert_eq!(messages, ["Too long: 8,001 of 8,000 bytes"]);
+    assert_eq!(
+        messages,
+        ["Memory holds at most 8,000 bytes, and this text has 8,001"]
+    );
     assert_eq!(logged(&platform.servers()), Some(MAX_MEMORY_LEN));
 }
 
@@ -7146,7 +7150,10 @@ async fn sets_about_the_user_while_the_log_holds_it() {
     watch.until("the refusal", |w| !w.errors.is_empty()).await;
     let messages = watch.errors.iter().map(|e| e.message.as_str());
     let messages = messages.collect::<Vec<_>>();
-    assert_eq!(messages, ["Too long: 61 of 60 characters"]);
+    assert_eq!(
+        messages,
+        ["A name has at most 60 characters, and this name has 61"]
+    );
     assert_eq!(platform.servers().wakes, 0);
 }
 
@@ -7699,7 +7706,8 @@ async fn running_a_routine_by_hand_wakes_its_home() {
         id: off.id.to_string(),
     });
     watch.until("the refusal", |w| !w.errors.is_empty()).await;
-    let off_words = "This routine is off. Turn it on to run it now.";
+    let off_words =
+        "This routine is off, so it can't run. Turn the routine on first.";
     assert_eq!(watch.errors[0].message, off_words);
     assert_eq!(platform.servers().wakes, 0);
 
@@ -10389,7 +10397,7 @@ async fn replaces_the_recovery_code() {
     platform.servers().refuse_on = Some(("/v1/account/recovery", 400, refusal));
     client.dispatch(Intent::RecoveryCodeSaved);
     let message =
-        "Refused. The old code works until lexe.bot takes the new one.";
+        "Refused. The old code works until lexe.bot saves the new code.";
     let unsent = Some(RecoveryChange::Showing {
         code: code.clone(),
         error: Some(ErrorView::new(ErrorKind::Other, message)),
@@ -10461,7 +10469,8 @@ async fn a_send_without_an_answer_may_have_replaced_the_code() {
     platform.servers().lose_recovery_answer = true;
     client.dispatch(Intent::RecoveryCodeSaved);
     let showing = |kind, why: &str| {
-        let maybe = "lexe.bot may have taken the new code already, so keep it.";
+        let maybe = "lexe.bot may have saved the new code already, so keep \
+                     the new code.";
         Some(RecoveryChange::Showing {
             code: code.clone(),
             error: Some(ErrorView::new(kind, format!("{why} {maybe}"))),
@@ -11859,7 +11868,7 @@ async fn shows_why_a_wake_failed() {
     };
     platform.servers().refuse_provision = Some((503, no_slot));
     client.dispatch(wake());
-    let no_room = failed("No host has room");
+    let no_room = failed("No server has room");
     watch.until("no room", no_room).await;
     // Past a few of the homes' polls.
     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -11872,7 +11881,10 @@ async fn shows_why_a_wake_failed() {
     platform.servers().refuse_provision = Some((503, unreachable));
     client.dispatch(wake());
     watch
-        .until("can't start", failed("The cloud home cannot start now"))
+        .until(
+            "can't start",
+            failed("lexe.cloud is full or can't be reached"),
+        )
         .await;
 }
 
@@ -11921,8 +11933,9 @@ async fn reads_lexe_clouds_codes_as_its_own() {
         home: home.to_string(),
     });
     let cant_start = |w: &Watch| match w.homes.first().map(|h| &h.state) {
-        Some(HomeState::Failed { error }) =>
-            error.message.starts_with("The cloud home cannot start now"),
+        Some(HomeState::Failed { error }) => error
+            .message
+            .starts_with("lexe.cloud is full or can't be reached"),
         _ => false,
     };
     watch.until("can't start", cant_start).await;
@@ -12699,7 +12712,7 @@ async fn holds_a_rebuild_to_the_old_replicas_end() {
     let mut watch = Watch::new(&client);
     let refused = |w: &Watch| match w.sync() {
         Some(SyncState::Refused { error }) =>
-            error.message.contains("shorter than this device's copy"),
+            error.message.contains("an older copy of your chats"),
         _ => false,
     };
     watch.until("refused", refused).await;
@@ -12893,7 +12906,8 @@ async fn stops_once_a_newer_tab_opens_storage() {
     sign_up(&client, &mut watch).await;
 
     platform.tabs.open_newer();
-    let message = "A newer lexe.bot is open in another tab: reload this page";
+    let message =
+        "A newer lexe.bot is open in another tab, so reload this page";
     watch
         .until("newer layout", |w| match &w.session {
             Some(SessionView::Failed { error, unreadable }) =>
@@ -14522,7 +14536,7 @@ async fn waits_out_another_devices_make() {
     client.dispatch(wake());
     let elsewhere = |w: &Watch| match state(w) {
         Some(HomeState::Failed { error }) =>
-            error.message.starts_with("Another device is making"),
+            error.message.starts_with("Another device is setting up"),
         _ => false,
     };
     watch.until("made elsewhere", elsewhere).await;
@@ -15171,7 +15185,7 @@ async fn a_wake_whose_host_never_readies_times_out() {
     let timed_out = HomeState::Failed {
         error: ErrorView::new(
             ErrorKind::Other,
-            "The cloud home's host took too long to start",
+            "Cloud's server took too long to start",
         ),
     };
     let shown = shown_until(&mut watch, home, |s| *s == timed_out).await;
@@ -15826,7 +15840,7 @@ async fn a_wake_that_keeps_failing_shows_it_after_its_tries() {
     let Some(HomeState::Failed { error }) = shown.last() else {
         unreachable!("Shown until failed");
     };
-    assert!(error.message.contains("unreachable"), "{error:?}");
+    assert!(error.message.contains("can't be reached"), "{error:?}");
 }
 
 /// A wake whose tries are slow to fail starts none later than
@@ -16393,7 +16407,7 @@ async fn asks_a_home_to_disconnect() {
     };
     assert_eq!(pending.request, disconnect);
     watch.until("the error", |w| w.errors.len() == 1).await;
-    assert_eq!(watch.errors[0].message, "No such connection");
+    assert_eq!(watch.errors[0].message, "That connection doesn't exist");
 
     // Disconnected but not revoked, it shows, as the last disconnected.
     let gone = WireConnectionState::Disconnected { revoked: false };

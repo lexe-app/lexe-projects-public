@@ -253,7 +253,7 @@ async fn a_change_shows_its_answer_or_fails_unanswered() {
         panic!("A delete: {heard:?}");
     };
     assert_eq!(*deleted, name);
-    let why = "The home didn't answer. Check the list, and try again.";
+    let why = "Cloud didn't answer. Check the list, and try again.";
     let unanswered = Some(SecretChangeState::Failed {
         field: None,
         why: why.to_owned(),
@@ -349,7 +349,7 @@ async fn a_change_of_uses_goes_without_a_value() {
     watch.until("done", |w| change(w, cloud) == done).await;
     client.dispatch(set_uses(cloud, "deploy-key", &program, ""));
     changes(&received, 3).await;
-    let why = "The home didn't answer. Check the list, and try again.";
+    let why = "Cloud didn't answer. Check the list, and try again.";
     let unanswered = Some(SecretChangeState::Failed {
         field: None,
         why: why.to_owned(),
@@ -413,6 +413,6 @@ async fn a_machine_home_takes_no_change_of_uses() {
     watch.until("the refusal", |w| !w.errors.is_empty()).await;
     let messages = watch.errors.iter().map(|e| e.message.as_str());
     let messages = messages.collect::<Vec<_>>();
-    assert_eq!(messages, ["Only the cloud home keeps secrets"]);
+    assert_eq!(messages, ["Only Cloud keeps secrets"]);
     assert!(shown(&watch, laptop).change.is_none());
 }

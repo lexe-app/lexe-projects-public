@@ -952,10 +952,11 @@ mod words {
     pub(super) const SLEPT: &str = "The desktop went to sleep.";
     pub(super) const DROPPED: &str = "The connection to the desktop closed.";
     pub(super) const TAMPERED: &str =
-        "A message from the host failed to verify, so the desktop closed.";
-    pub(super) const NOT_CLOUD: &str = "Only a cloud home has a desktop.";
+        "A message from Cloud's server failed a check, so the desktop closed.";
+    pub(super) const NOT_CLOUD: &str = "Only Cloud has a desktop.";
     pub(super) const UNWOKEN: &str = "The desktop didn't wake. Try again.";
     pub(super) const CANNOT_WAKE: &str = "The desktop can't wake now.";
     /// As the home's row says of a failed computer.
-    pub(super) const COMPUTER_FAILED: &str = "Its computer failed to start.";
+    pub(super) const COMPUTER_FAILED: &str =
+        "Cloud's computer failed to start.";
 }

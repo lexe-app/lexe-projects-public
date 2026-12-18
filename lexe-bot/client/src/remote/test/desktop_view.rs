@@ -395,7 +395,8 @@ async fn a_tampered_stream_closes_the_view_for_good() {
         let why = opened.closed(DesktopClosed::Tampered).await;
         assert_eq!(
             why,
-            "A message from the host failed to verify, so the desktop closed."
+            "A message from Cloud's server failed a check, so the desktop \
+             closed."
         );
         tokio::time::sleep(RECONNECT_WAITS[0] * 5).await;
         assert_eq!(opened.screen(|s| s.agreed.len()), 1);
@@ -420,7 +421,7 @@ async fn a_host_that_fails_a_check_is_refused() {
         .await;
         let why = opened.closed(cause).await;
         let starts = match cause {
-            DesktopClosed::Untrusted => "The cloud home's host failed a check",
+            DesktopClosed::Untrusted => "Cloud's server failed a check",
             _ => "The host signed the session for no stream",
         };
         assert!(why.starts_with(starts), "{why}");
@@ -667,7 +668,7 @@ async fn a_view_closes_for_each_cause() {
     let view = client.desktop_view(&laptop.to_string());
     let event = DesktopViewEvent::Closed {
         cause: DesktopClosed::NotCloud,
-        why: "Only a cloud home has a desktop.".to_owned(),
+        why: "Only Cloud has a desktop.".to_owned(),
     };
     assert_eq!(view.next().await, event);
 
@@ -675,7 +676,7 @@ async fn a_view_closes_for_each_cause() {
     let view = client.desktop_view(&unknown.to_string());
     let event = DesktopViewEvent::Closed {
         cause: DesktopClosed::Failed,
-        why: "No such home".to_owned(),
+        why: "That home doesn't exist".to_owned(),
     };
     assert_eq!(view.next().await, event);
 }
@@ -715,7 +716,7 @@ async fn the_wait_ends_at_the_bound_or_a_failure_or_a_lock() {
     let opened = Opened::on(ComputerState::Starting, |_| ()).await;
     opened.computer(ComputerState::Failed);
     let why = opened.closed(DesktopClosed::Failed).await;
-    assert_eq!(why, "Its computer failed to start.");
+    assert_eq!(why, "Cloud's computer failed to start.");
     assert_eq!(opened.relayed(), 0);
 
     let opened = Opened::on(ComputerState::Starting, |_| ()).await;

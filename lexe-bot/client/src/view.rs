@@ -637,9 +637,8 @@ impl SendView {
     pub(crate) fn new(mode: SendMode) -> Self {
         let detail = match mode {
             SendMode::Ask =>
-                "The agent asks before each mail it sends and each event \
-                 that involves other people, even when it goes ahead without \
-                 asking for the rest.",
+                "The agent asks before it sends a mail or invites people to \
+                 an event, even when it asks before nothing else.",
             SendMode::Auto =>
                 "The agent sends mail from your address and invites people \
                  to events without showing you first.",
@@ -652,9 +651,9 @@ impl SendView {
                 title: "Send without asking?".to_owned(),
                 body: "The agent will send mail from your address and invite \
                        people to events without showing you first. A mail \
-                       you receive can be written to trick it into sending \
-                       something you wouldn't, such as your own mail to a \
-                       stranger. A sent mail can't be taken back."
+                       you receive can be written to trick the agent into \
+                       sending something you wouldn't, such as your own mail \
+                       to a stranger. A sent mail can't be taken back."
                     .to_owned(),
                 action: "Send without asking".to_owned(),
             },
@@ -800,7 +799,8 @@ impl ErrorView {
     /// `reset_at` if it said when.
     pub(crate) fn account_reset(reset_at: Option<u64>) -> Self {
         let reset = Self::reset_on(reset_at);
-        let message = format!("{reset}. Sign in with its new password.");
+        let message =
+            format!("{reset}. Sign in with the account's new password.");
         Self::new(ErrorKind::AccountReset, message)
     }
 
@@ -829,8 +829,10 @@ impl ErrorView {
     ) -> Self {
         let why = error.message.trim_end_matches('.');
         let then = match maybe_taken {
-            false => "The old code works until lexe.bot takes the new one",
-            true => "lexe.bot may have taken the new code already, so keep it",
+            false => "The old code works until lexe.bot saves the new code",
+            true =>
+                "lexe.bot may have saved the new code already, so keep the \
+                 new code",
         };
         Self::new(error.kind, format!("{why}. {then}."))
     }
@@ -898,7 +900,7 @@ impl ErrorView {
 
     /// An email refused, as another account signs in with it.
     pub(crate) fn email_taken() -> Self {
-        let message = "That email signs in to another account";
+        let message = "Another account already uses that email";
         Self::new(ErrorKind::Email, message)
     }
 
@@ -911,15 +913,15 @@ impl ErrorView {
     /// A wake failed, as lexe.cloud gave up on the new host it booted for
     /// the cloud home.
     pub(crate) fn host_never_started() -> Self {
-        let message = "The cloud home's new host failed to start. Try again.";
+        let message = "Cloud's new server failed to start. Try again.";
         Self::new(ErrorKind::Other, message)
     }
 
     /// A wake failed, as no host has room for the cloud home, which waiting
     /// helps.
     pub(crate) fn no_host_room() -> Self {
-        let message = "No host has room for the cloud home now. Try again in a few \
-             minutes.";
+        let message =
+            "No server has room for Cloud now. Try again in a few minutes.";
         Self::new(ErrorKind::Other, message)
     }
 
@@ -952,6 +954,13 @@ impl ErrorView {
     pub(crate) fn storage_full() -> Self {
         let message = "This account's storage for files is full.";
         Self::new(ErrorKind::StorageFull, message)
+    }
+
+    /// A home's session refused for the server's limit, which the person
+    /// can do nothing about.
+    pub(crate) fn server_busy() -> Self {
+        let message = "lexe.bot's server is busy right now";
+        Self::new(ErrorKind::RateLimited, message)
     }
 
     /// A call refused, as no account is unlocked here.
@@ -2199,21 +2208,36 @@ pub struct HaltView {
 }
 
 impl HaltView {
-    /// The view of a home that halted for `why`, which it may end with a
-    /// period or not.
-    pub(crate) fn new(why: &str) -> Self {
+    /// The view of home `name`, of `kind`, that halted for `why`, which it
+    /// may end with a period or not.
+    pub(crate) fn new(why: &str, name: &str, kind: HomeKind) -> Self {
         let why = why.trim_end_matches('.');
-        Self {
-            title: "This home has stopped".to_owned(),
-            body: format!(
-                "{why}. It runs nothing until it is started over, which has \
-                 it read the log again as the server now gives it."
+        // Starting over restarts a machine home's `lexebot`, not the
+        // computer, and deletes its replica. The cloud home keeps no copy of
+        // the log, only how far it read.
+        let (who, action, lost) = match kind {
+            HomeKind::Machine => (
+                format!("lexebot on {name}"),
+                "Restart lexebot".to_owned(),
+                format!(
+                    " lexebot then deletes the copy on {name}, with anything \
+                     that only that copy has."
+                ),
             ),
-            action: "Start over".to_owned(),
-            confirm: "Start this home over? It will take the server's log \
-                      as it is now. Do this only if you know why the log \
-                      changed."
-                .to_owned(),
+            _ => (name.to_owned(), format!("Restart {name}"), String::new()),
+        };
+        Self {
+            title: format!("{who} stopped to keep your chats safe"),
+            body: format!(
+                "{why}. {who} runs nothing until you restart it with the \
+                 server's copy."
+            ),
+            action,
+            confirm: format!(
+                "Restart {who} with the server's copy of your chats?{lost} If \
+                 you don't know why the server's copy changed, contact Lexe \
+                 first."
+            ),
         }
     }
 }
@@ -2258,9 +2282,9 @@ impl DiskView {
         let warning = disk.almost_full().then(|| DiskWarningView {
             title: "This computer's disk is almost full".to_owned(),
             body: format!(
-                "{used} of {total} is used. Commands and saved files fail \
-                 once it is full. Ask the agent to delete files you don't \
-                 need."
+                "{used} of {total} is used. Once the disk is full, commands \
+                 fail and files can't be saved. Ask the agent to delete \
+                 files you don't need."
             ),
         });
         let fraction = match total_bytes {
@@ -2380,9 +2404,10 @@ pub struct CreditsView {
     pub spendable: String,
     /// Where `spendable` comes from: what is left of this week's allowance
     /// and the balance, in whole credits that add up to it, less what either
-    /// owes: `3,515 of this week's 5,000 subscription credits, and 0 extra.`,
-    /// `None of this week's 5,000 subscription credits, and 10,000 extra,
-    /// less 1,234 owed.` Absent while the account may spend under a credit.
+    /// owes: `3,515 of this week's 5,000 weekly credits are left, and 0 are
+    /// extra credits.`, `None of this week's 5,000 weekly credits are left,
+    /// and 10,000 are extra credits, less the 1,234 you owe.` Absent while
+    /// the account may spend under a credit.
     pub spendable_from: Option<String>,
     /// The account can spend nothing, so turns end and wakes are refused.
     pub out_of_credit: bool,
@@ -2510,19 +2535,19 @@ impl WhyOut {
     ) -> String {
         let message = match (self, takes_payment) {
             (Self::NoPlan | Self::Broken, true) =>
-                "lexe.bot needs its plan to run. Start it to go on.",
+                "lexe.bot needs a plan to run. Start the plan to go on.",
             (Self::NoPlan | Self::Broken, false) =>
-                "lexe.bot needs its plan to run.",
+                "lexe.bot needs a plan to run.",
             (Self::Lapsed, true) =>
-                "The plan has lapsed. Pay what it owes to go on.",
-            (Self::Ended, true) => "The plan has lapsed. Restart it to go on.",
-            (Self::Lapsed | Self::Ended, false) => "The plan has lapsed.",
+                "Your plan has lapsed. Pay what you owe to go on.",
+            (Self::Ended, true) =>
+                "Your plan has lapsed. Restart the plan to go on.",
+            (Self::Lapsed | Self::Ended, false) => "Your plan has lapsed.",
             (Self::UsedUp, true) =>
-                "This week's subscription credits are used up. Buy extra \
-                 credits to go on now, or wait for them to reset.",
+                "This week's credits are used up. Buy extra credits to go on \
+                 now, or wait for the weekly credits to reset.",
             (Self::UsedUp, false) =>
-                "This week's subscription credits are used up until they \
-                 reset.",
+                "This week's credits are used up until they reset.",
             (Self::BelowZero, _) => {
                 let below = credit::below_zero_words(balance_micro);
                 let ask = if takes_payment {
@@ -2532,7 +2557,7 @@ impl WhyOut {
                 };
                 return format!("Your balance is {below} below zero.{ask}");
             }
-            (Self::Unknown, _) => "Out of credit.",
+            (Self::Unknown, _) => "Your account is out of credit.",
         };
         message.to_owned()
     }
@@ -2544,7 +2569,7 @@ impl WhyOut {
 #[cfg_attr(feature = "ts", derive(TS))]
 pub struct PlanView {
     pub name: String,
-    /// While active, this week's subscription credits.
+    /// While active, this week's credits.
     pub allowance: Option<AllowanceView>,
     pub standing: PlanStanding,
 }
@@ -2852,7 +2877,7 @@ pub struct OfferView {
     pub plan_price: String,
     /// The plan's weekly allowance: `5,000 credits`.
     pub allowance: String,
-    /// The same, as the plan's: `5,000 subscription credits`.
+    /// The same, as the plan's: `5,000 weekly credits`.
     pub weekly: String,
     /// The least a top-up may be.
     pub top_up_min_cents: i64,
@@ -3232,9 +3257,9 @@ mod test {
 
         let warning = DiskWarningView {
             title: "This computer's disk is almost full".to_owned(),
-            body: "36 GB of 40 GB is used. Commands and saved files fail \
-                   once it is full. Ask the agent to delete files you \
-                   don't need."
+            body: "36 GB of 40 GB is used. Once the disk is full, commands \
+                   fail and files can't be saved. Ask the agent to delete \
+                   files you don't need."
                 .to_owned(),
         };
         assert_eq!(view(40 * GIB, 36 * GIB).warning, Some(warning));
@@ -3283,7 +3308,7 @@ mod test {
         }
         let notice = ErrorView::account_reset(Some(1_795_000_000)).message;
         let words = "This account was reset on November 18, 2026. Sign in \
-                     with its new password.";
+                     with the account's new password.";
         assert_eq!(notice, words);
     }
 

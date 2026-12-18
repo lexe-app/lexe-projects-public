@@ -230,7 +230,7 @@ impl AccountState {
             true => Ok(()),
             false => Err(ErrorView::new(
                 ErrorKind::Other,
-                "Only the cloud home keeps secrets",
+                "Only Cloud keeps secrets",
             )),
         }
     }
@@ -316,8 +316,8 @@ impl AccountState {
             SecretOutcome::Done => SecretChangeState::Done,
             SecretOutcome::Refused(refusal) => helpers::refused(refusal),
             SecretOutcome::Unknown => helpers::failed(
-                "The home answered in a way this version doesn't know. \
-                 Check the list.",
+                "This version of lexe.bot can't read Cloud's answer. Check \
+                 the list.",
             ),
         };
     }
@@ -326,7 +326,7 @@ impl AccountState {
     pub fn secret_unanswered(&mut self, home: HomeId, request: u64) {
         if let Some(change) = self.secret_awaited(home, request) {
             change.view.state = helpers::failed(
-                "The home didn't answer. Check the list, and try again.",
+                "Cloud didn't answer. Check the list, and try again.",
             );
         }
     }
@@ -349,7 +349,7 @@ impl AccountState {
             && change.view.state == SecretChangeState::Saving
         {
             change.view.state = helpers::failed(
-                "The connection to the home broke before it answered. Check \
+                "The connection to Cloud broke before Cloud answered. Check \
                  the list, and try again.",
             );
         }

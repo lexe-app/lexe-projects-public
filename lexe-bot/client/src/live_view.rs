@@ -1104,17 +1104,17 @@ impl LiveCalls {
 
 mod words {
     /// Why a view closed whose home never answered.
-    pub(super) const UNANSWERED: &str = "This computer didn't answer. Its \
-                                         lexebot may be too old to show its \
-                                         browser.";
+    pub(super) const UNANSWERED: &str = "This computer didn't answer. The \
+                                         lexebot on this computer may be too \
+                                         old to show the computer's browser.";
     /// Why a view closed whose frames failed the check.
     pub(super) const UNSHOWN: &str =
         "This computer's browser sent pictures this device can't show.";
     /// Why a call failed, or a view closed, whose answer this version
     /// doesn't know.
-    pub(super) const UNKNOWN: &str = "This computer answered in a way this \
-                                      version of lexe.bot doesn't know. \
-                                      Update it to see this.";
+    pub(super) const UNKNOWN: &str = "This version of lexe.bot can't read \
+                                      this computer's answer. Update \
+                                      lexe.bot to see the answer.";
     pub(super) const NOT_ONLINE: &str =
         "This computer isn't online, so its browser can't be reached now.";
     pub(super) const BROKE: &str =

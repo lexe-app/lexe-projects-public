@@ -210,19 +210,23 @@ impl Ctx {
         };
         let (mut poll, mut waited) = (Self::RETIRE_POLL, Duration::ZERO);
         loop {
-            let retired = self.read_account(|account| {
+            let found = self.read_account(|account| {
                 let found = account.state.model.home(&home);
-                found.is_some_and(|found| found.retired)
+                let retired = found.is_some_and(|found| found.retired);
+                (retired, found.map(|found| found.name.clone()))
             });
-            match retired {
-                Ok(true) => break,
-                Ok(false) if waited >= Self::RETIRE_WAIT => {
-                    let error = "lexe.bot hasn't taken the deletion yet. \
-                                 Check the connection and try again.";
+            match found {
+                Ok((true, _)) => break,
+                Ok((false, name)) if waited >= Self::RETIRE_WAIT => {
+                    let name = name.as_deref().unwrap_or("the computer");
+                    let error = format!(
+                        "lexe.bot couldn't remove {name}. Check your \
+                         connection and try again."
+                    );
                     let error = ErrorView::new(ErrorKind::Network, error);
                     return deletion(DeletionState::Failed { error });
                 }
-                Ok(false) => (),
+                Ok((false, _)) => (),
                 Err(_) => return,
             }
             self.platform.sleep(poll).await;
@@ -723,11 +727,19 @@ impl Ctx {
                 // The sync says so, and the home shows as it did.
                 Err(e) if e.bot_unreachable() =>
                     self.defer_rejoin(home, backoff),
-                Err(e) if !self.lock().failed_starts.contains(&home) => self
-                    .set_home_state(
-                        home,
-                        HomeState::Unreachable { error: e.view() },
-                    ),
+                Err(e) if !self.lock().failed_starts.contains(&home) => {
+                    // The server's words name its limit, so only the log
+                    // keeps them.
+                    let error = match e.bot_kind() {
+                        Some(BotErrorKind::RateLimited) => {
+                            let said = e.view().message;
+                            tracing::warn!("Home {home} refused: {said}");
+                            ErrorView::server_busy()
+                        }
+                        _ => e.view(),
+                    };
+                    self.set_home_state(home, HomeState::Unreachable { error });
+                }
                 Err(_) => (),
             }
             start_tries = None;

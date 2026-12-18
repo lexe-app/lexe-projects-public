@@ -461,16 +461,16 @@ impl Ctx {
                             == Some(BotErrorKind::SignupPending) =>
                         ErrorView::new(
                             ErrorKind::Other,
-                            "Another device is making the cloud home a new \
-                             computer. Try again in a minute.",
+                            "Another device is setting up a new computer for \
+                             Cloud. Try again in a minute.",
                         ),
                     TaskError::Api(ApiError::Refused {
                         status: Some(503),
                         ..
                     }) => ErrorView::new(
                         ErrorKind::Other,
-                        "The cloud home cannot start now: the cloud is \
-                             full or unreachable. Try again in a few minutes.",
+                        "lexe.cloud is full or can't be reached, so Cloud \
+                         can't start now. Try again in a few minutes.",
                     ),
                     e => e.view(),
                 };
@@ -748,9 +748,7 @@ impl Ctx {
             let now = self.platform.now_ms();
             match desktop.state {
                 DesktopState::ComingSoon =>
-                    return Err(TaskError::other(
-                        "No host can run the cloud home yet",
-                    )),
+                    return Err(TaskError::other("No server can run Cloud yet")),
                 _ if desktop.asleep() && woke =>
                     return Ok(match (desktop.wake_failure, booting) {
                         (Some(failure), _) => Placed::GaveUp(failure),
@@ -786,13 +784,11 @@ impl Ctx {
         };
         if unknown {
             return Err(TaskError::other(
-                "lexe.cloud says the cloud home is in a state this version \
-                 of lexe.bot doesn't know: update lexe.bot",
+                "This version of lexe.bot can't read Cloud's state from \
+                 lexe.cloud. Update lexe.bot.",
             ));
         }
-        Err(TaskError::other(
-            "The cloud home's host took too long to start",
-        ))
+        Err(TaskError::other("Cloud's server took too long to start"))
     }
 
     /// Verifies the host of `home`'s desktop `instance`, through the relay,
@@ -988,8 +984,8 @@ impl Ctx {
         let disk = Self::disk_key(key_request.data_disk_id);
         let knows_disk = self.platform.load(disk).await?.is_some();
         if knows_disk && key.data_disk == DataDiskState::Blank {
-            let error = "The cloud home's disk is missing: its host found \
-                         only a blank one";
+            let error = "Cloud's server found only a blank disk, so Cloud's \
+                         disk is missing";
             return Err(TaskError::other(error));
         }
 
@@ -1094,8 +1090,8 @@ impl Ctx {
                     }
                     TenantState::Failed { message } => {
                         let message = format!(
-                            "The cloud home failed to start. Its host said: \
-                             {message}"
+                            "Cloud failed to start, with this error from \
+                             Cloud's server: {message}"
                         );
                         let error = ErrorView::new(ErrorKind::Other, message);
                         ctx.fail_start(home, error);

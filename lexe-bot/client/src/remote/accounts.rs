@@ -438,8 +438,8 @@ impl Ctx {
             let kdf = unfinished.kdf.clone();
             let stretched = self.stretch(password, kdf).await?;
             let (seed, code) = unfinished.open(&stretched).map_err(|_| {
-                let message =
-                    "Not the password of the sign-up this device began";
+                let message = "That isn't the password you chose when you \
+                               began signing up on this device";
                 TaskError::Other(ErrorView::new(ErrorKind::BadLogin, message))
             })?;
             return Ok(SignUpAttempt {
@@ -881,7 +881,9 @@ impl Ctx {
     ) -> Result<Keys, TaskError> {
         let seed = stretched.unlock().open_seed(&sealed.sealed_seed);
         let seed = seed.map_err(|_| {
-            TaskError::other("The server's copy of the account doesn't open")
+            TaskError::other(
+                "The copy of your account on lexe.bot's server can't be opened",
+            )
         })?;
         Ok(Keys::new(seed))
     }
@@ -1307,7 +1309,11 @@ impl Ctx {
         // lexe.bot found its copy by the code, so it is at fault if the code
         // doesn't open it.
         let seed = code.derive_recovery_key().open_seed(&found.sealed_seed);
-        seed.map_err(|_| TaskError::other("lexe.bot's copy of the keys is bad"))
+        seed.map_err(|_| {
+            TaskError::other(
+                "lexe.bot's copy of your account's keys is damaged",
+            )
+        })
     }
 
     // --- Reset by email --- //
@@ -1410,11 +1416,13 @@ impl Ctx {
             (shared.lease.is_some(), shared.device.is_some())
         };
         if !held {
-            return Err(TaskError::other("It's open elsewhere"));
+            return Err(TaskError::other(
+                "lexe.bot is open in another tab or window",
+            ));
         }
         if !started {
             return Err(TaskError::other(
-                "What this device keeps can't be read",
+                "This device's saved data can't be read",
             ));
         }
         let attempt = self.prepare_reset(password).await?;

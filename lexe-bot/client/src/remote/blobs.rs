@@ -79,7 +79,7 @@ impl Ctx {
             .await?;
         let open = move || me.keys.log.open_blob(&hash, &sealed);
         self.blocking(open).await?.map_err(|e| {
-            let message = format!("The file doesn't open: {e}");
+            let message = format!("The file can't be opened: {e}");
             TaskError::Other(ErrorView::new(ErrorKind::Other, message))
         })
     }

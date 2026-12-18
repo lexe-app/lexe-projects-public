@@ -527,7 +527,7 @@ Sintra is a day trip.
         assert_eq!((summary.pending, summary.held), (false, false));
         assert_eq!((view.pending, view.held), (false, false));
         let refused = log.state.export(&chat().to_string()).unwrap_err();
-        assert_eq!(refused.message, "No such chat");
+        assert_eq!(refused.message, "That chat doesn't exist");
 
         log.made(re, "Trip");
         assert!(log.state.chat_summaries().pop().unwrap().held);

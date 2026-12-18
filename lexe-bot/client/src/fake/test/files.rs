@@ -300,7 +300,7 @@ async fn a_machine_home_shows_its_shares() {
     let refused = |result: Result<(), ErrorView>| result.unwrap_err().message;
     let made = client.make_folder(home.clone(), path("~/Documents/new"));
     let read_only = "This computer shares this folder to read only, so \
-                     nothing in it can be changed from here.";
+                     nothing in the folder can be changed from here.";
     assert_eq!(refused(made.await), read_only);
     let made = client.make_folder(home.clone(), path("new"));
     let top = "The list of shared folders can't be changed from here.";
@@ -479,7 +479,8 @@ async fn the_cloud_home_has_a_trash() {
 
     // Deleted for good, one, then all.
     let gone = client.delete_trash(home.clone(), path("summary.md")).await;
-    assert_eq!(gone.unwrap_err().message, "This isn't in the Trash.");
+    let why = "This file or folder isn't in the Trash.";
+    assert_eq!(gone.unwrap_err().message, why);
     client
         .delete_trash(home.clone(), path("ideas.md"))
         .await

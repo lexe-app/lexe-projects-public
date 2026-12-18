@@ -168,8 +168,8 @@ impl Ctx {
             FlowState::Rejected => ConnectState::Rejected { why: flow.detail },
             FlowState::Expired => ConnectState::Expired,
             FlowState::Unknown => {
-                let error = "The request to connect a wallet is in a state \
-                             this version doesn't know.";
+                let error = "This version of lexe.bot can't read the state of \
+                             the request to connect a wallet.";
                 let error = ErrorView::new(ErrorKind::Other, error);
                 ConnectState::Failed { error }
             }

@@ -77,7 +77,10 @@ const MAX_FOLDER_ENTRIES: usize = 10 * MAX_FILE_ENTRIES;
 
 /// What a UI says of how long a home's Trash keeps what is in it.
 pub fn trash_note() -> String {
-    format!("Deleted for good after {TRASH_DAYS} days.")
+    format!(
+        "Files and folders in the Trash are deleted for good after \
+         {TRASH_DAYS} days."
+    )
 }
 
 // --- Views --- //
@@ -1725,11 +1728,13 @@ mod helpers {
     use super::*;
 
     /// Why a request failed that its home never answered.
-    pub(super) const UNANSWERED: &str = "This computer didn't answer. Its lexebot may be too old to show \
-         files.";
+    pub(super) const UNANSWERED: &str = "This computer didn't answer. The \
+                                         lexebot on this computer may be too \
+                                         old to show files.";
     /// Why a request failed whose answer this version doesn't know.
-    pub(super) const UNKNOWN: &str = "This computer answered in a way this version of lexe.bot doesn't \
-         know. Update it to see this.";
+    pub(super) const UNKNOWN: &str = "This version of lexe.bot can't read \
+                                      this computer's answer. Update \
+                                      lexe.bot to see the answer.";
 
     /// Why a call to the Trash of a home without one fails.
     pub(super) const NO_TRASH: &str = "This computer has no Trash.";

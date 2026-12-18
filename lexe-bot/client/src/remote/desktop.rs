@@ -47,7 +47,8 @@ impl Ctx {
             return Err(DesktopFailure::Asleep);
         };
         let Some(placement) = desktop.placement.filter(|p| p.host_ready) else {
-            let why = "The desktop's host isn't up yet. Try again.".to_owned();
+            let why =
+                "The desktop's server isn't running yet. Try again.".to_owned();
             return Err(DesktopFailure::Failed { why });
         };
 

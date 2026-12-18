@@ -148,8 +148,10 @@ impl Ctx {
     /// Where the device keeps the replica's [`Stamp`].
     const REPLICA: &str = "replica";
     /// Why a log is refused that doesn't hold what the device read.
-    const SHORTER: &str = "The server's log is shorter than this device's copy";
-    const DIFFERS: &str = "The server's log differs from this device's copy";
+    const SHORTER: &str = "lexe.bot's server has an older copy of your chats \
+                           than this device has";
+    const DIFFERS: &str = "lexe.bot's server has a different copy of your \
+                           chats than this device has";
 
     /// The unlocked account with its replica read, and the outbox the device
     /// kept.
@@ -164,7 +166,8 @@ impl Ctx {
             account.state.model.adopt(epoch);
         }
         if let Err(e) = self.load_outbox(log_key, &mut account.state).await {
-            let message = format!("Lost what this device hadn't sent: {e}");
+            let message =
+                format!("This device lost the changes it hadn't sent yet: {e}");
             let error = ErrorView::new(ErrorKind::Other, message);
             account.state.once.push(Update::Error { error });
         }
@@ -649,8 +652,8 @@ impl Ctx {
                                 entries.push(entry),
                             LiveMessage::Entry(_) =>
                                 return Err(TaskError::other(
-                                    "The live log sent an entry before its \
-                                     epoch",
+                                    "lexe.bot's server sent a change out of \
+                                     order",
                                 )),
                             LiveMessage::Keepalive | LiveMessage::Unknown => (),
                         }
@@ -710,7 +713,7 @@ impl Ctx {
         for entry in &entries {
             if entry.seq != seq + 1 {
                 return Err(TaskError::other(
-                    "The server sent the log out of order",
+                    "lexe.bot's server sent your chats out of order",
                 ));
             }
             seq = entry.seq;
@@ -855,8 +858,10 @@ impl Ctx {
         let unsigned = self.read_account(|account| account.state.unsigned);
         let unsigned = unsigned.ok()?;
         (unsigned > Self::MAX_UNSIGNED).then(|| {
-            let error =
-                format!("The log holds {unsigned} records that nobody signed");
+            let error = format!(
+                "lexe.bot's server has {unsigned} changes to your chats \
+                     that your account didn't sign"
+            );
             helpers::refused(&error)
         })
     }
@@ -868,8 +873,10 @@ impl Ctx {
         let bytes = self.read_account(|account| account.state.replica_bytes);
         let max = self.config.max_replica_bytes;
         (bytes.ok()?.saturating_add(more) > max).then(|| {
-            let error =
-                format!("This device's copy of the log would pass {max} bytes");
+            let error = format!(
+                "Your chats would take more than {max} bytes on this \
+                     device"
+            );
             helpers::refused(&error)
         })
     }
@@ -1068,8 +1075,11 @@ mod helpers {
             SocketMessage::Close { .. } => None,
         });
         json.map(|json| {
-            LiveMessage::read(json)
-                .map_err(|e| TaskError::other(&format!("A bad log entry: {e}")))
+            LiveMessage::read(json).map_err(|e| {
+                let message =
+                    format!("lexe.bot's server sent a damaged change: {e}");
+                TaskError::other(&message)
+            })
         })
         .collect()
     }
@@ -1101,7 +1111,7 @@ mod helpers {
     }
 
     pub(super) fn refused(message: &str) -> ErrorView {
-        let message = format!("{message}, so it is no longer synced");
+        let message = format!("{message}.");
         ErrorView::new(ErrorKind::Other, message)
     }
 }

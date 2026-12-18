@@ -684,9 +684,9 @@ pub(crate) fn describe(body: &Body) -> String {
                 let title = helpers::pending_title(text, attachments);
                 return format!("“{title}”");
             }
-            Request::SetHead { .. } => "the rewind",
+            Request::SetHead { .. } => "going back",
             Request::Regenerate { .. } => "the new answer",
-            Request::Fork { .. } => "the fork",
+            Request::Fork { .. } => "the new chat",
             Request::Rename { .. } => "the new title",
             Request::SetModel { .. } => "the chat's model",
             Request::Approve { .. } => "the approval",
@@ -699,7 +699,7 @@ pub(crate) fn describe(body: &Body) -> String {
         Body::Settings(_) => "the settings",
         Body::About(_) => "your name and time zone",
         Body::Home(_) => "the home",
-        _ => "the record",
+        _ => "the change",
     };
     what.to_owned()
 }
@@ -1033,7 +1033,8 @@ impl AccountState {
             }
             if let Some(rejection) = rejection {
                 let what = describe(&mine.record.body);
-                let message = format!("Not done: {what}: {rejection}");
+                let message =
+                    format!("lexe.bot's server refused {what}. {rejection}");
                 let error = ErrorView::new(ErrorKind::Other, message);
                 self.once.extend(unsent(mine.record.body));
                 self.once.push(Update::Error { error });
@@ -1067,8 +1068,8 @@ impl AccountState {
         if copy || earlier {
             return Ok(());
         }
-        let message = "This device's records came out of order, or another \
-                       device shares its id";
+        let message = "This device's changes reached lexe.bot's server out \
+                       of order, or another device uses this device's ID";
         Err(ErrorView::new(ErrorKind::Other, message))
     }
 
@@ -1690,7 +1691,8 @@ impl AccountState {
         keys: &Keys,
     ) -> Result<Record, ErrorView> {
         let Some(epoch) = self.model.epoch() else {
-            let message = "Not sent: this device hasn't read the log yet";
+            let message =
+                "Not sent, because this device hasn't loaded your chats yet";
             return Err(ErrorView::new(ErrorKind::Other, message));
         };
         // While the replica is rebuilt, the model may not have this
@@ -1700,8 +1702,8 @@ impl AccountState {
             (Some(last), _) => last.record.n + 1,
             (None, Some((n, _))) => self.model.next_n(&self.device).max(n + 1),
             (None, None) if self.mark.is_some() => {
-                let message = "Not sent: this device is reading the log \
-                               again, and can't yet number its records";
+                let message =
+                    "Not sent, because this device is loading your chats again";
                 return Err(ErrorView::new(ErrorKind::Other, message));
             }
             (None, None) => self.model.next_n(&self.device),
@@ -1790,7 +1792,7 @@ impl AccountState {
     ) -> Result<Record, ErrorView> {
         let first = self.outbox.first_mut();
         let Some(mine) = first.filter(|mine| mine.purges()) else {
-            let message = "Not sent: there is no purge to replace";
+            let message = "Not sent, because no deletion waits to be replaced";
             return Err(ErrorView::new(ErrorKind::Other, message));
         };
         let old = &mine.record;
@@ -1849,7 +1851,8 @@ impl AccountState {
         if text.len() > Self::MAX_MESSAGE_UNITS
             && units() > Self::MAX_MESSAGE_UNITS
         {
-            let message = "Too long to send: attach it as a file";
+            let message =
+                "This message is too long to send. Attach the text as a file.";
             return Err(ErrorView::new(ErrorKind::Other, message));
         }
         Ok(())
@@ -1976,7 +1979,7 @@ impl AccountState {
     /// it halted, in the halt's words.
     pub fn refuse_halted(&self, home: &HomeId) -> Result<(), ErrorView> {
         match self.halts.get(home) {
-            Some(why) => Err(ErrorView::halted(&HaltView::new(why))),
+            Some(why) => Err(ErrorView::halted(&self.halt_view(home, why))),
             None => Ok(()),
         }
     }
@@ -2190,9 +2193,9 @@ impl AccountState {
     /// `chat`, if the log has it.
     pub fn held_chat(&self, chat: &str) -> Result<&Chat, ErrorView> {
         let id = helpers::parse_id::<ChatId>(chat)?;
-        self.model
-            .chat(&id)
-            .ok_or_else(|| ErrorView::new(ErrorKind::Other, "No such chat"))
+        self.model.chat(&id).ok_or_else(|| {
+            ErrorView::new(ErrorKind::Other, "That chat doesn't exist")
+        })
     }
 
     /// `chat`, if it exists or is asked for, and its home.
@@ -2203,7 +2206,10 @@ impl AccountState {
         let id = helpers::parse_id::<ChatId>(chat)?;
         match self.chat_home(&id) {
             Some(home) => Ok((id, home)),
-            None => Err(ErrorView::new(ErrorKind::Other, "No such chat")),
+            None => {
+                let message = "That chat doesn't exist";
+                Err(ErrorView::new(ErrorKind::Other, message))
+            }
         }
     }
 
@@ -2222,8 +2228,9 @@ impl AccountState {
         });
         let routine = asked.last().or_else(|| self.model.routine(&id));
         let routine = routine.filter(|routine| !routine.deleted).cloned();
-        routine
-            .ok_or_else(|| ErrorView::new(ErrorKind::Other, "No such routine"))
+        routine.ok_or_else(|| {
+            ErrorView::new(ErrorKind::Other, "That routine doesn't exist")
+        })
     }
 
     /// Starts deleting machine home `home`, whose name the user typed as
@@ -2239,11 +2246,10 @@ impl AccountState {
         let found = self.model.home(&id);
         let found = found
             .filter(|found| !found.retired || self.deletions.contains_key(&id));
-        let found = found.ok_or_else(|| refuse("No such home"))?;
+        let found = found.ok_or_else(|| refuse("That home doesn't exist"))?;
         if *found.home_kind != LogHomeKind::Machine {
             return Err(refuse(
-                "The cloud home can't be deleted: it stays with the \
-                 account's desktop",
+                "Cloud comes with your account, so Cloud can't be removed",
             ));
         }
         if name.trim() != found.name {
@@ -2264,7 +2270,10 @@ impl AccountState {
         let id = helpers::parse_id::<HomeId>(home)?;
         match self.home(&id) {
             Some(home) if !home.retired => Ok(id),
-            _ => Err(ErrorView::new(ErrorKind::Other, "No such home")),
+            _ => {
+                let message = "That home doesn't exist";
+                Err(ErrorView::new(ErrorKind::Other, message))
+            }
         }
     }
 
@@ -2279,23 +2288,29 @@ impl AccountState {
         match self.model.connection(&id) {
             Some(c) if c.home == home && !c.state.is_disconnected() =>
                 Ok((home, id)),
-            _ => Err(ErrorView::new(ErrorKind::Other, "No such connection")),
+            _ => Err(ErrorView::new(
+                ErrorKind::Other,
+                "That connection doesn't exist",
+            )),
         }
     }
 
     pub fn node(&self, node: &str) -> Result<&Node, ErrorView> {
         let id = helpers::parse_id::<NodeId>(node)?;
         let entry = self.model.node(&id);
-        entry
-            .map(|entry| &entry.node)
-            .ok_or_else(|| ErrorView::new(ErrorKind::Other, "No such message"))
+        entry.map(|entry| &entry.node).ok_or_else(|| {
+            ErrorView::new(ErrorKind::Other, "That message doesn't exist")
+        })
     }
 
     pub fn user_node(&self, node: &str) -> Result<&Node, ErrorView> {
         let node = self.node(node)?;
         match node.payload {
             Payload::User { .. } => Ok(node),
-            _ => Err(ErrorView::new(ErrorKind::Other, "Not a user's message")),
+            _ => Err(ErrorView::new(
+                ErrorKind::Other,
+                "That isn't one of your messages",
+            )),
         }
     }
 
@@ -2308,7 +2323,7 @@ impl AccountState {
     ) -> Result<ReportRequest, ErrorView> {
         let Payload::Assistant { text, model, .. } = &self.node(node)?.payload
         else {
-            return Err(ErrorView::new(ErrorKind::Other, "Not a reply"));
+            return Err(ErrorView::new(ErrorKind::Other, "That isn't a reply"));
         };
         let len = text.floor_char_boundary(ReportRequest::MAX_REPLY_LEN);
         Ok(ReportRequest {
@@ -2426,7 +2441,7 @@ impl AccountState {
                     attachments,
                     ..
                 } => (chat, helpers::pending_title(text, attachments)),
-                Request::Fork { chat, .. } => (chat, "Fork".to_owned()),
+                Request::Fork { chat, .. } => (chat, "New chat".to_owned()),
                 _ => return None,
             };
             if self.model.chat(chat).is_some() || !shown(chat) {
@@ -2495,7 +2510,7 @@ impl AccountState {
                     Some((title, model.clone()))
                 }
                 Request::Fork { chat, .. } if *chat == id =>
-                    Some(("Fork".to_owned(), None)),
+                    Some(("New chat".to_owned(), None)),
                 _ => None,
             })?;
         Some(ChatView {
@@ -2639,7 +2654,9 @@ impl AccountState {
         if text.len() > MAX_MEMORY_LEN {
             let len = credit::helpers::grouped(text.len() as u64);
             let max = credit::helpers::grouped(MAX_MEMORY_LEN as u64);
-            let message = format!("Too long: {len} of {max} bytes");
+            let message = format!(
+                "Memory holds at most {max} bytes, and this text has {len}"
+            );
             return Err(ErrorView::new(ErrorKind::Other, message));
         }
         let rest = self.memory(&home).map(|(memory, ..)| memory.rest.clone());
@@ -2682,8 +2699,10 @@ impl AccountState {
                     name.as_deref().map_or(0, |name| name.chars().count());
                 let max = About::MAX_NAME_CHARS;
                 if len > max {
-                    let message =
-                        format!("Too long: {len} of {max} characters");
+                    let message = format!(
+                        "A name has at most {max} characters, and this name \
+                         has {len}"
+                    );
                     return Err(ErrorView::new(ErrorKind::Other, message));
                 }
                 About { name, ..latest }
@@ -2691,7 +2710,7 @@ impl AccountState {
             AboutField::Tz { tz } => {
                 let about = About { tz, ..latest };
                 if about.tz.is_some() && about.zone().is_none() {
-                    let message = "Not a time zone";
+                    let message = "That isn't a time zone";
                     return Err(ErrorView::new(ErrorKind::Other, message));
                 }
                 about
@@ -3127,7 +3146,12 @@ impl AccountState {
     /// The user's tap to add the computer that asks, as an effect that
     /// replies to it.
     pub fn approve_attach(&mut self) -> Result<Vec<Effect>, ErrorView> {
-        let no_one = || ErrorView::new(ErrorKind::Other, "No computer asks");
+        let no_one = || {
+            ErrorView::new(
+                ErrorKind::Other,
+                "No computer is asking to be added",
+            )
+        };
         let attaching = self.attaching.as_mut().ok_or_else(no_one)?;
         let is_asking = |held: &mut Held| matches!(held, Held::Asking(_));
         let Some(Held::Asking(asking)) = attaching.held.take_if(is_asking)
@@ -3193,8 +3217,8 @@ impl AccountState {
         self.credits_refusal(|credits| match credits.paid_for() {
             true => credits.pay_with_refusal(by, false),
             false => Some(
-                "What pays for the plan can change only while it is paid \
-                 for."
+                "The plan's payment method can change only while the plan \
+                 is paid for."
                     .to_owned(),
             ),
         })
@@ -3227,8 +3251,8 @@ impl AccountState {
     ) -> Option<ErrorView> {
         let message = match &self.credits {
             Some(credits) => refusal(credits)?,
-            None =>
-                "The account isn't read yet. Try again in a moment.".to_owned(),
+            None => "Your account hasn't loaded yet. Try again in a moment."
+                .to_owned(),
         };
         Some(ErrorView::new(ErrorKind::Other, message))
     }
@@ -3569,6 +3593,17 @@ impl AccountState {
             .collect()
     }
 
+    /// The view of `home` halted for `why`, by the home's name and kind.
+    fn halt_view(&self, home: &HomeId, why: &str) -> HaltView {
+        let found = self.home(home);
+        let name = found.map_or("This home", |found| found.name.as_str());
+        let kind = match found.map(|found| *found.home_kind) {
+            Some(LogHomeKind::Machine) => HomeKind::Machine,
+            _ => HomeKind::Cloud,
+        };
+        HaltView::new(why, name, kind)
+    }
+
     /// How `home`, of `kind`, shows: as it last showed while unheard, else
     /// as its state stands, halted, starting over, or with no computer.
     fn home_state(&self, home: &HomeId, kind: HomeKind) -> HomeState {
@@ -3581,7 +3616,7 @@ impl AccountState {
                 if self.starting_over.contains_key(home) =>
                 HomeState::Connecting,
             (Some(HomeState::Online { .. }), Some(why)) => HomeState::Halted {
-                halt: HaltView::new(why),
+                halt: self.halt_view(home, why),
             },
             (Some(HomeState::Failed { error }), _)
                 if error.kind == ErrorKind::NoCredit =>
@@ -3987,13 +4022,14 @@ impl Credits {
         let (methods, way) = match extra {
             true => (
                 &self.offer.topup_methods,
-                "Extra credits can't be paid for that way now.",
+                "Extra credits can't be paid for with this payment method \
+                 now.",
             ),
             false if by == PayWith::Invoice =>
                 return Some("The plan can't be paid by invoice.".to_owned()),
             false => (
                 &self.offer.plan_methods,
-                "The plan can't be paid that way now.",
+                "The plan can't be paid with this payment method now.",
             ),
         };
         let (method, wallet) = by.wire();
@@ -4098,18 +4134,19 @@ impl Credits {
 
         let mut from = match left >= 0 {
             true => format!(
-                "{} of this week's {week} subscription credits",
+                "{} of this week's {week} weekly credits are left",
                 count(left)
             ),
-            false => format!("None of this week's {week} subscription credits"),
+            false =>
+                format!("None of this week's {week} weekly credits are left"),
         };
         if balance >= 0 {
-            from += &format!(", and {} extra", count(balance));
+            from += &format!(", and {} are extra credits", count(balance));
         }
         // Each of the two below zero is owed, and the sum still adds up.
         let owed = left.min(0) + balance.min(0);
         if owed < 0 {
-            from += &format!(", less {} owed", count(owed));
+            from += &format!(", less the {} you owe", count(owed));
         }
         from.push('.');
         Some(from)
@@ -4135,7 +4172,10 @@ mod helpers {
     ) -> Result<Vec<u8>, ErrorView> {
         keys.log
             .seal_record(&mut SysRng::new(), &keys.account, record)
-            .map_err(|_| ErrorView::new(ErrorKind::Other, "Too long to send"))
+            .map_err(|_| {
+                let message = "This message is too long to send.";
+                ErrorView::new(ErrorKind::Other, message)
+            })
     }
 
     /// The tools that run programs, which `lexebot` has ask for approval every
@@ -4381,7 +4421,7 @@ mod helpers {
         OfferView {
             plan_price: credit::dollars(offer.plan_cents),
             allowance: credit::words(offer.allowance_micro),
-            weekly: format!("{weekly} subscription credits"),
+            weekly: format!("{weekly} weekly credits"),
             top_up_min_cents: offer.topup_min_cents,
             top_up_min: credit::dollars(offer.topup_min_cents),
             top_up_default_cents: offer.topup_default_cents,
@@ -4412,7 +4452,9 @@ mod helpers {
                             sats,
                             expires_at,
                         },
-                    _ => error("The server gave no invoice to pay."),
+                    _ => error(
+                        "lexe.bot's server didn't send an invoice to pay.",
+                    ),
                 },
             api::PaymentState::Pending =>
                 match (&payment.checkout_url, payment.expires_at) {
@@ -4420,7 +4462,11 @@ mod helpers {
                         url: url.clone(),
                         expires_at,
                     },
-                    _ => error("The server gave no page to pay on."),
+                    _ => {
+                        let why = "lexe.bot's server didn't send a page to pay \
+                                   on.";
+                        error(why)
+                    }
                 },
             api::PaymentState::Paid => PaymentState::Paid {
                 paid_until: payment.period.map(|period| period.to),
@@ -4437,8 +4483,9 @@ mod helpers {
                 },
             },
             api::PaymentState::Expired => PaymentState::Expired,
-            api::PaymentState::Unknown =>
-                error("The payment is in a state this version doesn't know."),
+            api::PaymentState::Unknown => error(
+                "This version of lexe.bot can't read the payment's state.",
+            ),
         }
     }
 
@@ -4446,9 +4493,10 @@ mod helpers {
     /// confirming.
     pub(super) fn deletion_warning(name: &str) -> String {
         format!(
-            "{name} leaves your account for good: its agent stops and won't \
-             start again, and its key is revoked. Its chats stay, to read, \
-             but take no new messages. Nothing on that machine is deleted."
+            "{name} leaves your account for good, and the agent on {name} \
+             stops and can't start again. You can still read {name}'s chats, \
+             but you can't send new messages in those chats. Nothing on \
+             {name} is deleted."
         )
     }
 
@@ -4574,7 +4622,7 @@ mod helpers {
     }
 
     pub(super) fn parse_id<T: FromStr>(id: &str) -> Result<T, ErrorView> {
-        let message = format!("Malformed id: {id}");
+        let message = format!("{id} isn't a valid ID");
         id.parse()
             .map_err(|_| ErrorView::new(ErrorKind::Other, message))
     }
@@ -4691,7 +4739,7 @@ mod test {
         };
         state.set_home_state(cloud, online);
         assert_eq!(can(&state, cloud), None);
-        let why = "This home's connections don't open";
+        let why = "Cloud couldn't open your connected accounts";
         let unopened = ConnectionsState::Unavailable {
             why: why.to_owned(),
         };
@@ -4848,14 +4896,14 @@ mod test {
         plan.due = Some(due(plan.paid_until, None));
         let view = paused.view(true);
         assert_eq!(view.why_out, Some(WhyOut::Lapsed));
-        let message = "The plan has lapsed. Pay what it owes to go on.";
+        let message = "Your plan has lapsed. Pay what you owe to go on.";
         assert_eq!(view.why_out_message.as_deref(), Some(message));
         let view = account(lapsed, 0, -420).view(true);
-        let message = "The plan has lapsed. Restart it to go on.";
+        let message = "Your plan has lapsed. Restart the plan to go on.";
         assert_eq!(view.why_out_message.as_deref(), Some(message));
         let view = account(active, 0, 0).view(true);
-        let message = "This week's subscription credits are used up. Buy \
-                       extra credits to go on now, or wait for them to reset.";
+        let message = "This week's credits are used up. Buy extra credits to \
+                       go on now, or wait for the weekly credits to reset.";
         assert_eq!(view.why_out_message.as_deref(), Some(message));
 
         // 15,000 below zero, and after the least top-up, 10,000.
@@ -4940,31 +4988,30 @@ mod test {
                 None,
                 0,
                 0,
-                "lexe.bot needs its plan to run. Start it to go on.",
-                "lexe.bot needs its plan to run.",
+                "lexe.bot needs a plan to run. Start the plan to go on.",
+                "lexe.bot needs a plan to run.",
             ),
             (
                 broken,
                 0,
                 0,
-                "lexe.bot needs its plan to run. Start it to go on.",
-                "lexe.bot needs its plan to run.",
+                "lexe.bot needs a plan to run. Start the plan to go on.",
+                "lexe.bot needs a plan to run.",
             ),
             (
                 lapsed,
                 0,
                 0,
-                "The plan has lapsed. Restart it to go on.",
-                "The plan has lapsed.",
+                "Your plan has lapsed. Restart the plan to go on.",
+                "Your plan has lapsed.",
             ),
             (
                 active,
                 5_000,
                 0,
-                "This week's subscription credits are used up. Buy extra \
-                 credits to go on now, or wait for them to reset.",
-                "This week's subscription credits are used up until they \
-                 reset.",
+                "This week's credits are used up. Buy extra credits to go on \
+                 now, or wait for the weekly credits to reset.",
+                "This week's credits are used up until they reset.",
             ),
             (
                 active,
@@ -4974,7 +5021,13 @@ mod test {
                  go on.",
                 "Your balance is 420 credits below zero.",
             ),
-            (unknown, 0, 0, "Out of credit.", "Out of credit."),
+            (
+                unknown,
+                0,
+                0,
+                "Your account is out of credit.",
+                "Your account is out of credit.",
+            ),
         ];
         for (plan, used, balance, asking, stating) in cases {
             state.credits =
@@ -5112,8 +5165,8 @@ mod test {
                 0,
                 "5,000 credits",
                 Some(
-                    "5,000 of this week's 5,000 subscription credits, and 0 \
-                     extra.",
+                    "5,000 of this week's 5,000 weekly credits are left, and 0 \
+                    are extra credits.",
                 ),
                 Some(("5,000", None)),
             ),
@@ -5123,8 +5176,8 @@ mod test {
                 0,
                 "3,515 credits",
                 Some(
-                    "3,515 of this week's 5,000 subscription credits, and 0 \
-                     extra.",
+                    "3,515 of this week's 5,000 weekly credits are left, and 0 \
+                    are extra credits.",
                 ),
                 Some(("3,515", None)),
             ),
@@ -5142,8 +5195,8 @@ mod test {
                 12_345_678,
                 "15,861 credits",
                 Some(
-                    "3,516 of this week's 5,000 subscription credits, and \
-                     12,345 extra.",
+                    "3,516 of this week's 5,000 weekly credits are left, and \
+                    12,345 are extra credits.",
                 ),
                 Some(("3,516", None)),
             ),
@@ -5153,8 +5206,8 @@ mod test {
                 2_000_500,
                 "2,000 credits",
                 Some(
-                    "0 of this week's 5,000 subscription credits, and 2,000 \
-                     extra.",
+                    "0 of this week's 5,000 weekly credits are left, and 2,000 \
+                    are extra credits.",
                 ),
                 Some(("0", None)),
             ),
@@ -5165,8 +5218,8 @@ mod test {
                 10_000_000,
                 "7,999 credits",
                 Some(
-                    "None of this week's 5,000 subscription credits, and \
-                     10,000 extra, less 2,001 owed.",
+                    "None of this week's 5,000 weekly credits are left, and \
+                    10,000 are extra credits, less the 2,001 you owe.",
                 ),
                 Some(("0", Some("2,001 credits"))),
             ),
@@ -5176,8 +5229,8 @@ mod test {
                 -1_000_000,
                 "2,000 credits",
                 Some(
-                    "3,000 of this week's 5,000 subscription credits, less \
-                     1,000 owed.",
+                    "3,000 of this week's 5,000 weekly credits are left, less \
+                    the 1,000 you owe.",
                 ),
                 Some(("3,000", None)),
             ),
@@ -5231,7 +5284,8 @@ mod test {
             let parts = from.trim_end_matches('.').split(", ");
             let sum = parts.fold(0, |sum, part| match part.split_once(' ') {
                 Some(("and", added)) => sum + number(added),
-                Some(("less", owed)) => sum - number(owed),
+                Some(("less", owed)) =>
+                    sum - number(owed.trim_start_matches("the ")),
                 _ => sum + number(part),
             });
             let spendable =
@@ -5493,11 +5547,11 @@ mod test {
         }
     }
 
-    /// The offer's weekly subscription credits, in words.
+    /// The offer's weekly credits, in words.
     #[test]
     fn says_the_weekly_credits() {
         let view = credits(0).view(true);
-        assert_eq!(view.offer.weekly, "5,000 subscription credits");
+        assert_eq!(view.offer.weekly, "5,000 weekly credits");
     }
 
     /// Each intent that pays, or changes what pays, is refused before the
@@ -5513,7 +5567,8 @@ mod test {
         let mut state =
             AccountState::new(device, Model::new(*account.public_key(), 0));
         let words = |error: Option<ErrorView>| error.map(|e| e.message);
-        let unread = Some("The account isn't read yet. Try again in a moment.");
+        let unread =
+            Some("Your account hasn't loaded yet. Try again in a moment.");
         let card = PayWith::Card;
         assert_eq!(words(state.pay_plan_refusal(card)).as_deref(), unread);
         assert_eq!(words(state.retry_plan_refusal()).as_deref(), unread);
@@ -5567,7 +5622,10 @@ mod test {
             (state.buy_credits_refusal(2_500, card), None),
             (
                 state.buy_credits_refusal(2_500, lexe),
-                Some("Extra credits can't be paid for that way now."),
+                Some(
+                    "Extra credits can't be paid for with this payment \
+                     method now.",
+                ),
             ),
             (
                 state.buy_credits_refusal(900, card),
@@ -5587,14 +5645,14 @@ mod test {
             (state.pay_plan_refusal(card), None),
             (
                 state.pay_plan_refusal(lexe),
-                Some("The plan can't be paid that way now."),
+                Some("The plan can't be paid with this payment method now."),
             ),
             (state.retry_plan_refusal(), None),
             (
                 state.plan_method_refusal(card),
                 Some(
-                    "What pays for the plan can change only while it is \
-                     paid for.",
+                    "The plan's payment method can change only while the \
+                     plan is paid for.",
                 ),
             ),
         ];

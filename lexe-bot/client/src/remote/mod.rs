@@ -746,8 +746,10 @@ impl Ctx {
                 }
             }
         }
-        let error =
-            ErrorView::new(ErrorKind::Other, "It's still open elsewhere");
+        let error = ErrorView::new(
+            ErrorKind::Other,
+            "lexe.bot is still open in another tab or window",
+        );
         let error = Some(error);
         self.set_session(Session::OpenElsewhere { error });
     }
@@ -1217,7 +1219,7 @@ impl Ctx {
                         .map(String::as_str)
                         .or_else(|| panic.downcast_ref::<&str>().copied())
                         .unwrap_or("a bug");
-                    let message = format!("The client failed: {message}");
+                    let message = format!("lexe.bot failed: {message}");
                     let error = ErrorView::new(ErrorKind::Other, message);
                     let unreadable = false;
                     ctx.set_session(Session::Failed { error, unreadable });
@@ -1425,7 +1427,8 @@ impl Ctx {
             let _ = tx.send(work());
         });
         self.platform.run_blocking(work).await;
-        rx.await.map_err(|_| TaskError::other("The work failed"))
+        rx.await
+            .map_err(|_| TaskError::other("A task on this device failed"))
     }
 
     // --- Tokens --- //
@@ -1602,7 +1605,8 @@ impl Gone {
 impl Outdated {
     /// What a client says when the account's log is of another epoch than
     /// its replica's, as a later release reset the account's data.
-    const RESET: &str = "This account was reset by a newer version of lexe.bot: update to go on";
+    const RESET: &str = "A newer version of lexe.bot reset this account, so \
+                         update lexe.bot to go on";
 
     fn tell(&self, message: &str) {
         let shared = self.0.lock().unwrap_or_else(|e| e.into_inner());

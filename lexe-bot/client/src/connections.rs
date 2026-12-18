@@ -499,8 +499,9 @@ pub(crate) mod helpers {
             ConnectOutcome::Connected { .. } => ConnectState::Connected,
             ConnectOutcome::Failed { why } => failed(&why),
             ConnectOutcome::Expired => ConnectState::Expired,
-            ConnectOutcome::Unknown =>
-                failed("The flow ended in a way this version doesn't know"),
+            ConnectOutcome::Unknown => failed(
+                "This version of lexe.bot can't read how the connection ended",
+            ),
         }
     }
 

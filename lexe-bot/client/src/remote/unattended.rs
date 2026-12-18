@@ -347,7 +347,7 @@ impl Ctx {
         let state = self.leave(&token, &attested, Some(&deposit)).await?;
         drop(deposit);
         let state = state.ok_or_else(|| {
-            TaskError::other("lexe.cloud's key host holds no deposit")
+            TaskError::other("lexe.cloud's key server doesn't hold Cloud's key")
         })?;
         let held = HeldDeposit {
             instance_id: state.instance_id,
@@ -454,7 +454,7 @@ mod helpers {
         e: impl std::fmt::Display,
     ) -> TaskError {
         TaskError::other(&format!(
-            "lexe.cloud's key host failed a check of {what}: {e}"
+            "lexe.cloud's key server failed a check of {what}: {e}"
         ))
     }
 }

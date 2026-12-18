@@ -109,8 +109,8 @@ async fn asks_once_open_and_fails_unanswered() {
 
     let path = "notes/a.md".to_owned();
     client.dispatch(Intent::ReadFile { home, path });
-    let why = "This computer didn't answer. Its lexebot may be too old to \
-               show files."
+    let why = "This computer didn't answer. The lexebot on this computer \
+               may be too old to show files."
         .to_owned();
     let failed = Some(FileState::Failed { why });
     watch
@@ -711,7 +711,7 @@ impl Disk {
                         TrashRestoredOutcome::Done { path }
                     }
                     None => TrashRestoredOutcome::Failed {
-                        why: failed("This isn't in the Trash."),
+                        why: failed("This file or folder isn't in the Trash."),
                     },
                 };
                 ToClient::TrashRestored { request, outcome }
@@ -721,7 +721,8 @@ impl Disk {
                 self.trash
                     .retain(|(e, _)| id.as_ref().is_some_and(|id| *id != e.id));
                 let result = match (id, self.trash.len() < before) {
-                    (Some(_), false) => Err(failed("This isn't in the Trash.")),
+                    (Some(_), false) =>
+                        Err(failed("This file or folder isn't in the Trash.")),
                     _ => Ok(()),
                 };
                 ToClient::FileChanged {
@@ -1019,7 +1020,10 @@ async fn moves_files_to_the_trash_and_back() {
     let back = client.restore_trash(home.clone(), path("plan.md")).await;
     assert_eq!(back.unwrap(), "notes/plan.md");
     let back = client.restore_trash(home.clone(), path("plan.md")).await;
-    assert_eq!(back.unwrap_err().message, "This isn't in the Trash.");
+    assert_eq!(
+        back.unwrap_err().message,
+        "This file or folder isn't in the Trash."
+    );
     assert!(disk.lock().unwrap().files.contains_key("notes/plan.md"));
     client
         .trash_file(home.clone(), path("notes/plan.md"))

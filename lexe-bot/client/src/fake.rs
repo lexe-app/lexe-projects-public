@@ -484,7 +484,7 @@ pub enum Scenario {
     /// extra credits; a Visa ending in 4242 picked for nothing; and 12,345
     /// extra credits.
     Methods,
-    /// As [`Scenario::Methods`], with this week's subscription credits used
+    /// As [`Scenario::Methods`], with this week's credits used
     /// up and 8,765 extra credits.
     PlanExtraInUse,
     /// As [`Scenario::Methods`], with the plan's renewal off, and the
@@ -712,7 +712,8 @@ impl Client {
             Scenario::ConnectionBroken => {
                 let cloud = world.wake_cloud();
                 let google = ConnectionProvider::Google;
-                let why = "Google refused the grant: connect the account again"
+                let why = "Google no longer accepts lexe.bot's access to \
+                           this account, so connect the account again"
                     .to_owned();
                 let state = ConnectionState::Broken { why };
                 let both = vec![Grant::Mail, Grant::Calendar];
@@ -725,7 +726,8 @@ impl Client {
             }
             Scenario::ConnectionsUnavailable => {
                 let cloud = world.wake_cloud();
-                let why = "This home's connections don't open".to_owned();
+                let why =
+                    "Cloud couldn't open your connected accounts".to_owned();
                 let unavailable = ConnectionsState::Unavailable { why };
                 world.home(cloud).connectable = unavailable;
             }
@@ -1245,11 +1247,11 @@ impl Ctx {
     /// Why a home that hasn't halted refuses `start_over`, as `lexebot`
     /// says it.
     const NOT_HALTED: &str =
-        "This home hasn't halted, so it has nothing to start over";
+        "This home hasn't stopped, so there is nothing to restart";
     /// Why the cloud home halted in [`Scenario::HomeHalted`], as `lexebot`
     /// says it: its `HomeLog::SHORTER_LOG`.
-    const SHORTER_LOG: &str =
-        "The server's log is shorter than what this home last read";
+    const SHORTER_LOG: &str = "lexe.bot's server sent an older copy of \
+                               your chats than the copy it sent before";
     /// Why a home with no release ready refuses `update`, as `lexebot` says
     /// it.
     const NO_UPDATE: &str = "No update is ready";
@@ -1292,7 +1294,10 @@ impl Ctx {
             self.platform.sleep(Duration::from_millis(250)).await;
         }
         let error = ask.then(|| {
-            ErrorView::new(ErrorKind::Other, "It's still open elsewhere")
+            ErrorView::new(
+                ErrorKind::Other,
+                "lexe.bot is still open in another tab or window",
+            )
         });
         self.update(|current| *current = Session::OpenElsewhere { error });
     }
@@ -1408,7 +1413,8 @@ impl Ctx {
         self.step(SessionTask::SignUp, SessionStep::Stretching)
             .await;
         if unfinished && password.expose() == WRONG_PASSWORD {
-            let message = "Not the password of the sign-up this device began";
+            let message = "That isn't the password you chose when you began \
+                           signing up on this device";
             return self
                 .signed_out(ErrorView::new(ErrorKind::BadLogin, message));
         }
@@ -1518,7 +1524,7 @@ impl Ctx {
         if self.held().is_none() {
             return Err(ErrorView::new(
                 ErrorKind::Other,
-                "It's open elsewhere",
+                "lexe.bot is open in another tab or window",
             ));
         }
         check_password(password.expose(), None)?;
@@ -2205,8 +2211,8 @@ impl Ctx {
                 state.sync = SyncState::Offline { error };
             }
             Scenario::SyncRefused => {
-                let error = "The server's log differs from this device's \
-                             copy, so it is no longer synced";
+                let error = "lexe.bot's server has a different copy of your \
+                             chats than this device has.";
                 let error = ErrorView::new(ErrorKind::Other, error);
                 state.sync = SyncState::Refused { error };
             }
@@ -2367,8 +2373,7 @@ impl Ctx {
     /// Why lexe.bot refuses the cloud home's session, in
     /// [`Scenario::HomeUnreachable`], as it says it.
     fn sockets_limited() -> ErrorView {
-        let message = "At most 32 sockets open at a time";
-        ErrorView::new(ErrorKind::RateLimited, message)
+        ErrorView::server_busy()
     }
 }
 
@@ -2538,7 +2543,7 @@ impl Ctx {
         deletion(DeletionState::Working);
         self.platform.sleep(Self::LATENCY).await;
         if self.scenario == Scenario::DeleteFails {
-            let error = "lexe.bot couldn't delete it. Try again.";
+            let error = "lexe.bot couldn't remove the computer. Try again.";
             let error = ErrorView::new(ErrorKind::Other, error);
             return deletion(DeletionState::Failed { error });
         }
@@ -3384,7 +3389,8 @@ impl Ctx {
             HomeKind::Cloud if full => {
                 let max = secret::MAX_SECRETS;
                 let why = format!(
-                    "This home keeps at most {max} secrets; delete one first"
+                    "Cloud keeps at most {max} secrets, so delete a secret \
+                     first"
                 );
                 SecretOutcome::Refused(Refusal::whole(why))
             }
@@ -3393,7 +3399,7 @@ impl Ctx {
                 SecretOutcome::Done
             }
             _ => {
-                let why = "Only lexe.bot's cloud home keeps secrets";
+                let why = "Only Cloud keeps secrets";
                 SecretOutcome::Refused(Refusal::whole(why))
             }
         };
@@ -3535,7 +3541,8 @@ impl Ctx {
     /// Opens the file kept as `hash`.
     fn download(&self, hash: &BlobHash) -> Result<Vec<u8>, ErrorView> {
         let world = self.lock();
-        let missing = || ErrorView::new(ErrorKind::Other, "No such file");
+        let missing =
+            || ErrorView::new(ErrorKind::Other, "That file doesn't exist");
         let sealed = world.blobs.get(hash).ok_or_else(missing)?;
         let keys = Keys::from_seed_bytes(world.seed);
         Ok(keys.log.open_blob(hash, sealed).expect("Sealed here"))
@@ -3758,14 +3765,14 @@ impl Ctx {
             } => {
                 let title = self.with_model(home, |model| {
                     let from = model.chat(&from_chat);
-                    from.map(|from| format!("{} (fork)", from.title))
+                    from.map(|from| format!("{} (copy)", from.title))
                 });
                 self.write(
                     home,
                     Body::Chat {
                         chat,
                         home,
-                        title: title.unwrap_or_else(|| "Fork".to_owned()),
+                        title: title.unwrap_or_else(|| "New chat".to_owned()),
                         model: None,
                         re: Some(re),
                     },
@@ -3852,11 +3859,12 @@ impl Ctx {
                 Outcome::Done
             }
             Some(found) if found.home == home => Outcome::Failed {
-                message: "This routine is off. Turn it on to run it now."
+                message: "This routine is off, so it can't run. Turn the \
+                          routine on first."
                     .to_owned(),
             },
             _ => Outcome::Failed {
-                message: "No such routine on this home".to_owned(),
+                message: "That routine isn't on this home".to_owned(),
             },
         };
         bodies.push(Body::Ack { re, outcome });
@@ -5557,7 +5565,7 @@ impl World {
     /// The server's refusal to resume a plan that nothing can renew.
     fn nothing_to_resume() -> ErrorView {
         let message =
-            "Nothing can renew this plan; check out to pay or save a card";
+            "Nothing can renew this plan, so check out to pay or save a card";
         ErrorView::new(ErrorKind::NothingToResume, message)
     }
 
@@ -6705,8 +6713,7 @@ impl FakeHome {
                     ConnectionProvider::Dropbox,
                 ]),
                 _ => ConnectionsState::Unavailable {
-                    why: "Only lexe.bot's cloud home connects mail and \
-                          calendar for now"
+                    why: "Only Cloud connects mail and calendar for now"
                         .to_owned(),
                 },
             },
@@ -7868,8 +7875,8 @@ I can save a one-page summary of all three to `~/notes/summary.md`.";
     /// What a home says [`event_change`] will do.
     pub(super) const EVENT_PREVIEW: &str = "\
 “Project sync”, Fri, Dec 18, 2026, 3:00 PM
-Moves it to Mon, Dec 21, 2026, 3:00 – 3:30 PM; Invites dee@example.com
-Emails its 3 guests: amy@example.com, bo@example.com, dee@example.com";
+Moves the event to Mon, Dec 21, 2026, 3:00 – 3:30 PM; Invites dee@example.com
+Emails the 3 guests: amy@example.com, bo@example.com, dee@example.com";
 
     pub(super) const EVENT_CHANGED: &str =
         r#"{"account":"user@example.com","changed":{"id":"evt-project-sync"}}"#;
@@ -9397,8 +9404,8 @@ mod test {
         ui.until("the approval", |m| approval(m).is_some()).await;
         let (call, state, why) = approval(&ui.mirror).unwrap();
         assert_eq!(state, ApprovalState::Asked { signed: false });
-        let unsandboxed =
-            "Asks first because this computer runs commands outside a sandbox.";
+        let unsandboxed = "This computer runs commands outside a sandbox, so \
+                           the agent asks first.";
         assert_eq!(why.as_deref(), Some(unsandboxed));
 
         client.dispatch(Intent::Approve {
@@ -9574,7 +9581,7 @@ mod test {
         let mut ui = Ui::new(&unavailable);
         ui.until("ready", ready).await;
         let can = cloud_connect(&ui.mirror).and_then(|h| h.connect.can.clone());
-        let why = "This home's connections don't open".to_owned();
+        let why = "Cloud couldn't open your connected accounts".to_owned();
         assert_eq!(can, Some(ConnectableView::Unavailable { why }));
         connect(&unavailable, &ui);
         ui.drain();
@@ -9616,8 +9623,7 @@ mod test {
         ui.until("ready", ready).await;
         let laptop = ui.mirror.homes.iter().find(|h| h.name == "Work laptop");
         let can = laptop.and_then(|h| h.connect.can.clone());
-        let why =
-            "Only lexe.bot's cloud home connects mail and calendar for now";
+        let why = "Only Cloud connects mail and calendar for now";
         let unavailable = ConnectableView::Unavailable { why: why.into() };
         assert_eq!(can, Some(unavailable));
     }
@@ -9634,8 +9640,9 @@ mod test {
         let [connection] = home.connections.as_slice() else {
             panic!("One connection: {:?}", home.connections);
         };
-        let why =
-            "Google refused the grant: connect the account again".to_owned();
+        let why = "Google no longer accepts lexe.bot's access to this \
+                   account, so connect the account again"
+            .to_owned();
         assert_eq!(connection.state, view::ConnectionState::Broken { why });
         let google = "https://myaccount.google.com/connections";
         assert_eq!(connection.revoke_at.as_deref(), Some(google));
@@ -9792,7 +9799,8 @@ mod test {
                 find(&ui.mirror, crate::view::HomeKind::Machine).unwrap();
             assert_eq!(cloud.deletion, None);
             let deletion = laptop.deletion.clone().unwrap();
-            assert!(deletion.warning.contains("Nothing on that machine"));
+            let kept = format!("Nothing on {} is deleted.", laptop.name);
+            assert!(deletion.warning.contains(&kept));
             assert_eq!(deletion.state, None);
 
             let delete = |home: &HomeView, name: &str| Intent::DeleteHome {
@@ -10137,7 +10145,7 @@ mod test {
             uses: vec![SecretUseView::Program],
             sites: String::new(),
         });
-        let why = "This home keeps at most 50 secrets; delete one first";
+        let why = "Cloud keeps at most 50 secrets, so delete a secret first";
         let refused = SecretChangeState::Failed {
             field: None,
             why: why.to_owned(),
@@ -10522,10 +10530,7 @@ mod test {
             cloud.expect("Seeded").clone()
         };
         let unreachable = HomeState::Unreachable {
-            error: ErrorView::new(
-                ErrorKind::RateLimited,
-                "At most 32 sockets open at a time",
-            ),
+            error: ErrorView::server_busy(),
         };
         assert_eq!(cloud(&ui.mirror).state, unreachable);
 
@@ -10648,8 +10653,8 @@ mod test {
                     assert_eq!(allowance.percent_used, 40);
                     assert_eq!(allowance.left, "3,000");
                     assert!(!allowance.used_up);
-                    let from = "3,000 of this week's 5,000 subscription \
-                                credits, and 12,345 extra.";
+                    let from = "3,000 of this week's 5,000 weekly credits are \
+                                left, and 12,345 are extra credits.";
                     assert_eq!(credits.spendable_from.as_deref(), Some(from));
                 }
                 Scenario::PlanUsedUp => {
@@ -12299,12 +12304,13 @@ mod test {
         let long = "x".repeat(AccountState::MAX_MESSAGE_UNITS + 1);
         // Two code units each.
         let faces = "😀".repeat(AccountState::MAX_MESSAGE_UNITS / 2 + 1);
-        let too_long = "Too long to send: attach it as a file";
+        let too_long =
+            "This message is too long to send. Attach the text as a file.";
         let sends = [
             (Some(chat.clone()), long.clone(), too_long),
             (None, long, too_long),
             (Some(chat), faces, too_long),
-            (Some(gone), "Hi".to_owned(), "No such chat"),
+            (Some(gone), "Hi".to_owned(), "That chat doesn't exist"),
         ];
 
         for (chat, text, why) in sends {
@@ -12350,7 +12356,8 @@ mod test {
         let text = format!("{text}!");
         client.dispatch(Intent::Edit { chat, node, text });
         ui.drain();
-        let too_long = "Too long to send: attach it as a file";
+        let too_long =
+            "This message is too long to send. Attach the text as a file.";
         let errors = ui.errors.drain(..).collect::<Vec<_>>();
         assert_eq!(errors, [ErrorView::new(ErrorKind::Other, too_long)]);
     }

@@ -833,9 +833,10 @@ spendable: string,
 /**
  * Where `spendable` comes from: what is left of this week's allowance
  * and the balance, in whole credits that add up to it, less what either
- * owes: `3,515 of this week's 5,000 subscription credits, and 0 extra.`,
- * `None of this week's 5,000 subscription credits, and 10,000 extra,
- * less 1,234 owed.` Absent while the account may spend under a credit.
+ * owes: `3,515 of this week's 5,000 weekly credits are left, and 0 are
+ * extra credits.`, `None of this week's 5,000 weekly credits are left,
+ * and 10,000 are extra credits, less the 1,234 you owe.` Absent while
+ * the account may spend under a credit.
  */
 spendable_from: string | null, 
 /**
@@ -1768,7 +1769,7 @@ plan_price: string,
  */
 allowance: string, 
 /**
- * The same, as the plan's: `5,000 subscription credits`.
+ * The same, as the plan's: `5,000 weekly credits`.
  */
 weekly: string, 
 /**
@@ -2000,7 +2001,7 @@ export type PlanStanding = { "kind": "active", until: number, renews: boolean, f
  */
 export type PlanView = { name: string, 
 /**
- * While active, this week's subscription credits.
+ * While active, this week's credits.
  */
 allowance: AllowanceView | null, standing: PlanStanding, };
 

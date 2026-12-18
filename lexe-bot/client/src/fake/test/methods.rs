@@ -119,11 +119,11 @@ async fn shows_each_methods_scenario() {
                 assert_eq!(credits.why_out, None, "{scenario:?}");
                 let from = match scenario {
                     Scenario::PlanExtraInUse =>
-                        "0 of this week's 5,000 subscription credits, and \
-                         8,765 extra.",
+                        "0 of this week's 5,000 weekly credits are left, and \
+                         8,765 are extra credits.",
                     _ =>
-                        "3,000 of this week's 5,000 subscription credits, and \
-                         12,345 extra.",
+                        "3,000 of this week's 5,000 weekly credits are left, \
+                         and 12,345 are extra credits.",
                 };
                 let shown = credits.spendable_from.as_deref();
                 assert_eq!(shown, Some(from), "{scenario:?}");

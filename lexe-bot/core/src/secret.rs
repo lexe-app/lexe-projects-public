@@ -114,7 +114,7 @@ pub fn check_uses(uses: &[SecretUse], sites: &[String]) -> Result<(), Refusal> {
         return refuse(SecretField::Uses, "Choose at least one use");
     }
     if uses.contains(&SecretUse::Unknown) {
-        return refuse(SecretField::Uses, "A use this home doesn't know");
+        return refuse(SecretField::Uses, "This home doesn't support that use");
     }
     match (uses.iter().any(|used| used.has_sites()), sites.len()) {
         (true, 1..=MAX_SITES) => (),

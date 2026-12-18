@@ -803,9 +803,11 @@ impl Tree {
         match self.entries.get(&path) {
             Some(Content::Denied) =>
                 return failed(
-                    "The computer doesn't let lexe.bot open this folder.",
+                    "This computer doesn't give lexe.bot permission to open \
+                     this folder.",
                 ),
-            _ if !self.is_folder(&path) => return failed("No such folder."),
+            _ if !self.is_folder(&path) =>
+                return failed("This folder doesn't exist."),
             _ => (),
         }
         let mut entries = self
@@ -1151,7 +1153,7 @@ impl Tree {
             Some(Content::File(data)) => Ok(data.len() as u64),
             Some(Content::Made { size, .. }) => Ok(*size),
             Some(_) => Err("Couldn't read this file.".to_owned()),
-            None => Err("No such file.".to_owned()),
+            None => Err("This file doesn't exist.".to_owned()),
         }
     }
 
@@ -1159,7 +1161,7 @@ impl Tree {
     /// is there, and in the place of a file only if `replace`.
     fn check_new(&self, path: &str, replace: bool) -> Result<(), String> {
         if !self.is_folder(parent(path)) {
-            return Err("No such folder.".to_owned());
+            return Err("This folder doesn't exist.".to_owned());
         }
         if matches!(self.entries.get(parent(path)), Some(Content::Denied)) {
             return Err(DENIED.to_owned());
@@ -1174,8 +1176,8 @@ impl Tree {
     /// Fails unless what is at `path` may be renamed or removed.
     fn check_changeable(&self, path: &str) -> Result<(), String> {
         match self.entries.get(path) {
-            None => Err("No such file or folder.".to_owned()),
-            Some(Content::Denied) => Err(DENIED.to_owned()),
+            None => Err("This file or folder doesn't exist.".to_owned()),
+            Some(Content::Denied) => Err(DENIED_CHANGE.to_owned()),
             Some(_) => Ok(()),
         }
     }
@@ -1206,17 +1208,22 @@ impl Tree {
 }
 
 /// Why the computer refuses a change in a folder the agent may not open.
-const DENIED: &str = "The computer doesn't let lexe.bot change this folder.";
+const DENIED: &str =
+    "This computer doesn't give lexe.bot permission to change this folder.";
+/// Why the computer refuses to rename, remove or trash a folder the agent may
+/// not open, in `lexebot`'s words.
+const DENIED_CHANGE: &str = "This computer doesn't give lexe.bot permission \
+                             to change this file or folder.";
 /// Why a change to the list of a computer's shared folders fails.
 const TOP: &str = "The list of shared folders can't be changed from here.";
 /// Why renaming or removing a shared folder fails.
 const SHARE: &str = "A shared folder can't be renamed or removed from here.";
 /// Why a change in a folder shared to read only fails.
 const READ_ONLY: &str = "This computer shares this folder to read only, so \
-                         nothing in it can be changed from here.";
+                         nothing in the folder can be changed from here.";
 
 /// Why an id that names nothing in the Trash fails.
-const NOT_IN_TRASH: &str = "This isn't in the Trash.";
+const NOT_IN_TRASH: &str = "This file or folder isn't in the Trash.";
 
 impl Trashed {
     /// Its entry, as `id`.

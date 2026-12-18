@@ -221,5 +221,5 @@ async fn a_machine_has_no_browser() {
     let chat = chat.expect("A chat on the machine").id.clone();
 
     let refused = client.live_view(&chat, MAX_WIDTH).err().expect("Refused");
-    assert_eq!(refused.message, "Only a cloud home's agent has a browser.");
+    assert_eq!(refused.message, "Only Cloud's agent has a browser.");
 }

@@ -23,7 +23,10 @@ async fn a_report_sends_the_reply() {
     assert_eq!(platform.servers().reports, [report]);
 
     let sent = client.report_reply(user.to_string(), String::new()).await;
-    assert_eq!(sent, Err(ErrorView::new(ErrorKind::Other, "Not a reply")));
+    assert_eq!(
+        sent,
+        Err(ErrorView::new(ErrorKind::Other, "That isn't a reply"))
+    );
     assert_eq!(platform.servers().reports.len(), 1);
 }
 

@@ -5,8 +5,8 @@ use super::*;
 use crate::view::HaltView;
 
 /// Why the fake home halts, in `lexebot`'s words.
-const CHANGED_LOG: &str =
-    "The server's log differs from what this home last read";
+const CHANGED_LOG: &str = "lexe.bot's server sent a copy of your chats that \
+                           doesn't match the copy it sent before";
 
 /// A ready home's status, running nothing, that says it halted for `why`,
 /// or not.
@@ -35,14 +35,15 @@ fn halted_home() -> HomeState {
 /// The core's words for a home that halted for [`CHANGED_LOG`].
 fn halt() -> HaltView {
     HaltView {
-        title: "This home has stopped".to_owned(),
+        title: "Cloud stopped to keep your chats safe".to_owned(),
         body: format!(
-            "{CHANGED_LOG}. It runs nothing until it is started over, which \
-             has it read the log again as the server now gives it."
+            "{CHANGED_LOG}. Cloud runs nothing until you restart it with the \
+             server's copy."
         ),
-        action: "Start over".to_owned(),
-        confirm: "Start this home over? It will take the server's log as it \
-                  is now. Do this only if you know why the log changed."
+        action: "Restart Cloud".to_owned(),
+        confirm: "Restart Cloud with the server's copy of your chats? If you \
+                  don't know why the server's copy changed, contact Lexe \
+                  first."
             .to_owned(),
     }
 }
@@ -211,7 +212,7 @@ async fn shows_a_refused_start_over_as_the_home_is() {
         .until("starting over", state_is(cloud, HomeState::Connecting))
         .await;
 
-    let why = "This home hasn't halted, so it has nothing to start over";
+    let why = "This home hasn't stopped, so there is nothing to restart";
     let refused = ToClient::StartOverRefused {
         why: why.to_owned(),
     };

@@ -150,9 +150,13 @@ impl Ctx {
                 let message = match new.first() {
                     Some(mine) => {
                         let what = account::describe(&mine.record.body);
-                        format!("Not saved yet, so not sent: {what}: {e}")
+                        format!(
+                            "Not sent, because this device couldn't save \
+                             {what}: {e}"
+                        )
                     }
-                    None => format!("Not saved: {e}"),
+                    None =>
+                        format!("This device couldn't save the change: {e}"),
                 };
                 return Err(TaskError::Other(ErrorView::new(
                     ErrorKind::Other,
@@ -215,10 +219,11 @@ impl Ctx {
         let mut outbox = Vec::with_capacity(index.ns.len());
         for n in &index.ns {
             let value = self.platform.load(helpers::key(*n)).await?;
-            let value = value.ok_or_else(|| storage(&"A record is missing"))?;
+            let value =
+                value.ok_or_else(|| storage(&"A saved change is missing"))?;
             let (hash, sealed) = value
                 .split_first_chunk::<32>()
-                .ok_or_else(|| storage(&"Truncated"))?;
+                .ok_or_else(|| storage(&"A saved change is cut short"))?;
             let json = log_key
                 .open_blob(&BlobHash::from_array(*hash), sealed)
                 .map_err(|e| storage(&e))?;

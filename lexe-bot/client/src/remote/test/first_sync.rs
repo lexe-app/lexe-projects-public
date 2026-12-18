@@ -317,7 +317,7 @@ async fn a_first_sync_opens_no_chat_it_hides() {
     watch.until("the chat, open", opened).await;
     open(filled.deleted);
     watch.until("no such chat", |w| w.errors.len() == 2).await;
-    assert_eq!(watch.errors[1].message, "No such chat");
+    assert_eq!(watch.errors[1].message, "That chat doesn't exist");
 }
 
 /// A chat this device makes while its first sync reads the log is listed

@@ -398,16 +398,18 @@ impl PlatformError {
     /// What a client finds where a newer build laid out what the device
     /// keeps, which it can't read.
     pub fn newer() -> Self {
-        let message = "A newer lexe.bot wrote what this device keeps";
+        let message = "A newer version of lexe.bot saved the data on this \
+                       device, in a form that this version can't read";
         Self::Storage(message.to_owned())
     }
 
     /// What a build without a secret store finds where an earlier build
     /// moved the secrets into one, as the Mac app signed for release does.
     pub fn in_store() -> Self {
-        let message = "This install keeps its keys in the keychain, which \
-                       this build doesn't use. Open it with a build that \
-                       does, such as the one you downloaded.";
+        let message = "This install keeps its keys in the keychain, but \
+                       this build of lexe.bot doesn't use the keychain. Open \
+                       the install with a build that uses the keychain, such \
+                       as the build you downloaded.";
         Self::Storage(message.to_owned())
     }
 }
