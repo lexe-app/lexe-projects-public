@@ -165,10 +165,10 @@ void main() {
       await pumpList(tester, blocks: turn);
       expect(find.text("3 steps, 1 failed"), findsOne);
       expect(find.byType(ToolCallCard), findsNothing);
-      expect(find.text("Sent an email to sam@example.com"), findsOne);
+      expect(find.textContaining("Sent an email to sam@example.com"), findsOne);
       final line = tester.getTopLeft(find.text("3 steps, 1 failed")).dy;
       final effectAt = tester
-          .getTopLeft(find.text("Sent an email to sam@example.com"))
+          .getTopLeft(find.textContaining("Sent an email to sam@example.com"))
           .dy;
       final replyAt = tester.getTopLeft(find.text("Day one…")).dy;
       expect(effectAt < line && line < replyAt, isTrue);

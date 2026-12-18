@@ -998,10 +998,11 @@ class BlockList extends ChangeNotifier {
   /// taken back.
   List<String> effectsAfter(String key) => [
     for (final later in this._keys.skip(this._keys.indexOf(key) + 1))
-      if (this._blocks[later]?.value.content case EffectBlockContent(
-        :final what,
-      ))
-        what,
+      ...switch (this._blocks[later]?.value.content) {
+        EffectBlockContent(:final what) => [what],
+        ToolCallBlockContent(:final effects) => effects.map((e) => e.what),
+        _ => const <String>[],
+      },
   ];
 
   @override

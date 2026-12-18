@@ -563,7 +563,9 @@ List<ListRow> _foldTurn(List<BlockContent> contents, List<BlockRow> turn) {
   bool isStep(BlockRow row) =>
       row.end - row.start > 1 ||
       switch (contents[row.start]) {
-        ToolCallBlockContent(:final status) => status != ToolStatus.waiting,
+        // A call that did something for good stays out, as an effect does.
+        ToolCallBlockContent(:final status, :final effects) =>
+          status != ToolStatus.waiting && effects.isEmpty,
         ReasoningBlockContent() => true,
         _ => false,
       };
@@ -2105,6 +2107,13 @@ class ToolCallCard extends StatelessWidget {
         ? whyFailed(call.name, code, failureText(call.name, call.status, text))
         : null;
 
+    // A failed call may still have done something, such as a mail that may
+    // have gone, which its title doesn't say.
+    final notes = [
+      ?failure,
+      if (call.status == ToolStatus.failed) ...call.effects.map((e) => e.what),
+    ];
+
     final branches = call.branches;
     final approval = this.actions.blocks.approvalOf(call.node);
     final card = _CallBox(
@@ -2133,14 +2142,14 @@ class ToolCallCard extends StatelessWidget {
                 ),
               ],
             ),
-            if (failure != null)
+            for (final note in notes)
               Padding(
                 padding: const EdgeInsets.only(
                   left: 18 + Space.s200,
                   top: Space.s100,
                 ),
                 child: Text(
-                  failure,
+                  note,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: Fonts.fontUI.copyWith(
@@ -2166,6 +2175,12 @@ class ToolCallCard extends StatelessWidget {
                   label: "Output",
                   text: failureText(call.name, call.status, text),
                 ),
+              ],
+              for (final effect in call.effects) ...[
+                const SizedBox(height: Space.s300),
+                _EffectLine(what: effect.what),
+                const SizedBox(height: Space.s200),
+                _MonoPanel(label: "Details", text: _prettyJson(effect.detail)),
               ],
               if (approval != null) _ApprovalNote(approval: approval),
             ],
@@ -2354,8 +2369,9 @@ class _ToolTitleLine extends StatelessWidget {
   }
 }
 
-/// A call's answered approval, which folds into the call: "Allowed", or
-/// "Denied" unless the call's status says so.
+/// A call's denied approval, which folds into the call: "Denied", unless the
+/// call's status says so. An allowed call is the common case, so it has no
+/// mark.
 class _ApprovalMark extends StatelessWidget {
   const _ApprovalMark({required this.approval, required this.denied});
 
@@ -2373,7 +2389,7 @@ class _ApprovalMark extends StatelessWidget {
       valueListenable: approval,
       builder: (context, block, _) {
         final answer = approvalAnswer(block);
-        if (answer == null || (!answer.allow && this.denied)) {
+        if (answer == null || answer.allow || this.denied) {
           return const SizedBox.shrink();
         }
         return Padding(
@@ -2381,8 +2397,8 @@ class _ApprovalMark extends StatelessWidget {
           child: Tooltip(
             message: answer.describe(),
             child: _IconLabel(
-              icon: answer.allow ? LxIcons.approve : LxIcons.deny,
-              label: answer.allow ? "Allowed" : "Denied",
+              icon: LxIcons.deny,
+              label: "Denied",
               color: p.fgTertiary,
             ),
           ),
@@ -3487,38 +3503,7 @@ class _Effect extends StatelessWidget {
         vertical: Space.s200,
       ),
       child: _Disclosure(
-        header: Row(
-          children: [
-            // Quiet, like a call's kind, as it asks nothing of the user.
-            SizedBox.square(
-              dimension: 18,
-              child: Center(
-                child: Icon(LxIcons.effect, size: 16, color: p.fgTertiary),
-              ),
-            ),
-            const SizedBox(width: Space.s200),
-            Flexible(
-              child: Text(
-                this.effect.what,
-                overflow: TextOverflow.ellipsis,
-                // As quiet as a call's action.
-                style: Fonts.fontUI.copyWith(
-                  color: p.fgSecondary,
-                  fontSize: Fonts.size200,
-                  fontVariations: [Fonts.weightMedium],
-                ),
-              ),
-            ),
-            const SizedBox(width: Space.s200),
-            Text(
-              "Going back won't undo this action",
-              style: Fonts.fontUI.copyWith(
-                color: p.fgTertiary,
-                fontSize: Fonts.size100,
-              ),
-            ),
-          ],
-        ),
+        header: _EffectLine(what: this.effect.what),
         child: Padding(
           padding: const EdgeInsets.only(top: Space.s200),
           child: _MonoPanel(
@@ -3527,6 +3512,55 @@ class _Effect extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+/// What the agent did that can't be taken back, and that going back won't
+/// undo it.
+class _EffectLine extends StatelessWidget {
+  const _EffectLine({required this.what});
+
+  final String what;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        // Quiet, like a call's kind, as it asks nothing of the user.
+        SizedBox.square(
+          dimension: 18,
+          child: Center(
+            child: Icon(LxIcons.effect, size: 16, color: p.fgTertiary),
+          ),
+        ),
+        const SizedBox(width: Space.s200),
+        Flexible(
+          child: Text.rich(
+            TextSpan(
+              text: this.what,
+              children: [
+                TextSpan(
+                  text: "  Going back won't undo this action",
+                  style: Fonts.fontUI.copyWith(
+                    color: p.fgTertiary,
+                    fontSize: Fonts.size100,
+                    fontVariations: const [],
+                  ),
+                ),
+              ],
+            ),
+            // As quiet as a call's action.
+            style: Fonts.fontUI.copyWith(
+              color: p.fgSecondary,
+              fontSize: Fonts.size200,
+              fontVariations: [Fonts.weightMedium],
+            ),
+          ),
+        ),
+      ],
     );
   }
 }

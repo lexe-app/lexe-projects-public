@@ -15,6 +15,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         ComposerUpdate,
         CronScheduleView,
         EffectBlockContent,
+        EffectView,
         ErrorKind,
         ErrorUpdate,
         ErrorView,
@@ -139,7 +140,7 @@ void main() {
                 input: "{}",
                 status: ToolStatus.done,
                 output: [],
-                effects: [],
+                effects: [EffectView(what: "Sent a mail", detail: "{}")],
                 watch: false,
               ),
             ),
@@ -176,7 +177,7 @@ void main() {
     expect(blocks.approvalOf("n-call")?.value.key, "ask");
     expect(blocks.approvalOf("n-other"), isNull);
     expect(blocks.turnOf("reply"), "u");
-    expect(blocks.effectsAfter("u"), ["Sent an email"]);
+    expect(blocks.effectsAfter("u"), ["Sent a mail", "Sent an email"]);
     expect(blocks.effectsAfter("effect"), isEmpty);
   });
 

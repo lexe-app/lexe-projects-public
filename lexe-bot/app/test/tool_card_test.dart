@@ -6,6 +6,7 @@
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
         AttachmentView,
+        EffectView,
         FileOutputPart,
         OutputPart,
         RunView,
@@ -24,8 +25,8 @@ import 'package:lexe_bot/widget/components.dart' show waitedLabel;
 import 'fixtures.dart';
 
 /// Shows a call of `name` titled `title`, in `status`, which gave back
-/// `output`, working since `workingSince` if it works, and exited with
-/// `exitCode` if it exited non-zero.
+/// `output`, working since `workingSince` if it works, exited with
+/// `exitCode` if it exited non-zero, and did `effects`.
 Future<void> pumpCall(
   WidgetTester tester,
   ToolTitle title, [
@@ -34,6 +35,7 @@ Future<void> pumpCall(
   int? workingSince,
   int? exitCode,
   String name = "shell",
+  List<EffectView> effects = const [],
 ]) async {
   final t = TestStore()..signIn();
   await tester.pumpWidget(
@@ -53,7 +55,7 @@ Future<void> pumpCall(
                 exitCode: exitCode,
                 workingSince: workingSince,
                 output: output,
-                effects: [],
+                effects: effects,
                 watch: false,
               ),
               actions: BlockActions(
@@ -281,6 +283,45 @@ void main() {
     expect((why.maxLines, why.overflow), (1, TextOverflow.ellipsis));
     expect(find.widgetWithText(FileChip, "notes.txt"), findsOne);
     expect(find.text("Output"), findsNothing);
+  });
+
+  testWidgets("says what it did for good once opened, closed if it failed", (
+    tester,
+  ) async {
+    const maybe = EffectView(what: "May have sent a mail", detail: "{}");
+    const emailing = ToolTitle(action: "Emailing", detail: "a@x.io");
+    await pumpCall(
+      tester,
+      emailing,
+      ToolStatus.failed,
+      const [],
+      null,
+      null,
+      "send_mail",
+      const [maybe],
+    );
+    final line = tester.widget<Text>(find.text("May have sent a mail"));
+    expect((line.maxLines, line.overflow), (1, TextOverflow.ellipsis));
+
+    // Opened, a finished call says it.
+    const emailed = ToolTitle(action: "Emailed", detail: "a@x.io");
+    const sent = EffectView(what: "Sent a mail", detail: '{"to": ["a@x.io"]}');
+    await pumpCall(
+      tester,
+      emailed,
+      ToolStatus.done,
+      const [],
+      null,
+      null,
+      "send_mail",
+      const [sent],
+    );
+    const note = "Sent a mail  Going back won't undo this action";
+    expect(find.text(note), findsNothing);
+    await tester.tap(find.textContaining("Emailed"));
+    await tester.pumpAndSettle();
+    expect(find.text(note), findsOne);
+    expect(find.text("Details"), findsOne);
   });
 
   test("a failure's line is its first that isn't blank, cut", () {

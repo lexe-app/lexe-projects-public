@@ -470,6 +470,29 @@ void main() {
     expect(find.byType(ApprovalCard), findsNothing);
     expect(find.byType(ToolCallCard), findsOne);
     expect(find.text(moves.name), findsNothing);
+    // An allowed call has no mark, and a denied one says so.
+    expect(find.text("Allowed"), findsNothing);
+    t.apply(
+      const BlocksUpdate(
+        chat: "a",
+        blocks: [
+          Block(
+            key: "p",
+            at: 2,
+            content: ApprovalBlockContent(
+              call: "n-c",
+              name: "shell",
+              title: ToolTitle(action: "Running", detail: command),
+              input: "{}",
+              preview: moves,
+              state: AnsweredApprovalState(allow: false),
+            ),
+          ),
+        ],
+      ),
+    );
+    await tester.pump();
+    expect(find.text("Denied"), findsOne);
   });
 
   test("on the fake, a call outside the sandbox says so", () async {
