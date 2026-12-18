@@ -18,6 +18,8 @@
             "claude-code"
           ];
       };
+      # The site and its verifier (`nix/pkgs/site.nix`).
+      sitePkgs = import ./nix/pkgs/site.nix { inherit pkgs; };
 
       # Points the `nixpkgs` flake registry entry at this revision without
       # shipping its source, so `nix shell nixpkgs#foo` hits the same cache.
@@ -198,12 +200,19 @@
           image-azure-debug = image-debug.azure;
           image-efi-debug = image-debug.efi;
           manifest-debug = image-debug.manifest;
+          inherit (sitePkgs) lexe-cloud-wasm;
         }
         // lib.concatMapAttrs (env: image: {
           "image-azure${suffix env}" = image.azure;
           "image-efi${suffix env}" = image.efi;
           "manifest${suffix env}" = image.manifest;
-        }) images;
+        }) images
+        # Each environment's site, trusting hosts by its log.
+        // lib.concatMapAttrs (env: log: {
+          "lexe-cloud-frontend${suffix env}" = sitePkgs.lexe-cloud-frontend.override {
+            logPolicy = log.policy;
+          };
+        }) logs;
       # The CLI alone, `lexe-cloud`, for a Mac with Apple silicon, built as
       # Linux's `lexe-cloud-client` is.
       packages.aarch64-darwin.lexe-cloud =

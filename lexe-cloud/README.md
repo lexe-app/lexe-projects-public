@@ -63,8 +63,8 @@ image, provisions containers and answers clients.
 - `nix/`: the host and its image: NixOS modules (`modules/`), packages
   (`pkgs/`), the host's configuration and each environment's log policy
   (`hosts/`), and tests that run on VMs (`tests/`).
-- `flake.nix`: builds the host, its measured image and the image's
-  manifest.
+- `flake.nix`: builds the host, its measured image, the image's
+  manifest, and each environment's site.
 
 The crates are in the repository's one Cargo workspace (`../Cargo.toml`)
 with lexe.bot's, under its own lockfile, so that the image builds from this
