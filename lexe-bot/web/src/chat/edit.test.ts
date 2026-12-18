@@ -90,20 +90,12 @@ beforeEach(() => {
 });
 
 describe("an edit open when a turn starts", () => {
-  it("can't be sent until the turn ends, and keeps its text", async () => {
+  it("is sent all the same, as the home stops the turn first", async () => {
     const shown = editing();
     shown.type("Hello");
     shown.set({ running: true });
-    expect(shown.send().disabled).toBe(true);
-    // As Enter does.
-    shown.submit();
-    await new Promise((resolve) => setTimeout(resolve));
-    flushSync();
-    expect(shown.field()?.value).toBe("Hello");
-    expect(dispatched).toEqual([]);
-
-    shown.set({ running: false });
     expect(shown.send().disabled).toBe(false);
+    // As Enter does.
     shown.submit();
     await until(() => expect(shown.field()).toBeNull());
     expect(dispatched).toEqual([

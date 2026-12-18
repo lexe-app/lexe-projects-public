@@ -82,7 +82,7 @@ function goOn() {
 
 <div class="block {content.kind}">
   {#if content.kind === "user"}
-    <UserMessage key={block.key} {chat} {content} {running} {effectsAfter} />
+    <UserMessage key={block.key} {chat} {content} {effectsAfter} />
   {:else if content.kind === "pending_send"}
     <div class="pending">
       {#if content.text}<Bubble key={block.key} text={content.text} />{/if}
@@ -98,7 +98,6 @@ function goOn() {
       key={block.key}
       {chat}
       {content}
-      {running}
       {endsTurn}
       {effectsAfter}
     />
@@ -196,12 +195,7 @@ function goOn() {
             : content.outcome.message}
         </p>
         {#if turnMessage}
-          <button
-            type="button"
-            class="secondary sm"
-            disabled={running}
-            onclick={tryAgain}
-          >
+          <button type="button" class="secondary sm" onclick={tryAgain}>
             Try again
           </button>
         {/if}

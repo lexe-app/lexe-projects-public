@@ -56,7 +56,10 @@ describe("a regenerated turn of replies and calls, on the fake", () => {
       });
       const chat = views.blocks.chat ?? "";
       dispatch({ kind: "approve", chat, call, allow: false });
-      await until(() => expect(regenerate()?.disabled).toBe(false));
+      await until(() => {
+        expect(views.chat?.run).toBe("idle");
+        expect(regenerate()).toBeTruthy();
+      });
     };
 
     dispatch({ kind: "send", chat: null, text: "My notes", model: null });

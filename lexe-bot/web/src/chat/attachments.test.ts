@@ -189,9 +189,9 @@ describe("a failed turn", () => {
     );
   });
 
-  it("waits for a turn that runs", () => {
+  it("is offered while a turn runs, as the home stops the turn first", () => {
     const { control } = show(failed, { running: true });
-    expect((control("Try again") as HTMLButtonElement).disabled).toBe(true);
+    expect((control("Try again") as HTMLButtonElement).disabled).toBe(false);
   });
 });
 

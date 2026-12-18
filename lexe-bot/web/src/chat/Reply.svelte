@@ -19,7 +19,6 @@ let {
   key,
   chat,
   content,
-  running,
   endsTurn,
   effectsAfter,
 }: {
@@ -27,8 +26,6 @@ let {
   key: string;
   chat: string;
   content: Extract<BlockContent, { kind: "assistant" }>;
-  /** A turn runs, which Regenerate waits for. */
-  running: boolean;
   endsTurn: boolean;
   /** What the agent did after this, which these can't undo. */
   effectsAfter: () => string[];
@@ -86,7 +83,6 @@ async function fork() {
         class="ghost icon sm"
         aria-label="Regenerate reply"
         title="Regenerate: write a new version"
-        disabled={running}
         onclick={regenerate}
       >
         <Icon name="refresh" size={15} />

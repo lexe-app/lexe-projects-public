@@ -19,15 +19,12 @@ let {
   key,
   chat,
   content,
-  running,
   effectsAfter,
 }: {
   /** The block's. */
   key: string;
   chat: string;
   content: Extract<BlockContent, { kind: "user" }>;
-  /** A turn runs, during which this offers neither Edit nor Rewind. */
-  running: boolean;
   /** What the agent did after this, which these can't undo. */
   effectsAfter: () => string[];
 } = $props();
@@ -50,7 +47,7 @@ function edit() {
 }
 
 async function saveEdit() {
-  if (!sendable || running) return;
+  if (!sendable) return;
   const text = draft.trim();
   if (!(await confirmPastEffects("Edit", effectsAfter()))) return;
   editing = false;
@@ -123,7 +120,7 @@ function onpaste(e: ClipboardEvent & { currentTarget: HTMLTextAreaElement }) {
         >
           Cancel
         </button>
-        <button type="submit" class="sm" disabled={!sendable || running}>
+        <button type="submit" class="sm" disabled={!sendable}>
           Send
         </button>
       </div>
@@ -157,7 +154,6 @@ function onpaste(e: ClipboardEvent & { currentTarget: HTMLTextAreaElement }) {
           class="ghost icon sm"
           aria-label="Edit message"
           title="Edit: send a new version"
-          disabled={running}
           onclick={edit}
         >
           <Icon name="pencil" size={15} />
@@ -167,7 +163,6 @@ function onpaste(e: ClipboardEvent & { currentTarget: HTMLTextAreaElement }) {
           class="ghost icon sm"
           aria-label="Rewind to before this message"
           title="Rewind: back to before this message"
-          disabled={running}
           onclick={rewind}
         >
           <Icon name="rewind" size={15} />
