@@ -76,8 +76,9 @@ The service is a launchd agent on macOS, which logs to `lexebot.log` in the
 state directory (`~/.lexe-bot/`), or a systemd user unit on Linux, which logs
 to the journal and stops when you log out, unless `loginctl enable-linger`
 keeps your user manager running.
-Without the account's password, retire the home from another device, then run
-`lexebot uninstall` and remove the state directory and any keychain item.
+Without the account's password, `lexebot logout` can't retire the home, so
+retire the home from another device, then run `lexebot uninstall` and remove
+the state directory and any keychain item.
 
 With Tinfoil, the default provider, `tinfoil-proxy` checks Tinfoil's enclave
 before any turn reaches the enclave.
