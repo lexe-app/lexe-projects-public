@@ -62,10 +62,11 @@ async fn uploads_and_downloads() {
 }
 
 /// A file over the limit fails at once, by name, and asks nothing of the
-/// server; one past the account's storage fails as the server says.
+/// server; one past the account's storage fails as the server says, and
+/// offers the plan to an account without one.
 #[tokio::test]
 async fn refuses_too_large_and_a_full_storage() {
-    let (client, platform, _watch) = signed_up().await;
+    let (client, platform, mut watch) = signed_up().await;
     let requests = platform.servers().requests;
     let too_large = client
         .attach(
@@ -82,11 +83,15 @@ async fn refuses_too_large_and_a_full_storage() {
     assert_eq!(platform.servers().requests, requests);
 
     platform.servers().blob_quota = Some(1024);
+    watch.until("the credit", |w| w.credits.is_some()).await;
+    assert!(watch.credits.as_ref().unwrap().plan.is_none());
     let full = client
         .attach("big.bin".to_owned(), String::new(), vec![0; 2048])
         .await
         .unwrap_err();
-    assert_eq!(full.kind, ErrorKind::StorageFull);
+    let words = "This account has no room for more files. Start the plan \
+                 for more room, or remove this file.";
+    assert_eq!(full, ErrorView::new(ErrorKind::StorageFull, words));
     assert!(platform.servers().blobs.is_empty());
 }
 

@@ -464,7 +464,7 @@ impl Backend for Remote {
                 let ctx = ctx.clone();
                 Box::pin(async move {
                     let opened = ctx.download(hash).await;
-                    let _ = answer.send(opened.map_err(|e| e.blob_view()));
+                    let _ = answer.send(opened.map_err(|e| e.view()));
                 })
             }
             Effect::Report { report, answer } => {

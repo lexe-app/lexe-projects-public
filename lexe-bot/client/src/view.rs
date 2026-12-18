@@ -957,9 +957,16 @@ impl ErrorView {
         Self::new(ErrorKind::TooLarge, log::too_many_files())
     }
 
-    /// An upload refused, as the account's files fill its storage.
-    pub(crate) fn storage_full() -> Self {
-        let message = "This account's storage for files is full.";
+    /// An upload refused, as the account's files fill its storage. Starting
+    /// the plan makes room if `plan_helps`.
+    pub(crate) fn storage_full(plan_helps: bool) -> Self {
+        let message = if plan_helps {
+            "This account has no room for more files. Start the plan for \
+             more room, or remove this file."
+        } else {
+            "This account has no room for more files. Remove this file to \
+             send the message."
+        };
         Self::new(ErrorKind::StorageFull, message)
     }
 

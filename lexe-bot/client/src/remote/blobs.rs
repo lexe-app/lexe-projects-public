@@ -30,8 +30,25 @@ impl Ctx {
     ) {
         while let Some((file, answer)) = files.next().await {
             let uploaded = self.upload(file).await;
-            let _ = answer.send(uploaded.map_err(|e| e.blob_view()));
+            let _ = answer.send(uploaded.map_err(|e| self.upload_view(e)));
         }
+    }
+
+    /// What to tell the user of an upload that failed. An account's storage
+    /// for files is small until its first plan, so a full one offers the
+    /// plan where this client takes payment.
+    fn upload_view(&self, error: TaskError) -> ErrorView {
+        let full = matches!(&error, TaskError::Api(e)
+            if e.bot_kind() == Some(BotErrorKind::QuotaExceeded));
+        if !full {
+            return error.view();
+        }
+        let plan_helps = self.read_account(|account| {
+            let state = &account.state;
+            let credits = state.credits.as_ref();
+            state.takes_payment && credits.is_some_and(|c| c.plan.is_none())
+        });
+        ErrorView::storage_full(plan_helps.unwrap_or(false))
     }
 
     /// Seals `file` into a blob, off the task where the platform can, and
@@ -82,17 +99,5 @@ impl Ctx {
             let message = format!("The file can't be opened: {e}");
             TaskError::Other(ErrorView::new(ErrorKind::Other, message))
         })
-    }
-}
-
-impl TaskError {
-    /// What to tell the user of a file's upload or download.
-    pub(super) fn blob_view(&self) -> ErrorView {
-        match self {
-            Self::Api(e)
-                if e.bot_kind() == Some(BotErrorKind::QuotaExceeded) =>
-                ErrorView::storage_full(),
-            _ => self.view(),
-        }
     }
 }
