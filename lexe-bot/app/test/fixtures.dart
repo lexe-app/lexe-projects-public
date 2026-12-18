@@ -26,6 +26,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         DeletionView,
         DiskView,
         ErrorView,
+        ExportDetail,
         FileCache,
         HaltView,
         HomeConnectView,
@@ -95,8 +96,8 @@ class TestStore {
         this.attached.add(name);
         return this.answerAttach(name, mediaType, data);
       },
-      exportChat: (chat) {
-        this.exported.add(chat);
+      exportChat: (chat, detail) {
+        this.exported.add((chat: chat, detail: detail));
         return this.answerExport(chat);
       },
       reportReply: (node, note) {
@@ -131,8 +132,8 @@ class TestStore {
     size: data.length,
   );
 
-  /// Each chat exported, in order.
-  final List<String> exported = [];
+  /// Each chat exported, with the detail asked for, in order.
+  final List<({String chat, ExportDetail detail})> exported = [];
 
   /// What an export answers: by default, `<chat>.md`, of the chat's id as
   /// its heading.

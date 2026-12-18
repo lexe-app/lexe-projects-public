@@ -1252,12 +1252,13 @@ Future<void> searchChats(Tour t) async {
 
 /// Exports a chat from its row's menu, which a secondary click opens on a
 /// desktop and a long press on a phone, then from the chat's menu: each
-/// menu open, then the menu closed and nothing shown once the saver has the
-/// file.
+/// menu open, then its dialog's Normal file exported, and nothing shown once
+/// the saver has the file.
 Future<void> exportChat(Tour t) async {
   final h = t.h;
   final row = find.widgetWithText(ChatTile, "Three days in Lisbon");
   final export = find.text("Export");
+  final asked = find.widgetWithText(FilledButton, "Export");
   if (isDesktop) {
     await h.tester.tap(row, buttons: kSecondaryButton);
   } else {
@@ -1266,6 +1267,8 @@ Future<void> exportChat(Tour t) async {
   await h.until(export);
   await h.shoot("51-export-row-menu");
   await h.tap(export);
+  await h.until(asked);
+  await h.tap(asked);
   await h.untilGone(export);
 
   await h.tap(row);
@@ -1274,6 +1277,8 @@ Future<void> exportChat(Tour t) async {
   await h.until(export);
   await h.shoot("51-export-chat-menu");
   await h.tap(export);
+  await h.until(asked);
+  await h.tap(asked);
   await h.untilGone(export);
   expect(find.byType(SnackBar), findsNothing);
   await t.back();

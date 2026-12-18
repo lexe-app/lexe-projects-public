@@ -90,6 +90,11 @@ typedef Attach =
       Uint8List data,
     );
 
+/// Makes chat `chat`'s Markdown file with `detail`'s detail. Throws a
+/// [FailedCallException] with why it couldn't.
+typedef ExportChat =
+    Future<ChatExport> Function(String chat, ExportDetail detail);
+
 /// Reports reply `node` to Lexe with `note`: why it couldn't, if it
 /// couldn't.
 typedef ReportReply = Future<ErrorView?> Function(String node, String note);
@@ -145,8 +150,7 @@ class ClientStore {
       );
       return (await attached).attachment;
     },
-    exportChat: (chat) =>
-        client.exportChat(chat: chat, detail: ExportDetail.normal),
+    exportChat: (chat, detail) => client.exportChat(chat: chat, detail: detail),
     reportReply: (node, note) => client.reportReply(node: node, note: note),
     loadPicture: (file) => client.picture(file: file),
     fileCalls: fileCalls ?? ClientFileCalls(client),
@@ -176,7 +180,7 @@ class ClientStore {
   final Future<SignupPolicy?> Function()? _signupPolicy;
   final Future<ErrorView?> Function(String email)? _joinWaitlist;
   final Attach? _attach;
-  final Future<ChatExport> Function(String chat)? _exportChat;
+  final ExportChat? _exportChat;
   final ReportReply? _reportReply;
   final Future<Uint8List> Function(AttachmentView file)? _loadPicture;
   final FileCalls? _fileCalls;
@@ -431,15 +435,15 @@ class ClientStore {
   /// Empties the composer of draft `draft` of its files.
   void clearFiles(String draft) => this._filesOf(draft).value = const [];
 
-  /// Saves chat `chat` as a Markdown file, which the client makes from what
-  /// this device holds, where the saver places it: in the save dialog on a
-  /// desktop, by the share sheet on a phone. A failure shows in [errors],
-  /// but a dialog closed with no place chosen is no failure. Only a store
-  /// over a client can.
-  Future<void> exportChat(String chat) async {
+  /// Saves chat `chat` as a Markdown file with `detail`'s detail, which the
+  /// client makes from what this device holds, where the saver places it:
+  /// in the save dialog on a desktop, by the share sheet on a phone. A
+  /// failure shows in [errors], but a dialog closed with no place chosen is
+  /// no failure. Only a store over a client can.
+  Future<void> exportChat(String chat, ExportDetail detail) async {
     final ErrorView error;
     try {
-      final export = await this._exportChat!(chat);
+      final export = await this._exportChat!(chat, detail);
       return await saveFile(this._saver, export.name, export.data);
     } on FailedCallException catch (e) {
       error = e.error;

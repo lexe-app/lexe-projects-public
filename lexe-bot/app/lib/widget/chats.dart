@@ -6,6 +6,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
         ChatSummary,
         CreditsView,
+        ExportDetail,
         HaltView,
         HitsSearchView,
         OffSearchView,
@@ -477,7 +478,7 @@ class NewChatTile extends StatelessWidget {
 
 /// A chat in the list: its title, when it last changed, and whether its
 /// agent is working, its turn waits for the user, or its request waits. Its
-/// menu renames and deletes it.
+/// menu renames, exports and deletes it.
 class ChatTile extends StatelessWidget {
   const ChatTile({
     super.key,
@@ -504,8 +505,8 @@ class ChatTile extends StatelessWidget {
   /// Sends the client a rename or a deletion.
   final ValueChanged<rs.Intent> dispatch;
 
-  /// Saves a chat as a Markdown file.
-  final Future<void> Function(String chat) exportChat;
+  /// Saves a chat as a Markdown file, with `detail`'s detail.
+  final Future<void> Function(String chat, ExportDetail detail) exportChat;
 
   /// Deleting it erases it, as its dialog then says.
   final bool erases;
@@ -532,7 +533,7 @@ class ChatTile extends StatelessWidget {
       case "rename":
         await renameChat(context, this.dispatch, this.chat.id, this.chat.title);
       case "export":
-        await this.exportChat(this.chat.id);
+        await chooseExport(context, this.exportChat, this.chat.id);
       case "delete":
         await deleteChat(
           context,
@@ -715,6 +716,151 @@ class _RenameDialogState extends State<_RenameDialog> {
       ),
     ],
   );
+}
+
+/// Asks which file to make of chat `chat`, Normal or Debug, and has
+/// `export` save it, unless the dialog closes with none chosen.
+Future<void> chooseExport(
+  BuildContext context,
+  Future<void> Function(String chat, ExportDetail detail) export,
+  String chat,
+) async {
+  final detail = await showDialog<ExportDetail>(
+    context: context,
+    builder: (context) => const _ExportDialog(),
+  );
+  if (detail != null) await export(chat, detail);
+}
+
+/// "Export chat": Normal, chosen as it opens, or Debug, each with what its
+/// file holds. Pops with the one chosen on "Export", which has the focus,
+/// so that Enter takes it.
+class _ExportDialog extends StatefulWidget {
+  const _ExportDialog();
+
+  @override
+  State<_ExportDialog> createState() => _ExportDialogState();
+}
+
+class _ExportDialogState extends State<_ExportDialog> {
+  ExportDetail detail = ExportDetail.normal;
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: const Text("Export chat"),
+    content: SizedBox(
+      width: 380,
+      child: RadioGroup<ExportDetail>(
+        groupValue: this.detail,
+        onChanged: (detail) {
+          if (detail != null) this.setState(() => this.detail = detail);
+        },
+        child: const Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            _ExportChoice(
+              value: ExportDetail.normal,
+              name: "Normal",
+              line: "The messages, and each tool by name.",
+            ),
+            _ExportChoice(
+              value: ExportDetail.debug,
+              name: "Debug",
+              line:
+                  "Also each tool's input and result, the model's reasoning, "
+                  "and its instructions. May hold the contents of mail and "
+                  "files that the chat read.",
+            ),
+          ],
+        ),
+      ),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.of(context).pop(),
+        child: const Text("Cancel"),
+      ),
+      FilledButton(
+        autofocus: true,
+        onPressed: () => Navigator.of(context).pop(this.detail),
+        style: FilledButton.styleFrom(minimumSize: const Size(96, 44)),
+        child: const Text("Export"),
+      ),
+    ],
+  );
+}
+
+/// One of the export dialog's choices: its radio, level with its `name`, and
+/// under the name its `line`, in a list tile's styles. A tap anywhere on it
+/// chooses it, through the [RadioGroup] above.
+class _ExportChoice extends StatelessWidget {
+  const _ExportChoice({
+    required this.value,
+    required this.name,
+    required this.line,
+  });
+
+  final ExportDetail value;
+  final String name;
+  final String line;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final tile = ListTileTheme.of(context);
+    final group = RadioGroup.maybeOf<ExportDetail>(context);
+    // The visible circle of the platform's radio, so that it starts at the
+    // dialog's edge: Apple's is 14 across, Material's ring 18.
+    final circle = switch (theme.platform) {
+      TargetPlatform.iOS || TargetPlatform.macOS => 14.0,
+      _ => 18.0,
+    };
+    const gap = Space.s300;
+    return MergeSemantics(
+      child: InkWell(
+        onTap: () => group?.onChanged(this.value),
+        canRequestFocus: false,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: Space.s200),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  // The radio's tap area, which differs by platform,
+                  // overflows its circle's box, so the name's line alone
+                  // sets the row's height and the two share a centre.
+                  SizedBox.square(
+                    dimension: circle,
+                    child: OverflowBox(
+                      maxWidth: double.infinity,
+                      maxHeight: double.infinity,
+                      child: Radio<ExportDetail>.adaptive(value: this.value),
+                    ),
+                  ),
+                  const SizedBox(width: gap),
+                  Expanded(
+                    child: Text(
+                      this.name,
+                      style: tile.titleTextStyle ?? theme.textTheme.bodyLarge,
+                    ),
+                  ),
+                ],
+              ),
+              Padding(
+                padding: EdgeInsets.only(left: circle + gap),
+                child: Text(
+                  this.line,
+                  style: tile.subtitleTextStyle ?? theme.textTheme.bodyMedium,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 /// Asks to be sure, and deletes a chat. Only while lexe.bot `erases` deleted

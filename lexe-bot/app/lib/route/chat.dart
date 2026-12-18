@@ -10,6 +10,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         CreditsView,
         ErrorKind,
         ErrorView,
+        ExportDetail,
         FailedHomeState,
         HaltedHomeState,
         HomeKind,
@@ -40,7 +41,8 @@ import 'package:lexe_bot/widget/block_list.dart'
     show BlockListView, BlockListViewState;
 import 'package:lexe_bot/widget/blocks.dart'
     show BlockActions, CreditCallout, ErrorCallout, SendWait, onItsWay;
-import 'package:lexe_bot/widget/chats.dart' show deleteChat, renameChat;
+import 'package:lexe_bot/widget/chats.dart'
+    show chooseExport, deleteChat, renameChat;
 import 'package:lexe_bot/widget/components.dart'
     show LxLogo, ReadableWidth, Spinner, Waited, announce, isDesktop;
 import 'package:lexe_bot/widget/composer.dart' show Composer, ComposerState;
@@ -817,8 +819,8 @@ class _ChatMenu extends StatelessWidget {
   final ChatView chat;
   final ValueChanged<rs.Intent> dispatch;
 
-  /// Saves a chat as a Markdown file.
-  final Future<void> Function(String chat) exportChat;
+  /// Saves a chat as a Markdown file, with `detail`'s detail.
+  final Future<void> Function(String chat, ExportDetail detail) exportChat;
 
   /// Deleting it erases it, as its dialog then says.
   final bool erases;
@@ -834,7 +836,7 @@ class _ChatMenu extends StatelessWidget {
         case "new":
           this.dispatch(rs.ForkIntent(chat: id));
         case "export":
-          this.exportChat(id);
+          chooseExport(context, this.exportChat, id);
         case "delete":
           deleteChat(context, this.dispatch, id, title, erases: this.erases);
       }
