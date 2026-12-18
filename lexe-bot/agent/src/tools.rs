@@ -83,13 +83,6 @@ pub trait Tool: Send + Sync {
         true
     }
 
-    /// The most calls of it that one response makes, if it has a limit. The
-    /// response's calls of it after those don't run, and the model is told
-    /// to make them in its next response.
-    fn max_per_response(&self) -> Option<usize> {
-        None
-    }
-
     /// How many web pages a call with `input` reads, as far as the input
     /// shows. The harness counts them toward asking the model to tell the
     /// user what it found.

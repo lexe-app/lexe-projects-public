@@ -860,24 +860,16 @@ async fn neither_tool_asks() {
     }
 }
 
-/// A response reads at most three pages and makes one search.
-#[tokio::test]
-async fn a_response_reads_three_pages_and_searches_once_at_most() {
-    let (search, _fake) = web_search().await;
-    assert_eq!(search.max_per_response(), Some(1));
-    assert_eq!(ReadPage::default().max_per_response(), Some(3));
-}
-
 /// A search often costs more than the rest of a request, so its description
-/// asks for one search at a time, and for a known site's own address over a
-/// search for it.
+/// asks for no search that isn't needed, and for a known site's own address
+/// over a search for it.
 #[tokio::test]
-async fn the_description_asks_for_one_search_at_a_time() {
+async fn the_description_asks_for_no_needless_search() {
     let (search, _fake) = web_search().await;
     let description = search.description();
     for words in [
-        "make one search and read its results",
-        "never send two searches at once",
+        "search only for what you need",
+        "before you search for the same thing again",
         "go to its own address or its own search page",
     ] {
         assert!(description.contains(words), "{words}");

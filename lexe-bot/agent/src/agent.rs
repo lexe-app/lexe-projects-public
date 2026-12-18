@@ -21,8 +21,6 @@
 //!   stream, each as an item of its own, which bounds the items a response
 //!   keeps open at once. Those after them don't run. Each gets a result that
 //!   says so, and the model plans again.
-//! - A tool may limit its calls in one response ([`Tool::max_per_response`]).
-//!   Its calls after those don't run, and each gets a result that says so.
 //! - Once the calls since the model last told the user what it found number
 //!   `AgentHarness::CALLS_PER_REPORT`, or read `AgentHarness::PAGES_PER_REPORT`
 //!   web pages ([`Tool::pages_read`]), the model reads the last call's result
@@ -588,17 +586,6 @@ impl Run<'_> {
             Err(why) =>
                 return self.skip(index, &call, &why, Ended::Failed).await,
         };
-        if let Some(most) = tool.max_per_response() {
-            let name = &call.name;
-            let earlier = batch.calls[..index].iter();
-            if earlier.filter(|c| c.call.name == *name).count() >= most {
-                let why = format!(
-                    "At most {most} {name} calls in one response; make the \
-                     rest in your next one, after these."
-                );
-                return self.skip(index, &call, &why, Ended::Failed).await;
-            }
-        }
         if tool.ends_turn() && history::ends_turn(&self.items) {
             let why = reason::ENDS_TURN;
             return self.skip(index, &call, why, Ended::Failed).await;

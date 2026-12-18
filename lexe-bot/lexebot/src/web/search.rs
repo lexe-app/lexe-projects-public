@@ -209,12 +209,12 @@ impl Tool for WebSearch {
     fn description(&self) -> &str {
         "Search the web. Each result has a page's title, address and \
          description, and may have its date. Each search costs the user \
-         about 75 credits, often more than the rest of a request. So make \
-         one search and read its results, and search again only when they \
-         lack what you need: never send two searches at once. Read a page \
-         whose address you know with read_page instead. For a site you know, \
-         such as a shop, an airline, a booking site or a map, go to its own \
-         address or its own search page instead of searching the web for it."
+         about 75 credits, often more than the rest of a request. So search \
+         only for what you need, and read a search's results before you \
+         search for the same thing again. Read a page whose address you \
+         know with read_page instead. For a site you know, such as a shop, \
+         an airline, a booking site or a map, go to its own address or its \
+         own search page instead of searching the web for it."
     }
 
     fn schema(&self) -> Value {
@@ -246,10 +246,6 @@ impl Tool for WebSearch {
 
     fn gate(&self, _: Mode, _: &Value) -> Option<Gate> {
         None
-    }
-
-    fn max_per_response(&self) -> Option<usize> {
-        Some(1)
     }
 
     async fn run(

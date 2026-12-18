@@ -336,10 +336,6 @@ impl Tool for ReadPage {
         true
     }
 
-    fn max_per_response(&self) -> Option<usize> {
-        Some(3)
-    }
-
     fn pages_read(&self, _: &Value) -> usize {
         1
     }

@@ -121,10 +121,6 @@ impl Tool for GuardedShell {
         self.shell.ends_turn()
     }
 
-    fn max_per_response(&self) -> Option<usize> {
-        self.shell.max_per_response()
-    }
-
     fn pages_read(&self, input: &Value) -> usize {
         let command = input.get("command").and_then(Value::as_str);
         let addresses = Self::addresses(command.unwrap_or_default());
