@@ -100,7 +100,6 @@ const mismatch = $derived(
   checked && confirm !== password ? "The passwords don't match." : "",
 );
 const verdict = $derived(checkPassword(password, null));
-const defaultModel = $derived(views.models.find((m) => m.default)?.id ?? "");
 
 function changePassword(e: SubmitEvent) {
   e.preventDefault();
@@ -475,7 +474,7 @@ function wake(home: HomeView, next: HTMLElement | null | undefined) {
               <ModelPicker
                 field
                 models={views.models}
-                value={settings.model ?? defaultModel}
+                value={settings.new_chat_model}
                 label="Model for new chats"
                 onpick={(model) => set(settings, { model })}
               />

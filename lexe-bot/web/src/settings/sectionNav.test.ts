@@ -32,6 +32,7 @@ const account = {
 
 const settings = {
   model: null,
+  new_chat_model: null,
   mode: "ask",
   send: {
     mode: "ask",

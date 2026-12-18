@@ -5,7 +5,9 @@ import 'package:app_rs_dart/ffi/app_rs.dart'
     show FailedCallException, maxAttachmentBytes;
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
+        ApprovalMode,
         AttachmentView,
+        CheckingDepositView,
         ComposerUpdate,
         ComputerView,
         ErrorKind,
@@ -20,6 +22,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         RunView,
         SendIntent,
         SetModelIntent,
+        SettingsView,
         StopIntent,
         TapIntent,
         TypingIntent,
@@ -534,6 +537,33 @@ void main() {
     await pumpComposer(tester, picked: [pickedFile("photo.png")]);
     await attach(tester);
     expect(find.text(imageLine), findsOne);
+  });
+
+  testWidgets("a new chat's model is the one the client has it run on", (
+    tester,
+  ) async {
+    final t = await pumpComposer(
+      tester,
+      chat: null,
+      picked: [pickedFile("photo.png")],
+    );
+    t.store.models.value = models;
+    // The settings name a model the server no longer lists, so a new chat
+    // runs on the default, which sees images.
+    t.store.settings.value = const SettingsView(
+      model: "deepseek-v4-1-flash",
+      newChatModel: "deepseek-v4.1-flash",
+      mode: ApprovalMode.ask,
+      send: sendAsk,
+      memory: true,
+      about: aboutNothing,
+      deposit: CheckingDepositView(),
+      earlierDeposits: [],
+      verification: unverified,
+    );
+    await attach(tester);
+    expect(find.byTooltip("Model: DeepSeek V4.1 Flash"), findsOne);
+    expect(find.text(imageLine), findsNothing);
   });
 
   testWidgets("takes a rewind's files", (tester) async {

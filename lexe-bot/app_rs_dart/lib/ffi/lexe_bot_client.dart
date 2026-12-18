@@ -8064,6 +8064,7 @@ class FfiConverterSendView {
 
 class SettingsView {
   final String? model;
+  final String? newChatModel;
   final ApprovalMode mode;
   final SendView send;
   final bool memory;
@@ -8073,6 +8074,7 @@ class SettingsView {
   final VerificationView verification;
   const SettingsView({
     this.model,
+    this.newChatModel,
     required this.mode,
     required this.send,
     required this.memory,
@@ -8086,6 +8088,7 @@ class SettingsView {
       identical(this, other) ||
       other is SettingsView &&
           model == other.model &&
+          newChatModel == other.newChatModel &&
           mode == other.mode &&
           send == other.send &&
           memory == other.memory &&
@@ -8096,6 +8099,7 @@ class SettingsView {
   @override
   get hashCode => (
     model,
+    newChatModel,
     mode,
     send,
     memory,
@@ -8118,6 +8122,11 @@ class FfiConverterSettingsView {
     );
     final model = model_lifted.value;
     new_offset += model_lifted.bytesRead;
+    final newChatModel_lifted = FfiConverterOptionalString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final newChatModel = newChatModel_lifted.value;
+    new_offset += newChatModel_lifted.bytesRead;
     final mode_lifted = FfiConverterApprovalMode.read(
       Uint8List.view(buf.buffer, new_offset),
     );
@@ -8156,6 +8165,7 @@ class FfiConverterSettingsView {
     return LiftRetVal(
       SettingsView(
         model: model,
+        newChatModel: newChatModel,
         mode: mode,
         send: send,
         memory: memory,
@@ -8171,6 +8181,7 @@ class FfiConverterSettingsView {
   static RustBuffer lower(SettingsView value) {
     final total_length =
         FfiConverterOptionalString.allocationSize(value.model) +
+        FfiConverterOptionalString.allocationSize(value.newChatModel) +
         FfiConverterApprovalMode.allocationSize(value.mode) +
         FfiConverterSendView.allocationSize(value.send) +
         FfiConverterBool.allocationSize(value.memory) +
@@ -8190,6 +8201,10 @@ class FfiConverterSettingsView {
     int new_offset = buf.offsetInBytes;
     new_offset += FfiConverterOptionalString.write(
       value.model,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterOptionalString.write(
+      value.newChatModel,
       Uint8List.view(buf.buffer, new_offset),
     );
     new_offset += FfiConverterApprovalMode.write(
@@ -8225,6 +8240,7 @@ class FfiConverterSettingsView {
 
   static int allocationSize(SettingsView value) {
     return FfiConverterOptionalString.allocationSize(value.model) +
+        FfiConverterOptionalString.allocationSize(value.newChatModel) +
         FfiConverterApprovalMode.allocationSize(value.mode) +
         FfiConverterSendView.allocationSize(value.send) +
         FfiConverterBool.allocationSize(value.memory) +

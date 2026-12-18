@@ -2471,7 +2471,7 @@ impl AccountState {
                 id: id.to_string(),
                 home: chat.home.to_string(),
                 title: chat.title.clone(),
-                model: chat.model.as_ref().map(|model| model.0.clone()),
+                model: self.turn_model(chat.model.as_ref()),
                 run,
                 waiting_since,
                 model_quiet,
@@ -2500,7 +2500,7 @@ impl AccountState {
             id: id.to_string(),
             home: self.chat_home(&id)?.to_string(),
             title,
-            model: model.map(|model| model.0),
+            model: self.turn_model(model.as_ref()),
             run,
             waiting_since,
             model_quiet,
@@ -2508,6 +2508,22 @@ impl AccountState {
             held: false,
             browser: false,
         })
+    }
+
+    /// The model the turns of a chat that names `model` run on, as its home
+    /// picks it: `model` while the server lists it, else the settings' while
+    /// listed, else the default. `None` while the client lists none.
+    fn turn_model(&self, model: Option<&ModelId>) -> Option<String> {
+        let setting = self.settings().and_then(|s| s.model.as_ref());
+        let listed = |id: &&ModelId| self.models.iter().any(|m| m.id == id.0);
+        let default = || self.models.iter().find(|m| m.default).map(|m| &m.id);
+        [model, setting]
+            .into_iter()
+            .flatten()
+            .find(listed)
+            .map(|id| &id.0)
+            .or_else(default)
+            .cloned()
     }
 
     /// Whether `chat` has a browser call, on any of its branches, which
@@ -3303,6 +3319,7 @@ impl AccountState {
         let send = settings.map_or(LogSendMode::default(), |s| *s.send);
         SettingsView {
             model: model.map(|model| model.0.clone()),
+            new_chat_model: self.turn_model(None),
             mode: helpers::approval_mode(mode),
             send: SendView::new(helpers::send_mode(send)),
             memory: settings.is_none_or(|s| s.memory),
@@ -4566,8 +4583,11 @@ mod test {
     use lexe_crypto::ed25519;
 
     use super::*;
-    use crate::view::{
-        ConnectableProvider, ConnectableView, ConnectionProvider, Grant,
+    use crate::{
+        blocks::test::{Log, chat, home, other_device, started},
+        view::{
+            ConnectableProvider, ConnectableView, ConnectionProvider, Grant,
+        },
     };
 
     /// Focus wakes a cloud home before the credit is read. While a read or
@@ -4844,6 +4864,57 @@ mod test {
             assert_eq!(view.why_out_message, Some(message));
             assert_eq!(view.balance, format!("−{below} credits"));
         }
+    }
+
+    /// A chat and a new chat show the model their turns run on, as the home
+    /// picks it. While no model is listed, neither shows one.
+    #[test]
+    fn a_chat_shows_the_model_its_turns_run_on() {
+        let mut log = started();
+        let shown = |log: &Log| {
+            let chat = log.state.chat_view().unwrap().model;
+            (chat, log.state.settings_view().new_chat_model)
+        };
+        let set = |log: &mut Log, model: &str| {
+            let model = Some(ModelId::from(model));
+            let (mode, send) = (Mode::default(), LogSendMode::default());
+            let settings = log.state.new_settings(model, mode, send, true);
+            log.write(other_device(), Body::Settings(settings));
+        };
+        let name = |log: &mut Log, model: &str| {
+            let chat = Body::Chat {
+                chat: chat(),
+                home: home(),
+                title: "Hi".to_owned(),
+                model: Some(ModelId::from(model)),
+                re: None,
+            };
+            log.write(home().into(), chat);
+        };
+        let both = |chat: &str, new_chat: &str| {
+            (Some(chat.to_owned()), Some(new_chat.to_owned()))
+        };
+        assert_eq!(shown(&log), (None, None));
+
+        let model = |id: &str| ModelView {
+            id: id.to_owned(),
+            name: id.to_owned(),
+            default: id == "glm-5.3",
+            relative_cost: None,
+            price: None,
+            sees_images: false,
+        };
+        log.state.models = vec![model("glm-5.3"), model("kimi-k3")];
+        assert_eq!(shown(&log), both("glm-5.3", "glm-5.3"));
+
+        name(&mut log, "gone");
+        assert_eq!(shown(&log), both("glm-5.3", "glm-5.3"));
+        set(&mut log, "kimi-k3");
+        assert_eq!(shown(&log), both("kimi-k3", "kimi-k3"));
+        set(&mut log, "gone");
+        assert_eq!(shown(&log), both("glm-5.3", "glm-5.3"));
+        name(&mut log, "kimi-k3");
+        assert_eq!(shown(&log), both("kimi-k3", "glm-5.3"));
     }
 
     /// Where the app takes no payment, the credit's view and a refusal for

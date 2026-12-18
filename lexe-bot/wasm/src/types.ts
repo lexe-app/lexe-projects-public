@@ -490,7 +490,9 @@ unread: boolean, };
  */
 export type ChatView = { id: string, home: string, title: string, 
 /**
- * None for the account's default.
+ * The model its turns run on: its own while the server lists it, else
+ * the settings' while listed, else the default. `None` while the client
+ * lists none.
  */
 model: string | null, run: RunView, 
 /**
@@ -1693,7 +1695,8 @@ id: string,
  */
 name: string, 
 /**
- * A chat uses it unless the settings or the chat name another.
+ * A chat runs on it unless it or the settings name another that the
+ * server lists.
  */
 default: boolean, 
 /**
@@ -2421,10 +2424,15 @@ keep_unlocked: boolean | null, } | { "kind": "update_required", message: string,
  */
 export type SettingsView = { 
 /**
- * The model a chat uses unless it names its own; `None` for the
- * default model.
+ * The model the settings name for chats; `None` for the default.
  */
-model: string | null, mode: ApprovalMode, send: SendView, 
+model: string | null, 
+/**
+ * The model a new chat runs on unless one is picked for it: `model`
+ * while the server lists it, else the default. `None` while the client
+ * lists none.
+ */
+new_chat_model: string | null, mode: ApprovalMode, send: SendView, 
 /**
  * Whether a new chat starts with its home's memory, and the agent may
  * change it. Off, each home's memory stays as it is, and the user may

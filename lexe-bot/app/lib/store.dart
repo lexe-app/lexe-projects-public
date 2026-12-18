@@ -736,14 +736,14 @@ class ClientStore {
   HomeView? home(String id) =>
       this.homes.value.where((home) => home.id == id).firstOrNull;
 
-  /// The model a chat uses when it names none: the settings', else the
-  /// default.
+  /// The model a new chat runs on unless one is picked for it, as the
+  /// client has it; before the settings come, the default.
   String? get defaultModel =>
-      this.settings.value?.model ??
+      this.settings.value?.newChatModel ??
       this.models.value.where((model) => model.default_).firstOrNull?.id;
 
-  /// The model of open chat `chat`, or with none, a new chat's: the one
-  /// chosen for it, else the default.
+  /// The model open chat `chat` runs on, or with none, a new chat's: the one
+  /// picked for it, else the default.
   String? modelOf(String? chat) => chat == null
       ? this.newChatModel.value ?? this.defaultModel
       : this.chat.value?.model ?? this.defaultModel;

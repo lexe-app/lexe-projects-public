@@ -42,13 +42,15 @@ const stoppable = $derived(
 );
 const touch = window.matchMedia("(pointer: coarse)");
 
-/** The model a chat uses unless it names its own. */
-const defaultModel = $derived(
-  views.settings?.model ?? views.models.find((m) => m.default)?.id ?? null,
-);
-/** A new chat's model, once picked; else the default. */
+/** A new chat's model, once picked. */
 let picked = $state<string | null>(null);
-const model = $derived((chat ? chat.model : picked) ?? defaultModel);
+/**
+ * The model the chat runs on, or a new chat's: the one picked, else the one
+ * the client has new chats run on.
+ */
+const model = $derived(
+  chat ? chat.model : (picked ?? views.settings?.new_chat_model ?? null),
+);
 /** Whether `model` sees images. One that isn't listed doesn't. */
 const seesImages = $derived(
   views.models.find((m) => m.id === model)?.sees_images ?? false,

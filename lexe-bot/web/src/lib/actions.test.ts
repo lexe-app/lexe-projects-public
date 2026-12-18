@@ -33,6 +33,7 @@ afterEach(() => {
 function settings(deposit: DepositView): SettingsView {
   return {
     model: null,
+    new_chat_model: null,
     mode: "ask",
     send: {
       mode: "ask",

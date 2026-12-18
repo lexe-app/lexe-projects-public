@@ -233,6 +233,7 @@ void main() {
           const SettingsUpdate(
             settings: SettingsView(
               model: "kimi-k3",
+              newChatModel: "kimi-k3",
               mode: ApprovalMode.ask,
               send: sendAsk,
               memory: true,

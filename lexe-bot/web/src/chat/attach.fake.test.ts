@@ -284,6 +284,34 @@ describe("attaching files, on the fake", () => {
     expect(lines()).toEqual([]);
   });
 
+  it("names the default for a chat whose model is no longer listed", {
+    timeout: 30_000,
+  }, async () => {
+    const shown = await start();
+    const { views, dispatch, send, type, lines, pick, uploaded } = shown;
+    const { composer, flushSync } = shown;
+    /** The model picker's label. */
+    const picker = () => {
+      flushSync();
+      return [...composer().querySelectorAll("button")]
+        .map((b) => b.getAttribute("aria-label"))
+        .find((label) => label?.startsWith("Model:"));
+    };
+    type("Hi");
+    send().click();
+    await until(() => expect(views.chat?.held).toBe(true));
+    const chat = views.chat!.id;
+    dispatch({ kind: "set_model", chat, model: "glm-5.3" });
+    await until(() => expect(picker()).toBe("Model: GLM 5.3"));
+
+    // Its turns run on the default, which sees images.
+    dispatch({ kind: "set_model", chat, model: "deepseek-v4-1-flash" });
+    await until(() => expect(picker()).toBe("Model: DeepSeek V4.1 Flash"));
+    pick(file("photo.png", { type: "image/png" }));
+    await uploaded(1);
+    expect(lines()).toEqual([]);
+  });
+
   it("sends files with no text, which its message shows", {
     timeout: 30_000,
   }, async () => {

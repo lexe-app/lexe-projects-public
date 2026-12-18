@@ -12565,6 +12565,7 @@ mod test {
         let settings = Mirror::snapshot(&client).settings.unwrap();
         let asking = SettingsView {
             model: Some("glm-5.3".to_owned()),
+            new_chat_model: Some("glm-5.3".to_owned()),
             mode: ApprovalMode::Ask,
             send: SendView::new(SendMode::Ask),
             memory: false,

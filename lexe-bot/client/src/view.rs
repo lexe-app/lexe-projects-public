@@ -382,7 +382,8 @@ pub struct ModelView {
     pub id: String,
     /// What a UI shows, e.g. `GLM 5.3`.
     pub name: String,
-    /// A chat uses it unless the settings or the chat name another.
+    /// A chat runs on it unless it or the settings name another that the
+    /// server lists.
     pub default: bool,
     /// Its cost against the cheapest model, which is 1, for a turn of three
     /// parts input to one part output at list prices. `None` if it has no
@@ -486,9 +487,12 @@ impl PriceView {
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[cfg_attr(feature = "ts", derive(TS))]
 pub struct SettingsView {
-    /// The model a chat uses unless it names its own; `None` for the
-    /// default model.
+    /// The model the settings name for chats; `None` for the default.
     pub model: Option<String>,
+    /// The model a new chat runs on unless one is picked for it: `model`
+    /// while the server lists it, else the default. `None` while the client
+    /// lists none.
+    pub new_chat_model: Option<String>,
     pub mode: ApprovalMode,
     pub send: SendView,
     /// Whether a new chat starts with its home's memory, and the agent may
@@ -1164,7 +1168,9 @@ pub struct ChatView {
     pub id: String,
     pub home: String,
     pub title: String,
-    /// None for the account's default.
+    /// The model its turns run on: its own while the server lists it, else
+    /// the settings' while listed, else the default. `None` while the client
+    /// lists none.
     pub model: Option<String>,
     pub run: RunView,
     /// When the wait that the chat's run shows began, in milliseconds by
