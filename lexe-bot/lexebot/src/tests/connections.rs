@@ -615,9 +615,46 @@ async fn the_same_account_keeps_its_connection() {
     running.stop().await;
 }
 
+/// A flow that asked for several grants connects those given in full, and
+/// leaves one given in part unconnected. A later flow adds it to the same
+/// connection; one that gives none of its grants fails, leaving the
+/// connection as it was.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_flow_connects_the_grants_given() {
+    let (world, google) = world().await;
+    let (running, _) = world.start(Vec::new()).await;
+    let mut client = Client::ready(&running).await;
+    let has = |id: ConnectionId, grants: &'static [Grant]| {
+        world.until("its grants", move |model| {
+            (model.connection(&id)?.grants == grants).then_some(())
+        })
+    };
+
+    // One of the calendar's scopes unticked: it is given in part.
+    google.consent(Consent::Give {
+        account: ada(),
+        unticked: vec![CALENDAR.to_owned()],
+    });
+    let id = connected(client.connect(&[Grant::Mail, Grant::Calendar]).await);
+    has(id, &[Grant::Mail]).await;
+
+    let outcome = client.connect(&[Grant::Calendar]).await;
+    let ConnectOutcome::Failed { why } = outcome else {
+        panic!("Not failed: {outcome:?}")
+    };
+    assert!(why.contains("your calendar was left unticked"), "{why}");
+    has(id, &[Grant::Mail]).await;
+
+    google.consent(give(ada()));
+    assert_eq!(connected(client.connect(&[Grant::Calendar]).await), id);
+    has(id, &[Grant::Mail, Grant::Calendar]).await;
+    assert_eq!(world.model().connections().count(), 1);
+    running.stop().await;
+}
+
 /// A flow that fails says why and connects nothing: the user said no, left
-/// a grant's scope unticked, or lexe.bot's server refused it. One whose
-/// time runs out expires.
+/// a scope of every grant asked unticked, or lexe.bot's server refused it.
+/// One whose time runs out expires.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_failed_flow_says_why() {
     let (world, google) = world().await;
@@ -631,13 +668,14 @@ async fn a_failed_flow_says_why() {
 
     google.consent(Consent::Give {
         account: ada(),
-        unticked: vec![CALENDAR.to_owned()],
+        unticked: vec![MAIL.to_owned(), CALENDAR.to_owned()],
     });
     let outcome = client.connect(&[Grant::Mail, Grant::Calendar]).await;
-    let ConnectOutcome::Failed { why } = outcome else {
-        panic!("Not failed: {outcome:?}")
-    };
-    assert!(why.contains("your calendar was left unticked"), "{why}");
+    let why = "The access to your mail and your calendar was left unticked, \
+               so nothing was connected: connect again, and tick the \
+               boxes for what you want connected"
+        .to_owned();
+    assert_eq!(outcome, ConnectOutcome::Failed { why });
 
     let (flow, _) = client.open(&[Grant::Mail]).await;
     world.backend.expire_flows();

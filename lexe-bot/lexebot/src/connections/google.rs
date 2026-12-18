@@ -317,7 +317,8 @@ impl OAuthProvider for Google {
     fn ungranted_why(&self, ungiven: &str) -> String {
         format!(
             "The access to {ungiven} was left unticked, so nothing was \
-             connected: connect again, and tick every box"
+             connected: connect again, and tick the boxes for what you want \
+             connected"
         )
     }
 }

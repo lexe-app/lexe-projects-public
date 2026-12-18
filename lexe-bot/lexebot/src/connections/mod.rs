@@ -319,8 +319,9 @@ pub trait OAuthProvider: Send + Sync {
     /// carried, in words they can act on.
     fn refusal_why(&self, error: &str) -> String;
 
-    /// Why a sign-in whose token lacks `ungiven`, such as "your calendar",
-    /// connected nothing, in words the user can act on.
+    /// Why a sign-in whose token gives none of the grants asked in full,
+    /// `ungiven`, such as "your mail and your calendar", connected nothing,
+    /// in words the user can act on.
     fn ungranted_why(&self, ungiven: &str) -> String;
 }
 
