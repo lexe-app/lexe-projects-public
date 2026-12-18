@@ -1123,7 +1123,6 @@ class _HomeChooser extends StatelessWidget {
               "Runs on ${this.home.name}",
               style: Fonts.fontUI.copyWith(fontSize: Fonts.size200),
             ),
-            const SizedBox(width: Space.s200),
             HomeDot(state: this.home.state),
             const SizedBox(width: Space.s100),
             Icon(LxIcons.chevronDown, size: 18, color: p.fgSecondary),

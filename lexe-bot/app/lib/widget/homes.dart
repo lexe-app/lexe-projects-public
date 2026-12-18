@@ -203,8 +203,10 @@ double? _wakeProgress(WakeStep step) => switch (step) {
 IconData homeIcon(HomeView home) =>
     home.kind == HomeKind.cloud ? LxIcons.cloud : LxIcons.laptop;
 
-/// A dot for a home's state: green when online; red when it, or its computer,
-/// failed, or it is unreachable or halted; else grey, as on its way.
+/// A dot for a home's state, after a gap: red when it, or its computer,
+/// failed, or it is unreachable or halted; else grey, as on its way. A home
+/// that works, or sleeps until it is used, is the common case, so it has
+/// none.
 class HomeDot extends StatelessWidget {
   const HomeDot({super.key, required this.state});
 
@@ -218,13 +220,18 @@ class HomeDot extends StatelessWidget {
       FailedHomeState() ||
       UnreachableHomeState() ||
       HaltedHomeState() => p.error,
-      OnlineHomeState(computer: ComputerView.ready) => p.success,
+      OnlineHomeState(computer: ComputerView.ready) ||
+      AsleepHomeState() => null,
       _ => p.fgTertiary,
     };
-    return Container(
-      width: 8,
-      height: 8,
-      decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+    if (color == null) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(left: Space.s200),
+      child: Container(
+        width: 8,
+        height: 8,
+        decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+      ),
     );
   }
 }
@@ -406,7 +413,6 @@ class HomeTile extends StatelessWidget {
         title: Row(
           children: [
             Flexible(child: Text(home.name, overflow: TextOverflow.ellipsis)),
-            const SizedBox(width: Space.s200),
             HomeDot(state: home.state),
           ],
         ),

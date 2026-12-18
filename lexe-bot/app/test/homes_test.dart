@@ -137,17 +137,20 @@ void main() {
           home: HomeDot(state: home.state),
         ),
       );
-      final dot = tester.widget<Container>(
-        find.descendant(
-          of: find.byType(HomeDot),
-          matching: find.byType(Container),
-        ),
+      final dot = find.descendant(
+        of: find.byType(HomeDot),
+        matching: find.byType(Container),
       );
-      final color = (dot.decoration! as BoxDecoration).color;
-      return (homeStatus(home, credits), color);
+      if (dot.evaluate().isEmpty) return (homeStatus(home, credits), null);
+      final box = tester.widget<Container>(dot);
+      return (
+        homeStatus(home, credits),
+        (box.decoration! as BoxDecoration).color,
+      );
     }
 
-    expect(await shown(ComputerView.ready), ("Online", p.success));
+    // A home that works has no dot.
+    expect(await shown(ComputerView.ready), ("Online", null));
     expect(await shown(ComputerView.starting), ("Starting", p.fgTertiary));
     expect((await shown(ComputerView.failed)).$2, p.error);
   });
