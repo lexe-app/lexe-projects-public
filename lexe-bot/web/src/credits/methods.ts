@@ -121,9 +121,15 @@ export function noMethodsLine({ plan }: CreditsView): string {
     case "unknown":
       return "None yet.";
     case "ended":
-      return "None yet. You can add one now, or when you restart the plan.";
+      return (
+        "None yet. You can add a payment method now, or when you restart " +
+        "the plan."
+      );
     default:
-      return "None yet. You can add one now, or when you start the plan.";
+      return (
+        "None yet. You can add a payment method now, or when you start the " +
+        "plan."
+      );
   }
 }
 
@@ -288,8 +294,8 @@ export function disconnectConfirm(
       ? `on ${dayOnOneLine(standing.until * 1000, { now })}`
       : "at once";
   const ends = renewsWith
-    ? `The plan renews with it, so the plan then ends ${when} unless you ` +
-      "choose another. "
+    ? `The plan renews with ${method.name}, so disconnecting ends the plan ` +
+      `${when} unless you choose another payment method. `
     : "";
   return {
     title: `Disconnect ${method.name}?`,

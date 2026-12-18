@@ -195,7 +195,7 @@ function save() {
     <img class="picture" src={blob.url} alt={named} />
   {:else if shown?.kind === "pdf" && blob?.kind === "read"}
     <p class="none">
-      Open PDF shows it in a new tab, in your browser's own viewer.
+      Open PDF shows the file in a new tab, in your browser's own viewer.
     </p>
   {:else if contents.kind === "text" && contents.markdown}
     <div class="body"><Markdown blocks={contents.markdown} /></div>
@@ -206,20 +206,20 @@ function save() {
     <pre class="text" tabindex="0"><code>{contents.text}</code></pre>
   {:else if contents.kind === "binary"}
     <p class="none">
-      This file isn't text, so it can't be shown here. Download it to open
-      it.
+      This file isn't text, so it can't be shown here. Download the file,
+      then open the downloaded copy.
     </p>
   {:else if contents.kind === "too_large" && !large}
     <p class="none">
       This file is {formatSize(contents.size)}, too large to show or download
-      here. Ask lexe.bot about it in a chat.
+      here. Ask lexe.bot about the file in a chat.
     </p>
   {:else if contents.kind === "too_large" && contents.size > MAX_DOWNLOAD}
     <p class="none">{tooLarge(named)}</p>
   {:else if contents.kind === "too_large"}
     <p class="none">
-      This file is {formatSize(contents.size)}, too large to show here. Download
-      it to open it.
+      This file is {formatSize(contents.size)}, too large to show here.
+      Download the file, then open the downloaded copy.
     </p>
   {/if}
 </article>

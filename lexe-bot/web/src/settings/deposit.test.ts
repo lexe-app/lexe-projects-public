@@ -47,34 +47,35 @@ describe("depositLines", () => {
   it("says what the copy lets lexe.cloud do", () => {
     const kept = { kind: "kept", expires_at: DEC_4 } as const;
     expect(lines(settings(kept))).toEqual([
-      "lexe.cloud holds your cloud home's key until Dec 4, and can start " +
-        "it for a routine while your devices are away.",
+      "lexe.cloud holds Cloud's key until Dec 4, and can start Cloud for a " +
+        "routine while your devices are off.",
     ]);
     expect(lines(settings({ kind: "working" }))).toEqual([
-      "Leaving your cloud home's key with lexe.cloud…",
+      "Giving Cloud's key to lexe.cloud…",
     ]);
     // Without a cloud home, and until the first check knows whether it may
     // leave the copy.
     expect(lines(settings({ kind: "no_cloud_home" }))).toEqual([]);
     expect(lines(settings({ kind: "checking" }))).toEqual([]);
     expect(lines(settings(notKept({ kind: "never_opened" })))).toEqual([
-      "Routines can't start your cloud home yet. It needs to wake once from " +
-        "this device: send it a message.",
+      "Routines can't start Cloud until Cloud wakes once from this device. " +
+        "To wake Cloud, send Cloud a message.",
     ]);
     const error = { kind: "network", message: "No key service" } as const;
     expect(lines(settings(notKept({ kind: "failed", error })))).toEqual([
-      "Couldn't leave the key with lexe.cloud: No key service",
+      "Couldn't give Cloud's key to lexe.cloud. Reason: No key service",
     ]);
     expect(lines(settings(notKept({ kind: "waiting" })))).toEqual([
-      "The key is left with lexe.cloud the next time this device connects " +
-        "to your cloud home.",
+      "So that routines can start Cloud while your devices are off, this " +
+        "device gives Cloud's key to lexe.cloud, the service that runs " +
+        "Cloud, the next time this device reaches Cloud.",
     ]);
   });
 
   it("says each earlier copy", () => {
     const earlier =
-      "An earlier copy stays with lexe.cloud until Dec 4. It can't be " +
-      "withdrawn.";
+      "An earlier copy of Cloud's key stays with lexe.cloud until Dec 4. " +
+      "That copy can't be withdrawn.";
     const checking = settings({ kind: "checking" }, [DEC_4]);
     expect(lines(checking)).toEqual([earlier]);
     const kept = { kind: "kept", expires_at: DEC_4 } as const;
@@ -98,8 +99,8 @@ describe("depositWake", () => {
     return { label: wake?.label, line: depositLines(never, wake, now)[0] };
   };
   const ask =
-    "Routines can't start your cloud home yet. It needs to wake " +
-    "once from this device: send it a message";
+    "Routines can't start Cloud until Cloud wakes once from this device. To " +
+    "wake Cloud, send Cloud a message";
 
   it("offers to wake the cloud home that needs to open from here", () => {
     const laptop = {

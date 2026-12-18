@@ -2,7 +2,7 @@
  * The Plan panel's words: the plan on offer; where a plan stands, and what
  * is due; when it ended, and what restarting it costs; and its two
  * settings, the payment method and the renewal. One plan, a month at a
- * time: the cloud computer, its storage, and subscription credits each
+ * time: the cloud computer, its storage, and credits each
  * week, shown as a bar, what is left and a reset time.
  */
 
@@ -102,7 +102,10 @@ export function lastPlanLine(
   const cloud = homes.find((home) => home.kind === "cloud")?.state;
   if (!full || cloud?.kind !== "no_computer") return `${ended}.`;
   const deleted = date(cloud.deleted_at, now);
-  return `${ended}, and its computer was deleted on ${deleted}. Your chats are kept.`;
+  return (
+    `${ended}, and Cloud's computer was deleted on ${deleted}. Your ` +
+    "chats are kept."
+  );
 }
 
 /** An ended plan's words: its headline, why, and when its computer goes. */
@@ -117,8 +120,8 @@ export function endedWords(
       : `Your plan ended on ${ended}`,
     why: free ? null : "You turned off renewal.",
     deleted:
-      `Your computer and its files will be deleted on or after ` +
-      `${date(comeback.breaks_at, now)}. This can't be undone. Your chats ` +
+      "Cloud's computer and files will be deleted on or after " +
+      `${date(comeback.breaks_at, now)}, which can't be undone. Your chats ` +
       "won't be deleted.",
   };
 }
@@ -133,8 +136,9 @@ export function restartHint(
   const until = date(paid_until, now);
   const pays =
     months === 1
-      ? `This pays for the plan until ${until}.`
-      : `${price} pays for ${months} months, from ${date(on, now)} to ${until}.`;
+      ? `${price} pays for the plan until ${until}.`
+      : `${price} pays for ${months} months, from ${date(on, now)} to ` +
+        `${until}.`;
   return `${pays}${firstMonths(offer)}`;
 }
 
@@ -160,7 +164,10 @@ export function headline(credits: CreditsView, now = Date.now()): string {
 /** What the plan costs and gives, under where it stands. */
 export function termsLine(offer: OfferView): string {
   const { plan_price: price, weekly } = offer;
-  return `${price} a month, with ${weekly} each week.${firstMonths(offer)}`;
+  return (
+    `The plan is ${price} a month, and includes ` +
+    `${weekly}.${firstMonths(offer)}`
+  );
 }
 
 /** A plan's payment that is due, as its card says it. */
@@ -187,7 +194,7 @@ export function dueCard(
   const { failure, paused } = due;
   if (!failure && !paused) return null;
   const said = failure ? failureLines(failure, now) : [];
-  if (tried) said.push("Tried just now.");
+  if (tried) said.push("We tried just now.");
   return {
     tone: paused ? "bad" : "warn",
     heading: failure
@@ -196,8 +203,8 @@ export function dueCard(
     said,
     after: paused
       ? "Your agent can't run until the plan is paid. Pay by " +
-        `${date(due.breaks_at, now)}, or your computer and its files will ` +
-        "be deleted. This can't be undone. Your chats won't be deleted."
+        `${date(due.breaks_at, now)}, or Cloud's computer and files will be ` +
+        "deleted, which can't be undone. Your chats won't be deleted."
       : `Everything stays working until ${dateTime(due.grace_until, now)}.`,
   };
 }
@@ -238,7 +245,10 @@ export function methodHint(credits: CreditsView, now = Date.now()): string {
   const { plan, methods, offer } = credits;
   const standing = plan?.standing;
   if (standing?.kind === "due") {
-    return "This pays what is due now, and the months after.";
+    return (
+      "The payment method you pick pays what is due now, and the months " +
+      "after."
+    );
   }
   // Renewal off stays so, unless the plan is free, which a pick renews.
   if (standing?.kind === "active" && !standing.renews && !standing.free) {
@@ -246,8 +256,8 @@ export function methodHint(credits: CreditsView, now = Date.now()): string {
   }
   const until = standing?.kind === "active" ? standing.until : 0;
   return (
-    `Nothing is charged now. The one you pick pays ${offer.plan_price} on ` +
-    `${date(until, now)}.`
+    "Nothing is charged now. The payment method you pick pays " +
+    `${offer.plan_price} on ${date(until, now)}.`
   );
 }
 
@@ -275,14 +285,17 @@ export function renewalLine(
   const kept =
     standing.breaks_at === null
       ? ""
-      : ` Your computer and its files are kept until ${date(standing.breaks_at, now)}.`;
+      : " Cloud's computer and files are kept until " +
+        `${date(standing.breaks_at, now)}.`;
   return `The plan ends on ${until}.${kept} Your chats won't be deleted.`;
 }
 
 /** Turning renewal off while due ends the plan at once, once confirmed. */
 export const END_NOW = {
   title: "End the plan now?",
-  body: "Its paid time is over, so turning off renewal ends the plan at once.",
+  body:
+    "The plan's paid time is over, so turning off renewal ends the plan at " +
+    "once.",
   confirmLabel: "End the plan",
 };
 
@@ -292,7 +305,7 @@ export const END_NOW = {
  */
 function firstMonths({ plan_free_months: free }: OfferView): string {
   if (free === 0) return "";
-  return ` Your first ${months(free)} months for the price of one.`;
+  return ` You get your first ${months(free)} months for the price of one.`;
 }
 
 /** How many months a first payment buys with `free` free ones, in words. */
@@ -339,11 +352,11 @@ export function freeTimeEnding(
   const left = daysUntil(at, now);
   if (left < 0 || left > FREE_TIME_ENDING_DAYS) return null;
   const ends = left === 0 ? "today" : day(at, { now });
-  return `Your free time ends ${ends}. Add a payment method to keep going.`;
+  return `Your free plan ends ${ends}. Add a payment method to keep the plan.`;
 }
 
 /**
- * The line under this week's subscription credits' bar: how much is left,
+ * The line under this week's credits' bar: how much is left,
  * or what is owed past them, and when they reset, by day and time in the
  * user's zone.
  */
@@ -352,8 +365,8 @@ export function allowanceLine(allowance: AllowanceView, now = Date.now()) {
   const reset = dayAndTime(at, { now });
   if (allowance.over) {
     return (
-      `Over by ${allowance.over}, paid first from next week's subscription ` +
-      `credits · ${reset}`
+      `Over by ${allowance.over}, paid first from next week's credits · ` +
+      reset
     );
   }
   return allowance.used_up

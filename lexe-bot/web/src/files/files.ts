@@ -136,22 +136,22 @@ export function unreachable(
       return null;
     case "asleep": {
       const why = wakeRefused(home, credits) && credits?.why_out_message;
-      return `${name} is asleep. ${why || "Wake it to see its files."}`;
+      return `${name} is asleep. ${why || `Wake ${name} to see the files.`}`;
     }
     case "waking":
-      return `${name} is waking. Its files show once it's up.`;
+      return `${name} is waking. The files show once ${name} is awake.`;
     case "connecting":
       return `Connecting to ${name}…`;
     case "unreachable":
       return tryingAgain(state.error);
     case "offline":
-      return `${name} is offline. Its files show once it's back.`;
+      return `${name} is offline. The files show once ${name} is back online.`;
     case "unpaired":
-      return `Pair this device with ${name} to see its files.`;
+      return `Pair this device with ${name} to see the files.`;
     case "no_computer":
       return `${name} has no computer, so it has no files.`;
     case "failed":
-      return `${name} didn't start: ${state.error.message}`;
+      return `${name} didn't start. Reason: ${state.error.message}`;
   }
 }
 

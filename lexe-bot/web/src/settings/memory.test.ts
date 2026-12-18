@@ -47,15 +47,15 @@ describe("who changed a memory", () => {
 
 describe("the question before a clear", () => {
   const home = { name: "Cloud" } as HomeView;
-  const body = "New chats there start without it.";
+  const body = "New chats on Cloud start without the memory.";
 
   it("says the earlier versions are erased only while lexe.bot erases", () => {
     expect(clearDialog(home, true)).toEqual({
       title: "Clear what your agent remembers on Cloud?",
       body:
-        `${body} Its earlier versions are erased from your devices and our ` +
-        "servers. This can't be undone. Chats you already have keep what " +
-        "they started with.",
+        `${body} The memory's earlier versions are erased from your devices ` +
+        "and our servers. Clearing can't be undone. Chats you already have " +
+        "keep what they started with.",
       confirmLabel: "Clear",
     });
     expect(clearDialog(home, false).body).toBe(body);

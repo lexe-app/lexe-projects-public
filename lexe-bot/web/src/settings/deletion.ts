@@ -22,23 +22,24 @@ export function deletedLines(
   const cloud = (home: HomeView) =>
     home.kind === "cloud" && home.state.kind !== "no_computer";
   if (homes.some(cloud)) {
-    lines.push("Your cloud computer and every file on it.");
+    lines.push("Cloud's computer and every file on that computer.");
   }
   if (homes.some((home) => home.kind === "machine")) {
     lines.push(
-      "lexe.bot on your own computers stops working. Their files stay.",
+      "lexe.bot on your own computers stops working. The files on those " +
+        "computers stay.",
     );
   }
   if (!credits) return lines;
 
   const { balance, balance_micro, plan, methods } = credits;
   if (balance_micro > 0) {
-    lines.push(`Your balance of ${balance}. It is not refunded.`);
+    lines.push(`Your balance of ${balance}, which isn't refunded.`);
   }
   if (plan?.standing.kind === "active") {
     const until = day(plan.standing.until * 1000, { now });
     lines.push(
-      `The rest of your plan, paid until ${until}. It is not refunded.`,
+      `The rest of your plan, paid until ${until}, which isn't refunded.`,
     );
   }
   if (methods.card) {
@@ -51,12 +52,13 @@ export function deletedLines(
   }
   if (methods.wallets.length === 1) {
     lines.push(
-      "lexe.bot's connection to your wallet. Revoke it in your wallet too.",
+      "lexe.bot's connection to your wallet. Revoke the connection in your " +
+        "wallet too.",
     );
   } else if (methods.wallets.length > 1) {
     lines.push(
-      "lexe.bot's connections to your wallets. Revoke them in your wallets " +
-        "too.",
+      "lexe.bot's connections to your wallets. Revoke the connections in " +
+        "your wallets too.",
     );
   }
   return lines;

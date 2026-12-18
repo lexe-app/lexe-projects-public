@@ -61,7 +61,7 @@ const CODE_SENT: EmailChange = {
 };
 /** The line that names where the code went. */
 const SENT_TO =
-  "Enter the code we sent to new@example.com. It works for 10 minutes.";
+  "Enter the code we sent to new@example.com. The code works for 10 minutes.";
 const BAD_CODE = {
   kind: "bad_code",
   message: "That code is wrong or has expired.",
@@ -101,8 +101,8 @@ describe("the account's email, in Settings", () => {
   it("is the address, which the user can change or remove", () => {
     const { target } = settings("user@example.com");
     expect(emailRow(target)).toBe(
-      "Email user@example.com Change Remove You sign in with it. Each " +
-        "sign-in with it takes a code from your inbox.",
+      "Email user@example.com Change Remove You sign in with this email. " +
+        "Each sign-in with the email takes a code from your inbox.",
     );
   });
 
@@ -110,10 +110,10 @@ describe("the account's email, in Settings", () => {
     const { target, set } = settings("user@example.com");
     set({ account: account("user@example.com", null, true) });
     expect(emailRow(target)).toBe(
-      "Email user@example.com Change Remove You sign in with it. Each " +
-        "sign-in with it takes a code from your inbox. Mail to this " +
-        "address isn't getting through. Change it, or notices and a reset " +
-        "link won't reach you.",
+      "Email user@example.com Change Remove You sign in with this email. " +
+        "Each sign-in with the email takes a code from your inbox. Mail to " +
+        "this address isn't getting through. Change the address, or notices " +
+        "and a reset link won't reach you.",
     );
 
     set({ account: account("new@example.com") });
@@ -204,7 +204,7 @@ describe("adding or changing the email", () => {
     expect(password?.value).toBe("");
     expect(
       dialog()?.querySelector("button[type=submit]")?.textContent,
-    ).toContain("Confirm");
+    ).toContain("Add email");
 
     // The address stays as the core confirms, though it names none.
     changeTo({ kind: "confirming" });
@@ -312,14 +312,14 @@ describe("adding or changing the email", () => {
       kind: "refused",
       error: {
         kind: "email",
-        message: "That email signs in to another account",
+        message: "Another account already uses that email",
       },
     });
     const field = dialog()?.querySelector<HTMLInputElement>("input");
     expect(field?.value).toBe("taken@example.com");
     expect(field?.getAttribute("aria-invalid")).toBe("true");
     expect(dialog()?.textContent).toContain(
-      "That email signs in to another account",
+      "Another account already uses that email",
     );
     expect(document.activeElement).toBe(field);
   });

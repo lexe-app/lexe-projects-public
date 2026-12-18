@@ -29,8 +29,8 @@ export function depositLines(
   const line = currentLine(settings.deposit, wake?.label ?? null, date);
   const earlier = settings.earlier_deposits.map(
     (copy) =>
-      `An earlier copy stays with lexe.cloud until ${date(copy.expires_at)}. ` +
-      "It can't be withdrawn.",
+      "An earlier copy of Cloud's key stays with lexe.cloud until " +
+      `${date(copy.expires_at)}. That copy can't be withdrawn.`,
   );
   return line ? [line, ...earlier] : earlier;
 }
@@ -72,12 +72,11 @@ function currentLine(
       return null;
     case "kept":
       return (
-        `lexe.cloud holds your cloud home's key until ` +
-        `${date(deposit.expires_at)}, and can start it for a routine while ` +
-        "your devices are away."
+        `lexe.cloud holds Cloud's key until ${date(deposit.expires_at)}, ` +
+        "and can start Cloud for a routine while your devices are off."
       );
     case "working":
-      return "Leaving your cloud home's key with lexe.cloud…";
+      return "Giving Cloud's key to lexe.cloud…";
     case "not_kept":
       return notKeptLine(deposit.reason, wake);
   }
@@ -89,16 +88,20 @@ function notKeptLine(reason: NotKeptReason, wake: string | null): string {
     case "never_opened": {
       const press = wake ? `, or press ${wake}` : "";
       return (
-        "Routines can't start your cloud home yet. It needs to wake once " +
-        `from this device: send it a message${press}.`
+        "Routines can't start Cloud until Cloud wakes once from this " +
+        `device. To wake Cloud, send Cloud a message${press}.`
       );
     }
     case "failed":
-      return `Couldn't leave the key with lexe.cloud: ${reason.error.message}`;
+      return (
+        "Couldn't give Cloud's key to lexe.cloud. Reason: " +
+        reason.error.message
+      );
     case "waiting":
       return (
-        "The key is left with lexe.cloud the next time this device connects " +
-        "to your cloud home."
+        "So that routines can start Cloud while your devices are off, this " +
+        "device gives Cloud's key to lexe.cloud, the service that runs " +
+        "Cloud, the next time this device reaches Cloud."
       );
   }
 }

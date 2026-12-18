@@ -37,7 +37,7 @@ function answer(allow: boolean) {
     <h3>
       {#if state.kind === "answered"}
         {state.allow ? "Allowed" : "Denied"}{state.by
-          ? ` from ${state.by}`
+          ? ` on ${state.by}`
           : ""}:
       {:else}
         Allow:
@@ -58,11 +58,6 @@ function answer(allow: boolean) {
     <div class="input"><ToolInput input={content.input} /></div>
   {/if}
   {#if state.kind === "asked"}
-    {#if state.signed}
-      <p class="note">
-        <Icon name="key" size={14} /> Your answer is signed on this device.
-      </p>
-    {/if}
     <div class="buttons">
       <button type="button" class="secondary sm" onclick={() => answer(false)}>
         Deny

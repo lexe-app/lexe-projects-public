@@ -51,7 +51,7 @@ describe("finePrint", () => {
 
   it("says what still asks, going ahead without asking", () => {
     expect(finePrint(settings("auto", "ask"))).toBe(
-      "lexe.bot can make mistakes. It asks before it sends mail or invites.",
+      "lexe.bot can make mistakes, and asks before it sends mail or invites.",
     );
     expect(finePrint(settings("auto", "auto"))).toBe(
       "lexe.bot can make mistakes.",

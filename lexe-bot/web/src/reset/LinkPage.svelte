@@ -16,7 +16,7 @@ import { takeToken } from "./token";
 
 const NO_TOKEN =
   "This page opened without the end of its link. Open the link from the " +
-  "mail again, or ask for a new one.";
+  "mail again, or ask for a new link.";
 // The backend's message lacks the full stop, so the page has its own.
 const DEAD =
   "This link has expired or was already used. Each link works once, for " +
@@ -66,7 +66,7 @@ const askAgain = () => navigate("/recover/email");
 {:else if "error" in look}
   <Notice
     title="Couldn't check the link"
-    body="lexe.bot has to look at the link before it can be used."
+    body="lexe.bot has to check the link before the link can be used."
     error={look.error}
     action="Try again"
     onaction={() => lookAtLink(token)}

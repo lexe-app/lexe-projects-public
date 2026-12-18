@@ -13,7 +13,7 @@ const words = (e: Element | null | undefined) =>
   e?.textContent?.replace(/\s+/g, " ").trim();
 
 const IMAGE_LINE =
-  "This model can't see images. It gets the file, not the picture.";
+  "This model can't see images, so it gets the file but not the picture.";
 
 sizeMessageList();
 
@@ -140,7 +140,7 @@ describe("attaching files, on the fake", () => {
     page().dispatchEvent(carrying("dragenter", [file("plan.pdf")]));
     flushSync();
     expect(words(page().querySelector(".drop"))).toBe(
-      "Drop files to attach them",
+      "Drop files to attach to your message",
     );
     const over = carrying("dragover", [file("plan.pdf")]);
     page().dispatchEvent(over);
@@ -217,8 +217,8 @@ describe("attaching files, on the fake", () => {
     expect(paste("a".repeat(100_000)).defaultPrevented).toBe(true);
     await until(() =>
       expect(lines()).toEqual([
-        "Pasted text.txt isn't attached: a message can carry 10 files at " +
-          "most.",
+        "A message can have at most 10 files, so Pasted text.txt isn't " +
+          "attached.",
       ]),
     );
     expect(chips()).toHaveLength(10);
@@ -244,7 +244,7 @@ describe("attaching files, on the fake", () => {
     pick(...eleven);
     await uploaded(10);
     expect(lines()).toEqual([
-      "11.txt isn't attached: a message can carry 10 files at most.",
+      "A message can have at most 10 files, so 11.txt isn't attached.",
     ]);
   });
 
@@ -381,13 +381,13 @@ describe("attaching files, on the fake", () => {
       ]),
     );
     await until(() =>
-      expect(control("Rewind to before this message", sent())?.disabled).toBe(
+      expect(control("Go back to before this message", sent())?.disabled).toBe(
         false,
       ),
     );
 
     // A rewind puts the text and the files back, uploaded.
-    control("Rewind to before this message", sent())!.click();
+    control("Go back to before this message", sent())!.click();
     await until(() => expect(box().value).toBe("A quick fact about the first"));
     expect(chips()).toEqual(["notes.txt 5 bytes"]);
     expect(send().disabled).toBe(false);

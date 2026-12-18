@@ -133,7 +133,7 @@ describe("a draft's files", () => {
     ]);
     expect(refused).toEqual([
       "report.zip is over 33 MB.",
-      "eleven.txt isn't attached: a message can carry 10 files at most.",
+      "A message can have at most 10 files, so eleven.txt isn't attached.",
     ]);
     expect(draft.files).toHaveLength(10);
   });

@@ -6,8 +6,8 @@ import { render } from "../test/mount.svelte";
 import NotifySetting from "./NotifySetting.svelte";
 
 const BLOCKED =
-  "Your browser blocks notifications from lexe.bot. Allow them in its " +
-  "settings for this site, then turn this on.";
+  "Your browser blocks notifications from lexe.bot. Allow notifications for " +
+  "this site in your browser's settings, then turn this setting on.";
 
 /** The browser's notifications: what it answers when asked, and how often. */
 const browser = {
@@ -53,8 +53,8 @@ describe("the setting to notify of a turn's end", () => {
     browser.answer = "granted";
     const { box, click, lines, text } = show();
     expect(text()).toBe(
-      "Notify me when a turn ends or needs my OK While lexe.bot is open in " +
-        "a tab.",
+      "Notify me when the agent finishes or needs my OK While lexe.bot is " +
+        "open in a tab.",
     );
     expect(box().checked).toBe(false);
 
@@ -86,8 +86,8 @@ describe("the setting to notify of a turn's end", () => {
     browser.answer = "default";
     await click();
     expect(lines()).toEqual([
-      "Your browser didn't allow notifications. Turn this on to be asked " +
-        "again.",
+      "Your browser didn't allow notifications. To try again, turn this " +
+        "setting on.",
     ]);
   });
 

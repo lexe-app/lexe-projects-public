@@ -105,7 +105,9 @@ describe("flowPanel", () => {
       const panel = flowPanel(flow(state));
       return panel.kind === "choices" && panel.line;
     };
-    expect(line({ kind: "expired" })).toBe("The sign-in expired.");
+    expect(line({ kind: "expired" })).toBe(
+      "The sign-in at Google took too long. Choose Google again to start over.",
+    );
     const message = "You said no at Google, so nothing was connected";
     const error = { kind: "other", message };
     expect(line({ kind: "failed", error } as ConnectState)).toBe(`${message}.`);
@@ -180,14 +182,18 @@ describe("a connection, in Settings", () => {
       revoke_at: "https://account.live.com/consent/Manage",
     });
     expect(connectionLine(microsoft)).toEqual({
-      line: "Disconnected here. Microsoft may still list lexe.bot:",
+      line:
+        "lexe.bot no longer has access, but Microsoft may still list " +
+        "lexe.bot:",
       revoke: {
         href: "https://account.live.com/consent/Manage",
-        label: "Remove it at Microsoft",
+        label: "Remove lexe.bot at Microsoft",
       },
     });
     expect(connectionLine({ ...microsoft, revoke_at: null })).toEqual({
-      line: "Disconnected here. Microsoft may still list lexe.bot.",
+      line:
+        "lexe.bot no longer has access, but Microsoft may still list " +
+        "lexe.bot.",
       revoke: null,
     });
   });
@@ -285,8 +291,8 @@ describe("disconnectDialog", () => {
     expect(disconnectDialog(connection())).toEqual({
       title: "Disconnect user@example.com?",
       body:
-        "lexe.bot's access to user@example.com is taken away at Google, and " +
-        "chats that used it can't any more.",
+        "lexe.bot loses access to user@example.com at Google. Chats and " +
+        "routines can't use the account until you connect the account again.",
       confirmLabel: "Disconnect",
     });
   });
@@ -294,21 +300,21 @@ describe("disconnectDialog", () => {
   it("says that Microsoft keeps lexe.bot until the user removes it", () => {
     const microsoft = connection({ provider: "microsoft" });
     expect(disconnectDialog(microsoft).body).toBe(
-      "lexe.bot forgets its access to user@example.com, and chats that used " +
-        "it can't any more. Microsoft lists lexe.bot until you remove it " +
-        "there.",
+      "lexe.bot loses access to user@example.com. Chats and routines can't " +
+        "use the account until you connect the account again. Microsoft " +
+        "lists lexe.bot until you remove lexe.bot at Microsoft.",
     );
   });
 
   it("names the other homes that lose the same account, and why", () => {
     const one = disconnectDialog(connection({ also_on: ["Work laptop"] }));
     expect(one.body).toContain(
-      " Google ends access for the whole account, so Work laptop loses it " +
-        "too.",
+      " Google ends access for the whole account, so Work laptop loses " +
+        "access too.",
     );
     const two = connection({ also_on: ["Work laptop", "Home desktop"] });
     expect(disconnectDialog(two).body).toMatch(
-      /so Work laptop and Home desktop lose it too\.$/,
+      /so Work laptop and Home desktop lose access too\.$/,
     );
   });
 });

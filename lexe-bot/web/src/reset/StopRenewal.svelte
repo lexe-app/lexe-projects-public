@@ -75,8 +75,8 @@ async function stop() {
       <h1>Stop the plan's renewal</h1>
       <p class="lead">
         The plan of {@render account()} is paid until {until}, and renews then.
-        Stopping the renewal deletes nothing, and you can turn it back on after
-        signing in.
+        Stopping the renewal deletes nothing, and you can turn the renewal back
+        on after signing in.
       </p>
       {#if error}
         <div class="callout bad" role="alert">

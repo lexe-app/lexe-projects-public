@@ -63,10 +63,10 @@ describe("a change's wait", () => {
   it("is nothing once the home is up, and else what it waits for", () => {
     expect(savingWait(home({ kind: "online" } as HomeState), null)).toBeNull();
     expect(savingWait(home({ kind: "asleep" }), null)).toBe(
-      "Cloud is asleep. It saves the change once it wakes.",
+      "Cloud is asleep. Cloud saves the change once it wakes.",
     );
     expect(savingWait(home({ kind: "waking" } as HomeState), null)).toBe(
-      "Cloud is waking. It saves the change once it's up.",
+      "Cloud is waking. Cloud saves the change once it's up.",
     );
     expect(savingWait(home({ kind: "connecting" }), null)).toBe(
       "Connecting to Cloud…",
@@ -79,8 +79,9 @@ describe("a delete's question", () => {
     expect(deleteDialog(home({ kind: "asleep" }), "stripe-key")).toEqual({
       title: "Delete stripe-key?",
       body:
-        "Cloud forgets its value, and your agent can no longer use it. A " +
-        "request or a program that needs it then fails.",
+        "Cloud deletes the value of stripe-key, so your agent can no longer " +
+        "use stripe-key. A request or a program that needs stripe-key then " +
+        "fails.",
       confirmLabel: "Delete",
     });
   });

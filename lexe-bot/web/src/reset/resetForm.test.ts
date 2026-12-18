@@ -73,7 +73,7 @@ describe("the reset form", () => {
     become(signedIn("1111 222 333"));
     const { text, submit } = resetForm();
     expect(text()).toContain(
-      `${OTHER} The reset signs it out of that account here, and that ` +
+      `${OTHER} The reset signs this browser out of that account, and that ` +
         "account loses nothing.",
     );
     reset.mockResolvedValue();

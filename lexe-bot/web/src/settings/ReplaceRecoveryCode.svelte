@@ -124,7 +124,7 @@ function leave() {
       </h2>
       <p>
         Enter your password to make a new code.
-        {#if !first}Your old code works until you save the new one.{/if}
+        {#if !first}Your old code works until you save the new code.{/if}
       </p>
       <!-- For password managers, which file a password by its account. -->
       <input

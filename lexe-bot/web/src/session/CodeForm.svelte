@@ -171,7 +171,7 @@ function enter(e: SubmitEvent) {
   <h1>Check your email</h1>
   <p class="lead">
     Enter the {signUp ? "" : "sign-in "}code we sent to
-    <strong>{awaiting.email}</strong>. It works for 10 minutes.
+    <strong>{awaiting.email}</strong>. The code works for 10 minutes.
   </p>
   {#if asksPassword}
     <p class="lead">This page reloaded, so enter your password again too.</p>

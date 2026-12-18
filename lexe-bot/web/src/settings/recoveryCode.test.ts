@@ -48,14 +48,14 @@ const REFUSED = {
   kind: "rate_limited",
   message:
     "Too many attempts. Try again in a minute. The old code works until " +
-    "lexe.bot takes the new one.",
+    "lexe.bot saves the new code.",
 } as const;
 /** A send that went unanswered. */
 const LOST = {
   kind: "network",
   message:
-    "Can't reach lexe.bot. Try again. lexe.bot may have taken the new code " +
-    "already, so keep it.",
+    "Can't reach lexe.bot. Try again. lexe.bot may have saved the new code " +
+    "already, so keep the new code.",
 } as const;
 
 /** Settings, its account's code changing as `changeTo` says. */
@@ -102,15 +102,15 @@ describe("the recovery code, in Settings", () => {
   it("says what replacing it does", () => {
     expect(settings().section()).toBe(
       "Recovery code If you lost your recovery code, or someone else may " +
-        "have seen it, replace it. The old one then stops working. Replace " +
-        "recovery code",
+        "have seen the code, replace the code. The old code then stops " +
+        "working. Replace recovery code",
     );
   });
 
   it("says when the account has none", () => {
     expect(settings(true).section()).toBe(
       "Recovery code Your old recovery code no longer works. Make a new " +
-        "one. Make a recovery code",
+        "code. Make a recovery code",
     );
   });
 });
@@ -217,8 +217,8 @@ describe("replacing the recovery code", () => {
     changeTo(null);
     expect(dialog()).toBeNull();
     expect(section()).toBe(
-      "Recovery code lexe.bot may have taken your new recovery code. Keep " +
-        "it, or make another to be sure. Replace recovery code",
+      "Recovery code lexe.bot may have saved your new recovery code. Keep " +
+        "the new code, or make another code to be sure. Replace recovery code",
     );
   });
 
@@ -250,8 +250,8 @@ describe("replacing the recovery code", () => {
     changeTo(null, false);
     expect(section()).toBe(
       "Recovery code If you lost your recovery code, or someone else may " +
-        "have seen it, replace it. The old one then stops working. Replace " +
-        "recovery code New recovery code saved",
+        "have seen the code, replace the code. The old code then stops " +
+        "working. Replace recovery code New recovery code saved",
     );
   });
 });

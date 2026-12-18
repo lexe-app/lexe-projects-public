@@ -85,7 +85,7 @@ async function join(e: SubmitEvent) {
 
     {#if answer && !error}
       <p class="callout">
-        {MAILED} The link in it works for an hour.
+        {MAILED} The link in the mail works for an hour.
       </p>
     {/if}
 

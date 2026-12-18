@@ -9,9 +9,9 @@ describe("the credit page's first lines, by the account's state", () => {
   const resets_at = Date.UTC(2026, 10, 20, 17) / 1000;
   const now = Date.UTC(2026, 10, 14, 12);
   const usedUp =
-    "This week's subscription credits are used up. Buy extra credits to go " +
-    "on now, or wait for them to reset.";
-  const noPlan = "lexe.bot needs its plan to run. Start it to go on.";
+    "This week's credits are used up. Buy extra credits to go " +
+    "on now, or wait for the weekly credits to reset.";
+  const noPlan = "lexe.bot needs a plan to run. Start the plan to go on.";
 
   // The core's words for each state, as its tests have them, and what the
   // page says first, then the allowance's line before its reset. The app's
@@ -29,11 +29,14 @@ describe("the credit page's first lines, by the account's state", () => {
       state: "a fresh week",
       why: null,
       spendable: "5,000 credits",
-      from: "5,000 of this week's 5,000 subscription credits, and 0 extra.",
+      from:
+        "5,000 of this week's 5,000 weekly credits are left, and 0 are " +
+        "extra credits.",
       allowance: { left: "5,000", used_up: false, over: null },
       top: [
-        "5,000 credits left",
-        "5,000 of this week's 5,000 subscription credits, and 0 extra.",
+        "You have 5,000 credits",
+        "5,000 of this week's 5,000 weekly credits are left, and 0 are extra " +
+          "credits.",
       ],
       line: "5,000 of 5,000 credits left · resets ",
     },
@@ -41,11 +44,14 @@ describe("the credit page's first lines, by the account's state", () => {
       state: "a week part used",
       why: null,
       spendable: "3,515 credits",
-      from: "3,515 of this week's 5,000 subscription credits, and 0 extra.",
+      from:
+        "3,515 of this week's 5,000 weekly credits are left, and 0 are " +
+        "extra credits.",
       allowance: { left: "3,515", used_up: false, over: null },
       top: [
-        "3,515 credits left",
-        "3,515 of this week's 5,000 subscription credits, and 0 extra.",
+        "You have 3,515 credits",
+        "3,515 of this week's 5,000 weekly credits are left, and 0 are extra " +
+          "credits.",
       ],
       line: "3,515 of 5,000 credits left · resets ",
     },
@@ -55,7 +61,7 @@ describe("the credit page's first lines, by the account's state", () => {
       spendable: "under 1 credit",
       from: null,
       allowance: { left: "0", used_up: true, over: null },
-      top: ["under 1 credit left"],
+      top: ["You have under 1 credit"],
       line: "Used up · resets ",
     },
     {
@@ -71,13 +77,16 @@ describe("the credit page's first lines, by the account's state", () => {
       state: "owing past it, with credits added",
       why: null,
       spendable: "7,999 credits",
-      from: "None of this week's 5,000 subscription credits, and 10,000 extra, less 2,001 owed.",
+      from:
+        "None of this week's 5,000 weekly credits are left, and 10,000 " +
+        "are extra credits, less the 2,001 you owe.",
       allowance: { left: "0", used_up: true, over: "2,001 credits" },
       top: [
-        "7,999 credits left",
-        "None of this week's 5,000 subscription credits, and 10,000 extra, less 2,001 owed.",
+        "You have 7,999 credits",
+        "None of this week's 5,000 weekly credits are left, and 10,000 are " +
+          "extra credits, less the 2,001 you owe.",
       ],
-      line: "Over by 2,001 credits, paid first from next week's subscription credits · ",
+      line: "Over by 2,001 credits, paid first from next week's credits · ",
     },
     {
       state: "no plan",

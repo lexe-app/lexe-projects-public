@@ -127,7 +127,7 @@ describe("the payment methods", () => {
     expect(none.lines()).toEqual(["None yet."]);
     const noPlan = render(MethodsPanel, { credits: credits({ plan: null }) });
     expect(noPlan.lines()).toEqual([
-      "None yet. You can add one now, or when you start the plan.",
+      "None yet. You can add a payment method now, or when you start the plan.",
     ]);
   });
 
@@ -145,8 +145,9 @@ describe("the payment methods", () => {
       {
         title: "Disconnect Alby Hub?",
         body:
-          "The plan renews with it, so the plan then ends on Dec\u00a04 unless " +
-          "you choose another. Revoke the connection in your wallet too.",
+          "The plan renews with Alby Hub, so disconnecting ends the plan on " +
+          "Dec\u00a04 unless you choose another payment method. Revoke the " +
+          "connection in your wallet too.",
         confirmLabel: "Disconnect",
       },
     ]);
@@ -193,7 +194,7 @@ describe("the payment methods", () => {
   it("offers each way to connect a wallet", () => {
     const { text, lines, click } = adding();
     expect(lines()).toContain(
-      "Connect a Lightning wallet to let lexe.bot charge it.",
+      "Connect a Lightning wallet to let lexe.bot charge the wallet.",
     );
     expect(text()).not.toContain("Connection string");
     click("Lexe");
@@ -230,23 +231,24 @@ describe("the payment methods", () => {
       click(name);
       expect(lines()).toContain(hint);
       expect(lines()).toContain(
-        "A connection string lets lexe.bot spend from the wallet. It goes " +
-          "to lexe.bot and is not kept on this device.",
+        "A connection string lets lexe.bot spend from the wallet. The string " +
+          "goes to lexe.bot and is not kept on this device.",
       );
     };
     pasteLines(
       "Zeus",
       "In Zeus, open Tools → Nostr Wallet Connect service, create a " +
-        "connection and copy it.",
+        "connection and copy the connection string.",
     );
     pasteLines(
       "Primal",
       "In Primal, open Settings → Wallet → Connected Apps, create a " +
-        "connection and copy it.",
+        "connection and copy the connection string.",
     );
     pasteLines(
       "Other wallet",
-      "Create a connection for lexe.bot in your wallet and paste it here.",
+      "Create a connection for lexe.bot in your wallet, and paste the " +
+        "connection string here.",
     );
     // Picking it again closes it.
     click("Other wallet");
@@ -315,7 +317,8 @@ describe("the payment methods", () => {
       "lexe.bot can charge your Lexe wallet for your plan and any extra " +
         "credits you buy",
       "You won't have to approve each payment",
-      "It can't charge more than the monthly budget you approve, fees included",
+      "lexe.bot can't charge more than the monthly budget you approve, fees " +
+        "included",
       "Nothing is charged yet",
     ]);
     // It counts down, which a screen reader isn't told each time.
@@ -358,8 +361,8 @@ describe("the payment methods", () => {
     set({ credits: withheld });
     followCredits(withheld);
     expect(lines()).toContain(
-      "This connection's link isn't a plain web address, so this app won't " +
-        "open it.",
+      "This connection's link isn't a plain web address, so this app doesn't " +
+        "open the link.",
     );
     // No QR code and no link, and the click's tab closes where it was.
     expect(target.querySelector("svg[role=img]")).toBeNull();
@@ -459,7 +462,7 @@ describe("the payment methods", () => {
     set({ credits: credits() });
     expect(lines()).toContain(
       "In Zeus, open Tools → Nostr Wallet Connect service, create a " +
-        "connection and copy it.",
+        "connection and copy the connection string.",
     );
     expect(target.querySelector<HTMLInputElement>("input.secret")?.value).toBe(
       "",
@@ -524,8 +527,8 @@ describe("the payment methods", () => {
       credits: withWallets(revoked),
     });
     expect(lines()).toContain(
-      "This connection was revoked, so lexe.bot can't charge it. Connect " +
-        "the wallet again to pay with it.",
+      "This connection was revoked, so lexe.bot can't charge the wallet. " +
+        "To pay with the wallet, connect the wallet again.",
     );
     click("Connect again");
     expect(sent).toEqual([

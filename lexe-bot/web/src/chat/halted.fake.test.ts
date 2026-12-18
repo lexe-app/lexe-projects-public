@@ -17,8 +17,9 @@ const until = (check: () => void, timeout = 10_000) =>
 const words = (e: Element | null | undefined) =>
   e?.textContent?.replace(/\s+/g, " ").trim();
 
-const TITLE = "This home has stopped";
-const BODY = /^The server's log is shorter than what this home last read\./;
+const TITLE = "Cloud stopped to keep your chats safe";
+const BODY =
+  /^lexe\.bot's server sent an older copy of your chats than the copy it sent before\./;
 
 sizeMessageList();
 
@@ -80,7 +81,7 @@ describe("a halted home, on the fake", () => {
     const cloud = home("Cloud");
     expect(words(cloud.querySelector(".pill.bad"))).toBe(TITLE);
     expect(words(cloud.querySelector(".halt p"))).toMatch(BODY);
-    expect(control("Start over", cloud)).toBeDefined();
+    expect(control("Restart Cloud", cloud)).toBeDefined();
     expect(control("Wake now", cloud)).toBeUndefined();
     // The chat waits for the user, as one at an approval does.
     const marker = document.querySelector("[data-chat] .marker");
@@ -100,13 +101,13 @@ describe("a halted home, on the fake", () => {
 
     // Confirmed, the home starts over. It shows connecting, with the notice
     // gone, then online, and the send it held runs.
-    control("Start over", foot)?.click();
+    control("Restart Cloud", foot)?.click();
     expect(confirmDialog).toHaveBeenCalledWith({
       title: TITLE,
       body:
-        "Start this home over? It will take the server's log as it is " +
-        "now. Do this only if you know why the log changed.",
-      confirmLabel: "Start over",
+        "Restart Cloud with the server's copy of your chats? If you don't " +
+        "know why the server's copy changed, contact Lexe first.",
+      confirmLabel: "Restart Cloud",
     });
     const pill = () => words(home("Cloud").querySelector(".pill"));
     await until(() => expect(pill()).toBe("Connecting"));
@@ -115,7 +116,7 @@ describe("a halted home, on the fake", () => {
     await until(() => expect(pill()).toBe("Online"));
     await until(() => expect(packing()?.run).toBe("idle"));
     expect(page().querySelector("textarea")).not.toBeNull();
-    expect(control("Start over")).toBeUndefined();
+    expect(control("Restart Cloud")).toBeUndefined();
     expect(views.homes.map((h) => h.state.kind)).not.toContain("halted");
   });
 
@@ -128,7 +129,7 @@ describe("a halted home, on the fake", () => {
     }));
     expect(words(page().querySelector("h2"))).toBe(TITLE);
     expect(words(page().querySelector(".welcome p"))).toMatch(BODY);
-    expect(control("Start over", page())).toBeDefined();
+    expect(control("Restart Cloud", page())).toBeDefined();
     // Nothing takes a message that the home would refuse.
     expect(page().querySelector("textarea")).toBeNull();
     expect(page().querySelector(".suggestions")).toBeNull();
@@ -147,6 +148,6 @@ describe("a halted home, on the fake", () => {
     )!;
     expect(words(row.querySelector(".pill.bad"))).toBe(TITLE);
     expect(words(row.querySelector(".halt p"))).toMatch(BODY);
-    expect(control("Start over", row)).toBeDefined();
+    expect(control("Restart Cloud", row)).toBeDefined();
   });
 });

@@ -107,7 +107,7 @@ function goOn() {
         {#if content.streaming}
           <span class="shimmer">Thinking…</span>
         {:else}
-          Thought
+          Reasoning
         {/if}
       {/snippet}
       <Thought

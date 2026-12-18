@@ -136,13 +136,14 @@ async function remove(secret: SecretView) {
 {#if home.kind !== "cloud"}
   <div class="none" {id}>
     <h4>Secrets</h4>
-    <p class="hint">Only lexe.bot's cloud home keeps secrets.</p>
+    <p class="hint">Only Cloud keeps secrets.</p>
   </div>
 {:else}
   <div class="secrets" {id} tabindex="-1">
     <h4 id="{id}-title">Secrets</h4>
     <p class="hint">
-      Keys and tokens your agent uses by name. Add one here, never in a chat.
+      Secrets are keys and tokens that your agent uses by name. Add a secret
+      here, never in a chat.
     </p>
     {#if home.secrets.kept.length}
       <ul aria-labelledby="{id}-title">
@@ -217,8 +218,8 @@ async function remove(secret: SecretView) {
               <p class="error-text" id="{id}-name-note">{error("name")}</p>
             {:else}
               <p class="hint" id="{id}-name-note">
-                Lowercase letters, digits and hyphens. Your agent calls it by
-                this name.
+                Use lowercase letters, digits and hyphens. Your agent calls the
+                secret by this name.
               </p>
             {/if}
           </div>
@@ -244,13 +245,13 @@ async function remove(secret: SecretView) {
               <p class="hint" id="{id}-value-note">
                 {retype
                   ? "Type the value again."
-                  : "Never shown again, here or anywhere."}
+                  : "lexe.bot never shows the value again, here or anywhere."}
               </p>
             {/if}
           </div>
         {/if}
         <fieldset aria-describedby="{id}-uses-note">
-          <legend>Where your agent may use it</legend>
+          <legend>Where your agent may use the secret</legend>
           {#each USES as choice (choice.use)}
             <label class="check">
               <input type="checkbox" bind:checked={used[choice.use]} />
@@ -277,7 +278,7 @@ async function remove(secret: SecretView) {
                 <p class="error-text" id="{id}-sites-note">{error("sites")}</p>
               {:else if used.page}
                 <p class="hint" id="{id}-sites-note">
-                  For a page, the exact site it is on, such as
+                  For a page, enter the page's exact site, such as
                   accounts.example.com.
                 </p>
               {/if}

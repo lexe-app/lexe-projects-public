@@ -1,5 +1,5 @@
 /**
- * Extra credits: bought once, used once the week's subscription credits run
+ * Extra credits: bought once, used once the week's credits run
  * out, never expiring, and bought only while the plan is active. Their
  * amount, as the user types it in dollars, is the one place the web reads
  * money, to send the core its cents. Every amount it shows is the core's
@@ -52,11 +52,14 @@ export function showsExtra(credits: CreditsView): boolean {
  */
 export function extraAbout(credits: CreditsView): string {
   if (extraActive(credits)) {
-    return "Used once this week's subscription credits run out. They never expire.";
+    return (
+      "Extra credits are used once this week's credits run out, and never " +
+      "expire."
+    );
   }
   return credits.plan?.standing.kind === "due"
-    ? "They're kept, and work again once the plan is paid."
-    : "They're kept, and work again with a plan.";
+    ? "Extra credits are kept, and work again once the plan is paid."
+    : "Extra credits are kept, and work again with a plan.";
 }
 
 /** Out of credit for want of credits, as no plan or a lapsed one isn't. */

@@ -364,7 +364,7 @@ $effect.pre(() => {
   {#if dragDepth && composes}
     <div class="drop" aria-hidden="true">
       <Icon name="paperclip" size={28} />
-      Drop files to attach them
+      Drop files to attach to your message
     </div>
   {/if}
   <header class="chat-head">
@@ -598,7 +598,7 @@ $effect.pre(() => {
       <button
         type="button"
         class="secondary icon"
-        aria-label="Jump to the latest"
+        aria-label="Scroll to the bottom"
         onclick={() => list?.scrollToEnd("smooth")}
       >
         <Icon name="arrow-down" size={18} />

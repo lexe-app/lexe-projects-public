@@ -118,7 +118,7 @@ async function disconnect(connection: ConnectionView) {
       {:else if providers.length}
         <ConnectSteps home={home.id} {providers} {asked} {tick} bind:step />
       {:else if can && !home.connections.length}
-        <p class="hint">This home can't connect mail, calendar or files.</p>
+        <p class="hint">{home.name} can't connect mail, calendar or files.</p>
       {/if}
     {/snippet}
   </HomeFlow>

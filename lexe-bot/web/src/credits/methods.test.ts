@@ -125,15 +125,16 @@ describe("the methods", () => {
     expect(none(activePlan(DEC_4))).toBe("None yet.");
     expect(none(duePlan(DEC_4))).toBe("None yet.");
     expect(none(null)).toBe(
-      "None yet. You can add one now, or when you start the plan.",
+      "None yet. You can add a payment method now, or when you start the plan.",
     );
     expect(none(planView({ kind: "broken", on: DEC_4 }))).toBe(
-      "None yet. You can add one now, or when you start the plan.",
+      "None yet. You can add a payment method now, or when you start the plan.",
     );
     const comeback = { months: 1, price: "$25", paid_until: 0, breaks_at: 0 };
     const ended = planView({ kind: "ended", on: DEC_4, free: false, comeback });
     expect(none(ended)).toBe(
-      "None yet. You can add one now, or when you restart the plan.",
+      "None yet. You can add a payment method now, or when you restart the " +
+        "plan.",
     );
   });
 
@@ -142,8 +143,9 @@ describe("the methods", () => {
     expect(disconnectConfirm(credits(), alby, now)).toEqual({
       title: "Disconnect Alby Hub?",
       body:
-        "The plan renews with it, so the plan then ends on Dec 4 unless " +
-        "you choose another. Revoke the connection in your wallet too.",
+        "The plan renews with Alby Hub, so disconnecting ends the plan on " +
+        "Dec 4 unless you choose another payment method. Revoke the " +
+        "connection in your wallet too.",
     });
     expect(disconnectConfirm(credits(), coinos, now)).toEqual({
       title: "Disconnect Coinos?",
@@ -152,7 +154,7 @@ describe("the methods", () => {
     // Its months are over, so the plan ends at once.
     const due = credits(duePlan(DEC_4));
     expect(disconnectConfirm(due, alby, now).body).toMatch(
-      /^The plan renews with it, so the plan then ends at once unless/,
+      /^The plan renews with Alby Hub, so disconnecting ends the plan at once unless/,
     );
     // Renewal off: nothing ends that wouldn't.
     const off = credits(activePlan(DEC_4, { renews: false }));

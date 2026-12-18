@@ -23,7 +23,8 @@ const confirmDialog = vi.hoisted(() =>
 );
 vi.mock("../ui/confirm", () => ({ confirmDialog }));
 
-const TOO_LONG = "Too long: a message can carry 100,000 characters at most.";
+const TOO_LONG =
+  "This message is too long. A message can have at most 100,000 characters.";
 
 /** A person's message "Hi", being edited. */
 function editing() {
@@ -170,7 +171,7 @@ describe("a message that a routine's run sent", () => {
     expect(named).toEqual([
       "Copy message",
       "Edit message",
-      "Rewind to before this message",
+      "Go back to before this message",
     ]);
 
     const unnamed = fromRoutine({ id: "r", name: null });
@@ -199,18 +200,18 @@ describe("a message that a routine's run sent", () => {
     const shown = fromRoutine({ id: "r", name: "Plants" }, effects);
     shown.target
       .querySelector<HTMLElement>(
-        '[aria-label="Rewind to before this message"]',
+        '[aria-label="Go back to before this message"]',
       )!
       .click();
     await until(() =>
       expect(dispatched).toEqual([{ kind: "rewind", chat: "c1", node: "n1" }]),
     );
     expect(confirmDialog).toHaveBeenCalledWith({
-      title: "Rewind past what the agent did?",
+      title: "Go back anyway?",
       body:
-        "The chat goes back, but this stays done: " +
+        "What the agent did after this point stays done: " +
         "Sent an email to ana@example.com.",
-      confirmLabel: "Rewind",
+      confirmLabel: "Go back",
       danger: false,
     });
   });

@@ -95,7 +95,7 @@ export function routineState(
 export function runHint(routine: RoutineView): string {
   return routine.enabled
     ? "Run now"
-    : "This routine is off. Turn it on to run it now.";
+    : "This routine is off, so it can't run. Turn the routine on first.";
 }
 
 /** A state's line, in words, for a routine on the home `homeName`. */
@@ -109,21 +109,21 @@ export function stateLine(
       return "Running…";
     case "waits":
       return (
-        "Waits for one of your devices: the cloud home can't start on its " +
-        "own yet."
+        "Cloud can't start on its own yet, so the routine waits for one of " +
+        "your devices."
       );
     case "new_computer":
-      return "Waits for the home's new computer.";
+      return `Waiting for ${homeName}'s new computer`;
     case "pending":
       return `Waiting for ${homeName}`;
     case "until_wake":
-      return `Saved. ${homeName} picks this up when it next wakes.`;
+      return `Saved. ${homeName} picks up the change when it next wakes.`;
     case "until_online":
-      return `Saved. ${homeName} picks this up when it is next online.`;
+      return `Saved. ${homeName} picks up the change when it is next online.`;
     case "waiting":
       return `Waiting for you since ${when(state.since, now)}`;
     case "missed":
-      return `Missed ${when(state.missed.at, now)}. It won't run.`;
+      return `Missed ${when(state.missed.at, now)}. The routine won't run.`;
     case "done":
       return `Ran ${dayAndTime(state.at, { now })}`;
     case "ran":

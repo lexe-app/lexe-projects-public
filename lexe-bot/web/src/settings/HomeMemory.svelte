@@ -72,7 +72,7 @@ async function showKept() {
 </script>
 
 <div class="memory" {id} tabindex="-1">
-  <h4 id="{id}-title">What it remembers</h4>
+  <h4 id="{id}-title">What your agent remembers</h4>
   <p class="hint" id="{id}-intro">
     {memoryIntro(home)}
     {#if !on}<strong>Memory is off.</strong>{/if}
@@ -83,8 +83,8 @@ async function showKept() {
       <div class="under">
         <p>
           {changedUnder === "agent"
-            ? "Your agent changed this while you were editing."
-            : "This changed on another device while you were editing."}
+            ? "Your agent changed the memory while you were editing."
+            : "The memory changed on another device while you were editing."}
         </p>
         <button type="button" class="ghost sm" onclick={showKept}>
           Show the new text
@@ -97,7 +97,7 @@ async function showKept() {
     rows="4"
     aria-labelledby="{id}-title"
     aria-describedby="{id}-intro"
-    placeholder="Nothing yet. Your agent adds to it as it learns what matters, and you can write here yourself."
+    placeholder="Nothing yet. Your agent adds to the memory as it learns what matters, and you can write here yourself."
     {value}
     oninput={(e) => edit(e.currentTarget.value)}
   ></textarea>
@@ -125,7 +125,8 @@ async function showKept() {
     </div>
   {/if}
   <p class="hint">
-    A chat keeps the memory it started with: changes show in new chats.
+    A chat keeps the memory it started with, so changes show only in new
+    chats.
   </p>
 </div>
 

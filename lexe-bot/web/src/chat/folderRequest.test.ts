@@ -25,7 +25,8 @@ afterEach(() => {
 
 const COMMAND = "lexebot folders add ~/'My Docs' --read-only";
 const KEYS =
-  "This folder holds keys or logins: whoever reads them can act as you.";
+  "This folder holds keys or logins, so anyone who reads the folder can act " +
+  "as you.";
 
 const request = (
   state: FolderRequestState = { kind: "asked" },
@@ -49,14 +50,16 @@ function card(content = request()) {
 describe("a request for a folder", () => {
   it("shows the folder, the agent's words and the command", () => {
     const { text, lines } = card();
-    expect(text()).toContain("Share ~/My Docs, to read?");
+    expect(text()).toContain("Share ~/My Docs for the agent to read?");
     expect(lines()).toEqual([
       "The agent says: To read your notes",
       "On Ada's Mac, run:",
     ]);
     expect(text()).toContain(COMMAND);
     const change = card({ ...request(), change: true });
-    expect(change.text()).toContain("Share ~/My Docs, to read and change?");
+    expect(change.text()).toContain(
+      "Share ~/My Docs for the agent to read and change?",
+    );
   });
 
   it("copies the command on a tap", () => {
@@ -70,7 +73,7 @@ describe("a request for a folder", () => {
 
   it("answers with its buttons", () => {
     const { click } = card();
-    click("I've shared it");
+    click("I've shared the folder");
     click("Not now");
     expect(sent).toEqual([
       { kind: "approve", chat: "chat-1", call: "call-1", allow: true },

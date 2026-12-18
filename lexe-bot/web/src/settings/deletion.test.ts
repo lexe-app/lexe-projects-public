@@ -11,9 +11,10 @@ import { deletedLines, deletingLine } from "./deletion";
 const NOW = Date.UTC(2026, 10, 15, 12);
 const DEC_4 = Date.UTC(2026, 11, 4, 12) / 1000;
 const CHATS = "Your chats and routines, on every device.";
-const CLOUD = "Your cloud computer and every file on it.";
+const CLOUD = "Cloud's computer and every file on that computer.";
 const MACHINES =
-  "lexe.bot on your own computers stops working. Their files stay.";
+  "lexe.bot on your own computers stops working. The files on those " +
+  "computers stay.";
 
 const home = (
   kind: HomeView["kind"],
@@ -71,7 +72,7 @@ describe("what deleting the account deletes", () => {
     const some = credits({ balance_micro: 1, balance: "12,345 credits" });
     expect(lines([], some)).toEqual([
       CHATS,
-      "Your balance of 12,345 credits. It is not refunded.",
+      "Your balance of 12,345 credits, which isn't refunded.",
     ]);
     const owed = credits({ balance_micro: -420_000, balance: "-42 credits" });
     expect(lines([], owed)).toEqual([CHATS]);
@@ -85,14 +86,14 @@ describe("what deleting the account deletes", () => {
     });
     expect(lines([], byCard)).toEqual([
       CHATS,
-      "The rest of your plan, paid until Dec 4. It is not refunded.",
+      "The rest of your plan, paid until Dec 4, which isn't refunded.",
       "Your saved payment method, and the plan's renewal.",
     ]);
     // A card that renews nothing, as renewal is off, is saved all the same.
     const off = credits({ ...byCard, plan: active(false) });
     expect(lines([], off)).toEqual([
       CHATS,
-      "The rest of your plan, paid until Dec 4. It is not refunded.",
+      "The rest of your plan, paid until Dec 4, which isn't refunded.",
       "Your saved payment method.",
     ]);
     const byWallet = credits({
@@ -124,13 +125,14 @@ describe("what deleting the account deletes", () => {
     const one = { card: null, wallets: [wallet(1)], plan: null, top_up: null };
     expect(lines([], credits({ methods: one }))).toEqual([
       CHATS,
-      "lexe.bot's connection to your wallet. Revoke it in your wallet too.",
+      "lexe.bot's connection to your wallet. Revoke the connection in your " +
+        "wallet too.",
     ]);
     const two = { ...one, wallets: [wallet(1), wallet(2)] };
     expect(lines([], credits({ methods: two }))).toEqual([
       CHATS,
-      "lexe.bot's connections to your wallets. Revoke them in your wallets " +
-        "too.",
+      "lexe.bot's connections to your wallets. Revoke the connections in " +
+        "your wallets too.",
     ]);
   });
 });

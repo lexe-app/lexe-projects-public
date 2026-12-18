@@ -66,7 +66,7 @@ describe("paying on Stripe's page, on the fake", () => {
     expect(opened.at(-1)).toBe("https://checkout.invalid/pay/2");
     await reach("paid");
     const extra = credits().payment as PaymentView;
-    expect(paidWords(extra)).toBe("Paid. 25,000 credits added.");
+    expect(paidWords(extra)).toBe("Paid. 25,000 credits were added.");
   });
 
   it("says a payment failed, with no reason the server didn't give", {
@@ -115,7 +115,7 @@ describe("paying on Stripe's page, on the fake", () => {
     expect(payment).toMatchObject({ purpose: "card", price: null });
     const paid = { kind: "paid", paid_until: null } as const;
     expect(paidWords({ ...payment, state: paid })).toBe(
-      "Payment method saved.",
+      "Your payment method is saved.",
     );
   });
 

@@ -41,15 +41,15 @@ import JoinWaitlist from "./waitlist/JoinWaitlist.svelte";
 import WaitlistLink from "./waitlist/WaitlistLink.svelte";
 
 const ELSEWHERE =
-  "One tab at a time can have your account. Use it here, and the other " +
-  "tab gives it up.";
+  "One tab at a time can have your account. Use your account here, and " +
+  "the other tab stops using your account.";
 const FAILED =
   "This browser's copy of your account couldn't be read. Reloading tries " +
-  "again; nothing is lost on the server.";
+  "again. Nothing is lost on lexe.bot's server.";
 const UNREADABLE =
   "lexe.bot couldn't read what this browser keeps for it. A newer version " +
-  "may have written it, so reload the page first. If that doesn't help, you " +
-  "can reset this browser.";
+  "of lexe.bot may have written the data, so reload the page first. If " +
+  "reloading doesn't help, you can reset this browser.";
 const RESET = { label: "Reset this browser", take: resetDevice };
 
 const route = $derived(parseRoute(router.path, router.search));
@@ -299,7 +299,10 @@ $effect(() => {
 {:else if handedBack}
   <main class="splash" id="main">
     <span class="wordmark">lexe.bot</span>
-    <p>Back in lexe.bot, your wallet is connecting. You can close this tab.</p>
+    <p>
+      Your wallet is connecting in your other lexe.bot tab, so you can close
+      this tab.
+    </p>
   </main>
 {:else if route.page === "harness" && import.meta.env.DEV}
   {#await import("./harness/Harness.svelte") then { default: Harness }}

@@ -27,8 +27,9 @@ describe("the key with lexe.cloud on the fake", () => {
     return { ...fake, shown, stop };
   }
 
-  const kept = /^lexe\.cloud holds your cloud home's key until /;
-  const earlier = /^An earlier copy stays with lexe\.cloud until /;
+  const kept = /^lexe\.cloud holds Cloud's key until /;
+  const earlier =
+    /^An earlier copy of Cloud's key stays with lexe\.cloud until /;
 
   it("says the key kept", { timeout: 30_000 }, async () => {
     const { shown, stop } = await start("deposit_kept");
@@ -49,7 +50,9 @@ describe("the key with lexe.cloud on the fake", () => {
     const { views, dispatch, shown, stop } = await start("deposit_failed");
     stop();
     expect(shown[0]).toEqual([
-      expect.stringMatching(/^Couldn't leave the key with lexe\.cloud: /),
+      expect.stringMatching(
+        /^Couldn't give Cloud's key to lexe\.cloud\. Reason: /,
+      ),
     ]);
     const cloud = views.homes.find((home) => home.kind === "cloud")!;
     dispatch({
@@ -70,8 +73,9 @@ describe("the key with lexe.cloud on the fake", () => {
     const { shown, stop } = await start("signed_in");
     stop();
     expect(shown[0]).toEqual([
-      "The key is left with lexe.cloud the next time this device connects " +
-        "to your cloud home.",
+      "So that routines can start Cloud while your devices are off, this " +
+        "device gives Cloud's key to lexe.cloud, the service that runs " +
+        "Cloud, the next time this device reaches Cloud.",
     ]);
   });
 });

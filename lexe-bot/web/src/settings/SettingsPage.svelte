@@ -239,7 +239,7 @@ function wake(home: HomeView, next: HTMLElement | null | undefined) {
         <h2 id="sign-in-title" tabindex="-1">Sign-in</h2>
         <div class="cards">
           <section class="card" aria-labelledby="account-title">
-            <h3 id="account-title" tabindex="-1">Account ID</h3>
+            <h3 id="account-title" tabindex="-1">Account number</h3>
             <div class="line">
               <div class="line-text">
                 <p class="label">Account number</p>
@@ -293,15 +293,15 @@ function wake(home: HomeView, next: HTMLElement | null | undefined) {
               </div>
               {#if account.email}
                 <p class="hint">
-                  You sign in with it. Each sign-in with it takes a code from
-                  your inbox.
+                  You sign in with this email. Each sign-in with the email
+                  takes a code from your inbox.
                 </p>
               {/if}
               {#if account.email_refused}
                 <p class="refused">
                   <Icon name="alert" size={14} />
-                  Mail to this address isn't getting through. Change it, or
-                  notices and a reset link won't reach you.
+                  Mail to this address isn't getting through. Change the
+                  address, or notices and a reset link won't reach you.
                 </p>
               {/if}
             </div>
@@ -336,9 +336,9 @@ function wake(home: HomeView, next: HTMLElement | null | undefined) {
               </div>
             {:else}
               <p class="muted small">
-                Your password encrypts your account. Your recovery code stays
-                the same when you change it. Changing your password signs out
-                your other devices. Your agent keeps running.
+                Your password encrypts your account. Changing your password
+                signs out your other devices, but your recovery code stays the
+                same and your agent keeps running.
               </p>
               <form class="password" onsubmit={changePassword}>
                 <!-- For password managers, which file a password by its
@@ -402,18 +402,18 @@ function wake(home: HomeView, next: HTMLElement | null | undefined) {
             {#if codeTaken === "maybe"}
               <p class="refused" role="status">
                 <Icon name="alert" size={14} />
-                lexe.bot may have taken your new recovery code. Keep it, or make
-                another to be sure.
+                lexe.bot may have saved your new recovery code. Keep the new
+                code, or make another code to be sure.
               </p>
             {:else if account.no_recovery_code}
               <p class="refused">
                 <Icon name="alert" size={14} />
-                Your old recovery code no longer works. Make a new one.
+                Your old recovery code no longer works. Make a new code.
               </p>
             {:else}
               <p class="muted small">
                 If you lost your recovery code, or someone else may have seen
-                it, replace it. The old one then stops working.
+                the code, replace the code. The old code then stops working.
               </p>
             {/if}
             <div class="row">
@@ -456,8 +456,8 @@ function wake(home: HomeView, next: HTMLElement | null | undefined) {
           <div class="section-head">
             <h2 id={ABOUT_TITLE} tabindex="-1">About you</h2>
             <p class="muted small">
-              Your agent goes by these in every chat. You can also tell it to
-              change them.
+              Your agent uses this name and time zone in every chat. You can
+              also tell your agent to change the name or time zone.
             </p>
           </div>
           <div class="card">
@@ -547,9 +547,9 @@ function wake(home: HomeView, next: HTMLElement | null | undefined) {
               <span>
                 Remember across chats
                 <span class="hint">
-                  When this is off, new chats start without the memory and
-                  your agent adds nothing to it. What is kept stays until you
-                  clear it.
+                  When this setting is off, new chats start without the
+                  memory, and your agent adds nothing to the memory. The
+                  memory stays until you clear it.
                 </span>
               </span>
             </label>
@@ -561,8 +561,8 @@ function wake(home: HomeView, next: HTMLElement | null | undefined) {
         <div class="section-head">
           <h2 id="homes-title" tabindex="-1" bind:this={homesTitle}>Homes</h2>
           <p class="muted small">
-            Where the agent runs: lexe.bot's cloud computer, or your own machine
-            with <code>lexebot</code>. New chats go to the one you choose.
+            A home is where the agent runs: Cloud, or your own computer with
+            <code>lexebot</code>. New chats go to the home you choose.
           </p>
         </div>
         <ul class="cards">
@@ -755,8 +755,9 @@ function wake(home: HomeView, next: HTMLElement | null | undefined) {
               </label>
             {/each}
             <p class="hint" id="file-cache-hint">
-              Files you open on your cloud computer stay on this device, so
-              they open while it sleeps. Those opened longest ago go first.
+              Files you open on Cloud stay on this device, so that they open
+              while Cloud sleeps. When the copies run out of room, the files
+              opened longest ago are removed first.
             </p>
           </fieldset>
           {#if account.keep_unlocked !== null}
@@ -765,12 +766,12 @@ function wake(home: HomeView, next: HTMLElement | null | undefined) {
                 () => account.keep_unlocked ?? false,
                 (keep) => dispatch({ kind: "keep_unlocked", keep })
               }
-              hint="Without it, lexe.bot asks for your password each time this page loads."
+              hint="Otherwise, you enter your password each time this page loads."
             />
           {/if}
           <p class="muted small">
-            Lock to forget your keys here until you unlock with your password.
-            Sign out to forget the account here altogether.
+            Lock keeps the account on this device, locked until you enter
+            your password. Sign out removes the account from this device.
           </p>
           <div class="row">
             <button

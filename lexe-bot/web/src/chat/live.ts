@@ -258,15 +258,15 @@ export function waitWords(
       if (wakeRefused(home, credits)) {
         return `${name} is asleep. ${credits?.why_out_message ?? ""}`.trim();
       }
-      return `${name} is waking. Its browser shows once it's up.`;
+      return `${name} is waking. The browser shows once ${name} is awake.`;
     case "waking":
-      return `${name} is waking. Its browser shows once it's up.`;
+      return `${name} is waking. The browser shows once ${name} is awake.`;
     case "connecting":
       return `Connecting to ${name}…`;
     case "unreachable":
       return tryingAgain(home.state.error);
     case "offline":
-      return `${name} is offline. Its browser shows once it's back.`;
+      return `${name} is offline. The browser shows once ${name} is back.`;
     default:
       return "Opening the browser…";
   }

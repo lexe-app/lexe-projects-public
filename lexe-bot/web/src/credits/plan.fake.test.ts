@@ -27,7 +27,7 @@ describe("the Plan panel's words on the fake", () => {
 
   /** A date as the panel keeps it on one line: `Jan 6, 2027`. */
   const date = "[A-Z][a-z]{2} \\d{1,2}(, \\d{4})?";
-  const terms = "$25 a month, with 5,000 subscription credits each week.";
+  const terms = "The plan is $25 a month, and includes 5,000 weekly credits.";
   const cases: [FakeScenario, string, RegExp, RegExp | null][] = [
     [
       "signed_in",
@@ -46,7 +46,7 @@ describe("the Plan panel's words on the fake", () => {
       "subscribed",
       new RegExp(`^Ends on ${date}$`),
       new RegExp(
-        `^The plan ends on ${date}\\. Your computer and its files are ` +
+        `^The plan ends on ${date}\\. Cloud's computer and files are ` +
           `kept until ${date}\\. Your chats won't be deleted\\.$`,
       ),
     ],
@@ -117,11 +117,11 @@ describe("the Plan panel's words on the fake", () => {
       ),
       why: "You turned off renewal.",
       deleted: expect.stringMatching(
-        /^Your computer and its files will be deleted on or after /,
+        /^Cloud's computer and files will be deleted on or after /,
       ),
     });
     expect(restartHint(standing.comeback, view.offer, standing.on)).toMatch(
-      new RegExp(`^This pays for the plan until ${date}\\.$`),
+      new RegExp(`^\\$25 pays for the plan until ${date}\\.$`),
     );
 
     // Two months owed cost both, from the end to their end.
@@ -156,7 +156,7 @@ describe("the Plan panel's words on the fake", () => {
     });
   }
 
-  it("shows an active plan's subscription credits", {
+  it("shows an active plan's weekly credits", {
     timeout: 30_000,
   }, async () => {
     const used = (await credits("signed_in")).plan?.allowance;
@@ -167,7 +167,7 @@ describe("the Plan panel's words on the fake", () => {
     expect(allowanceLine(up!)).toMatch(/^Used up · resets /);
     const over = (await credits("plan_used_up")).plan?.allowance;
     expect(allowanceLine(over!)).toMatch(
-      /^Over by 1,234 credits, paid first from next week's subscription credits · \w/,
+      /^Over by 1,234 credits, paid first from next week's credits · \w/,
     );
   });
 });

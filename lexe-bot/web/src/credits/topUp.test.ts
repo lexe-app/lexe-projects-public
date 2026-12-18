@@ -14,7 +14,7 @@ import {
 const offer: OfferView = {
   plan_price: "$25",
   allowance: "5,000 credits",
-  weekly: "5,000 subscription credits",
+  weekly: "5,000 weekly credits",
   top_up_min_cents: 1000,
   top_up_min: "$10",
   top_up_default_cents: 2500,
@@ -72,14 +72,15 @@ describe("extra credits", () => {
 
   it("say what they are, or that they're kept", () => {
     expect(extraAbout(view(activePlan(DEC_4)))).toBe(
-      "Used once this week's subscription credits run out. They never expire.",
+      "Extra credits are used once this week's credits run out, and never " +
+        "expire.",
     );
     expect(extraAbout(view(duePlan(DEC_4, { paused: true })))).toBe(
-      "They're kept, and work again once the plan is paid.",
+      "Extra credits are kept, and work again once the plan is paid.",
     );
     for (const plan of [ended, null]) {
       expect(extraAbout(view(plan, 1))).toBe(
-        "They're kept, and work again with a plan.",
+        "Extra credits are kept, and work again with a plan.",
       );
     }
   });

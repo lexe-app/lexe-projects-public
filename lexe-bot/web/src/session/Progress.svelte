@@ -22,9 +22,9 @@ const TITLES: Record<SessionTask, string> = {
 
 const LABELS: Record<SessionStep, string> = {
   contacting: "Contacting lexe.bot",
-  stretching: "Stretching your password",
-  unlocking: "Unlocking your keys",
-  syncing: "Syncing your chats",
+  stretching: "Checking your password",
+  unlocking: "Unlocking your account",
+  syncing: "Loading your chats",
   clearing: "Clearing this device",
 };
 
@@ -53,7 +53,8 @@ const at = $derived(steps.indexOf(step));
   </ol>
   {#if step === "stretching"}
     <p class="hint">
-      This makes your password slow to guess, so it takes a few seconds.
+      Checking your password takes a few seconds on purpose, so that guessing
+      your password takes far longer.
     </p>
   {/if}
 </div>

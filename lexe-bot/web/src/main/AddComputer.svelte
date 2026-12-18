@@ -55,15 +55,16 @@ function done() {
       {/if}
       <div class="about">
         <p>
-          <strong>Adding</strong> a computer links it to your account, so that
-          your agent can work on it. You add each computer once.
+          <strong>Adding</strong> a computer links the computer to your
+          account, so that your agent can work there. You add each computer
+          once.
         </p>
         <p>
           <strong>Pairing</strong> lets one of your devices use that computer.
           Signing in to your account is not enough. This device is paired as it
           adds the computer. To pair another device, run
-          <code>lexebot pair</code> on the computer. It shows a code, which you
-          enter in Settings on that device.
+          <code>lexebot pair</code> on the computer. The computer then shows a
+          code, which you enter in Settings on that device.
         </p>
       </div>
       <ol class="steps">
@@ -78,7 +79,8 @@ function done() {
         <li>
           <form onsubmit={paste}>
             <label for={id}>
-              Open the link it shows on this device, or paste it here:
+              On this device, open the link that the computer shows, or paste
+              the link here:
             </label>
             <div class="row">
               <input
@@ -103,7 +105,7 @@ function done() {
       <p>Account <span class="mono">{account.number}</span></p>
       <p class="muted">
         A computer you add can read your chats and act as your agent. Add only
-        one you are setting up right now.
+        a computer that you are setting up right now.
       </p>
       <div class="row">
         <button
@@ -122,9 +124,9 @@ function done() {
       </div>
     {:else if attach.kind === "waiting"}
       <p role="status">
-        Now look at the computer. It shows your account number,
-        <strong class="mono">{account.number}</strong>. If it matches, type
-        <code>yes</code> there.
+        Now look at the computer, which shows your account number,
+        <strong class="mono">{account.number}</strong>. If the number matches,
+        type <code>yes</code> there.
       </p>
     {:else if attach.kind === "adding"}
       <p class="muted" aria-busy="true">
@@ -135,7 +137,7 @@ function done() {
         {#if attach.kind === "added"}
           Added {attach.name}.
         {:else if attach.kind === "declined"}
-          The computer said no. Nothing was added.
+          The answer on the computer wasn't yes, so nothing was added.
         {:else if attach.kind === "expired"}
           This link is invalid or has expired. Run <code>{login}</code> again
           on the computer.

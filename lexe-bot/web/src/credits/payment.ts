@@ -61,9 +61,9 @@ export function pay(intent: PayIntent, credits: CreditsView): void {
 
 /** What a paid payment says: the plan's new end, or what was bought. */
 export function paidWords(payment: PaymentView, now = Date.now()): string {
-  if (payment.purpose === "top_up") return `Paid. ${payment.buys} added.`;
+  if (payment.purpose === "top_up") return `Paid. ${payment.buys} were added.`;
   if (payment.purpose === "card" || payment.price === null) {
-    return "Payment method saved.";
+    return "Your payment method is saved.";
   }
   const until = payment.state.kind === "paid" && payment.state.paid_until;
   return until
@@ -112,10 +112,14 @@ export function chargingLines({ sats }: PaymentView): string[] {
 /** A charge with no answer: it may have gone through. */
 export function unconfirmedLines(cantCheck: boolean): string[] {
   const lines = [
-    "lexe.bot didn't answer, so this charge may or may not have gone " +
-      "through. Checking again never charges twice.",
+    "lexe.bot's server didn't respond, so this charge may or may not have " +
+      "gone through. Checking again never charges twice.",
   ];
-  if (cantCheck) lines.push("This stays until your credit can be read again.");
+  if (cantCheck) {
+    lines.push(
+      "This message stays until lexe.bot can check your credit again.",
+    );
+  }
   return lines;
 }
 

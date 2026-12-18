@@ -138,7 +138,7 @@ const allKey = $derived(`${key}-all`);
 /** The answer, as `Allowed from Laptop at 9:14 AM`. */
 const answered = $derived.by(() => {
   if (!answer) return undefined;
-  const by = answer.by ? ` from ${answer.by}` : "";
+  const by = answer.by ? ` on ${answer.by}` : "";
   const at = answer.at ? ` at ${when(answer.at)}` : "";
   return `${answer.allow ? "Allowed" : "Denied"}${by}${at}`;
 });
@@ -345,7 +345,7 @@ async function showAbout(e: MouseEvent) {
   {#if memoryHome}
     {@const home = memoryHome}
     <a class="open" href="/settings" onclick={(e) => showMemory(e, home)}>
-      <Icon name="bookmark" size={14} /> What it remembers
+      <Icon name="bookmark" size={14} /> What your agent remembers
     </a>
   {/if}
   {#if aboutChanged}

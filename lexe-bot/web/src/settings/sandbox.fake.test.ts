@@ -25,7 +25,7 @@ describe("a machine home's sandbox on the fake", () => {
     const { views, find } = await start("sandbox_in_force");
     await until(() =>
       expect(sandboxLine(find("Work laptop"))).toBe(
-        "Programs the agent runs here are sandboxed.",
+        "On Work laptop, the agent runs programs in a sandbox.",
       ),
     );
     expect(sandboxLine(find("Cloud"))).toBeNull();
@@ -36,12 +36,14 @@ describe("a machine home's sandbox on the fake", () => {
     const { views, find } = await start("sandbox_off");
     await until(() =>
       expect(sandboxLine(find("Work laptop"))).toBe(
-        "No sandbox here (bubblewrap can't run here: user namespaces are " +
-          "off), so shell and search ask every time.",
+        "On Work laptop, the agent runs programs without a sandbox, so " +
+          "it asks before each use of shell and search. Reason: " +
+          "bubblewrap can't run here: user namespaces are off.",
       ),
     );
     expect(stillAsking(views.homes)).toEqual([
-      "On Work laptop, shell and search still ask: it has no sandbox.",
+      "On Work laptop, the agent runs programs without a sandbox, so it " +
+        "still asks before each use of shell and search.",
     ]);
   });
 

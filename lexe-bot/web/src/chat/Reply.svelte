@@ -45,7 +45,7 @@ async function regenerate() {
 }
 
 async function fork() {
-  if (!(await confirmPastEffects("Fork", effectsAfter()))) return;
+  if (!(await confirmPastEffects("Start a new chat", effectsAfter()))) return;
   dispatch({ kind: "fork", chat, node: content.node });
 }
 </script>
@@ -74,7 +74,8 @@ async function fork() {
         class="ghost icon sm"
         aria-label="Copy reply"
         title="Copy"
-        onclick={() => copyWithToast(markdownText(content.markdown))}
+        onclick={() =>
+          copyWithToast(markdownText(content.markdown), "Reply copied")}
       >
         <Icon name="copy" size={15} />
       </button>
@@ -82,7 +83,7 @@ async function fork() {
         type="button"
         class="ghost icon sm"
         aria-label="Regenerate reply"
-        title="Regenerate: write a new version"
+        title="Regenerate reply"
         onclick={regenerate}
       >
         <Icon name="refresh" size={15} />
@@ -90,8 +91,8 @@ async function fork() {
       <button
         type="button"
         class="ghost icon sm"
-        aria-label="Fork chat from here"
-        title="Fork: a new chat from here"
+        aria-label="New chat from here"
+        title="New chat from here"
         onclick={fork}
       >
         <Icon name="branch" size={15} />

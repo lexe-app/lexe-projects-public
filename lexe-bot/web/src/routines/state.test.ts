@@ -103,7 +103,7 @@ describe("routineState", () => {
     const waits = routine({ waits_for_device: true });
     expect(routineState(waits, deleted)).toEqual({ kind: "new_computer" });
     expect(stateLine({ kind: "new_computer" }, "Cloud")).toBe(
-      "Waits for the home's new computer.",
+      "Waiting for Cloud's new computer",
     );
     const asleep = cloud({ kind: "asleep" });
     expect(routineState(waits, asleep)).toEqual({ kind: "waits" });
@@ -134,10 +134,10 @@ describe("routineState", () => {
     });
 
     expect(stateLine({ kind: "until_wake" }, "Cloud")).toBe(
-      "Saved. Cloud picks this up when it next wakes.",
+      "Saved. Cloud picks up the change when it next wakes.",
     );
     expect(stateLine({ kind: "until_online" }, "Work laptop")).toBe(
-      "Saved. Work laptop picks this up when it is next online.",
+      "Saved. Work laptop picks up the change when it is next online.",
     );
   });
 
@@ -178,7 +178,7 @@ describe("a routine's line, in order", () => {
 
   it("says a run it missed won't run", () => {
     const never = routine({ missed: { kind: "wont_run", at: before } });
-    expect(line(never)).toMatch(/^Missed .+\. It won't run\.$/);
+    expect(line(never)).toMatch(/^Missed .+\. The routine won't run\.$/);
   });
 
   it("says when it last ran, or that it hasn't", () => {

@@ -12,8 +12,8 @@ vi.mock("../lib/client", async (actual) => ({
 /** The fake's seeded memory of "Cloud", which its agent wrote. */
 const CLOUD = "Likes food and walking.\nVisits Lisbon for three days in March.";
 const PLACEHOLDER =
-  "Nothing yet. Your agent adds to it as it learns what matters, and you " +
-  "can write here yourself.";
+  "Nothing yet. Your agent adds to the memory as it learns what matters, and " +
+  "you can write here yourself.";
 const words = (e: Element | null | undefined) =>
   e?.textContent?.replace(/\s+/g, " ").trim();
 
@@ -92,13 +92,14 @@ describe("what a home's agent remembers, in Settings on the fake", () => {
   }, async () => {
     const { block, field, buttons, lines } = await start();
     const cloud = block("Cloud")!;
-    expect(words(cloud.querySelector("h4"))).toBe("What it remembers");
+    expect(words(cloud.querySelector("h4"))).toBe("What your agent remembers");
     expect(field("Cloud").value).toBe(CLOUD);
     expect(lines("Cloud")).toEqual([
-      "Your agent keeps this from one chat to the next. Every new chat on " +
-        "this computer starts with it.",
+      "Your agent keeps this text from one chat to the next. Every new " +
+        "chat on Cloud starts with this text.",
       expect.stringMatching(/^Changed by your agent at .*[AP]M$/),
-      "A chat keeps the memory it started with: changes show in new chats.",
+      "A chat keeps the memory it started with, so changes show only in new " +
+        "chats.",
     ]);
     // Nothing to save until the text changes.
     expect(buttons("Cloud")).toEqual(["Clear"]);
@@ -107,9 +108,10 @@ describe("what a home's agent remembers, in Settings on the fake", () => {
     expect(field("Work laptop").value).toBe("");
     expect(field("Work laptop").placeholder).toBe(PLACEHOLDER);
     expect(lines("Work laptop")).toEqual([
-      "Your agent keeps this from one chat to the next. Every new chat on " +
-        "this machine starts with it.",
-      "A chat keeps the memory it started with: changes show in new chats.",
+      "Your agent keeps this text from one chat to the next. Every new " +
+        "chat on Work laptop starts with this text.",
+      "A chat keeps the memory it started with, so changes show only in new " +
+        "chats.",
     ]);
     expect(buttons("Work laptop")).toEqual([]);
   });
@@ -183,7 +185,7 @@ describe("what a home's agent remembers, in Settings on the fake", () => {
       "Clear what your agent remembers on Cloud?",
     );
     expect(words(dialog()?.querySelector("p"))).toBe(
-      "New chats there start without it.",
+      "New chats on Cloud start without the memory.",
     );
     await answer("Cancel");
     expect(sent("set_memory")).toEqual([]);
@@ -218,12 +220,12 @@ describe("what a home's agent remembers, in Settings on the fake", () => {
     await until(() => expect(memory("Cloud").text).toContain("I swim"));
     await until(() =>
       expect(words(notice()?.querySelector("p"))).toBe(
-        "Your agent changed this while you were editing.",
+        "Your agent changed the memory while you were editing.",
       ),
     );
     expect(field("Cloud").value).toBe(mine);
     expect(lines("Cloud")).toContain(
-      "Your agent changed this while you were editing.",
+      "Your agent changed the memory while you were editing.",
     );
 
     // Showing the agent's text asks first; kept edits stay.
@@ -264,9 +266,9 @@ describe("what a home's agent remembers, in Settings on the fake", () => {
       return label.querySelector("input")!;
     };
     expect(words(box().closest("label"))).toBe(
-      "Remember across chats When this is off, new chats start without " +
-        "the memory and your agent adds nothing to it. What is kept stays " +
-        "until you clear it.",
+      "Remember across chats When this setting is off, new chats start " +
+        "without the memory, and your agent adds nothing to the memory. The " +
+        "memory stays until you clear it.",
     );
     expect(box().checked).toBe(true);
     expect(lines("Cloud")[0]).not.toContain(OFF);

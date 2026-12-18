@@ -9,10 +9,11 @@ import { device } from "../lib/device.svelte";
  */
 
 const BLOCKED =
-  "Your browser blocks notifications from lexe.bot. Allow them in its " +
-  "settings for this site, then turn this on.";
+  "Your browser blocks notifications from lexe.bot. Allow notifications " +
+  "for this site in your browser's settings, then turn this setting on.";
 const DISMISSED =
-  "Your browser didn't allow notifications. Turn this on to be asked again.";
+  "Your browser didn't allow notifications. To try again, turn this " +
+  "setting on.";
 
 const supported = typeof Notification !== "undefined";
 let permission = $state(supported ? Notification.permission : "denied");
@@ -47,7 +48,7 @@ async function toggle(input: HTMLInputElement) {
         onchange={(e) => toggle(e.currentTarget)}
       />
       <span>
-        Notify me when a turn ends or needs my OK
+        Notify me when the agent finishes or needs my OK
         <span class="hint">While lexe.bot is open in a tab.</span>
       </span>
     </label>

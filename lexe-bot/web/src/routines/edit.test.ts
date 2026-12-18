@@ -225,7 +225,7 @@ describe("the chat a routine posts to", () => {
       true,
     ]);
     expect(text(posting.parentElement?.querySelector(".hint"))).toBe(
-      "Its chat was deleted. It will post to a new chat each time.",
+      "The routine's chat was deleted, so each run posts to a new chat.",
     );
     submit();
     expect(sent).toMatchObject([{ kind: "save_routine", id: "r", chat: null }]);
@@ -461,7 +461,7 @@ describe("running a routine now", () => {
     const { target } = render(RoutinesPage, {});
     expect(button(target).disabled).toBe(true);
     expect(button(target).title).toBe(
-      "This routine is off. Turn it on to run it now.",
+      "This routine is off, so it can't run. Turn the routine on first.",
     );
   });
 });
@@ -481,8 +481,8 @@ describe("letting a routine go ahead without asking", () => {
     const { target, fill, submit } = render(RoutinesPage, {});
     const { box, words } = goAheadBox(target);
     expect(words).toBe(
-      "Its runs don't wait for your approval. " +
-        "Payments over your wallet budget still do.",
+      "The routine's runs don't wait for your approval, but payments over " +
+        "your wallet budget still do.",
     );
     expect(box.checked).toBe(false);
     fill("textarea", "Water the plants");
@@ -526,7 +526,7 @@ describe("letting a routine go ahead without asking", () => {
   it("is why Ask me first doesn't stop a routine", () => {
     const ask = { mode: "ask" } as SettingsView;
     const warning =
-      'Approvals are on "Ask me first": a routine stops at its first ' +
+      'Approvals are on "Ask me first", so a routine stops at its first ' +
       "action and waits for you, unless you let it go ahead without asking.";
     views.settings = ask;
     views.routines = [routine({ enabled: true, auto: false })];

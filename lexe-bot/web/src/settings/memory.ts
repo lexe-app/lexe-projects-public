@@ -50,10 +50,9 @@ export function changedLine(
 
 /** What the block says under its heading, in `home`'s words for itself. */
 export function memoryIntro(home: HomeView): string {
-  const where = home.kind === "cloud" ? "computer" : "machine";
   return (
-    "Your agent keeps this from one chat to the next. Every new chat on " +
-    `this ${where} starts with it.`
+    "Your agent keeps this text from one chat to the next. Every new chat " +
+    `on ${home.name} starts with this text.`
   );
 }
 
@@ -63,13 +62,13 @@ export function memoryIntro(home: HomeView): string {
  * undone.
  */
 export function clearDialog(home: HomeView, erases: boolean): ConfirmOptions {
-  const body = "New chats there start without it.";
+  const body = `New chats on ${home.name} start without the memory.`;
   return {
     title: `Clear what your agent remembers on ${home.name}?`,
     body: erases
-      ? `${body} Its earlier versions are erased from your devices and our ` +
-        "servers. This can't be undone. Chats you already have keep what " +
-        "they started with."
+      ? `${body} The memory's earlier versions are erased from your ` +
+        "devices and our servers. Clearing can't be undone. Chats you " +
+        "already have keep what they started with."
       : body,
     confirmLabel: "Clear",
   };

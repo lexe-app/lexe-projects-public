@@ -77,8 +77,8 @@ export class Draft {
     for (const file of picked) {
       if (this.files.length >= most) {
         refused.push(
-          `${file.name} isn't attached: a message can carry ${most} files ` +
-            "at most.",
+          `A message can have at most ${most} files, so ${file.name} isn't ` +
+            "attached.",
         );
       } else if (file.size > largest) {
         refused.push(`${file.name} is over ${formatSize(largest)}.`);

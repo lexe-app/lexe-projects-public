@@ -124,7 +124,9 @@ function onListKey(e: KeyboardEvent) {
       {/each}
     </ul>
     {#if found.kind === "hits" && found.more}
-      <p class="none">More chats match: add a word to narrow them.</p>
+      <p class="none">
+        More chats match than are shown, so add a word to narrow the search.
+      </p>
     {/if}
   {:else if found.kind === "hits"}
     <p class="none">No chats match.</p>

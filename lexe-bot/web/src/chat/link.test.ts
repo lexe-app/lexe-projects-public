@@ -145,7 +145,10 @@ describe("a chat's address, before this device has read the chat", () => {
     update(ready({ kind: "live" }));
     expect(opened()).toEqual([{ kind: "open_chat", chat: CHAT }]);
 
-    const error = { kind: "other", message: "No such chat" } as const;
+    const error = {
+      kind: "other",
+      message: "That chat doesn't exist",
+    } as const;
     update({ kind: "error", error });
     expect(location.pathname).toBe("/");
   });
@@ -193,7 +196,10 @@ describe("a chat's address, in a first sync", () => {
     const { target, update } = await start(ready({ kind: "connecting" }, true));
     expect(waiting(target)).toBe("Loading chats…");
     update(ready({ kind: "live" }));
-    const error = { kind: "other", message: "No such chat" } as const;
+    const error = {
+      kind: "other",
+      message: "That chat doesn't exist",
+    } as const;
     update({ kind: "error", error });
     expect(location.pathname).toBe("/");
     expect(target.querySelector(".chat-page h1")?.textContent).toBe("New chat");
@@ -208,9 +214,12 @@ describe("a chat's address, in a first sync", () => {
     update(ready({ kind: "live" }));
     expect(opened()).toEqual([{ kind: "open_chat", chat: CHAT }]);
 
-    const error = { kind: "other", message: "No such chat" } as const;
+    const error = {
+      kind: "other",
+      message: "That chat doesn't exist",
+    } as const;
     update({ kind: "error", error });
-    expect(document.body.textContent).toContain("No such chat");
+    expect(document.body.textContent).toContain("That chat doesn't exist");
     expect(location.pathname).toBe("/");
   });
 });

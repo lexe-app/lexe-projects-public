@@ -88,7 +88,7 @@ export function upload(
         ? { kind: "waiting" }
         : there.kind === "file"
           ? { kind: "asking" }
-          : { kind: "failed", why: `${name} is already there.` },
+          : { kind: "failed", why: `${name} is already in this folder.` },
     });
   }
   next("upload");

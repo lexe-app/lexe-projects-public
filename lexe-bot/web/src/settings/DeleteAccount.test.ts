@@ -75,11 +75,12 @@ describe("the account's deletion", () => {
     );
     expect(items).toEqual([
       "Your chats and routines, on every device.",
-      "lexe.bot on your own computers stops working. Their files stay.",
-      "Your balance of 12,345 credits. It is not refunded.",
+      "lexe.bot on your own computers stops working. The files on those " +
+        "computers stay.",
+      "Your balance of 12,345 credits, which isn't refunded.",
     ]);
     expect(lines()).toEqual([
-      "This deletes your lexe.bot account now, for good. It can't be undone.",
+      "Deleting your lexe.bot account happens now and can't be undone.",
       "Lexe keeps the record of your payments, under your account number " +
         "alone.",
     ]);

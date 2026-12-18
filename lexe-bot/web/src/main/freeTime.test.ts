@@ -53,7 +53,7 @@ describe("the end of a plan Lexe gave, by the credit line", () => {
 
   it("says so in its last days, and leads to the credit page", () => {
     const ending =
-      "Your free time ends Dec 4. Add a payment method to keep going.";
+      "Your free plan ends Dec 4. Add a payment method to keep the plan.";
     const { target, click } = sidebar(noon(11, 1), comped);
     const line = target.querySelector(".ending");
     expect(line?.textContent?.trim()).toBe(ending);

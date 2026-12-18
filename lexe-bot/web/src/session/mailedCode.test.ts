@@ -103,7 +103,8 @@ describe("the page that a code mail's link opens", () => {
         expect(document.querySelector("h1")?.textContent).toBe("Code entered"),
       );
       expect(lines()).toContain(
-        "Go back to the tab where you asked for it. You can close this one.",
+        "Go back to the tab where you asked for the code. You can close this " +
+          "tab.",
       );
       expect(taken).toEqual([code]);
       expect(localStorage.getItem(KEY)).toBeNull();
@@ -118,9 +119,9 @@ describe("the page that a code mail's link opens", () => {
       );
       expect(text()).toContain(`${code} Copy`);
       expect(lines()).toContain(
-        "A tab of this browser that waits for it takes it by itself. " +
-          "Anywhere else, enter it where you asked for it: the app, the " +
-          "terminal or another browser.",
+        "If you asked for the code in another tab of this browser, that tab " +
+          "enters the code by itself. Otherwise, enter the code in the app, " +
+          "terminal or browser where you asked for the code.",
       );
       const kept = JSON.parse(localStorage.getItem(KEY) ?? "null");
       expect(Object.keys(kept).sort()).toEqual(["at", "code"]);

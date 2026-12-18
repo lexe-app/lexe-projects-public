@@ -60,8 +60,9 @@ describe("the failure screen", () => {
     const { text, buttons } = show(true);
     expect(text()).toContain(
       "lexe.bot couldn't read what this browser keeps for it. A newer " +
-        "version may have written it, so reload the page first. If that " +
-        "doesn't help, you can reset this browser. A newer lexe.bot wrote it",
+        "version of lexe.bot may have written the data, so reload the page " +
+        "first. If reloading doesn't help, you can reset this browser. A " +
+        "newer lexe.bot wrote it",
     );
     expect(buttons()).toEqual(["Reload", "Reset this browser"]);
   });
@@ -104,7 +105,7 @@ describe("the failure screen", () => {
     const { text, buttons } = show(false, "A bug");
     expect(text()).toContain(
       "This browser's copy of your account couldn't be read. Reloading " +
-        "tries again; nothing is lost on the server. A bug",
+        "tries again. Nothing is lost on lexe.bot's server. A bug",
     );
     expect(buttons()).toEqual(["Reload"]);
   });

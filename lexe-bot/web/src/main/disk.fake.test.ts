@@ -17,8 +17,8 @@ const words = (e: Element | null | undefined) =>
 
 const TITLE = "This computer's disk is almost full";
 const BODY =
-  "37 GB of 40 GB is used. Commands and saved files fail once it is " +
-  "full. Ask the agent to delete files you don't need.";
+  "37 GB of 40 GB is used. Once the disk is full, commands fail and files " +
+  "can't be saved. Ask the agent to delete files you don't need.";
 
 let unmountApp = () => {};
 afterEach(() => {

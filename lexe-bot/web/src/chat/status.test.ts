@@ -162,13 +162,14 @@ describe("the row of what the agent is doing", () => {
 
 describe("a chat waiting on a home the client can't reach", () => {
   it("says so in Waiting's place, as a failed wake would, with no wake", () => {
-    const message = "At most 32 sockets open at a time";
+    const message = "An account may have at most 32 sockets open at a time";
     const error = { kind: "rate_limited", message } as const;
     const away: HomeView = { ...online, state: { kind: "unreachable", error } };
     const { row, setChat } = show([], away);
     setChat({ run: "idle", pending: true });
     expect(words(row())).toBe(
-      "Can't reach Cloud At most 32 sockets open at a time. Trying again.",
+      "Can't reach Cloud An account may have at most 32 sockets open at a " +
+        "time. Trying again.",
     );
     expect(row()?.classList.contains("stuck")).toBe(true);
     expect(row()?.querySelector("button")).toBeNull();

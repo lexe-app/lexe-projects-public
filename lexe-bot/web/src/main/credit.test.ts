@@ -56,7 +56,7 @@ describe("out of credit on the fake", () => {
     // The views' own announcer, which this test's start made afresh.
     const { live } = await import("../lib/announce.svelte");
     await until(() =>
-      expect(live.message).toBe(`The turn ended: ${BELOW_ZERO}`),
+      expect(live.message).toBe(`The agent stopped. ${BELOW_ZERO}`),
     );
   });
 });

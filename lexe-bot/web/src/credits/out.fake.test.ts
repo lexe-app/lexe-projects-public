@@ -9,15 +9,11 @@ describe("out of credit on the fake", () => {
 
   const cases: [FakeScenario, RegExp | null, string][] = [
     ["signed_in", null, "15,345 credits"],
-    ["plan_none", /^lexe\.bot needs its plan to run/, "No plan"],
-    ["plan_lapsed", /^The plan has lapsed\. Restart it/, "Plan lapsed"],
-    ["plan_ended", /^The plan has lapsed\. Restart it/, "Plan lapsed"],
-    ["plan_paused", /^The plan has lapsed\. Pay what it owes/, "Plan lapsed"],
-    [
-      "plan_used_up",
-      /^This week's subscription credits are used up/,
-      "Out of credits",
-    ],
+    ["plan_none", /^lexe\.bot needs a plan to run/, "No plan"],
+    ["plan_lapsed", /^Your plan has lapsed\. Restart the plan/, "Plan lapsed"],
+    ["plan_ended", /^Your plan has lapsed\. Restart the plan/, "Plan lapsed"],
+    ["plan_paused", /^Your plan has lapsed\. Pay what you owe/, "Plan lapsed"],
+    ["plan_used_up", /^This week's credits are used up/, "Out of credits"],
     [
       "no_credit",
       /^Your balance is 420 credits below zero\. Buy extra credits to go on\.$/,

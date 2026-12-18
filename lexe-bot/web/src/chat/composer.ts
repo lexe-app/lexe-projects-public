@@ -61,7 +61,7 @@ export function finePrint(settings: SettingsView | null): string {
     return `${errs}, and asks before it changes things.`;
   }
   if (settings?.send.mode === "ask") {
-    return `${errs}. It asks before it sends mail or invites.`;
+    return `${errs}, and asks before it sends mail or invites.`;
   }
   return `${errs}.`;
 }

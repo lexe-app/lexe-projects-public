@@ -157,9 +157,9 @@ function wake(home: HomeView, button: HTMLElement) {
                   </span>
                 {/if}
                 {#if marker === "pending"}
-                  <span class="marker" title="Waiting for its home">
+                  <span class="marker" title="Waiting for the chat's home">
                     <Icon name="clock" size={14} />
-                    <span class="sr-only">(waiting for its home)</span>
+                    <span class="sr-only">(waiting for the chat's home)</span>
                   </span>
                 {:else if marker === "you"}
                   <span class="marker you" title="Waiting for you">

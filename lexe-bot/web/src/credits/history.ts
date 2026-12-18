@@ -12,7 +12,7 @@ const KINDS: Record<CreditKind, string> = {
   payment: "Plan",
   top_up: "Extra credits",
   adjustment: "Adjustment",
-  compute: "Cloud computer",
+  compute: "Cloud's computer",
   models: "Models",
   web_search: "Web search",
   other: "Other",
@@ -44,13 +44,13 @@ export function historyState(history: CreditHistoryView | null): HistoryState {
 export function kindsNote(searchPrice: string | null): string {
   const each = searchPrice === null ? "" : `, ${searchPrice} each`;
   return (
-    "Cloud computer is the time your agent's computer is awake, and the " +
-    "data it sends. Models is what the AI models charge for its replies, " +
-    `and what its web searches cost${each}.`
+    "Cloud's computer is the time that the computer is awake, and the data " +
+    "that it sends. Models is what the AI models charge for your agent's " +
+    `replies, and what your agent's web searches cost${each}.`
   );
 }
 
-/** What an entry was: `Plan`, `Cloud computer`. */
+/** What an entry was: `Plan`, `Cloud's computer`. */
 export function entryLabel(entry: CreditEntryView): string {
   return KINDS[entry.kind];
 }
@@ -113,9 +113,9 @@ function owed(entry: CreditEntryView): string | null {
 function drawnFrom(from: DrawnFrom | null): string | null {
   switch (from?.kind) {
     case "allowance":
-      return "from your subscription credits";
+      return "from weekly credits";
     case "both":
-      return `from your subscription credits, and ${from.credits}`;
+      return `from weekly credits, and ${from.credits} from extra credits`;
     default:
       return null;
   }

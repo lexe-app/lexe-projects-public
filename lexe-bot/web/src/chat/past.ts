@@ -6,13 +6,14 @@ import { confirmDialog } from "../ui/confirm";
  * any.
  */
 export async function confirmPastEffects(
-  action: "Rewind" | "Edit" | "Regenerate" | "Fork",
+  action: "Go back" | "Edit" | "Regenerate" | "Start a new chat",
   effects: readonly string[],
 ): Promise<boolean> {
   if (!effects.length) return true;
+  const done = effects.join("; ");
   return confirmDialog({
-    title: `${action} past what the agent did?`,
-    body: `The chat goes back, but this stays done: ${effects.join("; ")}.`,
+    title: `${action} anyway?`,
+    body: `What the agent did after this point stays done: ${done}.`,
     confirmLabel: action,
     danger: false,
   });

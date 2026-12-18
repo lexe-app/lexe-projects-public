@@ -18,7 +18,7 @@ describe("keeping this browser unlocked", () => {
       await startApp("signed_in", "/settings");
     await shows("Keep this browser unlocked");
     expect(text()).toContain(
-      "Without it, lexe.bot asks for your password each time this page loads.",
+      "Otherwise, you enter your password each time this page loads.",
     );
     const box = () =>
       [...target.querySelectorAll("label.check")]
@@ -37,7 +37,7 @@ describe("keeping this browser unlocked", () => {
     box()?.click();
     fill("input[autocomplete=current-password]", "a password");
     submit();
-    await shows("Without it, lexe.bot asks");
+    await shows("Otherwise, you enter your password");
     await until(() => {
       flushSync();
       expect(box()?.checked).toBe(true);

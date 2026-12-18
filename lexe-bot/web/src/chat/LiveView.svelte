@@ -446,7 +446,7 @@ function composed(e: CompositionEvent) {
         disabled={busy || !tab || paused || closed !== null}
         onclick={() => take(!mine)}
       >
-        {mine ? "Give back" : "Take control"}
+        {mine ? "Give back control" : "Take control"}
       </button>
       <button
         type="button"
@@ -464,7 +464,8 @@ function composed(e: CompositionEvent) {
   {/if}
   {#if mine}
     <p class="line hint">
-      Your keys go to the page. <kbd>{LEAVE_KEYS}</kbd> brings you back here.
+      What you type goes to the page. Press <kbd>{LEAVE_KEYS}</kbd> to come
+      back here.
     </p>
   {/if}
 
@@ -483,7 +484,7 @@ function composed(e: CompositionEvent) {
           class="secondary"
           onclick={goOn}
         >
-          <Icon name="play" size={14} /> Go on
+          <Icon name="play" size={14} /> Resume
         </button>
       </div>
     {:else if !frame || !fit}
@@ -519,7 +520,7 @@ function composed(e: CompositionEvent) {
         <textarea
           bind:this={keys}
           class="keys"
-          aria-label="Keys to the page"
+          aria-label="Type to the page"
           autocapitalize="off"
           autocomplete="off"
           spellcheck="false"

@@ -184,7 +184,7 @@ $effect(() => {
   {/if}
   {#if !seesImages && draft.files.some(isImage)}
     <p class="note">
-      This model can't see images. It gets the file, not the picture.
+      This model can't see images, so it gets the file but not the picture.
     </p>
   {/if}
   {#each refused as why}
@@ -196,7 +196,7 @@ $effect(() => {
     bind:this={textarea}
     bind:value={draft.text}
     rows="1"
-    placeholder={chat ? "Reply to lexe.bot" : "What should we do?"}
+    placeholder={chat ? "Reply to lexe.bot" : "Ask lexe.bot to do something"}
     {onkeydown}
     {oninput}
     {onfocus}

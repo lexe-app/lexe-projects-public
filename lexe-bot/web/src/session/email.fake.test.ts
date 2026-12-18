@@ -54,7 +54,7 @@ describe("email sign-in, on the fake", () => {
     await shows("Check your email");
     fill(CODE, "1234-5678");
     submit();
-    await shows("That email signs in to another account");
+    await shows("Another account already uses that email");
     const email = target.querySelector<HTMLInputElement>("input[type=email]");
     expect(email?.getAttribute("aria-invalid")).toBe("true");
     expect(email?.value).toBe("new@example.com");
@@ -77,7 +77,7 @@ describe("email sign-in, on the fake", () => {
       flushSync();
       expect(target.querySelector("dialog")).toBeNull();
     });
-    await shows("You sign in with it.");
+    await shows("You sign in with this email.");
     expect(target.querySelector(".line.email")?.textContent).toContain(
       "new@example.com",
     );

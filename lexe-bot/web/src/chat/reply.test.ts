@@ -158,7 +158,7 @@ describe("reporting a reply", () => {
     expect(actions(show("m").target)).toEqual([
       "Copy reply",
       "Regenerate reply",
-      "Fork chat from here",
+      "New chat from here",
       "Report reply",
     ]);
   });
@@ -186,8 +186,8 @@ describe("reporting a reply", () => {
     expect(dialog.open).toBe(true);
     expect(dialog.querySelector("h2")?.textContent).toBe("Report this reply");
     expect(shown.lines()).toEqual([
-      "This sends the reply above to Lexe, with the model's name and " +
-        "anything you write here. Lexe can't read your chats otherwise.",
+      "Lexe can't read your chats, so this report sends Lexe the reply " +
+        "above, the model's name and anything you write here.",
     ]);
     expect(dialog.querySelector("label")?.textContent).toBe(
       "What was wrong (optional)",

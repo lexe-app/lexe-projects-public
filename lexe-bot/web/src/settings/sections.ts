@@ -38,7 +38,7 @@ export function entries(settings: boolean, homes: HomeView[]): Entry[] {
       icon: "log-in",
       label: "Sign-in",
       under: [
-        { id: "account-title", icon: "id-card", label: "Account ID" },
+        { id: "account-title", icon: "id-card", label: "Account number" },
         { id: "password-title", icon: "lock", label: "Password" },
         { id: "recovery-title", icon: "key", label: "Recovery code" },
       ],

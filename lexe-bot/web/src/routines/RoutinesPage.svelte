@@ -275,7 +275,7 @@ $effect(() => {
 async function remove(routine: RoutineView) {
   const ok = await confirmDialog({
     title: "Delete this routine?",
-    body: "It stops running. Chats it posted to stay.",
+    body: "The routine stops running, but the chats it posted to stay.",
     confirmLabel: "Delete",
   });
   if (ok) dispatch({ kind: "delete_routine", id: routine.id });
@@ -299,13 +299,13 @@ function run(routine: RoutineView) {
 
   <div class="sections">
     <p class="lead">
-      Prompts the agent runs on a schedule, while you're away: a morning
-      summary of your notes, a weekly report.
+      A routine runs a prompt on a schedule while you're away, such as a
+      morning summary of your notes or a weekly report.
     </p>
     {#if asksFirst(views.settings, views.routines)}
       <p class="asks">
-        Approvals are on "Ask me first": a routine stops at its first action
-        and waits for you, unless you let it go ahead without asking.
+        Approvals are on "Ask me first", so a routine stops at its first
+        action and waits for you, unless you let it go ahead without asking.
       </p>
     {/if}
 
@@ -531,7 +531,8 @@ function run(routine: RoutineView) {
             </select>
             {#if chatDeleted}
               <p id="{id}-chat-hint" class="hint">
-                Its chat was deleted. It will post to a new chat each time.
+                The routine's chat was deleted, so each run posts to a new
+                chat.
               </p>
             {/if}
           </div>
@@ -546,8 +547,8 @@ function run(routine: RoutineView) {
             May go ahead without asking
           </label>
           <p id="{id}-auto-hint" class="hint check-hint">
-            Its runs don't wait for your approval. Payments over your wallet
-            budget still do.
+            The routine's runs don't wait for your approval, but payments over
+            your wallet budget still do.
           </p>
         </div>
         {#if checked && lacking}

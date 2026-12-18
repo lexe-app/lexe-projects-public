@@ -56,7 +56,7 @@ describe("a payment's panel", () => {
     const { lines, set } = render(PaymentPanel, { payment: payment() });
     expect(lines()).toEqual([
       "Charging your wallet…",
-      "This updates when the wallet answers.",
+      "This message updates when the wallet responds.",
     ]);
     set({ payment: payment({ sats: 25_000 }) });
     expect(lines()).toContain("25,000 sats");
@@ -118,13 +118,13 @@ describe("a payment's panel", () => {
       payment: unconfirmed(false),
     });
     const line =
-      "lexe.bot didn't answer, so this charge may or may not have gone " +
-      "through. Checking again never charges twice.";
+      "lexe.bot's server didn't respond, so this charge may or may not have " +
+      "gone through. Checking again never charges twice.";
     expect(lines()).toEqual([line]);
     set({ payment: unconfirmed(true) });
     expect(lines()).toEqual([
       line,
-      "This stays until your credit can be read again.",
+      "This message stays until lexe.bot can check your credit again.",
     ]);
     click("Check again");
     click("Close");
@@ -148,7 +148,7 @@ describe("a payment's panel", () => {
     });
     expect(target.querySelector("svg[role=img]")).not.toBeNull();
     expect(lines()).toEqual([
-      "Pay this from any Lightning wallet.",
+      "Pay this invoice from any Lightning wallet.",
       "25,000 sats ($25)",
       "Expires in 10:00",
       "or",

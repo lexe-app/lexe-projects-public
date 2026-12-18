@@ -126,9 +126,9 @@ describe("the browser's live view, on the fake", () => {
     click("Open the browser", card()!);
     await until(() => expect(doing()).toBe("You have control"));
     expect(view()?.querySelector("img")?.getAttribute("src")).toMatch(/^blob:/);
-    expect(control("Give back", view()!)).toBeDefined();
+    expect(control("Give back control", view()!)).toBeDefined();
 
-    click("Give back", view()!);
+    click("Give back control", view()!);
     await until(() => expect(doing()).toBe("Watching"));
   });
 });

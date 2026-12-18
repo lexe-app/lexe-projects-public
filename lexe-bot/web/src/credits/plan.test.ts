@@ -124,7 +124,7 @@ describe("the plan on offer", () => {
       next: "with_plan",
     });
     expect(lastPlanLine(broken, [gone], { now })).toBe(
-      `Your last plan ended on ${kept("Oct 1")}, and its computer was ` +
+      `Your last plan ended on ${kept("Oct 1")}, and Cloud's computer was ` +
         `deleted on ${kept("Nov 10")}. Your chats are kept.`,
     );
     // Not deleted yet, or under the new chat's page's own words.
@@ -153,8 +153,8 @@ describe("an ended plan", () => {
       headline: `Your plan ended on ${kept("Nov 4")}`,
       why: "You turned off renewal.",
       deleted:
-        `Your computer and its files will be deleted on or after ` +
-        `${kept("Dec 20")}. This can't be undone. Your chats won't be ` +
+        `Cloud's computer and files will be deleted on or after ` +
+        `${kept("Dec 20")}, which can't be undone. Your chats won't be ` +
         "deleted.",
     });
   });
@@ -171,7 +171,7 @@ describe("an ended plan", () => {
     const { offer } = credits(null);
     const on = noon(9, 4);
     expect(restartHint(comeback, offer, on, now)).toBe(
-      `This pays for the plan until ${kept("Dec 14")}.`,
+      `$25 pays for the plan until ${kept("Dec 14")}.`,
     );
     const two = { ...comeback, months: 2, price: "$50" };
     expect(restartHint(two, offer, on, now)).toBe(
@@ -179,8 +179,8 @@ describe("an ended plan", () => {
     );
     const free = { ...offer, plan_free_months: 1 };
     expect(restartHint(comeback, free, on, now)).toBe(
-      `This pays for the plan until ${kept("Dec 14")}. Your first two ` +
-        "months for the price of one.",
+      `$25 pays for the plan until ${kept("Dec 14")}. You get your first ` +
+        "two months for the price of one.",
     );
   });
 });
@@ -231,11 +231,11 @@ describe("where a plan stands", () => {
   it("says its terms, and a first payment's months free", () => {
     const { offer } = credits(null);
     expect(termsLine(offer)).toBe(
-      "$25 a month, with 5,000 subscription credits each week.",
+      "The plan is $25 a month, and includes 5,000 weekly credits.",
     );
     expect(termsLine({ ...offer, plan_free_months: 1 })).toBe(
-      "$25 a month, with 5,000 subscription credits each week. Your first " +
-        "two months for the price of one.",
+      "The plan is $25 a month, and includes 5,000 weekly credits. You get " +
+        "your first two months for the price of one.",
     );
   });
 });
@@ -278,7 +278,7 @@ describe("a plan that is due", () => {
     expect(card?.heading).toBe(
       "Your $50 payment from Alby Hub didn't go through.",
     );
-    expect(card?.said.at(-1)).toBe("Tried just now.");
+    expect(card?.said.at(-1)).toBe("We tried just now.");
   });
 
   it("says nothing while its first payment is under way", () => {
@@ -297,8 +297,8 @@ describe("a plan that is due", () => {
       said: [],
       after:
         "Your agent can't run until the plan is paid. Pay by " +
-        `${kept("Dec 26")}, or your computer and its files will be deleted. ` +
-        "This can't be undone. Your chats won't be deleted.",
+        `${kept("Dec 26")}, or Cloud's computer and files will be deleted, ` +
+        "which can't be undone. Your chats won't be deleted.",
     });
   });
 
@@ -322,13 +322,15 @@ describe("the plan's payment method", () => {
   it("pays what is due now, if anything is", () => {
     const due = credits(duePlan(NOV_14, { failure: failure() }));
     expect(methodHint(due, now)).toBe(
-      "This pays what is due now, and the months after.",
+      "The payment method you pick pays what is due now, and the months " +
+        "after.",
     );
   });
 
   it("charges nothing now, and pays at the plan's end", () => {
     expect(methodHint(credits(activePlan(DEC_4)), now)).toBe(
-      `Nothing is charged now. The one you pick pays $25 on ${kept("Dec 4")}.`,
+      "Nothing is charged now. The payment method you pick pays $25 on " +
+        `${kept("Dec 4")}.`,
     );
   });
 
@@ -341,14 +343,15 @@ describe("the plan's payment method", () => {
     // The first one picked turns it on.
     const none = methods({ plan: null });
     expect(methodHint(credits(off, { methods: none }), now)).toMatch(
-      /^Nothing is charged now\. The one you pick pays/,
+      /^Nothing is charged now\. The payment method you pick pays/,
     );
   });
 
   it("turns a free plan's renewal on, whatever was picked", () => {
     const free = activePlan(DEC_4, { renews: false, free: true });
     expect(methodHint(credits(free), now)).toBe(
-      `Nothing is charged now. The one you pick pays $25 on ${kept("Dec 4")}.`,
+      "Nothing is charged now. The payment method you pick pays $25 on " +
+        `${kept("Dec 4")}.`,
     );
   });
 });
@@ -373,7 +376,7 @@ describe("the plan's renewal", () => {
       breaks_at: noon(0, 18, 2027),
     });
     expect(renewalLine(credits(off), now)).toBe(
-      `The plan ends on ${kept("Dec 4")}. Your computer and its files are ` +
+      `The plan ends on ${kept("Dec 4")}. Cloud's computer and files are ` +
         `kept until ${kept("Jan 18, 2027")}. Your chats won't be deleted.`,
     );
     // An older server doesn't say when the computer goes.
@@ -400,14 +403,15 @@ describe("the end of a free plan", () => {
   const comped = credits(free, {
     methods: { card: null, wallets: [], plan: null, top_up: null },
   });
-  const ends = "Your free time ends Dec 4. Add a payment method to keep going.";
+  const ends =
+    "Your free plan ends Dec 4. Add a payment method to keep the plan.";
 
   it("says so in its last 7 days, and on the last that it is today", () => {
     expect(freeTimeEnding(comped, at(10, 26))).toBeNull();
     expect(freeTimeEnding(comped, at(10, 27))).toBe(ends);
     expect(freeTimeEnding(comped, at(11, 3))).toBe(ends);
     expect(freeTimeEnding(comped, at(11, 4))).toBe(
-      "Your free time ends today. Add a payment method to keep going.",
+      "Your free plan ends today. Add a payment method to keep the plan.",
     );
     // The plan is over.
     expect(freeTimeEnding(comped, at(11, 5))).toBeNull();
@@ -416,7 +420,7 @@ describe("the end of a free plan", () => {
     const jan3 = { ...comped, plan: activePlan(JAN_3, { free: true }) };
     expect(freeTimeEnding(jan3, at(11, 26))).toBeNull();
     expect(freeTimeEnding(jan3, at(11, 27))).toBe(
-      "Your free time ends Jan 3, 2027. Add a payment method to keep going.",
+      "Your free plan ends Jan 3, 2027. Add a payment method to keep the plan.",
     );
   });
 
@@ -447,7 +451,7 @@ describe("the end of a free plan", () => {
   });
 });
 
-describe("this week's subscription credits", () => {
+describe("this week's credits", () => {
   afterEach(() => vi.unstubAllGlobals());
   const allowance = {
     size: "5,000",
@@ -470,8 +474,8 @@ describe("this week's subscription credits", () => {
   it("says what is owed past them, paid from next week's", () => {
     const over = { ...allowance, used_up: true, over: "1,234 credits" };
     expect(allowanceLine(over, local)).toBe(
-      "Over by 1,234 credits, paid first from next week's subscription " +
-        "credits · Nov 20, 5:00 PM",
+      "Over by 1,234 credits, paid first from next week's credits · " +
+        "Nov 20, 5:00 PM",
     );
   });
 

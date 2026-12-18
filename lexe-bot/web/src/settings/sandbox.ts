@@ -15,12 +15,16 @@ export function sandboxLine(home: HomeView): string | null {
   const sandbox = home.sandbox;
   switch (sandbox?.kind) {
     case "in_force":
-      return "Programs the agent runs here are sandboxed.";
+      return `On ${home.name}, the agent runs programs in a sandbox.`;
     case "off": {
       const { why, asks } = sandbox;
-      const none = `No sandbox here (${bare(why)})`;
-      if (!asks.length) return `${none}.`;
-      return `${none}, so ${listed(asks)} ${ask(asks)} every time.`;
+      const runs = `On ${home.name}, the agent runs programs`;
+      const reason = `Reason: ${closed(why)}`;
+      if (!asks.length) return `${runs} without a sandbox. ${reason}`;
+      return (
+        `${runs} without a sandbox, so it asks before each use of ` +
+        `${listed(asks)}. ${reason}`
+      );
     }
     default:
       return null;
@@ -35,19 +39,15 @@ export function stillAsking(homes: readonly HomeView[]): string[] {
   return homes.flatMap(({ name, sandbox }) =>
     sandbox?.kind === "off" && sandbox.asks.length
       ? [
-          `On ${name}, ${listed(sandbox.asks)} still ${ask(sandbox.asks)}: ` +
-            "it has no sandbox.",
+          `On ${name}, the agent runs programs without a sandbox, so it ` +
+            `still asks before each use of ${listed(sandbox.asks)}.`,
         ]
       : [],
   );
 }
 
-/** The verb for `tools`, one or more. */
-function ask(tools: readonly string[]): string {
-  return tools.length === 1 ? "asks" : "ask";
-}
-
-/** `why` as it comes, trimmed, without a full stop of its own to end it. */
-function bare(why: string): string {
-  return why.trim().replace(/\.$/, "");
+/** `why` trimmed, ending in a full stop unless it has a mark of its own. */
+function closed(why: string): string {
+  const trimmed = why.trim();
+  return /[.!?]$/.test(trimmed) ? trimmed : `${trimmed}.`;
 }

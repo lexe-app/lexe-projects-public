@@ -71,13 +71,16 @@ describe("exporting a chat, on the fake", () => {
   it("says why it couldn't", { timeout: 30_000 }, async () => {
     const { open, click, shows } = await start();
     const { Client } = await import("../../wasm/lexe_bot_wasm.js");
-    const refusal: ErrorView = { kind: "other", message: "No such chat" };
+    const refusal: ErrorView = {
+      kind: "other",
+      message: "That chat doesn't exist",
+    };
     vi.spyOn(Client.prototype, "exportChat").mockImplementationOnce(() => {
       throw refusal;
     });
     open("Chat actions");
     click("Export");
-    await shows("No such chat");
+    await shows("That chat doesn't exist");
     expect(download).not.toHaveBeenCalled();
   });
 });

@@ -84,7 +84,7 @@ describe("entryLabel", () => {
       "Plan",
       "Extra credits",
       "Adjustment",
-      "Cloud computer",
+      "Cloud's computer",
       "Models",
       "Web search",
       "Other",
@@ -202,12 +202,10 @@ describe("entryAmount", () => {
 
   it("says where a day's charge came from", () => {
     const allowance = entry({ from: { kind: "allowance" } });
-    expect(entryAmount(allowance, now).under).toBe(
-      "from your subscription credits",
-    );
+    expect(entryAmount(allowance, now).under).toBe("from weekly credits");
     const both = entry({ from: { kind: "both", credits: "144 credits" } });
     expect(entryAmount(both, now).under).toBe(
-      "from your subscription credits, and 144 credits",
+      "from weekly credits, and 144 credits from extra credits",
     );
     const credits = entry({ from: { kind: "credits" } });
     expect(entryAmount(credits, now)).toEqual({
@@ -241,7 +239,7 @@ describe("the credit history on the fake", () => {
     // A day with both compute and models is two rows, each in words.
     const [compute, models] = first.entries;
     expect([entryLabel(compute), entryLabel(models)]).toEqual([
-      "Cloud computer",
+      "Cloud's computer",
       "Models",
     ]);
     expect(compute.at).toBe(models.at);
@@ -262,7 +260,7 @@ describe("the credit history on the fake", () => {
     });
     const split = first.entries.find((e) => e.from?.kind === "both");
     expect(entryAmount(split!).under).toMatch(
-      /^from your subscription credits, and (under 1 credit|[\d,]+ credits?)$/,
+      /^from weekly credits, and (under 1 credit|[\d,]+ credits?) from extra credits$/,
     );
 
     // The rows stay while the next page loads, which follows them.
@@ -332,9 +330,9 @@ describe("the credit history on the fake", () => {
 
 describe("kindsNote", () => {
   it("says what a web search costs where the offer says", () => {
-    expect(kindsNote(null)).toMatch(/its web searches cost\.$/);
+    expect(kindsNote(null)).toMatch(/your agent's web searches cost\.$/);
     expect(kindsNote("75 credits")).toMatch(
-      /its web searches cost, 75 credits each\.$/,
+      /your agent's web searches cost, 75 credits each\.$/,
     );
   });
 });

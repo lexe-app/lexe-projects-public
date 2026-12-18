@@ -31,12 +31,14 @@ describe("a cloud home's computer, deleted or new, on the fake", () => {
       detail: "Gets a new computer with the plan",
       action: { kind: "credits" },
     });
-    expect(computerDeleted(cloud())).toMatch(
-      /^This home's computer was deleted on \w+ \d+(, \d{4})?\. A new one comes with the plan\./,
+    const deleted = computerDeleted(cloud());
+    expect(deleted).toMatch(
+      /^Cloud's computer was deleted on \w+ \d+(, \d{4})?\./,
     );
+    expect(deleted).toContain(". A new computer comes with the plan. ");
 
     // In Settings, the sentence says what the detail would.
-    expect(headLine(cloud(), null)).toBe("Cloud computer");
+    expect(headLine(cloud(), null)).toBe("Cloud's computer");
 
     // A chat queued for it waits for the new computer.
     expect(waitedFor(cloud())).toBe("Cloud's new computer");
@@ -55,9 +57,7 @@ describe("a cloud home's computer, deleted or new, on the fake", () => {
     });
     await until(() => expect(views.routines[0]?.waits_for_device).toBe(true));
     const state = routineState(views.routines[0], cloud());
-    expect(stateLine(state, "Cloud")).toBe(
-      "Waits for the home's new computer.",
-    );
+    expect(stateLine(state, "Cloud")).toBe("Waiting for Cloud's new computer");
   });
 
   it("starts a new computer when used", { timeout: 30_000 }, async () => {
@@ -68,9 +68,9 @@ describe("a cloud home's computer, deleted or new, on the fake", () => {
       action: { kind: "wake", label: "Start now" },
     });
     expect(computerDeleted(cloud())).toMatch(
-      /A new one starts when you next use it\. Your chats are kept; its files are not\.$/,
+      / A new computer starts when you next use Cloud\. Your chats are kept, /,
     );
-    expect(headLine(cloud(), null)).toBe("Cloud computer");
+    expect(headLine(cloud(), null)).toBe("Cloud's computer");
     // Start now sends the wake, which makes the new computer.
     dispatch({ kind: "wake", home: cloud().id });
     await until(() => expect(cloud().state.kind).toBe("waking"));
@@ -81,10 +81,10 @@ describe("a cloud home's computer, deleted or new, on the fake", () => {
     expect(cloud().state.kind).toBe("asleep");
     expect(computerDeleted(cloud())).toBeNull();
     expect(headLine(cloud(), views.credits)).toBe(
-      "Cloud computer · Wakes when you write",
+      "Cloud's computer · Wakes when you write",
     );
     expect(newComputer(cloud())).toMatch(
-      /^This is a new computer\. Files from before \w+ \d+(, \d{4})? are gone\.$/,
+      /^Cloud has a new computer, so files from before \w+ \d+(, \d{4})? are gone\.$/,
     );
   });
 });

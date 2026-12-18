@@ -36,7 +36,7 @@ function sync(state: SyncState, first_sync = false) {
 
 describe("the sync, in the sidebar's foot", () => {
   it("says an offline sync's words in the open, and in the tooltip", () => {
-    const message = "At most 32 sockets open at a time";
+    const message = "An account may have at most 32 sockets open at a time";
     const error = { kind: "rate_limited", message } as const;
     const { target, lines } = sync({ kind: "offline", error });
     expect(lines).toEqual(["Offline, retrying", message]);

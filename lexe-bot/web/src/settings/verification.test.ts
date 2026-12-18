@@ -30,26 +30,27 @@ const later = new Date(2026, 11, 8, 10, 30).getTime();
 const CHECKED = "Checked by this device on Dec 8, 9:14 AM.";
 
 const AZURE = [
-  "The host is a confidential VM: its hardware report is signed by Intel, " +
-    "and its virtual TPM by Microsoft.",
-  "The connection ends inside that VM: its key is part of the hardware " +
-    "report.",
-  "It runs lexe.cloud release 0.4.2 of 2026-12-01, built from public " +
+  "Intel signed the host's hardware report, and Microsoft signed the host's " +
+    "virtual TPM, so the host is a confidential VM.",
+  "The connection's key is part of the hardware report, so the connection " +
+    "ends inside that VM.",
+  "The host runs lexe.cloud release 0.4.2 of 2026-12-01, built from public " +
     "source at 4f1c2a9e7b3d.",
   "That release is in lexe.cloud's public release log, and lexe.cloud sent " +
-    "no revocation of it.",
-  "Its measurements are that release's.",
-  "Intel lists its firmware as up to date.",
+    "no revocation of that release.",
+  "The host's measurements match that release.",
+  "Intel lists the host's firmware as up to date.",
 ];
 
 const UNREPORTED =
-  "Your cloud home hasn't reported its checker to this device yet. It does " +
-  "when this device connects to it, from lexe.cloud release 0.0.53 on.";
+  "Cloud hasn't reported its checker to this device yet. From lexe.cloud " +
+  "release 0.0.53 on, Cloud reports its checker when this device connects to " +
+  "Cloud.";
 
-const REPORTED = "Reported by your cloud home on Dec 8, 9:14 AM.";
+const REPORTED = "Reported by Cloud on Dec 8, 9:14 AM.";
 
 const VERIFIED = [
-  "Its checker (tinfoil-proxy 0.2.3) verified Tinfoil's enclave at " +
+  "Cloud's checker (tinfoil-proxy 0.2.3) verified Tinfoil's enclave at " +
     "router-0.tinfoil.sh, on Dec 8, 9:02 AM.",
   "The enclave runs Tinfoil's published code: " +
     "tinfoilsh/confidential-model-router, release v0.0.183.",
@@ -57,8 +58,8 @@ const VERIFIED = [
 ];
 
 const KEY_HOST_ROLE =
-  "It is a key host and has run no cloud home since it started: its " +
-  "virtual TPM records that, and the hardware report covers the record.";
+  "The host's virtual TPM records that the host is a key host and has run no " +
+  "cloud home since it started, and the hardware report covers that record.";
 
 const passed = (p = proof()): HostCheckView => ({
   passed: { at, proof: p },
@@ -111,11 +112,11 @@ describe("Verification", () => {
     expect(page.facts()).toEqual([]);
     expect(document.querySelector("details")).toBeNull();
     expect(page.headings()).toEqual([
-      "Your cloud home",
+      "Cloud",
       "The key service",
       "The models",
       "What Lexe's servers hold",
-      "Check it yourself",
+      "Check for yourself",
     ]);
     expect(page.services()).toEqual([]);
   });
@@ -143,7 +144,8 @@ describe("Verification", () => {
     const page = show(verificationView({ key_host: tdx }));
     expect(page.lines()).toContain(CLOUD_HOME_UNCHECKED);
     expect(page.facts()[0]?.[0]).toBe(
-      "The host is a confidential VM: its hardware report is signed by Intel.",
+      "Intel signed the host's hardware report, so the host is a " +
+        "confidential VM.",
     );
   });
 
@@ -162,8 +164,8 @@ describe("Verification", () => {
     const tcb: TcbView = { kind: "advisories", ids };
     const page = show(verificationView({ key_host: passed(proof({ tcb })) }));
     expect(page.facts()[0]?.at(-1)).toBe(
-      "Intel lists advisories for its firmware level, which lexe.cloud " +
-        "accepts: INTEL-SA-00837 and INTEL-SA-01036.",
+      "Intel lists advisories for the host's firmware level, which " +
+        "lexe.cloud accepts: INTEL-SA-00837 and INTEL-SA-01036.",
     );
   });
 
@@ -177,8 +179,9 @@ describe("Verification", () => {
     );
     const lines = page.lines();
     const failure =
-      "The last check, on Dec 8, 10:30 AM, failed: The relay proved no " +
-      "release from the log. This device has given that host nothing since.";
+      "The last check, on Dec 8, 10:30 AM, failed. Reason: The relay proved " +
+      "no release from the log. This device has given that host nothing " +
+      "since.";
     expect(lines.indexOf(failure)).toBe(lines.indexOf(CHECKED) - 1);
     expect(page.facts()).toEqual([AZURE]);
   });
@@ -187,8 +190,8 @@ describe("Verification", () => {
     const failed = { at: later, error: "Timed out." };
     const page = show(verificationView({ key_host: { passed: null, failed } }));
     expect(page.lines()).toContain(
-      "The last check, on Dec 8, 10:30 AM, failed: Timed out. This device " +
-        "has given that host nothing since.",
+      "The last check, on Dec 8, 10:30 AM, failed. Reason: Timed out. This " +
+        "device has given that host nothing since.",
     );
     expect(page.lines()).not.toContain(KEY_HOST_UNCHECKED);
   });
@@ -198,8 +201,8 @@ describe("Verification", () => {
     const page = show(verificationView({ cloud_home: dev }));
     expect(page.facts()).toEqual([
       [
-        "This build trusts any host: it is a development build, and its " +
-          "hosts' reports are fake.",
+        "This development build's hosts send fake reports, so the build " +
+          "trusts any host.",
       ],
     ]);
   });
@@ -212,7 +215,7 @@ describe("Verification", () => {
       [
         AZURE[0],
         AZURE[1],
-        "This build trusts any release: it is a development build.",
+        "This development build trusts any release.",
         AZURE[5],
       ],
     ]);
@@ -353,26 +356,23 @@ describe("The models", () => {
     const [models, searched] = page.facts();
     expect(models).toEqual(VERIFIED);
     expect(searched?.[0]).toBe(
-      `Its checker (tinfoil-proxy 0.2.3) verified Tinfoil's enclave at ${host}, ` +
-        "on Dec 8, 9:02 AM.",
+      "Cloud's checker (tinfoil-proxy 0.2.3) verified Tinfoil's enclave at " +
+        `${host}, on Dec 8, 9:02 AM.`,
     );
   });
 
   it("says each other state of a checker", () => {
     const failed =
-      "Your cloud home has no report from its checker. If the checker has " +
-      "failed, turns fail until it recovers: nothing goes to a model " +
-      "unchecked.";
+      "Cloud has no report from its checker. Nothing goes to a model " +
+      "unchecked, so if the checker has failed, the agent can't answer until " +
+      "the checker recovers.";
     const states = [
-      ["checking", "Its checker is verifying Tinfoil's enclave."],
+      ["checking", "Cloud's checker is verifying Tinfoil's enclave."],
       ["failed", failed],
-      [
-        "direct",
-        "Your cloud home sends to its provider directly, with no checker.",
-      ],
+      ["direct", "Cloud sends to the provider directly, with no checker."],
       [
         "unknown",
-        "Your cloud home reported something this app doesn't know yet. " +
+        "Cloud reported a state that this version of the app can't show. " +
           "Update the app.",
       ],
     ] as const;
@@ -390,9 +390,9 @@ describe("The models", () => {
     const page = reported({ search: { state: "failed" } });
     expect(page.services()).toEqual(["Models", "Web search"]);
     expect(page.lines()).toContain(
-      "Your cloud home has no report from its checker. If the checker has " +
-        "failed, searches fail until it recovers: nothing goes to the search " +
-        "server unchecked.",
+      "Cloud has no report from its checker. Nothing goes to the search " +
+        "server unchecked, so if the checker has failed, searches fail until " +
+        "the checker recovers.",
     );
   });
 });

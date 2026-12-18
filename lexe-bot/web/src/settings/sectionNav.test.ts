@@ -107,7 +107,7 @@ describe("Settings' nav", () => {
     const { entries } = page();
     expect(entries()).toEqual([
       "Sign-in",
-      "  Account ID",
+      "  Account number",
       "  Password",
       "  Recovery code",
       "Homes",
@@ -120,7 +120,7 @@ describe("Settings' nav", () => {
     flushSync();
     expect(entries()).toEqual([
       "Sign-in",
-      "  Account ID",
+      "  Account number",
       "  Password",
       "  Recovery code",
       "About you",

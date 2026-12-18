@@ -101,7 +101,7 @@ async function start(path = "/settings") {
 
 /** The line under the time zone's boxes, of the zone `name`. */
 const clock = (name: string) =>
-  new RegExp(`^${name}\\. It's [A-Z][a-z]+day, \\d+:\\d\\d\\s[AP]M there\\.$`);
+  new RegExp(`^It's [A-Z][a-z]+day, \\d+:\\d\\d\\s[AP]M in ${name}\\.$`);
 
 describe("About you, in Settings on the fake", () => {
   beforeEach(() => vi.resetModules());
@@ -110,8 +110,8 @@ describe("About you, in Settings on the fake", () => {
     const { section, field, radio, select, lines } = await start();
     expect(words(section()?.querySelector("h2"))).toBe("About you");
     expect(lines()).toEqual([
-      "Your agent goes by these in every chat. You can also tell it to " +
-        "change them.",
+      "Your agent uses this name and time zone in every chat. You can also " +
+        "tell your agent to change the name or time zone.",
     ]);
     expect(field().value).toBe("");
     expect(field().placeholder).toBe("What should your agent call you?");
@@ -134,10 +134,12 @@ describe("About you, in Settings on the fake", () => {
       null,
       null,
     ]);
-    expect(intros.map((intro) => words(intro)?.slice(0, 15))).toEqual([
-      "Your agent goes",
-      "Where the agent",
-      "Your cloud home",
+    const opening = (intro: Element | null | undefined) =>
+      words(intro)?.split(" ").slice(0, 3).join(" ");
+    expect(intros.map(opening)).toEqual([
+      "Your agent uses",
+      "A home is",
+      "Cloud runs on",
     ]);
   });
 
@@ -200,7 +202,7 @@ describe("About you, in Settings on the fake", () => {
   }, async () => {
     const { flushSync, sent, about, radio, boxes, pick, lines } = await start();
 
-    radio("One I choose").click();
+    radio("A time zone I choose").click();
     flushSync();
     expect(sent().at(-1)).toEqual({
       kind: "set_about",
@@ -258,7 +260,7 @@ describe("About you, in Settings on the fake", () => {
       "By time zone",
       "By state",
     ]);
-    expect(lines()).not.toContainEqual(expect.stringMatching(/ there\.$/));
+    expect(lines()).not.toContainEqual(expect.stringMatching(/^It's /));
     expect(lines()).not.toContain("Time zone saved");
 
     // Texas, though its zone alone tells only Central Time.
@@ -338,7 +340,7 @@ describe("About you, in Settings on the fake", () => {
       flushSync();
       expect(boxes()).toEqual([["Country", "Mars/Base"]]);
     });
-    expect(lines()).not.toContainEqual(expect.stringMatching(/ there\.$/));
+    expect(lines()).not.toContainEqual(expect.stringMatching(/^It's /));
   });
 
   it("keeps the user's edit as the agent changes the name", {

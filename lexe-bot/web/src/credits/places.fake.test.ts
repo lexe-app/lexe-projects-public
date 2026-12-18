@@ -73,7 +73,7 @@ describe("where payments show and what follows them, on the fake", () => {
     const { plan, click, shows } = await credits("plan_retry_fails");
     await shows("Retry now");
     click("Retry now");
-    await shows("Tried just now.");
+    await shows("We tried just now.");
     expect(words(plan())).toContain("Retry now");
     expect(plan().querySelector(".chooser")).toBeNull();
   });
@@ -99,7 +99,7 @@ describe("where payments show and what follows them, on the fake", () => {
     click("Buy extra credits");
     // Coinos, picked for extra credits before, pays at once.
     click("Pay $25 with Coinos");
-    await shows("Paid. 25,000 credits added.");
+    await shows("Paid. 25,000 credits were added.");
     await until(() => {
       flushSync();
       expect(plan().querySelector(".extra form")).toBeNull();

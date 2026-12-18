@@ -8,8 +8,8 @@ const until = (check: () => void) =>
 const words = (e: Element) => e.textContent?.replace(/\s+/g, " ").trim();
 const PROVIDERS = ["Continue with Google", "Continue with Microsoft"];
 const MAIL =
-  "The agent can read your mail and write drafts, and always asks " +
-  "before it sends one.";
+  "The agent can read your mail and write drafts, and always asks before it " +
+  "sends any mail.";
 
 let unmountCard = () => {};
 afterEach(() => {
@@ -162,7 +162,7 @@ describe("the agent's offer to connect, on the fake", () => {
     ask("Find Acme's invoice in my mail");
     await until(() => expect(offer()).toBeDefined());
     expect(card()).toMatchObject({
-      lines: [MAIL, "This home's connections don't open."],
+      lines: [MAIL, "Cloud couldn't open your connected accounts."],
       buttons: ["Not now"],
     });
   });
@@ -180,7 +180,7 @@ describe("the agent's offer to connect, on the fake", () => {
     const { text, lines, buttons } = card();
     expect(text).toContain("Connect your calendar");
     expect(lines).toEqual([
-      "The agent can read your calendar and change its events.",
+      "The agent can read and change the events in your calendar.",
       "You said no at Google, so nothing was connected.",
     ]);
     expect(buttons).toEqual(["Not now", ...PROVIDERS]);
@@ -198,7 +198,7 @@ describe("the agent's offer to connect, on the fake", () => {
     click("Agree and continue");
     await until(() => expect(flow()).toBe("expired"));
     const { text, buttons } = card();
-    expect(text).toContain("The sign-in expired.");
+    expect(text).toContain("The sign-in at Microsoft took too long.");
     expect(buttons).toContain("Continue with Microsoft");
   });
 

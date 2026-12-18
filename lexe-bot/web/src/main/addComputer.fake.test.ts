@@ -23,11 +23,11 @@ describe("adding a computer, on the fake", () => {
     expect(text()).toContain("Studio desktop");
     expect(text()).toContain(
       "A computer you add can read your chats and act as your agent. Add " +
-        "only one you are setting up right now.",
+        "only a computer that you are setting up right now.",
     );
 
     click("Add this computer");
-    await shows("Now look at the computer. It shows your account number,");
+    await shows("Now look at the computer, which shows your account number,");
     await shows("Added Studio desktop.");
   });
 
@@ -45,7 +45,9 @@ describe("adding a computer, on the fake", () => {
     const { shows, text } = await startApp("signed_in", "/add");
     await shows("On the computer, run:");
     const said = text().replace(/\s+/g, " ");
-    expect(said).toContain("Adding a computer links it to your account");
+    expect(said).toContain(
+      "Adding a computer links the computer to your account",
+    );
     expect(said).toContain(
       "Pairing lets one of your devices use that computer",
     );

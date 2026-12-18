@@ -39,7 +39,7 @@ export const NWC_WALLETS: NwcOption[] = [
     flow: "paste",
     hint:
       "In Zeus, open Tools → Nostr Wallet Connect service, create a " +
-      "connection and copy it.",
+      "connection and copy the connection string.",
   },
   {
     id: "primal",
@@ -47,13 +47,15 @@ export const NWC_WALLETS: NwcOption[] = [
     flow: "paste",
     hint:
       "In Primal, open Settings → Wallet → Connected Apps, create a " +
-      "connection and copy it.",
+      "connection and copy the connection string.",
   },
   {
     id: "other",
     name: "Other wallet",
     flow: "paste",
-    hint: "Create a connection for lexe.bot in your wallet and paste it here.",
+    hint:
+      "Create a connection for lexe.bot in your wallet, and paste the " +
+      "connection string here.",
   },
 ];
 
@@ -128,7 +130,7 @@ function openFlow(
   if (web && !pageUrl(link)) {
     const line =
       "This connection's link isn't a plain web address, so this app " +
-      "won't open it.";
+      "doesn't open the link.";
     return { kind: "withheld", line };
   }
   const expires_at = expires_secs * 1000;
@@ -180,15 +182,16 @@ const NWC_GRANTS = [
 function lexeGrants(readOnly: boolean): string[] {
   if (readOnly) {
     return [
-      "lexe.bot can see your Lexe wallet and its balance",
-      "It can't charge the wallet, as this is staging",
+      "lexe.bot can see your Lexe wallet and the wallet's balance",
+      "lexe.bot can't charge the wallet on staging",
     ];
   }
   return [
     "lexe.bot can charge your Lexe wallet for your plan and any extra " +
       "credits you buy",
     "You won't have to approve each payment",
-    "It can't charge more than the monthly budget you approve, fees included",
+    "lexe.bot can't charge more than the monthly budget you approve, fees " +
+      "included",
     "Nothing is charged yet",
   ];
 }
@@ -262,20 +265,21 @@ export function walletLines(wallet: WalletView, now = Date.now()): string[] {
   const date = (at: number) => day(at * 1000, { now });
   const lines: string[] = [];
   if (expires_at !== null && standing.kind !== "expired") {
-    lines.push(`Its connection ends ${date(expires_at)}.`);
+    lines.push(`This connection ends on ${date(expires_at)}.`);
   }
-  const again = "Connect the wallet again to pay with it.";
+  const again = "To pay with the wallet, connect the wallet again.";
   switch (standing.kind) {
     case "retrying": {
       const at = standing.at * 1000;
       const retry = `Trying again ${dayAndTime(at, { now })}.`;
-      lines.push(`Couldn't charge it for the plan. ${retry}`);
+      lines.push(`Couldn't charge the wallet for the plan. ${retry}`);
       lines.push(...reason(standing.why));
       break;
     }
     case "revoked":
       lines.push(
-        `This connection was revoked, so lexe.bot can't charge it. ${again}`,
+        "This connection was revoked, so lexe.bot can't charge the wallet. " +
+          again,
       );
       lines.push(...reason(standing.why));
       break;

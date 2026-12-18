@@ -135,21 +135,22 @@ $effect(() => {
     <form class="reset" onsubmit={submit} novalidate>
       <h1>Reset account <AccountNumber number={link.account} /></h1>
       <p class="lead">
-        You keep the number, the plan and the credits. The chats, files, cloud
-        computer and connections are deleted for good, and a connected wallet
-        is disconnected. Nobody can bring them back, lexe.bot included.
+        You keep the number, the plan and the credits. The chats, files,
+        Cloud's computer and connections are deleted for good, and a connected
+        wallet is disconnected. Nobody, lexe.bot included, can bring back what
+        is deleted.
       </p>
 
       {#if here === link.account}
         <p class="callout" role="note">
-          This browser is signed in to this account. It stays signed in, with
-          the new password.
+          This browser is signed in to this account. The browser stays signed
+          in, with the new password.
         </p>
       {:else if here}
         <p class="callout warn" role="note">
           This browser is signed in to account <AccountNumber number={here} />.
-          The reset signs it out of that account here, and that account loses
-          nothing.
+          The reset signs this browser out of that account, and that account
+          loses nothing.
         </p>
       {/if}
 
@@ -173,7 +174,7 @@ $effect(() => {
         autocomplete="new-password"
         error={passwordError}
         {verdict}
-        hint="Long and unusual: a few random words work well."
+        hint="Use a long, unusual password, such as a few random words."
         disabled={busy}
         bind:value={password}
       />
@@ -192,8 +193,8 @@ $effect(() => {
       </button>
       <p class="hint" role="status">
         {#if stage === "resetting"}
-          Resetting the account. This takes a few seconds, to make your
-          password slow to guess.
+          Resetting the account. The reset takes a few seconds on purpose, so
+          that guessing your password takes far longer.
         {:else}
           This link works until {when(link.expires_at * 1000)}.
         {/if}

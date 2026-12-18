@@ -349,7 +349,7 @@ async function named(name: string | null) {
 }
 
 /** What a delete for good's dialog says of it. */
-const FOR_GOOD = "It can't be brought back.";
+const FOR_GOOD = "Deleting can't be undone.";
 
 /**
  * Deletes `entry`: to the Trash, with a way to undo it, where the folder
@@ -361,7 +361,7 @@ async function remove(entry: FileEntryView) {
     change(async (client, home) => {
       const { id } = await client.trashFile(home, at);
       toast({
-        message: "Moved to Trash",
+        message: `Moved ${entry.name} to the Trash`,
         tone: "success",
         action: { label: "Undo", run: () => undo(home, id) },
       });
@@ -426,7 +426,7 @@ async function deleteForGood(entry: TrashEntryView) {
 async function emptyTrash() {
   const ok = await confirmDialog({
     title: "Empty the Trash?",
-    body: "Everything in it is deleted for good.",
+    body: "Everything in the Trash is deleted for good.",
     confirmLabel: "Empty Trash",
   });
   if (ok) change((client, home) => client.emptyTrash(home));
@@ -751,8 +751,7 @@ it. -->
           <!-- Whether it does is known only while its session is open. -->
           {#if !home.files.changes_files && !notice}
             <p class="none">
-              This computer needs an update before files can be changed
-              there.
+              {home.name} needs an update before its files can be changed.
             </p>
           {/if}
           {#if entries.length || naming?.kind === "folder"}
@@ -795,7 +794,7 @@ it. -->
                       <span class="detail">Can't be opened here</span>
                     </span>
                   {:else if fromCopy && !entry.kept}
-                    {@const why = `Wake ${home.name} to open it.`}
+                    {@const why = `Wake ${home.name} to open the file.`}
                     <span
                       class="entry unkept"
                       data-entry={entry.name}
@@ -873,8 +872,8 @@ it. -->
           {/if}
           {#if shares}
             <p class="none">
-              The folders this computer shares with the agent. To share
-              another, run on it:
+              {home.name} shares these folders with the agent. To share
+              another folder, run this command on {home.name}:
               <code>lexebot folders add &lt;folder&gt;</code>
             </p>
           {/if}

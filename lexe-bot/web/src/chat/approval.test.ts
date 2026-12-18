@@ -7,13 +7,15 @@ import Approval from "./Approval.svelte";
 
 type Asks = Extract<BlockContent, { kind: "approval" }>;
 
-const WHY = "Asks first because this computer runs commands outside a sandbox.";
+const WHY =
+  "This computer runs commands outside a sandbox, so the agent asks first.";
 const ASKED = { kind: "asked", signed: false } as const;
 /** What a move of an event will do, as its tool says. */
 const PREVIEW = [
   "“Project sync”, Fri, Dec 18, 2026, 3:00 PM",
-  "Moves it to Mon, Dec 21, 2026, 3:00 – 3:30 PM; Invites dee@example.com",
-  "Emails its 3 guests: amy@example.com, bo@example.com, dee@example.com",
+  "Moves the event to Mon, Dec 21, 2026, 3:00 – 3:30 PM; Invites " +
+    "dee@example.com",
+  "Emails the 3 guests: amy@example.com, bo@example.com, dee@example.com",
 ];
 
 /**
@@ -127,10 +129,10 @@ describe("an approval's card", () => {
       return live.message;
     };
     expect(said(WHY)).toBe(
-      `The agent asks first: Running ls. ${WHY} Allow or deny it.`,
+      `The agent asks first: Running ls. ${WHY} Choose Allow or Deny.`,
     );
     expect(said(null)).toBe(
-      "The agent asks first: Running ls. Allow or deny it.",
+      "The agent asks first: Running ls. Choose Allow or Deny.",
     );
   });
 });

@@ -221,12 +221,12 @@ describe("DesktopView", () => {
     // Nothing shows on the way until the view tells its first step.
     expect(shown.text()).not.toContain("…");
     await shown.step("waking");
-    expect(shown.text()).toContain("Waking the desktop…");
+    expect(shown.text()).toContain("Waking Cloud…");
     expect(shown.status()).toBe("View only");
     expect(shown.control("Take control").hasAttribute("disabled")).toBe(true);
 
     await shown.step("checking");
-    expect(shown.text()).toContain("Checking the desktop's host…");
+    expect(shown.text()).toContain("Checking Cloud's server…");
     await shown.step("connecting");
     expect(shown.text()).toContain("Connecting to the desktop…");
     expect(shown.screens).toEqual([]);
@@ -259,7 +259,9 @@ describe("DesktopView", () => {
     expect(screen.focused).toBe(1);
     expect(shown.status()).toBe("You have control");
     expect(shown.lines()).toContain(waits);
-    expect(shown.lines()).toContain("Your keys go to the desktop, Escape too.");
+    expect(shown.lines()).toContain(
+      "What you type goes to the desktop, including Escape.",
+    );
     expect(pressEscape(shown.dialog)).toBe(false);
     expect(shown.desktop().controls).toEqual([true]);
 
@@ -379,15 +381,15 @@ describe("DesktopView", () => {
     expect(shown.screens[0].closedWith).toBe(CLOSE_CODES.dropped);
     expect(shown.lines()).toContain("The desktop went to sleep.");
     expect(shown.status()).toBe("Closed");
-    expect(document.activeElement?.textContent?.trim()).toBe("Wake it");
+    expect(document.activeElement?.textContent?.trim()).toBe("Wake Cloud");
 
-    shown.click("Wake it");
+    shown.click("Wake Cloud");
     await settle();
     expect(shown.desktops[0].freed).toBe(true);
     expect(shown.desktops).toHaveLength(2);
     expect(shown.text()).not.toContain("went to sleep");
     await shown.step("waking");
-    expect(shown.text()).toContain("Waking the desktop…");
+    expect(shown.text()).toContain("Waking Cloud…");
   });
 
   it("says why no wake can help the home, as its row does", async () => {
@@ -402,7 +404,7 @@ describe("DesktopView", () => {
     const said = lines.indexOf("The desktop can't wake now.");
     expect(said).toBeGreaterThanOrEqual(0);
     expect(lines[said + 1]).toBe("Credit below zero");
-    expect(shown.text()).not.toContain("Wake it");
+    expect(shown.text()).not.toContain("Wake Cloud");
     expect(shown.status()).toBe("Closed");
 
     // Its way out goes to the credit page, closing the view.
@@ -436,7 +438,7 @@ describe("DesktopView", () => {
     await shown.closed("tampered", why);
     expect(shown.screens[0].closedWith).toBe(CLOSE_CODES.tampered);
     expect(shown.lines()).toContain(why);
-    expect(shown.text()).not.toContain("Wake it");
+    expect(shown.text()).not.toContain("Wake Cloud");
     expect(shown.control("Take control").hasAttribute("disabled")).toBe(true);
   });
 

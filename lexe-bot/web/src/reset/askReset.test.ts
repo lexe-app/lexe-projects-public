@@ -11,7 +11,8 @@ const askReset = vi.fn<(email: string) => Promise<void>>();
 connect({ subscribe() {}, dispatch() {}, askReset } as unknown as Client);
 afterEach(() => askReset.mockReset());
 
-const MAILED = "If an account has this address, we've mailed it a link.";
+const MAILED =
+  "If an account has this address, we've mailed a link to the address.";
 
 /** Asks for the mail to `email`, once lexe.bot has answered. */
 async function ask(email: string) {
@@ -75,7 +76,7 @@ describe("asking for the mail that resets an account", () => {
 
   it("leads back to the other ways in", () => {
     const { click } = render(AskReset, {});
-    click("Use it instead");
+    click("Use the code instead");
     expect(router.path).toBe("/recover");
     click("Sign in");
     expect(router.path).toBe("/sign-in");

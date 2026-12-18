@@ -25,12 +25,13 @@ if (code) handOver(code).then((answered) => (taken = answered));
       <p class="lead">This link holds no code. Use the code in your mail.</p>
     {:else if taken === null}
       <p class="handing" role="status">
-        <Spinner size={14} /> Looking for the tab that asked for it
+        <Spinner size={14} /> Looking for the tab where you asked for the code
       </p>
     {:else if taken}
       <h1>Code entered</h1>
       <p class="lead">
-        Go back to the tab where you asked for it. You can close this one.
+        Go back to the tab where you asked for the code. You can close this
+        tab.
       </p>
     {:else}
       <h1>Your code</h1>
@@ -45,9 +46,9 @@ if (code) handOver(code).then((answered) => (taken = answered));
         </button>
       </div>
       <p class="lead">
-        A tab of this browser that waits for it takes it by itself. Anywhere
-        else, enter it where you asked for it: the app, the terminal or
-        another browser.
+        If you asked for the code in another tab of this browser, that tab
+        enters the code by itself. Otherwise, enter the code in the app,
+        terminal or browser where you asked for the code.
       </p>
     {/if}
   </div>

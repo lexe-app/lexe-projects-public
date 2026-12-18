@@ -58,14 +58,14 @@ describe("a waiting list mail's link", () => {
     const { text } = await open("leave");
     expect(leaveWaitlist).toHaveBeenCalledWith("a-token");
     expect(text()).toContain("You're off the waiting list");
-    expect(text()).toContain("We've taken your address off it");
+    expect(text()).toContain("We've taken your address off the list");
   });
 
   it("says an address off the list already is off it", async () => {
     leaveWaitlist.mockRejectedValue(GONE);
     const { text } = await open("leave");
     expect(text()).toContain("You're off the waiting list");
-    expect(text()).toContain("Your address was off it already.");
+    expect(text()).toContain("Your address was already off the list.");
   });
 
   it("tries again after a failure", async () => {
@@ -80,7 +80,7 @@ describe("a waiting list mail's link", () => {
     click("Try again");
     await turns();
     expect(leaveWaitlist).toHaveBeenNthCalledWith(2, "a-token");
-    expect(text()).toContain("We've taken your address off it");
+    expect(text()).toContain("We've taken your address off the list");
   });
 
   it("asks for the link again if it opened without its token", async () => {

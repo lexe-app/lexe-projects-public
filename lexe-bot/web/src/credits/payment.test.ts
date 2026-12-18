@@ -52,12 +52,12 @@ describe("a payment's panel", () => {
 
   it("says a charge with no answer may have gone through", () => {
     const line =
-      "lexe.bot didn't answer, so this charge may or may not have gone " +
-      "through. Checking again never charges twice.";
+      "lexe.bot's server didn't respond, so this charge may or may not have " +
+      "gone through. Checking again never charges twice.";
     expect(unconfirmedLines(false)).toEqual([line]);
     expect(unconfirmedLines(true)).toEqual([
       line,
-      "This stays until your credit can be read again.",
+      "This message stays until lexe.bot can check your credit again.",
     ]);
   });
 
@@ -94,9 +94,9 @@ describe("what a payment came to", () => {
     expect(paidWords(plan, now)).toBe("Paid. The plan is paid until Dec 4.");
     expect(paidWords({ ...plan, state: paid(null) }, now)).toBe("Paid.");
     const extra = payment({ state: paid(null) });
-    expect(paidWords(extra, now)).toBe("Paid. 25,000 credits added.");
+    expect(paidWords(extra, now)).toBe("Paid. 25,000 credits were added.");
     const card = payment({ purpose: "card", price: null, state: paid(null) });
-    expect(paidWords(card, now)).toBe("Payment method saved.");
+    expect(paidWords(card, now)).toBe("Your payment method is saved.");
   });
 
   it("says what didn't go through, by what, and why", () => {

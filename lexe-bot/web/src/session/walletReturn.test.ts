@@ -43,7 +43,8 @@ describe("back from a wallet's page", () => {
     await turns();
     expect(close).toHaveBeenCalled();
     expect(lines()).toContain(
-      "Back in lexe.bot, your wallet is connecting. You can close this tab.",
+      "Your wallet is connecting in your other lexe.bot tab, so you can " +
+        "close this tab.",
     );
     // It never loads, so never sends the query too.
     await vi.advanceTimersByTimeAsync(2000);

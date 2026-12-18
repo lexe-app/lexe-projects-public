@@ -95,16 +95,16 @@ describe("the verified line's words", () => {
     verifiedText(passed(at), () => now, short);
 
   it("says how long ago, then at what time, then on what day", () => {
-    expect(text(now)).toBe("Verified by your browser just now");
-    expect(text(now - MIN + 1)).toBe("Verified by your browser just now");
-    expect(text(now - MIN)).toBe("Verified by your browser 1 min ago");
-    expect(text(now - 59 * MIN)).toBe("Verified by your browser 59 min ago");
+    expect(text(now)).toBe("Verified by this device just now");
+    expect(text(now - MIN + 1)).toBe("Verified by this device just now");
+    expect(text(now - MIN)).toBe("Verified by this device 1 min ago");
+    expect(text(now - 59 * MIN)).toBe("Verified by this device 59 min ago");
     const morning = new Date(2026, 11, 8, 8, 44).getTime();
-    expect(text(morning)).toBe("Verified by your browser at 8:44 AM");
+    expect(text(morning)).toBe("Verified by this device at 8:44 AM");
     const lastNight = new Date(2026, 11, 7, 23, 59).getTime();
-    expect(text(lastNight)).toBe("Verified by your browser on Dec 7");
+    expect(text(lastNight)).toBe("Verified by this device on Dec 7");
     const lastYear = new Date(2025, 11, 9, 9).getTime();
-    expect(text(lastYear)).toBe("Verified by your browser on Dec 9, 2025");
+    expect(text(lastYear)).toBe("Verified by this device on Dec 9, 2025");
   });
 
   it("says only when, in its short form", () => {
@@ -112,7 +112,7 @@ describe("the verified line's words", () => {
   });
 
   it("says just now of a time past the clock's", () => {
-    expect(text(now + 5 * MIN)).toBe("Verified by your browser just now");
+    expect(text(now + 5 * MIN)).toBe("Verified by this device just now");
   });
 
   it("says nothing before a check, or without a proof", () => {
@@ -153,9 +153,9 @@ describe("the verified line", () => {
     });
     document.body.append(section);
     const link = target.querySelector("a")!;
-    expect(words(link)).toBe("✓ Verified by your browser 5 min ago");
+    expect(words(link)).toBe("✓ Verified by this device 5 min ago");
     expect(link.getAttribute("aria-label")).toBe(
-      "Verified by your browser 5 min ago. See what was checked.",
+      "Verified by this device 5 min ago. See what was checked.",
     );
     expect(link.querySelector(".mark")?.getAttribute("aria-hidden")).toBe(
       "true",
@@ -186,10 +186,10 @@ describe("the verified line", () => {
   it("moves on as the shared clock ticks", () => {
     vi.useFakeTimers({ now });
     const { target } = render(VerifiedLine, { check: passed(now - 30_000) });
-    expect(words(target)).toBe("✓ Verified by your browser just now");
+    expect(words(target)).toBe("✓ Verified by this device just now");
     vi.advanceTimersByTime(30_000);
     flushSync();
-    expect(words(target)).toBe("✓ Verified by your browser 1 min ago");
+    expect(words(target)).toBe("✓ Verified by this device 1 min ago");
   });
 });
 
@@ -292,7 +292,7 @@ describe("the verified line on a chat's page", () => {
 
   it("heads a chat on the cloud home, before its first message", () => {
     const { rows } = page(home("cloud", ONLINE), chat);
-    expect(rows()).toEqual(["✓ Verified by your browser 5 min ago", "Hello"]);
+    expect(rows()).toEqual(["✓ Verified by this device 5 min ago", "Hello"]);
   });
 
   it("isn't on a computer's chat", () => {
@@ -304,7 +304,7 @@ describe("the verified line on a chat's page", () => {
   it("follows a new chat's lead on the cloud home", () => {
     const { lines } = page(home("cloud", ASLEEP), null);
     const all = lines();
-    const at = all.indexOf("✓ Verified by your browser 5 min ago");
+    const at = all.indexOf("✓ Verified by this device 5 min ago");
     expect(all[at - 1]).toMatch(/^Ask about anything\. /);
   });
 });

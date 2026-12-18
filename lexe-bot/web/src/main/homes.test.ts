@@ -62,7 +62,7 @@ describe("homeStatus", () => {
   });
 
   it("sends a home refused for want of credit to the credit page", () => {
-    const message = "lexe.bot needs its plan to run. Start it to go on.";
+    const message = "lexe.bot needs a plan to run. Start the plan to go on.";
     const error = { kind: "no_credit", message } as const;
     const failed = home("cloud", { kind: "failed", error });
     const credits = { kind: "credits" };
@@ -261,10 +261,11 @@ describe("a home no wake can help", () => {
 });
 
 describe("a home the client can't reach", () => {
-  const message = "At most 32 sockets open at a time";
+  const message = "An account may have at most 32 sockets open at a time";
   const error = { kind: "rate_limited", message } as const;
   const away = home("cloud", { kind: "unreachable", error });
-  const WORDS = "At most 32 sockets open at a time. Trying again.";
+  const WORDS =
+    "An account may have at most 32 sockets open at a time. Trying again.";
 
   it("says so beside its name, with why, and offers no wake", () => {
     expect(homeStatus(away, creditsView(null))).toEqual({
@@ -272,7 +273,7 @@ describe("a home the client can't reach", () => {
       tone: "bad",
       detail: WORDS,
     });
-    expect(headLine(away, null)).toBe(`Cloud computer · ${WORDS}`);
+    expect(headLine(away, null)).toBe(`Cloud's computer · ${WORDS}`);
   });
 
   it("says so by its name where a sentence has room", () => {
@@ -330,8 +331,9 @@ describe("a cloud home whose computer was deleted", () => {
       action: { kind: "credits" },
     });
     expect(computerDeleted(noComputer("with_plan"), now)).toBe(
-      "This home's computer was deleted on Nov 4. A new one comes with the " +
-        "plan. Your chats are kept; its files are not.",
+      "Home's computer was deleted on Nov 4. A new computer comes with the " +
+        "plan. Your chats are kept, but the deleted computer's files are " +
+        "not.",
     );
   });
 
@@ -343,19 +345,20 @@ describe("a cloud home whose computer was deleted", () => {
       action: { kind: "wake", label: "Start now" },
     });
     expect(computerDeleted(noComputer("when_used"), now)).toBe(
-      "This home's computer was deleted on Nov 4. A new one starts when you " +
-        "next use it. Your chats are kept; its files are not.",
+      "Home's computer was deleted on Nov 4. A new computer starts when " +
+        "you next use Home. Your chats are kept, but the deleted " +
+        "computer's files are not.",
     );
   });
 
   it("leaves its Settings head line to the sentence under it", () => {
-    expect(headLine(noComputer("when_used"), null)).toBe("Cloud computer");
+    expect(headLine(noComputer("when_used"), null)).toBe("Cloud's computer");
     const asleep = home("cloud", { kind: "asleep" });
     expect(headLine(asleep, creditsView(null))).toBe(
-      "Cloud computer · Wakes when you write",
+      "Cloud's computer · Wakes when you write",
     );
     const online = { kind: "online", computer: "ready" } as const;
-    expect(headLine(home("machine", online), null)).toBe("Your machine");
+    expect(headLine(home("machine", online), null)).toBe("Your computer");
   });
 
   it("is waited for as its new computer", () => {
@@ -367,7 +370,7 @@ describe("a cloud home whose computer was deleted", () => {
   it("says a new computer's files from before are gone", () => {
     const asleep = home("cloud", { kind: "asleep" });
     expect(newComputer({ ...asleep, files_gone_before: deleted_at }, now)).toBe(
-      "This is a new computer. Files from before Nov 4 are gone.",
+      "Home has a new computer, so files from before Nov 4 are gone.",
     );
     expect(newComputer(asleep, now)).toBeNull();
     expect(computerDeleted(asleep, now)).toBeNull();

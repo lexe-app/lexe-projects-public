@@ -158,7 +158,7 @@ function setTz(tz: string | null) {
         checked={about.tz !== null}
         onchange={() => setTz(LOCAL_TZ)}
       />
-      One I choose
+      A time zone I choose
     </label>
     {#if about.tz !== null}
       <div class="zone">

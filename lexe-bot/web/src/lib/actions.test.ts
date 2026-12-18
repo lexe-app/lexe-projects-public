@@ -69,8 +69,8 @@ describe("signing out", () => {
 
   it("says the routines keep running while lexe.cloud holds the key", async () => {
     expect(await body(settings(kept as DepositView))).toBe(
-      `${back} Your routines keep running: lexe.cloud holds your cloud ` +
-        "home's key until Jan 2, 2027. To stop them, turn your routines " +
+      `${back} lexe.cloud holds Cloud's key until Jan 2, 2027, so your ` +
+        "routines keep running. To stop your routines, turn the routines " +
         "off first.",
     );
   });
@@ -83,7 +83,8 @@ describe("signing out", () => {
 });
 
 describe("deleting a chat", () => {
-  const goes = "It goes from all your devices. What the agent did stays done.";
+  const goes =
+    "The chat is removed from all your devices. What the agent did stays done.";
   const ready = (erases: boolean): SessionView => ({
     kind: "ready",
     account: { erases } as AccountView,
@@ -98,8 +99,8 @@ describe("deleting a chat", () => {
 
   it("says the chat is erased only while lexe.bot erases deleted chats", async () => {
     expect(await deleteBody(ready(true))).toBe(
-      "It is erased from all your devices and from our servers, and can't " +
-        "be undone. What the agent did stays done.",
+      "The chat is erased from all your devices and from lexe.bot's " +
+        "server, and can't be undone. What the agent did stays done.",
     );
     expect(await deleteBody(ready(false))).toBe(goes);
   });

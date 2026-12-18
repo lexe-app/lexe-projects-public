@@ -16,7 +16,7 @@ describe("the nav's entries", () => {
 
   it("are the sections in the page's order, Sign-in's cards under it and each home under Homes", () => {
     expect(labels(true, homes)).toEqual([
-      ["Sign-in", ["Account ID", "Password", "Recovery code"]],
+      ["Sign-in", ["Account number", "Password", "Recovery code"]],
       ["About you", undefined],
       ["Agent", undefined],
       ["Homes", ["Cloud", "Work laptop"]],
@@ -28,7 +28,7 @@ describe("the nav's entries", () => {
 
   it("are without About you, Agent and Verification until the settings come", () => {
     expect(labels(false, [])).toEqual([
-      ["Sign-in", ["Account ID", "Password", "Recovery code"]],
+      ["Sign-in", ["Account number", "Password", "Recovery code"]],
       ["Homes", []],
       ["This device", undefined],
       ["Delete account", undefined],

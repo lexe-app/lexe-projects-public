@@ -13,7 +13,8 @@ import Spinner from "../ui/Spinner.svelte";
  * address, so the page does too.
  */
 
-const MAILED = "If an account has this address, we've mailed it a link.";
+const MAILED =
+  "If an account has this address, we've mailed a link to the address.";
 
 const id = $props.id();
 let email = $state("");
@@ -52,8 +53,8 @@ async function ask(e: SubmitEvent) {
   <form class="ask" onsubmit={ask} novalidate>
     <h1>Reset the account by email</h1>
     <p class="lead">
-      A link mailed to the account's address can reset it: you keep the
-      number, plan and credits, and lose the chats and files.
+      We'll mail a link to your account's email. You keep the account number,
+      plan and credits, but lose the chats and files.
     </p>
 
     {#if formError}
@@ -90,7 +91,8 @@ async function ask(e: SubmitEvent) {
     <div class="links">
       <p>Remember your password? {@render link("Sign in", "/sign-in")}</p>
       <p>
-        Have your recovery code? {@render link("Use it instead", "/recover")}
+        Have your recovery code?
+        {@render link("Use the code instead", "/recover")}
       </p>
     </div>
   </form>

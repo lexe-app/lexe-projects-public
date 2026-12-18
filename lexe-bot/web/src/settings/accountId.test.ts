@@ -29,18 +29,18 @@ const account = {
 const words = (e: Element | null | undefined) =>
   e?.textContent?.replace(/\s+/g, " ").trim();
 
-describe("Settings' Account ID", () => {
+describe("Settings' Account number", () => {
   it("is a card under Sign-in: the number, then the email", () => {
     const { target } = render(SettingsPage, { account, ondelete: () => {} });
     const card = target.querySelector("[aria-labelledby=account-title]")!;
     expect(card.closest("section:not(.card)")?.querySelector("h2")?.id).toBe(
       "sign-in-title",
     );
-    expect(words(card.querySelector("h3"))).toBe("Account ID");
+    expect(words(card.querySelector("h3"))).toBe("Account number");
     expect([...card.querySelectorAll(".line")].map(words)).toEqual([
       "Account number 1234567894",
-      "Email user@example.com Change Remove You sign in with it. Each " +
-        "sign-in with it takes a code from your inbox.",
+      "Email user@example.com Change Remove You sign in with this email. " +
+        "Each sign-in with the email takes a code from your inbox.",
     ]);
   });
 

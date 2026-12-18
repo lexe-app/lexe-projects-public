@@ -50,7 +50,7 @@ import {
 
 /**
  * The plan. Not subscribed, its offer and a way to start it; subscribed,
- * where it stands and this week's subscription credits, then the extra
+ * where it stands and this week's credits, then the extra
  * credits, then its payment method and its renewal; ended, when its
  * computer goes and a way to restart it. Without the plan, the extra
  * credits left, if any are.
@@ -284,7 +284,7 @@ async function switchRenewal(on: boolean) {
           <div
             class={["meter", allowance.used_up && "warn"]}
             role="progressbar"
-            aria-label="This week's subscription credits"
+            aria-label="Weekly credits"
             aria-valuemin={0}
             aria-valuemax={100}
             aria-valuenow={allowance.percent_used}

@@ -38,19 +38,19 @@ export const OFFERS = {
     title: "Connect your mail",
     does:
       "The agent can read your mail and write drafts, and always asks " +
-      "before it sends one.",
+      "before it sends any mail.",
     icon: "mail",
   },
   calendar: {
     title: "Connect your calendar",
-    does: "The agent can read your calendar and change its events.",
+    does: "The agent can read and change the events in your calendar.",
     icon: "calendar",
   },
   files: {
     title: "Connect your files",
     does:
-      "The agent can find and read your files, and add new ones. It never " +
-      "changes or deletes one.",
+      "The agent can find and read your files, and add new files, but " +
+      "never changes or deletes a file.",
     icon: "folder",
   },
 } as const satisfies Record<
@@ -106,11 +106,11 @@ export function grantsPrompt(step: ConnectStep): string {
  * its model is Tinfoil's, behind its host's checker.
  */
 export const DISCLOSED = [
-  "The access goes to your cloud home, inside a confidential VM. Lexe's " +
-    "servers keep it only sealed and can't use it.",
+  "The access goes to Cloud, inside a confidential VM. Lexe's servers keep " +
+    "the access only sealed, so they can't use the access.",
   "To answer you, the agent passes what it reads to the AI model, which " +
     "runs in a hardware enclave at Tinfoil. Neither Tinfoil nor Lexe can " +
-    "read it.",
+    "read what the agent passes.",
   "Nothing you connect is used for ads or to train a model. You can " +
     "disconnect in Settings at any time.",
 ];
@@ -163,7 +163,12 @@ export function flowPanel(flow: ConnectFlowView | null): FlowPanel {
         link: state.link,
       };
     case "expired":
-      return { kind: "choices", line: "The sign-in expired." };
+      return {
+        kind: "choices",
+        line:
+          `The sign-in at ${at} took too long. Choose ${at} again to ` +
+          "start over.",
+      };
     case "failed":
       return { kind: "choices", line: sentence(state.error.message) };
     case "rejected":
@@ -253,9 +258,10 @@ export function connectionLine({
       return { line: sentence(state.why), revoke: null };
     case "disconnected": {
       if (state.revoked) return { line: "Disconnected", revoke: null };
-      const line = `Disconnected here. ${at} may still list lexe.bot`;
+      const stillListed = `${at} may still list lexe.bot`;
+      const line = `lexe.bot no longer has access, but ${stillListed}`;
       if (!revoke_at) return { line: `${line}.`, revoke: null };
-      const revoke = { href: revoke_at, label: `Remove it at ${at}` };
+      const revoke = { href: revoke_at, label: `Remove lexe.bot at ${at}` };
       return { line: `${line}:`, revoke };
     }
     case "unknown":
@@ -289,19 +295,21 @@ export function disconnectDialog({
   provider,
 }: ConnectionView): ConfirmOptions {
   const at = providerName(provider);
-  const lost = "and chats that used it can't any more.";
+  const lost =
+    "Chats and routines can't use the account until you connect the " +
+    "account again.";
   // Microsoft has no way for an app to take its own access away.
   const body = [
     provider === "microsoft"
-      ? `lexe.bot forgets its access to ${address}, ${lost} ${at} lists ` +
-        "lexe.bot until you remove it there."
-      : `lexe.bot's access to ${address} is taken away at ${at}, ${lost}`,
+      ? `lexe.bot loses access to ${address}. ${lost} ${at} lists lexe.bot ` +
+        `until you remove lexe.bot at ${at}.`
+      : `lexe.bot loses access to ${address} at ${at}. ${lost}`,
   ];
   if (also_on.length) {
     const loses = also_on.length === 1 ? "loses" : "lose";
     body.push(
       `${at} ends access for the whole account, so ${listed(also_on)} ` +
-        `${loses} it too.`,
+        `${loses} access too.`,
     );
   }
   return {

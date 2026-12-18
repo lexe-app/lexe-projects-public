@@ -101,7 +101,7 @@ $effect(() => {
     {@const [charging, sats] = chargingLines(payment)}
     <p class="busy"><Spinner size={14} /> {charging}</p>
     {#if sats}<p>{sats}</p>{/if}
-    <p class="hint">This updates when the wallet answers.</p>
+    <p class="hint">This message updates when the wallet responds.</p>
     <FakeWallet waits="charge" />
   {:else if status?.kind === "unconfirmed"}
     {#each unconfirmedLines(status.cant_check) as line (line)}<p>{line}</p>{/each}
@@ -117,7 +117,7 @@ $effect(() => {
     </div>
   {:else if status?.kind === "invoice" && payment}
     <div class="invoice">
-      <p>Pay this from any Lightning wallet.</p>
+      <p>Pay this invoice from any Lightning wallet.</p>
       <p>{invoiceAmount(payment, status.sats)}</p>
       <p class="hint">Expires in {timeLeft(status.expires_at, now)}</p>
       <!-- The ways to pay it: scan it, follow it here, or copy it. -->

@@ -26,7 +26,7 @@ async function restart() {
   if (running) {
     const ok = await confirmDialog({
       title: "Restart to update?",
-      body: "A chat is running on this computer. Restarting stops it.",
+      body: "A chat is running on this computer. Restarting stops the chat.",
       confirmLabel: "Restart",
       danger: false,
     });

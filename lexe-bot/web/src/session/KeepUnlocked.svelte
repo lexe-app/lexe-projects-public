@@ -5,7 +5,7 @@
  */
 let {
   keep = $bindable(),
-  hint = "Untick it on a computer that isn't yours.",
+  hint = "Untick this box on a device that isn't yours.",
 }: {
   keep: boolean;
   /** What the choice means, under its words. */

@@ -168,15 +168,15 @@ describe("unreachable", () => {
 
   it("says why the files don't show", () => {
     expect(unreachable(home({ kind: "asleep" }), null)).toBe(
-      "Cloud is asleep. Wake it to see its files.",
+      "Cloud is asleep. Wake Cloud to see the files.",
     );
     expect(unreachable(home({ kind: "offline" }), null)).toBe(
-      "Cloud is offline. Its files show once it's back.",
+      "Cloud is offline. The files show once Cloud is back online.",
     );
-    const message = "At most 32 sockets open at a time";
+    const message = "An account may have at most 32 sockets open at a time";
     const error = { kind: "rate_limited", message } as const;
     expect(unreachable(home({ kind: "unreachable", error }), null)).toBe(
-      "At most 32 sockets open at a time. Trying again.",
+      "An account may have at most 32 sockets open at a time. Trying again.",
     );
   });
 

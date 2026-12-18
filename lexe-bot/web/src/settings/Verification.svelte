@@ -30,7 +30,7 @@ const keyHost = $derived(
 const models = $derived(modelsLines(verification, now));
 </script>
 
-<h3>Your cloud home</h3>
+<h3>Cloud</h3>
 {@render host(cloudHome)}
 
 <h3>The key service</h3>
@@ -58,7 +58,7 @@ const models = $derived(modelsLines(verification, now));
   <p class="muted small">{COMPUTER}</p>
 {/if}
 
-<h3>Check it yourself</h3>
+<h3>Check for yourself</h3>
 <p class="muted small">{CHECK_YOURSELF}</p>
 <ul class="links">
   {#each links(verification) as link (link.label)}

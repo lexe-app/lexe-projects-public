@@ -141,7 +141,7 @@ describe("where a payment or a flow shows, and what follows it", () => {
     // The core shows it until it reads the dismissal.
     followCredits(paid);
     expect(toasts).toEqual([
-      { message: "Paid. 25,000 credits added.", tone: "success" },
+      { message: "Paid. 25,000 credits were added.", tone: "success" },
     ]);
     expect(sent.slice(1)).toEqual([{ kind: "dismiss_payment" }]);
     expect(isOpen("extra", paid)).toBe(false);

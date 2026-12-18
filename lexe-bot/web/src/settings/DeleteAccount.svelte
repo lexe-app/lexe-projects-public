@@ -76,7 +76,7 @@ function leave() {
   <form class="panel" onsubmit={(e) => e.preventDefault()}>
     <h2 id="{id}-title">Delete your account</h2>
     <p id="{id}-lead">
-      This deletes your lexe.bot account now, for good. It can't be undone.
+      Deleting your lexe.bot account happens now and can't be undone.
     </p>
     <div>
       <h3>What is deleted</h3>

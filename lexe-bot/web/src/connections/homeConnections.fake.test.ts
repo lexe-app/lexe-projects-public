@@ -136,7 +136,8 @@ describe("a home's connections in Settings, on the fake", () => {
       lines: [
         "user@example.com",
         "Google · Mail and calendar",
-        "Google refused the grant: connect the account again.",
+        "Google no longer accepts lexe.bot's access to this account, so " +
+          "connect the account again.",
         ...LIST.lines,
       ],
       buttons: ["Connect again", "Disconnect", ...LIST.buttons],
@@ -197,8 +198,8 @@ describe("a home's connections in Settings, on the fake", () => {
     expect(show().lines).toEqual([
       "user@outlook.com",
       "Microsoft · Mail and calendar",
-      "Disconnected here. Microsoft may still list lexe.bot: Remove it at " +
-        "Microsoft",
+      "lexe.bot no longer has access, but Microsoft may still list lexe.bot: " +
+        "Remove lexe.bot at Microsoft",
       ...LIST.lines,
     ]);
   });
@@ -222,7 +223,7 @@ describe("a home's connections in Settings, on the fake", () => {
     const { home, show } = await start("connections_unavailable");
     expect(home().connect.can?.kind).toBe("unavailable");
     expect(show()).toEqual({
-      lines: ["This home's connections don't open."],
+      lines: ["Cloud couldn't open your connected accounts."],
       buttons: [],
     });
   });
@@ -260,7 +261,11 @@ describe("a home's connections in Settings, on the fake", () => {
     click("Agree and continue");
     await until(() => expect(flow()).toBe("expired"));
     expect(show()).toEqual({
-      lines: ["The sign-in expired.", ...LIST.lines],
+      lines: [
+        "The sign-in at Google took too long. Choose Google again to start " +
+          "over.",
+        ...LIST.lines,
+      ],
       buttons: LIST.buttons,
     });
   });
@@ -278,7 +283,7 @@ describe("a home's connections in Settings, on the fake", () => {
   }, async () => {
     const { show } = await start("sandbox_in_force");
     expect(show("Work laptop")).toEqual({
-      lines: ["Only lexe.bot's cloud home connects mail and calendar for now."],
+      lines: ["Only Cloud connects mail and calendar for now."],
       buttons: [],
     });
   });

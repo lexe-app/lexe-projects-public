@@ -20,8 +20,9 @@ describe("the copies of files", () => {
     );
     await shows("Copies of files");
     expect(text()).toContain(
-      "Files you open on your cloud computer stay on this device, so they " +
-        "open while it sleeps. Those opened longest ago go first.",
+      "Files you open on Cloud stay on this device, so that they open while " +
+        "Cloud sleeps. When the copies run out of room, the files opened " +
+        "longest ago are removed first.",
     );
     const choices = () =>
       [...target.querySelectorAll<HTMLInputElement>("[name=file-cache]")].map(

@@ -91,7 +91,8 @@ describe("the code a sign-up mailed", () => {
       "Check your email",
     );
     expect(lines()).toContain(
-      "Enter the code we sent to new@example.com. It works for 10 minutes.",
+      "Enter the code we sent to new@example.com. The code works for 10 " +
+        "minutes.",
     );
     expect(lines()).toContain("Spaces, dashes and case don't matter.");
     expect(text()).toContain("Send a new code");
@@ -276,7 +277,7 @@ describe("the code a sign-up mailed", () => {
       working: null,
       error: {
         kind: "email",
-        message: "That email signs in to another account",
+        message: "Another account already uses that email",
       },
     });
     const email = target.querySelector<HTMLInputElement>("input[type=email]");
@@ -284,7 +285,7 @@ describe("the code a sign-up mailed", () => {
     expect(email?.getAttribute("aria-invalid")).toBe("true");
     const emailNote = email?.getAttribute("aria-describedby") ?? "";
     expect(document.getElementById(emailNote)?.textContent).toBe(
-      "That email signs in to another account",
+      "Another account already uses that email",
     );
     expect(document.activeElement).toBe(email);
   });
@@ -307,8 +308,8 @@ describe("the code a sign-in by email mailed", () => {
   it("asks for it, and says a number takes none", () => {
     const { target, lines, text } = show("sign_in");
     expect(lines()).toContain(
-      "Enter the sign-in code we sent to user@example.com. It works for 10 " +
-        "minutes.",
+      "Enter the sign-in code we sent to user@example.com. The code works " +
+        "for 10 minutes.",
     );
     expect(lines()).toContain(
       "Signing in with your account number takes no code.",
@@ -324,7 +325,7 @@ describe("the code a sign-in by email mailed", () => {
     set({ awaiting: null, working: working("sign_in") });
     set({ working: { ...working("sign_in"), step: "syncing" } });
     expect(text()).toContain("Check your email");
-    expect(text()).not.toContain("Syncing your chats");
+    expect(text()).not.toContain("Loading your chats");
   });
 
   it("goes back to the sign-in, the address in its field", () => {

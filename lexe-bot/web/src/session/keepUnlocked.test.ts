@@ -22,7 +22,7 @@ afterEach(() => {
 
 const BOX = "label.check input[type=checkbox]";
 const WORDS =
-  "Keep this browser unlocked Untick it on a computer that isn't yours.";
+  "Keep this browser unlocked Untick this box on a device that isn't yours.";
 
 /** The form at `page`, of a browser whose choice is `keepUnlocked`. */
 function signedOut(

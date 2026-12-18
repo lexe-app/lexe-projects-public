@@ -186,8 +186,8 @@ function leave() {
       </div>
     {:else}
       <p>
-        Enter the code we sent to <strong>{sent.email}</strong>. It works for
-        10 minutes.
+        Enter the code we sent to <strong>{sent.email}</strong>. The code
+        works for 10 minutes.
       </p>
       <CodeField
         error={codeError}
@@ -234,7 +234,11 @@ function leave() {
         disabled={sent !== null && !busy && !password}
       >
         {#if busy}<Spinner size={14} />{/if}
-        {sent === null ? "Send code" : "Confirm"}
+        {sent === null
+          ? "Send code"
+          : account.email
+            ? "Change email"
+            : "Add email"}
       </button>
     </div>
   </form>

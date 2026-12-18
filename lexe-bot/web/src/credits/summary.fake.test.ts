@@ -21,8 +21,9 @@ describe("the credit page, on the fake", () => {
   beforeEach(() => vi.resetModules());
 
   const worth =
-    "1,000 credits are worth $1. Your agent's models and web searches use " +
-    "them, as do its cloud computer's time awake and the data it sends.";
+    "1,000 credits are worth $1. Credits pay for your agent's models and " +
+    "web searches, and for the time Cloud's computer is awake and the data " +
+    "that it sends.";
 
   it("says what is left and where it comes from, then what a credit is", {
     timeout: 30_000,
@@ -32,25 +33,27 @@ describe("the credit page, on the fake", () => {
     const kinds = () => [...target.querySelectorAll(".entry .kind")].map(words);
     await until(() => {
       flushSync();
-      expect(kinds()).toContain("Cloud computer");
+      expect(kinds()).toContain("Cloud's computer");
     });
     const summary = target.querySelector(".summary");
     expect([...summary!.children].map(words)).toEqual([
-      "15,345 credits left",
-      "3,000 of this week's 5,000 subscription credits, and 12,345 extra.",
+      "You have 15,345 credits",
+      "3,000 of this week's 5,000 weekly credits are left, and 12,345 are " +
+        "extra credits.",
       worth,
     ]);
     const plan = [...target.querySelectorAll(".plan p")].map(words);
     expect(plan).toContain(
-      "$25 a month, with 5,000 subscription credits each week.",
+      "The plan is $25 a month, and includes 5,000 weekly credits.",
     );
     expect(plan).toContainEqual(
       expect.stringMatching(/^3,000 of 5,000 credits left · resets \w/),
     );
     expect(words(target.querySelector(".history .kinds"))).toBe(
-      "Cloud computer is the time your agent's computer is awake, and the " +
-        "data it sends. Models is what the AI models charge for its replies, " +
-        "and what its web searches cost, 75 credits each.",
+      "Cloud's computer is the time that the computer is awake, and the " +
+        "data that it sends. Models is what the AI models charge for your " +
+        "agent's replies, and what your agent's web searches cost, 75 " +
+        "credits each.",
     );
   });
 
@@ -80,8 +83,8 @@ describe("the credit page, on the fake", () => {
     await until(() => expect(target.querySelector(".summary")).not.toBeNull());
     const summary = target.querySelector(".summary")!;
     expect([...summary.children].map(words)).toEqual([
-      "This week's subscription credits are used up. Buy extra credits to " +
-        "go on now, or wait for them to reset.",
+      "This week's credits are used up. Buy extra credits to " +
+        "go on now, or wait for the weekly credits to reset.",
       worth,
     ]);
   });

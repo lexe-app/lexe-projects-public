@@ -25,7 +25,7 @@ export function zoneClock(
   at: number,
 ): string | null {
   const now = weekdayAndTime(at, zone);
-  return now && `${name}. It's ${now} there.`;
+  return now && `It's ${now} in ${name}.`;
 }
 
 /** `name` on one line, as the core keeps a name: each run of space one. */

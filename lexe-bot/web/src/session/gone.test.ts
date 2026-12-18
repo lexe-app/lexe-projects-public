@@ -12,7 +12,9 @@ const DELETED: ErrorView = {
 };
 const RESET: ErrorView = {
   kind: "account_reset",
-  message: "This account was reset on Nov 24. Sign in with its new password.",
+  message:
+    "This account was reset on Nov 24. Sign in with the account's new " +
+    "password.",
 };
 const CHANGED: ErrorView = {
   kind: "password_changed",

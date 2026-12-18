@@ -54,20 +54,24 @@ let { id, models }: { id: string; models: ModelView[] } = $props();
 <dl>
   <dt>Reads <span>(input)</span></dt>
   <dd>
-    Text the model sees for the first time: your message, a file, a web page.
+    Reads is text that the model sees for the first time, such as your
+    message, a file or a web page.
   </dd>
   <dt>Recent <span>(cached input)</span></dt>
   <!-- Tinfoil keeps a chat cached for no fixed time: one not used again
     typically goes within minutes, and at the tail within hours.
     https://docs.tinfoil.sh/sdk/prompt-caching -->
   <dd>
-    Recent chat history. A model doesn't have a memory, so the whole chat is
-    sent again each time it replies or uses a tool. After a break of a few
-    minutes to a few hours, it no longer counts as Recent, and the next reply
-    pays the Reads price for it once.
+    Recent is chat history that the model sees again. A model doesn't have a
+    memory, so the whole chat is sent again each time the model replies or
+    uses a tool. After a break of a few minutes to a few hours, the chat no
+    longer counts as Recent, so you pay the Reads price for the chat once, at
+    the next reply.
   </dd>
   <dt>Writes <span>(output)</span></dt>
-  <dd>The reply, and the model's thinking before it.</dd>
+  <dd>
+    Writes is the model's reply, and the model's thinking before the reply.
+  </dd>
 </dl>
 
 <p class="note">

@@ -183,7 +183,8 @@ describe("a home's connections, in Settings", () => {
     const kept = { kind: "disconnected", revoked: false } as const;
     const { lines, target, buttons } = section(cloud([connection(kept)]));
     expect(lines()).toContain(
-      "Disconnected here. Google may still list lexe.bot: Remove it at Google",
+      "lexe.bot no longer has access, but Google may still list lexe.bot: " +
+        "Remove lexe.bot at Google",
     );
     const link = target.querySelector("a")!;
     expect(link.getAttribute("href")).toBe(
@@ -354,9 +355,7 @@ describe("connecting from Settings", () => {
       cloud([], { kind: "ready", providers: [] }),
     );
     expect(text()).toMatch(/^Connections/);
-    expect(lines()).toEqual([
-      "This home can't connect mail, calendar or files.",
-    ]);
+    expect(lines()).toEqual(["Cloud can't connect mail, calendar or files."]);
   });
 
   it("needs no such line beside a connection", () => {

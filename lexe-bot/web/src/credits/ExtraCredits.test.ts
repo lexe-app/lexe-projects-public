@@ -76,7 +76,8 @@ describe("extra credits", () => {
     });
     expect(lines()).toEqual([
       "12,345 credits",
-      "Used once this week's subscription credits run out. They never expire.",
+      "Extra credits are used once this week's credits run out, and never " +
+        "expire.",
     ]);
     click("Buy extra credits");
     const amount = target.querySelector<HTMLInputElement>(
@@ -199,7 +200,7 @@ describe("extra credits", () => {
     const { lines, text } = render(ExtraCredits, { credits: paused });
     expect(lines()).toEqual([
       "12,345 credits",
-      "They're kept, and work again once the plan is paid.",
+      "Extra credits are kept, and work again once the plan is paid.",
     ]);
     expect(text()).not.toContain("Buy extra credits");
   });

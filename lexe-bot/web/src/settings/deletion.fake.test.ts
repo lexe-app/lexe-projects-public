@@ -39,13 +39,14 @@ describe("deleting the account on the fake", () => {
     const { lines } = await start("signed_in");
     expect(lines()).toEqual([
       "Your chats and routines, on every device.",
-      "Your cloud computer and every file on it.",
-      "lexe.bot on your own computers stops working. Their files stay.",
+      "Cloud's computer and every file on that computer.",
+      "lexe.bot on your own computers stops working. The files on those " +
+        "computers stay.",
       expect.stringMatching(
-        /^Your balance of [\d,]+ credits\. It is not refunded\.$/,
+        /^Your balance of [\d,]+ credits, which isn't refunded\.$/,
       ),
       expect.stringMatching(
-        /^The rest of your plan, paid until \w+ \d+(, \d+)?\. It is not refunded\.$/,
+        /^The rest of your plan, paid until \w+ \d+(, \d+)?, which isn't refunded\.$/,
       ),
       "Your saved payment method, and the plan's renewal.",
     ]);
@@ -54,7 +55,8 @@ describe("deleting the account on the fake", () => {
   it("lists a connected wallet", { timeout: 30_000 }, async () => {
     const { lines } = await start("wallet_connected");
     expect(lines()).toContain(
-      "lexe.bot's connection to your wallet. Revoke it in your wallet too.",
+      "lexe.bot's connection to your wallet. Revoke the connection in your " +
+        "wallet too.",
     );
     expect(lines()).not.toContain(
       "Your saved payment method, and the plan's renewal.",

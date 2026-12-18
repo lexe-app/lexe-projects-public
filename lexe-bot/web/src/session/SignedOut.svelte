@@ -84,7 +84,7 @@ const TEXT: Record<Form, { title: string; submit: string }> = {
   sign_up: { title: "Create your account", submit: "Continue" },
   no_email: { title: "Create your account", submit: "Create account" },
   sign_in: { title: "Sign in", submit: "Sign in" },
-  recover: { title: "Recover your account", submit: "Recover" },
+  recover: { title: "Recover your account", submit: "Recover account" },
 };
 /** The errors that go by a field; the rest go on the form. */
 const FIELD_ERRORS: ErrorKind[] = [
@@ -417,13 +417,15 @@ async function send() {
     {#if notice}<p class="callout" role="note">{notice}</p>{/if}
     {#if shownForm === "sign_up"}
       <p class="lead">
-        Your password encrypts everything, so choose a strong one. Nobody at
-        lexe.bot can read it, or recover what it encrypts.
+        Your password encrypts everything, so choose a strong password. Nobody
+        at lexe.bot can read your password or recover what the password
+        encrypts.
       </p>
     {:else if shownForm === "no_email"}
       <p class="lead">
-        No email or phone number needed. You'll sign in with an account number
-        we give you, and your password, which encrypts everything.
+        You don't need an email or phone number. You'll sign in with an
+        account number we give you, and your password, which encrypts
+        everything.
       </p>
     {:else if shownForm === "recover"}
       <p class="lead">Your recovery code lets you set a new password.</p>
@@ -435,7 +437,7 @@ async function send() {
         <div class="unfinished">
           <p>
             A sign-up from this device may not have finished. Sign up again
-            with the same password to finish it, or start over.
+            with the same password to finish the sign-up, or start over.
           </p>
           <button
             type="button"
@@ -470,16 +472,17 @@ async function send() {
           <p class="error-text" id="{id}-email-note">{emailError}</p>
         {:else}
           <p class="hint" id="{id}-email-note">
-            You sign in with it, and get your receipts there.
+            You sign in with this address, and get your receipts there.
           </p>
         {/if}
         <details class="hint lose">
           <summary>What if I lose my password?</summary>
           <p>
-            Your recovery code, which you get next, lets you set a new one. If
-            you lose both, a link mailed to this address can reset your
-            account: you keep the number, plan and credits, and lose the chats
-            and files. Anyone who can read that mailbox can do the same.
+            Your recovery code, which you get next, lets you set a new
+            password. If you lose the password and the code, a link mailed to
+            this address can reset your account. You then keep the account
+            number, plan and credits, but lose the chats and files. Anyone who
+            can read that mailbox can reset your account too.
           </p>
         </details>
       </div>
@@ -531,7 +534,7 @@ async function send() {
       {verdict}
       hint={page === "sign_in"
         ? ""
-        : "Long and unusual: a few random words work well."}
+        : "Use a long, unusual password, such as a few random words."}
       bind:value={password}
     />
 
@@ -608,7 +611,8 @@ async function send() {
         </p>
       {:else}
         <p>
-          Remember it after all? {@render link("Sign in", () => go("/sign-in"))}
+          Remember your password after all?
+          {@render link("Sign in", () => go("/sign-in"))}
         </p>
         <p>
           Lost the recovery code too?

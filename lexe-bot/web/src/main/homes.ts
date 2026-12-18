@@ -95,7 +95,7 @@ export function homeStatus(
       return {
         label: "Offline",
         tone: "",
-        detail: "Its computer isn't running lexe.bot",
+        detail: `${home.name} isn't running lexe.bot`,
       };
     case "connecting":
       return { label: "Connecting", tone: "warn" };
@@ -113,7 +113,7 @@ export function homeStatus(
         detail:
           state.pairing.kind === "checking"
             ? "Checking the code…"
-            : "Usable here once paired",
+            : `Pair this device to use ${home.name} here`,
       };
     case "online":
       switch (state.computer) {
@@ -121,13 +121,13 @@ export function homeStatus(
           return {
             label: "Starting",
             tone: "warn",
-            detail: "Its computer is starting",
+            detail: `${home.name}'s computer is starting`,
           };
         case "failed":
           return {
             label: "Computer failed",
             tone: "bad",
-            detail: "Its computer failed to start",
+            detail: `${home.name}'s computer failed to start`,
           };
         default:
           return { label: "Online", tone: "ok" };
@@ -307,11 +307,14 @@ export function computerDeleted(
   if (state.kind !== "no_computer") return null;
   const next =
     state.next === "with_plan"
-      ? "A new one comes with the plan."
-      : "A new one starts when you next use it.";
+      ? "A new computer comes with the plan."
+      : `A new computer starts when you next use ${home.name}.`;
   const on = day(state.deleted_at * 1000, { now });
-  const deleted = `This home's computer was deleted on ${on}.`;
-  return `${deleted} ${next} Your chats are kept; its files are not.`;
+  const deleted = `${home.name}'s computer was deleted on ${on}.`;
+  return (
+    `${deleted} ${next} Your chats are kept, but the deleted computer's ` +
+    "files are not."
+  );
 }
 
 /**
@@ -319,7 +322,7 @@ export function computerDeleted(
  * computer was deleted, which the row's own sentence says in full.
  */
 export function headLine(home: HomeView, credits: CreditsView | null): string {
-  const kind = home.kind === "cloud" ? "Cloud computer" : "Your machine";
+  const kind = home.kind === "cloud" ? "Cloud's computer" : "Your computer";
   if (home.state.kind === "no_computer") return kind;
   const detail = homeStatus(home, credits).detail;
   return detail ? `${kind} · ${detail}` : kind;
@@ -329,8 +332,8 @@ export function headLine(home: HomeView, credits: CreditsView | null): string {
 export function newComputer(home: HomeView, now = Date.now()): string | null {
   const before = home.files_gone_before;
   if (before === null) return null;
-  const on = day(before * 1000, { now });
-  return `This is a new computer. Files from before ${on} are gone.`;
+  const gone = `files from before ${day(before * 1000, { now })} are gone`;
+  return `${home.name} has a new computer, so ${gone}.`;
 }
 
 /** The id of `home`'s disk row in Settings, for the sidebar's link to it. */

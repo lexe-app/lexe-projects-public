@@ -127,8 +127,8 @@ function again(how: FlowHow | "paste") {
             bind:value={uri}
           />
           <p class="hint" id="{id}-uri-hint">
-            A connection string lets lexe.bot spend from the wallet. It goes
-            to lexe.bot and is not kept on this device.
+            A connection string lets lexe.bot spend from the wallet. The string
+            goes to lexe.bot and is not kept on this device.
           </p>
         </div>
         <div>

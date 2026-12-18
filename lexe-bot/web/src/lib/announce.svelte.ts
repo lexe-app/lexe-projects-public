@@ -81,7 +81,7 @@ function announcement(prior: Block | undefined, block: Block): string | null {
       }
       const why = content.why ? ` ${sentence(content.why)}` : "";
       const asks = `The agent asks first: ${titleText(content.title)}.`;
-      return `${asks}${why} Allow or deny it.`;
+      return `${asks}${why} Choose Allow or Deny.`;
     }
     case "question": {
       const was = prior?.content;
@@ -97,7 +97,10 @@ function announcement(prior: Block | undefined, block: Block): string | null {
         return null;
       }
       const task = sentence(content.task);
-      return `The agent hands you its browser: ${task} Open it, then answer.`;
+      return (
+        `The agent hands you its browser: ${task} ` +
+        "Open the browser, then answer."
+      );
     }
     case "turn_end": {
       if (prior) return null;
@@ -107,10 +110,10 @@ function announcement(prior: Block | undefined, block: Block): string | null {
         return `Stopped after ${outcome.steps} steps.`;
       }
       if (outcome.kind === "no_credit") {
-        return `The turn ended: ${outcome.message}`;
+        return `The agent stopped. ${outcome.message}`;
       }
       if (outcome.kind === "no_answer") return NO_ANSWER;
-      return `The turn failed: ${outcome.message}`;
+      return `The agent couldn't finish. ${outcome.message}`;
     }
     default:
       return null;

@@ -14,7 +14,7 @@ let { class: className }: { class?: string } = $props();
     lexe.bot is also an app for a Mac with Apple silicon.
     <!-- Safari leaves a new tab blank once a download starts, so this
       downloads in place. -->
-    <a href={macAppZip(location.origin)} download>Download it</a>
+    <a href={macAppZip(location.origin)} download>Download the app</a>
   </p>
 {:else if clientKind === "staging"}
   <p class={className}>

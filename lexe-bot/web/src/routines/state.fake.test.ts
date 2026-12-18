@@ -56,7 +56,7 @@ describe("a routine of the cloud home, on the fake", () => {
     dispatch({ kind: "run_routine", id: routine.id });
     await until(() =>
       expect(toasts.map((toast) => toast.message)).toContain(
-        "This routine is off. Turn it on to run it now.",
+        "This routine is off, so it can't run. Turn the routine on first.",
       ),
     );
   });
@@ -104,7 +104,7 @@ describe("what a routine really did, on the fake", () => {
     const { views, read } = await lines("routine_missed");
     // The one that's on runs once the cloud home wakes.
     expect(read["Water the plants"]).not.toMatch(/^Missed/);
-    expect(read["Call Mom"]).toMatch(/^Missed .+\. It won't run\.$/);
+    expect(read["Call Mom"]).toMatch(/^Missed .+\. The routine won't run\.$/);
     // The only one that's on goes ahead without asking.
     expect(asksFirst(views.settings, views.routines)).toBe(false);
   });

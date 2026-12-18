@@ -120,10 +120,10 @@ describe("a new chat's page, on the fake", () => {
       expect.stringMatching(/^Your plan ended on \w+ \d+$/),
       "You turned off renewal.",
       expect.stringMatching(
-        /^Your computer and its files will be deleted on or after \w+ \d+\. /,
+        /^Cloud's computer and files will be deleted on or after \w+ \d+, which /,
       ),
       "12,345 credits",
-      "They're kept, and work again with a plan.",
+      "Extra credits are kept, and work again with a plan.",
     ]);
     expect(page().querySelector("li")).toBeNull();
     control("Restart the plan")?.click();
@@ -207,8 +207,8 @@ describe("a new chat's page, on the fake", () => {
     const { page, control, cloud } = await start("plan_used_up");
     expect(words(page().querySelector("h2"))).toBe("What should we do?");
     expect(words(page().querySelector(".welcome p"))).toBe(
-      "This week's subscription credits are used up. Buy extra credits to " +
-        "go on now, or wait for them to reset. See your credit",
+      "This week's credits are used up. Buy extra credits to " +
+        "go on now, or wait for the weekly credits to reset. See your credit",
     );
     expect(control("See your credit")?.getAttribute("href")).toBe("/credits");
     expect(page().querySelector("textarea")).not.toBeNull();
@@ -259,8 +259,8 @@ describe("a new chat's page, on the fake", () => {
     const usedUp = {
       label: "Out of credits",
       detail:
-        "This week's subscription credits are used up. Buy extra credits " +
-        "to go on now, or wait for them to reset.",
+        "This week's credits are used up. Buy extra credits " +
+        "to go on now, or wait for the weekly credits to reset.",
     };
     expect(waitsForCredit(cloud!, views.credits)).toEqual(usedUp);
 

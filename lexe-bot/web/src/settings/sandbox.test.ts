@@ -37,28 +37,29 @@ const off = (why: string, asks = ["shell", "search"]): SandboxView => ({
 describe("sandboxLine", () => {
   it("says a sandbox in force", () => {
     expect(sandboxLine(home({ kind: "in_force" }))).toBe(
-      "Programs the agent runs here are sandboxed.",
+      "On Work laptop, the agent runs programs in a sandbox.",
     );
   });
 
   it("says why there is none, and which tools ask", () => {
+    const runs = "On Work laptop, the agent runs programs without a sandbox";
     const why = "bubblewrap (bwrap) isn't installed";
     expect(sandboxLine(home(off(why)))).toBe(
-      "No sandbox here (bubblewrap (bwrap) isn't installed), so shell and " +
-        "search ask every time.",
+      `${runs}, so it asks before each use of shell and search. ` +
+        "Reason: bubblewrap (bwrap) isn't installed.",
     );
-    // A reason's own full stop goes; its other marks stay.
+    // A reason keeps the mark it ends with.
     expect(sandboxLine(home(off(" sandbox-exec fails: denied. ")))).toBe(
-      "No sandbox here (sandbox-exec fails: denied), so shell and search " +
-        "ask every time.",
+      `${runs}, so it asks before each use of shell and search. ` +
+        "Reason: sandbox-exec fails: denied.",
     );
     expect(sandboxLine(home(off("denied!", ["shell"])))).toBe(
-      "No sandbox here (denied!), so shell asks every time.",
+      `${runs}, so it asks before each use of shell. Reason: denied!`,
     );
     expect(sandboxLine(home(off("none", ["a", "b", "c"])))).toBe(
-      "No sandbox here (none), so a, b and c ask every time.",
+      `${runs}, so it asks before each use of a, b and c. Reason: none.`,
     );
-    expect(sandboxLine(home(off("none.", [])))).toBe("No sandbox here (none).");
+    expect(sandboxLine(home(off("none.", [])))).toBe(`${runs}. Reason: none.`);
   });
 
   it("says nothing it can't vouch for", () => {
@@ -76,11 +77,13 @@ describe("stillAsking", () => {
       home({ kind: "unknown" }, "Old box"),
     ];
     expect(stillAsking(homes)).toEqual([
-      "On Work laptop, shell and search still ask: it has no sandbox.",
+      "On Work laptop, the agent runs programs without a sandbox, so it " +
+        "still asks before each use of shell and search.",
     ]);
     expect(stillAsking([home({ kind: "in_force" })])).toEqual([]);
     expect(stillAsking([home(off("none", ["shell"]))])).toEqual([
-      "On Work laptop, shell still asks: it has no sandbox.",
+      "On Work laptop, the agent runs programs without a sandbox, so it " +
+        "still asks before each use of shell.",
     ]);
   });
 });

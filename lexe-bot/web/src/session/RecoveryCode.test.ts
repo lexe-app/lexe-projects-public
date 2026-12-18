@@ -67,9 +67,10 @@ describe("an account with an email", () => {
         `Recovery code: ${CODE}`,
         "",
         "This code lets you back into your account if you forget your " +
-          "password. Anyone who has it can read your chats. Keep it " +
-          "somewhere safe, such as a password manager. If you lose it, or " +
-          "someone else may have seen it, make a new one in Settings.",
+          "password. Anyone who has the code can read your chats. Keep the " +
+          "code somewhere safe, such as a password manager. If you lose the " +
+          "code, or someone else may have seen the code, make a new code in " +
+          "Settings.",
         "",
         "You sign in with new@example.com and your password, or with your " +
           "account number, 1234567894.",
@@ -109,9 +110,10 @@ describe("an account without an email", () => {
         "",
         "You sign in with your account number and your password. The " +
           "recovery code lets you back in if you forget your password. " +
-          "Anyone who has it can read your chats. Keep both somewhere " +
-          "safe, such as a password manager. If you lose the code, or " +
-          "someone else may have seen it, make a new one in Settings.",
+          "Anyone who has the code can read your chats. Keep the number and " +
+          "the code somewhere safe, such as a password manager. If you lose " +
+          "the code, or someone else may have seen the code, make a new code " +
+          "in Settings.",
         "",
       ].join("\n"),
       name: "lexe-bot-recovery-code-1234567894.txt",

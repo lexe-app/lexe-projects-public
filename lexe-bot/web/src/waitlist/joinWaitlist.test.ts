@@ -27,7 +27,9 @@ describe("joining the waiting list", () => {
     joinWaitlist.mockResolvedValue();
     const { lines } = await join(" user@example.com ");
     expect(joinWaitlist).toHaveBeenCalledWith("user@example.com");
-    expect(lines()).toContain(`${MAILED} The link in it works for an hour.`);
+    expect(lines()).toContain(
+      `${MAILED} The link in the mail works for an hour.`,
+    );
   });
 
   it("says by the field why the address was refused", async () => {

@@ -31,7 +31,7 @@ describe("a row the user opened or closed, on the fake", () => {
         words(t)?.startsWith(name),
       );
     const opened = () =>
-      ["2 steps", "Thought", "Ran ls ~/Downloads"].map((name) =>
+      ["2 steps", "Reasoning", "Ran ls ~/Downloads"].map((name) =>
         toggle(name)?.getAttribute("aria-expanded"),
       );
     await until(() => {
@@ -41,7 +41,7 @@ describe("a row the user opened or closed, on the fake", () => {
     toggle("2 steps")?.click();
     flushSync();
     expect(opened()).toEqual(["true", "false", "false"]);
-    toggle("Thought")?.click();
+    toggle("Reasoning")?.click();
     toggle("Ran ls ~/Downloads")?.click();
     flushSync();
     expect(opened()).toEqual(["true", "true", "true"]);

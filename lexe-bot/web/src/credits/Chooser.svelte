@@ -170,7 +170,7 @@ function go() {
           >
             {#snippet lead()}
               <p class="lead">
-                Connect a Lightning wallet to let lexe.bot charge it.
+                Connect a Lightning wallet to let lexe.bot charge the wallet.
               </p>
             {/snippet}
           </WalletConnect>

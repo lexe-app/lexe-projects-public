@@ -20,23 +20,24 @@ export const USES: {
     use: "request",
     label: "In requests to sites I name",
     line:
-      "The agent never sees it. lexe.bot makes the request and gives the " +
-      "agent the answer.",
+      "The agent never sees the secret. lexe.bot makes the request and " +
+      "passes the answer to the agent.",
   },
   {
     use: "program",
     label: "In programs on the computer",
     line:
-      "Kept out of the chat and the log. A program the agent writes could " +
-      "still print it or send it.",
+      "lexe.bot keeps the secret out of the chat and the copy of your " +
+      "chats. A program the agent writes could still print or send the " +
+      "secret.",
   },
   {
     use: "page",
     label: "Typed into a page",
     line:
-      "lexe.bot types it into a field for your agent, only on the sites you " +
-      "name. Your agent doesn't see it, but a command it runs could read it " +
-      "from the browser afterwards.",
+      "lexe.bot types the secret into a field for your agent, only on the " +
+      "sites you name. Your agent doesn't see the secret, but a command it " +
+      "runs could read the secret from the browser afterwards.",
   },
 ];
 
@@ -84,22 +85,26 @@ export function savingWait(
       return null;
     case "asleep": {
       const why = wakeRefused(home, credits) && credits?.why_out_message;
-      return `${name} is asleep. ${why || "It saves the change once it wakes."}`;
+      const saves = `${name} saves the change once it wakes.`;
+      return `${name} is asleep. ${why || saves}`;
     }
     case "waking":
-      return `${name} is waking. It saves the change once it's up.`;
+      return `${name} is waking. ${name} saves the change once it's up.`;
     case "connecting":
       return `Connecting to ${name}…`;
     case "unreachable":
       return tryingAgain(state.error);
     case "offline":
-      return `${name} is offline. It saves the change once it's back.`;
+      return `${name} is offline. ${name} saves the change once it's back.`;
     case "unpaired":
-      return `Pair this device with ${name} to change its secrets.`;
+      return `Pair this device with ${name} to change ${name}'s secrets.`;
     case "no_computer":
-      return `${name} has no computer yet. It saves the change once it has one.`;
+      return (
+        `${name} has no computer yet. ${name} saves the change once it has ` +
+        "a computer."
+      );
     case "failed":
-      return `${name} didn't start: ${state.error.message}`;
+      return `${name} didn't start. Reason: ${state.error.message}`;
   }
 }
 
@@ -108,8 +113,9 @@ export function deleteDialog(home: HomeView, name: string): ConfirmOptions {
   return {
     title: `Delete ${name}?`,
     body:
-      `${home.name} forgets its value, and your agent can no longer use ` +
-      "it. A request or a program that needs it then fails.",
+      `${home.name} deletes the value of ${name}, so your agent can no ` +
+      `longer use ${name}. A request or a program that needs ${name} then ` +
+      "fails.",
     confirmLabel: "Delete",
   };
 }

@@ -32,7 +32,7 @@ const update = { release: "0.1.1-8f3c2a91d5e7", restarting: false };
 const RESTART = { kind: "update_lexebot", home: "h" };
 const CONFIRM = {
   title: "Restart to update?",
-  body: "A chat is running on this computer. Restarting stops it.",
+  body: "A chat is running on this computer. Restarting stops the chat.",
   confirmLabel: "Restart",
   danger: false,
 };

@@ -79,6 +79,6 @@ describe("the waiting list, on the fake", () => {
       "invite_required",
       "/waitlist/leave#leave",
     );
-    await shows("We've taken your address off it");
+    await shows("We've taken your address off the list");
   });
 });

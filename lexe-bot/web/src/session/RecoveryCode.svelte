@@ -61,9 +61,10 @@ const text = $derived(
           `Recovery code: ${code}`,
           "",
           "This code lets you back into your account if you forget your " +
-            "password. Anyone who has it can read your chats. Keep it " +
-            "somewhere safe, such as a password manager. If you lose it, " +
-            "or someone else may have seen it, make a new one in Settings.",
+            "password. Anyone who has the code can read your chats. Keep " +
+            "the code somewhere safe, such as a password manager. If you " +
+            "lose the code, or someone else may have seen the code, make a " +
+            "new code in Settings.",
           "",
           `You sign in with ${email} and your password, or with your ` +
             `account number, ${number}.`,
@@ -74,9 +75,10 @@ const text = $derived(
           "",
           "You sign in with your account number and your password. The " +
             "recovery code lets you back in if you forget your password. " +
-            "Anyone who has it can read your chats. Keep both somewhere " +
-            "safe, such as a password manager. If you lose the code, or " +
-            "someone else may have seen it, make a new one in Settings.",
+            "Anyone who has the code can read your chats. Keep the number " +
+            "and the code somewhere safe, such as a password manager. If " +
+            "you lose the code, or someone else may have seen the code, " +
+            "make a new code in Settings.",
         ]),
     "",
   ].join("\n"),
@@ -102,16 +104,16 @@ function done(e: SubmitEvent) {
   {#if replacing}
     <h1 id={titleId}>Save your new recovery code</h1>
     <p class="lead">
-      Once you continue, it replaces your old code, which then stops working.
-      If you forget your password, this code is the only way back to your chats
-      and files.
+      Once you continue, the new code replaces your old code, which then stops
+      working. If you forget your password, this code is the only way back to
+      your chats and files.
     </p>
   {:else}
     <h1 id={titleId}>Save your recovery code</h1>
     <p class="lead">
       If you forget your password, this code is the only way back to your chats
-      and files. Without it, an account with an email can only be reset to
-      empty.
+      and files. Without the code, an account with an email can only be reset
+      to empty. You won't see the code again.
     </p>
   {/if}
   {#if !email && !hasEmail}

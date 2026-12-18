@@ -57,7 +57,7 @@ async function saveEdit() {
 }
 
 async function rewind() {
-  if (!(await confirmPastEffects("Rewind", effectsAfter()))) return;
+  if (!(await confirmPastEffects("Go back", effectsAfter()))) return;
   dispatch({ kind: "rewind", chat, node: content.node });
 }
 
@@ -105,8 +105,8 @@ function onpaste(e: ClipboardEvent & { currentTarget: HTMLTextAreaElement }) {
       ></textarea>
       {#if tooLong || pasteRefused}
         <p class="error-text" role="alert">
-          Too long: a message can carry {MAX_MESSAGE.toLocaleString("en")}
-          characters at most.
+          This message is too long. A message can have at most
+          {MAX_MESSAGE.toLocaleString("en")} characters.
         </p>
       {/if}
       {#if content.attachments.length}
@@ -143,7 +143,7 @@ function onpaste(e: ClipboardEvent & { currentTarget: HTMLTextAreaElement }) {
           class="ghost icon sm"
           aria-label="Copy message"
           title="Copy"
-          onclick={() => copyWithToast(content.text)}
+          onclick={() => copyWithToast(content.text, "Message copied")}
         >
           <Icon name="copy" size={15} />
         </button>
@@ -152,7 +152,7 @@ function onpaste(e: ClipboardEvent & { currentTarget: HTMLTextAreaElement }) {
         type="button"
         class="ghost icon sm"
         aria-label="Edit message"
-        title="Edit: send a new version"
+        title="Edit message"
         onclick={edit}
       >
         <Icon name="pencil" size={15} />
@@ -160,8 +160,8 @@ function onpaste(e: ClipboardEvent & { currentTarget: HTMLTextAreaElement }) {
       <button
         type="button"
         class="ghost icon sm"
-        aria-label="Rewind to before this message"
-        title="Rewind: back to before this message"
+        aria-label="Go back to before this message"
+        title="Go back to before this message"
         onclick={rewind}
       >
         <Icon name="rewind" size={15} />

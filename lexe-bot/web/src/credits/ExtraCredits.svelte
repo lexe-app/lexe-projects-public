@@ -24,7 +24,7 @@ import {
 
 /**
  * The Plan panel's extra credits, bought once, used once the week's
- * subscription credits run out, never expiring. While the plan is active,
+ * credits run out, never expiring. While the plan is active,
  * a form in place buys more, paid by a method, a new card, or an invoice;
  * else only those left show, if any are.
  */

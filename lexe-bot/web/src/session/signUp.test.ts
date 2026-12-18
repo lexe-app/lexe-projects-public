@@ -48,11 +48,12 @@ describe("signing up with an email", () => {
     const { target, lines, text } = signUp();
     expect(target.querySelector("h1")?.textContent).toBe("Create your account");
     expect(lines()).toContain(
-      "Your password encrypts everything, so choose a strong one. Nobody " +
-        "at lexe.bot can read it, or recover what it encrypts.",
+      "Your password encrypts everything, so choose a strong password. " +
+        "Nobody at lexe.bot can read your password or recover what the " +
+        "password encrypts.",
     );
     expect(lines()).toContain(
-      "You sign in with it, and get your receipts there.",
+      "You sign in with this address, and get your receipts there.",
     );
     // What a reset by email keeps waits behind its question.
     const lose = target.querySelector("details")!;
@@ -61,10 +62,11 @@ describe("signing up with an email", () => {
       "What if I lose my password?",
     );
     expect(lines()).toContain(
-      "Your recovery code, which you get next, lets you set a new one. If " +
-        "you lose both, a link mailed to this address can reset your " +
-        "account: you keep the number, plan and credits, and lose the chats " +
-        "and files. Anyone who can read that mailbox can do the same.",
+      "Your recovery code, which you get next, lets you set a new password. " +
+        "If you lose the password and the code, a link mailed to this " +
+        "address can reset your account. You then keep the account number, " +
+        "plan and credits, but lose the chats and files. Anyone who can read " +
+        "that mailbox can reset your account too.",
     );
     expect(target.querySelector("label")?.textContent?.trim()).toBe("Email");
     expect(target.querySelector("button[type=submit]")?.textContent).toBe(
@@ -132,8 +134,9 @@ describe("signing up without an email", () => {
     click("Sign up without an email");
     expect(target.querySelector("input[type=email]")).toBeNull();
     expect(lines()).toContain(
-      "No email or phone number needed. You'll sign in with an account " +
-        "number we give you, and your password, which encrypts everything.",
+      "You don't need an email or phone number. You'll sign in with an " +
+        "account number we give you, and your password, which encrypts " +
+        "everything.",
     );
     expect(target.querySelector("button[type=submit]")?.textContent).toBe(
       "Create account",

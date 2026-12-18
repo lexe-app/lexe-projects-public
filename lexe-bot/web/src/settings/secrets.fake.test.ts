@@ -14,9 +14,9 @@ vi.mock("../lib/client", async (actual) => ({
 const VALUE = "not-a-real-secret-0000";
 /** The line under the use "Typed into a page". */
 const PAGE_LINE =
-  "lexe.bot types it into a field for your agent, only on the sites you " +
-  "name. Your agent doesn't see it, but a command it runs could read it " +
-  "from the browser afterwards.";
+  "lexe.bot types the secret into a field for your agent, only on the sites " +
+  "you name. Your agent doesn't see the secret, but a command it runs could " +
+  "read the secret from the browser afterwards.";
 const words = (e: Element | null | undefined) =>
   e?.textContent?.replace(/\s+/g, " ").trim();
 /** The values of the page's fields. */
@@ -144,7 +144,7 @@ describe("a cloud home's secrets, in Settings on the fake", () => {
       ["weather-key", "In requests to api.weather.example"],
     ]);
     expect(words(block("Work laptop"))).toBe(
-      "Secrets Only lexe.bot's cloud home keeps secrets.",
+      "Secrets Only Cloud keeps secrets.",
     );
   });
 
@@ -158,12 +158,12 @@ describe("a cloud home's secrets, in Settings on the fake", () => {
     expect(value.type).toBe("password");
     expect(value.autocomplete).toBe("off");
     expect(words(cloud().querySelector("form"))).toContain(
-      "The agent never sees it. lexe.bot makes the request and gives the " +
-        "agent the answer.",
+      "The agent never sees the secret. lexe.bot makes the request and " +
+        "passes the answer to the agent.",
     );
     expect(words(cloud().querySelector("form"))).toContain(
-      "Kept out of the chat and the log. A program the agent writes could " +
-        "still print it or send it.",
+      "lexe.bot keeps the secret out of the chat and the copy of your chats. " +
+        "A program the agent writes could still print or send the secret.",
     );
     expect(words(cloud().querySelector("form"))).toContain(PAGE_LINE);
 
@@ -224,7 +224,7 @@ describe("a cloud home's secrets, in Settings on the fake", () => {
     await until(() => {
       flushSync();
       expect(words(cloud().querySelector("form [role=alert]"))).toBe(
-        "This home keeps at most 50 secrets; delete one first",
+        "Cloud keeps at most 50 secrets, so delete a secret first",
       );
     });
     expect(input("Name").value).toBe("mail-key");
@@ -380,7 +380,7 @@ describe("a cloud home's secrets, in Settings on the fake", () => {
     expect(sites()).toBeNull();
     tick("Typed into a page");
     expect(note()).toBe(
-      "For a page, the exact site it is on, such as accounts.example.com.",
+      "For a page, enter the page's exact site, such as accounts.example.com.",
     );
 
     type("Name", "bank-password");

@@ -24,9 +24,9 @@ let {
     <p class="title">This device stopped syncing</p>
     <p>{state.error.message}</p>
     <p class="muted small">
-      It keeps its copy of your chats, and sends and discards nothing. To use
-      the server's copy instead, sign out and sign in again; what only this
-      device has will be lost.
+      This device keeps its own copy, and sends nothing. To use the server's
+      copy, sign out and sign in again. Anything that only this device has is
+      then lost.
     </p>
     <button type="button" class="secondary sm" onclick={() => signOut(email)}>
       Sign out

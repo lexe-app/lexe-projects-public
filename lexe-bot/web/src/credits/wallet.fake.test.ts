@@ -155,7 +155,7 @@ describe("a wallet, on the fake", () => {
       await start("wallet_connected");
     expect(walletLines(wallets()[0])).toEqual([]);
     expect(disconnecting()).toMatch(
-      /^The plan renews with it, so the plan then ends on \w+\u00a0\d+(,\u00a0\d{4})? unless you choose another\. Revoke the connection in your wallet too\.$/,
+      /^The plan renews with Lexe, so disconnecting ends the plan on \w+\u00a0\d+(,\u00a0\d{4})? unless you choose another payment method\. Revoke the connection in your wallet too\.$/,
     );
     dispatch({ kind: "remove_wallet", id: wallets()[0].id });
     await until(() => expect(wallets()).toEqual([]));
@@ -167,12 +167,15 @@ describe("a wallet, on the fake", () => {
   }, async () => {
     const { wallets, disconnecting } = await start("wallet_retrying");
     const [line, said] = walletLines(wallets()[0]);
-    expect(line).toMatch(/^Couldn't charge it for the plan\. Trying again /);
+    expect(line).toMatch(
+      /^Couldn't charge the wallet for the plan\. Trying again /,
+    );
     expect(said).toMatch(/^Reason: ./);
     // The plan's months ended three hours ago.
     expect(disconnecting()).toBe(
-      "The plan renews with it, so the plan then ends at once unless you " +
-        "choose another. Revoke the connection in your wallet too.",
+      "The plan renews with Lexe, so disconnecting ends the plan at once " +
+        "unless you choose another payment method. Revoke the connection in " +
+        "your wallet too.",
     );
   });
 

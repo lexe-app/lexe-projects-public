@@ -201,7 +201,7 @@ describe("the plan's panel", () => {
     expect(lines().slice(0, 3)).toEqual([
       "Your plan ended on Oct 25",
       "You turned off renewal.",
-      "Your computer and its files will be deleted on or after Dec 9. This " +
+      "Cloud's computer and files will be deleted on or after Dec 9, which " +
         "can't be undone. Your chats won't be deleted.",
     ]);
     click("Restart the plan");
@@ -234,7 +234,7 @@ describe("the plan's panel", () => {
     // Refused, it goes, and the card says it was tried.
     places.tried = true;
     set({ credits: subscribed(due) });
-    expect(alert(target).slice(0, 4)).toEqual([...said, "Tried just now."]);
+    expect(alert(target).slice(0, 4)).toEqual([...said, "We tried just now."]);
   });
 
   it("pays what is due by the method picked", () => {
@@ -244,7 +244,8 @@ describe("the plan's panel", () => {
     });
     click("Change");
     expect(lines()).toContain(
-      "This pays what is due now, and the months after.",
+      "The payment method you pick pays what is due now, and the months " +
+        "after.",
     );
     pick(target, "card");
     click("Continue to Stripe");
@@ -280,7 +281,7 @@ describe("the plan's panel", () => {
       ["Connect a wallet", false],
     ]);
     expect(lines()).toContain(
-      "Nothing is charged now. The one you pick pays $25 on Dec 4.",
+      "Nothing is charged now. The payment method you pick pays $25 on Dec 4.",
     );
 
     // The same method changes nothing.

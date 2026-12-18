@@ -7,7 +7,7 @@ import type { CreditsView } from "../../wasm/lexe_bot_wasm.js";
  * - `unread`: unknown, so neither the plan nor its want shows as fact;
  * - `start` or `come_back`: not without its plan, to start, or to pay what
  *   it owes on;
- * - `out`: not, for another reason, mostly its subscription credits used
+ * - `out`: not, for another reason, mostly its weekly credits used
  *   up or its credit below zero;
  * - `ready`: it can.
  */
@@ -60,7 +60,7 @@ export function outLabel(credits: CreditsView | null): string {
 
 /**
  * The credit line always on screen: why while out, else what the account
- * may spend, the week's subscription credits left and the extra ones.
+ * may spend, the week's credits left and the extra ones.
  */
 export function creditLine(credits: CreditsView) {
   return outWords(credits) ?? credits.spendable;

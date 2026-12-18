@@ -31,7 +31,7 @@ function answer(allow: boolean) {
     <header>
       <Icon name="folder" size={16} />
       <h3 id="{content.call}-title">
-        Share <span class="path">{content.path}</span>, to
+        Share <span class="path">{content.path}</span> for the agent to
         {content.change ? "read and change" : "read"}?
       </h3>
     </header>
@@ -49,7 +49,7 @@ function answer(allow: boolean) {
         class="ghost icon sm"
         aria-label="Copy the command"
         title="Copy"
-        onclick={() => copyWithToast(content.command)}
+        onclick={() => copyWithToast(content.command, "Command copied")}
       >
         <Icon name="copy" size={15} />
       </button>
@@ -60,7 +60,7 @@ function answer(allow: boolean) {
           Not now
         </button>
         <button type="button" class="sm" onclick={() => answer(true)}>
-          I've shared it
+          I've shared the folder
         </button>
       </div>
     {:else}

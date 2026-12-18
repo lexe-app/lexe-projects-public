@@ -81,8 +81,8 @@ describe("an offer to connect, waiting", () => {
   it("says what it offers, with a button per provider", () => {
     const { lines, buttons, click } = card(cloud(READY));
     expect(lines()).toEqual([
-      "The agent can read your mail and write drafts, and always asks " +
-        "before it sends one.",
+      "The agent can read your mail and write drafts, and always asks before " +
+        "it sends any mail.",
     ]);
     expect(buttons()).toEqual([
       "Not now",
@@ -113,7 +113,7 @@ describe("an offer to connect, waiting", () => {
   it("asks for its own grant alone, calendar as mail", () => {
     const { text, click } = card(cloud(READY), offer(undefined, "calendar"));
     expect(text()).toContain("Connect your calendar");
-    expect(text()).toContain("read your calendar and change its events");
+    expect(text()).toContain("read and change the events in your calendar");
     click("Continue with Google");
     click("Agree and continue");
     expect(sent).toMatchObject([{ grants: ["calendar"] }]);
@@ -125,7 +125,7 @@ describe("an offer to connect, waiting", () => {
       offer(undefined, "files"),
     );
     expect(text()).toContain("Connect your files");
-    expect(text()).toContain("It never changes or deletes one.");
+    expect(text()).toContain("never changes or deletes a file.");
     expect(buttons()).toEqual([
       "Not now",
       "Continue with Google",
@@ -205,8 +205,8 @@ describe("the step before an offer's sign-in", () => {
     expect(document.activeElement?.classList).toContain("connect");
     click("Cancel");
     expect(lines()).toEqual([
-      "The agent can read your mail and write drafts, and always asks " +
-        "before it sends one.",
+      "The agent can read your mail and write drafts, and always asks before " +
+        "it sends any mail.",
     ]);
     expect(buttons()).toEqual([
       "Not now",
@@ -238,7 +238,11 @@ describe("an offer, as its home's flow goes", () => {
   const message = "You said no at Google, so nothing was connected";
   const error = { kind: "other", message };
   it.each([
-    [{ kind: "expired" }, "The sign-in expired."],
+    [
+      { kind: "expired" },
+      "The sign-in at Google took too long. Choose Google again to start " +
+        "over.",
+    ],
     [{ kind: "failed", error }, `${message}.`],
   ] as [ConnectState, string][])(
     "says it ended, %o, with the buttons again",

@@ -9,6 +9,6 @@ export async function copyWithToast(
     await navigator.clipboard.writeText(text);
     toast({ message, tone: "success", timeoutMs: 2000 });
   } catch {
-    toast({ message: "Couldn't copy: the browser refused.", tone: "error" });
+    toast({ message: "The browser blocked copying.", tone: "error" });
   }
 }

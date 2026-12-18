@@ -55,7 +55,7 @@ function credits(change: Partial<CreditsView> = {}): CreditsView {
     offer: {
       plan_price: "$25",
       allowance: "5,000 credits",
-      weekly: "5,000 subscription credits",
+      weekly: "5,000 weekly credits",
       top_up_min_cents: 1000,
       top_up_min: "$10",
       top_up_default_cents: 2500,
@@ -94,10 +94,11 @@ describe("the wallets to connect", () => {
     const hints = NWC_WALLETS.map((w) => w.flow === "paste" && w.hint);
     expect(hints.filter(Boolean)).toEqual([
       "In Zeus, open Tools → Nostr Wallet Connect service, create a " +
-        "connection and copy it.",
+        "connection and copy the connection string.",
       "In Primal, open Settings → Wallet → Connected Apps, create a " +
-        "connection and copy it.",
-      "Create a connection for lexe.bot in your wallet and paste it here.",
+        "connection and copy the connection string.",
+      "Create a connection for lexe.bot in your wallet, and paste the " +
+        "connection string here.",
     ]);
   });
 
@@ -151,8 +152,8 @@ describe("a flow that connects a wallet", () => {
         "lexe.bot can charge your Lexe wallet for your plan and any extra " +
           "credits you buy",
         "You won't have to approve each payment",
-        "It can't charge more than the monthly budget you approve, fees " +
-          "included",
+        "lexe.bot can't charge more than the monthly budget you approve, " +
+          "fees included",
         "Nothing is charged yet",
       ],
       expires_at: NOV_15 * 1000,
@@ -167,8 +168,8 @@ describe("a flow that connects a wallet", () => {
       flowPanel(open(by, APP_LINK), readOnly);
     expect(grants({ kind: "lexe" })).toMatchObject({
       grants: [
-        "lexe.bot can see your Lexe wallet and its balance",
-        "It can't charge the wallet, as this is staging",
+        "lexe.bot can see your Lexe wallet and the wallet's balance",
+        "lexe.bot can't charge the wallet on staging",
       ],
     });
     expect(grants({ kind: "nwc", wallet: "alby_go" })).toMatchObject({
@@ -236,7 +237,7 @@ describe("a flow that connects a wallet", () => {
     const link = "https://coin.example@evil.example/x";
     const line =
       "This connection's link isn't a plain web address, so this app " +
-      "won't open it.";
+      "doesn't open the link.";
     const coinos = { kind: "nwc", wallet: "coinos" } as const;
     for (const by of [{ kind: "lexe" } as const, coinos]) {
       expect(panelOf(open(by, link))).toEqual({ kind: "withheld", line });
@@ -305,7 +306,7 @@ describe("the connected wallet", () => {
 
   it("says when its connection ends", () => {
     const ends = wallet({ expires_at: DEC_4 });
-    expect(walletLines(ends, now)).toEqual(["Its connection ends Dec 4."]);
+    expect(walletLines(ends, now)).toEqual(["This connection ends on Dec 4."]);
   });
 
   it("says a charge for the plan failed, and when it's tried again", () => {
@@ -316,7 +317,8 @@ describe("the connected wallet", () => {
     const [line, said] = walletLines(retrying, now);
     expect(line).toMatch(
       new RegExp(
-        `^Couldn't charge it for the plan\\. Trying again Nov 15, ${TIME}\\.$`,
+        "^Couldn't charge the wallet for the plan\\. Trying again Nov 15, " +
+          `${TIME}\\.$`,
       ),
     );
     expect(said).toBe(`Reason: ${why}`);
@@ -330,7 +332,7 @@ describe("the connected wallet", () => {
       const at = new Date(2026, 10, 15, 9, 30).getTime() / 1000;
       const retrying = wallet({ standing: { kind: "retrying", why: "", at } });
       expect(walletLines(retrying, now)).toEqual([
-        "Couldn't charge it for the plan. Trying again 9:30 15 thg 11.",
+        "Couldn't charge the wallet for the plan. Trying again 9:30 15 thg 11.",
       ]);
     });
   });
@@ -339,8 +341,8 @@ describe("the connected wallet", () => {
     const why = "The connection was revoked in the wallet";
     const revoked = wallet({ standing: { kind: "revoked", why } });
     expect(walletLines(revoked, now)).toEqual([
-      "This connection was revoked, so lexe.bot can't charge it. Connect the " +
-        "wallet again to pay with it.",
+      "This connection was revoked, so lexe.bot can't charge the wallet. To " +
+        "pay with the wallet, connect the wallet again.",
       `Reason: ${why}`,
     ]);
     const silent = wallet({ standing: { kind: "revoked", why: "" } });
@@ -365,10 +367,12 @@ describe("the connected wallet", () => {
   it("says an expired connection needs connecting again", () => {
     const standing = { kind: "expired" } as const;
     expect(walletLines(wallet({ standing, expires_at: NOV_2 }), now)).toEqual([
-      "This connection ended on Nov 2. Connect the wallet again to pay with it.",
+      "This connection ended on Nov 2. To pay with the wallet, connect the " +
+        "wallet again.",
     ]);
     expect(walletLines(wallet({ standing }), now)).toEqual([
-      "This connection has ended. Connect the wallet again to pay with it.",
+      "This connection has ended. To pay with the wallet, connect the wallet " +
+        "again.",
     ]);
   });
 });

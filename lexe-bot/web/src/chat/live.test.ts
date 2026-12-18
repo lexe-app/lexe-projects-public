@@ -204,10 +204,10 @@ describe("the wait before the first frame", () => {
 
   it("is the home's waking, then the browser's opening", () => {
     expect(waitWords(home({ kind: "asleep" }), null)).toBe(
-      "Cloud is waking. Its browser shows once it's up.",
+      "Cloud is waking. The browser shows once Cloud is awake.",
     );
     expect(waitWords(home({ kind: "waking", step: "starting" }), null)).toBe(
-      "Cloud is waking. Its browser shows once it's up.",
+      "Cloud is waking. The browser shows once Cloud is awake.",
     );
     expect(waitWords(home({ kind: "online", computer: "ready" }), null)).toBe(
       "Opening the browser…",
@@ -337,8 +337,8 @@ describe("the live view", () => {
     await tell({ kind: "state", view: state({ control: "mine" }) });
     expect(calls).toContain("take");
     expect(text()).toContain("You have control");
-    expect(text()).toContain("Ctrl+Alt+Esc brings you back here.");
-    control("Give back");
+    expect(text()).toContain("Press Ctrl+Alt+Esc to come back here.");
+    control("Give back control");
 
     drawn();
     const box = img()!.parentElement!;
@@ -429,13 +429,13 @@ describe("the live view", () => {
       altKey: true,
     });
     flushSync();
-    expect(document.activeElement).toBe(control("Give back"));
+    expect(document.activeElement).toBe(control("Give back control"));
     expect(sent.splice(0)).toEqual([
       [{ ...keyed("down", "Shift", "ShiftLeft"), shift: true }],
       [{ ...keyed("up", "Shift", "ShiftLeft"), shift: true }],
     ]);
 
-    click("Give back");
+    click("Give back control");
     await tell({ kind: "state", view: state() });
     expect(calls).toContain("give back");
     expect(text()).toContain("Watching");
@@ -544,10 +544,10 @@ describe("the live view", () => {
     await tell({ kind: "paused" });
     expect(text()).toContain("Paused");
     expect(control("Take control")).toHaveProperty("disabled", true);
-    expect(document.activeElement).toBe(control("Go on"));
-    click("Go on");
+    expect(document.activeElement).toBe(control("Resume"));
+    click("Resume");
     expect(calls).toContain("go on");
-    expect(text()).not.toContain("Go on");
+    expect(text()).not.toContain("Resume");
 
     await tell({ kind: "closed", why: "This computer didn't answer." });
     expect(text()).toContain("This computer didn't answer.");

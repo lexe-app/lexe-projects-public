@@ -87,7 +87,7 @@ describe("paying by wallet or invoice, on the fake", () => {
     const wasm = await import("../../wasm/lexe_bot_wasm.js");
     expect(wasm.qrCode(state.invoice)).not.toBeNull();
     await reach("paid");
-    expect(paidWords(payment())).toBe("Paid. 25,000 credits added.");
+    expect(paidWords(payment())).toBe("Paid. 25,000 credits were added.");
     dispatch({ kind: "dismiss_payment" });
   });
 
@@ -105,7 +105,7 @@ describe("paying by wallet or invoice, on the fake", () => {
     const coinos = methodsOf(credits()).find((m) => m.name === "Coinos");
     dispatch({ kind: "buy_credits", cents: 2500, by: coinos!.by });
     await reach("paid");
-    expect(paidWords(payment())).toBe("Paid. 25,000 credits added.");
+    expect(paidWords(payment())).toBe("Paid. 25,000 credits were added.");
   });
 
   it("makes a wallet connected the plan's, which renews a given plan", {

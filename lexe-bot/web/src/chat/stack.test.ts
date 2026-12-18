@@ -160,7 +160,7 @@ describe("calls in a row that did the same thing", () => {
     expect(page.lines()).toEqual([
       "Added an event Standup Done",
       "Added an event Standup Done",
-      "Thought",
+      "Reasoning",
       "Added an event Lunch Done",
       "Added an event Standup Done",
     ]);

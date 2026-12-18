@@ -52,8 +52,8 @@ const CONTROL_LAPSE_MS = 2 * 60_000;
 
 /** What the dialog says on the way to the screen, by step. */
 const WAIT_WORDS: Record<Exclude<DesktopStep, "open">, string> = {
-  waking: "Waking the desktop…",
-  checking: "Checking the desktop's host…",
+  waking: "Waking Cloud…",
+  checking: "Checking Cloud's server…",
   connecting: "Connecting to the desktop…",
   reconnecting: "Reconnecting to the desktop…",
 };
@@ -285,7 +285,9 @@ function end() {
   </header>
   {#if controlling}
     <p class="line">Your agent's browser waits while you have control.</p>
-    <p class="line hint">Your keys go to the desktop, Escape too.</p>
+    <p class="line hint">
+      What you type goes to the desktop, including Escape.
+    </p>
   {:else if lapsed}
     <p class="line">Control ended after 2 minutes without input.</p>
   {/if}
@@ -315,7 +317,7 @@ function end() {
             class="secondary"
             onclick={wake}
           >
-            <Icon name="play" size={14} /> Wake it
+            <Icon name="play" size={14} /> Wake Cloud
           </button>
         {/if}
       </div>

@@ -64,8 +64,8 @@ describe("the email's removal", () => {
     );
     // The number on one line.
     expect(lead?.textContent?.replace(/[ \n]+/g, " ").trim()).toBe(
-      "You'll sign in with your account number, 1234\u00a0567\u00a0894, " +
-        "and your password. Make sure you have it saved.",
+      "You'll sign in with your account number, 1234\u00a0567\u00a0894, and " +
+        "your password. Make sure you have the account number saved.",
     );
     // The account's own password, hidden, for a password manager to fill.
     expect(dialog.querySelector(`label[for="${field.id}"]`)?.textContent).toBe(

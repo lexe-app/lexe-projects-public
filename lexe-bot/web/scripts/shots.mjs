@@ -40,7 +40,7 @@ const SCENARIOS = {
   sign_up_unfinished: async ({ page, shot }) => {
     // The fake's wrong password is not the unfinished sign-up's.
     await signUp(page, "wrong password");
-    await page.getByText("Not the password").waitFor();
+    await page.getByText("That isn't the password you chose").waitFor();
     await shot("wrong-password");
   },
   code_sign_up: async ({ page, shot }) => {
@@ -72,7 +72,7 @@ const SCENARIOS = {
   },
   email_taken: async ({ page, shot }) => {
     await enterCode(page, "1234-5678");
-    await page.getByText("That email signs in to another account").waitFor();
+    await page.getByText("Another account already uses that email").waitFor();
     await shot("taken");
   },
   signed_in: async (ctx) => {
@@ -116,7 +116,9 @@ const SCENARIOS = {
     const { page, shot } = ctx;
     await drawer(ctx);
     await page.getByRole("link", { name: /This week's notes/ }).click();
-    await page.getByText(/^Asks first because/).waitFor();
+    await page
+      .getByText(/outside a sandbox, so the agent asks first/)
+      .waitFor();
     await page.waitForTimeout(400);
     await shot("asks");
   },
@@ -145,10 +147,10 @@ const SCENARIOS = {
     await shot("turn");
   },
   routine_replied: drawer,
-  computer_deleted: (ctx) => computer(ctx, /^This home's computer was deleted/),
-  computer_deleted_active: (ctx) =>
-    computer(ctx, /^This home's computer was deleted/),
-  computer_new: (ctx) => computer(ctx, /^This is a new computer/),
+  computer_deleted: (ctx) => computer(ctx, /computer was deleted on/),
+  computer_deleted_active: (ctx) => computer(ctx, /computer was deleted on/),
+  computer_new: (ctx) =>
+    computer(ctx, /has a new computer, so files from before/),
   deleted_elsewhere: async ({ page, shot }) => {
     await page.getByText("This account was deleted.").waitFor();
     await shot("deleted");
@@ -220,8 +222,12 @@ const PAGES = {
       const section = page.getByRole("region", { name: "Verification" });
       const measurements = section.getByText("Measurements", { exact: true });
       await measurements.first().click();
-      const heading = (name) => section.getByRole("heading", { name });
-      await heading("Your cloud home").scrollIntoViewIfNeeded();
+      const heading = (name) =>
+        section.getByRole("heading", {
+          name,
+          exact: true,
+        });
+      await heading("Cloud").scrollIntoViewIfNeeded();
       await shot("hosts");
       // The cloud home's report, from the fake's: the models' measurements
       // are the last list.
@@ -229,20 +235,20 @@ const PAGES = {
       await heading("The models").scrollIntoViewIfNeeded();
       await shot("models");
       await section.getByText("What this app trusts").click();
-      await heading("Check it yourself").scrollIntoViewIfNeeded();
+      await heading("Check for yourself").scrollIntoViewIfNeeded();
       await shot("yourself");
     },
   },
   sandbox_in_force: {
     scenario: "sandbox_in_force",
     path: "/settings",
-    show: (ctx) => sandbox(ctx, /sandboxed/),
+    show: (ctx) => sandbox(ctx, /in a sandbox/),
   },
   sandbox_off: {
     scenario: "sandbox_off",
     path: "/settings",
     show: async (ctx) => {
-      await sandbox(ctx, /^No sandbox here/);
+      await sandbox(ctx, /without a sandbox, so it asks/);
       await ctx.page.getByLabel("Go ahead without asking").check();
       const asking = ctx.page.getByText(/still ask/);
       await asking.scrollIntoViewIfNeeded();
@@ -370,7 +376,11 @@ const PAGES = {
     path: "/credits",
     show: async (ctx) => {
       await topUp(ctx, "Pay a Lightning invoice");
-      await waitShot(ctx, "Pay this from any Lightning wallet.", "invoice");
+      await waitShot(
+        ctx,
+        "Pay this invoice from any Lightning wallet.",
+        "invoice",
+      );
       await waitShot(ctx, /^Paid\./, "paid");
     },
   },
@@ -534,7 +544,7 @@ const PAGES = {
     show: async ({ page, shot }) => {
       await page.getByLabel("Email", { exact: true }).fill("new@example.com");
       await page.getByRole("button", { name: "Join", exact: true }).click();
-      await page.getByText(/link in it works for an hour/).waitFor();
+      await page.getByText(/link in the mail works for an hour/).waitFor();
       await shot("mailed");
     },
   },
@@ -586,7 +596,7 @@ const PAGES = {
       await shot("wrong-code");
       await confirmCode(dialog, "1234-5678");
       await dialog.waitFor({ state: "detached" });
-      await page.getByText("You sign in with it.").waitFor();
+      await page.getByText("You sign in with this email.").waitFor();
       await shot("added");
     },
   },
@@ -655,7 +665,7 @@ const PAGES = {
       await sendCode(dialog, "taken@example.com");
       await confirmCode(dialog, "1234-5678");
       await dialog
-        .getByText("That email signs in to another account")
+        .getByText("Another account already uses that email")
         .waitFor();
       await ctx.shot("taken");
     },
@@ -755,7 +765,7 @@ async function go(page, path) {
 async function addRoutine(page) {
   await page.getByLabel("What should the agent do?").fill("Water the plants");
   await page.getByRole("button", { name: "Add routine" }).click();
-  await page.getByText("Waits for one of your devices").waitFor();
+  await page.getByText(/waits for one of your devices/).waitFor();
 }
 
 /** A routine on Cloud, whose key lexe.cloud doesn't keep, waits. */
@@ -765,7 +775,7 @@ async function waits(ctx) {
   await go(page, "/routines");
   await addRoutine(page);
   await page
-    .getByText("Waits for one of your devices")
+    .getByText(/waits for one of your devices/)
     .scrollIntoViewIfNeeded();
   await shot("routine");
 }
@@ -854,7 +864,9 @@ async function pageReturn({ page, shot }, { closes }) {
     await disconnect.waitFor({ timeout: 15_000 });
     await walletCard({ page, shot });
   } else {
-    await tab.getByText("Back in lexe.bot").waitFor({ timeout: 15_000 });
+    await tab
+      .getByText("Your wallet is connecting")
+      .waitFor({ timeout: 15_000 });
     await shot("handed-back", tab);
   }
 }
@@ -1072,7 +1084,7 @@ async function sendCode(dialog, email) {
 async function confirmCode(dialog, code) {
   await dialog.getByLabel("Code", { exact: true }).fill(code);
   await dialog.getByLabel("Password", { exact: true }).fill(PASSWORD);
-  await dialog.getByRole("button", { name: "Confirm" }).click();
+  await dialog.getByRole("button", { name: /^(Add|Change) email$/ }).click();
 }
 
 /** Removes the email from its open dialog, with the password. */
@@ -1093,7 +1105,7 @@ async function memory({ page, shot }) {
     .getByText("Noted in my memory")
     .waitFor();
   await shot("chat");
-  await page.getByRole("link", { name: "What it remembers" }).click();
+  await page.getByRole("link", { name: "What your agent remembers" }).click();
   const block = page.locator(".memory:focus");
   await block.waitFor();
   await shot("settings");
@@ -1265,7 +1277,7 @@ async function liveView({ page, size, shot }) {
   await view.getByText("You have control").waitFor();
   await shot("control");
   await page.clock.fastForward("03:10");
-  await view.getByRole("button", { name: "Go on" }).waitFor();
+  await view.getByRole("button", { name: "Resume" }).waitFor();
   await shot("paused");
 }
 

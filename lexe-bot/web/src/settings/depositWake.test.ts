@@ -100,8 +100,8 @@ describe("the line under While you're away", () => {
   it("offers the wake the cloud home needs to open from here", () => {
     const { deposit } = settings({ kind: "asleep" });
     expect(deposit.querySelector(".hint")?.textContent).toBe(
-      "Routines can't start your cloud home yet. It needs to wake once from " +
-        "this device: send it a message, or press Wake now.",
+      "Routines can't start Cloud until Cloud wakes once from this device. " +
+        "To wake Cloud, send Cloud a message, or press Wake now.",
     );
     const button = deposit.querySelector("button")!;
     expect(button.textContent?.trim()).toBe("Wake now");
@@ -115,8 +115,8 @@ describe("the line under While you're away", () => {
     const error = { kind: "other", message: "No host" } as const;
     const { deposit } = settings({ kind: "failed", error });
     expect(deposit.querySelector(".hint")?.textContent).toBe(
-      "Routines can't start your cloud home yet. It needs to wake once from " +
-        "this device: send it a message, or press Try again.",
+      "Routines can't start Cloud until Cloud wakes once from this device. " +
+        "To wake Cloud, send Cloud a message, or press Try again.",
     );
     const button = deposit.querySelector("button")!;
     expect(button.textContent?.trim()).toBe("Try again");
@@ -127,8 +127,8 @@ describe("the line under While you're away", () => {
   it("offers none while the home wakes, and asks for a message", () => {
     const { deposit } = settings({ kind: "waking", step: "booting" });
     expect(deposit.querySelector(".hint")?.textContent).toBe(
-      "Routines can't start your cloud home yet. It needs to wake once from " +
-        "this device: send it a message.",
+      "Routines can't start Cloud until Cloud wakes once from this device. " +
+        "To wake Cloud, send Cloud a message.",
     );
     expect(deposit.querySelector("button")).toBeNull();
   });

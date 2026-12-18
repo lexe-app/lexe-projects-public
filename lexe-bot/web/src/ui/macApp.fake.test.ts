@@ -49,9 +49,9 @@ describe("the Mac app's offer", () => {
       "prod",
       "signed_in",
       "/settings",
-      "Sign out to forget",
+      "Sign out removes the account",
     );
-    expect(text()).toContain(`${OFFER} Download it`);
+    expect(text()).toContain(`${OFFER} Download the app`);
     expect(link()?.getAttribute("href")).toBe(
       `${location.origin}/releases/app/macos/lexe.bot.zip`,
     );
@@ -65,7 +65,7 @@ describe("the Mac app's offer", () => {
       "staging",
       "signed_in",
       "/settings",
-      "Sign out to forget",
+      "Sign out removes the account",
     );
     expect(text()).toContain(STAGING);
     expect(link()?.getAttribute("href")).toBe(STAGING_BUILDS);
@@ -75,7 +75,7 @@ describe("the Mac app's offer", () => {
 
   for (const client of ["fake", "dev"] as const) {
     for (const [scenario, path, words] of [
-      ["signed_in", "/settings", "Sign out to forget"],
+      ["signed_in", "/settings", "Sign out removes the account"],
       ["signed_out", "/sign-in", "Forgot your password?"],
     ] as const) {
       it(`leaves ${path} without it on the ${client} client`, async () => {

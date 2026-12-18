@@ -290,8 +290,8 @@ describe("the Files page, on the fake", () => {
     show("", "recording.wav");
     await until(() =>
       expect(text()).toContain(
-        "This file is 3.5 MB, too large to show here. Download it to open " +
-          "it.",
+        "This file is 3.5 MB, too large to show here. Download the file, " +
+          "then open the downloaded copy.",
       ),
     );
     click("Download");
@@ -305,7 +305,7 @@ describe("the Files page, on the fake", () => {
     show("private");
     await until(() =>
       expect(all(".callout p")).toEqual([
-        "The computer doesn't let lexe.bot open this folder.",
+        "This computer doesn't give lexe.bot permission to open this folder.",
       ]),
     );
     // A steady state, which no alert breaks in to say.
@@ -397,7 +397,7 @@ describe("the Files page, on the fake", () => {
     show();
     await until(() =>
       expect(all("[role=note] p")).toEqual([
-        "Cloud is asleep. Wake it to see its files.",
+        "Cloud is asleep. Wake Cloud to see the files.",
       ]),
     );
     expect(all(".entries li")).toEqual([]);
@@ -415,7 +415,7 @@ describe("the Files page, on the fake", () => {
     const laptop = views.homes.find((h) => h.name === "Work laptop")!;
     show("", null, laptop.id);
     expect(all("[role=note] p")).toEqual([
-      "Pair this device with Work laptop to see its files.",
+      "Pair this device with Work laptop to see the files.",
     ]);
     click("Pair this device");
     const field = target.querySelector("input");
@@ -610,7 +610,7 @@ describe("the Files page, on the fake", () => {
     await until(() => expect(all(".entries li")).toHaveLength(2));
     choose("todo.md", "Delete");
     expect(await answerDialog("Delete todo.md?", "Delete")).toBe(
-      "It can't be brought back.",
+      "Deleting can't be undone.",
     );
     await until(() => expect(all(".entries li")).toEqual(["notes"]));
   });
@@ -693,8 +693,8 @@ describe("the Files page, on the fake", () => {
       await start("sandbox_in_force");
     const laptop = views.homes.find((h) => h.name === "Work laptop")!;
     const words =
-      "The folders this computer shares with the agent. To share another, " +
-      "run on it: lexebot folders add <folder>";
+      "Work laptop shares these folders with the agent. To share another " +
+      "folder, run this command on Work laptop: lexebot folders add <folder>";
     const changes = () =>
       ["Upload", "New folder"].filter((name) => control(name));
     const calls = () =>
@@ -765,8 +765,8 @@ describe("the Files page from this device's copies, on the fake", () => {
       "server.log",
     ]);
     for (const entry of greyed) {
-      expect(entry.title).toBe("Wake Cloud to open it.");
-      expect(words(entry)).toMatch(/ Wake Cloud to open it\.$/);
+      expect(entry.title).toBe("Wake Cloud to open the file.");
+      expect(words(entry)).toMatch(/ Wake Cloud to open the file\.$/);
       expect(entry.closest("a, [tabindex]")).toBeNull();
     }
   });
@@ -809,7 +809,7 @@ describe("the Files page from this device's copies, on the fake", () => {
     show("", "data.csv");
     await until(() =>
       expect(all("[role=note] p")).toEqual([
-        "Cloud is asleep. Wake it to see its files.",
+        "Cloud is asleep. Wake Cloud to see the files.",
       ]),
     );
   });
@@ -875,7 +875,7 @@ describe("the Trash, on the fake", () => {
     await until(() => expect(page.all(".entries li")).toHaveLength(9));
     expect(document.querySelector("dialog")).toBeNull();
     expect(page.all(".entries li").join()).not.toContain("logo.png");
-    expect(page.toasted()).toEqual(["Moved to Trash"]);
+    expect(page.toasted()).toEqual(["Moved logo.png to the Trash"]);
 
     page.pressToast("Undo");
     expect(page.toasted()).toEqual([]);
@@ -893,13 +893,17 @@ describe("the Trash, on the fake", () => {
     page.show();
     await until(() => expect(page.all(".entries li")).toHaveLength(10));
     page.choose("logo.png", "Delete");
-    await until(() => expect(page.toasted()).toEqual(["Moved to Trash"]));
+    await until(() =>
+      expect(page.toasted()).toEqual(["Moved logo.png to the Trash"]),
+    );
 
     const { connected } = await import("../lib/views.svelte");
     await (await connected()).emptyTrash(home);
     page.pressToast("Undo");
     await until(() =>
-      expect(page.toasted()).toEqual(["This isn't in the Trash."]),
+      expect(page.toasted()).toEqual([
+        "This file or folder isn't in the Trash.",
+      ]),
     );
     expect(page.all(".entries li")).toHaveLength(9);
     expect(page.all(".entries li").join()).not.toContain("logo.png");
@@ -920,7 +924,7 @@ describe("the Trash, on the fake", () => {
     page.choose("logo.png", "Delete");
     await until(() =>
       expect(page.all("[role=alert]")).toEqual([
-        "No such file or folder. Dismiss",
+        "This file or folder doesn't exist. Dismiss",
       ]),
     );
     expect(page.toasted()).toEqual([]);
@@ -1004,7 +1008,10 @@ describe("the Trash, on the fake", () => {
   }, async () => {
     const { views, all, text, target, control } = await trashPage();
     expect(all("h2")).toEqual(["Trash"]);
-    expect(text()).toContain("Trash Deleted for good after 30 days.");
+    expect(text()).toContain(
+      "Trash Files and folders in the Trash are " +
+        "deleted for good after 30 days.",
+    );
     const trash = views.homes.find((h) => h.selected)?.files.trash;
     if (trash?.kind !== "listed") throw new Error(`Not listed: ${trash}`);
     const [ideas, drafts] = trash.entries;
@@ -1062,7 +1069,7 @@ describe("the Trash, on the fake", () => {
 
     page.choose("ideas.md", "Delete for good");
     expect(await answerDialog("Delete ideas.md for good?", "Cancel")).toBe(
-      "It can't be brought back.",
+      "Deleting can't be undone.",
     );
     await until(() => expect(document.querySelector("dialog")).toBeNull());
     await new Promise((resolve) => setTimeout(resolve));
@@ -1084,7 +1091,7 @@ describe("the Trash, on the fake", () => {
 
     page.click("Empty Trash");
     expect(await answerDialog("Empty the Trash?", "Cancel")).toBe(
-      "Everything in it is deleted for good.",
+      "Everything in the Trash is deleted for good.",
     );
     await until(() => expect(document.querySelector("dialog")).toBeNull());
     await new Promise((resolve) => setTimeout(resolve));

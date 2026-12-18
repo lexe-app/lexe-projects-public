@@ -8,7 +8,7 @@ const until = (check: () => void, timeout = 30_000) =>
 const words = (e: Element | null | undefined) =>
   e?.textContent?.replace(/\s+/g, " ").trim();
 
-const WAKING = "Waking the desktop…";
+const WAKING = "Waking Cloud…";
 /** What a view that no wake can help says: its own words, then the row's. */
 const cannotWake = (...row: string[]) =>
   ["The desktop can't wake now.", ...row].join(" ");
@@ -136,8 +136,8 @@ describe("the desktop of a halted home, on the fake", () => {
 
 describe("the desktop of a home whose wake failed for now, on the fake", () => {
   for (const [scenario, why] of [
-    ["cloud_start_failed", "The cloud home's new host failed to start."],
-    ["cloud_no_host", "No host has room for the cloud home now."],
+    ["cloud_start_failed", "Cloud's new server failed to start."],
+    ["cloud_no_host", "No server has room for Cloud now."],
   ] as const) {
     it(`wakes it, and says why it failed, to try again: ${scenario}`, {
       timeout: 60_000,

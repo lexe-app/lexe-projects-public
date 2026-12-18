@@ -20,52 +20,54 @@ import { pageUrl } from "../chat/markdown";
 import { dayAndTime, listed, sentence, whenAgo } from "../lib/format";
 
 export const INTRO =
-  "Your cloud home runs on lexe.cloud inside a confidential VM: hardware " +
-  "that keeps its memory and disk from whoever runs the machine, Lexe " +
-  "included. Before this device gives the home its key, it checks that for " +
-  "itself. This is what it checked.";
+  "Cloud runs on lexe.cloud inside a confidential VM, whose hardware keeps " +
+  "the VM's memory and disk from whoever runs the server, Lexe included. " +
+  "Before this device gives Cloud the key, it checks the VM for itself. " +
+  "Below is what this device checked.";
 
 export const CLOUD_HOME_UNCHECKED =
-  "This device hasn't checked your cloud home's host yet. It does every " +
-  "time it wakes your cloud home.";
+  "This device hasn't checked Cloud's host yet. This device checks the " +
+  "host every time it wakes Cloud.";
 
 export const KEY_SERVICE =
-  "So that routines can run while your devices are away, this device leaves " +
-  "your cloud home's key with lexe.cloud's key service. That service runs " +
-  "in a confidential VM of its own, and this device checks it the same way " +
-  "first.";
+  "So that routines can run while your devices are off, this device gives " +
+  "Cloud's key to lexe.cloud's key service. The key service runs in a " +
+  "confidential VM of its own, and this device first checks that VM the " +
+  "same way.";
 
 export const KEY_HOST_UNCHECKED =
-  "This device hasn't left the key there, so it hasn't checked that host.";
+  "This device hasn't given Cloud's key to the key service, so it hasn't " +
+  "checked the key service's host.";
 
 export const MODELS =
-  "What you send a model leaves your cloud home only through a checker that " +
-  "is part of its host's lexe.cloud release. Before it sends anything, the " +
+  "What you send a model leaves Cloud only through a checker that is part " +
+  "of the lexe.cloud release on Cloud's host. Before sending anything, the " +
   "checker verifies that Tinfoil's enclave runs Tinfoil's published code on " +
-  "confidential hardware, and seals your request to that enclave, which " +
-  "passes it to the model's enclave once it has verified that one itself. " +
-  "Inside those enclaves your prompt is in the clear, and nobody outside " +
-  "them sees it. This device doesn't check Tinfoil's enclave itself: it " +
-  "shows what your cloud home, whose host it checked, last reported.";
+  "confidential hardware. Then the checker seals your request to that " +
+  "enclave, and that enclave verifies the model's enclave before passing " +
+  "your request on. Inside those enclaves your prompt is in the clear, and " +
+  "nobody outside the enclaves sees your prompt. This device checked " +
+  "Cloud's host but doesn't check Tinfoil's enclave itself, so it shows " +
+  "what Cloud last reported.";
 
 export const SERVERS =
   "Lexe's servers keep your chats, settings, routines and your agent's " +
   "memory only sealed, under a key that only your devices and your homes " +
-  "hold. What they can read is what running your account takes: its number " +
-  "and email address, your plan, payments and credit, how many tokens each " +
-  "home used of each model each day, which homes you have and a computer's " +
-  "name, when a routine next starts a home, and the size and time of each " +
-  "sealed record. A wallet you connect to pay is kept where they can use " +
-  "it, to renew your plan.";
+  "hold. What Lexe's servers can read is what running your account takes: " +
+  "the account's number and email address, your plan, payments and credit, " +
+  "how many tokens each home used of each model each day, which homes you " +
+  "have and a computer's name, when a routine next starts a home, and the " +
+  "size and time of each sealed record. A wallet you connect to pay is " +
+  "kept where Lexe's servers can use the wallet to renew your plan.";
 
 export const COMPUTER =
-  "A computer you added runs lexe.bot on your own machine. It is not a " +
-  "confidential VM, and nothing on this page vouches for it: it is as " +
-  "private as that machine is. Its key stays on it.";
+  "A computer you added runs lexe.bot outside any confidential VM. Nothing " +
+  "on this page checks that computer, so lexe.bot on that computer is as " +
+  "private as that computer is. The computer's key stays on the computer.";
 
 export const CHECK_YOURSELF =
-  "lexe.cloud publishes every release it runs, and how to rebuild one from " +
-  "source. You don't have to take this app's word.";
+  "lexe.cloud publishes every release it runs, and how to rebuild each " +
+  "release from source, so you can check what this app shows.";
 
 /** The verified line's words while the cloud home's host failed a check. */
 export const HOST_FAILED = "The host failed a check";
@@ -105,7 +107,7 @@ export function verifiedText(
 ): string {
   const { passed } = check;
   if (check.failed || !passed) return HOST_FAILED;
-  const by = short ? "Verified" : "Verified by your browser";
+  const by = short ? "Verified" : "Verified by this device";
   return `${by} ${whenAgo(passed.at, now())}`;
 }
 
@@ -162,7 +164,7 @@ export function hostLines(
   const at = (ms: number) => dayAndTime(ms, { now });
   const failed =
     check.failed &&
-    `The last check, on ${at(check.failed.at)}, failed: ` +
+    `The last check, on ${at(check.failed.at)}, failed. Reason: ` +
       `${sentence(check.failed.error)} This device has given that host ` +
       "nothing since.";
   const { passed } = check;
@@ -189,7 +191,7 @@ export function modelsLines(
   const at = (ms: number) => dayAndTime(ms, { now });
   const { models, search } = enclaves;
   return {
-    reported: `Reported by your cloud home on ${at(enclaves.at)}.`,
+    reported: `Reported by Cloud on ${at(enclaves.at)}.`,
     services: [
       serviceLines("Models", models, MODELS_FAILED, at),
       ...(search
@@ -202,9 +204,9 @@ export function modelsLines(
 /** What the page says until the cloud home reports, from release `since`. */
 export function unreported(since: string): string {
   return (
-    "Your cloud home hasn't reported its checker to this device yet. It " +
-    `does when this device connects to it, from lexe.cloud release ${since} ` +
-    "on."
+    "Cloud hasn't reported its checker to this device yet. From lexe.cloud " +
+    `release ${since} on, Cloud reports its checker when this device ` +
+    "connects to Cloud."
   );
 }
 
@@ -225,26 +227,28 @@ export function links(verification: VerificationView): Link[] {
 
 /** That the key service's host has been one since it started. */
 const KEY_HOST_ROLE = fact(
-  "It is a key host and has run no cloud home since it started: its virtual " +
-    "TPM records that, and the hardware report covers the record.",
+  "The host's virtual TPM records that the host is a key host and has " +
+    "run no cloud home since it started, and the hardware report covers " +
+    "that record.",
 );
 
 /** A development build's check, whose hosts' evidence is fake. */
 const DEV_HOST = fact(
-  "This build trusts any host: it is a development build, and its hosts' " +
-    "reports are fake.",
+  "This development build's hosts send fake reports, so the build " +
+    "trusts any host.",
 );
 
 /** That a cloud home's checker of the models failed, or may have. */
 const MODELS_FAILED =
-  "Your cloud home has no report from its checker. If the checker has " +
-  "failed, turns fail until it recovers: nothing goes to a model unchecked.";
+  "Cloud has no report from its checker. Nothing goes to a model " +
+  "unchecked, so if the checker has failed, the agent can't answer until " +
+  "the checker recovers.";
 
 /** That a cloud home's checker of web search failed, or may have. */
 const SEARCH_FAILED =
-  "Your cloud home has no report from its checker. If the checker has " +
-  "failed, searches fail until it recovers: nothing goes to the search " +
-  "server unchecked.";
+  "Cloud has no report from its checker. Nothing goes to the search server " +
+  "unchecked, so if the checker has failed, searches fail until the " +
+  "checker recovers.";
 
 /** What a service's checker last verified; `failed` says it failed. */
 function serviceLines(
@@ -262,16 +266,14 @@ function serviceLines(
     case "verified":
       return { heading, state: null, facts: reportFacts(check.report, at) };
     case "checking":
-      return state("Its checker is verifying Tinfoil's enclave.");
+      return state("Cloud's checker is verifying Tinfoil's enclave.");
     case "failed":
       return state(failed, true);
     case "direct":
-      return state(
-        "Your cloud home sends to its provider directly, with no checker.",
-      );
+      return state("Cloud sends to the provider directly, with no checker.");
     case "unknown":
       return state(
-        "Your cloud home reported something this app doesn't know yet. " +
+        "Cloud reported a state that this version of the app can't show. " +
           "Update the app.",
       );
   }
@@ -287,7 +289,7 @@ function reportFacts(
   const href = httpsUrl(report.release_link);
   return [
     fact(
-      `Its checker (${report.proxy}) verified Tinfoil's enclave at ` +
+      `Cloud's checker (${report.proxy}) verified Tinfoil's enclave at ` +
         `${report.host}, on ${verified}.`,
     ),
     {
@@ -312,31 +314,32 @@ function httpsUrl(link: string | null | undefined): string | null {
 /** What `proof` proved, in the order a person would check it. */
 function proofFacts(proof: ProofView): Fact[] {
   const signed = proof.vtpm
-    ? "its hardware report is signed by Intel, and its virtual TPM by " +
-      "Microsoft."
-    : "its hardware report is signed by Intel.";
+    ? "Intel signed the host's hardware report, and Microsoft signed the " +
+      "host's virtual TPM"
+    : "Intel signed the host's hardware report";
   const { release } = proof;
   const runs = release
     ? [
         fact(
-          `It runs lexe.cloud release ${proof.version} of ${release.date}, ` +
-            `built from public source at ${release.revision}.`,
+          `The host runs lexe.cloud release ${proof.version} of ` +
+            `${release.date}, built from public source at ` +
+            `${release.revision}.`,
         ),
         fact(
           "That release is in lexe.cloud's public release log, and " +
-            "lexe.cloud sent no revocation of it.",
+            "lexe.cloud sent no revocation of that release.",
         ),
         {
-          ...fact("Its measurements are that release's."),
+          ...fact("The host's measurements match that release."),
           measurements: proof.measurements,
         },
       ]
-    : [fact("This build trusts any release: it is a development build.")];
+    : [fact("This development build trusts any release.")];
   return [
-    fact(`The host is a confidential VM: ${signed}`),
+    fact(`${signed}, so the host is a confidential VM.`),
     fact(
-      "The connection ends inside that VM: its key is part of the hardware " +
-        "report.",
+      "The connection's key is part of the hardware report, so the " +
+        "connection ends inside that VM.",
     ),
     ...(proof.key_host_role ? [KEY_HOST_ROLE] : []),
     ...runs,
@@ -347,12 +350,12 @@ function proofFacts(proof: ProofView): Fact[] {
 function tcbLine(tcb: TcbView): string {
   switch (tcb.kind) {
     case "up_to_date":
-      return "Intel lists its firmware as up to date.";
+      return "Intel lists the host's firmware as up to date.";
     case "advisories": {
       const ids = tcb.ids.length ? `: ${listed(tcb.ids)}` : "";
       return (
-        "Intel lists advisories for its firmware level, which lexe.cloud " +
-        `accepts${ids}.`
+        "Intel lists advisories for the host's firmware level, which " +
+        `lexe.cloud accepts${ids}.`
       );
     }
   }

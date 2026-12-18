@@ -31,7 +31,7 @@ describe("a memory tool's call, on the fake", () => {
     await shows("Remembered: Please remember I like tea");
 
     const link = [...target.querySelectorAll("a")].find(
-      (a) => a.textContent?.trim() === "What it remembers",
+      (a) => a.textContent?.trim() === "What your agent remembers",
     )!;
     link.click();
     await until(() => {

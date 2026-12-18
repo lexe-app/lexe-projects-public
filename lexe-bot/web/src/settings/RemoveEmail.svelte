@@ -83,7 +83,7 @@ function leave() {
     <h2 id="{id}-title">Remove your email?</h2>
     <p id="{id}-lead">
       You'll sign in with your account number, {number}, and your password.
-      Make sure you have it saved.
+      Make sure you have the account number saved.
     </p>
     <!-- For password managers, which file a password by its account. -->
     <input

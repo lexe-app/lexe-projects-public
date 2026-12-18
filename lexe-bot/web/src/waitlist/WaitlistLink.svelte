@@ -27,15 +27,16 @@ const TEXT = $derived(
       gone: "This link no longer works",
       goneBody:
         "A link to confirm your place works for an hour. Join again for a " +
-        "new one.",
+        "new link.",
       failed: "Couldn't confirm your place",
     },
     leave: {
       following: "Taking you off the list",
       done: "You're off the waiting list",
-      doneBody: "We've taken your address off it, and won't mail you again.",
+      doneBody:
+        "We've taken your address off the list, and won't mail you again.",
       gone: "You're off the waiting list",
-      goneBody: "Your address was off it already.",
+      goneBody: "Your address was already off the list.",
       failed: "Couldn't take you off the list",
     },
   }[purpose],
