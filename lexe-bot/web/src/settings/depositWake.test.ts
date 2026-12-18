@@ -73,7 +73,13 @@ function cloud(state: HomeView["state"]): HomeView {
     files_gone_before: null,
     connections: [],
     connect: { can: null, flow: null },
-    files: { folder: null, file: null, changes_files: false },
+    files: {
+      folder: null,
+      file: null,
+      changes_files: false,
+      has_trash: false,
+      trash: null,
+    },
     memory: { text: "", max_len: 8000, changed: null },
     secrets: { kept: [], change: null },
   };

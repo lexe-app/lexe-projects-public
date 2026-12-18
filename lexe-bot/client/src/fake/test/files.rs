@@ -7,7 +7,10 @@ use lexe_bot_core::session::MAX_FILE_LEN;
 use super::*;
 use crate::{
     copies::FileCache,
-    files::{FileKind, FileState, FileView, FolderState, HomeFilesView, Newer},
+    files::{
+        FileKind, FileState, FileView, FolderState, HomeFilesView, Newer,
+        TrashEntryView, TrashState,
+    },
 };
 
 /// The files that `name`'s view shows.
@@ -370,6 +373,124 @@ async fn the_cloud_home_takes_calls() {
     };
     assert_eq!(entries[0].name, "hello.txt");
     assert_eq!(entries[0].size, Some(12));
+}
+
+/// The cloud home has a Trash, which starts with a file and a folder: what
+/// is in its home folder goes there, lists newest first, comes back where it
+/// was under a free name, and is deleted for good, one or all. A machine
+/// home has none, so a call to one fails at once.
+#[tokio::test(start_paused = true)]
+async fn the_cloud_home_has_a_trash() {
+    // A scenario whose cloud home is awake.
+    let client = client(Scenario::ConnectionsNone);
+    let mut ui = Ui::new(&client);
+    ui.until("online", online("Cloud")).await;
+    ui.until("taking calls", |m| files(m, "Cloud").changes_files)
+        .await;
+    assert!(files(&ui.mirror, "Cloud").has_trash);
+    let home = home_id(&ui.mirror, "Cloud");
+    let path = |path: &str| path.to_owned();
+    let list = |path: &str| {
+        let (home, path) = (home.clone(), path.to_owned());
+        client.dispatch(Intent::ListFiles { home, path });
+    };
+    let trash = async |ui: &mut Ui| {
+        let home = home.clone();
+        client.dispatch(Intent::ListTrash { home });
+        let loading = |m: &Mirror| {
+            let trash = files(m, "Cloud").trash.as_ref();
+            trash.map(|trash| matches!(trash, TrashState::Loading))
+        };
+        ui.until("the trash asked", |m| loading(m) == Some(true))
+            .await;
+        ui.until("the trash", |m| loading(m) == Some(false)).await;
+        let trash = files(&ui.mirror, "Cloud").trash.clone().unwrap();
+        let TrashState::Listed { entries } = trash else {
+            panic!("Not listed: {trash:?}");
+        };
+        entries
+    };
+    let ids = |entries: &[TrashEntryView]| {
+        entries.iter().map(|e| e.id.clone()).collect::<Vec<_>>()
+    };
+
+    // What is in the home folder goes to the Trash; elsewhere, for good.
+    list("notes");
+    ui.until("notes", listed("Cloud", "notes")).await;
+    assert!(files(&ui.mirror, "Cloud").folder.as_ref().unwrap().trashes);
+    list("/etc");
+    ui.until("/etc", listed("Cloud", "/etc")).await;
+    assert!(!files(&ui.mirror, "Cloud").folder.as_ref().unwrap().trashes);
+
+    let seeded = trash(&mut ui).await;
+    assert_eq!(ids(&seeded), ["ideas.md", "drafts-2025"]);
+    assert_eq!(seeded[0].from, "notes");
+    assert!(seeded[1].folder);
+    assert!(seeded[0].deleted_at > seeded[1].deleted_at);
+
+    let entry = client.trash_file(home.clone(), path("notes/summary.md"));
+    let entry = entry.await.unwrap();
+    assert_eq!(
+        (entry.id.as_str(), entry.name.as_str(), entry.from.as_str()),
+        ("summary.md", "summary.md", "notes")
+    );
+    assert!(!entry.folder && entry.deleted_at > seeded[0].deleted_at);
+    let outside = client.trash_file(home.clone(), path("/etc/hosts")).await;
+    let why = "Only what is in the home folder goes to the Trash.";
+    assert_eq!(outside.unwrap_err().message, why);
+    assert_eq!(ids(&trash(&mut ui).await)[0], "summary.md");
+
+    // Undone, then back under a free name.
+    let back = client.restore_trash(home.clone(), path("summary.md")).await;
+    assert_eq!(back.unwrap(), "notes/summary.md");
+    client
+        .trash_file(home.clone(), path("notes/summary.md"))
+        .await
+        .unwrap();
+    let new = client.write_file(
+        home.clone(),
+        path("notes/summary.md"),
+        None,
+        0,
+        b"new".to_vec(),
+        true,
+        false,
+    );
+    new.await.unwrap();
+    let back = client.restore_trash(home.clone(), path("summary.md")).await;
+    assert_eq!(back.unwrap(), "notes/summary 2.md");
+    let back = client
+        .restore_trash(home.clone(), path("drafts-2025"))
+        .await;
+    assert_eq!(back.unwrap(), "drafts-2025");
+    list("drafts-2025");
+    ui.until("drafts", listed("Cloud", "drafts-2025")).await;
+
+    // Deleted for good, one, then all.
+    let gone = client.delete_trash(home.clone(), path("summary.md")).await;
+    assert_eq!(gone.unwrap_err().message, "This isn't in the Trash.");
+    client
+        .delete_trash(home.clone(), path("ideas.md"))
+        .await
+        .unwrap();
+    client
+        .trash_file(home.clone(), path("data.csv"))
+        .await
+        .unwrap();
+    assert_eq!(ids(&trash(&mut ui).await), ["data.csv"]);
+    client.empty_trash(home.clone()).await.unwrap();
+    assert!(trash(&mut ui).await.is_empty());
+
+    // A machine home has no Trash.
+    let client = super::client(Scenario::SandboxInForce);
+    let mut ui = Ui::new(&client);
+    ui.until("the laptop", online("Work laptop")).await;
+    ui.until("taking calls", |m| files(m, "Work laptop").changes_files)
+        .await;
+    assert!(!files(&ui.mirror, "Work laptop").has_trash);
+    let laptop = home_id(&ui.mirror, "Work laptop");
+    let trashed = client.trash_file(laptop, path("~/lexebot/todo.md")).await;
+    assert_eq!(trashed.unwrap_err().message, "This computer has no Trash.");
 }
 
 /// A cancelled upload is gone at once, so a piece after the cancel breaks off.

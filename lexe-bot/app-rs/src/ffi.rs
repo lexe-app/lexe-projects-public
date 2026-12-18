@@ -46,7 +46,7 @@ use lexe_bot_client::{
     client::{Client, Updates},
     config::Config,
     fake::Scenario,
-    files::{FileRangeView, FileWrittenView},
+    files::{self, FileRangeView, FileWrittenView, TrashEntryView},
     intent::Intent,
     live_view::{LiveInput, LiveView, LiveViewEvent},
     password,
@@ -114,6 +114,12 @@ pub struct FileWritten {
     pub upload: String,
     /// The bytes the home holds of it, which the next piece starts at.
     pub taken: u64,
+}
+
+/// What [`AppClient::trash_file`] moved to the Trash.
+#[derive(uniffi::Record)]
+pub struct Trashed {
+    pub entry: TrashEntryView,
 }
 
 /// A file that [`AppClient::attach`] uploaded.
@@ -368,6 +374,47 @@ impl AppClient {
         removed.await.map_err(call_failed)
     }
 
+    /// Moves the file or folder at `path` on `home` to its Trash. See
+    /// `Client::trash_file`.
+    pub async fn trash_file(
+        &self,
+        home: String,
+        path: String,
+    ) -> Result<Trashed, CallError> {
+        let trashed = self.client.trash_file(home, path);
+        let entry = trashed.await.map_err(call_failed)?;
+        Ok(Trashed { entry })
+    }
+
+    /// Puts entry `id` of `home`'s Trash back, giving where it went. See
+    /// `Client::restore_trash`.
+    pub async fn restore_trash(
+        &self,
+        home: String,
+        id: String,
+    ) -> Result<String, CallError> {
+        let restored = self.client.restore_trash(home, id);
+        restored.await.map_err(call_failed)
+    }
+
+    /// Deletes entry `id` of `home`'s Trash for good. See
+    /// `Client::delete_trash`.
+    pub async fn delete_trash(
+        &self,
+        home: String,
+        id: String,
+    ) -> Result<(), CallError> {
+        let deleted = self.client.delete_trash(home, id);
+        deleted.await.map_err(call_failed)
+    }
+
+    /// Deletes all that is in `home`'s Trash for good. See
+    /// `Client::empty_trash`.
+    pub async fn empty_trash(&self, home: String) -> Result<(), CallError> {
+        let emptied = self.client.empty_trash(home);
+        emptied.await.map_err(call_failed)
+    }
+
     // --- Attachments --- //
     // Each throws `CallException` with why it failed.
 
@@ -607,6 +654,13 @@ pub fn max_attachment_bytes() -> u64 {
 #[uniffi::export]
 pub fn max_attachments() -> u32 {
     MAX_ATTACHMENTS as u32
+}
+
+/// What a UI says of how long a home's Trash keeps what is in it. See
+/// `lexe_bot_client::files::trash_note`.
+#[uniffi::export]
+pub fn trash_note() -> String {
+    files::trash_note()
 }
 
 /// This device's time zone, by its IANA name such as `Europe/Berlin`;

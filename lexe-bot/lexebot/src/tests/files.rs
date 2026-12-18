@@ -57,7 +57,11 @@ impl RelayClient {
     }
 
     /// Lists `path` as request `request`.
-    async fn list(&mut self, request: u64, path: &str) -> FilesOutcome {
+    pub(super) async fn list(
+        &mut self,
+        request: u64,
+        path: &str,
+    ) -> FilesOutcome {
         let path = path.to_owned();
         self.send(ToHome::ListFiles { request, path }).await;
         self.message(|message| match message {
@@ -146,7 +150,7 @@ impl RelayClient {
     }
 
     /// Sends `change`, which is request `request`.
-    async fn change(
+    pub(super) async fn change(
         &mut self,
         request: u64,
         change: ToHome,
@@ -163,7 +167,7 @@ impl RelayClient {
     }
 }
 
-fn file(name: &str, size: u64) -> FileEntry {
+pub(super) fn file(name: &str, size: u64) -> FileEntry {
     FileEntry {
         name: name.to_owned(),
         kind: FileKind::File,
@@ -171,7 +175,7 @@ fn file(name: &str, size: u64) -> FileEntry {
     }
 }
 
-fn dir(name: &str) -> FileEntry {
+pub(super) fn dir(name: &str) -> FileEntry {
     FileEntry {
         name: name.to_owned(),
         kind: FileKind::Dir,
@@ -179,7 +183,7 @@ fn dir(name: &str) -> FileEntry {
     }
 }
 
-fn listed(path: &str, entries: Vec<FileEntry>) -> FilesOutcome {
+pub(super) fn listed(path: &str, entries: Vec<FileEntry>) -> FilesOutcome {
     FilesOutcome::Listed {
         path: path.to_owned(),
         entries,
@@ -264,7 +268,7 @@ fn remove(request: u64, path: &str, recursive: bool) -> ToHome {
     }
 }
 
-fn failed(why: &str) -> FileChangedOutcome {
+pub(super) fn failed(why: &str) -> FileChangedOutcome {
     FileChangedOutcome::Failed {
         why: why.to_owned(),
     }
@@ -378,7 +382,7 @@ async fn a_missing_path_fails() {
 /// A machine home whose home folder holds `notes.md`, `code`, shared to
 /// change, and `docs`, shared to read, each with a file, and a device
 /// paired with it. Outside the home folder is `secret.md`.
-async fn sharing(
+pub(super) async fn sharing(
     world: &World,
     endpoint: &ScriptedEndpoint,
 ) -> (MachineHome, RelayClient) {

@@ -14,8 +14,9 @@
 //!
 //! [`copies`]: crate::copies
 //!
-//! The calls that read a file by ranges, upload one in pieces, and make,
-//! rename and remove files answer their caller rather than a view, as a
+//! A cloud home's Trash lists as a folder does. The calls that read a file
+//! by ranges, upload one in pieces, make, rename and remove files, and move
+//! them to the Trash and back, answer their caller rather than a view, as a
 //! file's bytes can't ride a view. Each is sent at once, to a home whose
 //! session is open and whose status says it takes them, and fails
 //! otherwise; it fails too if the session ends before its answer, or none
@@ -33,8 +34,9 @@ use lexe_bot_core::{
     ids::{FileHash, HomeId, UploadId},
     session::{
         FileChangedOutcome, FileKind as WireKind, FileOutcome,
-        FileRangeOutcome, FileWrittenOutcome, FilesOutcome, MAX_COPY_LEN,
-        MAX_FILE_CHUNK_LEN, MAX_FILE_LEN, ToHome, WatchedFile,
+        FileRangeOutcome, FileTrashedOutcome, FileWrittenOutcome, FilesOutcome,
+        MAX_COPY_LEN, MAX_FILE_CHUNK_LEN, MAX_FILE_LEN, TRASH_DAYS, ToHome,
+        TrashEntry, TrashListedOutcome, TrashRestoredOutcome, WatchedFile,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -62,6 +64,11 @@ pub const CALL_WAIT: Duration = match cfg!(test) {
     false => Duration::from_secs(2 * 60),
 };
 
+/// What a UI says of how long a home's Trash keeps what is in it.
+pub fn trash_note() -> String {
+    format!("Deleted for good after {TRASH_DAYS} days.")
+}
+
 // --- Views --- //
 
 /// What this device browses on a home's computer.
@@ -77,6 +84,11 @@ pub struct HomeFilesView {
     /// files, as its status said while its session is open; false from a
     /// home too old to know them.
     pub changes_files: bool,
+    /// The home has a Trash, as its last status said: a cloud home whose
+    /// `lexebot` knows it.
+    pub has_trash: bool,
+    /// The Trash that `list_trash` asked for last.
+    pub trash: Option<TrashState>,
 }
 
 /// A folder on a home's computer.
@@ -96,6 +108,10 @@ pub struct FolderView {
     pub state: FolderState,
     /// What shows isn't known to be current.
     pub copy: Option<CopyView>,
+    /// What is removed from it goes to the home's Trash, from which the
+    /// user can put it back: it is in the home folder of a home that has
+    /// one. Elsewhere, a removal is for good.
+    pub trashes: bool,
 }
 
 /// A folder or a file that shows as this device has it, while what its home
@@ -227,6 +243,37 @@ pub enum FileState {
     Failed { why: String },
 }
 
+/// Where the Trash's listing is, tagged by its `kind`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TrashState {
+    /// Asked of the home, or to be once its session opens.
+    Loading,
+    /// Newest first. The home deletes each for good once it has been there
+    /// [`TRASH_DAYS`].
+    Listed { entries: Vec<TrashEntryView> },
+    /// As `why` says, for the user.
+    Failed { why: String },
+}
+
+/// A file or folder in the Trash.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct TrashEntryView {
+    /// Its id in the Trash, which `restore_trash` and `delete_trash` take.
+    pub id: String,
+    /// Its own name, which it had where it was.
+    pub name: String,
+    /// The folder it was in, as `list_files` takes it.
+    pub from: String,
+    /// When it was moved to the Trash, in unix milliseconds.
+    pub deleted_at: u64,
+    pub folder: bool,
+}
+
 /// A range of a file, as `read_file_range` reads it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
@@ -266,6 +313,8 @@ pub(crate) struct Files {
     calls: BTreeMap<u64, (HomeId, Call)>,
     /// The homes that take calls, as their status says.
     takes_calls: BTreeSet<HomeId>,
+    /// The homes that have a Trash, as their last status said.
+    trashes: BTreeSet<HomeId>,
 }
 
 /// A call of this device's, and where its answer goes.
@@ -275,8 +324,12 @@ pub(crate) enum Call {
         upload: UploadId,
         answer: Answer<FileWrittenView>,
     },
-    /// A folder made, a rename or a removal.
+    /// A folder made, a rename or a removal, or a deletion from the Trash.
     Change(Answer<()>),
+    /// A move to the Trash, answered with its entry there.
+    Trash(Answer<TrashEntryView>),
+    /// An entry of the Trash put back, answered with where it went.
+    Restore(Answer<String>),
     /// The next range of a [`Download`]: that of the copied file that a home
     /// said changed, if `refresh`, or else that of the file that shows.
     Download {
@@ -290,6 +343,8 @@ struct HomeFiles {
     /// On a computer, the shared folder that holds `folder`.
     share: Option<String>,
     file: Option<ShownFile>,
+    /// The Trash, and where the home is with its listing.
+    trash: Option<(TrashState, Ask)>,
 }
 
 /// A folder or a file asked for.
@@ -374,6 +429,29 @@ impl AccountState {
     ) {
         let reads = matches!(call, Call::Range(_));
         match self.callable_home(home, reads) {
+            Ok(home) => _ = self.send_call(home, message, call),
+            Err(error) => call.fail(error),
+        }
+    }
+
+    /// Sends `home` the call to its Trash that `message` makes, as
+    /// [`Self::call_files`] does, or fails it at once if the home has no
+    /// Trash.
+    pub fn call_trash(
+        &mut self,
+        home: &str,
+        message: impl FnOnce(u64) -> ToHome,
+        call: Call,
+    ) {
+        let home = self.callable_home(home, false).and_then(|home| match self
+            .files
+            .trashes
+            .contains(&home)
+        {
+            true => Ok(home),
+            false => Err(ErrorView::new(ErrorKind::Other, helpers::NO_TRASH)),
+        });
+        match home {
             Ok(home) => _ = self.send_call(home, message, call),
             Err(error) => call.fail(error),
         }
@@ -518,12 +596,61 @@ impl AccountState {
         }
     }
 
-    /// `home`'s status said whether it `takes_calls`.
-    pub fn files_status(&mut self, home: HomeId, takes_calls: bool) {
-        match takes_calls {
-            true => self.files.takes_calls.insert(home),
-            false => self.files.takes_calls.remove(&home),
-        };
+    /// `home` answered `trash_file` `request` with `outcome`.
+    pub fn file_trashed(
+        &mut self,
+        home: HomeId,
+        request: u64,
+        outcome: FileTrashedOutcome,
+    ) {
+        match (self.take_call(home, request), outcome) {
+            (Some(Call::Trash(answer)), FileTrashedOutcome::Done { entry }) => {
+                let _ = answer.send(Ok(helpers::trash_entry(entry)));
+            }
+            (Some(call), FileTrashedOutcome::Failed { why }) =>
+                call.fail(helpers::failed(why)),
+            (Some(call), _) => call.fail(helpers::unknown()),
+            (None, _) => (),
+        }
+    }
+
+    /// `home` answered `restore_trash` `request` with `outcome`.
+    pub fn trash_restored(
+        &mut self,
+        home: HomeId,
+        request: u64,
+        outcome: TrashRestoredOutcome,
+    ) {
+        match (self.take_call(home, request), outcome) {
+            (
+                Some(Call::Restore(answer)),
+                TrashRestoredOutcome::Done { path },
+            ) => {
+                let _ = answer.send(Ok(path));
+            }
+            (Some(call), TrashRestoredOutcome::Failed { why }) =>
+                call.fail(helpers::failed(why)),
+            (Some(call), _) => call.fail(helpers::unknown()),
+            (None, _) => (),
+        }
+    }
+
+    /// `home`'s status said whether it `takes_calls` and `has_trash`.
+    pub fn files_status(
+        &mut self,
+        home: HomeId,
+        takes_calls: bool,
+        has_trash: bool,
+    ) {
+        for (set, holds) in [
+            (&mut self.files.takes_calls, takes_calls),
+            (&mut self.files.trashes, has_trash),
+        ] {
+            match holds {
+                true => set.insert(home),
+                false => set.remove(&home),
+            };
+        }
     }
 
     /// Fails each call of `home`'s still in flight, as `why` says: its
@@ -543,13 +670,13 @@ impl AccountState {
     }
 
     /// `home`'s session ended, at `now`: its calls in flight fail, and
-    /// whether it takes calls waits for its next status. What shows of a
-    /// cloud home stays, as a copy does, and what still loads of one shows
-    /// its copy.
+    /// whether it takes calls and has a Trash waits for its next status.
+    /// What shows of a cloud home stays, as a copy does, and what still
+    /// loads of one shows its copy.
     pub fn files_session_ended(&mut self, home: HomeId, now: u64) {
         let why = "The connection to this computer broke. Try again.";
         self.fail_calls(home, ErrorView::new(ErrorKind::Network, why));
-        self.files.takes_calls.remove(&home);
+        self.files_status(home, false, false);
         self.watch_ended(home, now);
         if !self.is_cloud(&home) {
             return;
@@ -745,6 +872,15 @@ impl AccountState {
         self.watch_files(home);
     }
 
+    /// Lists `home`'s Trash, in the place of the listing shown.
+    pub fn list_trash(&mut self, home: HomeId) {
+        let files = self.files.homes.entry(home).or_default();
+        files.trash = Some((TrashState::Loading, Ask::Waiting));
+        if self.is_online(home) {
+            self.send_files(home);
+        }
+    }
+
     /// The user wakes `home`, so a copy of a folder that shows is to be
     /// listed again. A file is watched instead, so that its text doesn't
     /// move.
@@ -816,6 +952,12 @@ impl AccountState {
             let path = file.path.clone();
             sends.push((request, ToHome::ReadFile { request, path }));
         }
+        if let Some((_, ask)) = &mut files.trash
+            && *ask != Ask::Over
+        {
+            let request = next(ask);
+            sends.push((request, ToHome::ListTrash { request }));
+        }
         for (request, message) in sends {
             self.send_request(home, request, message, ANSWER_WAIT);
         }
@@ -837,6 +979,36 @@ impl AccountState {
             files.list(outcome.clone(), now, false);
             self.folder_listed(home, &outcome, now);
         }
+    }
+
+    /// `home` answered `list_trash` `request` with `outcome`, which shows if
+    /// it is to the Trash's latest request.
+    pub fn trash_listed(
+        &mut self,
+        home: HomeId,
+        request: u64,
+        outcome: TrashListedOutcome,
+    ) {
+        let files = self.files.homes.get_mut(&home);
+        let Some((state, ask)) = files.and_then(|files| files.trash.as_mut())
+        else {
+            return;
+        };
+        if !ask.answered(request) {
+            return;
+        }
+        *state = match outcome {
+            TrashListedOutcome::Listed { entries } => TrashState::Listed {
+                entries: entries
+                    .into_iter()
+                    .map(helpers::trash_entry)
+                    .collect(),
+            },
+            TrashListedOutcome::Failed { why } => TrashState::Failed { why },
+            TrashListedOutcome::Unknown => TrashState::Failed {
+                why: helpers::UNKNOWN.to_owned(),
+            },
+        };
     }
 
     /// `home` answered `read_file` `request` with `outcome`, at `now`, which
@@ -913,6 +1085,12 @@ impl AccountState {
                 && folder.answered(request)
             {
                 folder.failed(why());
+            }
+            if let Some((state, ask)) = &mut files.trash
+                && ask.answered(request)
+                && matches!(state, TrashState::Loading)
+            {
+                *state = TrashState::Failed { why: why() };
             }
             if let Some(ShownFile { asked: file, .. }) = &mut files.file
                 && file.answered(request)
@@ -1007,9 +1185,11 @@ impl AccountState {
     /// What this device browses on `home`.
     pub fn home_files_view(&self, home: HomeId) -> HomeFilesView {
         let changes_files = self.files.takes_calls.contains(&home);
+        let has_trash = self.files.trashes.contains(&home);
         let Some(files) = self.files.homes.get(&home) else {
             return HomeFilesView {
                 changes_files,
+                has_trash,
                 ..HomeFilesView::default()
             };
         };
@@ -1026,6 +1206,7 @@ impl AccountState {
                 share: files.share.clone(),
                 state,
                 copy: folder.copy(shows),
+                trashes: has_trash && helpers::in_home_folder(&folder.path),
             }
         });
         let file = files.file.as_ref().map(|file| FileView {
@@ -1039,6 +1220,8 @@ impl AccountState {
             folder,
             file,
             changes_files,
+            has_trash,
+            trash: files.trash.as_ref().map(|(state, _)| state.clone()),
         }
     }
 
@@ -1078,6 +1261,8 @@ impl Call {
             Self::Range(answer) => answer.send(Err(error)).is_ok(),
             Self::Write { answer, .. } => answer.send(Err(error)).is_ok(),
             Self::Change(answer) => answer.send(Err(error)).is_ok(),
+            Self::Trash(answer) => answer.send(Err(error)).is_ok(),
+            Self::Restore(answer) => answer.send(Err(error)).is_ok(),
             // Whoever fails it ends its download too.
             Self::Download { .. } => true,
         };
@@ -1178,11 +1363,7 @@ impl<S> Asked<S> {
     /// Takes the answer to `request`, if it is the latest sent: whether it
     /// is.
     fn answered(&mut self, request: u64) -> bool {
-        let answered = self.ask == Ask::Sent(request);
-        if answered {
-            self.ask = Ask::Over;
-        }
-        answered
+        self.ask.answered(request)
     }
 
     /// As its view says, if it `shows` what the home has.
@@ -1207,6 +1388,18 @@ impl Asked<FileState> {
         if matches!(self.state, FileState::Loading) {
             self.state = FileState::Failed { why };
         }
+    }
+}
+
+impl Ask {
+    /// Takes the answer to `request`, if it is the latest sent: whether it
+    /// is.
+    fn answered(&mut self, request: u64) -> bool {
+        let answered = *self == Self::Sent(request);
+        if answered {
+            *self = Self::Over;
+        }
+        answered
     }
 }
 
@@ -1392,6 +1585,9 @@ mod helpers {
     pub(super) const UNKNOWN: &str = "This computer answered in a way this version of lexe.bot doesn't \
          know. Update it to see this.";
 
+    /// Why a call to the Trash of a home without one fails.
+    pub(super) const NO_TRASH: &str = "This computer has no Trash.";
+
     /// A call failed, as `why` says.
     pub(super) fn failed(why: String) -> ErrorView {
         ErrorView::new(ErrorKind::Other, why)
@@ -1416,6 +1612,31 @@ mod helpers {
         match path.starts_with('/') {
             true => format!("/{parts}"),
             false => parts,
+        }
+    }
+
+    /// Whether `path` is in a cloud home's home folder, as it resolves it:
+    /// from there, without `..`.
+    pub(super) fn in_home_folder(path: &str) -> bool {
+        let path = resolve(path);
+        !path.starts_with('/') && !path.split('/').any(|part| part == "..")
+    }
+
+    /// `entry` as a view shows it.
+    pub(super) fn trash_entry(entry: TrashEntry) -> TrashEntryView {
+        let TrashEntry {
+            id,
+            name,
+            from,
+            deleted,
+            folder,
+        } = entry;
+        TrashEntryView {
+            id,
+            name,
+            from,
+            deleted_at: deleted.saturating_mul(1000),
+            folder,
         }
     }
 

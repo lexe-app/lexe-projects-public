@@ -42,6 +42,7 @@ mod skills;
 mod tabs;
 mod timings;
 mod titles;
+mod trash;
 mod unreliable;
 mod update;
 mod user_secrets;

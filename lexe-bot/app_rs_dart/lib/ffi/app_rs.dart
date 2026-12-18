@@ -329,6 +329,53 @@ class FfiConverterLiveViewNext {
   }
 }
 
+class Trashed {
+  final TrashEntryView entry;
+  const Trashed({required this.entry});
+  @override
+  operator ==(other) =>
+      identical(this, other) || other is Trashed && entry == other.entry;
+  @override
+  get hashCode => entry.hashCode;
+}
+
+class FfiConverterTrashed {
+  static Trashed lift(RustBuffer buf) {
+    return FfiConverterTrashed.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<Trashed> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final entry_lifted = FfiConverterTrashEntryView.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final entry = entry_lifted.value;
+    new_offset += entry_lifted.bytesRead;
+    return LiftRetVal(Trashed(entry: entry), new_offset - buf.offsetInBytes);
+  }
+
+  static RustBuffer lower(Trashed value) {
+    final total_length =
+        FfiConverterTrashEntryView.allocationSize(value.entry) + 0;
+    final buf = Uint8List(total_length);
+    write(value, buf);
+    return toRustBuffer(buf);
+  }
+
+  static int write(Trashed value, Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    new_offset += FfiConverterTrashEntryView.write(
+      value.entry,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset - buf.offsetInBytes;
+  }
+
+  static int allocationSize(Trashed value) {
+    return FfiConverterTrashEntryView.allocationSize(value.entry) + 0;
+  }
+}
+
 sealed class CallException implements Exception {
   const CallException();
   RustBuffer lower();
@@ -545,8 +592,10 @@ abstract class AppClientInterface {
   String? backendUrl();
   void cancelUpload({required String home, required String upload});
   void close();
+  Future<void> deleteTrash({required String home, required String id});
   void dispatch({required Intent intent});
   Future<Uint8List> download({required String hash});
+  Future<void> emptyTrash({required String home});
   Future<ChatExport> exportChat({required String chat});
   Future<ErrorView?> joinWaitlist({required String email});
   AppLiveView liveView({required String chat, required int maxWidth});
@@ -570,7 +619,9 @@ abstract class AppClientInterface {
     required String to,
   });
   Future<ErrorView?> reportReply({required String node, required String note});
+  Future<String> restoreTrash({required String home, required String id});
   Future<SignupPolicy?> signupPolicy();
+  Future<Trashed> trashFile({required String home, required String path});
   Future<FileWritten> writeFile({
     required String home,
     required String path,
@@ -760,6 +811,21 @@ class AppClient implements AppClientInterface {
     }, null);
   }
 
+  Future<void> deleteTrash({required String home, required String id}) {
+    return uniffiRustCallAsync(
+      () => uniffi_lexe_bot_app_rs_fn_method_appclient_delete_trash(
+        uniffiClonePointer(),
+        FfiConverterString.lower(home),
+        FfiConverterString.lower(id),
+      ),
+      ffi_lexe_bot_app_rs_rust_future_poll_void,
+      ffi_lexe_bot_app_rs_rust_future_complete_void,
+      ffi_lexe_bot_app_rs_rust_future_free_void,
+      (_) {},
+      callExceptionErrorHandler,
+    );
+  }
+
   void dispatch({required Intent intent}) {
     return rustCall((status) {
       uniffi_lexe_bot_app_rs_fn_method_appclient_dispatch(
@@ -780,6 +846,20 @@ class AppClient implements AppClientInterface {
       ffi_lexe_bot_app_rs_rust_future_complete_rust_buffer,
       ffi_lexe_bot_app_rs_rust_future_free_rust_buffer,
       FfiConverterUint8List.lift,
+      callExceptionErrorHandler,
+    );
+  }
+
+  Future<void> emptyTrash({required String home}) {
+    return uniffiRustCallAsync(
+      () => uniffi_lexe_bot_app_rs_fn_method_appclient_empty_trash(
+        uniffiClonePointer(),
+        FfiConverterString.lower(home),
+      ),
+      ffi_lexe_bot_app_rs_rust_future_poll_void,
+      ffi_lexe_bot_app_rs_rust_future_complete_void,
+      ffi_lexe_bot_app_rs_rust_future_free_void,
+      (_) {},
       callExceptionErrorHandler,
     );
   }
@@ -944,6 +1024,21 @@ class AppClient implements AppClientInterface {
     );
   }
 
+  Future<String> restoreTrash({required String home, required String id}) {
+    return uniffiRustCallAsync(
+      () => uniffi_lexe_bot_app_rs_fn_method_appclient_restore_trash(
+        uniffiClonePointer(),
+        FfiConverterString.lower(home),
+        FfiConverterString.lower(id),
+      ),
+      ffi_lexe_bot_app_rs_rust_future_poll_rust_buffer,
+      ffi_lexe_bot_app_rs_rust_future_complete_rust_buffer,
+      ffi_lexe_bot_app_rs_rust_future_free_rust_buffer,
+      FfiConverterString.lift,
+      callExceptionErrorHandler,
+    );
+  }
+
   Future<SignupPolicy?> signupPolicy() {
     return uniffiRustCallAsync(
       () => uniffi_lexe_bot_app_rs_fn_method_appclient_signup_policy(
@@ -954,6 +1049,21 @@ class AppClient implements AppClientInterface {
       ffi_lexe_bot_app_rs_rust_future_free_rust_buffer,
       FfiConverterOptionalSignupPolicy.lift,
       null,
+    );
+  }
+
+  Future<Trashed> trashFile({required String home, required String path}) {
+    return uniffiRustCallAsync(
+      () => uniffi_lexe_bot_app_rs_fn_method_appclient_trash_file(
+        uniffiClonePointer(),
+        FfiConverterString.lower(home),
+        FfiConverterString.lower(path),
+      ),
+      ffi_lexe_bot_app_rs_rust_future_poll_rust_buffer,
+      ffi_lexe_bot_app_rs_rust_future_complete_rust_buffer,
+      ffi_lexe_bot_app_rs_rust_future_free_rust_buffer,
+      FfiConverterTrashed.lift,
+      callExceptionErrorHandler,
     );
   }
 
@@ -2101,6 +2211,14 @@ int? timeZoneOffset({required String zone, required int unixMs}) {
   );
 }
 
+String trashNote() {
+  return rustCallWithLifter(
+    (status) => uniffi_lexe_bot_app_rs_fn_func_trash_note(status),
+    FfiConverterString.lift,
+    null,
+  );
+}
+
 @Native<Pointer<Void> Function(Pointer<Void>, Pointer<RustCallStatus>)>(
   assetId: _uniffiAssetId,
 )
@@ -2227,6 +2345,15 @@ external void uniffi_lexe_bot_app_rs_fn_method_appclient_close(
   Pointer<RustCallStatus> uniffiStatus,
 );
 
+@Native<Pointer<Void> Function(Pointer<Void>, RustBuffer, RustBuffer)>(
+  assetId: _uniffiAssetId,
+)
+external Pointer<Void> uniffi_lexe_bot_app_rs_fn_method_appclient_delete_trash(
+  Pointer<Void> ptr,
+  RustBuffer home,
+  RustBuffer id,
+);
+
 @Native<
   Void Function(
     Pointer<Void>,
@@ -2246,6 +2373,14 @@ external void uniffi_lexe_bot_app_rs_fn_method_appclient_dispatch(
 external Pointer<Void> uniffi_lexe_bot_app_rs_fn_method_appclient_download(
   Pointer<Void> ptr,
   RustBuffer hash,
+);
+
+@Native<Pointer<Void> Function(Pointer<Void>, RustBuffer)>(
+  assetId: _uniffiAssetId,
+)
+external Pointer<Void> uniffi_lexe_bot_app_rs_fn_method_appclient_empty_trash(
+  Pointer<Void> ptr,
+  RustBuffer home,
 );
 
 @Native<Pointer<Void> Function(Pointer<Void>, RustBuffer)>(
@@ -2342,9 +2477,27 @@ external Pointer<Void> uniffi_lexe_bot_app_rs_fn_method_appclient_report_reply(
   RustBuffer note,
 );
 
+@Native<Pointer<Void> Function(Pointer<Void>, RustBuffer, RustBuffer)>(
+  assetId: _uniffiAssetId,
+)
+external Pointer<Void> uniffi_lexe_bot_app_rs_fn_method_appclient_restore_trash(
+  Pointer<Void> ptr,
+  RustBuffer home,
+  RustBuffer id,
+);
+
 @Native<Pointer<Void> Function(Pointer<Void>)>(assetId: _uniffiAssetId)
 external Pointer<Void> uniffi_lexe_bot_app_rs_fn_method_appclient_signup_policy(
   Pointer<Void> ptr,
+);
+
+@Native<Pointer<Void> Function(Pointer<Void>, RustBuffer, RustBuffer)>(
+  assetId: _uniffiAssetId,
+)
+external Pointer<Void> uniffi_lexe_bot_app_rs_fn_method_appclient_trash_file(
+  Pointer<Void> ptr,
+  RustBuffer home,
+  RustBuffer path,
 );
 
 @Native<
@@ -2481,6 +2634,11 @@ external Pointer<Void> uniffi_lexe_bot_app_rs_fn_func_next_logs();
 external RustBuffer uniffi_lexe_bot_app_rs_fn_func_time_zone_offset(
   RustBuffer zone,
   int unix_ms,
+  Pointer<RustCallStatus> uniffiStatus,
+);
+
+@Native<RustBuffer Function(Pointer<RustCallStatus>)>(assetId: _uniffiAssetId)
+external RustBuffer uniffi_lexe_bot_app_rs_fn_func_trash_note(
   Pointer<RustCallStatus> uniffiStatus,
 );
 
@@ -2867,6 +3025,9 @@ external int uniffi_lexe_bot_app_rs_checksum_func_next_logs();
 external int uniffi_lexe_bot_app_rs_checksum_func_time_zone_offset();
 
 @Native<Uint16 Function()>(assetId: _uniffiAssetId)
+external int uniffi_lexe_bot_app_rs_checksum_func_trash_note();
+
+@Native<Uint16 Function()>(assetId: _uniffiAssetId)
 external int uniffi_lexe_bot_app_rs_checksum_method_appclient_ask_reset();
 
 @Native<Uint16 Function()>(assetId: _uniffiAssetId)
@@ -2882,10 +3043,16 @@ external int uniffi_lexe_bot_app_rs_checksum_method_appclient_cancel_upload();
 external int uniffi_lexe_bot_app_rs_checksum_method_appclient_close();
 
 @Native<Uint16 Function()>(assetId: _uniffiAssetId)
+external int uniffi_lexe_bot_app_rs_checksum_method_appclient_delete_trash();
+
+@Native<Uint16 Function()>(assetId: _uniffiAssetId)
 external int uniffi_lexe_bot_app_rs_checksum_method_appclient_dispatch();
 
 @Native<Uint16 Function()>(assetId: _uniffiAssetId)
 external int uniffi_lexe_bot_app_rs_checksum_method_appclient_download();
+
+@Native<Uint16 Function()>(assetId: _uniffiAssetId)
+external int uniffi_lexe_bot_app_rs_checksum_method_appclient_empty_trash();
 
 @Native<Uint16 Function()>(assetId: _uniffiAssetId)
 external int uniffi_lexe_bot_app_rs_checksum_method_appclient_export_chat();
@@ -2918,7 +3085,13 @@ external int uniffi_lexe_bot_app_rs_checksum_method_appclient_rename_file();
 external int uniffi_lexe_bot_app_rs_checksum_method_appclient_report_reply();
 
 @Native<Uint16 Function()>(assetId: _uniffiAssetId)
+external int uniffi_lexe_bot_app_rs_checksum_method_appclient_restore_trash();
+
+@Native<Uint16 Function()>(assetId: _uniffiAssetId)
 external int uniffi_lexe_bot_app_rs_checksum_method_appclient_signup_policy();
+
+@Native<Uint16 Function()>(assetId: _uniffiAssetId)
+external int uniffi_lexe_bot_app_rs_checksum_method_appclient_trash_file();
 
 @Native<Uint16 Function()>(assetId: _uniffiAssetId)
 external int uniffi_lexe_bot_app_rs_checksum_method_appclient_write_file();
@@ -2994,6 +3167,9 @@ void _checkApiChecksums() {
   if (uniffi_lexe_bot_app_rs_checksum_func_time_zone_offset() != 51552) {
     throw UniffiInternalError.panicked("UniFFI API checksum mismatch");
   }
+  if (uniffi_lexe_bot_app_rs_checksum_func_trash_note() != 25282) {
+    throw UniffiInternalError.panicked("UniFFI API checksum mismatch");
+  }
   if (uniffi_lexe_bot_app_rs_checksum_method_appclient_ask_reset() != 63486) {
     throw UniffiInternalError.panicked("UniFFI API checksum mismatch");
   }
@@ -3010,10 +3186,17 @@ void _checkApiChecksums() {
   if (uniffi_lexe_bot_app_rs_checksum_method_appclient_close() != 39451) {
     throw UniffiInternalError.panicked("UniFFI API checksum mismatch");
   }
+  if (uniffi_lexe_bot_app_rs_checksum_method_appclient_delete_trash() !=
+      10718) {
+    throw UniffiInternalError.panicked("UniFFI API checksum mismatch");
+  }
   if (uniffi_lexe_bot_app_rs_checksum_method_appclient_dispatch() != 4835) {
     throw UniffiInternalError.panicked("UniFFI API checksum mismatch");
   }
   if (uniffi_lexe_bot_app_rs_checksum_method_appclient_download() != 21931) {
+    throw UniffiInternalError.panicked("UniFFI API checksum mismatch");
+  }
+  if (uniffi_lexe_bot_app_rs_checksum_method_appclient_empty_trash() != 55002) {
     throw UniffiInternalError.panicked("UniFFI API checksum mismatch");
   }
   if (uniffi_lexe_bot_app_rs_checksum_method_appclient_export_chat() != 50761) {
@@ -3050,8 +3233,15 @@ void _checkApiChecksums() {
       25553) {
     throw UniffiInternalError.panicked("UniFFI API checksum mismatch");
   }
+  if (uniffi_lexe_bot_app_rs_checksum_method_appclient_restore_trash() !=
+      52598) {
+    throw UniffiInternalError.panicked("UniFFI API checksum mismatch");
+  }
   if (uniffi_lexe_bot_app_rs_checksum_method_appclient_signup_policy() !=
       28761) {
+    throw UniffiInternalError.panicked("UniFFI API checksum mismatch");
+  }
+  if (uniffi_lexe_bot_app_rs_checksum_method_appclient_trash_file() != 22526) {
     throw UniffiInternalError.panicked("UniFFI API checksum mismatch");
   }
   if (uniffi_lexe_bot_app_rs_checksum_method_appclient_write_file() != 10872) {

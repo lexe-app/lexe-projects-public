@@ -446,11 +446,13 @@ class FolderView {
   final String? share;
   final FolderState state;
   final CopyView? copy;
+  final bool trashes;
   const FolderView({
     required this.path,
     this.share,
     required this.state,
     this.copy,
+    required this.trashes,
   });
   @override
   operator ==(other) =>
@@ -459,9 +461,10 @@ class FolderView {
           path == other.path &&
           share == other.share &&
           state == other.state &&
-          copy == other.copy;
+          copy == other.copy &&
+          trashes == other.trashes;
   @override
-  get hashCode => (path, share, state, copy).hashCode;
+  get hashCode => (path, share, state, copy, trashes).hashCode;
 }
 
 class FfiConverterFolderView {
@@ -491,8 +494,19 @@ class FfiConverterFolderView {
     );
     final copy = copy_lifted.value;
     new_offset += copy_lifted.bytesRead;
+    final trashes_lifted = FfiConverterBool.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final trashes = trashes_lifted.value;
+    new_offset += trashes_lifted.bytesRead;
     return LiftRetVal(
-      FolderView(path: path, share: share, state: state, copy: copy),
+      FolderView(
+        path: path,
+        share: share,
+        state: state,
+        copy: copy,
+        trashes: trashes,
+      ),
       new_offset - buf.offsetInBytes,
     );
   }
@@ -503,6 +517,7 @@ class FfiConverterFolderView {
         FfiConverterOptionalString.allocationSize(value.share) +
         FfiConverterFolderState.allocationSize(value.state) +
         FfiConverterOptionalCopyView.allocationSize(value.copy) +
+        FfiConverterBool.allocationSize(value.trashes) +
         0;
     final buf = Uint8List(total_length);
     write(value, buf);
@@ -527,6 +542,10 @@ class FfiConverterFolderView {
       value.copy,
       Uint8List.view(buf.buffer, new_offset),
     );
+    new_offset += FfiConverterBool.write(
+      value.trashes,
+      Uint8List.view(buf.buffer, new_offset),
+    );
     return new_offset - buf.offsetInBytes;
   }
 
@@ -535,6 +554,7 @@ class FfiConverterFolderView {
         FfiConverterOptionalString.allocationSize(value.share) +
         FfiConverterFolderState.allocationSize(value.state) +
         FfiConverterOptionalCopyView.allocationSize(value.copy) +
+        FfiConverterBool.allocationSize(value.trashes) +
         0;
   }
 }
@@ -543,16 +563,26 @@ class HomeFilesView {
   final FolderView? folder;
   final FileView? file;
   final bool changesFiles;
-  const HomeFilesView({this.folder, this.file, required this.changesFiles});
+  final bool hasTrash;
+  final TrashState? trash;
+  const HomeFilesView({
+    this.folder,
+    this.file,
+    required this.changesFiles,
+    required this.hasTrash,
+    this.trash,
+  });
   @override
   operator ==(other) =>
       identical(this, other) ||
       other is HomeFilesView &&
           folder == other.folder &&
           file == other.file &&
-          changesFiles == other.changesFiles;
+          changesFiles == other.changesFiles &&
+          hasTrash == other.hasTrash &&
+          trash == other.trash;
   @override
-  get hashCode => (folder, file, changesFiles).hashCode;
+  get hashCode => (folder, file, changesFiles, hasTrash, trash).hashCode;
 }
 
 class FfiConverterHomeFilesView {
@@ -577,8 +607,24 @@ class FfiConverterHomeFilesView {
     );
     final changesFiles = changesFiles_lifted.value;
     new_offset += changesFiles_lifted.bytesRead;
+    final hasTrash_lifted = FfiConverterBool.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final hasTrash = hasTrash_lifted.value;
+    new_offset += hasTrash_lifted.bytesRead;
+    final trash_lifted = FfiConverterOptionalTrashState.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final trash = trash_lifted.value;
+    new_offset += trash_lifted.bytesRead;
     return LiftRetVal(
-      HomeFilesView(folder: folder, file: file, changesFiles: changesFiles),
+      HomeFilesView(
+        folder: folder,
+        file: file,
+        changesFiles: changesFiles,
+        hasTrash: hasTrash,
+        trash: trash,
+      ),
       new_offset - buf.offsetInBytes,
     );
   }
@@ -588,6 +634,8 @@ class FfiConverterHomeFilesView {
         FfiConverterOptionalFolderView.allocationSize(value.folder) +
         FfiConverterOptionalFileView.allocationSize(value.file) +
         FfiConverterBool.allocationSize(value.changesFiles) +
+        FfiConverterBool.allocationSize(value.hasTrash) +
+        FfiConverterOptionalTrashState.allocationSize(value.trash) +
         0;
     final buf = Uint8List(total_length);
     write(value, buf);
@@ -608,6 +656,14 @@ class FfiConverterHomeFilesView {
       value.changesFiles,
       Uint8List.view(buf.buffer, new_offset),
     );
+    new_offset += FfiConverterBool.write(
+      value.hasTrash,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterOptionalTrashState.write(
+      value.trash,
+      Uint8List.view(buf.buffer, new_offset),
+    );
     return new_offset - buf.offsetInBytes;
   }
 
@@ -615,6 +671,126 @@ class FfiConverterHomeFilesView {
     return FfiConverterOptionalFolderView.allocationSize(value.folder) +
         FfiConverterOptionalFileView.allocationSize(value.file) +
         FfiConverterBool.allocationSize(value.changesFiles) +
+        FfiConverterBool.allocationSize(value.hasTrash) +
+        FfiConverterOptionalTrashState.allocationSize(value.trash) +
+        0;
+  }
+}
+
+class TrashEntryView {
+  final String id;
+  final String name;
+  final String from;
+  final int deletedAt;
+  final bool folder;
+  const TrashEntryView({
+    required this.id,
+    required this.name,
+    required this.from,
+    required this.deletedAt,
+    required this.folder,
+  });
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is TrashEntryView &&
+          id == other.id &&
+          name == other.name &&
+          from == other.from &&
+          deletedAt == other.deletedAt &&
+          folder == other.folder;
+  @override
+  get hashCode => (id, name, from, deletedAt, folder).hashCode;
+}
+
+class FfiConverterTrashEntryView {
+  static TrashEntryView lift(RustBuffer buf) {
+    return FfiConverterTrashEntryView.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<TrashEntryView> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final id_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final id = id_lifted.value;
+    new_offset += id_lifted.bytesRead;
+    final name_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final name = name_lifted.value;
+    new_offset += name_lifted.bytesRead;
+    final from_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final from = from_lifted.value;
+    new_offset += from_lifted.bytesRead;
+    final deletedAt_lifted = FfiConverterUInt64.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final deletedAt = deletedAt_lifted.value;
+    new_offset += deletedAt_lifted.bytesRead;
+    final folder_lifted = FfiConverterBool.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final folder = folder_lifted.value;
+    new_offset += folder_lifted.bytesRead;
+    return LiftRetVal(
+      TrashEntryView(
+        id: id,
+        name: name,
+        from: from,
+        deletedAt: deletedAt,
+        folder: folder,
+      ),
+      new_offset - buf.offsetInBytes,
+    );
+  }
+
+  static RustBuffer lower(TrashEntryView value) {
+    final total_length =
+        FfiConverterString.allocationSize(value.id) +
+        FfiConverterString.allocationSize(value.name) +
+        FfiConverterString.allocationSize(value.from) +
+        FfiConverterUInt64.allocationSize(value.deletedAt) +
+        FfiConverterBool.allocationSize(value.folder) +
+        0;
+    final buf = Uint8List(total_length);
+    write(value, buf);
+    return toRustBuffer(buf);
+  }
+
+  static int write(TrashEntryView value, Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    new_offset += FfiConverterString.write(
+      value.id,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterString.write(
+      value.name,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterString.write(
+      value.from,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterUInt64.write(
+      value.deletedAt,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterBool.write(
+      value.folder,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset - buf.offsetInBytes;
+  }
+
+  static int allocationSize(TrashEntryView value) {
+    return FfiConverterString.allocationSize(value.id) +
+        FfiConverterString.allocationSize(value.name) +
+        FfiConverterString.allocationSize(value.from) +
+        FfiConverterUInt64.allocationSize(value.deletedAt) +
+        FfiConverterBool.allocationSize(value.folder) +
         0;
   }
 }
@@ -9337,6 +9513,183 @@ class FfiConverterNewer {
   }
 }
 
+sealed class TrashState {
+  const TrashState();
+  RustBuffer lower();
+  int allocationSize();
+  int write(Uint8List buf);
+}
+
+class FfiConverterTrashState {
+  static TrashState lift(RustBuffer buffer) {
+    return FfiConverterTrashState.read(buffer.asUint8List()).value;
+  }
+
+  static LiftRetVal<TrashState> read(Uint8List buf) {
+    final index = buf.buffer.asByteData(buf.offsetInBytes).getInt32(0);
+    final subview = Uint8List.view(buf.buffer, buf.offsetInBytes + 4);
+    switch (index) {
+      case 1:
+        final lifted = LoadingTrashState.read(subview);
+        return LiftRetVal<TrashState>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 2:
+        final lifted = ListedTrashState.read(subview);
+        return LiftRetVal<TrashState>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 3:
+        final lifted = FailedTrashState.read(subview);
+        return LiftRetVal<TrashState>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      default:
+        throw UniffiInternalError(
+          UniffiInternalError.unexpectedEnumCase,
+          "Unable to determine enum variant",
+        );
+    }
+  }
+
+  static RustBuffer lower(TrashState value) {
+    return value.lower();
+  }
+
+  static int allocationSize(TrashState value) {
+    return value.allocationSize();
+  }
+
+  static int write(TrashState value, Uint8List buf) {
+    return value.write(buf) - buf.offsetInBytes;
+  }
+}
+
+class LoadingTrashState extends TrashState {
+  const LoadingTrashState();
+  LoadingTrashState._();
+  static LiftRetVal<LoadingTrashState> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    return LiftRetVal(LoadingTrashState._(), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return 4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 1);
+    int new_offset = buf.offsetInBytes + 4;
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) => identical(this, other) || other is LoadingTrashState;
+  @override
+  get hashCode => 0;
+}
+
+class ListedTrashState extends TrashState {
+  final List<TrashEntryView> entries;
+  const ListedTrashState({required this.entries});
+  ListedTrashState._(List<TrashEntryView> this.entries);
+  static LiftRetVal<ListedTrashState> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final entries_lifted = FfiConverterSequenceTrashEntryView.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final entries = entries_lifted.value;
+    new_offset += entries_lifted.bytesRead;
+    return LiftRetVal(ListedTrashState._(entries), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return FfiConverterSequenceTrashEntryView.allocationSize(entries) + 4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 2);
+    int new_offset = buf.offsetInBytes + 4;
+    new_offset += FfiConverterSequenceTrashEntryView.write(
+      entries,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is ListedTrashState && _uniffiDeepEquals(entries, other.entries);
+  @override
+  get hashCode => _uniffiDeepHash(entries).hashCode;
+}
+
+class FailedTrashState extends TrashState {
+  final String why;
+  const FailedTrashState({required this.why});
+  FailedTrashState._(String this.why);
+  static LiftRetVal<FailedTrashState> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final why_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final why = why_lifted.value;
+    new_offset += why_lifted.bytesRead;
+    return LiftRetVal(FailedTrashState._(why), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return FfiConverterString.allocationSize(why) + 4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 3);
+    int new_offset = buf.offsetInBytes + 4;
+    new_offset += FfiConverterString.write(
+      why,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) || other is FailedTrashState && why == other.why;
+  @override
+  get hashCode => why.hashCode;
+}
+
 sealed class AboutField {
   const AboutField();
   RustBuffer lower();
@@ -10175,18 +10528,24 @@ class FfiConverterIntent {
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 83:
-        final lifted = PutSecretIntent.read(subview);
+        final lifted = ListTrashIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 84:
-        final lifted = DeleteSecretIntent.read(subview);
+        final lifted = PutSecretIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 85:
+        final lifted = DeleteSecretIntent.read(subview);
+        return LiftRetVal<Intent>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 86:
         final lifted = DismissSecretChangeIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
@@ -14294,6 +14653,50 @@ class CloseFileIntent extends Intent {
   get hashCode => home.hashCode;
 }
 
+class ListTrashIntent extends Intent {
+  final String home;
+  const ListTrashIntent({required this.home});
+  ListTrashIntent._(String this.home);
+  static LiftRetVal<ListTrashIntent> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final home_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final home = home_lifted.value;
+    new_offset += home_lifted.bytesRead;
+    return LiftRetVal(ListTrashIntent._(home), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return FfiConverterString.allocationSize(home) + 4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 83);
+    int new_offset = buf.offsetInBytes + 4;
+    new_offset += FfiConverterString.write(
+      home,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) || other is ListTrashIntent && home == other.home;
+  @override
+  get hashCode => home.hashCode;
+}
+
 class PutSecretIntent extends Intent {
   final String home;
   final String name;
@@ -14366,7 +14769,7 @@ class PutSecretIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 83);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 84);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       home,
@@ -14440,7 +14843,7 @@ class DeleteSecretIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 84);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 85);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       home,
@@ -14489,7 +14892,7 @@ class DismissSecretChangeIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 85);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 86);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       home,
@@ -32217,6 +32620,56 @@ class FfiConverterOptionalString {
   }
 }
 
+class FfiConverterOptionalTrashState {
+  static TrashState? lift(RustBuffer buf) {
+    return FfiConverterOptionalTrashState.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<TrashState?> read(Uint8List buf) {
+    if (ByteData.view(buf.buffer, buf.offsetInBytes).getInt8(0) == 0) {
+      return LiftRetVal(null, 1);
+    }
+    final result = FfiConverterTrashState.read(
+      Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
+    );
+    return LiftRetVal<TrashState?>(result.value, result.bytesRead + 1);
+  }
+
+  static int allocationSize([TrashState? value]) {
+    if (value == null) {
+      return 1;
+    }
+    return FfiConverterTrashState.allocationSize(value) + 1;
+  }
+
+  static RustBuffer lower(TrashState? value) {
+    if (value == null) {
+      return toRustBuffer(Uint8List.fromList([0]));
+    }
+    final length = FfiConverterOptionalTrashState.allocationSize(value);
+    final Pointer<Uint8> frameData = calloc<Uint8>(length);
+    final buf = frameData.asTypedList(length);
+    FfiConverterOptionalTrashState.write(value, buf);
+    final bytes = calloc<ForeignBytes>();
+    bytes.ref.len = length;
+    bytes.ref.data = frameData;
+    return RustBuffer.fromBytes(bytes.ref);
+  }
+
+  static int write(TrashState? value, Uint8List buf) {
+    if (value == null) {
+      buf[0] = 0;
+      return 1;
+    }
+    buf[0] = 1;
+    return FfiConverterTrashState.write(
+          value,
+          Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
+        ) +
+        1;
+  }
+}
+
 class FfiConverterOptionalUInt32 {
   static int? lift(RustBuffer buf) {
     return FfiConverterOptionalUInt32.read(buf.asUint8List()).value;
@@ -33890,6 +34343,51 @@ class FfiConverterSequenceString {
   }
 
   static RustBuffer lower(List<String> value) {
+    final buf = Uint8List(allocationSize(value));
+    write(value, buf);
+    return toRustBuffer(buf);
+  }
+}
+
+class FfiConverterSequenceTrashEntryView {
+  static List<TrashEntryView> lift(RustBuffer buf) {
+    return FfiConverterSequenceTrashEntryView.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<List<TrashEntryView>> read(Uint8List buf) {
+    List<TrashEntryView> res = [];
+    final length = buf.buffer.asByteData(buf.offsetInBytes).getInt32(0);
+    int offset = buf.offsetInBytes + 4;
+    for (var i = 0; i < length; i++) {
+      final ret = FfiConverterTrashEntryView.read(
+        Uint8List.view(buf.buffer, offset),
+      );
+      offset += ret.bytesRead;
+      res.add(ret.value);
+    }
+    return LiftRetVal(res, offset - buf.offsetInBytes);
+  }
+
+  static int write(List<TrashEntryView> value, Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, value.length);
+    int offset = buf.offsetInBytes + 4;
+    for (var i = 0; i < value.length; i++) {
+      offset += FfiConverterTrashEntryView.write(
+        value[i],
+        Uint8List.view(buf.buffer, offset),
+      );
+    }
+    return offset - buf.offsetInBytes;
+  }
+
+  static int allocationSize(List<TrashEntryView> value) {
+    return value
+            .map((l) => FfiConverterTrashEntryView.allocationSize(l))
+            .fold(0, (a, b) => a + b) +
+        4;
+  }
+
+  static RustBuffer lower(List<TrashEntryView> value) {
     final buf = Uint8List(allocationSize(value));
     write(value, buf);
     return toRustBuffer(buf);

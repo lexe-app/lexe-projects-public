@@ -28,7 +28,7 @@ HomeView home(SandboxView? sandbox, [String name = "Work laptop"]) => HomeView(
   selected: false,
   connections: const [],
   connect: const HomeConnectView(),
-  files: const HomeFilesView(changesFiles: false),
+  files: const HomeFilesView(changesFiles: false, hasTrash: false),
   memory: const MemoryView(text: "", maxLen: 8000),
   secrets: const HomeSecretsView(kept: []),
   state: const OnlineHomeState(computer: ComputerView.ready),

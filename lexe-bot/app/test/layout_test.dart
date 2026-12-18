@@ -149,7 +149,7 @@ void main() {
             selected: true,
             connections: [],
             connect: HomeConnectView(),
-            files: HomeFilesView(changesFiles: false),
+            files: HomeFilesView(changesFiles: false, hasTrash: false),
             memory: MemoryView(text: "", maxLen: 8000),
             secrets: HomeSecretsView(kept: []),
             state: FailedHomeState(

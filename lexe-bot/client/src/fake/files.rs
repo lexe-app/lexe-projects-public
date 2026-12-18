@@ -1,8 +1,9 @@
 //! The fake homes' files, which their sessions list, read and change a
 //! moment after they are asked, as a real home's do: "Cloud"'s, a small tree
-//! on its computer; "Work laptop"'s, the two folders it shares, one to read
-//! only, beneath the list of them. "Cloud" watches the files it is told to,
-//! and what this device keeps of them stays in memory ([`Kept`]).
+//! on its computer, with a Trash; "Work laptop"'s, the two folders it
+//! shares, one to read only, beneath the list of them. "Cloud" watches the
+//! files it is told to, and what this device keeps of them stays in memory
+//! ([`Kept`]).
 
 use std::{borrow::Cow, ops::Range};
 
@@ -10,8 +11,10 @@ use lexe_bot_core::{
     ids::{CopyId, FileHash, UploadId},
     session::{
         FileChange, FileChangedOutcome, FileEntry, FileKind, FileOutcome,
-        FileRangeOutcome, FileWrittenOutcome, FilesOutcome, MAX_FILE_LEN,
+        FileRangeOutcome, FileTrashedOutcome, FileWrittenOutcome, FilesOutcome,
+        MAX_FILE_LEN, TrashEntry, TrashListedOutcome, TrashRestoredOutcome,
     },
+    text,
 };
 
 use super::*;
@@ -32,6 +35,20 @@ pub(super) struct Tree {
     watched: BTreeMap<String, FileHash>,
     /// The files that [`Scenario::FilesChange`] changed, or is about to.
     edited: BTreeSet<String>,
+    /// On the cloud home, what is in its Trash, by id.
+    trash: BTreeMap<String, Trashed>,
+}
+
+/// What is in the Trash: what was at a path, with all a folder held.
+struct Trashed {
+    /// Its own name, where it was.
+    name: String,
+    /// The folder it was in.
+    from: String,
+    /// In unix seconds.
+    deleted: u64,
+    /// What it was, by path from it: `""` for itself.
+    content: Vec<(String, Content)>,
 }
 
 /// A file of the tree, or a folder, or a link.
@@ -164,6 +181,13 @@ Raj replied: pricing first, then a call with procurement.
 ## 12 November
 
 Intro call with Dana. Expansion is the priority for next year.
+";
+
+const IDEAS: &str = "\
+# Ideas
+
+- A newsletter for Acme's contractors
+- Ask Raj about a pilot in Poland
 ";
 
 const DAY: &str = "\
@@ -364,6 +388,10 @@ pub(super) fn is_for(message: &ToHome) -> bool {
             | ToHome::MakeFolder { .. }
             | ToHome::RenameFile { .. }
             | ToHome::RemoveFile { .. }
+            | ToHome::TrashFile { .. }
+            | ToHome::ListTrash { .. }
+            | ToHome::RestoreTrash { .. }
+            | ToHome::DeleteTrash { .. }
     )
 }
 
@@ -380,11 +408,12 @@ impl Ctx {
                 ctx.platform.sleep(Self::LATENCY).await;
             }
             {
+                let now = ctx.platform.now_ms() / 1000;
                 let mut world = ctx.lock();
                 if !world.home(home).session {
                     return;
                 }
-                let answer = world.home(home).files.answer(message);
+                let answer = world.home(home).files.answer(message, now);
                 if let Some(answer) = answer {
                     ctx.send(&mut world, home, answer);
                 }
@@ -494,6 +523,38 @@ impl Tree {
         Self::seeded(seed())
     }
 
+    /// Puts what "Cloud"'s Trash starts with in it, trashed before `now`,
+    /// in unix seconds: a file a few hours ago, and a folder days ago.
+    pub(super) fn seed_trash(&mut self, now: u64) {
+        let text = |text: &'static str| Content::File(text.as_bytes().into());
+        let trashed = [
+            (
+                "ideas.md",
+                "notes",
+                3 * 60 * 60,
+                vec![(String::new(), text(IDEAS))],
+            ),
+            (
+                "drafts-2025",
+                "",
+                9 * 24 * 60 * 60,
+                vec![
+                    (String::new(), Content::Folder),
+                    ("/pitch.md".to_owned(), text(QUESTIONS)),
+                ],
+            ),
+        ];
+        for (name, from, ago, content) in trashed {
+            let trashed = Trashed {
+                name: name.to_owned(),
+                from: from.to_owned(),
+                deleted: now.saturating_sub(ago),
+                content,
+            };
+            self.trash.insert(name.to_owned(), trashed);
+        }
+    }
+
     /// "Work laptop"'s files as it starts: its own folder, which it shares
     /// to change, and `~/Documents`, which it shares to read only.
     pub(super) fn laptop() -> Self {
@@ -548,8 +609,8 @@ impl Tree {
         }
     }
 
-    /// The answer to `message`, a home's.
-    fn answer(&mut self, message: ToHome) -> Option<ToClient> {
+    /// The answer to `message`, a home's, at `now`, in unix seconds.
+    fn answer(&mut self, message: ToHome, now: u64) -> Option<ToClient> {
         let answer = match message {
             ToHome::ListFiles { request, path } => ToClient::Files {
                 request,
@@ -617,6 +678,31 @@ impl Tree {
             } => ToClient::FileChanged {
                 request,
                 outcome: changed(self.remove(&path, recursive)),
+            },
+            ToHome::TrashFile { request, path } => ToClient::FileTrashed {
+                request,
+                outcome: match self.trash(&path, now) {
+                    Ok(entry) => FileTrashedOutcome::Done { entry },
+                    Err(why) => FileTrashedOutcome::Failed { why },
+                },
+            },
+            ToHome::ListTrash { request } => ToClient::TrashListed {
+                request,
+                outcome: match self.trash_entries() {
+                    Ok(entries) => TrashListedOutcome::Listed { entries },
+                    Err(why) => TrashListedOutcome::Failed { why },
+                },
+            },
+            ToHome::RestoreTrash { request, id } => ToClient::TrashRestored {
+                request,
+                outcome: match self.restore(&id) {
+                    Ok(path) => TrashRestoredOutcome::Done { path },
+                    Err(why) => TrashRestoredOutcome::Failed { why },
+                },
+            },
+            ToHome::DeleteTrash { request, id } => ToClient::FileChanged {
+                request,
+                outcome: changed(self.delete_trash(id.as_deref())),
             },
             _ => return None,
         };
@@ -872,6 +958,104 @@ impl Tree {
         Ok(())
     }
 
+    /// Moves what is at `path` to the Trash at `now`, in unix seconds, as
+    /// a cloud home does: only what is in its home folder.
+    fn trash(&mut self, path: &str, now: u64) -> Result<TrashEntry, String> {
+        self.check_trash()?;
+        let path = resolve(path);
+        if path.is_empty() {
+            return Err("The home folder can't be changed.".to_owned());
+        }
+        if path.starts_with('/') || path.split('/').any(|part| part == "..") {
+            let why = "Only what is in the home folder goes to the Trash.";
+            return Err(why.to_owned());
+        }
+        self.check_changeable(&path)?;
+        let name = name(&path).to_owned();
+        let id = (1..)
+            .map(|n| text::trash_id(&name, n))
+            .find(|id| !self.trash.contains_key(id))
+            .expect("Some id is free");
+        let taken = self.take(&path).into_iter();
+        let content =
+            taken.map(|(at, content)| (at[path.len()..].to_owned(), content));
+        let trashed = Trashed {
+            name,
+            from: parent(&path).to_owned(),
+            deleted: now,
+            content: content.collect(),
+        };
+        let entry = trashed.entry(id.clone());
+        self.trash.insert(id, trashed);
+        Ok(entry)
+    }
+
+    /// What is in the Trash, newest first.
+    fn trash_entries(&self) -> Result<Vec<TrashEntry>, String> {
+        self.check_trash()?;
+        let trash = self.trash.iter();
+        let mut entries = trash
+            .map(|(id, trashed)| trashed.entry(id.clone()))
+            .collect::<Vec<_>>();
+        entries.sort_by(|a, b| {
+            b.deleted.cmp(&a.deleted).then_with(|| a.id.cmp(&b.id))
+        });
+        Ok(entries)
+    }
+
+    /// Puts entry `id` of the Trash back where it was, making its folder
+    /// again if gone, and under a free name if its own is taken there.
+    fn restore(&mut self, id: &str) -> Result<String, String> {
+        self.check_trash()?;
+        let trashed = self
+            .trash
+            .remove(id)
+            .ok_or_else(|| NOT_IN_TRASH.to_owned())?;
+        let from = trashed.from.as_str();
+        let mut folder = String::new();
+        for part in from.split('/').filter(|part| !part.is_empty()) {
+            folder = join(&folder, part);
+            self.entries
+                .entry(folder.clone())
+                .or_insert(Content::Folder);
+        }
+        let taken = self.children(from).map(|(name, _)| name);
+        let taken = taken.collect::<Vec<_>>();
+        let name = match trashed.is_folder() {
+            true => text::free_name(&trashed.name, &taken),
+            false => text::free_file_name(&trashed.name, &taken),
+        };
+        let to = join(from, &name);
+        for (rest, content) in trashed.content {
+            self.entries.insert(format!("{to}{rest}"), content);
+        }
+        Ok(to)
+    }
+
+    /// Deletes entry `id` of the Trash for good, or with no `id`, all that
+    /// is in it.
+    fn delete_trash(&mut self, id: Option<&str>) -> Result<(), String> {
+        self.check_trash()?;
+        match id {
+            Some(id) => match self.trash.remove(id) {
+                Some(_) => Ok(()),
+                None => Err(NOT_IN_TRASH.to_owned()),
+            },
+            None => {
+                self.trash.clear();
+                Ok(())
+            }
+        }
+    }
+
+    /// Fails unless the home has a Trash: a cloud home.
+    fn check_trash(&self) -> Result<(), String> {
+        match self.shares.is_empty() {
+            true => Ok(()),
+            false => Err("This computer has no Trash.".to_owned()),
+        }
+    }
+
     /// Takes what is at `path` out of the tree, with all a folder holds.
     fn take(&mut self, path: &str) -> Vec<(String, Content)> {
         let under = format!("{path}/");
@@ -996,6 +1180,33 @@ const SHARE: &str = "A shared folder can't be renamed or removed from here.";
 const READ_ONLY: &str = "This computer shares this folder to read only, so \
                          nothing in it can be changed from here.";
 
+/// Why an id that names nothing in the Trash fails.
+const NOT_IN_TRASH: &str = "This isn't in the Trash.";
+
+impl Trashed {
+    /// Its entry, as `id`.
+    fn entry(&self, id: String) -> TrashEntry {
+        TrashEntry {
+            id,
+            name: self.name.clone(),
+            from: self.from.clone(),
+            deleted: self.deleted,
+            folder: self.is_folder(),
+        }
+    }
+
+    /// Whether it is a folder.
+    fn is_folder(&self) -> bool {
+        self.content.iter().any(|(at, content)| {
+            at.is_empty()
+                && matches!(
+                    content,
+                    Content::Folder | Content::Denied | Content::Partial
+                )
+        })
+    }
+}
+
 /// What a change came to.
 fn changed(result: Result<(), String>) -> FileChangedOutcome {
     match result {
@@ -1012,6 +1223,15 @@ fn parent(path: &str) -> &str {
 /// The last part of `path`.
 fn name(path: &str) -> &str {
     path.rsplit_once('/').map_or(path, |(_, name)| name)
+}
+
+/// `name` in the folder at `folder`: `""` for the agent's working
+/// directory.
+fn join(folder: &str, name: &str) -> String {
+    match folder {
+        "" => name.to_owned(),
+        folder => format!("{folder}/{name}"),
+    }
 }
 
 /// `path` as the agent's tools resolve it, in the tree's terms: `~/` and

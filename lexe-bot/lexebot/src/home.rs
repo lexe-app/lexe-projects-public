@@ -30,7 +30,7 @@ use crate::{
     browser::{self, Browser},
     connections::{Connections, flow},
     files::{
-        self, InFlight, Piece, Uploads,
+        self, InFlight, Piece, Uploads, trash,
         watch::{self as file_watch, Watches},
     },
     folders::Folders,
@@ -368,6 +368,10 @@ impl Home {
                 | ToHome::MakeFolder { .. }
                 | ToHome::RenameFile { .. }
                 | ToHome::RemoveFile { .. }
+                | ToHome::TrashFile { .. }
+                | ToHome::ListTrash { .. }
+                | ToHome::RestoreTrash { .. }
+                | ToHome::DeleteTrash { .. }
                 | ToHome::PutSecret { .. }
                 | ToHome::DeleteSecret { .. }
                 | ToHome::StartOver
@@ -433,6 +437,13 @@ impl Home {
                 path,
                 recursive,
             } => files::remove(self, client, request, path, recursive),
+            ToHome::TrashFile { request, path } =>
+                trash::trash(self, client, request, path),
+            ToHome::ListTrash { request } => trash::list(self, client, request),
+            ToHome::RestoreTrash { request, id } =>
+                trash::restore(self, client, request, id),
+            ToHome::DeleteTrash { request, id } =>
+                trash::delete(self, client, request, id),
             ToHome::StartOver => self.start_over(client),
             ToHome::Update => self.switch_release(client),
             ToHome::BrowserFrame {

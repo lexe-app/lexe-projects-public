@@ -47,7 +47,7 @@ use crate::{
     cards,
     checker::Checkers,
     connections::{self, ConnectionSource, Connections},
-    files::{InFlight, Uploads, watch::Watches},
+    files::{InFlight, Uploads, trash, watch::Watches},
     home::Home,
     hub::Hub,
     in_use::InUse,
@@ -944,9 +944,10 @@ impl Running {
         serving.push(tasks.spawn(helpers::report_busy(home.clone())));
         serving.push(tasks.spawn(helpers::watch_connections(home.clone())));
         // A machine home's disk is its user's own, as is its log, which
-        // says how its start went.
+        // says how its start went, and only a cloud home has a Trash.
         if matches!(home.place, Place::Cloud { .. }) {
             serving.push(tasks.spawn(helpers::measure_disk(home.clone())));
+            serving.push(tasks.spawn(trash::sweep(home.clone())));
         }
         if let Some(update) = &home.update {
             let checking =

@@ -132,6 +132,7 @@ use lexe_bot_core::{
         DeltaField, DiskUse, Run, RunState, SandboxState, SecretOutcome,
         ToClient, ToHome,
     },
+    text,
 };
 use lexe_byte_array::ByteArray;
 use lexe_cloud_core::{
@@ -5306,6 +5307,9 @@ impl World {
 
     fn add_home(&mut self, home: HomeId, kind: HomeKind, name: &str, at: u64) {
         let pk = self.new_home(home, kind);
+        if kind == HomeKind::Cloud {
+            self.home(home).files.seed_trash(at / 1000);
+        }
         let device = self.device;
         self.write(
             device,
@@ -5668,7 +5672,8 @@ impl World {
             .filter(|wallet| Some(wallet.id) != replaced)
             .map(|wallet| wallet.name.as_str())
             .collect::<Vec<_>>();
-        let name = helpers::free_name(name, &taken);
+        // As the server names a wallet
+        let name = text::free_name(name, &taken);
         let id = replaced.unwrap_or_else(|| {
             self.wallet_ids += 1;
             self.wallet_ids
@@ -6715,6 +6720,7 @@ impl FakeHome {
             disk: self.disk,
             changes_files: true,
             watches_files: self.kind == HomeKind::Cloud,
+            has_trash: self.kind == HomeKind::Cloud,
             enclaves: None,
         }
     }
@@ -8169,18 +8175,6 @@ mod helpers {
         account.parse::<AccountNumber>().map_err(|e| {
             ErrorView::new(ErrorKind::AccountNumber, e.to_string())
         })
-    }
-
-    /// `name`, or with the first number from 2 that makes it clear of
-    /// `taken`, as "Alby Hub 2", as the server names a wallet.
-    pub(super) fn free_name(name: &str, taken: &[&str]) -> String {
-        if !taken.contains(&name) {
-            return name.to_owned();
-        }
-        (2..)
-            .map(|n| format!("{name} {n}"))
-            .find(|numbered| !taken.contains(&numbered.as_str()))
-            .expect("Some number is free")
     }
 
     /// The recovery code of `bytes`, as shown.

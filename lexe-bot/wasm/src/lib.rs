@@ -11,7 +11,7 @@ use lexe_bot_client::{
     client, credit,
     desktop_view::{self, DesktopViewEvent},
     fake::WalletEnd,
-    files::FileRangeView,
+    files::{self, FileRangeView},
     intent::{Intent, Secret},
     live_view::{self, LiveInput, LiveViewEvent},
     password, qr,
@@ -378,6 +378,47 @@ impl Client {
         promise(async move { client.remove_file(home, path, recursive).await })
     }
 
+    /// Moves the file or folder at `path` on `home` to its Trash. See
+    /// `Client::trash_file`.
+    #[wasm_bindgen(
+        js_name = trashFile,
+        unchecked_return_type = "Promise<TrashEntryView>"
+    )]
+    pub fn trash_file(&self, home: String, path: String) -> js_sys::Promise {
+        let client = self.0.clone();
+        promise(async move { client.trash_file(home, path).await })
+    }
+
+    /// Puts entry `id` of `home`'s Trash back, giving where it went. See
+    /// `Client::restore_trash`.
+    #[wasm_bindgen(
+        js_name = restoreTrash,
+        unchecked_return_type = "Promise<string>"
+    )]
+    pub fn restore_trash(&self, home: String, id: String) -> js_sys::Promise {
+        let client = self.0.clone();
+        promise(async move { client.restore_trash(home, id).await })
+    }
+
+    /// Deletes entry `id` of `home`'s Trash for good. See
+    /// `Client::delete_trash`.
+    #[wasm_bindgen(
+        js_name = deleteTrash,
+        unchecked_return_type = "Promise<void>"
+    )]
+    pub fn delete_trash(&self, home: String, id: String) -> js_sys::Promise {
+        let client = self.0.clone();
+        promise(async move { client.delete_trash(home, id).await })
+    }
+
+    /// Deletes all that is in `home`'s Trash for good. See
+    /// `Client::empty_trash`.
+    #[wasm_bindgen(js_name = emptyTrash, unchecked_return_type = "Promise<void>")]
+    pub fn empty_trash(&self, home: String) -> js_sys::Promise {
+        let client = self.0.clone();
+        promise(async move { client.empty_trash(home).await })
+    }
+
     // --- Attachments --- //
     // Each returns a promise that rejects with an `ErrorView`.
 
@@ -480,6 +521,13 @@ pub fn max_attachment_bytes() -> f64 {
 #[wasm_bindgen(js_name = maxAttachments)]
 pub fn max_attachments() -> u32 {
     MAX_ATTACHMENTS as u32
+}
+
+/// What a UI says of how long a home's Trash keeps what is in it. See
+/// `lexe_bot_client::files::trash_note`.
+#[wasm_bindgen(js_name = trashNote)]
+pub fn trash_note() -> String {
+    files::trash_note()
 }
 
 /// Checks a new password, as the user types it: the error that signing up

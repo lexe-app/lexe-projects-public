@@ -1,6 +1,6 @@
 //! Labels, such as a chat's title, a routine's name or a tool call's
 //! detail, and the characters that can make one read as other than it is;
-//! and links that open the host they show.
+//! links that open the host they show; and names made clear of those taken.
 
 /// `text` as a label of at most `max` characters: on one line, each run of
 /// white space one space, without control characters or those that
@@ -82,9 +82,70 @@ pub fn reorders(c: char) -> bool {
     matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
 }
 
+/// `name`, or with the first number from 2 that makes it clear of
+/// `taken`, as "Alby Hub 2".
+pub fn free_name(name: &str, taken: &[&str]) -> String {
+    if !taken.contains(&name) {
+        return name.to_owned();
+    }
+    (2..)
+        .map(|n| format!("{name} {n}"))
+        .find(|numbered| !taken.contains(&numbered.as_str()))
+        .expect("Some number is free")
+}
+
+/// A file's `name` made clear of `taken` as [`free_name`] makes a name, the
+/// number before its extension, as "plan 2.md".
+pub fn free_file_name(name: &str, taken: &[&str]) -> String {
+    let (stem, extension) = match name.rfind('.') {
+        Some(dot) if dot > 0 => name.split_at(dot),
+        _ => (name, ""),
+    };
+    let stems = taken.iter().filter_map(|t| t.strip_suffix(extension));
+    let stems = stems.collect::<Vec<_>>();
+    free_name(stem, &stems) + extension
+}
+
+/// The id of the `n`th item named `name` in a freedesktop.org Trash, from
+/// 1, numbered as GLib numbers one, before its first `.`: "plan.md",
+/// "plan.2.md", "notes.2".
+pub fn trash_id(name: &str, n: usize) -> String {
+    match (n, name.find('.')) {
+        (1, _) => name.to_owned(),
+        (n, Some(dot)) => {
+            let (stem, rest) = name.split_at(dot);
+            format!("{stem}.{n}{rest}")
+        }
+        (n, None) => format!("{name}.{n}"),
+    }
+}
+
 #[cfg(test)]
 mod test {
     use super::*;
+
+    #[test]
+    fn trash_ids() {
+        assert_eq!(trash_id("plan.md", 1), "plan.md");
+        assert_eq!(trash_id("plan.md", 2), "plan.2.md");
+        assert_eq!(trash_id("a.tar.gz", 3), "a.3.tar.gz");
+        assert_eq!(trash_id("notes", 2), "notes.2");
+        assert_eq!(trash_id(".env", 2), ".2.env");
+    }
+
+    #[test]
+    fn free_names() {
+        assert_eq!(free_name("Alby Hub", &["Lexe"]), "Alby Hub");
+        let taken = ["Alby Hub", "Alby Hub 2"];
+        assert_eq!(free_name("Alby Hub", &taken), "Alby Hub 3");
+
+        let taken = ["plan.md", "plan 2.md", "plan 3", ".env"];
+        assert_eq!(free_file_name("plan.md", &taken), "plan 3.md");
+        assert_eq!(free_file_name("plan", &taken), "plan");
+        assert_eq!(free_file_name(".env", &taken), ".env 2");
+        assert_eq!(free_file_name("notes", &["notes"]), "notes 2");
+        assert_eq!(free_file_name("a.tar.gz", &["a.tar.gz"]), "a.tar 2.gz");
+    }
 
     #[test]
     fn labels() {

@@ -1134,9 +1134,11 @@ HomeView _withFiles(
   state: const OnlineHomeState(computer: ComputerView.ready),
   files: HomeFilesView(
     changesFiles: changes,
+    hasTrash: false,
     folder: FolderView(
       path: "",
       state: ListedFolderState(entries: entries, more: false, readOnly: false),
+      trashes: false,
     ),
     file: file == null
         ? null

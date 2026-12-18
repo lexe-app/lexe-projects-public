@@ -575,6 +575,7 @@ impl FakeLexebot {
             disk: None,
             changes_files: false,
             watches_files: false,
+            has_trash: false,
             enclaves: None,
         }]
     }

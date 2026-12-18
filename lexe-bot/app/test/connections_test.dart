@@ -111,7 +111,7 @@ HomeView cloud(
     state: home.state,
     connections: connections,
     connect: connect,
-    files: const HomeFilesView(changesFiles: false),
+    files: const HomeFilesView(changesFiles: false, hasTrash: false),
     memory: const MemoryView(text: "", maxLen: 8000),
     secrets: const HomeSecretsView(kept: []),
   );

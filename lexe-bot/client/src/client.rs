@@ -45,7 +45,7 @@ use crate::{
     account::{AccountState, Asking, Changed, Paying, Purchase},
     copies::CopyJob,
     desktop_view::{DesktopAnswer, DesktopHost, DesktopStream, DesktopView},
-    files::{Call, FileRangeView, FileWrittenView},
+    files::{Call, FileRangeView, FileWrittenView, TrashEntryView},
     intent::{ConnectHow, Intent, Secret},
     keys::Keys,
     live_view::LiveView,
@@ -678,6 +678,59 @@ impl Client {
         };
         self.call_files(|state, answer| {
             state.call_files(&home, message, Call::Change(answer))
+        })
+        .await
+    }
+
+    /// Moves the file or folder at `path` on `home` to its Trash, from which
+    /// `restore_trash` puts it back: on a home whose `files.has_trash`, what
+    /// is in a folder whose `trashes`. Gives its entry there.
+    pub async fn trash_file(
+        &self,
+        home: String,
+        path: String,
+    ) -> Result<TrashEntryView, ErrorView> {
+        let message = |request| ToHome::TrashFile { request, path };
+        self.call_files(|state, answer| {
+            state.call_trash(&home, message, Call::Trash(answer))
+        })
+        .await
+    }
+
+    /// Puts entry `id` of `home`'s Trash back where it was: in its old
+    /// folder, made again if gone, and under a new name if its own is taken
+    /// there. Gives where it went, as `list_files` takes it.
+    pub async fn restore_trash(
+        &self,
+        home: String,
+        id: String,
+    ) -> Result<String, ErrorView> {
+        let message = |request| ToHome::RestoreTrash { request, id };
+        self.call_files(|state, answer| {
+            state.call_trash(&home, message, Call::Restore(answer))
+        })
+        .await
+    }
+
+    /// Deletes entry `id` of `home`'s Trash for good.
+    pub async fn delete_trash(
+        &self,
+        home: String,
+        id: String,
+    ) -> Result<(), ErrorView> {
+        let id = Some(id);
+        let message = |request| ToHome::DeleteTrash { request, id };
+        self.call_files(|state, answer| {
+            state.call_trash(&home, message, Call::Change(answer))
+        })
+        .await
+    }
+
+    /// Deletes all that is in `home`'s Trash for good.
+    pub async fn empty_trash(&self, home: String) -> Result<(), ErrorView> {
+        let message = |request| ToHome::DeleteTrash { request, id: None };
+        self.call_files(|state, answer| {
+            state.call_trash(&home, message, Call::Change(answer))
         })
         .await
     }
@@ -2020,6 +2073,10 @@ impl Account {
             }
             Intent::CloseFile { home } => {
                 state.close_file(state.known_home(&home)?);
+                return Ok(Vec::new());
+            }
+            Intent::ListTrash { home } => {
+                state.list_trash(state.known_home(&home)?);
                 return Ok(Vec::new());
             }
             Intent::PutSecret {

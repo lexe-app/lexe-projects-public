@@ -70,8 +70,9 @@ struct HubState {
     /// The computer's disk, as last measured.
     disk: Option<DiskUse>,
     sandbox: Option<SandboxState>,
-    /// The home watches files for its clients.
-    watches_files: bool,
+    /// The home is a cloud home, which watches files for its clients and
+    /// keeps a Trash.
+    cloud: bool,
     /// What the home's checkers last verified.
     enclaves: Enclaves,
     /// Why the log is unavailable now, which every run's error says.
@@ -140,7 +141,7 @@ impl Hub {
         computer: ComputerState,
         enclaves: Enclaves,
         sandbox: Option<SandboxState>,
-        watches_files: bool,
+        cloud: bool,
     ) -> Self {
         let state = HubState {
             clients: BTreeMap::new(),
@@ -149,7 +150,7 @@ impl Hub {
             computer,
             disk: None,
             sandbox,
-            watches_files,
+            cloud,
             enclaves,
             log: None,
             halted: None,
@@ -498,7 +499,8 @@ impl HubState {
             halted: self.halted.clone(),
             disk: self.disk,
             changes_files: true,
-            watches_files: self.watches_files,
+            watches_files: self.cloud,
+            has_trash: self.cloud,
             enclaves: Some(self.enclaves.clone()),
         }
     }
@@ -633,6 +635,7 @@ mod test {
             disk: None,
             changes_files: true,
             watches_files: false,
+            has_trash: false,
             enclaves: Some(DIRECT),
         };
         let connections = ToClient::Connections {

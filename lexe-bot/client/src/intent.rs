@@ -492,6 +492,11 @@ pub enum Intent {
     CloseFile {
         home: String,
     },
+    /// Lists `home`'s Trash, which its `files.trash` then shows, as
+    /// `list_files` lists a folder.
+    ListTrash {
+        home: String,
+    },
 
     // --- Secrets --- //
     /// Asks cloud home `home` to keep secret `name` with `value`, for

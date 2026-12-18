@@ -1245,10 +1245,11 @@ impl AccountState {
                 disk,
                 changes_files,
                 watches_files,
+                has_trash,
                 // The session keeps a cloud home's, for Settings.
                 enclaves: _,
             } => {
-                self.files_status(home, changes_files);
+                self.files_status(home, changes_files, has_trash);
                 self.watch_status(home, watches_files);
                 match sandbox {
                     Some(sandbox) => self.sandboxes.insert(home, sandbox),
@@ -1409,6 +1410,12 @@ impl AccountState {
                 self.file_written(home, request, outcome),
             ToClient::FileChanged { request, outcome } =>
                 self.file_changed(home, request, outcome),
+            ToClient::FileTrashed { request, outcome } =>
+                self.file_trashed(home, request, outcome),
+            ToClient::TrashListed { request, outcome } =>
+                self.trash_listed(home, request, outcome),
+            ToClient::TrashRestored { request, outcome } =>
+                self.trash_restored(home, request, outcome),
             ToClient::FileDiffers { path, change } =>
                 self.file_differs(home, &path, change, now),
             // Its next status says what it is.

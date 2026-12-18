@@ -1,6 +1,7 @@
 //! The files on the home's computer, which a client browses and changes in
 //! its session: listed, read, uploaded, made, renamed and removed live
-//! through the computer, and never written to the log.
+//! through the computer, and never written to the log. On the cloud home,
+//! a client may move what is in the home folder to the [`trash`] instead.
 //!
 //! On the cloud home, a client reaches what the agent's tools reach. A
 //! machine home's agent reaches much of the user's machine, but a client
@@ -39,6 +40,7 @@ use crate::{
     start::Place,
 };
 
+pub(crate) mod trash;
 pub(crate) mod watch;
 
 /// How long a request waits for the computer to be ready, as a tool call
@@ -808,6 +810,11 @@ enum Act {
     MakeFolder,
     Rename,
     Remove,
+    Trash,
+    ListTrash,
+    Restore,
+    Delete,
+    Empty,
 }
 
 impl Act {
@@ -822,6 +829,11 @@ impl Act {
             Self::MakeFolder => ("folder", "make this folder"),
             Self::Rename => ("file or folder", "rename this"),
             Self::Remove => ("file or folder", "remove this"),
+            Self::Trash => ("file or folder", "move this to the Trash"),
+            Self::ListTrash => ("folder", "list the Trash"),
+            Self::Restore => ("file or folder", "put this back"),
+            Self::Delete => ("file or folder", "delete this"),
+            Self::Empty => ("file or folder", "empty the Trash"),
         };
         match error {
             ComputerError::Unavailable =>
@@ -830,7 +842,7 @@ impl Act {
             ComputerError::PermissionDenied(_)
             | ComputerError::Unshared(_)
             | ComputerError::ReadOnly(_) => match self {
-                Self::List | Self::Read => format!(
+                Self::List | Self::Read | Self::ListTrash => format!(
                     "The computer doesn't let lexe.bot open this {what}."
                 ),
                 _ =>

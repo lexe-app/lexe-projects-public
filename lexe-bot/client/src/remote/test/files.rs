@@ -6,11 +6,15 @@ use std::collections::BTreeSet;
 
 use lexe_bot_core::session::{
     FileChangedOutcome, FileEntry, FileKind, FileOutcome, FileRangeOutcome,
-    FileWrittenOutcome, FilesOutcome, MAX_FILE_CHUNK_LEN, MAX_FILE_LEN,
+    FileTrashedOutcome, FileWrittenOutcome, FilesOutcome, MAX_FILE_CHUNK_LEN,
+    MAX_FILE_LEN, TrashEntry, TrashListedOutcome, TrashRestoredOutcome,
 };
 
 use super::*;
-use crate::files::{FileEntryView, FileState, FolderState, FolderView};
+use crate::files::{
+    FileEntryView, FileState, FolderState, FolderView, TrashEntryView,
+    TrashState,
+};
 
 /// What `home`'s folder and file show.
 fn shown(w: &Watch, home: HomeId) -> (Option<FolderState>, Option<FileState>) {
@@ -189,6 +193,7 @@ async fn shows_the_shared_folder_that_holds_a_folder() {
             share: loading.map(str::to_owned),
             state: FolderState::Loading,
             copy: None,
+            trashes: false,
         };
         watch
             .until(path, |w| folder(w).as_ref() == Some(&loading))
@@ -231,6 +236,7 @@ async fn shows_the_shared_folder_that_holds_a_folder() {
             share,
             state,
             copy: None,
+            trashes: false,
         };
         (outcome, after)
     };
@@ -256,6 +262,7 @@ async fn shows_the_shared_folder_that_holds_a_folder() {
             why: why.to_owned(),
         },
         copy: None,
+        trashes: false,
     };
     step("~/code/lib", Some("~/code/lib"), outcome, after).await;
 
@@ -282,6 +289,11 @@ pub(super) struct Disk {
     room: Option<u64>,
     /// Answers nothing.
     silent: bool,
+    /// What is in its Trash, each file's entry with its bytes, oldest
+    /// first.
+    trash: Vec<(TrashEntry, Vec<u8>)>,
+    /// Its home has no Trash, as its status says.
+    no_trash: bool,
 }
 
 impl Disk {
@@ -432,6 +444,61 @@ impl Disk {
                     outcome: changed(result),
                 }
             }
+            ToHome::TrashFile { request, path } => {
+                let outcome = match self.files.remove(&path) {
+                    Some(data) => {
+                        let (from, name) = path.rsplit_once('/').unwrap();
+                        let entry = TrashEntry {
+                            id: name.to_owned(),
+                            name: name.to_owned(),
+                            from: from.to_owned(),
+                            deleted: 1_700_000_000,
+                            folder: false,
+                        };
+                        self.trash.push((entry.clone(), data));
+                        FileTrashedOutcome::Done { entry }
+                    }
+                    None => FileTrashedOutcome::Failed {
+                        why: failed("No such file or folder."),
+                    },
+                };
+                ToClient::FileTrashed { request, outcome }
+            }
+            ToHome::ListTrash { request } => {
+                let entries = self.trash.iter().rev();
+                let entries = entries.map(|(entry, _)| entry.clone());
+                let outcome = TrashListedOutcome::Listed {
+                    entries: entries.collect(),
+                };
+                ToClient::TrashListed { request, outcome }
+            }
+            ToHome::RestoreTrash { request, id } => {
+                let at = self.trash.iter().position(|(e, _)| e.id == id);
+                let outcome = match at.map(|at| self.trash.remove(at)) {
+                    Some((entry, data)) => {
+                        let path = format!("{}/{}", entry.from, entry.name);
+                        self.files.insert(path.clone(), data);
+                        TrashRestoredOutcome::Done { path }
+                    }
+                    None => TrashRestoredOutcome::Failed {
+                        why: failed("This isn't in the Trash."),
+                    },
+                };
+                ToClient::TrashRestored { request, outcome }
+            }
+            ToHome::DeleteTrash { request, id } => {
+                let before = self.trash.len();
+                self.trash
+                    .retain(|(e, _)| id.as_ref().is_some_and(|id| *id != e.id));
+                let result = match (id, self.trash.len() < before) {
+                    (Some(_), false) => Err(failed("This isn't in the Trash.")),
+                    _ => Ok(()),
+                };
+                ToClient::FileChanged {
+                    request,
+                    outcome: changed(result),
+                }
+            }
             _ => return None,
         };
         Some(answer)
@@ -484,6 +551,7 @@ pub(super) async fn serving(
         disk: None,
         changes_files: takes_calls,
         watches_files: takes_calls,
+        has_trash: takes_calls && !disk.lock().unwrap().no_trash,
         enclaves: None,
     };
     lexebot_greets(platform, client, cloud, vec![status]);
@@ -657,6 +725,97 @@ async fn makes_renames_and_removes() {
     client.remove_file(home, notes, true).await.unwrap();
     let disk = disk.lock().unwrap();
     assert!(disk.files.is_empty() && disk.folders.is_empty());
+}
+
+/// A file goes to the Trash and back, and is deleted from it for good, one
+/// or all, each as the home says; the Trash lists newest first, and what is
+/// in the home folder alone goes there. A home whose status doesn't say it
+/// has a Trash is asked none of this.
+#[tokio::test]
+async fn moves_files_to_the_trash_and_back() {
+    let (client, platform, mut watch) = signed_up().await;
+    let disk = Arc::new(Mutex::new(Disk::default()));
+    for path in ["notes/plan.md", "notes/old.md"] {
+        disk.lock().unwrap().files.insert(path.to_owned(), bytes(3));
+    }
+    let home = serving(&platform, &client, &mut watch, true, &disk).await;
+    let cloud = home.parse::<HomeId>().unwrap();
+    let path = |path: &str| path.to_owned();
+    let files = |w: &Watch| {
+        let home = w.homes.iter().find(|h| h.id == cloud.to_string());
+        home.unwrap().files.clone()
+    };
+    assert!(files(&watch).has_trash);
+
+    // The home folder trashes; elsewhere doesn't.
+    for (folder, trashes) in [("notes", true), ("", true), ("/tmp", false)] {
+        let (home, path) = (home.clone(), path(folder));
+        client.dispatch(Intent::ListFiles { home, path });
+        let shown = |w: &Watch| {
+            let folder = files(w).folder.filter(|f| f.path == folder);
+            folder.is_some_and(|f| !matches!(f.state, FolderState::Loading))
+        };
+        watch.until(folder, shown).await;
+        assert_eq!(files(&watch).folder.unwrap().trashes, trashes, "{folder}");
+    }
+
+    let entry = |name: &str| TrashEntryView {
+        id: name.to_owned(),
+        name: name.to_owned(),
+        from: "notes".to_owned(),
+        deleted_at: 1_700_000_000_000,
+        folder: false,
+    };
+    let trashed = client.trash_file(home.clone(), path("notes/plan.md"));
+    assert_eq!(trashed.await.unwrap(), entry("plan.md"));
+    let trashed = client.trash_file(home.clone(), path("notes/plan.md"));
+    assert_eq!(
+        trashed.await.unwrap_err().message,
+        "No such file or folder."
+    );
+    client
+        .trash_file(home.clone(), path("notes/old.md"))
+        .await
+        .unwrap();
+    client.dispatch(Intent::ListTrash { home: home.clone() });
+    let listed = TrashState::Listed {
+        entries: vec![entry("old.md"), entry("plan.md")],
+    };
+    watch
+        .until("the trash", |w| files(w).trash.as_ref() == Some(&listed))
+        .await;
+
+    let back = client.restore_trash(home.clone(), path("plan.md")).await;
+    assert_eq!(back.unwrap(), "notes/plan.md");
+    let back = client.restore_trash(home.clone(), path("plan.md")).await;
+    assert_eq!(back.unwrap_err().message, "This isn't in the Trash.");
+    assert!(disk.lock().unwrap().files.contains_key("notes/plan.md"));
+    client
+        .trash_file(home.clone(), path("notes/plan.md"))
+        .await
+        .unwrap();
+    client
+        .delete_trash(home.clone(), path("old.md"))
+        .await
+        .unwrap();
+    assert_eq!(disk.lock().unwrap().trash.len(), 1);
+    client.empty_trash(home.clone()).await.unwrap();
+    assert!(disk.lock().unwrap().trash.is_empty());
+
+    // Its session ends, and with it what its status said of a Trash, which
+    // the next status doesn't say it has.
+    platform.servers().lexebots.remove(&cloud);
+    watch.until("away", |w| !online(cloud)(w)).await;
+    watch.until("no Trash", |w| !files(w).has_trash).await;
+    disk.lock().unwrap().no_trash = true;
+    serving(&platform, &client, &mut watch, true, &disk).await;
+    assert!(!files(&watch).has_trash);
+    let received = platform.servers().lexebots[&cloud].received.clone();
+    received.lock().unwrap().clear();
+    let trashed = client.trash_file(home, path("notes/plan.md"));
+    let no_trash = "This computer has no Trash.";
+    assert_eq!(trashed.await.unwrap_err().message, no_trash);
+    assert!(received.lock().unwrap().is_empty());
 }
 
 /// A call fails at once to a home out of reach, and to one whose status

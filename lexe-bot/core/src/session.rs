@@ -76,6 +76,9 @@ pub const MAX_WATCHED_FILES: usize = 1000;
 /// The largest file that a client keeps a copy of, and thus the most that a
 /// home reads of one it watches.
 pub const MAX_COPY_LEN: u64 = 32 * 1024 * 1024;
+/// How many days what is in a cloud home's Trash stays before the home
+/// deletes it for good, as it starts.
+pub const TRASH_DAYS: u64 = 30;
 
 // --- Messages --- //
 
@@ -202,6 +205,25 @@ pub enum ToHome {
         path: String,
         recursive: bool,
     },
+    /// Move the file or folder at `path`, resolved as for `list_files`, to
+    /// the Trash, which the computer's file manager shares: only what is in
+    /// the home folder, and only on a home whose status says `has_trash`.
+    /// The answer, `file_trashed`, echoes `request`.
+    TrashFile { request: u64, path: String },
+    /// List what is in the Trash. The answer, `trash_listed`, echoes
+    /// `request`.
+    ListTrash { request: u64 },
+    /// Put the Trash's entry `id` back where it was: in its old folder,
+    /// made again if gone, under a new name if its own is taken. The answer,
+    /// `trash_restored`, echoes `request`.
+    RestoreTrash { request: u64, id: String },
+    /// Delete the Trash's entry `id` for good, or with no `id`, all that is
+    /// in the Trash. The answer, `file_changed`, echoes `request`.
+    DeleteTrash {
+        request: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+    },
     /// Take the server's log as it is now: the halted home forgets what it
     /// read, a machine home's replica or a cloud home's mark, and starts
     /// again, reading the log anew. Its sessions close as it stops, and the
@@ -316,6 +338,11 @@ pub enum ToClient {
         // compat: Absent from a home older than these, which ignores them.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         watches_files: bool,
+        /// The home takes `trash_file`, `list_trash`, `restore_trash` and
+        /// `delete_trash`. Only a cloud home does. Absent when false.
+        // compat: Absent from a home older than these, which ignores them.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        has_trash: bool,
         /// What the home's checkers last verified of the enclaves it calls.
         /// `None` if it isn't [`Enclaves`], so that the status still reads.
         // compat: Absent from a home older than the field.
@@ -383,11 +410,29 @@ pub enum ToClient {
         request: u64,
         outcome: FileWrittenOutcome,
     },
-    /// The answer to `make_folder`, `rename_file` or `remove_file`
-    /// `request`, to the client that asked alone.
+    /// The answer to `make_folder`, `rename_file`, `remove_file` or
+    /// `delete_trash` `request`, to the client that asked alone.
     FileChanged {
         request: u64,
         outcome: FileChangedOutcome,
+    },
+    /// The answer to `trash_file` `request`, to the client that asked
+    /// alone.
+    FileTrashed {
+        request: u64,
+        outcome: FileTrashedOutcome,
+    },
+    /// The answer to `list_trash` `request`, to the client that asked
+    /// alone.
+    TrashListed {
+        request: u64,
+        outcome: TrashListedOutcome,
+    },
+    /// The answer to `restore_trash` `request`, to the client that asked
+    /// alone.
+    TrashRestored {
+        request: u64,
+        outcome: TrashRestoredOutcome,
     },
     /// The file at `path`, as a `watch_files` names it, differs from the
     /// copy whose hash that gave, then from what was last reported. Sent
@@ -683,8 +728,8 @@ pub enum FileWrittenOutcome {
     Unknown,
 }
 
-/// What came of a `make_folder`, `rename_file` or `remove_file`, tagged by
-/// its `kind`.
+/// What came of a `make_folder`, `rename_file`, `remove_file` or
+/// `delete_trash`, tagged by its `kind`.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum FileChangedOutcome {
@@ -696,6 +741,62 @@ pub enum FileChangedOutcome {
     /// An outcome this version doesn't know.
     #[serde(other)]
     Unknown,
+}
+
+/// What came of a `trash_file`, tagged by its `kind`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum FileTrashedOutcome {
+    /// It is in the Trash as `entry`, which `restore_trash` puts back.
+    Done { entry: TrashEntry },
+    /// As `why` says, for the user. Nothing moved.
+    Failed { why: String },
+    /// An outcome this version doesn't know.
+    #[serde(other)]
+    Unknown,
+}
+
+/// What came of a `list_trash`, tagged by its `kind`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TrashListedOutcome {
+    /// What is in the Trash, newest first, at most [`MAX_FILE_ENTRIES`].
+    Listed { entries: Vec<TrashEntry> },
+    /// As `why` says, for the user.
+    Failed { why: String },
+    /// An outcome this version doesn't know.
+    #[serde(other)]
+    Unknown,
+}
+
+/// What came of a `restore_trash`, tagged by its `kind`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TrashRestoredOutcome {
+    /// It is back at `path`, in the form `list_files` takes: where it was,
+    /// or under a new name if its own was taken.
+    Done { path: String },
+    /// As `why` says, for the user. It stays in the Trash.
+    Failed { why: String },
+    /// An outcome this version doesn't know.
+    #[serde(other)]
+    Unknown,
+}
+
+/// A file or folder in the Trash.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct TrashEntry {
+    /// Its name in the Trash, which `restore_trash` and `delete_trash`
+    /// take: its own, or that with a number if the Trash held one of that
+    /// name.
+    pub id: String,
+    /// Its own name, which it had where it was.
+    pub name: String,
+    /// The folder it was in, in the form `list_files` takes.
+    pub from: String,
+    /// When it was moved to the Trash, in unix seconds.
+    pub deleted: u64,
+    pub folder: bool,
 }
 
 /// A file that a client has a copy of, for the home to watch.
@@ -1103,6 +1204,10 @@ impl ClientSession {
             | ToHome::MakeFolder { .. }
             | ToHome::RenameFile { .. }
             | ToHome::RemoveFile { .. }
+            | ToHome::TrashFile { .. }
+            | ToHome::ListTrash { .. }
+            | ToHome::RestoreTrash { .. }
+            | ToHome::DeleteTrash { .. }
             | ToHome::PutSecret { .. }
             | ToHome::DeleteSecret { .. }
             | ToHome::StartOver
@@ -2126,11 +2231,33 @@ mod test {
             }),
             changes_files: true,
             watches_files: true,
+            has_trash: true,
             enclaves: Some(Enclaves {
                 models: EnclaveCheck::Checking,
                 search: Some(EnclaveCheck::Failed),
             }),
         }
+    }
+
+    /// A file in the Trash, which another of its name was in first.
+    fn trash_entry() -> TrashEntry {
+        TrashEntry {
+            id: "old plan.2.md".to_owned(),
+            name: "old plan.md".to_owned(),
+            from: "notes".to_owned(),
+            deleted: 1_795_000_000,
+            folder: false,
+        }
+    }
+
+    fn trash_entry_json() -> serde_json::Value {
+        json!({
+            "id": "old plan.2.md",
+            "name": "old plan.md",
+            "from": "notes",
+            "deleted": 1_795_000_000,
+            "folder": false,
+        })
     }
 
     /// A person's input of each kind, as the JSON snapshot pins it.
@@ -2780,6 +2907,7 @@ mod test {
                     disk: None,
                     changes_files: false,
                     watches_files: false,
+                    has_trash: false,
                     enclaves: None,
                 }),
                 ClientEvent::Message(ToClient::Delta {
@@ -2845,6 +2973,7 @@ mod test {
             disk: None,
             changes_files: false,
             watches_files: false,
+            has_trash: false,
             enclaves: None,
         };
         assert_eq!(serde_json::from_value::<ToClient>(older).unwrap(), status);
@@ -3161,6 +3290,50 @@ mod test {
                     "recursive": true,
                 }),
             ),
+            (
+                ToHome::TrashFile {
+                    request: 20,
+                    path: "notes/old plan.md".to_owned(),
+                },
+                json!({
+                    "kind": "trash_file",
+                    "request": 20,
+                    "path": "notes/old plan.md",
+                }),
+            ),
+            (
+                ToHome::ListTrash { request: 21 },
+                json!({ "kind": "list_trash", "request": 21 }),
+            ),
+            (
+                ToHome::RestoreTrash {
+                    request: 22,
+                    id: "old plan.2.md".to_owned(),
+                },
+                json!({
+                    "kind": "restore_trash",
+                    "request": 22,
+                    "id": "old plan.2.md",
+                }),
+            ),
+            (
+                ToHome::DeleteTrash {
+                    request: 23,
+                    id: Some("old plan.2.md".to_owned()),
+                },
+                json!({
+                    "kind": "delete_trash",
+                    "request": 23,
+                    "id": "old plan.2.md",
+                }),
+            ),
+            (
+                ToHome::DeleteTrash {
+                    request: 24,
+                    id: None,
+                },
+                json!({ "kind": "delete_trash", "request": 24 }),
+            ),
             (ToHome::StartOver, json!({ "kind": "start_over" })),
             (ToHome::Update, json!({ "kind": "update" })),
             (
@@ -3327,6 +3500,7 @@ mod test {
                     },
                     "changes_files": true,
                     "watches_files": true,
+                    "has_trash": true,
                     "enclaves": {
                         "models": { "state": "checking" },
                         "search": { "state": "failed" },
@@ -3344,6 +3518,7 @@ mod test {
                     disk: None,
                     changes_files: false,
                     watches_files: false,
+                    has_trash: false,
                     enclaves: None,
                 },
                 json!({
@@ -3368,6 +3543,7 @@ mod test {
                     disk: None,
                     changes_files: false,
                     watches_files: false,
+                    has_trash: false,
                     enclaves: None,
                 },
                 json!({
@@ -3745,6 +3921,96 @@ mod test {
                     "outcome": {
                         "kind": "failed",
                         "why": "Something is already there.",
+                    },
+                }),
+            ),
+            (
+                ToClient::FileTrashed {
+                    request: 20,
+                    outcome: FileTrashedOutcome::Done {
+                        entry: trash_entry(),
+                    },
+                },
+                json!({
+                    "kind": "file_trashed",
+                    "request": 20,
+                    "outcome": { "kind": "done", "entry": trash_entry_json() },
+                }),
+            ),
+            (
+                ToClient::FileTrashed {
+                    request: 20,
+                    outcome: FileTrashedOutcome::Failed {
+                        why: "No such file or folder.".to_owned(),
+                    },
+                },
+                json!({
+                    "kind": "file_trashed",
+                    "request": 20,
+                    "outcome": {
+                        "kind": "failed",
+                        "why": "No such file or folder.",
+                    },
+                }),
+            ),
+            (
+                ToClient::TrashListed {
+                    request: 21,
+                    outcome: TrashListedOutcome::Listed {
+                        entries: vec![trash_entry()],
+                    },
+                },
+                json!({
+                    "kind": "trash_listed",
+                    "request": 21,
+                    "outcome": {
+                        "kind": "listed",
+                        "entries": [trash_entry_json()],
+                    },
+                }),
+            ),
+            (
+                ToClient::TrashListed {
+                    request: 21,
+                    outcome: TrashListedOutcome::Failed {
+                        why: "The computer isn't running.".to_owned(),
+                    },
+                },
+                json!({
+                    "kind": "trash_listed",
+                    "request": 21,
+                    "outcome": {
+                        "kind": "failed",
+                        "why": "The computer isn't running.",
+                    },
+                }),
+            ),
+            (
+                ToClient::TrashRestored {
+                    request: 22,
+                    outcome: TrashRestoredOutcome::Done {
+                        path: "notes/old plan 2.md".to_owned(),
+                    },
+                },
+                json!({
+                    "kind": "trash_restored",
+                    "request": 22,
+                    "outcome": { "kind": "done", "path": "notes/old plan 2.md" },
+                }),
+            ),
+            (
+                ToClient::TrashRestored {
+                    request: 22,
+                    outcome: TrashRestoredOutcome::Failed {
+                        why: "It's no longer in the Trash.".to_owned(),
+                    },
+                },
+                json!({
+                    "kind": "trash_restored",
+                    "request": 22,
+                    "outcome": {
+                        "kind": "failed",
+                        "why": "It's no longer in the Trash.",
                     },
                 }),
             ),
