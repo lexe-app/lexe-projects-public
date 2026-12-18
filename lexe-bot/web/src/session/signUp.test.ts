@@ -52,11 +52,19 @@ describe("signing up with an email", () => {
         "at lexe.bot can read it, or recover what it encrypts.",
     );
     expect(lines()).toContain(
-      "You sign in with it, and get your receipts there. If you lose both " +
-        "your password and your recovery code, a link mailed to it can " +
-        "reset your account: you keep the number, plan and credits, and " +
-        "lose the chats and files. Anyone who can read that mailbox can do " +
-        "the same.",
+      "You sign in with it, and get your receipts there.",
+    );
+    // What a reset by email keeps waits behind its question.
+    const lose = target.querySelector("details")!;
+    expect(lose.open).toBe(false);
+    expect(lose.querySelector("summary")?.textContent).toBe(
+      "What if I lose my password?",
+    );
+    expect(lines()).toContain(
+      "Your recovery code, which you get next, lets you set a new one. If " +
+        "you lose both, a link mailed to this address can reset your " +
+        "account: you keep the number, plan and credits, and lose the chats " +
+        "and files. Anyone who can read that mailbox can do the same.",
     );
     expect(target.querySelector("label")?.textContent?.trim()).toBe("Email");
     expect(target.querySelector("button[type=submit]")?.textContent).toBe(

@@ -470,13 +470,18 @@ async function send() {
           <p class="error-text" id="{id}-email-note">{emailError}</p>
         {:else}
           <p class="hint" id="{id}-email-note">
-            You sign in with it, and get your receipts there. If you lose both
-            your password and your recovery code, a link mailed to it can
-            reset your account: you keep the number, plan and credits, and
-            lose the chats and files. Anyone who can read that mailbox can do
-            the same.
+            You sign in with it, and get your receipts there.
           </p>
         {/if}
+        <details class="hint lose">
+          <summary>What if I lose my password?</summary>
+          <p>
+            Your recovery code, which you get next, lets you set a new one. If
+            you lose both, a link mailed to this address can reset your
+            account: you keep the number, plan and credits, and lose the chats
+            and files. Anyone who can read that mailbox can do the same.
+          </p>
+        </details>
       </div>
     {:else if page === "sign_in"}
       <div class="field">
@@ -663,6 +668,15 @@ async function send() {
 
   .gone {
     color: var(--text-strong);
+  }
+
+  .lose summary {
+    width: fit-content;
+    cursor: pointer;
+  }
+
+  .lose p {
+    margin-top: var(--space-1);
   }
 
   .unfinished {
