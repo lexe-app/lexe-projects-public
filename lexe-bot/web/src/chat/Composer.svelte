@@ -221,9 +221,10 @@ $effect(() => {
       />
     </div>
     {#if stoppable && draft.empty && chat}
+      <!-- Muted while the run waits on the person. -->
       <button
         type="button"
-        class="icon stop"
+        class={["icon stop", chat.run === "waiting_approval" && "secondary"]}
         aria-label="Stop"
         title="Stop"
         onclick={() => dispatch({ kind: "stop", chat: chat.id })}
