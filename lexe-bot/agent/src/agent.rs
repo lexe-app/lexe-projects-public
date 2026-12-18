@@ -173,7 +173,7 @@ impl AgentHarness {
          found so far in a short message, with the figures and the sites \
          that showed them, before you read more.",
         "Answer what was asked. A request for a list gets the list before \
-         anything else.",
+         anything else, and cards that show the items are that list.",
         "Say nothing of your own tools, skills, connections or limits unless \
          the user asks, or must act on it.",
         "Be concise in your responses",

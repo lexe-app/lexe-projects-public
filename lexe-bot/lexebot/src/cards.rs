@@ -2,9 +2,13 @@
 //! its picture, which a [`Keeper`] keeps as it keeps `show_pictures`' own;
 //! and an order, by `show_order`, as it stood when the call was made. The
 //! core cleans each input ([`Products`], [`Order`]), and a client reads a
-//! call as the tool does.
+//! call as the tool does. A product shows once for each message of the
+//! user's.
 
-use std::sync::Arc;
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{Arc, Mutex},
+};
 
 use async_trait::async_trait;
 use lexe_bot_agent::{
@@ -12,7 +16,8 @@ use lexe_bot_agent::{
     tools::{Tool, ToolContext, ToolError},
 };
 use lexe_bot_core::{
-    log::{BlobRef, Gate, Mode},
+    ids::NodeId,
+    log::{BlobRef, Gate, Mode, RecordRef},
     order::Order,
     pictures::{NotShown, Shown},
     products::Products,
@@ -27,12 +32,15 @@ mod test;
 /// `show_products`, which keeps its pictures with `keeper`, and
 /// `show_order`.
 pub fn tools(keeper: Arc<Keeper>) -> [Arc<dyn Tool>; 2] {
-    [Arc::new(ShowProducts { keeper }), Arc::new(ShowOrder)]
+    [Arc::new(ShowProducts::new(keeper)), Arc::new(ShowOrder)]
 }
 
 /// Shows the user products, each a card with its picture.
 pub(crate) struct ShowProducts {
     keeper: Arc<Keeper>,
+    /// The links of the products shown in each chat, by its root node,
+    /// since the user's message kept with them.
+    shown: Mutex<HashMap<NodeId, (Option<RecordRef>, HashSet<String>)>>,
 }
 
 /// Shows the user an order: where it stands, and what it holds.
@@ -53,9 +61,73 @@ impl ShowProducts {
          showed is left out.",
         "A card shows what it holds, so your reply doesn't repeat it: after \
          products, say which you would take and why. Show a set of products \
-         once, in one show_products call. The user can't answer on a card; \
-         to ask, use ask_user.",
+         once, in one show_products call. The cards are the list the user \
+         asked for, with their pictures or without, so never list the same \
+         products again as text or a table. The user can't answer on a \
+         card; to ask, use ask_user.",
     ];
+
+    pub(crate) fn new(keeper: Arc<Keeper>) -> Self {
+        Self {
+            keeper,
+            shown: Mutex::default(),
+        }
+    }
+
+    /// Fails a call in `chat` that shows a product, by its link, that a
+    /// card there showed since the user's `message`, naming each such
+    /// product.
+    fn check_once(
+        &self,
+        chat: Option<NodeId>,
+        message: Option<RecordRef>,
+        products: &Products,
+    ) -> Result<(), ToolError> {
+        let Some(chat) = chat else {
+            return Ok(());
+        };
+        let shown = self.shown.lock().unwrap();
+        let Some((_, links)) =
+            shown.get(&chat).filter(|(made, _)| *made == message)
+        else {
+            return Ok(());
+        };
+        let again = products
+            .0
+            .iter()
+            .filter(|p| links.contains(&p.link))
+            .map(|p| format!("\"{}\"", p.name))
+            .collect::<Vec<_>>();
+        if again.is_empty() {
+            return Ok(());
+        }
+        let again = again.join(", ");
+        Err(ToolError::Failed(format!(
+            "Not shown: a card already shows {again} since the user's latest \
+             message, and they see it. Show only products no card has shown, \
+             and don't list these again in your message."
+        )))
+    }
+
+    /// Keeps the links of `products`, shown in `chat` after the user's
+    /// `message`, for [`Self::check_once`].
+    fn shown_once(
+        &self,
+        chat: Option<NodeId>,
+        message: Option<RecordRef>,
+        products: &Products,
+    ) {
+        let Some(chat) = chat else {
+            return;
+        };
+        let mut shown = self.shown.lock().unwrap();
+        let (made, links) = shown.entry(chat).or_default();
+        if *made != message {
+            *made = message;
+            links.clear();
+        }
+        links.extend(products.0.iter().map(|p| p.link.clone()));
+    }
 
     /// Shows `pictures`, each a product's place and its picture's address,
     /// as [`Keeper::show_all`] does on `computer` once it is ready. An
@@ -194,6 +266,8 @@ impl Tool for ShowProducts {
     ) -> Result<String, ToolError> {
         let products =
             Products::from_value(input).map_err(ToolError::Failed)?;
+        let (chat, message) = (cx.chat(), cx.message());
+        self.check_once(chat, message, &products)?;
         let pictures = products.0.iter().zip(1..).filter_map(|(p, n)| {
             let url = p.picture.as_deref()?;
             Some((n, url))
@@ -201,13 +275,19 @@ impl Tool for ShowProducts {
         let pictures = pictures.collect::<Vec<_>>();
 
         // Products without pictures fetch nothing, so need no computer.
-        let (shown, blobs) = match pictures.is_empty() {
+        let (mut shown, blobs) = match pictures.is_empty() {
             true => (Shown::default(), Vec::new()),
             false => self.show(cx.computer(), &pictures).await?,
         };
+        // A picture's failure reads as the card's, so say the card shows.
+        for not_shown in &mut shown.not_shown {
+            let why = &not_shown.why;
+            not_shown.why = format!("The card shows without it: {why}");
+        }
         for blob in blobs {
             cx.give(blob);
         }
+        self.shown_once(chat, message, &products);
         Ok(serde_json::to_string(&shown).expect("Serializes"))
     }
 }

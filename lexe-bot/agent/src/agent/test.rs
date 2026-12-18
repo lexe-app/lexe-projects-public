@@ -1901,7 +1901,7 @@ fn the_prompt_lists_the_tools_and_their_rules() {
          the links. The question itself is one or two short sentences. Ask \
          one question at a time.",
         "Answer what was asked. A request for a list gets the list before \
-         anything else.",
+         anything else, and cards that show the items are that list.",
         "Say nothing of your own tools, skills, connections or limits unless \
          the user asks, or must act on it.",
         "Give a price as the page shows it, with the site that showed it, \

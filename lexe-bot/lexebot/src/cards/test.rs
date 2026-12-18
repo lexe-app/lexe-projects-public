@@ -2,11 +2,16 @@
 //! [`MemoryComputer`] and the fake backend.
 
 use image::{ImageFormat, ImageReader};
-use lexe_bot_agent::{computer::ComputerError, test_utils::MemoryComputer};
+use lexe_bot_agent::{
+    computer::ComputerError,
+    test_utils::{MemoryComputer, RecordingSink},
+};
 use lexe_bot_core::{
+    ids::WriterId,
     log::{BlobRef, Part},
     session::ComputerState,
 };
+use lexe_byte_array::ByteArray;
 
 use super::*;
 use crate::pictures::test::{Answer, World, file, picture};
@@ -50,9 +55,7 @@ fn pictures_computer() -> MemoryComputer {
 async fn every_products_picture_is_stored() {
     let world = World::new().await;
     let computer = pictures_computer();
-    let tool = ShowProducts {
-        keeper: world.keeper.clone(),
-    };
+    let tool = ShowProducts::new(world.keeper.clone());
     let input = input(&[
         Some("https://cdn.example/1.png"),
         None,
@@ -86,9 +89,7 @@ async fn a_product_whose_picture_fails_shows_without_it() {
         true => Answer::ok("image/png", png.clone()),
         false => Answer::code(404),
     });
-    let tool = ShowProducts {
-        keeper: world.keeper.clone(),
-    };
+    let tool = ShowProducts::new(world.keeper.clone());
 
     let one_fails = input(&[
         Some("https://cdn.example/1.png"),
@@ -118,9 +119,7 @@ async fn a_product_whose_picture_fails_shows_without_it() {
 async fn products_without_pictures_need_no_computer() {
     let world = World::new().await;
     let computer = MemoryComputer::new(ComputerState::Absent);
-    let tool = ShowProducts {
-        keeper: world.keeper.clone(),
-    };
+    let tool = ShowProducts::new(world.keeper.clone());
     let input = input(&[None, None]);
 
     let (result, blobs) =
@@ -155,9 +154,7 @@ async fn products_show_when_the_computer_goes_away() {
 /// nothing is kept.
 async fn shows_without_pictures(computer: &MemoryComputer) {
     let world = World::new().await;
-    let tool = ShowProducts {
-        keeper: world.keeper.clone(),
-    };
+    let tool = ShowProducts::new(world.keeper.clone());
     let input = input(&[
         Some("https://cdn.example/1.png"),
         None,
@@ -167,7 +164,7 @@ async fn shows_without_pictures(computer: &MemoryComputer) {
     let (result, blobs) =
         World::run(&tool, computer, input.clone(), false).await;
     let said = result.unwrap();
-    let why = "the computer is unavailable";
+    let why = "The card shows without it: the computer is unavailable";
     let expected = json!({ "shown": [], "not_shown": [
         { "picture": 1, "why": why },
         { "picture": 3, "why": why },
@@ -178,15 +175,67 @@ async fn shows_without_pictures(computer: &MemoryComputer) {
     assert_eq!(world.fake.blob_puts(), 0);
 }
 
+/// Runs `tool` with `input` in chat `chat`, after the user's message `n`:
+/// its result, or why it failed.
+async fn run_in(
+    tool: &dyn Tool,
+    chat: u8,
+    n: u64,
+    input: Value,
+) -> Result<String, String> {
+    let computer = MemoryComputer::new(ComputerState::Ready);
+    let mut sink = RecordingSink::default();
+    let item = NodeId::from_array([1; 16]);
+    let message = RecordRef {
+        writer: WriterId::from_array([2; 16]),
+        n,
+    };
+    let mut cx = ToolContext::new(&computer, &mut sink, item)
+        .with_chat(Some(NodeId::from_array([chat; 16])))
+        .with_message(Some(message));
+    match tool.run(input, &mut cx).await {
+        Ok(said) => Ok(said),
+        Err(ToolError::Failed(why)) => Err(why),
+        Err(error) => panic!("{error}"),
+    }
+}
+
+/// A product shows once for each of the user's messages: a call that shows
+/// one already on a card since the message shows nothing and names it, and
+/// one of other products shows. After the next message, or in another
+/// chat, the same products show again.
+#[tokio::test]
+async fn a_product_shows_once_a_message() {
+    let world = World::new().await;
+    let tool = ShowProducts::new(world.keeper.clone());
+    let first = input(&[None, None]);
+    run_in(&tool, 1, 1, first.clone()).await.unwrap();
+
+    let why = run_in(&tool, 1, 1, input(&[None, None, None]))
+        .await
+        .unwrap_err();
+    let start = "Not shown: a card already shows \"Product 1\", \"Product \
+                 2\" since the user's latest message, and they see it.";
+    assert!(why.starts_with(start), "{why}");
+
+    let third = json!({ "products": [
+        { "name": "Product 3", "link": "https://shop.example/3" },
+    ] });
+    run_in(&tool, 1, 1, third.clone()).await.unwrap();
+    run_in(&tool, 1, 1, third).await.unwrap_err();
+
+    run_in(&tool, 2, 1, first.clone()).await.unwrap();
+    run_in(&tool, 1, 2, first.clone()).await.unwrap();
+    run_in(&tool, 1, 2, first).await.unwrap_err();
+}
+
 /// In a routine's run, which nobody attends, both tools show their cards as
 /// in a chat.
 #[tokio::test]
 async fn both_work_in_a_routines_run() {
     let world = World::new().await;
     let computer = pictures_computer();
-    let products = ShowProducts {
-        keeper: world.keeper.clone(),
-    };
+    let products = ShowProducts::new(world.keeper.clone());
     let input = input(&[Some("https://cdn.example/1.png")]);
     let (result, blobs) = World::run(&products, &computer, input, true).await;
     assert_eq!(result.unwrap(), r#"{"shown":[1]}"#);
@@ -222,9 +271,7 @@ async fn a_bad_input_fails_before_anything_runs() {
     };
     assert!(why.contains("unknown variant `returned`"), "{why}");
 
-    let tool = ShowProducts {
-        keeper: world.keeper.clone(),
-    };
+    let tool = ShowProducts::new(world.keeper.clone());
     let mut bad = input(&[Some("https://cdn.example/1.png")]);
     bad["products"][0]["link"] = json!("javascript:alert(1)");
     let (result, blobs) = World::run(&tool, &computer, bad, false).await;
@@ -238,8 +285,8 @@ async fn a_bad_input_fails_before_anything_runs() {
 /// The tools are declared: neither waits for approval in any mode or ends
 /// the turn, only `show_products` runs a program, and the model is told
 /// where a card's values come from, not to repeat them, to say which
-/// product it would take, to show a set of products once, and that the user
-/// can't answer on a card.
+/// product it would take, to show a set of products once and not list them
+/// again, and that the user can't answer on a card.
 #[tokio::test]
 async fn the_tools_are_declared() {
     let world = World::new().await;
@@ -261,6 +308,7 @@ async fn the_tools_are_declared() {
         "your reply doesn't repeat it",
         "say which you would take and why",
         "Show a set of products once, in one show_products call",
+        "never list the same products again as text or a table",
         "to ask, use ask_user",
     ] {
         assert!(guidelines.contains(words), "{words}");
