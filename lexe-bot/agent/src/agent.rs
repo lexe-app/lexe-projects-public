@@ -23,6 +23,12 @@
 //!   says so, and the model plans again.
 //! - A tool may limit its calls in one response ([`Tool::max_per_response`]).
 //!   Its calls after those don't run, and each gets a result that says so.
+//! - Once the calls since the model last told the user what it found number
+//!   `AgentHarness::CALLS_PER_REPORT`, or read `AgentHarness::PAGES_PER_REPORT`
+//!   web pages ([`Tool::pages_read`]), the model reads the last call's result
+//!   with a note that asks it to tell them, and the count starts again. The
+//!   model's text counts as telling only with a digit in it, as figures have. A
+//!   turn nobody attends is never asked.
 //! - Every node is cut, if it must be, to fit in a log record.
 //! - Before a model call, the path is compacted once the model's context
 //!   reaches its `compact_at` tokens, and once more if the model refuses the
@@ -118,6 +124,11 @@ impl AgentHarness {
     const MAX_UNATTENDED_RESPONSES: usize = 100;
     /// The most tool calls one response makes.
     pub const MAX_CALLS: usize = 64;
+    /// The tool calls after which the model is asked to tell the user what
+    /// it found, if it hasn't since.
+    const CALLS_PER_REPORT: usize = 8;
+    /// As [`Self::CALLS_PER_REPORT`], in web pages read.
+    const PAGES_PER_REPORT: usize = 3;
     /// The rules after the tools' own.
     const RULES: [&str; 17] = [
         "When asked what you are, say you are lexe.bot and what you can do \
@@ -1140,9 +1151,26 @@ impl Run<'_> {
         let entry = match ended {
             Ended::Halted => Some(Entry::halt()),
             Ended::EndsTurn => Some(Entry::end_turn()),
-            Ended::Ran | Ended::Failed => None,
+            Ended::Ran | Ended::Failed => self.report_due().then(Entry::report),
         };
         self.finish(item, payload, entry).await
+    }
+
+    /// Whether the result being stored asks the model to tell the user what
+    /// it found: the calls since it last did number
+    /// [`AgentHarness::CALLS_PER_REPORT`] or read
+    /// [`AgentHarness::PAGES_PER_REPORT`] pages.
+    fn report_due(&self) -> bool {
+        if self.unattended {
+            return false;
+        }
+        let pages = |name: &str, input: &Value| {
+            let tool = self.harness.tool(name);
+            tool.map_or(0, |tool| tool.pages_read(input))
+        };
+        let (calls, read) = history::unreported(&self.items, pages);
+        calls >= AgentHarness::CALLS_PER_REPORT
+            || read >= AgentHarness::PAGES_PER_REPORT
     }
 }
 

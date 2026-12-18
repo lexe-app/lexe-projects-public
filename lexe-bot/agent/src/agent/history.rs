@@ -35,6 +35,14 @@ use crate::{
 pub(super) const NOT_RUN: &str =
     "Not run, as a call before it in this response didn't complete.";
 
+/// Ends the model's copy of a result whose entry has [`Entry::report`].
+pub(super) const REPORT: &str = "[The user hasn't heard from you for a \
+                                 while. Begin your next response with a \
+                                 short message to them: what you have \
+                                 found or done so far, with the figures and \
+                                 the sites or files they came from. Then go \
+                                 on with your work in that same response.]";
+
 /// Leads a summary, which stands for the conversation before it.
 const SUMMARY_PREFIX: &str = "The conversation history before this point \
                               was compacted into the following \
@@ -76,6 +84,9 @@ pub(super) struct Entry {
     /// have run.
     #[serde(default, skip_serializing_if = "is_false")]
     pub ends_turn: bool,
+    /// On a result: the model reads it with [`REPORT`] after it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub report: bool,
     /// On a gated call: what its approval binds besides its input, as
     /// `Tool::bind` read it.
     #[serde(default, skip_serializing_if = "Value::is_null")]
@@ -194,6 +205,15 @@ impl Entry {
     pub(super) fn end_turn() -> Self {
         Self {
             ends_turn: true,
+            ..Self::default()
+        }
+    }
+
+    /// A result's entry, which asks the model to tell the user what it
+    /// found.
+    pub(super) fn report() -> Self {
+        Self {
+            report: true,
             ..Self::default()
         }
     }
@@ -368,6 +388,34 @@ pub(super) fn wrote_since(items: &[Item], len: usize) -> bool {
     after
         .iter()
         .any(|item| matches!(item.payload, Payload::User { .. }))
+}
+
+/// The tool calls, and the web pages they read by `pages`, since the last
+/// of: the user's message, the model's text with a digit in it, or a result
+/// that asked the model to tell the user what it found ([`Entry::report`]).
+pub(super) fn unreported(
+    items: &[Item],
+    pages: impl Fn(&str, &Value) -> usize,
+) -> (usize, usize) {
+    let reported = |item: &Item| match &item.payload {
+        Payload::User { .. } => true,
+        Payload::Assistant { text, .. } =>
+            text.contains(|c: char| c.is_ascii_digit()),
+        Payload::ToolResult { .. } =>
+            item.entry.as_ref().is_some_and(|entry| entry.report),
+        _ => false,
+    };
+    let start = items.iter().rposition(reported).map_or(0, |at| at + 1);
+    let calls = items[start..]
+        .iter()
+        .filter_map(|item| match &item.payload {
+            Payload::ToolCall { name, input, .. } => Some((name, input)),
+            _ => None,
+        });
+    calls.fold((0, 0), |(calls, read), (name, input)| {
+        let input = serde_json::from_str(input).unwrap_or(Value::Null);
+        (calls + 1, read + pages(name, &input))
+    })
 }
 
 /// The model's responses since the user's last message.
@@ -570,9 +618,11 @@ pub(super) fn messages(
             Payload::ToolResult { output, .. } =>
                 if let Some(response) = &mut response {
                     let text = output_text(output);
-                    response.result(match dropped {
-                        true => helpers::dropped(text.len()),
-                        false => text,
+                    let report = item.entry.as_ref().is_some_and(|e| e.report);
+                    response.result(match (dropped, report) {
+                        (true, _) => helpers::dropped(text.len()),
+                        (false, true) => format!("{text}\n\n{REPORT}"),
+                        (false, false) => text,
                     });
                 },
             _ => (),

@@ -507,6 +507,10 @@ impl Tool for BrowserOpen {
         true
     }
 
+    fn pages_read(&self, _: &Value) -> usize {
+        1
+    }
+
     async fn run(
         &self,
         input: Value,

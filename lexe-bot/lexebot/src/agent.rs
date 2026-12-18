@@ -475,6 +475,10 @@ impl Tool for AlwaysAsk {
         self.0.max_per_response()
     }
 
+    fn pages_read(&self, input: &Value) -> usize {
+        self.0.pages_read(input)
+    }
+
     async fn ready(&self) {
         self.0.ready().await
     }
@@ -988,7 +992,7 @@ mod test {
 
     /// Each machine tool that runs a program, found by running it, asks for
     /// approval in `auto` mode while the sandbox is off, and keeps its limit
-    /// on calls in one response.
+    /// on calls in one response and its count of pages read.
     #[tokio::test]
     async fn every_tool_that_runs_a_program_asks_outside_the_sandbox() {
         let temp = tempfile::tempdir().unwrap();
@@ -1001,13 +1005,16 @@ mod test {
         let read_page = Arc::new(ReadPage::default()) as Arc<dyn Tool>;
         let tools = tools::builtin().into_iter().chain([read_page]);
         let tools = tools.collect::<Vec<_>>();
-        let limits = |tools: &[Arc<dyn Tool>]| {
-            let limits = tools.iter().map(|tool| tool.max_per_response());
-            limits.collect::<Vec<_>>()
+        let kept = |tools: &[Arc<dyn Tool>]| {
+            let kept = tools.iter().map(|tool| {
+                let pages = tool.pages_read(&sample(&tool.schema()));
+                (tool.max_per_response(), pages)
+            });
+            kept.collect::<Vec<_>>()
         };
-        let unguarded = limits(&tools);
+        let unguarded = kept(&tools);
         let tools = machine_tools(temp.path(), &walls, tools);
-        assert_eq!(limits(&tools), unguarded);
+        assert_eq!(kept(&tools), unguarded);
         let mut running = Vec::new();
         for tool in tools {
             let input = sample(&tool.schema());

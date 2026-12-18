@@ -1493,6 +1493,123 @@ async fn a_response_makes_at_most_a_tools_most_calls() {
     assert_eq!(computer.execs().len(), 2);
 }
 
+/// A tool that reads a web page.
+struct Page;
+
+#[async_trait]
+impl Tool for Page {
+    fn name(&self) -> &str {
+        "page"
+    }
+
+    fn description(&self) -> &str {
+        "Reads a page"
+    }
+
+    fn schema(&self) -> Value {
+        json!({ "type": "object" })
+    }
+
+    fn gate(&self, _: Mode, _: &Value) -> Option<Gate> {
+        None
+    }
+
+    fn pages_read(&self, _: &Value) -> usize {
+        1
+    }
+
+    async fn run(
+        &self,
+        _: Value,
+        _: &mut ToolContext<'_>,
+    ) -> Result<String, ToolError> {
+        Ok("Read".to_owned())
+    }
+}
+
+/// Once the calls since the model last gave the user a figure read
+/// [`AgentHarness::PAGES_PER_REPORT`] pages, or number
+/// [`AgentHarness::CALLS_PER_REPORT`], the model reads the result of the
+/// call that reached it with a note that asks it to tell the user what it
+/// found, and the count starts again. The note is the model's alone: the
+/// result is stored without it, and a request rebuilt from the nodes has it
+/// again. A turn nobody attends gets none.
+#[tokio::test]
+async fn the_model_is_asked_to_tell_what_it_found_every_few_steps() {
+    let pages = [
+        ("p1", "page", "{}"),
+        ("p2", "page", "{}"),
+        ("p3", "page", "{}"),
+    ];
+    let echo = shell("echo hi");
+    let ids = (1..=7).map(|n| format!("c{n}")).collect::<Vec<_>>();
+    let commands = ids
+        .iter()
+        .map(|id| (id.as_str(), "shell", echo.as_str()))
+        .collect::<Vec<_>>();
+
+    for unattended in [false, true] {
+        let replies = [
+            Reply::calls("", &pages),
+            Reply::calls("Found 2 so far", &[("p4", "page", "{}")]),
+            Reply::calls("Reading on", &commands),
+            Reply::text("Done"),
+        ];
+        let endpoint = ScriptedEndpoint::start(replies).await;
+        let mut tools = tools::builtin();
+        tools.push(Arc::new(Page));
+        let harness = harness_with(&endpoint, tools, None);
+        let computer = computer();
+        let asked = asked("Find a flat");
+        let first = Turn {
+            unattended,
+            ..turn(&harness, asked.clone(), Mode::Auto)
+        };
+        let sink = RecordingSink::default();
+        let (end, sink, _) =
+            run(&harness, first, &computer, sink, nothing).await;
+        assert_eq!(end.unwrap(), TurnEnd::Done);
+
+        // Each result's text, and whether its call reached a count.
+        let reads = [("Read", false), ("Read", false), ("Read", true)];
+        let results = reads
+            .into_iter()
+            .chain([("Read", false)])
+            .chain(std::iter::repeat_n(("echo hi", false), 6))
+            .chain([("echo hi", true)]);
+        let expected = results
+            .map(|(text, reached)| match reached && !unattended {
+                true => format!("{text}\n\n{}", history::REPORT),
+                false => text.to_owned(),
+            })
+            .collect::<Vec<_>>();
+        let sent = messages(&endpoint, 3)
+            .into_iter()
+            .filter(|message| message["role"] == "tool")
+            .map(|message| message["content"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>();
+        assert_eq!(sent, expected, "{unattended}");
+
+        let noted = payloads(&sink).into_iter().any(|payload| {
+            matches!(&payload, Payload::ToolResult { output, .. }
+                if history::output_text(output).contains(history::REPORT))
+        });
+        assert!(!noted);
+
+        let rebuilt = turn(&harness, sink.path(&asked), Mode::Auto);
+        let request = harness.request(&rebuilt, &computer).await.unwrap();
+        let resent = request
+            .messages
+            .into_iter()
+            .filter_map(|message| match message {
+                Message::Tool { text, .. } => Some(text),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(resent, expected, "{unattended}");
+    }
+}
+
 #[tokio::test]
 async fn compact_summarizes_a_path() {
     let endpoint =
@@ -2352,10 +2469,10 @@ async fn a_looping_model_is_stopped_after_a_turns_most_responses() {
         let sent = messages(&endpoint, most + 1);
         let continued = format!("Continue{SENT}");
         let continued = json!({ "role": "user", "content": continued });
-        assert_eq!(
-            sent[sent.len() - 2..],
-            [tool_message("c1", "A"), continued]
-        );
+        assert_eq!(sent[sent.len() - 1], continued);
+        // The path's last result comes before it, with a note to tell the
+        // user what was found where the turn is attended.
+        assert_eq!(sent[sent.len() - 2]["tool_call_id"], "c1");
     }
 }
 

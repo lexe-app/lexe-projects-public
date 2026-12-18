@@ -1,9 +1,10 @@
 //! `shell`, held to the limits of `read_page` as far as a command's text
 //! shows. A command that sends a browser's User-Agent, or names a host that
-//! `read_page` leaves after a 429 Too Many Requests, isn't run. The checks
-//! read only the command, so a script it runs goes unchecked.
+//! `read_page` leaves after a 429 Too Many Requests, isn't run. Each address
+//! a command names counts as a page read. The checks read only the command,
+//! so a script it runs goes unchecked.
 
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc};
 
 use async_trait::async_trait;
 use lexe_bot_agent::{
@@ -122,6 +123,12 @@ impl Tool for GuardedShell {
 
     fn max_per_response(&self) -> Option<usize> {
         self.shell.max_per_response()
+    }
+
+    fn pages_read(&self, input: &Value) -> usize {
+        let command = input.get("command").and_then(Value::as_str);
+        let addresses = Self::addresses(command.unwrap_or_default());
+        addresses.collect::<BTreeSet<_>>().len()
     }
 
     async fn ready(&self) {

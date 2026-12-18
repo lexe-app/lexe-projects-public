@@ -340,6 +340,10 @@ impl Tool for ReadPage {
         Some(3)
     }
 
+    fn pages_read(&self, _: &Value) -> usize {
+        1
+    }
+
     async fn run(
         &self,
         input: Value,

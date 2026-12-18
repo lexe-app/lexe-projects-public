@@ -754,6 +754,25 @@ async fn the_shell_leaves_a_host_that_answered_read_page_429() {
     assert_eq!(computer.execs().len(), 1);
 }
 
+/// `shell` counts each address that a command names as a page read, once,
+/// though a loop may fetch it more often; `read_page` counts its page.
+#[test]
+fn the_shell_counts_the_addresses_a_command_names() {
+    let [read_page, shell] = web_tools();
+    let pages =
+        |command: &str| shell.pages_read(&json!({ "command": command }));
+    assert_eq!(pages("ls -la"), 0);
+    assert_eq!(
+        pages("curl https://a.example/jobs https://b.example/jobs"),
+        2
+    );
+    let twice = "curl -o x https://a.example/x && curl https://a.example/x";
+    assert_eq!(pages(twice), 1);
+    let looped = "for c in a b; do curl \"https://jobs.example/$c\"; done";
+    assert_eq!(pages(looped), 1);
+    assert_eq!(read_page.pages_read(&json!({ "url": URL })), 1);
+}
+
 /// `shell`, guarded, is the shell it guards to the model and in each mode,
 /// and refuses a command before anyone is asked to approve it.
 #[tokio::test]
