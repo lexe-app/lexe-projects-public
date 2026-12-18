@@ -14,12 +14,16 @@
 //!   turn requests wait for their own turn.
 //! - A turn at a gated call waits for an `approve` of it, which continues it,
 //!   or a `send`, which it takes after finishing the call as not approved,
-//!   whichever comes first. Any other `approve` is refused.
+//!   whichever comes first, and before any request that would move the head.
+//!   Any other `approve` is refused.
 //! - The home never writes a message under a call without a result. It hands
 //!   the message to the harness as a steer, which closes the call first.
 //! - `rename` and `set_model` are answered at once, even while a turn runs, as
-//!   is a request of a kind the home doesn't know, which it refuses; `set_head`
-//!   waits for the turn to end.
+//!   is a request of a kind the home doesn't know, which it refuses.
+//! - A request that moves the head, a `set_head`, an `edit` or a `regenerate`,
+//!   stops the open turn before it, as the user's stop does, and goes once the
+//!   turn ends. The first such request cuts the turn off: nothing written after
+//!   it reaches the turn, neither a steer nor an approval.
 //! - A message of more files than one may carry is refused at once too, so that
 //!   the home neither places its files nor names them to the model.
 //! - A user node keeps a time zone: for a message a person sends, the one the
@@ -106,6 +110,9 @@ pub enum Plan {
     /// Nothing to do until the log changes. `suspended` is the open turn's
     /// request, if it waits for an approval, which a stop ends.
     Wait { suspended: Option<RecordRef> },
+    /// End as stopped the open turn of this request, which waits for an
+    /// approval, for the move of the chat's head behind it.
+    Stop(RecordRef),
     /// Records that answer requests.
     Answer(Answers),
     /// Run the open turn, after its preparation.
@@ -140,6 +147,7 @@ impl Plan {
         match self {
             Self::Done => Vec::new(),
             Self::Wait { suspended } => suspended.iter().copied().collect(),
+            Self::Stop(opener) => vec![*opener],
             Self::Answer(answers) => answers.requests().collect(),
             Self::Turn(turn) => vec![turn.opener.re],
         }
@@ -346,9 +354,32 @@ pub fn plan(
             return plan;
         }
     }
-    Plan::Wait {
-        suspended: suspended.map(|opener| opener.re),
+    match suspended {
+        Some(opener) if head_move_behind(model, opener) =>
+            Plan::Stop(opener.re),
+        _ => Plan::Wait {
+            suspended: suspended.map(|opener| opener.re),
+        },
     }
+}
+
+/// Whether a request that moves the chat's head waits behind `opener`, the
+/// request of the chat's open turn. The turn stops for it, as at the user's
+/// stop, and the move goes once the turn ends.
+pub fn head_move_behind(model: &Model, opener: &PendingRequest) -> bool {
+    first_head_move(model, opener).is_some()
+}
+
+/// The sequence number of the first request that moves the chat's head
+/// behind `opener`, the request of the chat's open turn, if any: nothing
+/// written after it reaches the turn.
+fn first_head_move(model: &Model, opener: &PendingRequest) -> Option<u64> {
+    let moved = model.pending(&opener.home).find(|pending| {
+        pending.request.moves_head()
+            && pending.chat == opener.chat
+            && pending.seq > opener.seq
+    });
+    moved.map(|moved| moved.seq)
 }
 
 /// `tz`, a request's or the user's setting's time zone, if the home takes
@@ -379,13 +410,15 @@ pub fn change(
 
 /// Whether `chat`'s open turn can go on without the user: it waits at no
 /// gate, or what its gate waits for has come, an `approve` or a message
-/// that moves it on.
+/// that moves it on, or a move of the chat's head stops it.
 pub fn goes_on(model: &Model, chat: &ChatId) -> bool {
     let Some(opener) = model.open_turn(chat).next() else {
         return false;
     };
     let head = model.chat(chat).and_then(|chat| chat.head);
-    if helpers::awaited(model, head).is_none() {
+    if helpers::awaited(model, head).is_none()
+        || head_move_behind(model, opener)
+    {
         return true;
     }
     model.pending(&opener.home).any(|pending| {
@@ -492,7 +525,9 @@ fn turn(
 
     // A turn at a gated call goes on at whichever comes first: an approval
     // of the call, or a `send`, which the harness takes after finishing the
-    // call as not approved.
+    // call as not approved. Neither counts once written after a move of the
+    // head, which cuts the turn off: `steers` stops there, and the plan
+    // refuses an approval after it.
     let mut approval = None;
     if prepare.is_empty()
         && let Some(call) = helpers::awaited(model, head)
@@ -501,6 +536,9 @@ fn turn(
             .first()
             .and_then(|(send, _)| pending.iter().find(|p| p.re == *send))
             .map(|send| send.seq);
+        // An approval counts only if written before both.
+        let cut = [first_send, first_head_move(model, opener)];
+        let cut = cut.into_iter().flatten().min();
         let approve =
             pending.iter().find_map(|pending| match pending.request {
                 Request::Approve {
@@ -509,7 +547,7 @@ fn turn(
                     sig,
                     ..
                 } if pending.seq > opener.seq
-                    && first_send.is_none_or(|send| pending.seq < send)
+                    && cut.is_none_or(|cut| pending.seq < cut)
                     && asked == call.id =>
                     Some((pending, allow, sig)),
                 _ => None,

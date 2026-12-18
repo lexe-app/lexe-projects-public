@@ -1005,6 +1005,15 @@ impl Request {
         }
     }
 
+    /// Whether it moves its chat's head: a `set_head`, an `edit` or a
+    /// `regenerate`.
+    pub fn moves_head(&self) -> bool {
+        matches!(
+            self,
+            Self::SetHead { .. } | Self::Edit { .. } | Self::Regenerate { .. }
+        )
+    }
+
     /// Whether it starts or joins a turn, which answers it when it ends.
     pub fn is_turn(&self) -> bool {
         matches!(

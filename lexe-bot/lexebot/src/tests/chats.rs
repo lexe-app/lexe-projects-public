@@ -587,6 +587,256 @@ async fn requests_about_a_running_turn() {
     running.stop().await;
 }
 
+/// A move of the chat's head written while a turn runs stops the turn, as
+/// the user's stop does, then goes: a rewind, a switch to another branch,
+/// an edit and a regeneration, and a rewind the home reads only as it
+/// starts again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_head_move_stops_the_running_turn_then_goes() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let busy = || vec![say("Busy"), Step::Wait, say("Never said")];
+    let scripts = vec![
+        vec![say("Hi")],
+        busy(),
+        busy(),
+        busy(),
+        vec![say("Edited")],
+        busy(),
+        vec![say("Again")],
+        busy(),
+    ];
+    let (running, _) = world.start(scripts).await;
+    let c = chat_id();
+    let new = world.new_chat(c, "hi");
+    world.answered(new).await;
+    let hi = head(&world.model(), &c);
+
+    // A rewind.
+    let one = send_busy(&mut world, c, "one").await;
+    let one_leaf = head(&world.model(), &c);
+    let rewind = world.request(Some(c), Request::SetHead { head: hi });
+    world.answered(rewind).await;
+    let mut expected = vec!["user: hi", "assistant: Hi"];
+    world.path_is(c, &expected).await;
+
+    // A switch to the branch the rewind left.
+    let two = send_busy(&mut world, c, "two").await;
+    let switch = world.request(Some(c), Request::SetHead { head: one_leaf });
+    world.answered(switch).await;
+    expected.extend(["user: one", "assistant: Busy"]);
+    world.path_is(c, &expected).await;
+
+    // An edit of the running turn's message.
+    let three = send_busy(&mut world, c, "three").await;
+    let node = user_node(&world.model(), &c, "three").unwrap();
+    let edit = Request::Edit {
+        node,
+        text: "three, edited".to_owned(),
+        attachments: Vec::new(),
+        tz: None,
+    };
+    let edit = world.request(Some(c), edit);
+    world.answered(edit).await;
+    expected.extend(["user: three, edited", "assistant: Edited"]);
+    world.path_is(c, &expected).await;
+
+    // A regeneration of the running turn's message.
+    let four = send_busy(&mut world, c, "four").await;
+    let node = user_node(&world.model(), &c, "four").unwrap();
+    let regenerate = world.request(Some(c), Request::Regenerate { node });
+    world.answered(regenerate).await;
+    expected.extend(["user: four", "assistant: Again"]);
+    world.path_is(c, &expected).await;
+
+    // A rewind written while the home is down, which leaves the turn open.
+    let five = send_busy(&mut world, c, "five").await;
+    running.stop().await;
+    let rewind = world.request(Some(c), Request::SetHead { head: hi });
+    let (running, _) = world.start(vec![busy()]).await;
+    world.answered(rewind).await;
+    world.path_is(c, &["user: hi", "assistant: Hi"]).await;
+
+    for send in [one, two, three, four, five] {
+        assert_eq!(outcome(&world, send), Some(Outcome::Stopped));
+    }
+    world.assert_clean().await;
+    running.stop().await;
+}
+
+/// A move of the chat's head written while a turn waits at its gate ends
+/// the turn as stopped, then goes, also when the home reads it only as it
+/// starts again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_head_move_ends_a_turn_at_its_gate_then_goes() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let scripts = vec![
+        vec![gated("c1", "rm a.txt")],
+        vec![say("Kept it")],
+        vec![gated("c2", "rm b.txt")],
+    ];
+    let (running, _) = world.start(scripts).await;
+    let c = chat_id();
+
+    // An edit of the turn's message.
+    let new = world.new_chat(c, "remove a.txt");
+    until_gate(&world, c, "c1").await;
+    let node = user_node(&world.model(), &c, "remove a.txt").unwrap();
+    let edit = Request::Edit {
+        node,
+        text: "keep a.txt".to_owned(),
+        attachments: Vec::new(),
+        tz: None,
+    };
+    let edit = world.request(Some(c), edit);
+    world.answered(edit).await;
+    let kept = ["user: keep a.txt", "assistant: Kept it"];
+    world.path_is(c, &kept).await;
+    let kept_it = head(&world.model(), &c);
+
+    // A rewind written while the home is down.
+    let send = world.send(c, "remove b.txt");
+    until_gate(&world, c, "c2").await;
+    running.stop().await;
+    let rewind = world.request(Some(c), Request::SetHead { head: kept_it });
+    let (running, _) = world.start(Vec::new()).await;
+    world.answered(rewind).await;
+    world.path_is(c, &kept).await;
+
+    assert_eq!(outcome(&world, new), Some(Outcome::Stopped));
+    assert_eq!(outcome(&world, send), Some(Outcome::Stopped));
+    world.assert_clean().await;
+    running.stop().await;
+}
+
+/// What isn't a move of the chat's head behind its open turn stops nothing:
+/// a message sent while the turn runs joins it, and a rewind written once
+/// the turn ended just goes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_steer_or_a_later_move_stops_nothing() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let scripts = vec![
+        vec![say("Hi")],
+        vec![say("Busy"), Step::Wait, say("Steered")],
+    ];
+    let (running, _) = world.start(scripts).await;
+    let c = chat_id();
+    let new = world.new_chat(c, "hi");
+    world.answered(new).await;
+    let hi = head(&world.model(), &c);
+
+    // A message while the turn runs.
+    let work = send_busy(&mut world, c, "work").await;
+    let steer = world.send(c, "and this");
+    world.answered(work).await;
+    world.answered(steer).await;
+    let expected = [
+        "user: hi",
+        "assistant: Hi",
+        "user: work",
+        "assistant: Busy",
+        "user: and this",
+        "assistant: Steered",
+    ];
+    world.path_is(c, &expected).await;
+
+    // A rewind after the turn.
+    let rewind = world.request(Some(c), Request::SetHead { head: hi });
+    world.answered(rewind).await;
+    world.path_is(c, &["user: hi", "assistant: Hi"]).await;
+
+    assert_eq!(outcome(&world, work), Some(Outcome::Done));
+    assert_eq!(outcome(&world, steer), Some(Outcome::Done));
+    world.assert_clean().await;
+    running.stop().await;
+}
+
+/// A move of the chat's head written before an approval of the call its
+/// turn waits at, the home reading both at once, cuts the turn off: the
+/// call never runs, the approval is refused, the turn ends as stopped, and
+/// the move goes. The call, a gated `rm` the scripted harness runs to its
+/// end once approved, stands for one that can't be cancelled.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_move_before_an_approval_cuts_the_call_off() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let (running, _) = world.start(at_a_gate()).await;
+    let (c, hi, send, call) = turn_at_a_gate(&mut world).await;
+    running.stop().await;
+
+    let rewind = world.request(Some(c), Request::SetHead { head: hi });
+    let approve = world.approve(c, call, true);
+    let (running, _) = world.start(Vec::new()).await;
+    world.answered(rewind).await;
+    world.path_is(c, &["user: hi", "assistant: Hi"]).await;
+
+    assert!(!world.computer.execs().iter().any(removes));
+    assert!(below(&world.model(), call).is_empty());
+    assert_eq!(outcome(&world, send), Some(Outcome::Stopped));
+    let refused = Outcome::Failed {
+        message: "Nothing waits for this approval".to_owned(),
+    };
+    assert_eq!(outcome(&world, approve), Some(refused));
+    world.assert_clean().await;
+    running.stop().await;
+}
+
+/// An approval written before a move of the chat's head, the home reading
+/// both at once, is taken: the call runs to its end, as one that can't be
+/// cancelled does, then the turn ends as stopped and the move goes.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_approval_before_a_move_runs_the_call() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let (running, _) = world.start(at_a_gate()).await;
+    let (c, hi, send, call) = turn_at_a_gate(&mut world).await;
+    running.stop().await;
+
+    let approve = world.approve(c, call, true);
+    let rewind = world.request(Some(c), Request::SetHead { head: hi });
+    let (running, _) = world.start(vec![vec![say("Never said")]]).await;
+    world.answered(approve).await;
+    world.answered(rewind).await;
+    world.path_is(c, &["user: hi", "assistant: Hi"]).await;
+
+    let execs = world.computer.execs();
+    assert_eq!(execs.iter().filter(|exec| removes(exec)).count(), 1);
+    let ran = ["allowed", "result c1: ran rm a.txt"];
+    assert_eq!(below(&world.model(), call), ran);
+    assert_eq!(outcome(&world, send), Some(Outcome::Stopped));
+    world.assert_clean().await;
+    running.stop().await;
+}
+
+/// A message written after a move of the chat's head, the home reading both
+/// at once while a turn waits at its gate, is no steer of that turn: the
+/// turn ends as stopped, with its call never run, and the message opens a
+/// turn of its own on the moved head.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_after_a_move_opens_its_own_turn() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let (running, _) = world.start(at_a_gate()).await;
+    let (c, hi, send, call) = turn_at_a_gate(&mut world).await;
+    running.stop().await;
+
+    let rewind = world.request(Some(c), Request::SetHead { head: hi });
+    let message = world.send(c, "never mind");
+    let (running, _) = world.start(vec![vec![say("Fine")]]).await;
+    world.answered(rewind).await;
+    world.answered(message).await;
+    let expected = [
+        "user: hi",
+        "assistant: Hi",
+        "user: never mind",
+        "assistant: Fine",
+    ];
+    world.path_is(c, &expected).await;
+
+    assert!(!world.computer.execs().iter().any(removes));
+    assert!(below(&world.model(), call).is_empty());
+    assert_eq!(outcome(&world, send), Some(Outcome::Stopped));
+    assert_eq!(outcome(&world, message), Some(Outcome::Done));
+    world.assert_clean().await;
+    running.stop().await;
+}
+
 /// A stop reaches a turn whose harness waits for its sink, as while the
 /// log is slow to take a node.
 #[tokio::test(flavor = "multi_thread")]
@@ -914,4 +1164,77 @@ async fn a_message_keeps_a_zone_the_home_knows() {
 
     world.assert_clean().await;
     running.stop().await;
+}
+
+/// Sends `text` to `chat`, and waits until its turn runs, saying "Busy".
+async fn send_busy(world: &mut World, chat: ChatId, text: &str) -> RecordRef {
+    let send = world.send(chat, text);
+    let user = format!("user: {text}");
+    world
+        .until("the turn", |model| {
+            let path = path(model, &chat);
+            let tail = &path[path.len().saturating_sub(2)..];
+            (tail == [user.as_str(), "assistant: Busy"]).then_some(())
+        })
+        .await;
+    send
+}
+
+/// Waits until `chat`'s turn waits at gated call `call`, and returns the
+/// call's node.
+async fn until_gate(world: &World, chat: ChatId, call: &str) -> NodeId {
+    let gated = format!("call {call} (gated)");
+    world
+        .until("the gate", |model| {
+            let last = path(model, &chat).last()?.clone();
+            (last == gated).then(|| head(model, &chat)).flatten()
+        })
+        .await
+}
+
+/// The scripts of [`turn_at_a_gate`]: a reply, then a gated `rm a.txt`.
+fn at_a_gate() -> Vec<Vec<Step>> {
+    vec![vec![say("Hi")], vec![gated("c1", "rm a.txt")]]
+}
+
+/// A new chat answered "Hi", then a message whose turn waits at gated call
+/// `c1`, with the home's scripts from [`at_a_gate`]. Returns the chat, its
+/// reply, the message's request, and the call's node.
+async fn turn_at_a_gate(
+    world: &mut World,
+) -> (ChatId, Option<NodeId>, RecordRef, NodeId) {
+    let c = chat_id();
+    let new = world.new_chat(c, "hi");
+    world.answered(new).await;
+    let hi = head(&world.model(), &c);
+    let send = world.send(c, "remove a.txt");
+    let call = until_gate(world, c, "c1").await;
+    (c, hi, send, call)
+}
+
+/// Whether `exec` is the gated call of [`at_a_gate`].
+fn removes(exec: &Exec) -> bool {
+    exec.argv == ["rm", "a.txt"]
+}
+
+/// The nodes below `node`, each the first child of the one before,
+/// described.
+fn below(model: &Model, node: NodeId) -> Vec<String> {
+    let mut below = Vec::new();
+    let mut at = model.node(&node);
+    while let Some(child) = at.and_then(|entry| entry.children.first()) {
+        let entry = model.node(child).expect("A child");
+        below.push(describe(&entry.node));
+        at = Some(entry);
+    }
+    below
+}
+
+/// The outcome the home acked request `re` with, if it did.
+fn outcome(world: &World, re: RecordRef) -> Option<Outcome> {
+    let records = test_utils::records(&world.backend, &world.account);
+    records.into_iter().find_map(|record| match record.body {
+        Body::Ack { re: acked, outcome } if acked == re => Some(outcome),
+        _ => None,
+    })
 }

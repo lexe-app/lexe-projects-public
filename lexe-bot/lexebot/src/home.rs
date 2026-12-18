@@ -80,8 +80,8 @@ pub struct Home {
     /// A machine home's shared folders; `None` on the cloud, and where a
     /// test's agent reaches all but the protected places.
     pub folders: Option<Arc<Folders>>,
-    /// The turns the user stopped, by their openers, whose acks the log
-    /// doesn't show yet.
+    /// The turns stopped, by their openers, whose acks the log doesn't show
+    /// yet.
     pub stopped_turns: Mutex<BTreeSet<RecordRef>>,
     /// Each lane at work, to stop its chat's run.
     pub lanes: Mutex<BTreeMap<LaneKey, mpsc::UnboundedSender<()>>>,
@@ -188,8 +188,8 @@ impl Home {
         Ok(())
     }
 
-    /// Whether the user stopped the turn of `opener`, whose acks `model`
-    /// doesn't show yet. Forgets those whose acks it shows.
+    /// Whether the turn of `opener` stopped, and `model` doesn't show its
+    /// acks yet. Forgets those whose acks it shows.
     pub fn stopped_turn(&self, model: &Model, opener: &RecordRef) -> bool {
         let mut stopped = self.stopped_turns.lock().unwrap();
         let id = self.id();

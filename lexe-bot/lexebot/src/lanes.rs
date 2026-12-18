@@ -229,15 +229,21 @@ impl ChatLane {
     async fn take_requests(&mut self) -> Result<(), AppendError> {
         while !self.home.stopping() && self.home.log.halted().is_none() {
             let rules = Rules::of(&self.home);
-            // A turn the user stopped isn't run again while its acks are on
-            // their way. Acks may land just after a read that plans the
+            // A stopped turn isn't run or stopped again while its acks are
+            // on their way. Acks may land just after a read that plans the
             // turn, so the check reads the same model as the plan.
             let next = self.home.log.read_moves(|model, moves| {
                 let moved = moves.get(&self.chat).copied();
                 let next =
                     plan::plan(model, &rules, self.chat, moved, &mut self.rng);
-                let stopped = matches!(&next, Plan::Turn(turn)
-                    if self.home.stopped_turn(model, &turn.opener.re));
+                let opener = match &next {
+                    Plan::Turn(turn) => Some(&turn.opener.re),
+                    Plan::Stop(opener) => Some(opener),
+                    _ => None,
+                };
+                let stopped = opener.is_some_and(|opener| {
+                    self.home.stopped_turn(model, opener)
+                });
                 (!stopped).then_some(next)
             });
             let Some(next) = next else {
@@ -258,6 +264,7 @@ impl ChatLane {
                     }
                     None => self.wait(suspended).await,
                 },
+                Plan::Stop(opener) => self.end_stopped(opener).await,
                 Plan::Answer(_) if !checked => self.home.log.checked().await,
                 Plan::Answer(answers) => self.home.answer(answers).await,
                 Plan::Turn(turn) => self.run_turn(*turn).await,
@@ -341,6 +348,14 @@ impl ChatLane {
             handed.approve(re, approval);
         }
         handed.steer(steers);
+        // A move of the chat's head behind the turn stops it, as the user's
+        // stop does, so that the move goes.
+        let moved = home
+            .log
+            .read(|model| plan::head_move_behind(model, &opener));
+        if moved {
+            handed.stop();
+        }
         let mut sink = ChatSink {
             home: home.clone(),
             chat,
@@ -385,7 +400,7 @@ impl ChatLane {
                         }
                     }
                     _ = self.applied.changed() => {
-                        let (more, deleted) = home.log.read(|model| {
+                        let (more, stop) = home.log.read(|model| {
                             let steered = &handed.steered;
                             let rng = &mut self.rng;
                             let more = plan::steers(
@@ -396,10 +411,14 @@ impl ChatLane {
                             let open = model
                                 .pending(&home.id())
                                 .any(|pending| pending.re == opener.re);
-                            (more, model.chat(&chat).is_none() && !open)
+                            let deleted = model.chat(&chat).is_none() && !open;
+                            let moved = plan::head_move_behind(model, &opener);
+                            (more, deleted || moved)
                         });
-                        // A deleted chat's turn writes nothing more.
-                        if deleted {
+                        // A deleted chat's turn writes nothing more, and one
+                        // with a move of the head behind it stops for the
+                        // move.
+                        if stop {
                             handed.stop();
                         }
                         handed.steer(more);
@@ -530,9 +549,9 @@ impl ChatLane {
         Ok(())
     }
 
-    /// Ends the turn of `opener`, which the user stopped, waiting for
-    /// nothing: its acks go to the writer, and no lane runs the turn again
-    /// until the log shows them.
+    /// Ends the turn of `opener`, which the user or a move of the chat's
+    /// head stopped, waiting for nothing: its acks go to the writer, and no
+    /// lane runs the turn again until the log shows them.
     async fn end_stopped(&self, opener: RecordRef) -> Result<(), AppendError> {
         let Answers { bodies, answered } = self.acks(&Outcome::Stopped);
         self.home.stopped_turns.lock().unwrap().insert(opener);

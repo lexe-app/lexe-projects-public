@@ -1,4 +1,5 @@
-//! The turn a plan runs, worked out before its preparation is written.
+//! The turn a plan runs, worked out before its preparation is written, and
+//! the moves of a chat's head that stop its open turn.
 
 use lexe_bot_core::log::{Gate, HomeKind, Memory, Outcome};
 use serde_json::Map;
@@ -87,6 +88,66 @@ async fn a_plans_turn_is_the_one_its_preparation_leaves() {
     assert!(check(&world, &reader, g).await.is_empty());
 
     reader.stop().await;
+}
+
+/// Only a request that moves the chat's head, written behind its open
+/// turn's request, stops the turn: not a message, nor a move of another
+/// chat, nor one written before the turn's request. A move behind a turn
+/// at its gate has a home that stops come back for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_head_move_behind_a_turn_stops_it() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let [c, d, e, f, g] = std::array::from_fn(|_| chat_id());
+    let chats = [c, d, e, f, g].map(|chat| Body::Chat {
+        chat,
+        home: world.home,
+        title: "Chat".to_owned(),
+        model: None,
+        re: None,
+    });
+    world.write_as_home(chats.into());
+    let behind = |world: &World, chat| {
+        let model = world.model();
+        let opener = model.open_turn(&chat).next().unwrap();
+        plan::head_move_behind(&model, opener)
+    };
+
+    // A message, and moves of other chats or before the turn.
+    world.send(c, "hi");
+    world.send(c, "and this");
+    world.request(Some(d), Request::SetHead { head: None });
+    world.send(d, "hi");
+    assert!(!behind(&world, c) && !behind(&world, d));
+
+    // A rewind or a switch, an edit and a regeneration.
+    let hi = world.write_node(c, assistant("Hi"));
+    world.request(Some(c), Request::SetHead { head: Some(hi) });
+    world.send(e, "hi");
+    let edit = Request::Edit {
+        node: hi,
+        text: "edited".to_owned(),
+        attachments: Vec::new(),
+        tz: None,
+    };
+    world.request(Some(e), edit);
+    world.send(f, "hi");
+    world.request(Some(f), Request::Regenerate { node: hi });
+    assert!(behind(&world, c) && behind(&world, e) && behind(&world, f));
+
+    // A turn at its gate goes on once a move waits behind it.
+    let send = world.send(g, "remove a.txt");
+    let message = Payload::User {
+        text: "remove a.txt".to_owned(),
+        attachments: Vec::new(),
+        author: send.writer,
+        from: Some(send),
+        tz: None,
+    };
+    world.write_node(g, message);
+    world.write_node(g, call(Some(Gate::Approval)));
+    assert!(!plan::goes_on(&world.model(), &g));
+    world.request(Some(g), Request::SetHead { head: None });
+    assert!(plan::goes_on(&world.model(), &g));
 }
 
 /// A second home of the account, which reads the log, and its state
