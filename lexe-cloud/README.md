@@ -227,9 +227,31 @@ then lints, type-checks and tests it. It needs Node 22 or later, and what
 whose policy is built into it: staging's, unless `LEXE_CLOUD_LOG_POLICY`
 names another, as `nix/hosts/prod-log-policy.json`.
 
-A browser runs the code its server sends at each visit. So this source
-shows how a page checks a host, not that the page you were sent does. The
-`lexe-cloud` CLI makes the same checks from a binary you build yourself.
+A browser runs the code its server sends at each visit. To check that a
+server sends this source's build, check out the commit with the source
+tree the server names, build the site on x86_64-linux, and compare each
+file the server sends with yours. In a clone of this repository, for
+app.lexe.cloud:
+
+```sh
+url=https://app.lexe.cloud
+tree=$(curl -fsS "$url/api/v1/site" | jq -r .source_tree)
+git checkout --detach "$(git log --format='%H %T' origin/master |
+  awk -v t="$tree" '$2 == t { print $1; exit }')"
+[ "$(git rev-parse 'HEAD^{tree}')" = "$tree" ] && echo "Same source"
+nix build 'path:.?dir=lexe-cloud#lexe-cloud-frontend-prod'
+cd result && find . -type f | sort | while read -r f; do
+  p=${f#.}; [ "$p" = /landing.html ] && p=/
+  echo "$(curl -fsS "$url$p" | sha256sum | cut -d ' ' -f 1)  $f"
+done | sha256sum -c
+```
+
+`source_tree` is the git tree id of the source the server was built from.
+`Same source` says you hold it, and each file the server sends as built
+prints `OK`. The server sends `landing.html` at `/`.
+`lexe-cloud-frontend` is staging's site. This checks what the server
+sends now; the `lexe-cloud` CLI makes a page's checks from a binary you
+build yourself.
 
 ## Development
 
