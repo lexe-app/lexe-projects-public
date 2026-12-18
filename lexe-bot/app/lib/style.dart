@@ -50,6 +50,10 @@ final class LxColors {
   /// hsl(257deg 95% 68%)
   static const Color linkText = Color(0xff8d60fb);
 
+  /// hsl(198deg 35% 34%): an off-grey with the greys' cyan cast, the web's
+  /// `--lx-accent`, for links and marks.
+  static const Color accent = Color(0xff386375);
+
   /// hsl(8deg 80% 60%)
   static const Color warningText = Color(0xffeb5d47);
 
@@ -76,6 +80,7 @@ final class LxPalette extends ThemeExtension<LxPalette> {
     required this.error,
     required this.success,
     required this.warning,
+    required this.notice,
   });
 
   /// The chat's and the pages' background.
@@ -100,6 +105,10 @@ final class LxPalette extends ThemeExtension<LxPalette> {
   final Color success;
   final Color warning;
 
+  /// A note to read before answering, as an approval's: lavender, apart
+  /// from the warning's amber and an error's red, as the web's `--notice`.
+  final Color notice;
+
   static const LxPalette light = LxPalette(
     background: LxColors.grey950,
     sidebar: LxColors.grey900,
@@ -110,10 +119,11 @@ final class LxPalette extends ThemeExtension<LxPalette> {
     fgSecondary: LxColors.grey450,
     fgTertiary: LxColors.grey650,
     border: LxColors.grey850,
-    link: LxColors.linkText,
+    link: LxColors.accent,
     error: LxColors.errorText,
     success: LxColors.moneyGoUp,
     warning: Color(0xffd9771e),
+    notice: LxColors.linkText,
   );
 
   static const LxPalette dark = LxPalette(
@@ -126,10 +136,12 @@ final class LxPalette extends ThemeExtension<LxPalette> {
     fgSecondary: LxColors.grey650,
     fgTertiary: LxColors.grey450,
     border: LxColors.grey275,
-    link: Color(0xffa98bfc),
+    // The web's dark `--accent`: 40% of the accent, in oklab, over white.
+    link: Color(0xffacbec6),
     error: LxColors.warningText,
     success: LxColors.moneyGoUp,
     warning: Color(0xfff0a35e),
+    notice: Color(0xffa98bfc),
   );
 
   static LxPalette of(BuildContext context) =>
@@ -156,6 +168,7 @@ final class LxPalette extends ThemeExtension<LxPalette> {
       error: c(this.error, other.error),
       success: c(this.success, other.success),
       warning: c(this.warning, other.warning),
+      notice: c(this.notice, other.notice),
     );
   }
 }

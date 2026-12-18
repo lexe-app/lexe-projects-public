@@ -2978,7 +2978,7 @@ class _Preview extends StatelessWidget {
         for (final note in this.preview.notes)
           Callout(
             lines: [note],
-            color: p.link,
+            color: p.notice,
             icon: LxIcons.mail,
             alert: false,
           ),
