@@ -64,7 +64,7 @@ import 'package:lexe_bot/widget/homes.dart'
 import 'package:lexe_bot/widget/plan.dart' show PlanWelcome;
 import 'package:lexe_bot/widget/sync.dart'
     show SyncRefusedBanner, erasesDeleted, inFirstSync, syncOf;
-import 'package:lexe_bot/widget/verified.dart' show VerifiedLine, verifiedCheck;
+import 'package:lexe_bot/widget/verified.dart' show HostFailedLine, hostFailed;
 
 /// The open chat, or a new chat's welcome when none is open.
 class ChatPane extends StatefulWidget {
@@ -197,7 +197,7 @@ class _ChatPaneState extends State<ChatPane> {
                         blocks: store.blocks,
                         editing: this.editing,
                         jump: store.jump,
-                        head: _VerifiedHead(store: store, home: chat.home),
+                        head: _HostFailedHead(store: store, home: chat.home),
                         actions: BlockActions(
                           dispatch: store.dispatch,
                           send: (text) {
@@ -410,9 +410,10 @@ class _ChatPaneState extends State<ChatPane> {
   }
 }
 
-/// The verified line, at the head of a chat on the cloud home.
-class _VerifiedHead extends StatelessWidget {
-  const _VerifiedHead({required this.store, required this.home});
+/// The line that says Cloud's server failed a check, at the head of a chat on
+/// it.
+class _HostFailedHead extends StatelessWidget {
+  const _HostFailedHead({required this.store, required this.home});
 
   final ClientStore store;
 
@@ -424,15 +425,13 @@ class _VerifiedHead extends StatelessWidget {
     listenable: Listenable.merge([this.store.settings, this.store.homes]),
     builder: (context, _) {
       final store = this.store;
-      final check = verifiedCheck(store.settings.value, store.home(this.home));
-      if (check == null) return const SizedBox.shrink();
+      if (!hostFailed(store.settings.value, store.home(this.home))) {
+        return const SizedBox.shrink();
+      }
       return Padding(
         padding: const EdgeInsets.only(bottom: Space.s300),
         child: Center(
-          child: VerifiedLine(
-            check: check,
-            onTap: () => openVerification(context, store),
-          ),
+          child: HostFailedLine(onTap: () => openVerification(context, store)),
         ),
       );
     },
@@ -1015,13 +1014,9 @@ class _NewChatWelcomeState extends State<NewChatWelcome> {
                   onSelect: (home) =>
                       store.dispatch(rs.SelectHomeIntent(home: home)),
                 ),
-                if (verifiedCheck(store.settings.value, home)
-                    case final check?) ...[
+                if (hostFailed(store.settings.value, home)) ...[
                   const SizedBox(height: Space.s200),
-                  VerifiedLine(
-                    check: check,
-                    onTap: () => openVerification(context, store),
-                  ),
+                  HostFailedLine(onTap: () => openVerification(context, store)),
                 ],
               ],
             ],

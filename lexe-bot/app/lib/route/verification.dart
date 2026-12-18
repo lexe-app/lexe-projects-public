@@ -493,7 +493,7 @@ class _FactRow extends StatelessWidget {
         children: [
           Semantics(
             label: "Passed",
-            child: Icon(LxIcons.approve, size: 18, color: p.success),
+            child: Icon(LxIcons.approve, size: 18, color: p.fgTertiary),
           ),
           const SizedBox(width: Space.s200),
           Expanded(

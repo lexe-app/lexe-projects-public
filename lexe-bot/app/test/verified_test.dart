@@ -1,5 +1,5 @@
-// The verified line: its words for the cloud home's last check, and where it
-// shows, from hand-made settings.
+// The line that says Cloud's server failed a check: when it shows, and where,
+// from hand-made settings.
 
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
@@ -15,17 +15,15 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/app.dart' show LexeBotApp;
 import 'package:lexe_bot/route/verification.dart' show VerificationPage;
-import 'package:lexe_bot/widget/verified.dart'
-    show hostFailed, verifiedCheck, verifiedShown, verifiedText;
+import 'package:lexe_bot/widget/verified.dart' show hostFailed, hostFailedText;
 
 import 'fixtures.dart';
 import 'verification_test.dart' show proof, verification;
 
-final now = DateTime(2026, 12, 8, 12);
 const min = Duration(minutes: 1);
 
-/// A check that passed `ago` before the clock's time, with a proof unless
-/// `dev`, as a development build's.
+/// A check that passed `ago` before now, with a proof unless `dev`, as a
+/// development build's.
 HostCheckView passed(Duration ago, {bool dev = false}) => HostCheckView(
   passed: PassedCheckView(
     at: DateTime.now().subtract(ago).millisecondsSinceEpoch,
@@ -34,9 +32,12 @@ HostCheckView passed(Duration ago, {bool dev = false}) => HostCheckView(
 );
 
 final failure = FailedCheckView(
-  at: now.millisecondsSinceEpoch,
+  at: DateTime.now().millisecondsSinceEpoch,
   error: "Timed out.",
 );
+
+/// A check that failed at last, after a pass.
+final failed = HostCheckView(passed: passed(min * 5).passed, failed: failure);
 
 /// Settings with the cloud home's last check `check`.
 SettingsUpdate settings(HostCheckView check) => SettingsUpdate(
@@ -53,68 +54,35 @@ SettingsUpdate settings(HostCheckView check) => SettingsUpdate(
 );
 
 void main() {
-  group("the verified line's words", () {
-    String text(DateTime at, {bool short = false}) => verifiedText(
-      HostCheckView(
-        passed: PassedCheckView(at: at.millisecondsSinceEpoch, proof: proof()),
-      ),
-      short: short,
-      now: now,
-    );
-
-    test("say how long ago, then at what time, then on what day", () {
-      const by = "Verified by this device";
-      expect(text(now), "$by just now");
-      expect(text(now.subtract(const Duration(seconds: 59))), "$by just now");
-      expect(text(now.subtract(min)), "$by 1 min ago");
-      expect(text(now.subtract(min * 59)), "$by 59 min ago");
-      expect(text(DateTime(2026, 12, 8, 8, 44)), "$by at 8:44\u202fAM");
-      expect(text(DateTime(2026, 12, 7, 23, 59)), "$by on Dec 7");
-      expect(text(DateTime(2025, 12, 9, 9)), "$by on Dec 9, 2025");
-    });
-
-    test("say only when, in the short form", () {
-      expect(text(now.subtract(min * 5), short: true), "Verified 5 min ago");
-    });
-
-    test("say just now of a time past the clock's", () {
-      expect(text(now.add(min * 5)), "Verified by this device just now");
-    });
-
-    test("say nothing before a check, or without a proof", () {
-      expect(verifiedShown(const HostCheckView()), isFalse);
-      expect(verifiedShown(passed(min, dev: true)), isFalse);
-      expect(verifiedShown(passed(min)), isTrue);
-    });
-
-    test("say a failure after a pass, over it", () {
-      for (final check in [
-        HostCheckView(passed: passed(min * 5).passed, failed: failure),
-        HostCheckView(
-          passed: passed(min * 5, dev: true).passed,
-          failed: failure,
-        ),
-        HostCheckView(failed: failure),
-      ]) {
-        expect(verifiedShown(check), isTrue);
-        expect(verifiedText(check, now: now), hostFailed);
-      }
-      expect(hostFailed, "The host failed a check");
-    });
-
-    test("are never a computer's", () {
+  group("whether a home's host failed", () {
+    test("is so only of the cloud home, after a failed check", () {
       final t = TestStore()..signIn();
-      t.apply(settings(passed(min)));
+      t.apply(settings(failed));
       final store = t.store;
       final [cloud, laptop] = store.homes.value;
       expect(laptop.kind, HomeKind.machine);
-      expect(verifiedCheck(store.settings.value, laptop), isNull);
-      expect(verifiedCheck(store.settings.value, cloud), isNotNull);
-      expect(verifiedCheck(null, cloud), isNull);
+      expect(hostFailed(store.settings.value, cloud), isTrue);
+      expect(hostFailed(store.settings.value, laptop), isFalse);
+      expect(hostFailed(null, cloud), isFalse);
+      t.apply(settings(HostCheckView(failed: failure)));
+      expect(hostFailed(store.settings.value, cloud), isTrue);
+    });
+
+    test("isn't so after a pass, or before a check", () {
+      final t = TestStore()..signIn();
+      final cloud = t.store.homes.value.first;
+      for (final check in [
+        passed(min),
+        passed(min, dev: true),
+        const HostCheckView(),
+      ]) {
+        t.apply(settings(check));
+        expect(hostFailed(t.store.settings.value, cloud), isFalse);
+      }
     });
   });
 
-  group("the verified line", () {
+  group("the failed-check line", () {
     /// The app in a wide window, signed in with the cloud home's last check
     /// `check`, and a new chat's welcome.
     Future<TestStore> pumpApp(WidgetTester tester, HostCheckView check) async {
@@ -128,32 +96,29 @@ void main() {
       return t;
     }
 
-    const full = "Verified by this device 5 min ago";
+    const words = "$hostFailedText. See why";
 
-    testWidgets("shows nothing without a proof, and a failure after a pass", (
+    testWidgets("shows nothing after a pass, and a failure after a pass", (
       tester,
     ) async {
-      final t = await pumpApp(tester, passed(min * 5, dev: true));
+      final t = await pumpApp(tester, passed(min * 5));
+      expect(find.text(words), findsNothing);
       expect(find.textContaining("Verified"), findsNothing);
-      t.apply(
-        settings(
-          HostCheckView(passed: passed(min * 5).passed, failed: failure),
-        ),
-      );
+      t.apply(settings(failed));
       await tester.pump();
-      expect(find.text(hostFailed), findsOneWidget);
-      expect(find.textContaining("Verified"), findsNothing);
+      expect(find.text(words), findsOneWidget);
+      expect(hostFailedText, "Cloud's server failed a check");
     });
 
     testWidgets("follows a new chat's home chooser, and opens Verification", (
       tester,
     ) async {
-      await pumpApp(tester, passed(min * 5));
+      await pumpApp(tester, failed);
       final chooser = tester.getRect(find.text("Runs on Cloud"));
-      final line = tester.getRect(find.text(full));
+      final line = tester.getRect(find.text(words));
       expect(line.top, greaterThan(chooser.bottom));
 
-      await tester.tap(find.text(full));
+      await tester.tap(find.text(words));
       await tester.pumpAndSettle();
       expect(find.byType(VerificationPage), findsOneWidget);
     });
@@ -161,16 +126,13 @@ void main() {
     testWidgets("heads a chat on the cloud home, before its first message", (
       tester,
     ) async {
-      final t = await pumpApp(tester, passed(min * 5));
+      final t = await pumpApp(tester, failed);
       t.openChat([userBlock("u", "Hello")]);
       await tester.pump();
-      final line = tester.getRect(find.text(full));
+      final line = tester.getRect(find.text(words));
       final hello = tester.getRect(find.text("Hello"));
       expect(line.bottom, lessThanOrEqualTo(hello.top));
-      expect(
-        find.bySemanticsLabel("$full. See what was checked."),
-        findsOneWidget,
-      );
+      expect(find.bySemanticsLabel(words), findsOneWidget);
     });
   });
 }
