@@ -394,8 +394,11 @@ impl Home {
                 grants,
             } => flow::begin(self, client, flow, provider, grants),
             ToHome::ConnectCancel { flow } => self.connections.cancel(&flow),
-            ToHome::ListFiles { request, path } =>
-                files::list(self, client, request, path),
+            ToHome::ListFiles {
+                request,
+                path,
+                after,
+            } => files::list(self, client, request, path, after),
             ToHome::ReadFile { request, path } =>
                 files::read(self, client, request, path),
             ToHome::ReadFileRange {

@@ -10,9 +10,9 @@ use lexe_bot_core::{
     ids::UploadId,
     log::HomeKind,
     session::{
-        ClientEvent, FileChangedOutcome, FileEntry, FileKind, FileOutcome,
-        FileRangeOutcome, FileWrittenOutcome, FilesOutcome, MAX_FILE_CHUNK_LEN,
-        MAX_FILE_LEN, ToClient, ToHome,
+        ClientEvent, FileAfter, FileChangedOutcome, FileEntry, FileKind,
+        FileOutcome, FileRangeOutcome, FileWrittenOutcome, FilesOutcome,
+        MAX_FILE_CHUNK_LEN, MAX_FILE_ENTRIES, MAX_FILE_LEN, ToClient, ToHome,
     },
 };
 use lexe_byte_array::ByteArray;
@@ -23,7 +23,7 @@ use super::{
     *,
 };
 use crate::{
-    files::{InFlight, Piece, Upload},
+    files::{InFlight, Piece, Upload, sort_key},
     folders::Access,
     local::{LocalReply, LocalRequest, ToCli},
     mark::Marks,
@@ -62,8 +62,23 @@ impl RelayClient {
         request: u64,
         path: &str,
     ) -> FilesOutcome {
+        self.list_after(request, path, None).await
+    }
+
+    /// Lists `path` from just after `after`, as request `request`.
+    async fn list_after(
+        &mut self,
+        request: u64,
+        path: &str,
+        after: Option<FileAfter>,
+    ) -> FilesOutcome {
         let path = path.to_owned();
-        self.send(ToHome::ListFiles { request, path }).await;
+        self.send(ToHome::ListFiles {
+            request,
+            path,
+            after,
+        })
+        .await;
         self.message(|message| match message {
             ToClient::Files {
                 request: r,
@@ -190,6 +205,7 @@ pub(super) fn listed(path: &str, entries: Vec<FileEntry>) -> FilesOutcome {
         more: false,
         share: None,
         read_only: false,
+        after: None,
     }
 }
 
@@ -379,6 +395,164 @@ async fn a_missing_path_fails() {
     running.stop().await;
 }
 
+/// What a listing goes on from after `entry`.
+fn after_of(entry: &FileEntry) -> FileAfter {
+    FileAfter {
+        name: entry.name.clone(),
+        dir: entry.kind == FileKind::Dir,
+    }
+}
+
+/// The last part of the listing of `path`, from just after `after`, which
+/// holds `entries`.
+fn last_part(
+    path: &str,
+    entries: Vec<FileEntry>,
+    after: Option<FileAfter>,
+) -> FilesOutcome {
+    FilesOutcome::Listed {
+        path: path.to_owned(),
+        entries,
+        more: false,
+        share: None,
+        read_only: false,
+        after,
+    }
+}
+
+/// The names of `entries`.
+fn names(entries: &[FileEntry]) -> Vec<&str> {
+    entries.iter().map(|entry| entry.name.as_str()).collect()
+}
+
+/// A folder of more than a message lists comes in parts, each from just
+/// after the last entry of the part before, which joined are its one
+/// listing: folders first, then by name in any case, without what the home
+/// hides. Past its last entry, a part is empty; a folder that a message
+/// lists whole comes in one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_lists_in_parts() {
+    let world = World::new(HomeKind::Cloud).await;
+    // Each name in three cases, and every fifth entry a folder.
+    let entries = (0..2345)
+        .map(|n| {
+            let name = format!("entry-{:03}", n / 3);
+            let name = match n % 3 {
+                0 => name.to_uppercase(),
+                1 => format!("E{}", &name[1..]),
+                _ => name,
+            };
+            match n % 5 {
+                0 => dir(&name),
+                _ => file(&name, 1),
+            }
+        })
+        .collect::<Vec<_>>();
+    let computer = &world.computer;
+    computer.create_dir(Path::new("many")).await.unwrap();
+    for entry in &entries {
+        let path = format!("many/{}", entry.name);
+        match entry.kind {
+            FileKind::Dir => computer.create_dir(Path::new(&path)).await,
+            _ => computer.write(Path::new(&path), b"a").await,
+        }
+        .unwrap();
+    }
+    // What uploads left, which the home hides.
+    for upload in 1..=3 {
+        let path = format!("many/{}", gathered(upload));
+        computer.write(Path::new(&path), b"a").await.unwrap();
+    }
+    for n in 0..MAX_FILE_ENTRIES {
+        let path = format!("full/file-{n:04}");
+        computer.write(Path::new(&path), b"a").await.unwrap();
+    }
+    let (running, _) = world.start(Vec::new()).await;
+    let mut client = RelayClient::admitted(&world).await;
+
+    let mut sorted = entries;
+    sorted.sort_by_cached_key(|e| sort_key(e.kind == FileKind::Dir, &e.name));
+    let folders = sorted.iter().filter(|e| e.kind == FileKind::Dir).count();
+    assert_eq!(names(&sorted[..2]), ["ENTRY-000", "entry-001"]);
+    let files = &sorted[folders..folders + 4];
+    assert_eq!(
+        names(files),
+        ["Entry-000", "entry-000", "ENTRY-001", "Entry-001"]
+    );
+
+    let (mut joined, mut parts, mut after) = (Vec::new(), Vec::new(), None);
+    for request in 1..=3 {
+        let asked = after.clone();
+        let FilesOutcome::Listed {
+            entries,
+            more,
+            after: echoed,
+            ..
+        } = client.list_after(request, "many", asked.clone()).await
+        else {
+            panic!("Part {request} not listed");
+        };
+        assert_eq!(echoed, asked, "Part {request}");
+        after = entries.last().map(after_of);
+        parts.push((entries.len(), more));
+        joined.extend(entries);
+    }
+    assert_eq!(parts, [(1000, true), (1000, true), (345, false)]);
+    assert_eq!(joined, sorted);
+
+    let past = Some(FileAfter {
+        name: "zzz".to_owned(),
+        dir: false,
+    });
+    let empty = last_part("many", Vec::new(), past.clone());
+    assert_eq!(client.list_after(4, "many", past).await, empty);
+
+    let FilesOutcome::Listed { entries, more, .. } =
+        client.list(5, "full").await
+    else {
+        panic!("Not listed");
+    };
+    assert_eq!((entries.len(), more), (MAX_FILE_ENTRIES, false));
+    running.stop().await;
+}
+
+/// A part goes on from where its `after` sorts, though the folder changed
+/// since the part before: an entry removed, or one added before it, neither
+/// repeats an entry nor skips one that stays.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_part_goes_on_from_where_after_sorts() {
+    let world = World::new(HomeKind::Cloud).await;
+    let entries = (0..1500)
+        .map(|n| file(&format!("file-{n:04}"), 1))
+        .collect::<Vec<_>>();
+    for entry in &entries {
+        let path = format!("many/{}", entry.name);
+        world.computer.write(Path::new(&path), b"a").await.unwrap();
+    }
+    let (running, _) = world.start(Vec::new()).await;
+    let mut client = RelayClient::admitted(&world).await;
+
+    let FilesOutcome::Listed { entries: first, .. } =
+        client.list(1, "many").await
+    else {
+        panic!("Not listed");
+    };
+    assert_eq!(first, entries[..1000]);
+    let last = first.last().unwrap();
+    world
+        .computer
+        .remove(Path::new(&format!("many/{}", last.name)), false)
+        .await
+        .unwrap();
+    let added = Path::new("many/file-0500a");
+    world.computer.write(added, b"a").await.unwrap();
+
+    let after = Some(after_of(last));
+    let rest = last_part("many", entries[1000..].to_vec(), after.clone());
+    assert_eq!(client.list_after(2, "many", after).await, rest);
+    running.stop().await;
+}
+
 /// A machine home whose home folder holds `notes.md`, `code`, shared to
 /// change, and `docs`, shared to read, each with a file, and a device
 /// paired with it. Outside the home folder is `secret.md`.
@@ -424,6 +598,7 @@ fn in_share(
         more: false,
         share: Some(share.to_owned()),
         read_only,
+        after: None,
     }
 }
 
@@ -452,6 +627,7 @@ async fn a_device_browses_the_shares() {
         more: false,
         share: None,
         read_only: true,
+        after: None,
     };
     assert_eq!(client.list(1, "").await, top);
     let gone = FilesOutcome::Failed {
@@ -501,6 +677,14 @@ async fn a_device_browses_the_shares() {
         let library = in_share("~/Library", "~/Library", true, Vec::new());
         assert_eq!(client.list(12, "~/Library").await, library);
     }
+
+    // The top lists whole whatever `after` says, and echoes none.
+    let top = client.list(13, "").await;
+    let after = Some(FileAfter {
+        name: "~/code".to_owned(),
+        dir: true,
+    });
+    assert_eq!(client.list_after(14, "", after).await, top);
     machine.running.stop().await;
 }
 
@@ -702,7 +886,14 @@ async fn an_answer_reaches_only_its_client() {
     // Were the answer the other's too, it would come before the answer to
     // the other's own request.
     let path = String::new();
-    other.send(ToHome::ListFiles { request: 2, path }).await;
+    let after = None;
+    other
+        .send(ToHome::ListFiles {
+            request: 2,
+            path,
+            after,
+        })
+        .await;
     let first = other
         .message(|message| match message {
             ToClient::Files { request, .. } => Some(*request),
@@ -725,8 +916,14 @@ async fn a_request_waits_for_the_computer() {
 
     let max = InFlight::MAX as u64;
     for request in 1..=max {
-        let path = String::new();
-        client.send(ToHome::ListFiles { request, path }).await;
+        let (path, after) = (String::new(), None);
+        client
+            .send(ToHome::ListFiles {
+                request,
+                path,
+                after,
+            })
+            .await;
     }
     let why = "Too many requests at once. Try again in a moment.".to_owned();
     assert_eq!(client.list(max + 1, "").await, FilesOutcome::Failed { why });

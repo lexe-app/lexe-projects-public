@@ -8,6 +8,11 @@
 //! it is to the latest sent for its folder or file. One unanswered for
 //! [`ANSWER_WAIT`], as from a home too old to know the request, fails.
 //!
+//! A folder lists a part at a time, each request after the first naming the
+//! last entry it got, and shows once it is whole, up to ten parts. The home
+//! keeps nothing between the parts, so whatever starts the listing over
+//! drops those gathered.
+//!
 //! What shows of a cloud home stays as its session ends, and what is opened
 //! while it is out of reach shows this device's copy ([`copies`]), until the
 //! home answers. Each says so in its view, as `copy`.
@@ -33,10 +38,11 @@ use std::{
 use lexe_bot_core::{
     ids::{FileHash, HomeId, UploadId},
     session::{
-        FileChangedOutcome, FileKind as WireKind, FileOutcome,
-        FileRangeOutcome, FileTrashedOutcome, FileWrittenOutcome, FilesOutcome,
-        MAX_COPY_LEN, MAX_FILE_CHUNK_LEN, MAX_FILE_LEN, TRASH_DAYS, ToHome,
-        TrashEntry, TrashListedOutcome, TrashRestoredOutcome, WatchedFile,
+        FileAfter, FileChangedOutcome, FileEntry, FileKind as WireKind,
+        FileOutcome, FileRangeOutcome, FileTrashedOutcome, FileWrittenOutcome,
+        FilesOutcome, MAX_COPY_LEN, MAX_FILE_CHUNK_LEN, MAX_FILE_ENTRIES,
+        MAX_FILE_LEN, TRASH_DAYS, ToHome, TrashEntry, TrashListedOutcome,
+        TrashRestoredOutcome, WatchedFile,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -63,6 +69,11 @@ pub const CALL_WAIT: Duration = match cfg!(test) {
     true => Duration::from_millis(500),
     false => Duration::from_secs(2 * 60),
 };
+/// The most entries of a folder that a client gathers and shows, in ten
+/// `files` messages. Its views carry a folder's listing whole, so one
+/// without end would stall the UI. Of a folder that holds more, the
+/// listing says so.
+const MAX_FOLDER_ENTRIES: usize = 10 * MAX_FILE_ENTRIES;
 
 /// What a UI says of how long a home's Trash keeps what is in it.
 pub fn trash_note() -> String {
@@ -340,6 +351,9 @@ pub(crate) enum Call {
 #[derive(Default)]
 struct HomeFiles {
     folder: Option<Asked<FolderState>>,
+    /// The parts of `folder`'s listing gathered so far, while the request
+    /// for the next is out, with that request.
+    parts: Option<(u64, Parts)>,
     /// On a computer, the shared folder that holds `folder`.
     share: Option<String>,
     file: Option<ShownFile>,
@@ -357,6 +371,23 @@ struct Asked<S> {
     /// What shows isn't known to be current: a copy, or what showed as the
     /// home's session ended.
     stale: bool,
+}
+
+/// A folder's listing, gathered a part at a time: the first part, with the
+/// entries of each part since.
+struct Parts {
+    path: String,
+    share: Option<String>,
+    read_only: bool,
+    entries: Vec<FileEntry>,
+}
+
+/// What a part of a folder's listing makes of it.
+enum Gathered {
+    /// The next part is to be asked for.
+    More(Parts),
+    /// The listing is over, as this says.
+    Whole(FilesOutcome),
 }
 
 /// Where a home is with what was asked of it.
@@ -678,6 +709,10 @@ impl AccountState {
         self.fail_calls(home, ErrorView::new(ErrorKind::Network, why));
         self.files_status(home, false, false);
         self.watch_ended(home, now);
+        // A listing under way starts over in the next session.
+        if let Some(files) = self.files.homes.get_mut(&home) {
+            files.parts = None;
+        }
         if !self.is_cloud(&home) {
             return;
         }
@@ -850,6 +885,7 @@ impl AccountState {
         let files = self.files.homes.entry(home).or_default();
         files.share = files.share_of(&path);
         files.folder = Some(Asked::new(path, FolderState::Loading));
+        files.parts = None;
         self.ask_files(home, now);
     }
 
@@ -885,11 +921,14 @@ impl AccountState {
     /// listed again. A file is watched instead, so that its text doesn't
     /// move.
     pub fn list_on_wake(&mut self, home: HomeId) {
-        let files = self.files.homes.get_mut(&home);
-        if let Some(folder) = files.and_then(|files| files.folder.as_mut())
+        let Some(files) = self.files.homes.get_mut(&home) else {
+            return;
+        };
+        if let Some(folder) = &mut files.folder
             && folder.stale
         {
             folder.ask = Ask::Waiting;
+            files.parts = None;
         }
     }
 
@@ -941,9 +980,17 @@ impl AccountState {
         if let Some(folder) = &mut files.folder
             && folder.ask != Ask::Over
         {
+            // From the folder's start.
+            files.parts = None;
             let request = next(&mut folder.ask);
             let path = folder.path.clone();
-            sends.push((request, ToHome::ListFiles { request, path }));
+            let after = None;
+            let message = ToHome::ListFiles {
+                request,
+                path,
+                after,
+            };
+            sends.push((request, message));
         }
         if let Some(ShownFile { asked: file, .. }) = &mut files.file
             && file.ask != Ask::Over
@@ -963,8 +1010,9 @@ impl AccountState {
         }
     }
 
-    /// `home` answered `list_files` `request` with `outcome`, at `now`,
-    /// which shows if it is to the folder's latest request.
+    /// `home` answered `list_files` `request` with `outcome`, at `now`: if
+    /// it is to the folder's latest request, a part of its listing, after
+    /// which the next is asked for, or the listing shows whole.
     pub fn files_listed(
         &mut self,
         home: HomeId,
@@ -975,10 +1023,39 @@ impl AccountState {
         let Some(files) = self.files.homes.get_mut(&home) else {
             return;
         };
-        if files.folder.as_mut().is_some_and(|f| f.answered(request)) {
-            files.list(outcome.clone(), now, false);
-            self.folder_listed(home, &outcome, now);
+        if !files.folder.as_mut().is_some_and(|f| f.answered(request)) {
+            return;
         }
+        // Those gathered for another request are another listing's.
+        let parts = files.parts.take().filter(|(asked, _)| *asked == request);
+        let parts = parts.map(|(_, parts)| parts);
+        let outcome = match Parts::gather(parts, outcome) {
+            Gathered::More(parts) => return self.list_on(home, parts),
+            Gathered::Whole(outcome) => outcome,
+        };
+        files.list(outcome.clone(), now, false);
+        self.folder_listed(home, &outcome, now);
+    }
+
+    /// Asks `home` for the part of its folder's listing after `parts`, the
+    /// folder showing as it did meanwhile.
+    fn list_on(&mut self, home: HomeId, parts: Parts) {
+        let Some(files) = self.files.homes.get_mut(&home) else {
+            return;
+        };
+        let Some(folder) = &mut files.folder else {
+            return;
+        };
+        self.files.requests += 1;
+        let request = self.files.requests;
+        folder.ask = Ask::Sent(request);
+        let message = ToHome::ListFiles {
+            request,
+            path: folder.path.clone(),
+            after: parts.after(),
+        };
+        files.parts = Some((request, parts));
+        self.send_request(home, request, message, ANSWER_WAIT);
     }
 
     /// `home` answered `list_trash` `request` with `outcome`, which shows if
@@ -1085,6 +1162,7 @@ impl AccountState {
                 && folder.answered(request)
             {
                 folder.failed(why());
+                files.parts = None;
             }
             if let Some((state, ask)) = &mut files.trash
                 && ask.answered(request)
@@ -1285,6 +1363,7 @@ impl HomeFiles {
                 more,
                 share,
                 read_only,
+                after: _,
             } => {
                 let root = path.is_empty();
                 folder.path = path;
@@ -1346,6 +1425,73 @@ impl HomeFiles {
             .filter(|share| holds(share))
             .max_by_key(|share| share.len())
             .map(str::to_owned)
+    }
+}
+
+impl Parts {
+    /// What `part` makes of the listing whose parts before it are `parts`,
+    /// or which it starts. The next part is asked for if this one echoes
+    /// the `after` it was asked, holds an entry, and says the folder holds
+    /// more, until [`MAX_FOLDER_ENTRIES`] are gathered. One that doesn't
+    /// echo its `after` lists from the start again, as a home older than
+    /// the field does, or the list of a computer's shared folders: it is
+    /// left out, and the folder holds more. One that failed fails the
+    /// listing.
+    fn gather(parts: Option<Self>, part: FilesOutcome) -> Gathered {
+        let FilesOutcome::Listed {
+            path,
+            entries,
+            more,
+            share,
+            read_only,
+            after,
+        } = part
+        else {
+            return Gathered::Whole(part);
+        };
+        let asked = parts.as_ref().and_then(Self::after);
+        let mut parts = parts.unwrap_or(Self {
+            path,
+            share,
+            read_only,
+            entries: Vec::new(),
+        });
+        if after != asked {
+            return Gathered::Whole(parts.whole(true));
+        }
+        let ended = entries.is_empty();
+        parts.entries.extend(entries);
+        match more && !ended && parts.entries.len() < MAX_FOLDER_ENTRIES {
+            true => Gathered::More(parts),
+            false => Gathered::Whole(parts.whole(more)),
+        }
+    }
+
+    /// What the next part goes on from: the last entry gathered.
+    fn after(&self) -> Option<FileAfter> {
+        self.entries.last().map(|entry| FileAfter {
+            name: entry.name.clone(),
+            dir: entry.kind == WireKind::Dir,
+        })
+    }
+
+    /// The listing, as one from the folder's start that lists it whole:
+    /// with `more` if it holds others besides.
+    fn whole(self, more: bool) -> FilesOutcome {
+        let Self {
+            path,
+            share,
+            read_only,
+            entries,
+        } = self;
+        FilesOutcome::Listed {
+            path,
+            entries,
+            more,
+            share,
+            read_only,
+            after: None,
+        }
     }
 }
 
@@ -1673,7 +1819,91 @@ mod helpers {
 
 #[cfg(test)]
 mod test {
+    use std::ops::Range;
+
+    use lexe_bot_core::{ids::WriterId, log::model::Model};
+    use lexe_byte_array::ByteArray;
+
     use super::{helpers::resolve, *};
+    use crate::keys::Keys;
+
+    /// The request and `after` of the one `list_files` that `state` sent
+    /// since this was last called.
+    fn asked(state: &mut AccountState) -> (u64, Option<FileAfter>) {
+        let effects = std::mem::take(&mut state.effects);
+        let asked = effects.into_iter().filter_map(|effect| match effect {
+            Effect::Session {
+                message: ToHome::ListFiles { request, after, .. },
+                ..
+            } => Some((request, after)),
+            _ => None,
+        });
+        let asked = asked.collect::<Vec<_>>();
+        let Ok([asked]) = <[_; 1]>::try_from(asked) else {
+            panic!("Not one listing asked");
+        };
+        asked
+    }
+
+    /// A session that ends while a folder lists drops the parts gathered:
+    /// none shows, and the next session lists the folder from its start.
+    /// Driven here, as the old request's wait in a test is shorter than a
+    /// session's wait to open again.
+    #[test]
+    fn lists_from_the_start_after_the_session_ends() {
+        let account = Keys::from_seed_bytes([1; 32]).account;
+        let device = WriterId::from_array([2; 16]);
+        let mut state =
+            AccountState::new(device, Model::new(*account.public_key(), 0));
+        let home = HomeId::from_array([3; 16]);
+        let entries = (0..1500).map(|n| FileEntry {
+            name: format!("file-{n:04}"),
+            kind: WireKind::File,
+            size: Some(0),
+        });
+        let entries = entries.collect::<Vec<_>>();
+        let part = |range: Range<usize>, more, after| FilesOutcome::Listed {
+            path: "big".to_owned(),
+            entries: entries[range].to_vec(),
+            more,
+            share: None,
+            read_only: false,
+            after,
+        };
+        let folder = |state: &AccountState| {
+            state
+                .home_files_view(home)
+                .folder
+                .map(|folder| folder.state)
+        };
+
+        state.session_opened(home);
+        state.list_files(home, "big".to_owned(), 0);
+        let (request, after) = asked(&mut state);
+        assert_eq!(after, None);
+        state.files_listed(home, request, part(0..1000, true, None), 0);
+        let last = FileAfter {
+            name: "file-0999".to_owned(),
+            dir: false,
+        };
+        assert_eq!(asked(&mut state).1.as_ref(), Some(&last));
+
+        state.session_ended(home, 0);
+        assert_eq!(folder(&state), Some(FolderState::Loading));
+        state.session_opened(home);
+        let (request, after) = asked(&mut state);
+        assert_eq!(after, None);
+        state.files_listed(home, request, part(0..1000, true, None), 0);
+        let (request, after) = asked(&mut state);
+        assert_eq!(after.as_ref(), Some(&last));
+        let rest = part(1000..1500, false, Some(last));
+        state.files_listed(home, request, rest, 0);
+        let Some(FolderState::Listed { entries, more, .. }) = folder(&state)
+        else {
+            panic!("Not listed");
+        };
+        assert_eq!((entries.len(), more), (1500, false));
+    }
 
     /// A file reads whole range by range, unless it changes meanwhile, or
     /// its home breaks the protocol.

@@ -188,12 +188,17 @@ describe("the Files page, on the fake", () => {
   }, async () => {
     const { show, all } = await start(awake);
     show();
-    await until(() => expect(all(".entries li")).toHaveLength(9));
+    await until(() => expect(all(".entries li")).toHaveLength(10));
     const rows = all(".entries li");
-    expect(rows.slice(0, 3)).toEqual(["companies", "notes", "private"]);
-    expect(rows[3]).toMatch(/^archive\.zip \d+ bytes$/);
-    expect(rows[4]).toMatch(/^data\.csv \d+ bytes$/);
-    expect(rows.slice(5)).toEqual([
+    expect(rows.slice(0, 4)).toEqual([
+      "archive",
+      "companies",
+      "notes",
+      "private",
+    ]);
+    expect(rows[4]).toMatch(/^archive\.zip \d+ bytes$/);
+    expect(rows[5]).toMatch(/^data\.csv \d+ bytes$/);
+    expect(rows.slice(6)).toEqual([
       "heatmap.svg 2.5 MB",
       "logo.png 180 bytes",
       "recording.wav 3.5 MB",
@@ -207,20 +212,21 @@ describe("the Files page, on the fake", () => {
   }, async () => {
     const { show, all, click, control } = await start(awake);
     show();
-    await until(() => expect(all(".entries li")).toHaveLength(9));
+    await until(() => expect(all(".entries li")).toHaveLength(10));
     expect(all(".entries li")).not.toContain("lost+found");
 
     click("Show hidden (3)");
-    expect(all(".entries li").slice(0, 3)).toEqual([
+    expect(all(".entries li").slice(0, 4)).toEqual([
       ".cache",
+      "archive",
       "companies",
       "lost+found",
     ]);
-    expect(all(".entries li")).toHaveLength(12);
+    expect(all(".entries li")).toHaveLength(13);
     expect(control("Hide hidden")).toBeDefined();
 
     click("Hide hidden");
-    expect(all(".entries li")).toHaveLength(9);
+    expect(all(".entries li")).toHaveLength(10);
     expect(control("Show hidden (3)")).toBeDefined();
   });
 
@@ -398,7 +404,7 @@ describe("the Files page, on the fake", () => {
     // Offered once the credit is read.
     await until(() => expect(control("Wake now")).toBeDefined());
     click("Wake now");
-    await until(() => expect(all(".entries li")).toHaveLength(9), 40_000);
+    await until(() => expect(all(".entries li")).toHaveLength(10), 40_000);
   });
 
   it("offers a home not paired its pairing", {
@@ -511,7 +517,7 @@ describe("the Files page, on the fake", () => {
   it("asks before replacing a file", { timeout: 30_000 }, async () => {
     const { show, all, target, click, control } = await start(awake);
     show();
-    await until(() => expect(all(".entries li")).toHaveLength(9));
+    await until(() => expect(all(".entries li")).toHaveLength(10));
     const input = target.querySelector<HTMLInputElement>("input[type=file]")!;
     Object.defineProperty(input, "files", {
       value: [made("data.csv", 3), made("logo.png", 4)],
@@ -569,7 +575,7 @@ describe("the Files page, on the fake", () => {
   it("renames an entry in place", { timeout: 30_000 }, async () => {
     const { show, all, choose, name, target } = await start(awake);
     show();
-    await until(() => expect(all(".entries li")).toHaveLength(9));
+    await until(() => expect(all(".entries li")).toHaveLength(10));
     choose("data.csv", "Rename");
     const field = target.querySelector<HTMLInputElement>(
       'input[aria-label="New name for data.csv"]',
@@ -588,11 +594,11 @@ describe("the Files page, on the fake", () => {
   it("says why a rename was refused", { timeout: 30_000 }, async () => {
     const { show, all, choose, name } = await start(awake);
     show();
-    await until(() => expect(all(".entries li")).toHaveLength(9));
+    await until(() => expect(all(".entries li")).toHaveLength(10));
     choose("data.csv", "Rename");
     name("New name for data.csv", "logo.png");
     await until(() => expect(all("[role=alert]")).toHaveLength(1));
-    expect(all(".entries li")).toHaveLength(9);
+    expect(all(".entries li")).toHaveLength(10);
   });
 
   it("deletes a file for good once confirmed, where there's no Trash", {
@@ -636,7 +642,7 @@ describe("the Files page, on the fake", () => {
       saved.push(this.download);
     });
     show();
-    await until(() => expect(all(".entries li")).toHaveLength(9));
+    await until(() => expect(all(".entries li")).toHaveLength(10));
     choose("recording.wav", "Download");
     const bar = () => target.querySelector("[role=progressbar]");
     await until(() =>
@@ -652,7 +658,7 @@ describe("the Files page, on the fake", () => {
     const { show, all, choose, click, target } = await start(awake);
     const saved = vi.spyOn(HTMLAnchorElement.prototype, "click");
     show();
-    await until(() => expect(all(".entries li")).toHaveLength(9));
+    await until(() => expect(all(".entries li")).toHaveLength(10));
     choose("recording.wav", "Download");
     await until(() =>
       expect(target.querySelector("[role=progressbar]")).not.toBeNull(),
@@ -668,7 +674,7 @@ describe("the Files page, on the fake", () => {
   }, async () => {
     const { show, all, choose, click } = await start(awake);
     show();
-    await until(() => expect(all(".entries li")).toHaveLength(9));
+    await until(() => expect(all(".entries li")).toHaveLength(10));
     choose("server.log", "Download");
     await until(() =>
       expect(all(".transfer [role=alert]")).toEqual([
@@ -742,7 +748,7 @@ describe("the Files page from this device's copies, on the fake", () => {
   }, async () => {
     const { show, all, control, target } = await start("files_asleep");
     show();
-    await until(() => expect(all(".entries li")).toHaveLength(9));
+    await until(() => expect(all(".entries li")).toHaveLength(10));
     expect(all("[role=note] p")).toEqual([expect.stringMatching(asleepCopy)]);
     await until(() => expect(control("Wake now")).toBeDefined());
 
@@ -750,6 +756,7 @@ describe("the Files page from this device's copies, on the fake", () => {
     expect(links).toEqual(["companies", "notes", "heatmap.svg 2.5 MB"]);
     const greyed = [...target.querySelectorAll<HTMLElement>(".entry.unkept")];
     expect(greyed.map((entry) => entry.dataset.entry)).toEqual([
+      "archive",
       "private",
       "archive.zip",
       "data.csv",
@@ -862,10 +869,10 @@ describe("the Trash, on the fake", () => {
   }, async () => {
     const page = await start(awake);
     page.show();
-    await until(() => expect(page.all(".entries li")).toHaveLength(9));
+    await until(() => expect(page.all(".entries li")).toHaveLength(10));
 
     page.choose("logo.png", "Delete");
-    await until(() => expect(page.all(".entries li")).toHaveLength(8));
+    await until(() => expect(page.all(".entries li")).toHaveLength(9));
     expect(document.querySelector("dialog")).toBeNull();
     expect(page.all(".entries li").join()).not.toContain("logo.png");
     expect(page.toasted()).toEqual(["Moved to Trash"]);
@@ -875,7 +882,7 @@ describe("the Trash, on the fake", () => {
     await until(() =>
       expect(page.all(".entries li")).toContain("logo.png 180 bytes"),
     );
-    expect(page.all(".entries li")).toHaveLength(9);
+    expect(page.all(".entries li")).toHaveLength(10);
   });
 
   it("says why Undo failed, the entry gone from the Trash", {
@@ -884,7 +891,7 @@ describe("the Trash, on the fake", () => {
     const page = await start(awake);
     const home = page.views.homes.find((h) => h.selected)!.id;
     page.show();
-    await until(() => expect(page.all(".entries li")).toHaveLength(9));
+    await until(() => expect(page.all(".entries li")).toHaveLength(10));
     page.choose("logo.png", "Delete");
     await until(() => expect(page.toasted()).toEqual(["Moved to Trash"]));
 
@@ -894,7 +901,7 @@ describe("the Trash, on the fake", () => {
     await until(() =>
       expect(page.toasted()).toEqual(["This isn't in the Trash."]),
     );
-    expect(page.all(".entries li")).toHaveLength(8);
+    expect(page.all(".entries li")).toHaveLength(9);
     expect(page.all(".entries li").join()).not.toContain("logo.png");
   });
 
@@ -904,7 +911,7 @@ describe("the Trash, on the fake", () => {
     const page = await start(awake);
     const home = page.views.homes.find((h) => h.selected)!.id;
     page.show();
-    await until(() => expect(page.all(".entries li")).toHaveLength(9));
+    await until(() => expect(page.all(".entries li")).toHaveLength(10));
     // Gone from the computer, as the listing doesn't yet know.
     const { connected } = await import("../lib/views.svelte");
     await (await connected()).removeFile(home, "logo.png", false);
@@ -917,7 +924,7 @@ describe("the Trash, on the fake", () => {
       ]),
     );
     expect(page.toasted()).toEqual([]);
-    await until(() => expect(page.all(".entries li")).toHaveLength(8));
+    await until(() => expect(page.all(".entries li")).toHaveLength(9));
     expect(page.all(".entries li").join()).not.toContain("logo.png");
   });
 

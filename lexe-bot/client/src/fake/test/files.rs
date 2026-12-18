@@ -77,6 +77,7 @@ async fn lists_and_reads_the_cloud_homes_files() {
     let names = entries.iter().map(|e| e.name.as_str()).collect::<Vec<_>>();
     let expected = [
         ".cache",
+        "archive",
         "companies",
         "lost+found",
         "notes",
@@ -140,8 +141,9 @@ async fn lists_and_reads_the_cloud_homes_files() {
         .await;
 }
 
-/// An empty folder, a folder holding more than its listing sends, and a
-/// link, which the cloud home lists but doesn't open.
+/// An empty folder, a folder holding more than its listing sends, a link,
+/// which the cloud home lists but doesn't open, and a folder that lists in
+/// parts, which shows whole.
 #[tokio::test(start_paused = true)]
 async fn lists_the_odd_cases() {
     // A scenario whose cloud home is awake.
@@ -190,6 +192,15 @@ async fn lists_the_odd_cases() {
         panic!("Not listed: {daily:?}");
     };
     assert_eq!((entries.len(), more), (2, true));
+
+    let archive = listing("archive").await;
+    let FolderState::Listed { entries, more, .. } = archive else {
+        panic!("Not listed: {archive:?}");
+    };
+    let names = entries.iter().map(|e| e.name.as_str()).collect::<Vec<_>>();
+    assert_eq!((names.len(), more), (1237, false));
+    let first = ["2023", "2024", "2025", "scan-0001.pdf"];
+    assert_eq!((&names[..4], names[1236]), (&first[..], "scan-1234.pdf"));
 }
 
 /// A folder asked of a home asleep loads once it wakes, and wakes nothing.

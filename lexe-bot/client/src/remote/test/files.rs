@@ -5,9 +5,10 @@
 use std::collections::BTreeSet;
 
 use lexe_bot_core::session::{
-    FileChangedOutcome, FileEntry, FileKind, FileOutcome, FileRangeOutcome,
-    FileTrashedOutcome, FileWrittenOutcome, FilesOutcome, MAX_FILE_CHUNK_LEN,
-    MAX_FILE_LEN, TrashEntry, TrashListedOutcome, TrashRestoredOutcome,
+    FileAfter, FileChangedOutcome, FileEntry, FileKind, FileOutcome,
+    FileRangeOutcome, FileTrashedOutcome, FileWrittenOutcome, FilesOutcome,
+    MAX_FILE_CHUNK_LEN, MAX_FILE_ENTRIES, MAX_FILE_LEN, TrashEntry,
+    TrashListedOutcome, TrashRestoredOutcome,
 };
 
 use super::*;
@@ -26,17 +27,33 @@ fn shown(w: &Watch, home: HomeId) -> (Option<FolderState>, Option<FileState>) {
 
 /// Waits until `received` holds a `list_files`; returns its request.
 async fn listing_asked(received: &Mutex<Vec<ToHome>>) -> u64 {
+    nth_listing(received, 1).await.0
+}
+
+/// Waits until `received` holds `n` `list_files`; returns the request and
+/// `after` of the `n`th.
+async fn nth_listing(
+    received: &Mutex<Vec<ToHome>>,
+    n: usize,
+) -> (u64, Option<FileAfter>) {
     for _ in 0..500 {
-        let asked = received.lock().unwrap().iter().find_map(|m| match m {
-            ToHome::ListFiles { request, .. } => Some(*request),
-            _ => None,
-        });
-        if let Some(request) = asked {
-            return request;
+        if let Some(asked) = listings(received).into_iter().nth(n - 1) {
+            return asked;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    panic!("No listing asked");
+    panic!("No listing {n} asked");
+}
+
+/// The request and `after` of each `list_files` in `received`.
+fn listings(received: &Mutex<Vec<ToHome>>) -> Vec<(u64, Option<FileAfter>)> {
+    let received = received.lock().unwrap();
+    let asked = received.iter().filter_map(|message| match message {
+        ToHome::ListFiles { request, after, .. } =>
+            Some((*request, after.clone())),
+        _ => None,
+    });
+    asked.collect()
 }
 
 /// A folder asked of a home out of reach goes once its session opens, and
@@ -68,6 +85,7 @@ async fn asks_once_open_and_fails_unanswered() {
         more: false,
         share: None,
         read_only: false,
+        after: None,
     };
     let stale = FilesOutcome::Failed {
         why: "Not this request's".to_owned(),
@@ -145,6 +163,7 @@ async fn marks_hidden_entries() {
             more: false,
             share: None,
             read_only: false,
+            after: None,
         };
         sends
             .lock()
@@ -218,6 +237,7 @@ async fn shows_the_shared_folder_that_holds_a_folder() {
             more: false,
             share: share.clone(),
             read_only,
+            after: None,
         };
         let entries = dirs.iter().map(|&name| FileEntryView {
             name: name.to_owned(),
@@ -277,6 +297,199 @@ async fn shows_the_shared_folder_that_holds_a_folder() {
     step("notes", None, outcome, after).await;
 }
 
+/// The names of `n` files, in the order a home lists them.
+pub(super) fn file_names(n: usize) -> Vec<String> {
+    (0..n).map(|n| format!("file-{n:05}")).collect()
+}
+
+/// A disk whose folder `big` holds the files `names`.
+fn big_disk(names: &[String]) -> Arc<Mutex<Disk>> {
+    let files = names.iter().map(|name| (format!("big/{name}"), Vec::new()));
+    let disk = Disk {
+        files: files.collect(),
+        ..Disk::default()
+    };
+    Arc::new(Mutex::new(disk))
+}
+
+/// A part of `big`'s listing, of the files `names`, after `after`.
+fn part(
+    names: &[String],
+    more: bool,
+    after: Option<FileAfter>,
+) -> FilesOutcome {
+    let entries = names.iter().map(|name| FileEntry {
+        name: name.clone(),
+        kind: FileKind::File,
+        size: Some(0),
+    });
+    FilesOutcome::Listed {
+        path: "big".to_owned(),
+        entries: entries.collect(),
+        more,
+        share: None,
+        read_only: false,
+        after,
+    }
+}
+
+/// What a listing goes on from after the file `name`.
+fn after(name: &str) -> Option<FileAfter> {
+    Some(FileAfter {
+        name: name.to_owned(),
+        dir: false,
+    })
+}
+
+/// Has the home answer `list_files` `request` with `outcome`.
+fn answer(sends: &Mutex<Vec<ToClient>>, request: u64, outcome: FilesOutcome) {
+    sends
+        .lock()
+        .unwrap()
+        .push(ToClient::Files { request, outcome });
+}
+
+/// Lists `big` on `home`.
+fn list_big(client: &Client, home: HomeId) {
+    client.dispatch(Intent::ListFiles {
+        home: home.to_string(),
+        path: "big".to_owned(),
+    });
+}
+
+/// Waits until `home`'s folder shows the files `names`, and `more`; fails
+/// if it shows anything else first, but that it loads.
+async fn until_whole(
+    watch: &mut Watch,
+    home: HomeId,
+    names: &[String],
+    more: bool,
+) {
+    let whole = |w: &Watch| match shown(w, home).0 {
+        None | Some(FolderState::Loading) => false,
+        Some(FolderState::Listed {
+            entries, more: m, ..
+        }) => {
+            let shown = entries.iter().map(|entry| entry.name.as_str());
+            let whole = shown.eq(names.iter().map(String::as_str));
+            assert!(whole && m == more, "Shown: {} entries", entries.len());
+            true
+        }
+        Some(state) => panic!("Shown: {state:?}"),
+    };
+    watch.until("the whole folder", whole).await;
+}
+
+/// A folder of more than a message lists shows nothing new until its last
+/// part is in, then all of it, in order: each part asked for after the last
+/// entry of the part before.
+#[tokio::test]
+async fn shows_a_folder_once_all_its_parts_are_in() {
+    let (client, platform, mut watch) = signed_up().await;
+    let names = file_names(2345);
+    let disk = big_disk(&names);
+    let cloud = serving(&platform, &client, &mut watch, false, &disk).await;
+    let cloud = cloud.parse::<HomeId>().unwrap();
+    list_big(&client, cloud);
+    until_whole(&mut watch, cloud, &names, false).await;
+
+    let received = platform.servers().lexebots[&cloud].received.clone();
+    let asked = listings(&received).into_iter().map(|(_, after)| after);
+    let expected = [None, after(&names[999]), after(&names[1999])];
+    assert!(asked.eq(expected));
+}
+
+/// A folder of more than a client shows, 10,000 entries, shows that many,
+/// and that it holds more, from ten parts and no eleventh.
+#[tokio::test]
+async fn stops_at_the_most_a_folder_shows() {
+    let (client, platform, mut watch) = signed_up().await;
+    let most = 10 * MAX_FILE_ENTRIES;
+    let names = file_names(most + 500);
+    let disk = big_disk(&names);
+    let cloud = serving(&platform, &client, &mut watch, false, &disk).await;
+    let cloud = cloud.parse::<HomeId>().unwrap();
+    list_big(&client, cloud);
+    until_whole(&mut watch, cloud, &names[..most], true).await;
+
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let received = platform.servers().lexebots[&cloud].received.clone();
+    assert_eq!(listings(&received).len(), 10);
+}
+
+/// A home older than `after` lists from the start whatever is asked, and
+/// echoes none: the folder shows its first part, and that it holds more,
+/// once the second part says so, with no entry twice.
+#[tokio::test]
+async fn shows_an_older_homes_first_part() {
+    let (client, platform, mut watch) = signed_up().await;
+    let names = file_names(2345);
+    let disk = big_disk(&names);
+    disk.lock().unwrap().from_start = true;
+    let cloud = serving(&platform, &client, &mut watch, false, &disk).await;
+    let cloud = cloud.parse::<HomeId>().unwrap();
+    list_big(&client, cloud);
+    until_whole(&mut watch, cloud, &names[..1000], true).await;
+
+    let received = platform.servers().lexebots[&cloud].received.clone();
+    let asked = listings(&received).into_iter().map(|(_, after)| after);
+    assert!(asked.eq([None, after(&names[999])]));
+}
+
+/// A folder listed again while its parts gather starts over, and a late
+/// answer to the request before changes nothing.
+#[tokio::test]
+async fn a_relist_starts_the_parts_over() {
+    let (client, platform, mut watch) = signed_up().await;
+    let cloud = *platform.servers().homes.keys().next().unwrap();
+    let (received, sends) = lexebot_heard(&platform, &client, cloud);
+    watch.until("online", online(cloud)).await;
+    let names = file_names(2345);
+    list_big(&client, cloud);
+    let (first, _) = nth_listing(&received, 1).await;
+    answer(&sends, first, part(&names[..1000], true, None));
+    let (second, _) = nth_listing(&received, 2).await;
+
+    // The page lists it again, and the second part comes late.
+    list_big(&client, cloud);
+    let (again, asked) = nth_listing(&received, 3).await;
+    assert_eq!(asked, None);
+    let late = part(&names[1000..2000], true, after(&names[999]));
+    answer(&sends, second, late);
+    answer(&sends, again, part(&names[..1000], true, None));
+    let (last, asked) = nth_listing(&received, 4).await;
+    assert_eq!(asked, after(&names[999]));
+    let rest = part(&names[1000..], false, after(&names[999]));
+    answer(&sends, last, rest);
+    until_whole(&mut watch, cloud, &names, false).await;
+    assert_eq!(listings(&received).len(), 4);
+}
+
+/// A part that fails fails the folder, which shows nothing of the parts
+/// before.
+#[tokio::test]
+async fn a_failed_part_fails_the_folder() {
+    let (client, platform, mut watch) = signed_up().await;
+    let cloud = *platform.servers().homes.keys().next().unwrap();
+    let (received, sends) = lexebot_heard(&platform, &client, cloud);
+    watch.until("online", online(cloud)).await;
+    let names = file_names(2345);
+    list_big(&client, cloud);
+    let request = listing_asked(&received).await;
+    answer(&sends, request, part(&names[..1000], true, None));
+    let (request, _) = nth_listing(&received, 2).await;
+    let why = "No such folder.".to_owned();
+    let failed = FilesOutcome::Failed { why: why.clone() };
+    answer(&sends, request, failed);
+
+    let failed = |w: &Watch| match shown(w, cloud).0 {
+        Some(FolderState::Listed { .. }) => panic!("A part showed"),
+        Some(FolderState::Failed { why: shown }) => shown == why,
+        _ => false,
+    };
+    watch.until("the failure", failed).await;
+}
+
 /// A computer's files, as a `lexebot` that takes calls serves them: a file
 /// or folder by path, with no `/` at the end.
 #[derive(Default)]
@@ -294,6 +507,9 @@ pub(super) struct Disk {
     trash: Vec<(TrashEntry, Vec<u8>)>,
     /// Its home has no Trash, as its status says.
     no_trash: bool,
+    /// Lists as a home older than `after` does: from the start whatever is
+    /// asked, echoing none.
+    from_start: bool,
 }
 
 impl Disk {
@@ -308,11 +524,16 @@ impl Disk {
             Err(why) => FileChangedOutcome::Failed { why },
         };
         let answer = match message.clone() {
-            ToHome::ListFiles { request, path } => {
+            ToHome::ListFiles {
+                request,
+                path,
+                after,
+            } => {
                 let under = match path.is_empty() {
                     true => String::new(),
                     false => format!("{path}/"),
                 };
+                let after = after.filter(|_| !self.from_start);
                 let entries = self.files.iter().filter_map(|(at, data)| {
                     let name = at.strip_prefix(&under)?.to_owned();
                     let (kind, size) = (FileKind::File, data.len() as u64);
@@ -320,12 +541,21 @@ impl Disk {
                     let entry = FileEntry { name, kind, size };
                     (!entry.name.contains('/')).then_some(entry)
                 });
+                // Files alone, which sort by name.
+                let before = |entry: &FileEntry| {
+                    after.as_ref().is_some_and(|after| entry.name <= after.name)
+                };
+                let mut entries =
+                    entries.skip_while(before).collect::<Vec<_>>();
+                let more = entries.len() > MAX_FILE_ENTRIES;
+                entries.truncate(MAX_FILE_ENTRIES);
                 let outcome = FilesOutcome::Listed {
-                    entries: entries.collect(),
+                    entries,
                     path,
-                    more: false,
+                    more,
                     share: None,
                     read_only: false,
+                    after,
                 };
                 ToClient::Files { request, outcome }
             }

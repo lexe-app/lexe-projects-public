@@ -1,18 +1,19 @@
 //! The fake homes' files, which their sessions list, read and change a
 //! moment after they are asked, as a real home's do: "Cloud"'s, a small tree
-//! on its computer, with a Trash; "Work laptop"'s, the two folders it
-//! shares, one to read only, beneath the list of them. "Cloud" watches the
-//! files it is told to, and what this device keeps of them stays in memory
-//! ([`Kept`]).
+//! on its computer, with a folder that lists in parts, and a Trash; "Work
+//! laptop"'s, the two folders it shares, one to read only, beneath the list
+//! of them. "Cloud" watches the files it is told to, and what this device
+//! keeps of them stays in memory ([`Kept`]).
 
 use std::{borrow::Cow, ops::Range};
 
 use lexe_bot_core::{
     ids::{CopyId, FileHash, UploadId},
     session::{
-        FileChange, FileChangedOutcome, FileEntry, FileKind, FileOutcome,
-        FileRangeOutcome, FileTrashedOutcome, FileWrittenOutcome, FilesOutcome,
-        MAX_FILE_LEN, TrashEntry, TrashListedOutcome, TrashRestoredOutcome,
+        FileAfter, FileChange, FileChangedOutcome, FileEntry, FileKind,
+        FileOutcome, FileRangeOutcome, FileTrashedOutcome, FileWrittenOutcome,
+        FilesOutcome, MAX_FILE_ENTRIES, MAX_FILE_LEN, TrashEntry,
+        TrashListedOutcome, TrashRestoredOutcome,
     },
     text,
 };
@@ -65,8 +66,9 @@ enum Content {
     Folder,
     /// A folder the agent may not open.
     Denied,
-    /// A folder whose listing sends only the files under it here, and says
-    /// there are more.
+    /// A folder whose listing says there are more than it sends: as a home
+    /// older than `after` lists one, from its start whatever is asked, and
+    /// echoing none.
     Partial,
     /// A link, which a client doesn't open.
     Link,
@@ -496,7 +498,7 @@ impl World {
         for (kind, path) in folders.into_iter().chain(files) {
             let data = match kind {
                 CopyKind::Folder =>
-                    serde_json::to_vec(&cloud.files.list(path)).ok(),
+                    serde_json::to_vec(&cloud.files.list(path, None)).ok(),
                 CopyKind::File => cloud.files.bytes(path),
             };
             let data = data.expect("Seeded");
@@ -520,7 +522,23 @@ impl World {
 impl Tree {
     /// "Cloud"'s files as it starts, and the folders that hold them.
     pub(super) fn cloud() -> Self {
-        Self::seeded(seed())
+        let mut tree = Self::seeded(seed());
+        tree.seed_archive();
+        tree
+    }
+
+    /// `archive`, a folder of more than a listing holds: a folder for each
+    /// of three years, and 1,234 scans.
+    fn seed_archive(&mut self) {
+        let entries = &mut self.entries;
+        entries.insert("archive".to_owned(), Content::Folder);
+        for year in 2023..=2025 {
+            entries.insert(format!("archive/{year}"), Content::Folder);
+        }
+        for n in 1..=1234 {
+            let scan = Content::File(PROPOSAL.into());
+            entries.insert(format!("archive/scan-{n:04}.pdf"), scan);
+        }
     }
 
     /// Puts what "Cloud"'s Trash starts with in it, trashed before `now`,
@@ -612,9 +630,13 @@ impl Tree {
     /// The answer to `message`, a home's, at `now`, in unix seconds.
     fn answer(&mut self, message: ToHome, now: u64) -> Option<ToClient> {
         let answer = match message {
-            ToHome::ListFiles { request, path } => ToClient::Files {
+            ToHome::ListFiles {
                 request,
-                outcome: self.list(&path),
+                path,
+                after,
+            } => ToClient::Files {
+                request,
+                outcome: self.list(&path, after),
             },
             ToHome::ReadFile { request, path } => ToClient::File {
                 request,
@@ -762,9 +784,10 @@ impl Tree {
         }
     }
 
-    /// The folder at `path`: folders first, then by name. On a computer,
-    /// `""` is the list of the folders it shares.
-    fn list(&self, path: &str) -> FilesOutcome {
+    /// The part of the folder at `path` from just after `after`, as a home
+    /// lists it: folders first, then by name, at most as many as a message
+    /// lists. On a computer, `""` is the list of the folders it shares.
+    fn list(&self, path: &str, after: Option<FileAfter>) -> FilesOutcome {
         if path.is_empty() && !self.shares.is_empty() {
             return self.shared_list();
         }
@@ -800,16 +823,27 @@ impl Tree {
                 FileEntry { name, kind, size }
             })
             .collect::<Vec<_>>();
-        entries.sort_by_key(|entry| {
-            (entry.kind != FileKind::Dir, entry.name.to_lowercase())
-        });
-        let more = matches!(self.entries.get(&path), Some(Content::Partial));
+        let key = |e: &FileEntry| sort_key(e.kind == FileKind::Dir, &e.name);
+        entries.sort_by_cached_key(key);
+        let (entries, more, after) = match self.entries.get(&path) {
+            Some(Content::Partial) => (entries, true, None),
+            _ => {
+                let start = after.as_ref().map_or(0, |after| {
+                    let after = sort_key(after.dir, &after.name);
+                    entries.partition_point(|e| key(e) <= after)
+                });
+                let more = entries.len() - start > MAX_FILE_ENTRIES;
+                let part = entries.into_iter().skip(start);
+                (part.take(MAX_FILE_ENTRIES).collect(), more, after)
+            }
+        };
         FilesOutcome::Listed {
             path: self.shown(path),
             entries,
             more,
             share,
             read_only,
+            after,
         }
     }
 
@@ -826,6 +860,7 @@ impl Tree {
             more: false,
             share: None,
             read_only: true,
+            after: None,
         }
     }
 
@@ -1205,6 +1240,12 @@ impl Trashed {
                 )
         })
     }
+}
+
+/// Where an entry named `name`, a folder if `dir`, sorts in a listing, as a
+/// home sorts it, and so where a listing goes on from after it.
+fn sort_key(dir: bool, name: &str) -> (bool, String, String) {
+    (!dir, name.to_lowercase(), name.to_owned())
 }
 
 /// What a change came to.

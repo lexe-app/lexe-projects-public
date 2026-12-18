@@ -137,7 +137,16 @@ pub enum ToHome {
     /// shares with the agent, and any other path is from `~`, the user's
     /// home folder, or absolute; the home serves only what is in a shared
     /// folder. The answer, `files`, echoes `request`.
-    ListFiles { request: u64, path: String },
+    ListFiles {
+        request: u64,
+        path: String,
+        /// List the folder from just after this entry, in the listing's
+        /// order, whether or not it is still there: the last of the part
+        /// before. Absent, from the folder's start.
+        // compat: Absent from a client older than the field.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<FileAfter>,
+    },
     /// Read the file at `path`, resolved as for `list_files`. The answer,
     /// `file`, echoes `request`.
     ReadFile { request: u64, path: String },
@@ -625,10 +634,11 @@ pub enum ConnectOutcome {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum FilesOutcome {
     /// The folder at `path`, as it resolved, holds `entries`: folders
-    /// first, then by name, at most [`MAX_FILE_ENTRIES`]. `more` says it
-    /// holds others besides. At the top of a machine home's files, the
-    /// entries are its shared folders, in the list's order, each a folder
-    /// named by its path.
+    /// first, then by name, at most [`MAX_FILE_ENTRIES`] from just after
+    /// `after`. `more` says it holds others after them. At the top of a
+    /// machine home's files, the entries are its shared folders, in the
+    /// list's order, each a folder named by its path, whatever `after` was
+    /// asked.
     Listed {
         path: String,
         entries: Vec<FileEntry>,
@@ -643,6 +653,13 @@ pub enum FilesOutcome {
         // compat: Absent from a home older than the field.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         read_only: bool,
+        /// The `after` that this part answers, as asked. Absent from the
+        /// folder's start, at the top of a machine home's files, and from a
+        /// home older than the field, which lists from the start whatever
+        /// it was asked: so a client tells that it got the start again.
+        // compat: Absent from a home older than the field.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<FileAfter>,
     },
     /// As `why` says, for the user.
     Failed { why: String },
@@ -658,6 +675,15 @@ pub struct FileEntry {
     pub kind: FileKind,
     /// In bytes, for a file alone.
     pub size: Option<u64>,
+}
+
+/// An entry of a folder that a listing goes on from: the last that the
+/// part before it gave.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct FileAfter {
+    pub name: String,
+    /// It was a folder, which sorts before what isn't.
+    pub dir: bool,
 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
@@ -2935,6 +2961,7 @@ mod test {
                         more: false,
                         share: None,
                         read_only: false,
+                        after: None,
                     },
                 }),
                 ClientEvent::Message(ToClient::File {
@@ -3160,8 +3187,25 @@ mod test {
                 ToHome::ListFiles {
                     request: 9,
                     path: String::new(),
+                    after: None,
                 },
                 json!({ "kind": "list_files", "request": 9, "path": "" }),
+            ),
+            (
+                ToHome::ListFiles {
+                    request: 18,
+                    path: "companies".to_owned(),
+                    after: Some(FileAfter {
+                        name: "Acme".to_owned(),
+                        dir: true,
+                    }),
+                },
+                json!({
+                    "kind": "list_files",
+                    "request": 18,
+                    "path": "companies",
+                    "after": { "name": "Acme", "dir": true },
+                }),
             ),
             (
                 ToHome::ReadFile {
@@ -3735,6 +3779,7 @@ mod test {
                         more: true,
                         share: None,
                         read_only: false,
+                        after: None,
                     },
                 },
                 json!({
@@ -3754,6 +3799,39 @@ mod test {
             ),
             (
                 ToClient::Files {
+                    request: 18,
+                    outcome: FilesOutcome::Listed {
+                        path: "companies".to_owned(),
+                        entries: vec![FileEntry {
+                            name: "zeta.md".to_owned(),
+                            kind: FileKind::File,
+                            size: Some(3),
+                        }],
+                        more: false,
+                        share: None,
+                        read_only: false,
+                        after: Some(FileAfter {
+                            name: "Acme".to_owned(),
+                            dir: true,
+                        }),
+                    },
+                },
+                json!({
+                    "kind": "files",
+                    "request": 18,
+                    "outcome": {
+                        "kind": "listed",
+                        "path": "companies",
+                        "entries": [
+                            { "name": "zeta.md", "kind": "file", "size": 3 },
+                        ],
+                        "more": false,
+                        "after": { "name": "Acme", "dir": true },
+                    },
+                }),
+            ),
+            (
+                ToClient::Files {
                     request: 9,
                     outcome: FilesOutcome::Listed {
                         path: "~/docs/2026".to_owned(),
@@ -3761,6 +3839,7 @@ mod test {
                         more: false,
                         share: Some("~/docs".to_owned()),
                         read_only: true,
+                        after: None,
                     },
                 },
                 json!({

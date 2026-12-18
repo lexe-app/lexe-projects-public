@@ -185,6 +185,7 @@ void main() {
     ) async {
       await listed(tester);
       expect(entries(tester), [
+        "archive",
         "companies",
         "notes",
         "private",
@@ -498,7 +499,8 @@ void main() {
       await name(tester, "ideas", "Make");
       await untilShown(tester, find.text("ideas"));
       expect(find.text("notes is already there."), findsNothing);
-      expect(entries(tester).take(4), [
+      expect(entries(tester).take(5), [
+        "archive",
         "companies",
         "ideas",
         "notes",
@@ -510,14 +512,19 @@ void main() {
       tester,
     ) async {
       await listed(tester);
-      expect(entries(tester), hasLength(9));
+      expect(entries(tester), hasLength(10));
       expect(find.text("lost+found"), findsNothing);
 
       await more(tester, "Show hidden (3)");
-      expect(entries(tester).take(3), [".cache", "companies", "lost+found"]);
+      expect(entries(tester).take(4), [
+        ".cache",
+        "archive",
+        "companies",
+        "lost+found",
+      ]);
 
       await more(tester, "Hide hidden");
-      expect(entries(tester), hasLength(9));
+      expect(entries(tester), hasLength(10));
       expect(find.text("lost+found"), findsNothing);
     });
 

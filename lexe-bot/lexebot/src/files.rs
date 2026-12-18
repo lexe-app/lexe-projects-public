@@ -25,9 +25,9 @@ use lexe_bot_agent::{
 use lexe_bot_core::{
     ids::UploadId,
     session::{
-        FileChangedOutcome, FileEntry, FileKind, FileOutcome, FileRangeOutcome,
-        FileWrittenOutcome, FilesOutcome, MAX_FILE_CHUNK_LEN, MAX_FILE_ENTRIES,
-        MAX_FILE_LEN, ToClient,
+        FileAfter, FileChangedOutcome, FileEntry, FileKind, FileOutcome,
+        FileRangeOutcome, FileWrittenOutcome, FilesOutcome, MAX_FILE_CHUNK_LEN,
+        MAX_FILE_ENTRIES, MAX_FILE_LEN, ToClient,
     },
 };
 use tokio::sync::Notify;
@@ -56,20 +56,29 @@ const READY_WAIT: Duration = if cfg!(test) {
 pub(crate) const PANICKED: &str =
     "This request failed on an error in lexe.bot itself. Try again.";
 
-/// Answers `client`'s `list_files` `request` for `path`.
+/// Answers `client`'s `list_files` `request` for `path`, from just after
+/// `after`.
 pub(crate) fn list(
     home: &Arc<Home>,
     client: ClientId,
     request: u64,
     path: String,
+    after: Option<FileAfter>,
 ) {
     let message = move |listed: Result<_, String>| ToClient::Files {
         request,
         outcome: listed.unwrap_or_else(|why| FilesOutcome::Failed { why }),
     };
     spawn(home, client, message, |home| async move {
-        listing(&home, &path).await
+        listing(&home, &path, after).await
     });
+}
+
+/// Where an entry named `name`, a folder if `dir`, sorts in a listing, and
+/// so where a listing goes on from after it: folders first, then by name in
+/// any case, then as it is.
+pub(crate) fn sort_key(dir: bool, name: &str) -> (bool, String, String) {
+    (!dir, name.to_lowercase(), name.to_owned())
 }
 
 /// Answers `client`'s `read_file` `request` for `path`.
@@ -309,11 +318,15 @@ where
     true
 }
 
-/// The folder at `path`: folders first, then by name, as many as a message
-/// lists, without what [`Target::hides`], and the files that uploads gather
-/// in removed if their uploads have stopped. At the top of a machine home's
-/// files, its shares.
-async fn listing(home: &Arc<Home>, path: &str) -> Result<FilesOutcome, String> {
+/// The folder at `path`, from just after `after`: folders first, then by
+/// name, as many as a message lists, without what [`Target::hides`], and the
+/// files that uploads gather in removed if their uploads have stopped. At
+/// the top of a machine home's files, its shares, whatever `after` says.
+async fn listing(
+    home: &Arc<Home>,
+    path: &str,
+    after: Option<FileAfter>,
+) -> Result<FilesOutcome, String> {
     if let Some(folders) = helpers::shares(home)?
         && path.is_empty()
     {
@@ -343,16 +356,18 @@ async fn listing(home: &Arc<Home>, path: &str) -> Result<FilesOutcome, String> {
     }
 
     entries.retain(|e| !target.hides(&e.name));
-    entries.sort_by_cached_key(|e| {
-        (
-            e.kind != EntryKind::Dir,
-            e.name.to_lowercase(),
-            e.name.clone(),
-        )
+    let key = |e: &DirEntry| sort_key(e.kind == EntryKind::Dir, &e.name);
+    entries.sort_by_cached_key(key);
+    // From where `after` sorts, though it is gone, so that a folder that
+    // changes between parts repeats nothing, and skips nothing that stays.
+    let start = after.as_ref().map_or(0, |after| {
+        let after = sort_key(after.dir, &after.name);
+        entries.partition_point(|e| key(e) <= after)
     });
-    let more = entries.len() > MAX_FILE_ENTRIES;
+    let more = entries.len() - start > MAX_FILE_ENTRIES;
     let entries = entries
         .into_iter()
+        .skip(start)
         .take(MAX_FILE_ENTRIES)
         .map(|entry| {
             let kind = match entry.kind {
@@ -374,6 +389,7 @@ async fn listing(home: &Arc<Home>, path: &str) -> Result<FilesOutcome, String> {
         more,
         share,
         read_only,
+        after,
     })
 }
 
@@ -885,7 +901,8 @@ mod helpers {
 
     /// The top of a machine home's files: a folder for each share, by its
     /// path, in the list's order. Nothing of them is read, so a share that
-    /// is gone is listed, and fails to open.
+    /// is gone is listed, and fails to open. It goes on from no `after`,
+    /// and echoes none, so a client that asks for more of it stops.
     pub(super) fn top(folders: &Folders) -> FilesOutcome {
         let shares = folders.list();
         let more = shares.len() > MAX_FILE_ENTRIES;
@@ -904,6 +921,7 @@ mod helpers {
             more,
             share: None,
             read_only: true,
+            after: None,
         }
     }
 

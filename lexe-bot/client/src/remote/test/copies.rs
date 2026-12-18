@@ -8,7 +8,7 @@ use lexe_bot_core::{
 };
 
 use super::{
-    files::{Disk, bytes, serving},
+    files::{Disk, bytes, file_names, serving},
     *,
 };
 use crate::{
@@ -252,6 +252,34 @@ async fn opens_copies_while_the_home_sleeps() {
     s.write("notes/a.md", b"two");
     s.wake().await;
     s.until_shown("two", is_current).await;
+}
+
+/// A folder that lists in parts is kept whole, and opens whole from its
+/// copy while the home sleeps.
+#[tokio::test]
+async fn keeps_a_folder_listed_in_parts_whole() {
+    let names = file_names(2345);
+    let paths = names.iter().map(|name| format!("big/{name}"));
+    let paths = paths.collect::<Vec<_>>();
+    let files = paths.iter().map(|path| (path.as_str(), &b""[..]));
+    let mut s = Setup::awake(&files.collect::<Vec<_>>()).await;
+    let whole = |entries: &[(&str, bool)]| {
+        entries
+            .iter()
+            .map(|(name, _)| *name)
+            .eq(names.iter().map(String::as_str))
+    };
+    s.list("big");
+    s.until_folder("listed", |entries, copy| whole(entries) && copy.is_none())
+        .await;
+
+    s.until_kept(1).await;
+    s.restart().await;
+    s.list("big");
+    s.until_folder("the copy", |entries, copy| {
+        whole(entries) && copy.is_some()
+    })
+    .await;
 }
 
 /// The home is told of what shows and what is copied. A copied file that it
