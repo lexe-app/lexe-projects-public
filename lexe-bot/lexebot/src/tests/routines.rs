@@ -1110,6 +1110,222 @@ async fn a_run_deletes_its_own_routine() {
     assert!(!lines.iter().any(failed), "{lines:#?}");
 }
 
+/// A message that a routine's run sent, once answered, is edited as a
+/// person's is: the edit is a second version beside it, the person's, which
+/// a turn they attend answers, and the first stays the run's. The routine's
+/// next run goes on from the edit's answer, and its record stays as the
+/// person saved it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_runs_message_is_edited_as_a_persons() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let home = world.home;
+    auto_settings(&mut world);
+    let replies = ["Noted", "Watered", "Watered the ferns", "Watered again"];
+    let scripts = replies.map(|reply| vec![say(reply)]).into();
+    let (running, scripted) = world.start(scripts).await;
+    let notes = notes(&mut world).await;
+    let plants =
+        save(&mut world, daily_far_off(), Some(notes), "Water the plants")
+            .await;
+
+    let ran = run_by_hand(&mut world, &plants).await;
+    let watered = ["user: Water the plants", "assistant: Watered"];
+    world.path_is(notes, &[NOTES, watered].concat()).await;
+    ended(&world, notes).await;
+    let message = user_node(&world.model(), &notes, &plants.prompt).unwrap();
+
+    let edit = edit(&mut world, notes, message, "Water the ferns");
+    world.answered(edit).await;
+    assert_eq!(ack(&world, edit), Some(Outcome::Done));
+    let edited = ["user: Water the ferns", "assistant: Watered the ferns"];
+    world.path_is(notes, &[NOTES, edited].concat()).await;
+
+    // Two versions under the reply before them: the run's, which keeps its
+    // answer, and the person's.
+    let model = world.model();
+    let ferns = user_node(&model, &notes, "Water the ferns").unwrap();
+    let noted = model.node(&message).unwrap().node.parent.unwrap();
+    assert_eq!(model.node(&noted).unwrap().children, [message, ferns]);
+    assert_eq!(under(&model, message), ["assistant: Watered"]);
+    assert_eq!(
+        sender(&model, message),
+        (WriterId::from(home), Some(ran.re))
+    );
+    assert_eq!(sender(&model, ferns), (world.device.writer, Some(edit)));
+    assert_eq!(attended(&scripted), [true, false, true]);
+
+    // The routine runs again, from the edit's answer.
+    let again = run_by_hand(&mut world, &plants).await;
+    let watered = ["user: Water the plants", "assistant: Watered again"];
+    world
+        .path_is(notes, &[NOTES, edited, watered].concat())
+        .await;
+    ended(&world, notes).await;
+    assert_eq!(ack(&world, again.re), Some(Outcome::Done));
+    assert_kept(&world, &[(&plants, 2, again.at)]).await;
+    world.assert_clean().await;
+    running.stop().await;
+}
+
+/// A rewind to before a message that a routine's run sent, once answered,
+/// goes as one before a person's: to the reply before it, or, where the
+/// message is its chat's first, to the empty chat. Each routine's next run
+/// goes on from there in the chat it posts to, or, posting to none, in a
+/// new chat, and its record stays as the person saved it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rewind_before_a_runs_message_goes_as_before_a_persons() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    auto_settings(&mut world);
+    let replies = ["Noted", "Watered", "Fed", "Watered again", "Fed again"];
+    let scripts = replies.map(|reply| vec![say(reply)]).into();
+    let (running, _) = world.start(scripts).await;
+    let notes = notes(&mut world).await;
+    let daily = daily_far_off();
+    let plants =
+        save(&mut world, daily.clone(), Some(notes), "Water the plants").await;
+    let cat = save(&mut world, daily, None, "Feed the cat").await;
+
+    // In the chat the routine posts to, back to the reply before it.
+    run_by_hand(&mut world, &plants).await;
+    let watered = ["user: Water the plants", "assistant: Watered"];
+    world.path_is(notes, &[NOTES, watered].concat()).await;
+    ended(&world, notes).await;
+    let model = world.model();
+    let message = user_node(&model, &notes, &plants.prompt).unwrap();
+    let noted = model.node(&message).unwrap().node.parent;
+    let rewind = world.request(Some(notes), Request::SetHead { head: noted });
+    world.answered(rewind).await;
+    world.path_is(notes, &NOTES).await;
+
+    // In its own chat, whose first message it is, back to the empty chat.
+    let fed = run_by_hand(&mut world, &cat).await;
+    world
+        .path_is(fed.chat, &["user: Feed the cat", "assistant: Fed"])
+        .await;
+    ended(&world, fed.chat).await;
+    let rewind = world.request(Some(fed.chat), Request::SetHead { head: None });
+    world.answered(rewind).await;
+    world.path_is(fed.chat, &[]).await;
+    assert!(world.model().chat(&fed.chat).is_some());
+
+    // Each runs again from there: beside the message rewound past, and in a
+    // new chat, which leaves the emptied one as it is.
+    let watered = run_by_hand(&mut world, &plants).await;
+    let again = ["user: Water the plants", "assistant: Watered again"];
+    world.path_is(notes, &[NOTES, again].concat()).await;
+    ended(&world, notes).await;
+    let model = world.model();
+    let rerun = model.path(&notes)[2].id;
+    let siblings = &model.node(&noted.unwrap()).unwrap().children;
+    assert_eq!(*siblings, [message, rerun]);
+    let fed_again = run_by_hand(&mut world, &cat).await;
+    assert_ne!(fed_again.chat, fed.chat);
+    let again = ["user: Feed the cat", "assistant: Fed again"];
+    world.path_is(fed_again.chat, &again).await;
+    ended(&world, fed_again.chat).await;
+    world.path_is(fed.chat, &[]).await;
+
+    let kept = [(&plants, 2, watered.at), (&cat, 2, fed_again.at)];
+    assert_kept(&world, &kept).await;
+    world.assert_clean().await;
+    running.stop().await;
+}
+
+/// A move of the chat's head while a routine's run is still answering stops
+/// the run as the person's stop does: it ends as stopped, keeping what it
+/// had said. Then the move goes as for a person's message: an edit of the
+/// run's message, its chat's first, and a rewind to before it in the chat
+/// it posts to. Each routine is left as a stopped run leaves it, runs again
+/// from where its head now is, and a restart runs nothing again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_head_move_stops_a_run_as_a_stop_does() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let home = world.home;
+    auto_settings(&mut world);
+    let busy = || vec![say("Busy"), Step::Wait, say("Never said")];
+    let scripts = vec![
+        vec![say("Noted")],
+        busy(),
+        busy(),
+        vec![say("Fed the dog")],
+        busy(),
+        vec![say("Watered")],
+        vec![say("Fed")],
+    ];
+    let (running, scripted) = world.start(scripts).await;
+    let notes = notes(&mut world).await;
+    let daily = daily_far_off();
+    let cat = save(&mut world, daily.clone(), None, "Feed the cat").await;
+    let busy_cat = ["user: Feed the cat", "assistant: Busy"];
+
+    // The person's stop, which the moves below match.
+    let stopped = run_by_hand(&mut world, &cat).await;
+    world.path_is(stopped.chat, &busy_cat).await;
+    running.home.stop(stopped.chat);
+    world.answered(stopped.re).await;
+    assert_eq!(ack(&world, stopped.re), Some(Outcome::Stopped));
+    world.path_is(stopped.chat, &busy_cat).await;
+    assert_kept(&world, &[(&cat, 1, stopped.at)]).await;
+
+    // An edit of the run's message, its chat's first.
+    let edited = run_by_hand(&mut world, &cat).await;
+    world.path_is(edited.chat, &busy_cat).await;
+    let message = user_node(&world.model(), &edited.chat, &cat.prompt).unwrap();
+    let edit = edit(&mut world, edited.chat, message, "Feed the dog");
+    world.answered(edit).await;
+    assert_eq!(ack(&world, edited.re), Some(Outcome::Stopped));
+    assert_eq!(ack(&world, edit), Some(Outcome::Done));
+    let dog = ["user: Feed the dog", "assistant: Fed the dog"];
+    world.path_is(edited.chat, &dog).await;
+    let model = world.model();
+    let fed_dog = user_node(&model, &edited.chat, "Feed the dog").unwrap();
+    assert_eq!(model.node(&fed_dog).unwrap().node.parent, None);
+    assert_eq!(under(&model, message), ["assistant: Busy"]);
+    let run_sent = (WriterId::from(home), Some(edited.re));
+    assert_eq!(sender(&model, message), run_sent);
+    assert_eq!(sender(&model, fed_dog), (world.device.writer, Some(edit)));
+    assert_kept(&world, &[(&cat, 2, edited.at)]).await;
+
+    // A rewind to before the run's message, in the chat it posts to.
+    let plants = save(&mut world, daily, Some(notes), "Water the plants").await;
+    let rewound = run_by_hand(&mut world, &plants).await;
+    let busy_plants = ["user: Water the plants", "assistant: Busy"];
+    world.path_is(notes, &[NOTES, busy_plants].concat()).await;
+    let model = world.model();
+    let message = user_node(&model, &notes, &plants.prompt).unwrap();
+    let noted = model.node(&message).unwrap().node.parent;
+    let rewind = world.request(Some(notes), Request::SetHead { head: noted });
+    world.answered(rewind).await;
+    assert_eq!(ack(&world, rewound.re), Some(Outcome::Stopped));
+    world.path_is(notes, &NOTES).await;
+    assert_eq!(under(&world.model(), message), ["assistant: Busy"]);
+    let kept = [(&cat, 2, edited.at), (&plants, 1, rewound.at)];
+    assert_kept(&world, &kept).await;
+
+    // Each runs again from where its head now is.
+    let watered = run_by_hand(&mut world, &plants).await;
+    let again = ["user: Water the plants", "assistant: Watered"];
+    world.path_is(notes, &[NOTES, again].concat()).await;
+    ended(&world, notes).await;
+    let fed = run_by_hand(&mut world, &cat).await;
+    let again = ["user: Feed the cat", "assistant: Fed"];
+    world.path_is(fed.chat, &again).await;
+    ended(&world, fed.chat).await;
+    let turns = [true, false, false, true, false, false, false];
+    assert_eq!(attended(&scripted), turns);
+    let kept = [(&cat, 3, fed.at), (&plants, 2, watered.at)];
+    assert_kept(&world, &kept).await;
+    world.assert_clean().await;
+
+    // Started again, the home runs nothing more.
+    running.stop().await;
+    let records = world.backend.log().len();
+    let (running, _) = world.start(Vec::new()).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    running.stop().await;
+    assert_eq!(world.backend.log().len(), records);
+}
+
 /// What the agent remembers in a turn that answers a run, which only a
 /// turn the user attends may.
 const NOTE: &str = "Wears small";
@@ -1195,4 +1411,134 @@ fn routine_records(world: &World, id: RoutineId) -> usize {
             _ => false,
         })
         .count()
+}
+
+// --- A run's message, edited and rewound --- //
+
+/// The path of the person's chat that [`notes`] starts.
+const NOTES: [&str; 2] = ["user: Notes", "assistant: Noted"];
+
+/// Starts the person's chat "Notes", answered "Noted", and waits until its
+/// turn ends.
+async fn notes(world: &mut World) -> ChatId {
+    let chat = chat_id();
+    world.new_chat(chat, "Notes");
+    world.path_is(chat, &NOTES).await;
+    ended(world, chat).await;
+    chat
+}
+
+/// Saves a routine of `prompt` on `schedule`, posting to `chat` if given,
+/// as a device does.
+async fn save(
+    world: &mut World,
+    schedule: Schedule,
+    chat: Option<ChatId>,
+    prompt: &str,
+) -> Routine {
+    let routine = Routine {
+        chat,
+        ..routine(world.home, schedule, prompt)
+    };
+    let re = world.request(None, Request::Routine(routine.clone()));
+    world.answered(re).await;
+    routine
+}
+
+/// A run of a routine, as the log has it.
+struct Ran {
+    /// Its request.
+    re: RecordRef,
+    /// The occurrence it runs.
+    at: u64,
+    /// The chat it posts to, or creates.
+    chat: ChatId,
+}
+
+/// Has a device run `routine` by hand: the run.
+async fn run_by_hand(world: &mut World, routine: &Routine) -> Ran {
+    let run_now = Request::RunRoutine {
+        routine: routine.id,
+    };
+    let asked = world.request(None, run_now);
+    world.answered(asked).await;
+    assert_eq!(ack(world, asked), Some(Outcome::Done));
+    let records = test_utils::records(&world.backend, &world.account);
+    let ran = records.iter().rev().find_map(|record| match &record.body {
+        Body::Request {
+            chat,
+            request,
+            run: Some(run),
+            ..
+        } if run.routine == routine.id => Some(Ran {
+            re: record.as_ref(),
+            at: run.at,
+            chat: chat.or(request.creates())?,
+        }),
+        _ => None,
+    });
+    ran.expect("The run")
+}
+
+/// Asks to edit `chat`'s message `node` to `text`, as a device does.
+fn edit(
+    world: &mut World,
+    chat: ChatId,
+    node: NodeId,
+    text: &str,
+) -> RecordRef {
+    let edit = Request::Edit {
+        node,
+        text: text.to_owned(),
+        attachments: Vec::new(),
+        tz: None,
+    };
+    world.request(Some(chat), edit)
+}
+
+/// The writer of message `node`, and the request it names.
+fn sender(model: &Model, node: NodeId) -> (WriterId, Option<RecordRef>) {
+    match &model.node(&node).unwrap().node.payload {
+        Payload::User { author, from, .. } => (*author, *from),
+        _ => panic!("Not a message"),
+    }
+}
+
+/// The nodes right under `node`, described.
+fn under(model: &Model, node: NodeId) -> Vec<String> {
+    let children = &model.node(&node).unwrap().children;
+    children
+        .iter()
+        .map(|child| describe(&model.node(child).unwrap().node))
+        .collect()
+}
+
+/// Whether a person attended each turn `harness` ran, in order.
+fn attended(harness: &ScriptedHarness) -> Vec<bool> {
+    let turns = harness.turns();
+    turns.into_iter().map(|turn| !turn.unattended).collect()
+}
+
+/// Checks each of `routines`, with how many times it ran and its last run's
+/// occurrence: it is as the device saved it, on, the home having written it
+/// nothing, and the home's alarm is the next of their runs.
+async fn assert_kept(world: &World, routines: &[(&Routine, usize, u64)]) {
+    let model = world.model();
+    for &(routine, times, last) in routines {
+        assert_eq!(model.routine(&routine.id), Some(routine));
+        assert_eq!(routine_records(world, routine.id), 1);
+        assert_eq!(runs(world, routine.id), times);
+        assert_eq!(model.last_run(&routine.id), Some(last));
+    }
+    let next = routines
+        .iter()
+        .filter_map(|&(routine, _, last)| schedule::next_fire(routine, last))
+        .min();
+    let alarm = next.map(|next| next / 1000);
+    let home = world.home;
+    world
+        .until("the alarm", |_| {
+            (world.backend.alarm(&home) == Some(alarm)).then_some(())
+        })
+        .await;
 }

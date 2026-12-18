@@ -168,6 +168,7 @@ mod quiet;
 mod reads;
 mod refused;
 mod reports;
+mod run_versions;
 mod secrets;
 mod sign_up;
 mod taken;
@@ -3537,7 +3538,7 @@ impl Writer {
     /// Answers `home`'s pending requests as the home would: a new chat, a
     /// send or an edit gets the user's message and a reply, and a
     /// regeneration a new reply, unless the turn ends for want of credit
-    /// while the account has none.
+    /// while the account has none; and a `set_head` moves the chat's head.
     fn answer(&self, servers: &mut Servers, home: HomeId) {
         let model = self.read(servers);
         let pending = model.pending(&home).cloned().collect::<Vec<_>>();
@@ -3573,6 +3574,15 @@ impl Writer {
                         panic!("Not a user's message");
                     };
                     (Some(node), text.clone(), false)
+                }
+                Request::SetHead { head } => {
+                    let body = Body::Head {
+                        chat,
+                        head,
+                        re: Some(re),
+                    };
+                    self.write(servers, home.into(), body);
+                    continue;
                 }
                 _ => panic!("Not asked for"),
             };
