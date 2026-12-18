@@ -24,7 +24,7 @@ import 'package:lexe_bot/about.dart'
 import 'package:lexe_bot/style.dart'
     show Fonts, LxIcons, LxPalette, LxRadius, Space;
 import 'package:lexe_bot/widget/components.dart'
-    show DoneNote, SectionLabel, announce, openPage, seconds;
+    show DoneNote, LxRadioTile, SectionLabel, announce, openPage, seconds;
 
 /// What the user saved last in [AboutYou].
 enum _Saved { name, tz }
@@ -287,7 +287,7 @@ class _AboutYouState extends State<AboutYou> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               const ListTile(title: Text("Time zone")),
-              RadioListTile.adaptive(
+              LxRadioTile(
                 value: false,
                 title: Text(
                   device == null
@@ -295,7 +295,7 @@ class _AboutYouState extends State<AboutYou> {
                       : "Same as my device (${city(device)} now)",
                 ),
               ),
-              const RadioListTile.adaptive(
+              const LxRadioTile(
                 value: true,
                 title: Text("A time zone I choose"),
               ),

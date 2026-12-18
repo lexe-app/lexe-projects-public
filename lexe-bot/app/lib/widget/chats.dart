@@ -836,7 +836,10 @@ class _ExportChoice extends StatelessWidget {
                     child: OverflowBox(
                       maxWidth: double.infinity,
                       maxHeight: double.infinity,
-                      child: Radio<ExportDetail>.adaptive(value: this.value),
+                      child: Radio<ExportDetail>.adaptive(
+                        value: this.value,
+                        activeColor: LxPalette.of(context).foreground,
+                      ),
                     ),
                   ),
                   const SizedBox(width: gap),

@@ -693,8 +693,7 @@ final class LxTheme {
           borderRadius: BorderRadius.circular(LxRadius.r200),
         ),
       ),
-      // Material's, off, is too faint to see on our backgrounds. Apple's keeps
-      // its own colors.
+      // Material's, off, is too faint to see on our backgrounds.
       switchTheme: SwitchThemeData(
         thumbColor: WidgetStateProperty.resolveWith(
           (states) => states.contains(WidgetState.selected)
@@ -708,6 +707,7 @@ final class LxTheme {
               states.contains(WidgetState.selected) ? null : p.fgTertiary,
         ),
       ),
+      adaptations: [_AppleSwitchTheme(p)],
       checkboxTheme: CheckboxThemeData(
         fillColor: WidgetStateProperty.resolveWith(
           (states) => states.contains(WidgetState.selected)
@@ -730,5 +730,31 @@ final class LxTheme {
         radius: const Radius.circular(4),
       ),
     );
+  }
+}
+
+/// The switches' theme on Apple's platforms, where Flutter drops the app's
+/// for system green: on, a track in the palette's foreground and a thumb in
+/// its background, as Material's.
+final class _AppleSwitchTheme extends Adaptation<SwitchThemeData> {
+  const _AppleSwitchTheme(this.p);
+
+  final LxPalette p;
+
+  @override
+  SwitchThemeData adapt(ThemeData theme, SwitchThemeData defaultValue) {
+    Color? on(Set<WidgetState> states, Color color) =>
+        states.contains(WidgetState.selected) ? color : null;
+    return switch (theme.platform) {
+      TargetPlatform.iOS || TargetPlatform.macOS => SwitchThemeData(
+        trackColor: WidgetStateProperty.resolveWith(
+          (states) => on(states, this.p.foreground),
+        ),
+        thumbColor: WidgetStateProperty.resolveWith(
+          (states) => on(states, this.p.background),
+        ),
+      ),
+      _ => defaultValue,
+    };
   }
 }

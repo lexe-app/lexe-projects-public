@@ -63,6 +63,7 @@ import 'package:lexe_bot/widget/components.dart'
         ErrorLine,
         ErrorMessage,
         ErrorMessageSection,
+        LxRadioTile,
         PartTitle,
         PasswordField,
         PasswordVerdict,
@@ -702,12 +703,9 @@ class _AppearanceSetting extends StatelessWidget {
       onChanged: (mode) => appearance.choose(mode ?? ThemeMode.system),
       child: const Column(
         children: [
-          RadioListTile.adaptive(
-            value: ThemeMode.system,
-            title: Text("System"),
-          ),
-          RadioListTile.adaptive(value: ThemeMode.light, title: Text("Light")),
-          RadioListTile.adaptive(value: ThemeMode.dark, title: Text("Dark")),
+          LxRadioTile(value: ThemeMode.system, title: Text("System")),
+          LxRadioTile(value: ThemeMode.light, title: Text("Light")),
+          LxRadioTile(value: ThemeMode.dark, title: Text("Dark")),
         ],
       ),
     );
@@ -735,22 +733,10 @@ class _FileCacheSetting extends StatelessWidget {
           },
           child: const Column(
             children: [
-              RadioListTile.adaptive(
-                value: rs.FileCache.off,
-                title: Text("Off"),
-              ),
-              RadioListTile.adaptive(
-                value: rs.FileCache.mb100,
-                title: Text("100 MB"),
-              ),
-              RadioListTile.adaptive(
-                value: rs.FileCache.mb500,
-                title: Text("500 MB"),
-              ),
-              RadioListTile.adaptive(
-                value: rs.FileCache.gb1,
-                title: Text("1 GB"),
-              ),
+              LxRadioTile(value: rs.FileCache.off, title: Text("Off")),
+              LxRadioTile(value: rs.FileCache.mb100, title: Text("100 MB")),
+              LxRadioTile(value: rs.FileCache.mb500, title: Text("500 MB")),
+              LxRadioTile(value: rs.FileCache.gb1, title: Text("1 GB")),
             ],
           ),
         ),
@@ -1425,11 +1411,11 @@ class _AgentSettings extends StatelessWidget {
                   const ListTile(
                     title: Text("Before the agent changes things"),
                   ),
-                  const RadioListTile.adaptive(
+                  const LxRadioTile(
                     value: ApprovalMode.ask,
                     title: Text("Ask me first"),
                   ),
-                  RadioListTile.adaptive(
+                  LxRadioTile(
                     value: ApprovalMode.auto,
                     title: const Text("Go ahead without asking"),
                     subtitle: switch (settings.mode) {

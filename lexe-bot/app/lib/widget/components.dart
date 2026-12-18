@@ -1450,3 +1450,27 @@ class _RenderBalanced extends RenderProxyBox {
     this.child?.getDryLayout(this._balance(constraints)) ?? Size.zero,
   );
 }
+
+/// A choice's row among others, which on Apple's platforms is checked in the
+/// palette's foreground, where Flutter's radio would be system blue.
+class LxRadioTile<T> extends StatelessWidget {
+  const LxRadioTile({
+    super.key,
+    required this.value,
+    required this.title,
+    this.subtitle,
+  });
+
+  final T value;
+  final Widget title;
+  final Widget? subtitle;
+
+  @override
+  Widget build(BuildContext context) => RadioListTile<T>.adaptive(
+    value: this.value,
+    title: this.title,
+    subtitle: this.subtitle,
+    activeColor: LxPalette.of(context).foreground,
+    useCupertinoCheckmarkStyle: true,
+  );
+}
