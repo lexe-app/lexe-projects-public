@@ -447,7 +447,9 @@ async fn insert(
     }
 }
 
-/// `events.patch`: each field given replaces the event's, a list whole.
+/// `events.patch`: each field given replaces the event's, a list whole. A
+/// guest's patch changes the account's own copy, as Google's did on live
+/// accounts, but not the guests' permissions, which only the organizer may.
 async fn patch(
     State(fake): State<Arc<Fake>>,
     Path((calendar, id)): Path<(String, String)>,
@@ -467,8 +469,13 @@ async fn patch(
             .ok_or_else(not_found)?;
         let organizer =
             event["organizer"]["email"].as_str() == Some(address.as_str());
-        let shared = ["summary", "start", "end", "location", "description"];
-        if !organizer && shared.iter().any(|field| body.get(field).is_some()) {
+        let permissions = [
+            "guestsCanInviteOthers",
+            "guestsCanModify",
+            "guestsCanSeeOtherGuests",
+        ];
+        let permits = permissions.iter().any(|field| body.get(field).is_some());
+        if !organizer && permits {
             let why = "Shared properties can only be changed by the \
                        organizer of the event.";
             return Err(api_error(

@@ -25,6 +25,15 @@
 //! <https://developers.google.com/workspace/calendar/api/v3/reference/events>
 //! An event's zone is its start's `timeZone`, else its calendar's. A
 //! write's `sendUpdates` is `all` when it tells the attendees, else `none`.
+//! But a guest's change, of an event that someone else organizes, reaches
+//! only the account's own copy and tells nobody, whatever its
+//! `sendUpdates`. A move on live accounts showed it, of an event that let
+//! its guests modify it (`guestsCanModify`), and Google's guide says it of
+//! every guest's change:
+//! <https://developers.google.com/workspace/calendar/api/concepts/inviting-attendees-to-events>
+//! So a guest's change that is to tell the guests of what they all see is
+//! refused. A guest's delete is written as any other, as what Google does
+//! with one is not yet tried.
 //!
 //! A series moved keeps the days its rule falls on: its rule's lines name
 //! times, which move with it (see `helpers::moved`).
@@ -171,14 +180,16 @@ impl GoogleCalendar {
     }
 
     /// The properties that `change` of event `id` sets, reading the event
-    /// now if the change keeps some of what it has; or why it can't be
-    /// made. Both [`Calendar::update`] and [`Calendar::check`] refuse by it,
-    /// so that they agree.
+    /// now if the change keeps some of what it has or is to tell the guests
+    /// of what they all see; or why it can't be made, telling them if
+    /// `notify`. Both [`Calendar::update`] and [`Calendar::check`] refuse by
+    /// it, so that they agree.
     async fn change(
         &self,
         calendar: Option<&str>,
         id: &str,
         change: &EventChange,
+        notify: bool,
     ) -> Result<Map<String, Value>, ApiError> {
         let mut body = Map::new();
         if let Some(title) = &change.title {
@@ -191,10 +202,25 @@ impl GoogleCalendar {
             body.insert("description".to_owned(), json!(description));
         }
         let lists = change.attendees.is_some() || change.response.is_some();
-        let current = match change.span.is_some() || lists {
+        // Whether it is to tell the guests of a change of what they all see.
+        let told = notify
+            && (change.title.is_some()
+                || change.span.is_some()
+                || change.location.is_some()
+                || change.description.is_some());
+        let current = match change.span.is_some() || lists || told {
             true => self.raw(calendar, id).await?,
             false => Value::Null,
         };
+        if told && helpers::guests_own(&current) {
+            return Err(ApiError::Refused(
+                "Nothing was changed: someone else organizes this event, so \
+                 Google changes only the user's own copy of it and tells \
+                 nobody. Call again with `notify` false, or answer the \
+                 invitation to tell the organizer"
+                    .to_owned(),
+            ));
+        }
         if let Some(span) = &change.span {
             let (start, end, rule) = helpers::span(span);
             body.insert("start".to_owned(), start);
@@ -365,7 +391,7 @@ impl Calendar for GoogleCalendar {
         change: &EventChange,
         notify: bool,
     ) -> Result<Wrote<Event>, ApiError> {
-        let body = self.change(calendar, id, change).await?;
+        let body = self.change(calendar, id, change, notify).await?;
         let path = helpers::path(calendar, &[id]);
         let query = [helpers::send_updates(notify)];
         let body = Value::Object(body);
@@ -384,17 +410,21 @@ impl Calendar for GoogleCalendar {
         self.api.act(Method::DELETE, &path, &query, None).await
     }
 
-    /// Google tells whom `notify` says of any write, so a change is refused
-    /// only as it can't be made, and a delete never.
+    /// A guest's change of what every guest sees, of an event someone else
+    /// organizes, is refused if it is to tell them: Google would change the
+    /// account's copy alone and tell nobody, even where guests may modify
+    /// the event (see the module's doc). Any other change is refused only as
+    /// it can't be made. A delete never is: what Google does with a guest's
+    /// is not yet tried.
     async fn check(
         &self,
         calendar: Option<&str>,
         id: &str,
         change: Option<&EventChange>,
-        _notify: bool,
+        notify: bool,
     ) -> Result<(), ApiError> {
         if let Some(change) = change {
-            self.change(calendar, id, change).await?;
+            self.change(calendar, id, change, notify).await?;
         }
         Ok(())
     }
@@ -421,6 +451,13 @@ mod helpers {
     /// Whom a write tells.
     pub(super) fn send_updates(notify: bool) -> (&'static str, &'static str) {
         ("sendUpdates", if notify { "all" } else { "none" })
+    }
+
+    /// Whether a change of `event`, as Google has it, is a guest's own:
+    /// someone else organizes it.
+    pub(super) fn guests_own(event: &Value) -> bool {
+        let organizer = &event["organizer"];
+        organizer.is_object() && organizer["self"].as_bool() != Some(true)
     }
 
     /// `event`, in the tools' terms, of a calendar in `calendar_zone`, if
@@ -922,6 +959,23 @@ mod test {
         occurrence["recurringEventId"] = json!("e1");
         let series = "e1".to_owned();
         assert_eq!(read(occurrence), Repeats::Occurrence { series });
+    }
+
+    /// A change is a guest's own where someone else organizes the event,
+    /// whether or not they let guests modify it.
+    #[test]
+    fn a_guests_own_change_is_of_someone_elses_event() {
+        let bob = json!({ "email": "bob@example.com" });
+        let own = json!({ "email": "ada@example.com", "self": true });
+        let cases = [
+            (json!({ "organizer": bob }), true),
+            (json!({ "organizer": bob, "guestsCanModify": true }), true),
+            (json!({ "organizer": own }), false),
+            (json!({ "id": "e1" }), false),
+        ];
+        for (event, guests_own) in cases {
+            assert_eq!(helpers::guests_own(&event), guests_own, "{event}");
+        }
     }
 
     /// A series in Los Angeles at 9:00 on Mondays, moved to `to`.
