@@ -369,6 +369,10 @@ impl Calendar for GoogleCalendar {
         let query = [helpers::send_updates(notify)];
         self.api.act(Method::DELETE, &path, &query, None).await
     }
+
+    fn missing_day(&self) -> &'static str {
+        "Google skips them"
+    }
 }
 
 mod helpers {

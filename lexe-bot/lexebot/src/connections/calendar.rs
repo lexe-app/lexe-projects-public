@@ -59,6 +59,11 @@ pub trait Calendar: Send + Sync {
         id: &str,
         notify: bool,
     ) -> Result<Wrote<()>, ApiError>;
+
+    /// What the provider says a series does in the months or years that lack
+    /// its day, as the 31st or 29 February: words for the model, which call
+    /// those months or years "them".
+    fn missing_day(&self) -> &'static str;
 }
 
 /// A calendar the account sees. Its name is as its owner wrote it.

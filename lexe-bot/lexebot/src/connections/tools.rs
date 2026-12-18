@@ -1764,6 +1764,7 @@ impl CreateEvent {
             user,
             input.repeat,
         )?;
+        let missing_day = helpers::missing_day(&span, &*calendar);
         let attendees = helpers::addresses("attendees", input.attendees)?;
         let others = attendees
             .iter()
@@ -1796,17 +1797,16 @@ impl CreateEvent {
             );
             helpers::effect(cx, &created, &done, &maybe, detail);
         }
-        match created {
+        let mut answer = match created {
             Wrote::Done(_) => {
                 let created = frame::event(&given);
-                Ok(json!({ "account": name, "created": created }).to_string())
+                json!({ "account": name, "created": created })
             }
-            Wrote::Unread => Ok(helpers::unread(
+            Wrote::Unread => helpers::unread(
                 &name,
                 "The event was created, but the answer couldn't be read, so \
                  its id is unknown",
-            )
-            .to_string()),
+            ),
             Wrote::Unanswered => {
                 let told = if others {
                     ", and its guests invited"
@@ -1814,9 +1814,14 @@ impl CreateEvent {
                     ""
                 };
                 let may = format!("the event may have been created{told}");
-                Err(helpers::unanswered(&may, "look for it with list_events"))
+                let look = "look for it with list_events";
+                return Err(helpers::unanswered(&may, look));
             }
+        };
+        if let Some(missing_day) = missing_day {
+            answer["missing_day"] = json!(missing_day);
         }
+        Ok(answer.to_string())
     }
 
     /// Whether `input` invites anyone besides its account, from the input
@@ -2052,6 +2057,11 @@ impl UpdateEvent {
         };
         if series_moved {
             answer["occurrences"] = json!(helpers::SERIES_MOVED);
+        }
+        if let Some(span) = &change.span
+            && let Some(missing_day) = helpers::missing_day(span, &*calendar)
+        {
+            answer["missing_day"] = json!(missing_day);
         }
         Ok(answer.to_string())
     }
@@ -3256,8 +3266,8 @@ mod helpers {
     /// rule falls on, in `zone` if it is at a time; and that day; or why it
     /// is refused. The start must be on the rule, as Google would keep one
     /// that isn't, and Microsoft's pages don't say what it does. A day of
-    /// the month that some months or years lack is refused, as Google skips
-    /// them, and Microsoft may not.
+    /// the month that some months or years lack is kept: [`missing_day`]
+    /// says what the provider does in them.
     fn recurrence(
         repeat: RepeatInput,
         from: Date,
@@ -3308,13 +3318,6 @@ mod helpers {
                 "`start`, {day}, isn't on one of `repeat.days`: make \
                  `start` its first occurrence"
             )),
-            Pattern::MonthlyOnDay if first.day() > 28 => Some(format!(
-                "`start` is on day {} of its month, which some months \
-                 lack: start on a day up to the 28th, or repeat on a \
-                 weekday of the month, as `week: \"last\"` with `days: \
-                 [\"fri\"]`",
-                first.day()
-            )),
             Pattern::MonthlyOnWeekday { week, day: on }
                 if first.nth_weekday_of_month(week.nth(), on).ok()
                     != Some(first) =>
@@ -3325,11 +3328,6 @@ mod helpers {
                      make `start` its first occurrence"
                 ))
             }
-            Pattern::Yearly if (first.month(), first.day()) == (2, 29) => Some(
-                "`start` is on 29 February, which most years lack: start \
-                 on another day"
-                    .to_owned(),
-            ),
             _ => None,
         };
         match refused {
@@ -3343,6 +3341,27 @@ mod helpers {
                 first,
             )),
         }
+    }
+
+    /// What `calendar`'s provider does in the months or years that lack the
+    /// day a series that `span` starts repeats on, if some do: its 29th to
+    /// 31st of every month, or 29 February of every year.
+    pub(super) fn missing_day(
+        span: &Span,
+        calendar: &dyn Calendar,
+    ) -> Option<String> {
+        let first = span.first_day();
+        let day = match span.repeat()?.pattern {
+            Pattern::MonthlyOnDay if first.day() > 28 => format!(
+                "day {} of the month, which some months lack",
+                first.day()
+            ),
+            Pattern::Yearly if (first.month(), first.day()) == (2, 29) =>
+                "29 February, which most years lack".to_owned(),
+            _ => return None,
+        };
+        let does = calendar.missing_day();
+        Some(format!("It repeats on {day}: {does}. Tell the user."))
     }
 
     /// The days that `every`, `days` and `week` give a series falls on, of

@@ -2289,6 +2289,72 @@ async fn an_all_day_series_repeats_by_date() {
     }
 }
 
+/// A series on a day that some months or years lack is made, as is a rule
+/// that a change moves to one, and the answer says what the provider does
+/// in them. A series on another day says nothing of it.
+#[tokio::test]
+async fn a_series_on_a_day_some_months_lack_says_what_they_do() {
+    let la = "America/Los_Angeles";
+    let on = |start: &str, repeat: Option<Value>| {
+        let mut input = json!({
+            "title": "Rent",
+            "start": format!("{start}T09:00"),
+            "end": format!("{start}T09:15"),
+            "tz": la,
+        });
+        if let Some(repeat) = repeat {
+            input["repeat"] = repeat;
+        }
+        input
+    };
+    let monthly = Some(json!({ "every": "month" }));
+    for provider in PROVIDERS {
+        let world = World::ada_at(provider).await;
+        let does = match provider {
+            ConnectionProvider::Google => "Google skips them",
+            _ =>
+                "Microsoft's Graph docs don't say what Outlook does in \
+                 them, but its Exchange docs say the month's last day is \
+                 taken",
+        };
+        let says =
+            |day: &str| format!("It repeats on {day}: {does}. Tell the user.");
+
+        let input = on("2027-03-31", monthly.clone());
+        let created = world.run("create_event", input).await.unwrap();
+        let day = "day 31 of the month, which some months lack";
+        assert_eq!(created["missing_day"], json!(says(day)), "{provider:?}");
+
+        let leap = json!({
+            "title": "Birthday",
+            "start": "2028-02-29",
+            "end": "2028-02-29",
+            "all_day": true,
+            "repeat": { "every": "year" },
+        });
+        let created = world.run("create_event", leap).await.unwrap();
+        let day = "29 February, which most years lack";
+        assert_eq!(created["missing_day"], json!(says(day)), "{provider:?}");
+
+        let input = on("2027-03-28", monthly.clone());
+        let created = world.run("create_event", input).await.unwrap();
+        assert_eq!(created.get("missing_day"), None, "{provider:?}");
+
+        // A single event on the 30th, made monthly.
+        let input = on("2027-04-30", None);
+        let created = world.run("create_event", input).await.unwrap();
+        assert_eq!(created.get("missing_day"), None, "{provider:?}");
+        let change = json!({
+            "id": created["created"]["id"],
+            "with_others": false,
+            "repeat": monthly,
+        });
+        let changed = world.run("update_event", change).await.unwrap();
+        let day = "day 30 of the month, which some months lack";
+        assert_eq!(changed["missing_day"], json!(says(day)), "{provider:?}");
+    }
+}
+
 /// A repeat that is unclear, or that the providers would read apart, is
 /// refused before any call, in words that say what to change.
 #[tokio::test]
@@ -2413,17 +2479,6 @@ async fn a_repeat_that_means_nothing_is_refused() {
             ),
             "`start`, Monday 2027-03-08 in America/Los_Angeles, isn't the \
              first Monday of its month: make `start` its first occurrence",
-        ),
-        (
-            on("2027-03-31", json!({ "every": "month" })),
-            "`start` is on day 31 of its month, which some months lack: \
-             start on a day up to the 28th, or repeat on a weekday of the \
-             month, as `week: \"last\"` with `days: [\"fri\"]`",
-        ),
-        (
-            on("2028-02-29", json!({ "every": "year" })),
-            "`start` is on 29 February, which most years lack: start on \
-             another day",
         ),
     ];
     for provider in PROVIDERS {

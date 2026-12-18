@@ -494,6 +494,15 @@ impl Calendar for OutlookCalendar {
         let path = helpers::path(calendar, &["events", id]);
         self.api.act(Method::DELETE, &path, &[], None).await
     }
+
+    /// Graph's `recurrencePattern` page doesn't say. Exchange Web Services'
+    /// `AbsoluteMonthlyRecurrence` and `AbsoluteYearlyRecurrence` pages do:
+    /// "If for a particular month this value is larger than the number of
+    /// days in the month, the last day of the month is assumed".
+    fn missing_day(&self) -> &'static str {
+        "Microsoft's Graph docs don't say what Outlook does in them, but its \
+         Exchange docs say the month's last day is taken"
+    }
 }
 
 mod helpers {
