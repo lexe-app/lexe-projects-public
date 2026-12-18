@@ -2,11 +2,13 @@
 import type { Snippet } from "svelte";
 import type { Line, Stack } from "../lib/blocks";
 import Disclosure from "./Disclosure.svelte";
+import { statusText } from "./tool";
 
 /**
  * Calls in a row that did the same thing, closed until the user opens it:
- * how many, what they did, and what each did it to, once each; then, opened,
- * each line as it shows outside a stack, the thoughts between them too.
+ * how many, what they did, what each did it to, once each, and if they
+ * failed, the status a failed call's line shows; then, opened, each line as
+ * it shows outside a stack, the thoughts between them too.
  */
 let { stack, line }: { stack: Stack; line: Snippet<[Line]> } = $props();
 
@@ -19,6 +21,15 @@ const action = $derived(calls[0].title.action);
 const detail = $derived(
   [...new Set(calls.flatMap(({ title }) => title.detail ?? []))].join(", "),
 );
+/** Their status, if they failed: a stack's calls all failed, or none did. */
+const failed = $derived(
+  calls[0].status === "failed" ? statusText(calls) : null,
+);
+/** What a screen reader says of it, as "Asking, 4 times, failed". */
+const heard = $derived.by(() => {
+  const times = `${action}, ${calls.length} times`;
+  return failed ? `${times}, ${failed.toLowerCase()}` : times;
+});
 </script>
 
 <div class="stack">
@@ -27,8 +38,9 @@ const detail = $derived(
       <span class="number" aria-hidden="true">{calls.length}</span>
       <span class="action" aria-hidden="true">{action}</span>
       <!-- Whole, as a browser may put a space where a hidden part starts. -->
-      <span class="sr-only">{action}, {calls.length} times</span>
+      <span class="sr-only">{heard}</span>
       {#if detail}<span class="detail" aria-hidden="true">{detail}</span>{/if}
+      {#if failed}<span class="pill" aria-hidden="true">{failed}</span>{/if}
     {/snippet}
     <div class="lines">
       {#each stack.lines as each (each.block.key)}{@render line(each)}{/each}
@@ -80,6 +92,10 @@ const detail = $derived(
     font-weight: 400;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .pill {
+    flex: none;
   }
 
   .lines {

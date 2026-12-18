@@ -1,11 +1,14 @@
 /** How a tool call's input and output read in a chat. */
 
 import type {
+  BlockContent,
   OutputPart,
   ToolStatus,
   ToolTitle,
 } from "../../wasm/lexe_bot_wasm.js";
 import { pageUrl } from "./markdown";
+
+type Call = Extract<BlockContent, { kind: "tool_call" }>;
 
 /** `json` parsed, or null if it isn't JSON. */
 function parse(json: string): unknown {
@@ -137,6 +140,33 @@ export function failureText(
   const at = output.indexOf("{");
   const words = at < 0 ? null : unframed(parse(output.slice(at)));
   return words === null ? output : `${output.slice(0, at)}“${words}”`;
+}
+
+/**
+ * A call's status. A working call's is for screen readers alone, as its title
+ * says what the call does, and so is a finished one's, as what went as
+ * expected needs no mark.
+ */
+const STATUS: Record<ToolStatus, string> = {
+  writing: "Working",
+  waiting: "Waiting for you",
+  denied: "Denied",
+  running: "Working",
+  done: "Done",
+  failed: "Failed",
+};
+
+/**
+ * The status of `calls`, all in the same one, as a call's line says it: the
+ * exit status of commands that exited non-zero, if each exited with the
+ * same, in place of "Failed".
+ */
+export function statusText(
+  calls: readonly Pick<Call, "status" | "exit_code">[],
+): string {
+  const [{ status, exit_code: code }, ...rest] = calls;
+  const same = rest.every(({ exit_code }) => exit_code === code);
+  return code !== null && same ? `Exit ${code}` : STATUS[status];
 }
 
 /**

@@ -1,6 +1,6 @@
 <script lang="ts">
 import { tick } from "svelte";
-import type { BlockContent, ToolStatus } from "../../wasm/lexe_bot_wasm.js";
+import type { BlockContent } from "../../wasm/lexe_bot_wasm.js";
 import { parentPath, writtenFile } from "../files/files";
 import type { Answer } from "../lib/blocks";
 import { now } from "../lib/clock.svelte";
@@ -26,6 +26,7 @@ import {
   outputText,
   SHORT_LINES,
   SHORT_RESULTS,
+  statusText,
   webResult,
   whyFailed,
 } from "./tool";
@@ -52,20 +53,6 @@ let {
   /** The user's answer, once given, if the call asked for one. */
   answer?: Answer;
 } = $props();
-
-/**
- * A call's status. A working call's is for screen readers alone, as its title
- * says what the call does, and so is a finished one's, as what went as
- * expected needs no mark.
- */
-const STATUS: Record<ToolStatus, string> = {
-  writing: "Working",
-  waiting: "Waiting for you",
-  denied: "Denied",
-  running: "Working",
-  done: "Done",
-  failed: "Failed",
-};
 
 /**
  * By the agent's tool names, and the fake's, in the order of the app's
@@ -103,11 +90,7 @@ const ICONS: Record<string, IconName> = {
 };
 
 /** A command that exited non-zero shows its exit status, not "Failed". */
-const status = $derived(
-  content.exit_code === null
-    ? STATUS[content.status]
-    : `Exit ${content.exit_code}`,
-);
+const status = $derived(statusText([content]));
 const busy = $derived(
   content.status === "writing" || content.status === "running",
 );

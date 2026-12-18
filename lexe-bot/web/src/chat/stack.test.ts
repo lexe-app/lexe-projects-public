@@ -61,8 +61,13 @@ const message: Block = {
     branches: null,
   },
 };
-/** A call that added the event `title`. */
-const added = (key: string, title: string): Block => ({
+type Call = Extract<Block["content"], { kind: "tool_call" }>;
+/** A call that added the event `title`, or as `change` has it. */
+const added = (
+  key: string,
+  title: string,
+  change: Partial<Call> = {},
+): Block => ({
   key,
   at: 1,
   content: {
@@ -78,6 +83,7 @@ const added = (key: string, title: string): Block => ({
     output: [{ kind: "text", text: "Added." }],
     watch: false,
     branches: null,
+    ...change,
   },
 });
 const thought: Block = {
@@ -91,6 +97,27 @@ const thought: Block = {
     branches: null,
   },
 };
+/** A call that failed to ask `question`, as a model may again and again. */
+const asked = (key: string, question: string) =>
+  added(key, question, {
+    name: "ask_user",
+    title: { action: "Asking", detail: question },
+    repeats: "\nAsking",
+    status: "failed",
+    output: [{ kind: "text", text: "Give 2 to 6 options." }],
+  });
+/** A command, `npm test`, that exited with `code`. */
+const tested = (key: string, code: number) =>
+  added(key, "npm test", {
+    name: "shell",
+    title: { action: "Ran", detail: "npm test" },
+    repeats: "\nRan\nnpm test",
+    status: "failed",
+    exit_code: code,
+    output: [
+      { kind: "text", text: `1 failing\n\nCommand exited with code ${code}` },
+    ],
+  });
 /** Three standups and a lunch, a thought between two of them. */
 const run = [
   message,
@@ -150,6 +177,45 @@ describe("calls in a row that did the same thing", () => {
     expect(spoken(page.toggle()!)).toBe("Added an event, 4 times");
     expect(page.toggle()?.getAttribute("aria-expanded")).toBe("false");
     expect(page.lines()).toEqual([]);
+    // Calls that went well need no mark.
+    expect(page.toggle()?.querySelector(".pill")).toBeNull();
+  });
+
+  it("say that they failed as a failed call's line does, but not why", () => {
+    const page = open([
+      message,
+      asked("a", "Which size?"),
+      asked("b", "What size?"),
+      thought,
+      asked("c", "Which size?"),
+      asked("d", "Your size?"),
+    ]);
+    expect(shown(page.toggle()!)).toBe(
+      "4 Asking Which size?, What size?, Your size? Failed",
+    );
+    expect(spoken(page.toggle()!)).toBe("Asking, 4 times, failed");
+    expect(page.toggle()?.querySelector(".why")).toBeNull();
+
+    // Each line says why.
+    page.toggle()?.click();
+    flushSync();
+    expect(page.lines()).toContain(
+      "Asking Which size? Failed Give 2 to 6 options.",
+    );
+  });
+
+  it("show the exit status of commands that all exited with the same", () => {
+    const exited = [message, tested("a", 2), tested("b", 2), tested("c", 2)];
+    const page = open(exited);
+    const pill = () => words(page.toggle()?.querySelector(".pill"));
+    expect(pill()).toBe("Exit 2");
+    expect(spoken(page.toggle()!)).toBe("Ran, 3 times, exit 2");
+
+    // Else, "Failed".
+    const mixed = [message, tested("a", 2), tested("b", 1), tested("c", 2)];
+    views.blocks = { chat: chat.id, items: mixed };
+    flushSync();
+    expect(pill()).toBe("Failed");
   });
 
   it("open to each line as it shows outside, and the thought between", () => {

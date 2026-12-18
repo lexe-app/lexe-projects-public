@@ -349,7 +349,7 @@ describe("foldRepeats", () => {
     };
     const ends = [
       call("x", {}, "Read"),
-      call("x", { status: "failed" }, null),
+      call("x", { status: "failed" }, "\nAdding an event"),
       call("x", { output: [file] }, null),
       call("x", { status: "running" }, null),
       reply("x"),
@@ -365,6 +365,16 @@ describe("foldRepeats", () => {
         ["c", "d", "e"],
       ]);
     }
+  });
+
+  it("folds calls that failed only with each other", () => {
+    const failed = (key: string) =>
+      call(key, { status: "failed" }, "\nAdding an event");
+    const calls = [failed("a"), failed("b"), call("c"), call("d")];
+    expect(rows(calls)).toEqual(["a", "b", "c", "d"]);
+    expect(rows([...calls.slice(0, 2), failed("e")])).toEqual([
+      ["a", "b", "e"],
+    ]);
   });
 
   it("takes in the thoughts between a run's calls, and no others", () => {
