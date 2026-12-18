@@ -29,6 +29,26 @@ function mount() {
   return { ...shown, toaster };
 }
 
+describe("a toast's action", () => {
+  it("runs once its button is pressed, and closes the toast", () => {
+    const { click, text } = mount();
+    const run = vi.fn();
+    toast({ message: "Moved to Trash", action: { label: "Undo", run } });
+    flushSync();
+    expect(text()).toContain("Moved to Trash");
+
+    click("Undo");
+    expect(run).toHaveBeenCalledOnce();
+    expect(toasts).toEqual([]);
+  });
+
+  it("shows its toast longer", () => {
+    toast({ message: "Copied" });
+    toast({ message: "Moved", action: { label: "Undo", run: () => {} } });
+    expect(toasts.map((t) => t.timeoutMs)).toEqual([4000, 8000]);
+  });
+});
+
 describe("the toaster, over a modal dialog", () => {
   it("is shown again, uppermost, as a toast arrives", () => {
     const { hide, show } = stubPopovers();

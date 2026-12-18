@@ -10,6 +10,8 @@ export interface ToastOptions {
   tone?: "info" | "success" | "error";
   /** How long it shows, not counting time hovered or focused. */
   timeoutMs?: number;
+  /** A button after the words, which closes the toast as it runs. */
+  action?: { label: string; run: () => void };
 }
 
 export interface Toast extends ToastOptions {
@@ -24,11 +26,14 @@ const MAX_TOASTS = 3;
 export const toasts = $state<Toast[]>([]);
 let nextId = 0;
 
-/** Shows a toast. Returns its id, for `dismissToast`. */
+/**
+ * Shows a toast. Returns its id, for `dismissToast`. An error, or a toast with
+ * an action, shows longer, to be read or acted on.
+ */
 export function toast(options: ToastOptions): number {
   const id = nextId++;
-  const timeoutMs =
-    options.timeoutMs ?? (options.tone === "error" ? 8000 : 4000);
+  const long = options.tone === "error" || !!options.action;
+  const timeoutMs = options.timeoutMs ?? (long ? 8000 : 4000);
   toasts.push({ ...options, id, timeoutMs });
   if (toasts.length > MAX_TOASTS) dismissToast(toasts[0].id);
   return id;

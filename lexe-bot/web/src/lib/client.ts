@@ -185,6 +185,9 @@ export let countries: CountryView[] = [];
 /** Where an IANA time zone is; null for one of no country, such as `UTC`. */
 export let zoneView: (zone: string) => ZoneView | null = () => null;
 
+/** How long a home's Trash keeps what is in it, in a sentence. */
+export let trashNote: () => string = () => "";
+
 /**
  * Ends what waits on a wallet, as it or its user would: in the fake's
  * scenario `wallet_waits` alone, else null.
@@ -201,6 +204,7 @@ export async function makeClient(): Promise<Client> {
   qrCode = wasm.qrCode;
   countries = wasm.countries();
   zoneView = wasm.zoneView;
+  trashNote = wasm.trashNote;
   console.info(`lexe.bot runs the ${clientKind} client`);
   const device = deviceName(navigator.userAgent);
   switch (clientKind) {

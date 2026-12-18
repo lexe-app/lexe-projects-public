@@ -12,6 +12,7 @@ const wasm = vi.hoisted(() => ({
   qrCode: () => null,
   countries: () => [],
   zoneView: () => null,
+  trashNote: () => "",
   Client: {
     dev: vi.fn(() => "dev"),
     staging: vi.fn(() => "staging"),

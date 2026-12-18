@@ -1,22 +1,34 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FakeScenario } from "../../wasm/lexe_bot_wasm.js";
+import { when } from "../lib/format";
 import { startFake } from "../test/fake";
+import { type IconName, PATHS } from "../ui/icons";
+
+// `makeClient` binds the core's sentence for the Trash, so bind it here.
+vi.mock("../lib/client", async (actual) => {
+  const wasm = await import("../../wasm/lexe_bot_wasm.js");
+  return { ...(await actual<object>()), trashNote: wasm.trashNote };
+});
 
 const until = (check: () => void, timeout = 10_000) =>
   vi.waitFor(check, { timeout, interval: 10 });
 const words = (e: Element) => e.textContent?.replace(/\s+/g, " ").trim();
 
 let unmountPage = () => {};
+let unmountToaster = () => {};
 afterEach(() => {
   unmountPage();
+  unmountToaster();
+  unmountPage = unmountToaster = () => {};
   document.body.replaceChildren();
   vi.restoreAllMocks();
 });
 
 /**
  * The fake in `scenario`, and its Files page, as `show` mounts it for a
- * folder, a file in it, and a home, or where new chats go.
+ * folder, a file in it, and a home, or where new chats go, or for the
+ * home's Trash in the folder's place; with the app's toaster.
  */
 async function start(scenario: FakeScenario) {
   vi.resetModules();
@@ -24,16 +36,22 @@ async function start(scenario: FakeScenario) {
   // The page, after the fake, so that both use the same Svelte and views.
   const { flushSync, mount, unmount } = await import("svelte");
   const Page = (await import("./FilesPage.svelte")).default;
+  const Toaster = (await import("../ui/Toaster.svelte")).default;
   await until(() => expect(views.homes.length).toBeGreaterThan(0));
 
+  const toaster = mount(Toaster, {
+    target: document.body.appendChild(document.createElement("div")),
+  });
+  unmountToaster = () => unmount(toaster);
   const target = document.body.appendChild(document.createElement("div"));
   const show = (
     path = "",
     file: string | null = null,
     home: string | null = null,
+    trash = false,
   ) => {
     unmountPage();
-    const route = { page: "files", home, path, file } as const;
+    const route = { page: "files", home, path, file, trash } as const;
     const shown = mount(Page, { target, props: { route } });
     unmountPage = () => unmount(shown);
     flushSync();
@@ -69,9 +87,21 @@ async function start(scenario: FakeScenario) {
     );
     flushSync();
   };
+  /** The words of each toast showing. */
+  const toasted = () =>
+    [...document.querySelectorAll(".toast p")].map((p) => words(p));
+  /** Presses the button `label` of the toast showing. */
+  const pressToast = (label: string) => {
+    const buttons = [...document.querySelectorAll(".toast button")];
+    const found = buttons.find((b) => words(b) === label);
+    if (!found) throw new Error(`No ${label}: ${toasted()}`);
+    (found as HTMLElement).click();
+    flushSync();
+  };
   return {
     views,
     dispatch,
+    flushSync,
     target,
     show,
     all,
@@ -80,17 +110,24 @@ async function start(scenario: FakeScenario) {
     text,
     choose,
     name,
+    toasted,
+    pressToast,
   };
 }
 
-/** The open dialog's button `label`, clicked. */
+/**
+ * The open dialog's button `label`, clicked, once its title is `title`; the
+ * words it said under its title.
+ */
 async function answerDialog(title: string, label: string) {
   await until(() =>
     expect(document.querySelector("dialog h2")?.textContent).toBe(title),
   );
+  const body = document.querySelector("dialog p")?.textContent;
   const buttons = [...document.querySelectorAll("dialog button")];
   const found = buttons.find((b) => words(b) === label) as HTMLElement;
   found.click();
+  return body;
 }
 
 /** A file named `name` of `size` bytes, each `fill`. */
@@ -527,28 +564,33 @@ describe("the Files page, on the fake", () => {
     expect(all(".entries li")).toHaveLength(9);
   });
 
-  it("deletes a file once confirmed", { timeout: 30_000 }, async () => {
-    const { show, all, choose } = await start(awake);
-    show();
-    await until(() => expect(all(".entries li")).toHaveLength(9));
-    choose("logo.png", "Delete");
-    await answerDialog("Delete logo.png?", "Delete");
-    await until(() => expect(all(".entries li")).toHaveLength(8));
-    expect(all(".entries li").join()).not.toContain("logo.png");
-  });
-
-  it("deletes a folder and what it holds once confirmed", {
+  it("deletes a file for good once confirmed, where there's no Trash", {
     timeout: 30_000,
   }, async () => {
-    const { show, all, choose } = await start(awake);
-    show();
-    await until(() => expect(all(".entries li")).toHaveLength(9));
+    const { views, show, all, choose } = await start("sandbox_in_force");
+    const laptop = views.homes.find((h) => h.name === "Work laptop")!;
+    show("~/lexebot", null, laptop.id);
+    await until(() => expect(all(".entries li")).toHaveLength(2));
+    choose("todo.md", "Delete");
+    expect(await answerDialog("Delete todo.md?", "Delete")).toBe(
+      "It can't be brought back.",
+    );
+    await until(() => expect(all(".entries li")).toEqual(["notes"]));
+  });
+
+  it("deletes a folder and what it holds once confirmed, where there's no Trash", {
+    timeout: 30_000,
+  }, async () => {
+    const { views, show, all, choose } = await start("sandbox_in_force");
+    const laptop = views.homes.find((h) => h.name === "Work laptop")!;
+    show("~/lexebot", null, laptop.id);
+    await until(() => expect(all(".entries li")).toHaveLength(2));
     choose("notes", "Delete");
     await answerDialog("Delete notes and everything in it?", "Cancel");
     choose("notes", "Delete");
     await answerDialog("Delete notes and everything in it?", "Delete");
     await until(() =>
-      expect(all(".entries li").slice(0, 2)).toEqual(["companies", "private"]),
+      expect(all(".entries li")).toEqual([expect.stringMatching(/^todo\.md/)]),
     );
   });
 
@@ -768,5 +810,284 @@ describe("the Files page from this device's copies, on the fake", () => {
     );
     expect(control("Show new version")).toBeUndefined();
     expect(text()).toContain("Germany,42,EUR");
+  });
+});
+
+describe("the Trash, on the fake", () => {
+  // A scenario whose cloud home is awake, its Trash holding `ideas.md` from
+  // `notes`, then `drafts-2025` from the home folder.
+  const awake = "connections_none";
+
+  /** The Files page on the cloud home's Trash, once it lists. */
+  async function trashPage() {
+    const page = await start(awake);
+    page.show("", null, null, true);
+    await until(() => expect(page.all(".entries li")).toHaveLength(2));
+    return page;
+  }
+
+  it("moves an entry to the Trash without asking, and Undo puts it back", {
+    timeout: 30_000,
+  }, async () => {
+    const page = await start(awake);
+    page.show();
+    await until(() => expect(page.all(".entries li")).toHaveLength(9));
+
+    page.choose("logo.png", "Delete");
+    await until(() => expect(page.all(".entries li")).toHaveLength(8));
+    expect(document.querySelector("dialog")).toBeNull();
+    expect(page.all(".entries li").join()).not.toContain("logo.png");
+    expect(page.toasted()).toEqual(["Moved to Trash"]);
+
+    page.pressToast("Undo");
+    expect(page.toasted()).toEqual([]);
+    await until(() =>
+      expect(page.all(".entries li")).toContain("logo.png 180 bytes"),
+    );
+    expect(page.all(".entries li")).toHaveLength(9);
+  });
+
+  it("says why Undo failed, the entry gone from the Trash", {
+    timeout: 30_000,
+  }, async () => {
+    const page = await start(awake);
+    const home = page.views.homes.find((h) => h.selected)!.id;
+    page.show();
+    await until(() => expect(page.all(".entries li")).toHaveLength(9));
+    page.choose("logo.png", "Delete");
+    await until(() => expect(page.toasted()).toEqual(["Moved to Trash"]));
+
+    const { connected } = await import("../lib/views.svelte");
+    await (await connected()).emptyTrash(home);
+    page.pressToast("Undo");
+    await until(() =>
+      expect(page.toasted()).toEqual(["This isn't in the Trash."]),
+    );
+    expect(page.all(".entries li")).toHaveLength(8);
+    expect(page.all(".entries li").join()).not.toContain("logo.png");
+  });
+
+  it("says why a delete failed, then lists the folder again", {
+    timeout: 30_000,
+  }, async () => {
+    const page = await start(awake);
+    const home = page.views.homes.find((h) => h.selected)!.id;
+    page.show();
+    await until(() => expect(page.all(".entries li")).toHaveLength(9));
+    // Gone from the computer, as the listing doesn't yet know.
+    const { connected } = await import("../lib/views.svelte");
+    await (await connected()).removeFile(home, "logo.png", false);
+    expect(page.all(".entries li")).toContain("logo.png 180 bytes");
+
+    page.choose("logo.png", "Delete");
+    await until(() =>
+      expect(page.all("[role=alert]")).toEqual([
+        "No such file or folder. Dismiss",
+      ]),
+    );
+    expect(page.toasted()).toEqual([]);
+    await until(() => expect(page.all(".entries li")).toHaveLength(8));
+    expect(page.all(".entries li").join()).not.toContain("logo.png");
+  });
+
+  it("offers the Trash while a folder shows, but not a file", {
+    timeout: 30_000,
+  }, async () => {
+    const page = await start(awake);
+    page.show("notes");
+    await until(() => expect(page.all(".entries li")).toHaveLength(4));
+    expect(page.control("Trash")).toBeDefined();
+    page.show("", "data.csv");
+    await until(() => expect(page.target.querySelector("pre")).not.toBeNull());
+    expect(page.control("Trash")).toBeUndefined();
+    // Nor over the Trash itself.
+    page.show("", null, null, true);
+    await until(() => expect(page.all(".entries li")).toHaveLength(2));
+    expect(page.control("Trash")).toBeUndefined();
+  });
+
+  it("offers no Trash on a computer, which has none", {
+    timeout: 30_000,
+  }, async () => {
+    const { views, show, all, control } = await start("sandbox_in_force");
+    const laptop = views.homes.find((h) => h.name === "Work laptop")!;
+    show("~/lexebot", null, laptop.id);
+    await until(() => expect(all(".entries li")).toHaveLength(2));
+    expect(control("New folder")).toBeDefined();
+    expect(control("Trash")).toBeUndefined();
+  });
+
+  it("offers no Trash while its home is out of reach", {
+    timeout: 30_000,
+  }, async () => {
+    const { views, flushSync, show, all, control } = await start(awake);
+    show();
+    await until(() => expect(control("Trash")).toBeDefined());
+    // Gone to sleep, as the core shows it, its last status kept.
+    views.homes = views.homes.map((h) =>
+      h.selected ? { ...h, state: { kind: "asleep" } } : h,
+    );
+    flushSync();
+    expect(all("[role=note] p")).toEqual([
+      expect.stringMatching(/^Cloud is asleep\./),
+    ]);
+    expect(views.homes.find((h) => h.selected)?.files.has_trash).toBe(true);
+    expect(control("Trash")).toBeUndefined();
+  });
+
+  it("opens in the folder's place, with the way back to it", {
+    timeout: 30_000,
+  }, async () => {
+    const page = await start(awake);
+    const home = page.views.homes.find((h) => h.selected)!.id;
+    page.show("notes");
+    await until(() => expect(page.all(".entries li")).toHaveLength(4));
+    // Where the router goes, whatever page an earlier test left the window
+    // on.
+    const went: unknown[] = [];
+    for (const method of ["pushState", "replaceState"] as const) {
+      vi.spyOn(history, method).mockImplementation((_, __, to) => {
+        went.push(to);
+      });
+    }
+    page.click("Trash");
+    expect(went).toEqual([`/files/${home}?path=notes&trash`]);
+
+    page.show("notes", null, home, true);
+    await until(() => expect(page.all(".entries li")).toHaveLength(2));
+    expect(page.all(".crumbs li")).toEqual(["Cloud", "Trash"]);
+    expect(page.control("Back to notes")?.getAttribute("href")).toBe(
+      `/files/${home}?path=notes`,
+    );
+  });
+
+  it("lists each entry's name, where it was, and when it was deleted", {
+    timeout: 30_000,
+  }, async () => {
+    const { views, all, text, target, control } = await trashPage();
+    expect(all("h2")).toEqual(["Trash"]);
+    expect(text()).toContain("Trash Deleted for good after 30 days.");
+    const trash = views.homes.find((h) => h.selected)?.files.trash;
+    if (trash?.kind !== "listed") throw new Error(`Not listed: ${trash}`);
+    const [ideas, drafts] = trash.entries;
+    expect(all(".entries li")).toEqual([
+      // The dot between where and when is drawn, not written.
+      `ideas.md From Cloud › notes Deleted ${when(ideas.deleted_at)}`,
+      `drafts-2025 From Cloud Deleted ${when(drafts.deleted_at)}`,
+    ]);
+    // A file's icon, then a folder's; neither opens.
+    const drawn = (name: IconName) => {
+      const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      svg.innerHTML = PATHS[name];
+      return svg.innerHTML;
+    };
+    const icons = [...target.querySelectorAll(".entries li .entry svg")];
+    expect(icons.map((icon) => icon.innerHTML)).toEqual([
+      drawn("file"),
+      drawn("folder"),
+    ]);
+    expect(target.querySelector(".entries a")).toBeNull();
+    expect(control("Empty Trash")).toBeDefined();
+  });
+
+  it("puts an entry back, and says where, renamed if its name is taken", {
+    timeout: 30_000,
+  }, async () => {
+    const page = await start(awake);
+    const home = page.views.homes.find((h) => h.selected)!;
+    await until(() => expect(home.files.has_trash).toBe(true));
+    const { connected } = await import("../lib/views.svelte");
+    await (await connected()).makeFolder(home.id, "drafts-2025");
+    page.show("", null, null, true);
+    await until(() => expect(page.all(".entries li")).toHaveLength(2));
+
+    page.choose("ideas.md", "Put back");
+    await until(() =>
+      expect(page.all(".entries li")).toEqual([
+        expect.stringMatching(/^drafts-2025 /),
+      ]),
+    );
+    expect(page.toasted()).toEqual(["Put back as Cloud › notes › ideas.md"]);
+
+    page.choose("drafts-2025", "Put back");
+    await until(() => expect(page.text()).toContain("The Trash is empty."));
+    expect(page.toasted()).toContain("Put back as Cloud › drafts-2025 2");
+    expect(page.control("Empty Trash")).toBeUndefined();
+  });
+
+  it("asks before deleting an entry for good", {
+    timeout: 30_000,
+  }, async () => {
+    const page = await trashPage();
+    const client = await (await import("../lib/views.svelte")).connected();
+    const deleted = vi.spyOn(client, "deleteTrash");
+
+    page.choose("ideas.md", "Delete for good");
+    expect(await answerDialog("Delete ideas.md for good?", "Cancel")).toBe(
+      "It can't be brought back.",
+    );
+    await until(() => expect(document.querySelector("dialog")).toBeNull());
+    await new Promise((resolve) => setTimeout(resolve));
+    expect(deleted).not.toHaveBeenCalled();
+
+    page.choose("ideas.md", "Delete for good");
+    await answerDialog("Delete ideas.md for good?", "Delete");
+    await until(() => expect(page.all(".entries li")).toHaveLength(1));
+    expect(deleted).toHaveBeenCalledWith(expect.any(String), "ideas.md");
+    expect(page.all(".entries li")[0]).toMatch(/^drafts-2025 /);
+  });
+
+  it("asks before emptying, then says it's empty", {
+    timeout: 30_000,
+  }, async () => {
+    const page = await trashPage();
+    const client = await (await import("../lib/views.svelte")).connected();
+    const emptied = vi.spyOn(client, "emptyTrash");
+
+    page.click("Empty Trash");
+    expect(await answerDialog("Empty the Trash?", "Cancel")).toBe(
+      "Everything in it is deleted for good.",
+    );
+    await until(() => expect(document.querySelector("dialog")).toBeNull());
+    await new Promise((resolve) => setTimeout(resolve));
+    expect(emptied).not.toHaveBeenCalled();
+
+    page.click("Empty Trash");
+    await answerDialog("Empty the Trash?", "Empty Trash");
+    await until(() => expect(page.text()).toContain("The Trash is empty."));
+    expect(emptied).toHaveBeenCalledOnce();
+    expect(page.all(".entries li")).toEqual([]);
+    expect(page.control("Empty Trash")).toBeUndefined();
+  });
+
+  it("keeps its rows on screen while it lists again", {
+    timeout: 30_000,
+  }, async () => {
+    const page = await trashPage();
+    const trash = () =>
+      page.views.homes.find((h) => h.selected)?.files.trash?.kind;
+
+    page.choose("ideas.md", "Put back");
+    await until(() => expect(trash()).toBe("loading"));
+    page.flushSync();
+    expect(page.all(".entries li")).toHaveLength(2);
+    expect(page.text()).not.toContain("Loading");
+    await until(() => expect(page.all(".entries li")).toHaveLength(1));
+  });
+
+  it("says why it failed to list", { timeout: 30_000 }, async () => {
+    const { views, show, all, control } = await start("sandbox_in_force");
+    const laptop = views.homes.find((h) => h.name === "Work laptop")!;
+    const calls = () =>
+      views.homes.find((h) => h.id === laptop.id)?.files.changes_files;
+    await until(() => expect(calls()).toBe(true));
+
+    // A computer's, which has none, as an address may still ask.
+    show("", null, laptop.id, true);
+    await until(() =>
+      expect(all(".callout p")).toEqual(["This computer has no Trash."]),
+    );
+    expect(all(".entries li")).toEqual([]);
+    expect(control("Try again")).toBeDefined();
   });
 });

@@ -8,6 +8,7 @@ import {
   parseRoute,
   router,
   takeFragment,
+  trashPath,
 } from "./router.svelte";
 
 describe("parseRoute", () => {
@@ -72,21 +73,25 @@ describe("parseRoute", () => {
       home: null,
       path: "",
       file: null,
+      trash: false,
     });
     expect(parseRoute("/files/ab12/", "?path=notes&file=notes/a.md")).toEqual({
       page: "files",
       home: "ab12",
       path: "notes",
       file: "notes/a.md",
+      trash: false,
     });
     expect(parseRoute("/files/NOT-HEX")).toEqual({ page: "not_found" });
   });
 
+  /** The route of the path `to`, with its query. */
+  const round = (to: string) => {
+    const [path, search] = to.split("?");
+    return parseRoute(path, search ? `?${search}` : "");
+  };
+
   it("round-trips a folder's and a file's path", () => {
-    const round = (to: string) => {
-      const [path, search] = to.split("?");
-      return parseRoute(path, search ? `?${search}` : "");
-    };
     expect(filesPath(null)).toBe("/files");
     expect(filesPath("ab", "~/a b/c&d")).toBe("/files/ab?path=~/a+b/c%26d");
     expect(round(filesPath("ab", "~/a b/c&d", "~/a b/c&d/e.md"))).toEqual({
@@ -94,6 +99,24 @@ describe("parseRoute", () => {
       home: "ab",
       path: "~/a b/c&d",
       file: "~/a b/c&d/e.md",
+      trash: false,
+    });
+  });
+
+  it("round-trips the Trash, with the folder it shows in place of", () => {
+    expect(trashPath(null)).toBe("/files?trash");
+    expect(trashPath("ab", "notes")).toBe("/files/ab?path=notes&trash");
+    expect(round(trashPath("ab", "~/a b"))).toEqual({
+      page: "files",
+      home: "ab",
+      path: "~/a b",
+      file: null,
+      trash: true,
+    });
+    // No file is open over the Trash.
+    expect(parseRoute("/files/ab", "?file=a.md&trash")).toMatchObject({
+      file: null,
+      trash: true,
     });
   });
 });

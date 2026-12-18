@@ -43,6 +43,16 @@ export function crumbs(
   return all;
 }
 
+/**
+ * The path `path` on `home` in words, as its crumbs say it: `Cloud › notes
+ * › a.md`, and the agent's working directory by the home's name alone.
+ */
+export function pathWords(home: string, path: string): string {
+  return crumbs(home, path)
+    .map((crumb) => crumb.label)
+    .join(" › ");
+}
+
 /** The path of `name`, in the folder at `folder`. */
 export function childPath(folder: string, name: string): string {
   if (!folder) return name;

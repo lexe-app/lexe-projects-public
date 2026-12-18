@@ -45,10 +45,18 @@ export type Transfer = {
 export const transfers = $state<Transfer[]>([]);
 
 /**
- * The folder whose files an upload last changed, counted, for a page that
- * shows it to list it again.
+ * The folder whose files a change made off its page last changed, counted,
+ * for a page that shows it to list it again: an upload's, or an undone
+ * delete's.
  */
 export const changed = $state({ count: 0, home: "", folder: "" });
+
+/** Says that the files of `folder` on `home` changed. */
+export function folderChanged(home: string, folder: string): void {
+  changed.count += 1;
+  changed.home = home;
+  changed.folder = folder;
+}
 
 let nextId = 0;
 
@@ -221,9 +229,7 @@ async function send(
       }
     } while (transfer.done < file.size);
     drop(id);
-    changed.count += 1;
-    changed.home = home;
-    changed.folder = parentPath(path);
+    folderChanged(home, parentPath(path));
   } catch (e) {
     // A piece that failed on this side, unanswered or cut off, may have
     // reached the home, which then keeps what it gathered until the upload

@@ -10,9 +10,16 @@ export type Route =
   | { page: "routines" }
   /**
    * A home's files, where new chats go if `home` is null: the folder at
-   * `path`, and the file at `file`, if one is open.
+   * `path`, and the file at `file`, if one is open; or if `trash`, the
+   * home's Trash in the folder's place, over which no file is open.
    */
-  | { page: "files"; home: string | null; path: string; file: string | null }
+  | {
+      page: "files";
+      home: string | null;
+      path: string;
+      file: string | null;
+      trash: boolean;
+    }
   | { page: "credits" }
   | { page: "sign_up" }
   | { page: "sign_in" }
@@ -77,8 +84,10 @@ export function parseRoute(path: string, search = ""): Route {
   const files = /^\/files(?:\/([0-9a-f]+))?$/.exec(trimmed);
   if (files) {
     const query = new URLSearchParams(search);
-    const [path, file] = [query.get("path") ?? "", query.get("file")];
-    return { page: "files", home: files[1] ?? null, path, file };
+    const path = query.get("path") ?? "";
+    const trash = query.has("trash");
+    const file = trash ? null : query.get("file");
+    return { page: "files", home: files[1] ?? null, path, file, trash };
   }
   return PAGES[trimmed] ?? { page: "not_found" };
 }
@@ -107,6 +116,15 @@ export function filesPath(
   // A query may hold a `/` or `~` as it is, which reads better.
   const search = query.toString().replace(/%2F|%7E/g, decodeURIComponent);
   return `/files${home ? `/${home}` : ""}${search ? `?${search}` : ""}`;
+}
+
+/**
+ * The path of `home`'s Trash, or else that of the home where new chats go,
+ * shown in the place of the folder at `path`, which its way back goes to.
+ */
+export function trashPath(home: string | null, path = ""): string {
+  const folder = filesPath(home, path);
+  return `${folder}${folder.includes("?") ? "&" : "?"}trash`;
 }
 
 export const router = $state({

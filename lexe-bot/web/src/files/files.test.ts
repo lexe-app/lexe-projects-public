@@ -11,6 +11,7 @@ import {
   crumbs,
   formatSize,
   parentPath,
+  pathWords,
   shownAs,
   unreachable,
   writtenFile,
@@ -53,6 +54,16 @@ describe("crumbs", () => {
       { label: "~", path: "~" },
       { label: "codex", path: "~/codex" },
     ]);
+  });
+});
+
+describe("pathWords", () => {
+  it("says a path as its crumbs do", () => {
+    expect(pathWords("Cloud", "")).toBe("Cloud");
+    expect(pathWords("Cloud", "notes/ideas 2.md")).toBe(
+      "Cloud › notes › ideas 2.md",
+    );
+    expect(pathWords("Cloud", "/tmp")).toBe("Cloud › / › tmp");
   });
 });
 

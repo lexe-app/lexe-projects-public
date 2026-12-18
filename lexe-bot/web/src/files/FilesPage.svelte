@@ -7,12 +7,17 @@ import type {
   FileEntryView,
   FolderState,
   HomeView,
+  TrashEntryView,
+  TrashState,
 } from "../../wasm/lexe_bot_wasm.js";
+import { trashNote } from "../lib/client";
+import { when } from "../lib/format";
 import {
   filesPath,
   followLink,
   navigate,
   type Route,
+  trashPath,
 } from "../lib/router.svelte";
 import { connected, dispatch, views } from "../lib/views.svelte";
 import { cantReach, homeIcon, homeStatus, pairShown } from "../main/homes";
@@ -21,6 +26,7 @@ import { confirmDialog } from "../ui/confirm";
 import Icon from "../ui/Icon.svelte";
 import Menu from "../ui/Menu.svelte";
 import Spinner from "../ui/Spinner.svelte";
+import { toast } from "../ui/toast.svelte";
 import {
   badName,
   baseName,
@@ -28,21 +34,30 @@ import {
   copyNotice,
   crumbs,
   formatSize,
+  parentPath,
+  pathWords,
   unreachable,
 } from "./files";
 import NameField from "./NameField.svelte";
 import OpenFile from "./OpenFile.svelte";
 import TransferList from "./TransferList.svelte";
-import { changed, startDownload, upload } from "./transfers.svelte";
+import {
+  changed,
+  folderChanged,
+  startDownload,
+  upload,
+} from "./transfers.svelte";
 
 /**
  * A home's files: the folder the address names, its path as links up, and
- * what it holds, folders first; or the file the address names, in the
- * list's place. Read live from the home's computer, while its session is
- * open: a home out of reach says so, and offers its wake or pairing, as the
- * sidebar does, over what this device has of the folder or file, if it has
- * it. A home that takes the calls that change files offers to upload, make a
- * folder, and download, rename or delete each entry.
+ * what it holds, folders first; or the file the address names, or the
+ * home's Trash, in the list's place. Read live from the home's computer,
+ * while its session is open: a home out of reach says so, and offers its
+ * wake or pairing, as the sidebar does, over what this device has of the
+ * folder or file, if it has it. A home that takes the calls that change
+ * files offers to upload, make a folder, and download, rename or delete each
+ * entry. A delete where the folder has a Trash moves the entry there, from
+ * which it can be put back.
  */
 let {
   route,
@@ -66,12 +81,22 @@ const home = $derived(
 const homeId = $derived(home?.id);
 const path = $derived(route.path);
 const filePath = $derived(route.file);
+/** Whether the home's Trash shows, in the folder's place. */
+const trashShown = $derived(route.trash);
 const folder = $derived(home?.files.folder ?? null);
 /** The folder as its home resolved it, once listed, else as asked. */
 const shownPath = $derived(folder?.path ?? path);
 const parts = $derived(
   home ? crumbs(home.name, shownPath, folder?.share ?? null) : [],
 );
+/**
+ * What the path ends in past its folder, and the folder's crumbs before it:
+ * the Trash, after the home's alone, or the file open.
+ */
+const leaf = $derived(
+  trashShown ? "Trash" : filePath !== null ? baseName(filePath) : null,
+);
+const crumbsShown = $derived(trashShown ? parts.slice(0, 1) : parts);
 /** Why the home's files can't show now. */
 const notice = $derived(home ? unreachable(home, views.credits) : null);
 /**
@@ -80,7 +105,7 @@ const notice = $derived(home ? unreachable(home, views.credits) : null);
  * place.
  */
 const copy = $derived(
-  filePath === null ? folder?.copy : home?.files.file?.copy,
+  trashShown ? null : filePath === null ? folder?.copy : home?.files.file?.copy,
 );
 const copyWords = $derived(
   home && copy ? copyNotice(home, views.credits, copy.matched_at) : null,
@@ -123,7 +148,11 @@ const entries = $derived(
  * open, from a home that takes them.
  */
 const callable = $derived(
-  !!home?.files.changes_files && !notice && filePath === null && !!listing,
+  !!home?.files.changes_files &&
+    !notice &&
+    filePath === null &&
+    !trashShown &&
+    !!listing,
 );
 /** Whether the folder shown can be changed: a computer may share it to read. */
 const changeable = $derived(callable && !listing?.read_only);
@@ -141,12 +170,32 @@ let dragging = $state(false);
 let picker = $state<HTMLInputElement>();
 let list = $state<HTMLElement>();
 
+const trash = $derived(home?.files.trash ?? null);
+/** The Trash's listing as it was, shown while it's listed again. */
+let keptTrash = $state<Extract<TrashState, { kind: "listed" }>>();
+const trashListing = $derived(
+  trash?.kind === "listed"
+    ? trash
+    : trash?.kind === "loading"
+      ? keptTrash
+      : undefined,
+);
+/**
+ * Whether the page offers the home's Trash: one the home has, while its
+ * session is open and a folder shows.
+ */
+const trashOffered = $derived(
+  !!home?.files.has_trash && !notice && filePath === null && !trashShown,
+);
+
 // What the address names, asked of the core as it changes: each listing
-// and read is fresh, and what the last folder showed goes.
+// and read is fresh, and what the last folder or Trash showed goes.
 $effect(() => {
   if (!homeId) return;
-  dispatch({ kind: "list_files", home: homeId, path });
+  if (trashShown) dispatch({ kind: "list_trash", home: homeId });
+  else dispatch({ kind: "list_files", home: homeId, path });
   kept = undefined;
+  keptTrash = undefined;
   naming = undefined;
   problem = undefined;
 });
@@ -156,18 +205,28 @@ $effect(() => {
   else dispatch({ kind: "read_file", home: homeId, path: filePath });
 });
 
-// The folder shown, listed again once an upload changed it.
-let uploadsSeen = changed.count;
+// The folder shown, listed again once a change made off the page changed
+// it; or the Trash, which an undone delete changes.
+let changesSeen = changed.count;
 $effect(() => {
-  if (changed.count === uploadsSeen) return;
-  uploadsSeen = changed.count;
-  if (changed.home === homeId && changed.folder === shownPath) relist();
+  if (changed.count === changesSeen) return;
+  changesSeen = changed.count;
+  if (changed.home !== homeId) return;
+  if (trashShown) relistTrash();
+  else if (changed.folder === shownPath) relist();
 });
 
 function relist() {
   if (!homeId) return;
   if (folder?.state.kind === "listed") kept = folder.state;
   dispatch({ kind: "list_files", home: homeId, path });
+}
+
+/** Lists the Trash again, what it shows kept meanwhile. */
+function relistTrash() {
+  if (!homeId) return;
+  keptTrash = trashListing;
+  dispatch({ kind: "list_trash", home: homeId });
 }
 
 function reread() {
@@ -177,7 +236,8 @@ function reread() {
 }
 
 function refresh() {
-  if (filePath === null) relist();
+  if (trashShown) relistTrash();
+  else if (filePath === null) relist();
   else reread();
 }
 
@@ -235,8 +295,8 @@ function ondrop(e: DragEvent) {
 }
 
 /**
- * Asks the home's computer for a change, with `call`, then lists the folder
- * again; a refusal shows.
+ * Asks the home's computer for a change, with `call`, then lists again what
+ * shows, the folder or the Trash; a refusal shows.
  */
 async function change(call: (client: Client, home: string) => Promise<void>) {
   if (!homeId) return;
@@ -246,7 +306,8 @@ async function change(call: (client: Client, home: string) => Promise<void>) {
   } catch (e) {
     problem = (e as ErrorView).message;
   }
-  relist();
+  if (trashShown) relistTrash();
+  else relist();
 }
 
 /**
@@ -276,18 +337,88 @@ async function named(name: string | null) {
   back?.focus();
 }
 
-/** Deletes `entry`, once the user confirms. */
+/** What a delete for good's dialog says of it. */
+const FOR_GOOD = "It can't be brought back.";
+
+/**
+ * Deletes `entry`: to the Trash, with a way to undo it, where the folder
+ * has one; else for good, once the user confirms.
+ */
 async function remove(entry: FileEntryView) {
+  const at = childPath(shownPath, entry.name);
+  if (folder?.trashes) {
+    change(async (client, home) => {
+      const { id } = await client.trashFile(home, at);
+      toast({
+        message: "Moved to Trash",
+        tone: "success",
+        action: { label: "Undo", run: () => undo(home, id) },
+      });
+    });
+    return;
+  }
   const recursive = entry.kind === "dir";
   const ok = await confirmDialog({
     title: recursive
       ? `Delete ${entry.name} and everything in it?`
       : `Delete ${entry.name}?`,
-    body: "It can't be brought back.",
+    body: FOR_GOOD,
     confirmLabel: "Delete",
   });
-  const at = childPath(shownPath, entry.name);
   if (ok) change((client, home) => client.removeFile(home, at, recursive));
+}
+
+/**
+ * Puts entry `id` of `home`'s Trash back, as a delete's Undo, wherever the
+ * page is by then: a page that shows where it went lists it again, and a
+ * refusal says why in a toast of its own.
+ */
+async function undo(home: string, id: string) {
+  try {
+    const to = await (await connected()).restoreTrash(home, id);
+    folderChanged(home, parentPath(to));
+  } catch (e) {
+    toast({ message: (e as ErrorView).message, tone: "error" });
+  }
+}
+
+/** Opens the Trash in the folder's place, then focuses where it went. */
+async function openTrash() {
+  if (!homeId) return;
+  navigate(trashPath(homeId, shownPath));
+  await focusHere();
+}
+
+/**
+ * Puts `entry` back from the Trash, then says where it went: under a new
+ * name if its own is taken there now.
+ */
+function putBack(entry: TrashEntryView) {
+  const name = home?.name ?? "";
+  change(async (client, home) => {
+    const to = await client.restoreTrash(home, entry.id);
+    toast({ message: `Put back as ${pathWords(name, to)}`, tone: "success" });
+  });
+}
+
+/** Deletes `entry` from the Trash for good, once the user confirms. */
+async function deleteForGood(entry: TrashEntryView) {
+  const ok = await confirmDialog({
+    title: `Delete ${entry.name} for good?`,
+    body: FOR_GOOD,
+    confirmLabel: "Delete",
+  });
+  if (ok) change((client, home) => client.deleteTrash(home, entry.id));
+}
+
+/** Deletes all that is in the Trash for good, once the user confirms. */
+async function emptyTrash() {
+  const ok = await confirmDialog({
+    title: "Empty the Trash?",
+    body: "Everything in it is deleted for good.",
+    confirmLabel: "Empty Trash",
+  });
+  if (ok) change((client, home) => client.emptyTrash(home));
 }
 
 /** Shows the home's pairing form, its code's field focused. */
@@ -382,7 +513,7 @@ it. -->
             }}
           />
         {/if}
-        {#if hiddenCount && filePath === null}
+        {#if hiddenCount && filePath === null && !trashShown}
           <button
             type="button"
             class="ghost sm"
@@ -392,6 +523,12 @@ it. -->
             <span class="label">
               {showHidden ? "Hide hidden" : `Show hidden (${hiddenCount})`}
             </span>
+          </button>
+        {/if}
+        {#if trashOffered}
+          <button type="button" class="ghost sm" onclick={openTrash}>
+            <Icon name="trash" size={16} />
+            <span class="label">Trash</span>
           </button>
         {/if}
         {#if !notice}
@@ -415,8 +552,8 @@ it. -->
     <div class={["path-bar", scrolled && "scrolled"]}>
     <nav class="crumbs" aria-label="Folder path" bind:this={where}>
       <ol>
-        {#each parts as part, i (part.path)}
-          {@const here = i === parts.length - 1 && filePath === null}
+        {#each crumbsShown as part, i (part.path)}
+          {@const here = i === crumbsShown.length - 1 && leaf === null}
           {@const to = filesPath(home.id, part.path)}
           <li>
             {#if here}
@@ -426,11 +563,9 @@ it. -->
             {/if}
           </li>
         {/each}
-        {#if filePath !== null}
+        {#if leaf !== null}
           <li>
-            <span aria-current="page" tabindex="-1">
-              {baseName(filePath)}
-            </span>
+            <span aria-current="page" tabindex="-1">{leaf}</span>
           </li>
         {/if}
       </ol>
@@ -479,6 +614,79 @@ it. -->
         {#if pairFormShown}
           <div class="pair" bind:this={pairBox}><PairForm {home} /></div>
         {/if}
+      {:else if trashShown}
+        {@const back = filesPath(home.id, path)}
+        {@const backLabel = crumbs(home.name, path).at(-1)?.label}
+        <section class="trash" aria-labelledby="{id}-trash">
+          <a class="back" href={back} onclick={(e) => go(e, back)}>
+            <Icon name="chevron-left" size={16} /> Back to {backLabel}
+          </a>
+          <div class="trash-head">
+            <div>
+              <h2 id="{id}-trash">Trash</h2>
+              <p class="none">{trashNote()}</p>
+            </div>
+            {#if trashListing?.entries.length}
+              <button type="button" class="secondary sm" onclick={emptyTrash}>
+                Empty Trash
+              </button>
+            {/if}
+          </div>
+          {#if trash?.kind === "failed"}
+            <div class="callout bad">
+              <Icon name="alert" size={16} />
+              <p>{trash.why}</p>
+              <button type="button" class="secondary sm" onclick={relistTrash}>
+                Try again
+              </button>
+            </div>
+          {:else if !trashListing}
+            <p class="loading" aria-busy="true">
+              <Spinner size={16} /> Loading
+            </p>
+          {:else if trashListing.entries.length}
+            <!-- An entry is put back or deleted, not opened. -->
+            <ul class="entries" aria-label="In the Trash">
+              {#each trashListing.entries as entry (entry.id)}
+                <li>
+                  <span class="entry">
+                    <Icon name={entry.folder ? "folder" : "file"} size={16} />
+                    <span class="trashed">
+                      <span class="name">{entry.name}</span>
+                      <span class="detail">
+                        <span class="from">
+                          From {pathWords(home.name, entry.from)}
+                        </span>
+                        <span class="when">
+                          Deleted {when(entry.deleted_at)}
+                        </span>
+                      </span>
+                    </span>
+                  </span>
+                  <Menu label="More for {entry.name}">
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onclick={() => putBack(entry)}
+                    >
+                      <Icon name="rewind" size={16} /> Put back
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      class="danger"
+                      onclick={() => deleteForGood(entry)}
+                    >
+                      <Icon name="trash" size={16} /> Delete for good
+                    </button>
+                  </Menu>
+                </li>
+              {/each}
+            </ul>
+          {:else}
+            <p class="none">The Trash is empty.</p>
+          {/if}
+        </section>
       {:else if filePath !== null}
         {@const newer = home.files.file?.newer}
         {#if newer === "changed"}
@@ -668,13 +876,16 @@ it. -->
     overflow-y: auto;
   }
 
+  /* Its controls wrap under the title where they don't fit beside it, as on
+     a phone. */
   .files-head {
     display: flex;
     flex: none;
+    flex-wrap: wrap;
     gap: var(--space-2);
     align-items: center;
-    height: 3.5rem;
-    padding: 0 var(--space-5);
+    min-height: 3.5rem;
+    padding: var(--space-2) var(--space-5);
   }
 
   .files-head h1 {
@@ -880,6 +1091,18 @@ it. -->
     white-space: nowrap;
   }
 
+  /* An entry's name, over where it was and when it was deleted. */
+  .trashed {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-width: 0;
+  }
+
+  .trashed .name {
+    flex: none;
+  }
+
   .entry.other .name,
   .entry.unkept .name {
     color: var(--text-muted);
@@ -890,12 +1113,60 @@ it. -->
     opacity: 0.6;
   }
 
-  /* A file's size, or why an entry can't be opened. */
+  /* A file's size, why an entry can't be opened, or where one in the Trash
+     was and when it was deleted. */
   .detail {
     flex: none;
     color: var(--text-muted);
     font-size: var(--fs-sm);
     font-variant-numeric: tabular-nums;
+  }
+
+  /* Where it was, then when it was deleted, a dot between them on one line
+     and none where the time wraps to a line of its own: the dot hangs in the
+     gap before the time, which the row clips at its start. */
+  .trashed .detail {
+    display: flex;
+    flex-wrap: wrap;
+    /* About the width of " · " in running text. */
+    column-gap: 0.8em;
+    overflow: hidden;
+  }
+
+  .from {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .when {
+    white-space: nowrap;
+  }
+
+  .when::before {
+    display: inline-block;
+    width: 0.8em;
+    margin-left: -0.8em;
+    content: "·";
+    text-align: center;
+  }
+
+  .trash {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-4);
+  }
+
+  /* Its title and how long it keeps things, then Empty Trash. */
+  .trash-head {
+    display: flex;
+    gap: var(--space-4);
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .trash-head p {
+    margin-top: var(--space-1);
+    font-size: var(--fs-sm);
   }
 
   .loading {

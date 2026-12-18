@@ -74,6 +74,19 @@ function autoDismiss(toast: Toast): Attachment {
     <div class="toast {tone}" {@attach autoDismiss(toast)}>
       <Icon name={ICONS[tone]} size={16} />
       <p>{toast.message}</p>
+      {#if toast.action}
+        {@const action = toast.action}
+        <button
+          type="button"
+          class="ghost sm action"
+          onclick={() => {
+            dismissToast(toast.id);
+            action.run();
+          }}
+        >
+          {action.label}
+        </button>
+      {/if}
       <button
         type="button"
         class="ghost icon sm"
@@ -144,5 +157,9 @@ function autoDismiss(toast: Toast): Attachment {
 
   button {
     color: var(--text-muted);
+  }
+
+  button.action {
+    color: var(--accent);
   }
 </style>
