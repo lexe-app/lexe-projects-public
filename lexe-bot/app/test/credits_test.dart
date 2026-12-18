@@ -329,7 +329,7 @@ void main() {
       expectBlock(
         credits(plan: plan(PlanState.active)),
         ["Renews on Dec 4", terms],
-        [("Stop renewal", const SetRenewalIntent(renews: false), null), manage],
+        [manage, ("Stop renewal", const SetRenewalIntent(renews: false), null)],
       );
       expect(offerOf(credits(plan: plan(PlanState.active))), isNull);
       final cancelled = plan(
@@ -833,6 +833,7 @@ void main() {
         "3,515 credits left",
         "3,515 of this week's 5,000, and 0 added.",
         worth,
+        "ADDED CREDITS",
         "PLAN",
         r"$25 a month, with 5,000 credits each week.",
         "3,515 of 5,000 credits left · resets "
@@ -1411,7 +1412,7 @@ void main() {
     }
 
     test("shows each plan, and what may be done about it", () async {
-      const renews = ["Stop renewal", "Manage on Stripe"];
+      const renews = ["Manage on Stripe", "Stop renewal"];
       String exactly(String line) => "^${RegExp.escape(line)}\$";
       final cases = {
         "signed_in": (["^Renews on $fakeDay\$", exactly(terms)], renews, null),
@@ -1718,12 +1719,12 @@ void main() {
         ),
         ["Renews on Dec 4 from your wallet", terms],
         [
-          ("Stop renewal", const SetRenewalIntent(renews: false), null),
           (
             "Renew by card instead",
             const PlanCheckoutIntent(method: PayMethod.card),
             null,
           ),
+          ("Stop renewal", const SetRenewalIntent(renews: false), null),
         ],
       );
 
@@ -1732,7 +1733,6 @@ void main() {
         credits(plan: plan(PlanState.active), planBy: const [PayMethod.wallet]),
         ["Renews on Dec 4", terms],
         [
-          ("Stop renewal", const SetRenewalIntent(renews: false), null),
           ("Manage on Stripe", const OpenPortalIntent(), null),
           (
             "Renew from wallet instead",
@@ -1740,6 +1740,7 @@ void main() {
             "Nothing is charged now. The wallet pays for each month from "
                 "Dec 4, and the renewal on Stripe ends.",
           ),
+          ("Stop renewal", const SetRenewalIntent(renews: false), null),
         ],
       );
     });
@@ -1772,6 +1773,8 @@ void main() {
         await tester.pumpAndSettle();
       }
 
+      // Rarely wanted, it is a plain button.
+      expect(find.widgetWithText(TextButton, "Stop renewal"), findsOneWidget);
       await tap(find.text("Stop renewal"));
       expect(find.text("Stop renewal?"), findsOneWidget);
       expect(find.text("The plan runs until $day, then ends."), findsOneWidget);
@@ -2410,19 +2413,19 @@ void main() {
         store.credits.value!,
       );
       expect(lines.first, matches("^Renews on $fakeDay from your wallet\$"));
-      expect(labels(store), ["Stop renewal", "Renew by card instead"]);
+      expect(labels(store), ["Renew by card instead", "Stop renewal"]);
     });
 
     test("offers to renew from a wallet once it connects", () async {
       final store = startFake("signed_in");
       await until(() => store.credits.value != null);
-      expect(labels(store), ["Stop renewal", "Manage on Stripe"]);
+      expect(labels(store), ["Manage on Stripe", "Stop renewal"]);
       store.dispatch(const ConnectLexeIntent());
       await until(() => store.credits.value!.wallet != null);
       expect(labels(store), [
-        "Stop renewal",
         "Manage on Stripe",
         "Renew from wallet instead",
+        "Stop renewal",
       ]);
     });
   });

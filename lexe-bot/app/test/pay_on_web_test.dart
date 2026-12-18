@@ -309,8 +309,8 @@ void main() {
       expect(find.text("My Lexe wallet"), findsOneWidget);
       expect(find.text(creditsOnWeb), findsOneWidget);
       expect(buttons(tester), [
-        "Stop renewal",
         "Open app.lexe.bot",
+        "Stop renewal",
         "Disconnect",
       ]);
 
@@ -471,10 +471,10 @@ void main() {
       final asked = inStore(tester, "USA");
       final t = await openPage(tester, active());
       expect(buttons(tester), [
-        "Stop renewal",
+        "Add credits",
         "Manage on Stripe",
         "Renew from wallet instead",
-        "Add credits",
+        "Stop renewal",
         "Disconnect",
       ]);
       await tester.tap(find.text("Add credits"));
@@ -488,7 +488,7 @@ void main() {
 
     testWidgets("a plan that ends resumes its renewal", (tester) async {
       await openPage(tester, active(renewal: PlanRenewal.ends));
-      expect(buttons(tester).first, "Resume renewal");
+      expect(buttons(tester).take(2), ["Add credits", "Resume renewal"]);
     }, variant: others);
 
     testWidgets("the plan asks to be started, and offers Bitcoin beside its "

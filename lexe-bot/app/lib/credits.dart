@@ -302,10 +302,10 @@ String _firstMonths(OfferView offer) => switch (offer.planFreeMonths) {
 /// How many months a first payment buys with `free` free ones, in words.
 String _months(int free) => free == 1 ? "two" : "${free + 1}";
 
-/// What the user may do about the plan: stop or resume an active plan's
-/// renewal, pay by each method it may be paid by now, and manage a card
-/// that renews it on Stripe. Where the app takes no payment, only stop the
-/// renewal, which pays for nothing.
+/// What the user may do about the plan: resume an active plan's renewal,
+/// pay by each method it may be paid by now, manage a card that renews it
+/// on Stripe, and, rarely wanted, stop its renewal. Where the app takes no
+/// payment, only stop the renewal, which pays for nothing.
 List<PlanButton> _planButtons(
   CreditsView credits,
   String Function(int at) date,
@@ -358,19 +358,12 @@ List<PlanButton> _planButtons(
   // Only an active plan's line says when it renews or ends.
   final renewal = plan?.state == PlanState.active ? plan?.renewal : null;
   return [
-    ?switch (renewal) {
-      PlanRenewal.renews => (
-        label: "Stop renewal",
-        intent: const SetRenewalIntent(renews: false),
-        note: null,
-      ),
-      PlanRenewal.ends when takesPayment => (
+    if (renewal == PlanRenewal.ends && takesPayment)
+      (
         label: "Resume renewal",
         intent: const SetRenewalIntent(renews: true),
         note: null,
       ),
-      _ => null,
-    },
     if (takesPayment) ...[
       if (action == PlanAction.manage)
         (
@@ -380,6 +373,12 @@ List<PlanButton> _planButtons(
         ),
       for (final method in credits.can.planBy) ?by(method),
     ],
+    if (renewal == PlanRenewal.renews)
+      (
+        label: "Stop renewal",
+        intent: const SetRenewalIntent(renews: false),
+        note: null,
+      ),
   ];
 }
 

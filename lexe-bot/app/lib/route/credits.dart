@@ -281,8 +281,17 @@ class _CreditsPageState extends State<CreditsPage>
           return ListView(
             padding: const EdgeInsets.only(bottom: Space.s600),
             children: [
+              if (credits != null) _Summary(credits: credits),
+              const SectionLabel("ADDED CREDITS"),
+              _Balance(credits: credits),
               if (credits != null) ...[
-                _Summary(credits: credits),
+                _TopUp(
+                  credits: credits,
+                  pay: this.pay,
+                  showPlan: this.showPlan,
+                  paymentPanel: this.paymentPanel,
+                  web: store.server.web,
+                ),
                 Column(
                   key: this.plan,
                   crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -303,16 +312,6 @@ class _CreditsPageState extends State<CreditsPage>
                   ],
                 ),
               ],
-              const SectionLabel("ADDED CREDITS"),
-              _Balance(credits: credits),
-              if (credits != null)
-                _TopUp(
-                  credits: credits,
-                  pay: this.pay,
-                  showPlan: this.showPlan,
-                  paymentPanel: this.paymentPanel,
-                  web: store.server.web,
-                ),
               if (credits != null && showsWallet(credits)) ...[
                 const SectionLabel("BITCOIN WALLET"),
                 WalletCard(credits: credits, dispatch: store.dispatch),
@@ -677,13 +676,23 @@ class _PlanState extends State<_Plan> {
                 runSpacing: Space.s200,
                 children: [
                   for (final (:label, :intent, note: _) in buttons)
-                    OutlinedButton(
-                      onPressed: () => this.tap(context, intent),
-                      style: OutlinedButton.styleFrom(
-                        minimumSize: const Size(0, 40),
+                    // Stopping the renewal is rarely wanted, so plain.
+                    if (intent case SetRenewalIntent(renews: false))
+                      TextButton(
+                        onPressed: () => this.tap(context, intent),
+                        style: TextButton.styleFrom(
+                          minimumSize: const Size(0, 40),
+                        ),
+                        child: Text(label),
+                      )
+                    else
+                      OutlinedButton(
+                        onPressed: () => this.tap(context, intent),
+                        style: OutlinedButton.styleFrom(
+                          minimumSize: const Size(0, 40),
+                        ),
+                        child: Text(label),
                       ),
-                      child: Text(label),
-                    ),
                 ],
               ),
             for (final (label: _, intent: _, :note) in buttons)
@@ -1235,8 +1244,8 @@ class _Note extends StatelessWidget {
   );
 }
 
-/// The credits, large, in the error color while the account is out for
-/// want of them, or a quiet placeholder until they are read.
+/// The credits, in the error color while the account is out for want of
+/// them, or a quiet placeholder until they are read.
 class _Balance extends StatelessWidget {
   const _Balance({required this.credits});
 
@@ -1249,15 +1258,13 @@ class _Balance extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: Space.s400),
       child: credits == null
-          ? _Bar(width: 160, height: 32, color: p.sunken)
+          ? _Bar(width: 120, height: 20, color: p.sunken)
           : Text(
               credits.balance,
               style: Fonts.fontUI.copyWith(
                 color: credits.outOfCredit && credits.balanceMicro <= 0
                     ? p.error
                     : null,
-                fontSize: Fonts.size700,
-                fontVariations: [Fonts.weightSemiBold],
                 fontFeatures: [Fonts.featTabularNumbers],
               ),
             ),
