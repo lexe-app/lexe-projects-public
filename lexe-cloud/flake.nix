@@ -18,7 +18,9 @@
             "claude-code"
           ];
       };
-      # The site and its verifier (`nix/pkgs/site.nix`).
+      # The site and its verifier (`nix/pkgs/site.nix`). The control plane
+      # builds the site it serves with this nixpkgs too, from this flake's
+      # lock, so that the site built here is the one served.
       sitePkgs = import ./nix/pkgs/site.nix { inherit pkgs; };
 
       # Points the `nixpkgs` flake registry entry at this revision without
