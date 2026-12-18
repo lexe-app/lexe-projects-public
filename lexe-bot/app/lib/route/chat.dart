@@ -47,6 +47,7 @@ import 'package:lexe_bot/widget/composer.dart' show Composer, ComposerState;
 import 'package:lexe_bot/widget/drop.dart' show DashedOutline, FileDrop;
 import 'package:lexe_bot/widget/homes.dart'
     show
+        FailedWakeNotice,
         HaltNotice,
         HomeDot,
         UnreachableNotice,
@@ -54,6 +55,7 @@ import 'package:lexe_bot/widget/homes.dart'
         haltOf,
         homeStatus,
         newChatLead,
+        offeredWake,
         unreachableWords,
         waitedFor,
         wakeNote;
@@ -267,6 +269,9 @@ class _ChatPaneState extends State<ChatPane> {
                 final unreachable = chat == null
                     ? null
                     : unreachableWait(chat, home);
+                final failed = chat == null
+                    ? null
+                    : wakeFailure(chat, home, sync);
                 final note = chat == null ? null : waitNote(chat, home, sync);
                 // The composer waits for the credit's read. A new chat can't
                 // be answered without a plan, so the plan then stands in its
@@ -276,6 +281,7 @@ class _ChatPaneState extends State<ChatPane> {
                     (chat != null || !needsPlan(standing(credits)));
                 if (wait == null &&
                     unreachable == null &&
+                    failed == null &&
                     note == null &&
                     !composes) {
                   return const SizedBox.shrink();
@@ -314,6 +320,26 @@ class _ChatPaneState extends State<ChatPane> {
                                   child: UnreachableNotice(
                                     name: home!.name,
                                     words: unreachable,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          if (failed != null)
+                            Padding(
+                              padding: const EdgeInsets.only(
+                                bottom: Space.s200,
+                              ),
+                              child: SizedBox(
+                                width: double.infinity,
+                                child: ErrorCallout(
+                                  child: FailedWakeNotice(
+                                    name: home!.name,
+                                    why: failed.message,
+                                    onWake: offeredWake(home, credits) == null
+                                        ? null
+                                        : () => store.dispatch(
+                                            rs.WakeIntent(home: home.id),
+                                          ),
                                   ),
                                 ),
                               ),
@@ -489,12 +515,30 @@ String? unreachableWait(ChatView chat, HomeView? home) => switch (chat.run) {
   _ => null,
 };
 
+/// While `chat` waits on its cloud home, whose wake failed for a reason
+/// other than credit: the failure, in the core's words. While this device
+/// can't sync, the header says so, and there is none.
+ErrorView? wakeFailure(ChatView chat, HomeView? home, SyncState? sync) {
+  if (syncWait(chat, sync) != null) return null;
+  if (!chat.pending && chat.run == RunView.idle) return null;
+  return switch (home) {
+    HomeView(kind: HomeKind.cloud, state: FailedHomeState(:final error))
+        when error.kind != ErrorKind.noCredit =>
+      error,
+    _ => null,
+  };
+}
+
 /// While `chat` waits on what may take a while: a note over the composer on
 /// how long it takes, and what the person can do. While this device can't
 /// sync, the header says so, and there is none.
 String? waitNote(ChatView chat, HomeView? home, SyncState? sync) {
   if (syncWait(chat, sync) != null) return null;
   if (!chat.pending && chat.run == RunView.idle) return null;
+  if (chat.run == RunView.thinking && chat.modelQuiet) {
+    return "The model can stay silent for minutes. Press Stop to try again, "
+        "or pick another model.";
+  }
   return home == null ? null : wakeNote(home);
 }
 
@@ -602,12 +646,13 @@ class ChatHeader extends StatelessWidget {
         final home = chat == null ? null : store.home(chat.home);
         final sync = syncOf(store.session.value)?.state;
         final unsynced = chat == null ? null : syncWait(chat, sync);
-        // A chat that waits for credit, or on a home the client can't reach,
-        // says so above the composer instead.
+        // A chat that waits for credit, on a home whose wake failed, or on
+        // a home the client can't reach, says so above the composer instead.
         final status =
             unsynced?.label ??
             (chat == null ||
                     creditWait(chat, home, store.readCredit) != null ||
+                    wakeFailure(chat, home, sync) != null ||
                     unreachableWait(chat, home) != null
                 ? null
                 : runStatus(chat, home));

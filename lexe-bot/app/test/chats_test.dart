@@ -26,7 +26,8 @@ import 'package:lexe_bot/route/chat.dart'
         runStatus,
         sendWait,
         unreachableWait,
-        waitSince;
+        waitSince,
+        wakeFailure;
 import 'package:lexe_bot/widget/chats.dart' show ChatMarker;
 
 import 'fake.dart';
@@ -229,6 +230,46 @@ void main() {
       browser: false,
     );
     expect(runStatus(chat, failed), "Couldn't wake Cloud");
+  });
+
+  test("a chat waiting on a cloud home whose wake failed for a reason other "
+      "than credit has the failure, which the header leaves out", () {
+    const chat = ChatView(
+      id: "a",
+      home: "cloud",
+      title: "Notes",
+      run: RunView.queued,
+      modelQuiet: false,
+      pending: false,
+      held: true,
+      browser: false,
+    );
+    const error = ErrorView(kind: ErrorKind.other, message: "No host");
+    const credit = ErrorView(kind: ErrorKind.noCredit, message: "Out");
+    final cloud = cloudIn(const FailedHomeState(error: error)).first;
+    expect(wakeFailure(chat, cloud, null), error);
+    expect(
+      wakeFailure(
+        chat,
+        cloudIn(const FailedHomeState(error: credit)).first,
+        null,
+      ),
+      isNull,
+    );
+    const idle = ChatView(
+      id: "a",
+      home: "cloud",
+      title: "Notes",
+      run: RunView.idle,
+      modelQuiet: false,
+      pending: false,
+      held: true,
+      browser: false,
+    );
+    expect(wakeFailure(idle, cloud, null), isNull);
+    // While this device can't sync, the header says so instead.
+    const refused = RefusedSyncState(error: error);
+    expect(wakeFailure(chat, cloud, refused), isNull);
   });
 
   test("the header counts how long a turn has waited, but not while it waits "

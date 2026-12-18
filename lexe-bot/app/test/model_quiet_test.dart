@@ -1,6 +1,7 @@
 // A thinking turn whose home has said nothing of it for a while: its chat's
-// header says it still waits for the model, in place of "Thinking", until
-// something comes. Either way, it counts how long the turn has waited.
+// header says it still waits for the model, in place of "Thinking", and a
+// note over the composer says what to do, until something comes. Either
+// way, the header counts how long the turn has waited.
 
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
@@ -18,10 +19,15 @@ import 'package:lexe_bot/route/chat.dart' show ChatHeader, ChatPane, runStatus;
 import 'package:lexe_bot/widget/blocks.dart' show StreamingDot;
 import 'package:lexe_bot/widget/chats.dart' show ChatTile;
 import 'package:lexe_bot/widget/components.dart' show Spinner;
+import 'package:lexe_bot/widget/composer.dart' show Composer;
 
 import 'fixtures.dart';
 
 const String quietStatus = "Still waiting for the model";
+
+const String quietNote =
+    "The model can stay silent for minutes. Press Stop to try again, or pick "
+    "another model.";
 
 const OnlineHomeState online = OnlineHomeState(computer: ComputerView.ready);
 
@@ -82,6 +88,8 @@ void main() {
         expect(inHeader(find.text(shown)), findsOne);
         expect(inHeader(find.text(hidden)), findsNothing);
         expect(inHeader(find.byType(Spinner)), findsOne);
+        final quiet = shown == quietStatus;
+        expect(find.text(quietNote), quiet ? findsOne : findsNothing);
       }
 
       expectStatus("Thinking", quietStatus);
@@ -89,6 +97,11 @@ void main() {
       t.apply(ChatUpdate(chat: chatIn(RunView.thinking, quiet: true)));
       await tester.pump();
       expectStatus(quietStatus, "Thinking");
+      // Over the composer, whose Stop it names.
+      expect(
+        tester.getTopLeft(find.text(quietNote)).dy,
+        lessThan(tester.getTopLeft(find.byType(Composer)).dy),
+      );
 
       // Something came from the home.
       t.apply(ChatUpdate(chat: chatIn(RunView.thinking)));

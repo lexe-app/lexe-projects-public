@@ -1,5 +1,6 @@
 // A home the client can't reach, wherever it shows: its tile, the chooser of
-// a new chat's home, and a chat whose request waits on it.
+// a new chat's home, and a chat whose request waits on it. A chat waiting on
+// a cloud home whose wake failed says so in the same place.
 
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
@@ -18,7 +19,8 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         OnlineHomeState,
         PendingSendBlockContent,
         RunView,
-        UnreachableHomeState;
+        UnreachableHomeState,
+        WakeIntent;
 import 'package:flutter/material.dart' hide Intent;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/app.dart' show LexeBotApp;
@@ -26,7 +28,13 @@ import 'package:lexe_bot/route/chat.dart' show ChatHeader, ChatPane;
 import 'package:lexe_bot/style.dart' show LxIcons;
 import 'package:lexe_bot/widget/composer.dart' show Composer;
 import 'package:lexe_bot/widget/homes.dart'
-    show HomeDot, HomeTile, UnreachableNotice, homeStatus, unreachableWords;
+    show
+        FailedWakeNotice,
+        HomeDot,
+        HomeTile,
+        UnreachableNotice,
+        homeStatus,
+        unreachableWords;
 
 import 'fake.dart';
 import 'fixtures.dart';
@@ -244,6 +252,36 @@ void main() {
       }
     });
   }
+
+  testWidgets("a chat whose request waits on a cloud home whose wake failed "
+      "says why over the composer, and Try again wakes it", (tester) async {
+    final t = await pumpUnreachable(tester);
+    const why = "The cloud home's new host failed to start. Try again.";
+    t.apply(
+      HomesUpdate(
+        homes: cloudIn(
+          const FailedHomeState(
+            error: ErrorView(kind: ErrorKind.other, message: why),
+          ),
+        ),
+      ),
+    );
+    await openChat(tester, t, run: RunView.queued, pending: false);
+
+    final notice = inPane(find.byType(FailedWakeNotice));
+    expect(notice, findsOne);
+    for (final text in ["Couldn't wake Cloud", why]) {
+      expect(find.descendant(of: notice, matching: find.text(text)), findsOne);
+    }
+    final top = tester.getTopLeft(notice).dy;
+    expect(top, lessThan(tester.getTopLeft(find.byType(Composer)).dy));
+    expect(inHeader(find.text("Couldn't wake Cloud")), findsNothing);
+
+    await tester.tap(
+      find.descendant(of: notice, matching: find.text("Try again")),
+    );
+    expect(t.dispatched.whereType<WakeIntent>().single.home, "cloud");
+  });
 
   for (final run in [RunView.idle, RunView.thinking]) {
     testWidgets("a chat with no request waiting on it has no notice "

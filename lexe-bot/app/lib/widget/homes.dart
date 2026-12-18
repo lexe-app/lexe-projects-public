@@ -542,9 +542,54 @@ class UnreachableNotice extends StatelessWidget {
   final String words;
 
   @override
+  Widget build(BuildContext context) =>
+      _WaitNotice(title: "Can't reach ${this.name}", body: this.words);
+}
+
+/// For a chat that waits on its cloud home: that the home couldn't wake, why
+/// in the core's words, and the wake again.
+class FailedWakeNotice extends StatelessWidget {
+  const FailedWakeNotice({
+    super.key,
+    required this.name,
+    required this.why,
+    required this.onWake,
+  });
+
+  /// The home's name.
+  final String name;
+  final String why;
+
+  /// Wakes the home again, or null while credit would refuse the wake.
+  final VoidCallback? onWake;
+
+  @override
+  Widget build(BuildContext context) {
+    final onWake = this.onWake;
+    return _WaitNotice(
+      title: "Couldn't wake ${this.name}",
+      body: this.why,
+      action: onWake == null
+          ? null
+          : _TileButton(label: "Try again", onPressed: onWake),
+    );
+  }
+}
+
+/// Why a chat's request waits on its home: a title, the reason under it,
+/// and what the person can do, if anything.
+class _WaitNotice extends StatelessWidget {
+  const _WaitNotice({required this.title, required this.body, this.action});
+
+  final String title;
+  final String body;
+  final Widget? action;
+
+  @override
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
     final text = Fonts.fontUI.copyWith(fontSize: Fonts.size200, height: 1.4);
+    final action = this.action;
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -555,14 +600,18 @@ class UnreachableNotice extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                "Can't reach ${this.name}",
+                this.title,
                 style: text.copyWith(
                   color: p.foreground,
                   fontVariations: [Fonts.weightSemiBold],
                 ),
               ),
               const SizedBox(height: Space.s100),
-              Text(this.words, style: text.copyWith(color: p.fgSecondary)),
+              Text(this.body, style: text.copyWith(color: p.fgSecondary)),
+              if (action != null) ...[
+                const SizedBox(height: Space.s200),
+                action,
+              ],
             ],
           ),
         ),
