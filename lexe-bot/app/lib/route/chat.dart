@@ -55,7 +55,8 @@ import 'package:lexe_bot/widget/homes.dart'
         homeStatus,
         newChatLead,
         unreachableWords,
-        waitedFor;
+        waitedFor,
+        wakeNote;
 import 'package:lexe_bot/widget/plan.dart' show PlanWelcome;
 import 'package:lexe_bot/widget/sync.dart'
     show SyncRefusedBanner, erasesDeleted, inFirstSync, syncOf;
@@ -249,25 +250,34 @@ class _ChatPaneState extends State<ChatPane> {
                     ),
             ),
             ListenableBuilder(
-              listenable: Listenable.merge([store.homes, store.credits]),
+              listenable: Listenable.merge([
+                store.homes,
+                store.credits,
+                store.session,
+              ]),
               builder: (context, _) {
                 final credits = store.readCredit;
                 final home = chat == null
                     ? store.selectedHome
                     : store.home(chat.home);
+                final sync = syncOf(store.session.value)?.state;
                 final wait = chat == null
                     ? null
                     : creditWait(chat, home, credits);
                 final unreachable = chat == null
                     ? null
                     : unreachableWait(chat, home);
+                final note = chat == null ? null : waitNote(chat, home, sync);
                 // The composer waits for the credit's read. A new chat can't
                 // be answered without a plan, so the plan then stands in its
                 // place, and nothing is taken.
                 final composes =
                     credits != null &&
                     (chat != null || !needsPlan(standing(credits)));
-                if (wait == null && unreachable == null && !composes) {
+                if (wait == null &&
+                    unreachable == null &&
+                    note == null &&
+                    !composes) {
                   return const SizedBox.shrink();
                 }
                 return SafeArea(
@@ -304,6 +314,22 @@ class _ChatPaneState extends State<ChatPane> {
                                   child: UnreachableNotice(
                                     name: home!.name,
                                     words: unreachable,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          if (note != null)
+                            Padding(
+                              padding: const EdgeInsets.only(
+                                bottom: Space.s200,
+                              ),
+                              child: SizedBox(
+                                width: double.infinity,
+                                child: Text(
+                                  note,
+                                  style: Fonts.fontUI.copyWith(
+                                    color: LxPalette.of(context).fgSecondary,
+                                    fontSize: Fonts.size100,
                                   ),
                                 ),
                               ),
@@ -462,6 +488,15 @@ String? unreachableWait(ChatView chat, HomeView? home) => switch (chat.run) {
   RunView.idle when chat.pending => unreachableWords(home),
   _ => null,
 };
+
+/// While `chat` waits on what may take a while: a note over the composer on
+/// how long it takes, and what the person can do. While this device can't
+/// sync, the header says so, and there is none.
+String? waitNote(ChatView chat, HomeView? home, SyncState? sync) {
+  if (syncWait(chat, sync) != null) return null;
+  if (!chat.pending && chat.run == RunView.idle) return null;
+  return home == null ? null : wakeNote(home);
+}
 
 /// While `chat` waits and this device can't sync: what the header says in
 /// place of [runStatus], in the web's words, and whether nothing comes of

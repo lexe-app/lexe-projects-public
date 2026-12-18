@@ -139,6 +139,19 @@ String waitedFor(HomeView home) => home.state is NoComputerHomeState
     ? "${home.name}'s new computer"
     : home.name;
 
+/// While `home` wakes: about how long the wake takes, and that lexe.bot must
+/// stay open, as this client checks the host and hands the home its key.
+String? wakeNote(HomeView home) {
+  final name = home.name;
+  final stay = "Keep lexe.bot open until $name starts.";
+  return switch (home.state) {
+    WakingHomeState(step: WakeStep.booting) =>
+      "Starting a new server for $name can take about a minute. $stay",
+    WakingHomeState() => "Waking $name usually takes under a minute. $stay",
+    _ => null,
+  };
+}
+
 /// Whether `home` is being removed: retiring it, or the server forgets it.
 bool removing(HomeView home) => switch (home.deletion?.state) {
   AskedDeletionState() || WorkingDeletionState() => true,

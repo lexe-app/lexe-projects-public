@@ -1,17 +1,23 @@
 // A wake that waits for a new host says so in its first step's place, in the
 // home's tile, and its bar stops counting steps. The chat's header says it
-// wakes, as at every step.
+// wakes, as at every step, and a note over the composer says how long the
+// wake takes, and to stay.
 
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
         ChatUpdate,
         ChatView,
         ComputerView,
+        ErrorKind,
+        ErrorView,
         HomeState,
         HomeView,
         HomesUpdate,
         OnlineHomeState,
+        ReadySessionView,
+        RefusedSyncState,
         RunView,
+        SessionUpdate,
         WakeStep,
         WakingHomeState;
 import 'package:flutter/material.dart';
@@ -19,6 +25,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/app.dart' show LexeBotApp;
 import 'package:lexe_bot/route/chat.dart' show ChatHeader;
 import 'package:lexe_bot/widget/chats.dart' show ChatTile;
+import 'package:lexe_bot/widget/composer.dart' show Composer;
 import 'package:lexe_bot/widget/homes.dart' show HomeTile;
 
 import 'fixtures.dart';
@@ -106,23 +113,59 @@ void main() {
       await tester.pump();
     }
 
+    const stay = "Keep lexe.bot open until Cloud starts.";
+    const usual = "Waking Cloud usually takes under a minute. $stay";
     await openHome(tester, "Cloud");
     await wakeAt(WakeStep.placing);
     expect(inTile("Cloud", "Waking: finding a host"), findsOne);
     expect(inHeader("Waking Cloud"), findsOne);
     expect(bars(tester, "Cloud").single.value, isNotNull);
+    // Over the composer.
+    expect(find.text(usual), findsOne);
+    expect(
+      tester.getTopLeft(find.text(usual)).dy,
+      lessThan(tester.getTopLeft(find.byType(Composer)).dy),
+    );
 
     await wakeAt(WakeStep.booting);
     expect(inTile("Cloud", note), findsOne);
     expect(inHeader("Waking Cloud"), findsOne);
+    expect(
+      find.text(
+        "Starting a new server for Cloud can take about a minute. $stay",
+      ),
+      findsOne,
+    );
     // How long a host takes to boot isn't known.
     expect(bars(tester, "Cloud").single.value, isNull);
 
     await wakeAt(WakeStep.verifying);
     expect(inTile("Cloud", "Waking: verifying the host"), findsOne);
     expect(inHeader("Waking Cloud"), findsOne);
+    expect(find.text(usual), findsOne);
     await tester.pump(const Duration(seconds: 1));
     expect(bars(tester, "Cloud").single.value, 2 / 5);
+
+    // While this device can't sync, the header says so, and the note goes.
+    const error = ErrorView(kind: ErrorKind.other, message: "Out of step");
+    t.apply(syncing(const RefusedSyncState(error: error)));
+    await tester.pump();
+    expect(inHeader("Not sent"), findsOne);
+    expect(find.text(usual), findsNothing);
+    t.apply(
+      const SessionUpdate(session: ReadySessionView(account: readyAccount)),
+    );
+    await tester.pump();
+    expect(find.text(usual), findsOne);
+
+    // Once the home is up, the note goes.
+    t.apply(
+      HomesUpdate(
+        homes: cloudIn(const OnlineHomeState(computer: ComputerView.ready)),
+      ),
+    );
+    await tester.pump();
+    expect(find.text(usual), findsNothing);
   });
 
   testWidgets("the note is the waking home's alone", (tester) async {
