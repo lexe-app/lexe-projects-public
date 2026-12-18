@@ -33,6 +33,7 @@ let {
   running,
   sending = SENDING,
   endsTurn,
+  lastReply = false,
   effectsAfter,
   answer,
   turnMessage = null,
@@ -46,6 +47,8 @@ let {
   sending?: SendWait | null;
   /** It is the last of its turn, which a reply's actions go under. */
   endsTurn: boolean;
+  /** It is the chat's last reply, whose actions always show. */
+  lastReply?: boolean;
   /** What the agent did after this block, which a rewind can't undo. */
   effectsAfter: () => string[];
   /** For a tool call: the user's answer to its approval, once given. */
@@ -102,6 +105,7 @@ function goOn() {
       {chat}
       {content}
       {endsTurn}
+      last={lastReply}
       {effectsAfter}
     />
   {:else if content.kind === "reasoning"}

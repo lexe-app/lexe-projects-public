@@ -15,6 +15,7 @@ import {
   foldSteps,
   holders,
   type Line,
+  lastReplyAt,
   type Stack,
   type Steps,
   tryAgainFrom,
@@ -134,6 +135,7 @@ const chat = $derived(
 /** The blocks, each answered approval folded into its tool call's row. */
 const folded = $derived(foldApprovals(views.blocks.items));
 const blocks = $derived(folded.items);
+const lastReply = $derived(lastReplyAt(blocks));
 /** The chat's home, or where a new chat goes, unless a chat is awaited. */
 const home = $derived<HomeView | undefined>(
   views.homes.find((h) => (chat ? h.id === chat.home : !awaited && h.selected)),
@@ -476,6 +478,7 @@ $effect.pre(() => {
             {running}
             {sending}
             endsTurn={endsTurn(blocks, at)}
+            lastReply={at === lastReply}
             effectsAfter={() => effectsAfter(blocks, at)}
             answer={block.content.kind === "tool_call"
               ? folded.answers.get(block.content.node)

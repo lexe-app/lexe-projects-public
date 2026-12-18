@@ -162,6 +162,44 @@ describe("an edit past the message cap", () => {
   });
 });
 
+describe("a message's actions", () => {
+  it("show on a phone with a tap of the message, and not on a click", () => {
+    const block: Block = {
+      key: "k",
+      at: null,
+      content: {
+        kind: "user",
+        node: "n1",
+        text: "Hi",
+        attachments: [],
+        mine: true,
+        routine: null,
+        branches: null,
+      },
+    };
+    const shown = render(BlockView, {
+      block,
+      chat: "c1",
+      running: false,
+      endsTurn: true,
+      effectsAfter: () => [],
+    });
+    const actions = () => shown.target.querySelector(".actions")!;
+    const tap = () => {
+      shown.target.querySelector<HTMLElement>(".bubble")!.click();
+      flushSync();
+    };
+    for (const touch of [false, true]) {
+      vi.stubGlobal("matchMedia", (query: string) => ({
+        matches: touch && query === "(hover: none)",
+      }));
+      tap();
+      expect(actions().classList.contains("shown")).toBe(touch);
+    }
+    vi.unstubAllGlobals();
+  });
+});
+
 describe("a message that a routine's run sent", () => {
   it("names the routine, and offers Copy, Edit and Rewind", () => {
     const shown = fromRoutine({ id: "r", name: "Plants" });

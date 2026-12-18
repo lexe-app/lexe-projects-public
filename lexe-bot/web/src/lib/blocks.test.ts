@@ -9,6 +9,7 @@ import {
   foldRepeats,
   foldSteps,
   holders,
+  lastReplyAt,
   NO_BLOCKS,
   openChat,
   tryAgainFrom,
@@ -176,6 +177,13 @@ describe("a turn's blocks", () => {
     expect(endsTurn(items, 1)).toBe(false);
     expect(endsTurn(items, 3)).toBe(true);
     expect(endsTurn(items, 5)).toBe(true);
+  });
+
+  it("knows the chat's last reply, unless a message follows it", () => {
+    expect(lastReplyAt(items)).toBe(5);
+    expect(lastReplyAt([...items, effect("e2", "Paid")])).toBe(5);
+    expect(lastReplyAt([...items, user("u3")])).toBe(-1);
+    expect(lastReplyAt([])).toBe(-1);
   });
 
   it("names what the agent did after a block", () => {

@@ -8,12 +8,13 @@ import Bubble from "./Bubble.svelte";
 import { composerKey, MAX_MESSAGE, pastesPastCap } from "./composer";
 import MessageFiles from "./MessageFiles.svelte";
 import { confirmPastEffects } from "./past";
+import { tapsActions } from "./reveal";
 
 /**
  * A message of the user's and its files, with its versions, Copy, Edit (in
  * place: a new version from here, with the same files) and Rewind (back to
- * before it, its text and files in the composer). One that a routine's run
- * sent says so.
+ * before it, its text and files in the composer), which show on hover, focus
+ * or a tap, and always with versions. One that a routine's run sent says so.
  */
 let {
   key,
@@ -30,6 +31,8 @@ let {
 } = $props();
 
 let editing = $state(false);
+/** A tap showed the actions. */
+let tapped = $state(false);
 let draft = $state("");
 /** A paste refused for taking the text past the cap, until the next input. */
 let pasteRefused = $state(false);
@@ -54,6 +57,10 @@ async function saveEdit() {
   if (text !== content.text) {
     dispatch({ kind: "edit", chat, node: content.node, text });
   }
+}
+
+function tap(e: MouseEvent) {
+  if (tapsActions(e)) tapped = !tapped;
 }
 
 async function rewind() {
@@ -83,7 +90,12 @@ function onpaste(e: ClipboardEvent & { currentTarget: HTMLTextAreaElement }) {
 }
 </script>
 
-<div class="user">
+<!-- A tap is a touch screen's hover; a key reaches each action itself. -->
+<!-- svelte-ignore a11y_click_events_have_key_events -->
+<!-- svelte-ignore a11y_no_static_element_interactions -->
+<!-- biome-ignore lint/a11y/useKeyWithClickEvents: as above. -->
+<!-- biome-ignore lint/a11y/noStaticElementInteractions: as above. -->
+<div class="user" onclick={tap}>
   {#if editing}
     <form
       class="edit"
@@ -135,7 +147,7 @@ function onpaste(e: ClipboardEvent & { currentTarget: HTMLTextAreaElement }) {
     {#if content.attachments.length}
       <MessageFiles files={content.attachments} />
     {/if}
-    <div class="actions">
+    <div class={["actions", (tapped || content.branches) && "shown"]}>
       {#if content.branches}<Branches {chat} branches={content.branches} />{/if}
       {#if content.text}
         <button
@@ -183,23 +195,24 @@ function onpaste(e: ClipboardEvent & { currentTarget: HTMLTextAreaElement }) {
     font-size: var(--fs-sm);
   }
 
-  /* On hover or focus, and always on touch or at a phone's width. */
   .actions {
     display: flex;
     align-items: center;
     gap: 2px;
-    opacity: 0;
     transition: opacity var(--dur-fast) var(--ease);
   }
 
-  .user:hover .actions,
-  .actions:focus-within {
-    opacity: 1;
+  /* Hidden, they still take the keys and a screen reader, but no taps. */
+  .actions:not(.shown, :focus-within) {
+    opacity: 0;
+    pointer-events: none;
   }
 
-  /* With versions, they always show. */
-  .actions:has(:global(.branches)) {
-    opacity: 1;
+  @media (hover: hover) {
+    .user:hover .actions {
+      opacity: 1;
+      pointer-events: auto;
+    }
   }
 
   .actions button {
@@ -244,11 +257,5 @@ function onpaste(e: ClipboardEvent & { currentTarget: HTMLTextAreaElement }) {
     display: flex;
     gap: var(--space-2);
     justify-content: flex-end;
-  }
-
-  @media (hover: none), (pointer: coarse), (max-width: 639px) {
-    .actions {
-      opacity: 1;
-    }
   }
 </style>

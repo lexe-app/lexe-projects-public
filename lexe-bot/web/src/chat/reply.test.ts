@@ -1,7 +1,11 @@
 // @vitest-environment happy-dom
 import { flushSync } from "svelte";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { BlockContent, MdBlock } from "../../wasm/lexe_bot_wasm.js";
+import type {
+  BlockContent,
+  ChatView,
+  MdBlock,
+} from "../../wasm/lexe_bot_wasm.js";
 import { views } from "../lib/views.svelte";
 import { render } from "../test/mount.svelte";
 import { toasts } from "../ui/toast.svelte";
@@ -27,17 +31,29 @@ const reply = (
   branches: null,
 });
 
-const show = (model: string) =>
+const show = (model: string, last = false) =>
   render(Reply, {
     key: "k",
     chat: "c1",
     content: reply(model),
     running: false,
     endsTurn: true,
+    last,
     effectsAfter: () => [],
   });
 
+/** A touch screen, which has no hover, or a screen with a mouse. */
+function touch(touch: boolean) {
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    matches: touch && query === "(hover: none)",
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  }));
+}
+
 afterEach(() => {
+  vi.unstubAllGlobals();
+  views.chat = null;
   views.models = [];
   expanded.clear();
   client.reportReply.mockReset();
@@ -77,6 +93,71 @@ describe("the model under a reply", () => {
     expect(target.querySelector(".model")?.textContent).toBe(
       "deepseek-v4-1-flash",
     );
+  });
+
+  it("is none where the chat is set to it", () => {
+    const chat: ChatView = {
+      id: "c1",
+      home: "h",
+      title: "Standups",
+      model: "glm-5.3",
+      run: "idle",
+      model_quiet: false,
+      waiting_since: null,
+      pending: false,
+      held: false,
+      browser: false,
+    };
+    views.chat = chat;
+    expect(show("glm-5.3").target.querySelector(".model")).toBeNull();
+    expect(
+      show("deepseek-v4-1-flash").target.querySelector(".model"),
+    ).not.toBeNull();
+  });
+});
+
+describe("a reply's actions", () => {
+  const actions = (target: Element) => target.querySelector(".actions")!;
+  const shown = (target: Element) =>
+    actions(target).classList.contains("shown");
+
+  it("always show under the chat's last reply", () => {
+    expect(shown(show("m", true).target)).toBe(true);
+  });
+
+  it("show under another on hover or focus, each named and focusable", () => {
+    touch(false);
+    const { target } = show("m");
+    expect(shown(target)).toBe(false);
+    const buttons = [...actions(target).querySelectorAll("button")];
+    expect(buttons.map((b) => b.getAttribute("aria-label"))).toEqual([
+      "Copy reply",
+      "Regenerate reply",
+      "New chat from here",
+      "Report reply",
+    ]);
+    buttons[0].focus();
+    expect(document.activeElement).toBe(buttons[0]);
+    // A click shows nothing more where a pointer hovers.
+    target.querySelector<HTMLElement>(".reply")!.click();
+    flushSync();
+    expect(shown(target)).toBe(false);
+  });
+
+  it("show and hide on a phone with a tap of the reply", () => {
+    touch(true);
+    const { target } = show("m");
+    const tap = (on: string) => {
+      target.querySelector<HTMLElement>(on)!.click();
+      flushSync();
+    };
+    tap(".reply");
+    expect(shown(target)).toBe(true);
+    // A tap on an action does what it says, and leaves them shown.
+    tap("[aria-label='Copy reply']");
+    expect(shown(target)).toBe(true);
+    tap(".reply");
+    expect(shown(target)).toBe(false);
   });
 });
 

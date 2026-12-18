@@ -63,6 +63,19 @@ export function endsTurn(items: readonly Block[], index: number): boolean {
 }
 
 /**
+ * The index of the chat's last reply, whose actions always show; -1 if a
+ * message follows it, or there is none.
+ */
+export function lastReplyAt(items: readonly Block[]): number {
+  for (let i = items.length - 1; i >= 0; i--) {
+    const kind = items[i].content.kind;
+    if (kind === "assistant") return i;
+    if (kind === "user" || kind === "pending_send") return -1;
+  }
+  return -1;
+}
+
+/**
  * The key of the message to show at the top of the view once the version
  * that begins at node `node` shows: the message itself for an edit's
  * version, or the message above it for an answer's. Null until it shows.

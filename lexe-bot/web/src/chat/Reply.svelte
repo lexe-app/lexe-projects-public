@@ -9,17 +9,21 @@ import { markdownText } from "./markdown";
 import { confirmPastEffects } from "./past";
 import ReportReply from "./ReportReply.svelte";
 import { REPORT } from "./report";
+import { tapsActions } from "./reveal";
 
 /**
  * A reply of the agent's. The last of a turn has its versions, Copy,
- * Regenerate (a new version), Fork (a new chat from here) and Report under
- * it; while it streams, only its versions.
+ * Regenerate (a new version), Fork (a new chat from here), Report and the
+ * model under it; while it streams, only its versions. The actions show on
+ * hover, focus or a tap, and always under the chat's last reply or with
+ * versions.
  */
 let {
   key,
   chat,
   content,
   endsTurn,
+  last = false,
   effectsAfter,
 }: {
   /** The chat block's key: see `Markdown`'s. */
@@ -27,17 +31,31 @@ let {
   chat: string;
   content: Extract<BlockContent, { kind: "assistant" }>;
   endsTurn: boolean;
+  /** It is the chat's last reply. */
+  last?: boolean;
   /** What the agent did after this, which these can't undo. */
   effectsAfter: () => string[];
 } = $props();
 
-/** The reply's model by its name, or its id if the provider's list lacks it. */
+/**
+ * The reply's model by its name, or its id if the provider's list lacks it;
+ * none if the chat is set to it.
+ */
 const model = $derived(
-  views.models.find((m) => m.id === content.model)?.name ?? content.model,
+  content.model === views.chat?.model
+    ? null
+    : (views.models.find((m) => m.id === content.model)?.name ??
+        content.model),
 );
 
 /** The dialog on reporting the reply is open. */
 let reporting = $state(false);
+/** A tap showed the actions. */
+let tapped = $state(false);
+
+function tap(e: MouseEvent) {
+  if (tapsActions(e)) tapped = !tapped;
+}
 
 async function regenerate() {
   if (!(await confirmPastEffects("Regenerate", effectsAfter()))) return;
@@ -50,7 +68,12 @@ async function fork() {
 }
 </script>
 
-<div class="reply" aria-busy={content.streaming}>
+<!-- A tap is a touch screen's hover; a key reaches each action itself. -->
+<!-- svelte-ignore a11y_click_events_have_key_events -->
+<!-- svelte-ignore a11y_no_static_element_interactions -->
+<!-- biome-ignore lint/a11y/useKeyWithClickEvents: as above. -->
+<!-- biome-ignore lint/a11y/noStaticElementInteractions: as above. -->
+<div class="reply" aria-busy={content.streaming} onclick={tap}>
   {#if content.markdown.length}
     <Markdown
       blocks={content.markdown}
@@ -67,7 +90,7 @@ async function fork() {
       </div>
     {/if}
   {:else if endsTurn}
-    <div class="actions">
+    <div class={["actions", (last || tapped || content.branches) && "shown"]}>
       {#if content.branches}<Branches {chat} branches={content.branches} />{/if}
       <button
         type="button"
@@ -142,6 +165,20 @@ async function fork() {
     align-items: center;
     gap: 2px;
     margin-left: calc(-1 * var(--space-2));
+    transition: opacity var(--dur-fast) var(--ease);
+  }
+
+  /* Hidden, they still take the keys and a screen reader, but no taps. */
+  .actions:not(.shown, :focus-within) {
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  @media (hover: hover) {
+    .reply:hover .actions {
+      opacity: 1;
+      pointer-events: auto;
+    }
   }
 
   .actions button {
