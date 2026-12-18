@@ -26,10 +26,6 @@ impl AskTool {
                                     have chosen. Only after their yes to it, \
                                     ask for what that needs, such as a \
                                     traveller's name and birth date.";
-    /// Why a call fails in a turn nobody attends.
-    pub const UNATTENDED: &str = "Nobody can answer a question in an \
-                                  unattended run. Decide for yourself, or \
-                                  say in your reply what you need to know.";
 }
 
 #[async_trait]
@@ -98,11 +94,8 @@ impl Tool for AskTool {
     async fn run(
         &self,
         input: Value,
-        cx: &mut ToolContext<'_>,
+        _: &mut ToolContext<'_>,
     ) -> Result<String, ToolError> {
-        if cx.unattended() {
-            return Err(ToolError::Failed(Self::UNATTENDED.to_owned()));
-        }
         Question::from_value(input).map_err(ToolError::Failed)?;
         Ok(Self::ASKED.to_owned())
     }

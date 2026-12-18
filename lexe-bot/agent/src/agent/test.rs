@@ -874,10 +874,10 @@ async fn a_question_ends_the_turn_once_its_batch_has_run() {
     );
 }
 
-/// Nobody answers a question in a run nobody attends, so the call fails,
-/// and the turn goes on.
+/// A question ends a run nobody attends as it ends any turn, and waits for
+/// the user to come back and answer it.
 #[tokio::test]
-async fn a_question_fails_in_an_unattended_run() {
+async fn a_question_ends_an_unattended_run() {
     let size = ask("Which size?", &["Small", "Large"]);
     let calls = [("c1", "ask_user", &*size)];
     let replies = [Reply::calls("", &calls), Reply::text("Large, then")];
@@ -891,13 +891,12 @@ async fn a_question_fails_in_an_unattended_run() {
     let sink = RecordingSink::default();
     let (end, sink, _) = run(&harness, turn, &computer(), sink, nothing).await;
     assert_eq!(end.unwrap(), TurnEnd::Done);
-    assert_eq!(endpoint.requests().len(), 2);
+    assert_eq!(endpoint.requests().len(), 1);
     assert_eq!(
         payloads(&sink)[1..],
         [
             call("c1", "ask_user", &size, None),
-            result("c1", AskTool::UNATTENDED, true),
-            assistant("Large, then"),
+            result("c1", AskTool::ASKED, false),
         ]
     );
 }

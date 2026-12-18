@@ -2,7 +2,7 @@
 
 use std::iter;
 
-use lexe_bot_agent::test_utils::endpoint::Reply;
+use lexe_bot_agent::{test_utils::endpoint::Reply, tools::ask::AskTool};
 use lexe_bot_core::{
     ids::{RoutineId, WriterId},
     log::{
@@ -369,6 +369,28 @@ async fn a_run_at_its_bound_goes_on_from_a_message() {
     world.path_is(chat, &path).await;
     assert_eq!(endpoint.requests().len(), 2 * MOST + 2);
     world.assert_clean().await;
+    running.stop().await;
+}
+
+/// A routine's run, which nobody attends, may end on a question, which
+/// waits for the user however long they take. Their answer starts a turn
+/// they attend.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_ends_on_a_question_the_user_answers() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    auto_settings(&mut world);
+    let ask = r#"{"question": "Which size?", "options": ["Small", "Large"]}"#;
+    let asks = Reply::calls("", &[("q1", "ask_user", ask)]);
+    let replies = iter::once(asks).chain(remembers());
+    let endpoint = ScriptedEndpoint::start(replies).await;
+    let running = world.start_agent(&endpoint).await;
+
+    let chat = run_to_its_end(&mut world, "Order a shirt").await;
+    let asked = format!("result q1: {}", AskTool::ASKED);
+    let path = ["user: Order a shirt", "assistant: ", "call q1", &asked];
+    world.path_is(chat, &path).await;
+
+    answer_attended(&mut world, chat, "Small").await;
     running.stop().await;
 }
 
@@ -1048,6 +1070,52 @@ async fn a_run_deletes_its_own_routine() {
     let failed =
         |line: &String| line.contains(" ERROR ") || line.contains("panicked");
     assert!(!lines.iter().any(failed), "{lines:#?}");
+}
+
+/// What the agent remembers in a turn that answers a run, which only a
+/// turn the user attends may.
+const NOTE: &str = "Wears small";
+
+/// The model's replies in a turn that remembers [`NOTE`].
+fn remembers() -> [Reply; 2] {
+    let input = format!(r#"{{"note": "{NOTE}"}}"#);
+    let call = Reply::calls("", &[("m1", "remember", &input)]);
+    [call, Reply::text("Noted")]
+}
+
+/// Has the home run a new routine of `prompt` at once, and waits until the
+/// run ends, done: its chat.
+async fn run_to_its_end(world: &mut World, prompt: &str) -> ChatId {
+    let now = Schedule::At { at: time::now_ms() };
+    let routine = routine(world.home, now, prompt);
+    let id = routine.id;
+    let re = world.request(None, Request::Routine(routine));
+    world.answered(re).await;
+    let chat = world
+        .until("the run's chat", |model| chat_starting(model, prompt))
+        .await;
+    ended(world, chat).await;
+    let records = test_utils::records(&world.backend, &world.account);
+    let run = records.iter().find(|record| match &record.body {
+        Body::Request { run: Some(run), .. } => run.routine == id,
+        _ => false,
+    });
+    let run = run.expect("The run").as_ref();
+    assert_eq!(ack(world, run), Some(Outcome::Done));
+    chat
+}
+
+/// Has the user answer `answer` in `chat`, in a turn that goes as
+/// [`remembers`] says, and checks that the memory changed: the user attends
+/// the turn.
+async fn answer_attended(world: &mut World, chat: ChatId, answer: &str) {
+    let re = world.send(chat, answer);
+    world.answered(re).await;
+    assert_eq!(ack(world, re), Some(Outcome::Done));
+    let model = world.model();
+    let path = path(&model, &chat);
+    assert_eq!(path.last().map(String::as_str), Some("assistant: Noted"));
+    assert_eq!(model.memory(&world.home).unwrap().memory.text, NOTE);
 }
 
 /// Waits until no turn of `chat` runs.
