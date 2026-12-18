@@ -538,16 +538,6 @@ $effect.pre(() => {
           {/snippet}
         </VirtualList>
       {/key}
-      {#if !atEnd}
-        <button
-          type="button"
-          class="secondary icon jump"
-          aria-label="Jump to the latest"
-          onclick={() => list?.scrollToEnd("smooth")}
-        >
-          <Icon name="arrow-down" size={18} />
-        </button>
-      {/if}
     {:else if halt && home}
       <div class="welcome">
         <h2>{halt.title}</h2>
@@ -607,6 +597,20 @@ $effect.pre(() => {
       </div>
     {/if}
   </div>
+
+  <!-- A row of its own, which no message runs under. -->
+  {#if chat && !atEnd}
+    <div class="jump">
+      <button
+        type="button"
+        class="secondary icon"
+        aria-label="Jump to the latest"
+        onclick={() => list?.scrollToEnd("smooth")}
+      >
+        <Icon name="arrow-down" size={18} />
+      </button>
+    </div>
+  {/if}
 
   {#if chat && halt && home}
     <div class="foot">
@@ -741,14 +745,19 @@ $effect.pre(() => {
   }
 
   .jump {
-    position: absolute;
-    bottom: var(--space-4);
-    left: 50%;
+    display: flex;
+    flex: none;
+    justify-content: center;
+    width: 100%;
+    max-width: calc(var(--w-chat) + 2 * var(--gutter));
+    margin: 0 auto;
+    padding: var(--space-2) var(--gutter);
+    animation: fade-in var(--dur) var(--ease);
+  }
+
+  .jump button {
     border-radius: 50%;
     background: var(--surface);
-    box-shadow: var(--shadow-md);
-    transform: translateX(-50%);
-    animation: fade-in var(--dur) var(--ease);
   }
 
   /* The welcome, or the plan in its place, which may run past the page. */
@@ -822,14 +831,6 @@ $effect.pre(() => {
   @media (max-width: 639px) {
     .fine {
       display: none;
-    }
-
-    /* The text column spans the page, so the jump keeps to its right edge,
-     * where a reply's ragged lines leave the most room. */
-    .jump {
-      right: var(--space-2);
-      left: auto;
-      transform: none;
     }
 
     .foot {
