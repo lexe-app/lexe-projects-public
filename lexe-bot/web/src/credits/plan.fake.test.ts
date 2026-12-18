@@ -16,7 +16,7 @@ describe("the plan block on the fake", () => {
   }
 
   const date = "[A-Z][a-z]{2} \\d{1,2}(, \\d{4})?";
-  const manage = ["Stop renewal", "Manage on Stripe"];
+  const manage = ["Manage on Stripe", "Stop renewal"];
   // An active plan's terms, from the offer.
   const terms = /^\$25 a month, with 5,000 credits each week\.$/;
   const renews = [new RegExp(`^Renews on ${date}$`), terms];

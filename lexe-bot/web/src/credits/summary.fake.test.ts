@@ -40,6 +40,16 @@ describe("the credit page, on the fake", () => {
       "3,000 of this week's 5,000, and 12,345 added.",
       worth,
     ]);
+    // The added credits, in plain words, and Add credits, then the plan.
+    const cards = [...target.querySelectorAll(".credit-cards > .card")];
+    expect(cards.map((card) => words(card.querySelector("h2")))).toEqual([
+      "Added credits",
+      "Plan",
+      "Bitcoin wallet",
+      "Model prices",
+    ]);
+    expect(words(cards[0]!.querySelector(".added"))).toBe("12,345 credits");
+    expect(words(cards[0]!.querySelector("button"))).toBe("Add credits");
     const plan = [...target.querySelectorAll(".plan p")].map(words);
     expect(plan).toContain("$25 a month, with 5,000 credits each week.");
     expect(plan).toContainEqual(

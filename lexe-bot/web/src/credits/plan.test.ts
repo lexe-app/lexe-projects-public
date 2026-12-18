@@ -132,7 +132,8 @@ describe("planBlock", () => {
 
   it("stops a plan's renewal, or resumes it", () => {
     const renews = plan({ renewal: "renews" });
-    expect(block(credits(renews, "manage")).actions[0]).toEqual({
+    // Rarely wanted, it comes last.
+    expect(block(credits(renews, "manage")).actions.at(-1)).toEqual({
       label: "Stop renewal",
       intent: { kind: "set_renewal", renews: false },
       confirm: "The plan runs until Dec 4, then ends.",

@@ -62,9 +62,7 @@ function submit(e: SubmitEvent) {
 
 <section class="card" aria-labelledby="{id}-title">
   <h2 id="{id}-title" class="label">Added credits</h2>
-  <p class={["balance", lacking && "negative"]}>
-    {credits.balance}
-  </p>
+  <p class={["added", lacking && "negative"]}>{credits.balance}</p>
   {#if payment}
     <PaymentPanel {payment} />
   {:else if !methods.length}
@@ -129,6 +127,15 @@ function submit(e: SubmitEvent) {
 </section>
 
 <style>
+  .added {
+    color: var(--text-strong);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .negative {
+    color: var(--bad);
+  }
+
   .hint .link {
     font-size: inherit;
   }

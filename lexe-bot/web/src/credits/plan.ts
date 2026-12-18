@@ -45,8 +45,8 @@ export interface PlanBlock {
   /** The plan on offer, if the account has none to renew or come back to. */
   offer: PlanOffer | null;
   /**
-   * Its buttons: the renewal's control, then by card, or Stripe's portal,
-   * then from the wallet.
+   * Its buttons: resuming the renewal, then by card, or Stripe's portal,
+   * then from the wallet, then stopping the renewal.
    */
   actions: PlanAction[];
 }
@@ -136,9 +136,10 @@ function months(free: number): string {
 }
 
 /**
- * What the user may do about the plan: stop or resume its renewal, as
+ * What the user may do about the plan: resume its renewal, as
  * `plan.renewal` says, then, as `can.plan` says, a button for each way
- * `can.plan_by` may pay, and Stripe's portal for a card's renewal.
+ * `can.plan_by` may pay, and Stripe's portal for a card's renewal, then,
+ * rarely wanted, stop its renewal.
  */
 function planActions(
   { plan, can }: CreditsView,
@@ -155,23 +156,21 @@ function planActions(
   const renews =
     "Nothing is charged now. The wallet pays for each month from " +
     (plan ? date(plan.paid_until) : "then");
-  const renewal = ((): PlanAction | null => {
-    switch (plan?.renewal) {
-      case "renews":
-        return {
+  const resume: PlanAction | null =
+    plan?.renewal === "ends"
+      ? {
+          label: "Resume renewal",
+          intent: { kind: "set_renewal", renews: true },
+        }
+      : null;
+  const stop: PlanAction | null =
+    plan?.renewal === "renews"
+      ? {
           label: "Stop renewal",
           intent: { kind: "set_renewal", renews: false },
           confirm: `The plan runs until ${date(plan.paid_until)}, then ends.`,
-        };
-      case "ends":
-        return {
-          label: "Resume renewal",
-          intent: { kind: "set_renewal", renews: true },
-        };
-      default:
-        return null;
-    }
-  })();
+        }
+      : null;
   const actions = (() => {
     switch (can.plan) {
       case "start":
@@ -203,7 +202,7 @@ function planActions(
       }
     }
   })();
-  return [renewal, ...actions].filter((action) => action !== null);
+  return [resume, ...actions, stop].filter((action) => action !== null);
 }
 
 /**
@@ -276,4 +275,9 @@ function daysUntil(at: number, now: number): number {
     return Date.UTC(local.getFullYear(), local.getMonth(), local.getDate());
   };
   return (date(at) - date(now)) / 86_400_000;
+}
+
+/** Whether `action` stops the renewal, which shows plain. */
+export function stopsRenewal({ intent }: PlanAction): boolean {
+  return intent.kind === "set_renewal" && !intent.renews;
 }

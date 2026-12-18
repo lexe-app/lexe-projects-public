@@ -109,7 +109,7 @@ describe("paying by wallet or invoice, on the fake", () => {
   it("tops up from the wallet", { timeout: 30_000 }, async () => {
     const { dispatch, credits, payment, reach, labels } =
       await start("wallet_connected");
-    expect(labels()).toEqual(["Stop renewal", "Renew by card instead"]);
+    expect(labels()).toEqual(["Renew by card instead", "Stop renewal"]);
     expect(credits().can.top_up_by).toEqual(["card", "wallet", "invoice"]);
     dispatch({ kind: "top_up", cents: 2500, method: "wallet" });
     await reach("paid");
@@ -120,13 +120,13 @@ describe("paying by wallet or invoice, on the fake", () => {
     timeout: 30_000,
   }, async () => {
     const { labels, connect } = await start("signed_in");
-    expect(labels()).toEqual(["Stop renewal", "Manage on Stripe"]);
+    expect(labels()).toEqual(["Manage on Stripe", "Stop renewal"]);
     await connect();
     await until(() =>
       expect(labels()).toEqual([
-        "Stop renewal",
         "Manage on Stripe",
         "Renew from wallet instead",
+        "Stop renewal",
       ]),
     );
   });

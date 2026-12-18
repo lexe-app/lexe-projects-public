@@ -6,7 +6,12 @@ import { confirmDialog } from "../ui/confirm";
 import Icon from "../ui/Icon.svelte";
 import PaymentPanel from "./PaymentPanel.svelte";
 import { pay, paymentFor } from "./payment";
-import { allowanceLine, type PlanAction, planBlock } from "./plan";
+import {
+  allowanceLine,
+  type PlanAction,
+  planBlock,
+  stopsRenewal,
+} from "./plan";
 
 /**
  * The plan: where it stands, what the user may do about it, and, while it
@@ -98,7 +103,9 @@ async function act({ label, intent, confirm }: PlanAction) {
       <div class={["action", block.offer && "wide"]}>
         <button
           type="button"
-          class={{ secondary: !block.offer || i > 0 }}
+          class={stopsRenewal(action)
+            ? "ghost"
+            : { secondary: !block.offer || i > 0 }}
           onclick={() => act(action)}
         >
           {label}

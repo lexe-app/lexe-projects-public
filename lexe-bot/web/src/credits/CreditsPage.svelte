@@ -124,8 +124,8 @@ async function more(button: HTMLElement) {
         <p class="worth">{creditWorth()}</p>
       </div>
       <FollowStripe {credits} />
-      <PlanCard {credits} />
       <CreditsCard {credits} />
+      <PlanCard {credits} />
       {#if showsWallet(credits)}<WalletCard {credits} />{/if}
       {#if hasPrices(views.models)}
         <section class="card" aria-labelledby="prices-title">
@@ -255,10 +255,6 @@ async function more(button: HTMLElement) {
     font-weight: var(--fw-strong);
     font-variant-numeric: tabular-nums;
     line-height: 1.2;
-  }
-
-  .sections :global(.balance.negative) {
-    color: var(--bad);
   }
 
   .summary {
