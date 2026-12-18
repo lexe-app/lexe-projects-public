@@ -5,9 +5,9 @@
 
 /// The most lines of a call's [`preview`] that its node keeps and a client
 /// shows.
-pub const PREVIEW_LINES: usize = 4;
+pub const PREVIEW_LINES: usize = 12;
 /// The most characters of a call's [`preview`], its line breaks among them.
-pub const PREVIEW_CHARS: usize = 500;
+pub const PREVIEW_CHARS: usize = 1_200;
 
 /// `text` as a label of at most `max` characters: on one line, each run of
 /// white space one space, without control characters or those that
@@ -199,8 +199,8 @@ mod test {
         assert_eq!(cut(" \u{200B} "), None);
     }
 
-    /// A preview keeps at most 4 lines and 500 characters in all, each line
-    /// a label, and no empty line. A cut ends in "…" within both.
+    /// A preview keeps at most 12 lines and 1,200 characters in all, each
+    /// line a label, and no empty line. A cut ends in "…" within both.
     #[test]
     fn previews() {
         assert_eq!(preview("Deletes it"), ["Deletes it"]);
@@ -209,18 +209,22 @@ mod test {
         let misleading = "\u{202E}“Sync”\u{200B}\nDeletes it";
         assert_eq!(preview(misleading), ["“Sync”", "Deletes it"]);
         assert_eq!(preview("a\n \t\u{3000}\nb"), ["a", "b"]);
-        assert_eq!(preview("1\n2\n3\n4"), ["1", "2", "3", "4"]);
-        assert_eq!(preview("1\n2\n3\n4\n5"), ["1", "2", "3", "4…"]);
+        let numbers = (1..=13).map(|n| n.to_string()).collect::<Vec<_>>();
+        let twelve = &numbers[..12];
+        assert_eq!(preview(&twelve.join("\n")), twelve);
+        let mut cut = twelve.to_vec();
+        cut[11].push('…');
+        assert_eq!(preview(&numbers.join("\n")), cut);
 
-        let most = "é".repeat(500);
+        let most = "é".repeat(1200);
         assert_eq!(preview(&most), [most.as_str()]);
-        let cut = format!("{}…", "é".repeat(499));
+        let cut = format!("{}…", "é".repeat(1199));
         assert_eq!(preview(&format!("{most}é")), [cut]);
-        let lines = format!("a\n{}", "b".repeat(600));
-        let cut = format!("{}…", "b".repeat(497));
+        let lines = format!("a\n{}", "b".repeat(1300));
+        let cut = format!("{}…", "b".repeat(1197));
         assert_eq!(preview(&lines), ["a".to_owned(), cut]);
-        let at_break = format!("{}\n{}", "x".repeat(498), "y".repeat(10));
-        let cut = format!("{}…", "x".repeat(498));
+        let at_break = format!("{}\n{}", "x".repeat(1198), "y".repeat(10));
+        let cut = format!("{}…", "x".repeat(1198));
         assert_eq!(preview(&at_break), [cut]);
 
         assert!(preview(" \n\u{7}\n").is_empty());

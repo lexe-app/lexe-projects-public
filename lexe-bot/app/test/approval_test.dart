@@ -290,6 +290,13 @@ void main() {
     await openChat(store, "Project sync");
     await until(() => asked(store) != null);
     expect(asked(store)!.name, "update_event");
-    expect(asked(store)!.preview, moves);
+    expect(asked(store)!.preview, [
+      "“Project sync” · Fri, Dec 18, 2026, 3:00 PM",
+      "Note: Emails the 3 guests: amy@example.com, bo@example.com, "
+          "dee@example.com",
+      "Time: Fri, Dec 18, 2026, 3:00 – 3:30 PM → Mon, Dec 21, 2026, "
+          "3:00 – 3:30 PM",
+      "Invites: dee@example.com",
+    ]);
   });
 }

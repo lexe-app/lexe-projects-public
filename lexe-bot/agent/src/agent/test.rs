@@ -2725,8 +2725,8 @@ impl Tool for Previews {
 /// preview that says nothing.
 #[tokio::test]
 async fn a_calls_preview_is_kept_capped() {
-    let long = format!("one \u{7}\n\n two\nthree\n{}\nfive", "é".repeat(600));
-    let capped = format!("one\ntwo\nthree\n{}…", "é".repeat(485));
+    let long = format!("one \u{7}\n\n two\nthree\n{}\nfive", "é".repeat(1300));
+    let capped = format!("one\ntwo\nthree\n{}…", "é".repeat(1185));
     let said = [(long.as_str(), Some(capped.as_str())), (" \n\u{7}", None)];
     for (said, kept) in said {
         let input = json!({ "preview": said }).to_string();

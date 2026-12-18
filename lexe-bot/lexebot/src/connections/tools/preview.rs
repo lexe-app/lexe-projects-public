@@ -1,13 +1,23 @@
 //! What the card that asks for a change or a delete of an event says, as
-//! the tool knows it from the event as the provider has it: which event,
-//! what the call does to it, and whom it emails, a line each, in plain
-//! English. What a stranger wrote (a title, a place, an address) is made one
-//! line, so that it can't pass for a line of its own.
+//! the tool knows it from the event as the provider has it, in plain
+//! English lines whose forms a client can lay out:
+//!
+//! 1. Which event: its title, then ` · ` and when it starts.
+//! 2. Whom the call emails, if anyone: `Note: ` and a sentence. It comes second
+//!    so that an older app, which keeps a preview's first four lines, never
+//!    drops it.
+//! 3. What the call does, a line each: `Label: value` for what it sets, as
+//!    `Time: <as it is> → <as it will be>`, and a sentence for the rest.
+//! 4. That the call emails nobody, if so, in a sentence.
+//!
+//! What a stranger wrote (a title, a place, an address) is made one line,
+//! inside a line that starts with the tool's own words, so that it can't
+//! pass for a line or a label of its own; and each `→` in a title or a
+//! place in a field is made `->`, so that a field holds one ` → ` at most.
 
-use jiff::{
-    Timestamp, Zoned,
-    tz::{Offset, TimeZone},
-};
+use std::{fmt, iter};
+
+use jiff::{Zoned, civil::Date, tz::TimeZone};
 use lexe_bot_core::text;
 
 use super::{PlannedDelete, PlannedUpdate};
@@ -26,7 +36,7 @@ const DAY: &str = "%a, %b %-d, %Y";
 const CLOCK: &str = "%-I:%M %p";
 
 /// What a card that asks for `planned` says: which event, for a user in
-/// zone `user`, if known; what the change does to it; and whom it emails.
+/// zone `user`, if known; whom the change emails; and what it does.
 pub(super) fn update(planned: &PlannedUpdate, user: Option<&Zone>) -> String {
     let PlannedUpdate {
         reached,
@@ -52,13 +62,15 @@ pub(super) fn update(planned: &PlannedUpdate, user: Option<&Zone>) -> String {
 
     // A call that gives only an answer tells the organizer alone.
     let emailed = match organizer {
-        Some(organizer) if answers_only && *others =>
+        Some(organizer) if answers_only && *others => Emailed::Someone(
             format!("Emails your answer to the organizer, {organizer}"),
-        Some(_) if answers_only && !notify =>
+        ),
+        Some(_) if answers_only && !notify => Emailed::Nobody(
             "Doesn't email your answer to the organizer".to_owned(),
+        ),
         _ => emails(*others, *notify, &told),
     };
-    [which(event, user), changes(planned, user), emailed].join("\n")
+    card(which(event, user), emailed, changes(planned, user))
 }
 
 /// As [`update`], for a delete.
@@ -77,35 +89,56 @@ pub(super) fn delete(planned: &PlannedDelete, user: Option<&Zone>) -> String {
     };
     let told = shown(&event.guests(&reached.address));
     let emailed = emails(*others, *notify, &told);
-    [which(event, user), deletes.to_owned(), emailed].join("\n")
+    card(which(event, user), emailed, vec![deletes.to_owned()])
 }
 
-/// Which event it is: its title, and when it starts.
-fn which(event: &Event, user: Option<&Zone>) -> String {
-    let start = match event.start {
-        EventTime::Day(day) => format!("{} (all day)", day.strftime(DAY)),
-        EventTime::At(Moment { at, offset }) =>
-            moment(at, offset, event.zone.as_ref(), user),
+/// Whom a call emails, in a sentence.
+enum Emailed {
+    /// Someone, which the user should know before answering.
+    Someone(String),
+    /// Nobody.
+    Nobody(String),
+}
+
+/// A card's lines: `which` event; whom the call emails, if anyone, as a
+/// note; what it `does`, a line each; and that it emails nobody, if so.
+fn card(which: String, emailed: Emailed, does: Vec<String>) -> String {
+    let (note, nobody) = match emailed {
+        Emailed::Someone(whom) => (Some(format!("Note: {whom}")), None),
+        Emailed::Nobody(nobody) => (None, Some(nobody)),
     };
+    let lines = iter::once(which).chain(note).chain(does).chain(nobody);
+    lines.collect::<Vec<_>>().join("\n")
+}
+
+/// Which event it is: its title, then ` · ` and when it starts.
+fn which(event: &Event, user: Option<&Zone>) -> String {
+    let start = starts(event, user);
     let when = match event.repeats {
         Repeats::Once => start,
-        Repeats::Series => format!("first on {start}"),
+        Repeats::Series => format!("a repeating event, first on {start}"),
         Repeats::Occurrence { .. } =>
             format!("{start} (an occurrence of a repeating event)"),
     };
-    let title = text::cut_label(&event.title, MAX_CHARS);
-    match (title, &event.repeats) {
-        (Some(title), Repeats::Series) =>
-            format!("“{title}”, a repeating event, {when}"),
-        (None, Repeats::Series) =>
-            format!("An untitled repeating event, {when}"),
-        (Some(title), _) => format!("“{title}”, {when}"),
-        (None, _) => format!("An untitled event, {when}"),
+    match text::cut_label(&event.title, MAX_CHARS) {
+        Some(title) => format!("“{title}” · {when}"),
+        None => format!("An untitled event · {when}"),
     }
 }
 
-/// What `planned` changes, a clause for each thing, in a fixed order.
-fn changes(planned: &PlannedUpdate, user: Option<&Zone>) -> String {
+/// When `event` starts, for a user in zone `user`, if known.
+fn starts(event: &Event, user: Option<&Zone>) -> String {
+    match event.start {
+        EventTime::Day(day) => format!("{} (all day)", day.strftime(DAY)),
+        EventTime::At(at) => {
+            let (at, named) = zoned(at, event.zone.as_ref(), user);
+            format!("{}, {}{named}", at.strftime(DAY), at.strftime(CLOCK))
+        }
+    }
+}
+
+/// What `planned` does, a line each, in a fixed order.
+fn changes(planned: &PlannedUpdate, user: Option<&Zone>) -> Vec<String> {
     let PlannedUpdate {
         change,
         event,
@@ -114,47 +147,144 @@ fn changes(planned: &PlannedUpdate, user: Option<&Zone>) -> String {
         uninvited,
         ..
     } = planned;
-    let mut clauses = Vec::new();
+    let mut lines = Vec::new();
     if let Some(title) = &change.title {
-        clauses.push(match text::cut_label(title, MAX_CHARS) {
-            Some(title) => format!("Renames the event to “{title}”"),
-            None => "Removes the title".to_owned(),
-        });
+        let quoted = |title: &str| Some(format!("“{}”", side(title)?));
+        lines.push(field("Title", quoted(&event.title), quoted(title)));
     }
     if let Some(to) = change.span.as_ref().filter(|to| moves(event, to)) {
-        clauses.push(format!("Moves the event to {}", span(to, user)));
+        lines.push(time(event, to, user));
     }
     if *repeat {
-        clauses.push("Changes how the event repeats".to_owned());
+        lines.push("Changes how the event repeats".to_owned());
     }
     if let Some(location) = &change.location {
-        clauses.push(match text::cut_label(location, MAX_CHARS) {
-            Some(location) => format!("New place: {location}"),
-            None => "Removes the place".to_owned(),
-        });
+        let was = event.location.as_deref().and_then(side);
+        lines.push(field("Place", was, side(location)));
     }
     if let Some(description) = &change.description {
         let removes = description.trim().is_empty();
-        let clause = match removes {
+        let line = match removes {
             true => "Removes the description",
             false => "New description",
         };
-        clauses.push(clause.to_owned());
+        lines.push(line.to_owned());
     }
     let invited = shown(invited);
     if !invited.is_empty() {
-        clauses.push(format!("Invites {}", list(&invited)));
+        lines.push(format!("Invites: {}", list(&invited)));
     }
     let uninvited = shown(uninvited);
     if !uninvited.is_empty() {
-        clauses.push(format!("Uninvites {}", list(&uninvited)));
+        lines.push(format!("Uninvites: {}", list(&uninvited)));
     }
     if let Some(response) = change.response {
-        clauses.push(format!("Answers: {}", answer(response)));
+        lines.push(format!("Answers: {}", answer(response)));
     }
-    match clauses.is_empty() {
-        true => "Changes nothing".to_owned(),
-        false => clauses.join("; "),
+    if lines.is_empty() {
+        lines.push("Changes nothing".to_owned());
+    }
+    lines
+}
+
+/// A title or a place, `text`, as a side of a field's change: made one
+/// line, cut at [`MAX_CHARS`], with each `→` made `->`, so that the field
+/// holds one ` → ` at most. `None` if nothing is left.
+fn side(text: &str) -> Option<String> {
+    text::cut_label(&text.replace('→', "->"), MAX_CHARS)
+}
+
+/// A change of the field `label` from `from` to `to`, a missing side as
+/// `none`.
+fn field(label: &str, from: Option<String>, to: Option<String>) -> String {
+    let from = from.as_deref().unwrap_or("none");
+    let to = to.as_deref().unwrap_or("none");
+    format!("{label}: {from} → {to}")
+}
+
+/// The field of a move of `event` to `to`: when it is and when it will be,
+/// for a user in zone `user`, if known, the second without its day if both
+/// are at times, all on one day as shown.
+fn time(event: &Event, to: &Span, user: Option<&Zone>) -> String {
+    let was = When::event(event, user);
+    let will = When::span(to, user);
+    let one_day = was.as_ref().and_then(When::day);
+    let one_day = one_day.is_some_and(|day| will.day() == Some(day));
+    let to = match &will {
+        When::At(start, end, named) if one_day =>
+            format!("{}{named}", hours(start, end)),
+        _ => will.to_string(),
+    };
+    let from = was.map_or_else(|| starts(event, user), |was| was.to_string());
+    format!("Time: {from} → {to}")
+}
+
+/// When an event is or will be, as a card shows it.
+enum When {
+    /// Whole days, from the first to the last.
+    Days(Date, Date),
+    /// From a start until an end, as shown, and the name of the zone they
+    /// are shown in, as " (Europe/Berlin)", or nothing for the user's.
+    At(Zoned, Zoned, String),
+}
+
+impl When {
+    /// When `event` is, for a user in zone `user`, if known. `None` if it
+    /// starts on a day and ends at a time, or the other way.
+    fn event(event: &Event, user: Option<&Zone>) -> Option<Self> {
+        match (event.start, event.end) {
+            (EventTime::Day(first), EventTime::Day(last)) =>
+                Some(Self::Days(first, last)),
+            (EventTime::At(start), EventTime::At(end)) => {
+                let (start, named) = zoned(start, event.zone.as_ref(), user);
+                let end = end.at.to_zoned(start.time_zone().clone());
+                Some(Self::At(start, end, named))
+            }
+            _ => None,
+        }
+    }
+
+    /// When `span` is: its days, or its times in the user's zone, `user`,
+    /// if known, else in its own, named.
+    fn span(span: &Span, user: Option<&Zone>) -> Self {
+        match span {
+            Span::Days { first, last, .. } => Self::Days(*first, *last),
+            Span::At {
+                start, end, zone, ..
+            } => {
+                let (tz, named) = match user {
+                    Some(user) => (user.tz(), String::new()),
+                    None => (zone.tz(), format!(" ({zone})")),
+                };
+                let (start, end) =
+                    (start.to_zoned(tz.clone()), end.to_zoned(tz.clone()));
+                Self::At(start, end, named)
+            }
+        }
+    }
+
+    /// The day it is on, as shown, if it is at times all on one day.
+    fn day(&self) -> Option<Date> {
+        match self {
+            Self::At(start, end, _) if start.date() == end.date() =>
+                Some(start.date()),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for When {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Days(first, last) if first == last =>
+                write!(f, "{} (all day)", first.strftime(DAY)),
+            Self::Days(first, last) => {
+                let (first, last) = (first.strftime(DAY), last.strftime(DAY));
+                write!(f, "{first} – {last} (all day)")
+            }
+            Self::At(start, end, named) =>
+                write!(f, "{}{named}", times(start, end)),
+        }
     }
 }
 
@@ -175,28 +305,32 @@ fn moves(event: &Event, span: &Span) -> bool {
 
 /// Whom a call emails, which tells others if `others` as `notify` asks:
 /// `told`, those its event reaches and those it invites.
-fn emails(others: bool, notify: bool, told: &[String]) -> String {
+fn emails(others: bool, notify: bool, told: &[String]) -> Emailed {
     let count = told.len();
     match told {
-        [guest] if others => format!("Emails the guest, {guest}"),
-        [_, ..] if others =>
-            format!("Emails the {count} guests: {}", list(told)),
-        [_] if !notify => "Doesn't email the guest".to_owned(),
-        [_, ..] if !notify => format!("Doesn't email the {count} guests"),
-        _ => "The event has no guests".to_owned(),
+        [guest] if others =>
+            Emailed::Someone(format!("Emails the guest, {guest}")),
+        [_, ..] if others => Emailed::Someone(format!(
+            "Emails the {count} guests: {}",
+            list(told)
+        )),
+        [_] if !notify => Emailed::Nobody("Doesn't email the guest".to_owned()),
+        [_, ..] if !notify =>
+            Emailed::Nobody(format!("Doesn't email the {count} guests")),
+        _ => Emailed::Nobody("The event has no guests".to_owned()),
     }
 }
 
-/// `at`, an event's start, which the provider gave at `offset`: in the
-/// user's zone, `user`, if known; else in the event's, `zone`, named; else
-/// at `offset`, named.
-fn moment(
-    at: Timestamp,
-    offset: Offset,
+/// `at`, an event's time, in the zone a card shows its event in, with the
+/// zone's name, as " (Europe/Berlin)": the user's, `user`, if known,
+/// unnamed; else the event's, `zone`; else the offset the provider gave.
+fn zoned(
+    at: Moment,
     zone: Option<&Zone>,
     user: Option<&Zone>,
-) -> String {
-    let (at, named) = match (user, zone) {
+) -> (Zoned, String) {
+    let Moment { at, offset } = at;
+    match (user, zone) {
         (Some(user), _) => (at.to_zoned(user.tz().clone()), String::new()),
         (None, Some(zone)) =>
             (at.to_zoned(zone.tz().clone()), format!(" ({zone})")),
@@ -204,31 +338,6 @@ fn moment(
             let at = at.to_zoned(TimeZone::fixed(offset));
             let named = format!(" (UTC{})", at.strftime("%:z"));
             (at, named)
-        }
-    };
-    format!("{}, {}{named}", at.strftime(DAY), at.strftime(CLOCK))
-}
-
-/// When `span` is: its days, or its times in the user's zone, `user`, if
-/// known, else in its own, named.
-fn span(span: &Span, user: Option<&Zone>) -> String {
-    match span {
-        Span::Days { first, last, .. } if first == last =>
-            format!("{} (all day)", first.strftime(DAY)),
-        Span::Days { first, last, .. } => {
-            let (first, last) = (first.strftime(DAY), last.strftime(DAY));
-            format!("{first} – {last} (all day)")
-        }
-        Span::At {
-            start, end, zone, ..
-        } => {
-            let (tz, named) = match user {
-                Some(user) => (user.tz(), String::new()),
-                None => (zone.tz(), format!(" ({zone})")),
-            };
-            let (start, end) =
-                (start.to_zoned(tz.clone()), end.to_zoned(tz.clone()));
-            format!("{}{named}", times(&start, &end))
         }
     }
 }
@@ -241,11 +350,17 @@ fn times(start: &Zoned, end: &Zoned) -> String {
         let (from, to) = (start.strftime(CLOCK), end.strftime(DAY));
         return format!("{day}, {from} – {to}, {}", end.strftime(CLOCK));
     }
+    format!("{day}, {}", hours(start, end))
+}
+
+/// From `start` until `end`, on one day, without it: the AM or PM once if
+/// both share it.
+fn hours(start: &Zoned, end: &Zoned) -> String {
     let from = match (start.hour() < 12) == (end.hour() < 12) {
         true => start.strftime("%-I:%M"),
         false => start.strftime(CLOCK),
     };
-    format!("{day}, {from} – {}", end.strftime(CLOCK))
+    format!("{from} – {}", end.strftime(CLOCK))
 }
 
 /// `addresses`, each made one line, in lowercase, sorted, each once.
@@ -492,8 +607,9 @@ mod test {
         }
     }
 
-    /// Each card says which event, what the call does to it and whom it
-    /// emails, whole.
+    /// Each card says which event; whom the call emails, if anyone, second;
+    /// what the call does, a line each; and that it emails nobody, if so,
+    /// last; whole.
     #[test]
     fn a_card_says_what_the_call_does() {
         let sync = || event("Sync");
@@ -514,12 +630,16 @@ mod test {
             },
             ..event("Standup")
         };
-        let zoneless = Event {
+        let zoneless = || Event {
             zone: None,
             ..sync()
         };
+        let placed = Event {
+            location: Some("Room 4".to_owned()),
+            ..sync()
+        };
         let long = format!(
-            "“{}…”, Fri, Dec 18, 2026, 3:00 PM\nDeletes the event\n\
+            "“{}…” · Fri, Dec 18, 2026, 3:00 PM\nDeletes the event\n\
              The event has no guests",
             "a".repeat(79),
         );
@@ -561,34 +681,88 @@ mod test {
             description: Some(" ".to_owned()),
             ..EventChange::default()
         };
+        let arrows = Event {
+            location: Some("Hall → Room 4".to_owned()),
+            ..event("Plan → do")
+        };
+        let arrowed = EventChange {
+            location: Some("Room→5".to_owned()),
+            ..titled("Do → review")
+        };
         let renames_and_answers = EventChange {
             response: Some(Response::Accepted),
-            ..titled("Sync")
+            ..titled("Lunch")
         };
+
+        // A change of everything, at its longest but for the addresses.
+        let guests = [BO, CY, "dee@example.com", "eve@example.com"];
+        let crowded = Event {
+            location: Some("p".repeat(100)),
+            repeats: Repeats::Series,
+            ..with_guests(event(&"t".repeat(100)), &guests)
+        };
+        let invited = [
+            "fay@example.com",
+            "gil@example.com",
+            "hal@example.com",
+            "ivy@example.com",
+        ];
+        let everything = EventChange {
+            title: Some("u".repeat(100)),
+            location: Some("q".repeat(100)),
+            description: Some("Bring notes".to_owned()),
+            attendees: inviting(&invited).attendees,
+            response: Some(Response::Accepted),
+            ..moved("2026-12-19T23:00:00+01:00", "2026-12-20T01:00:00+01:00")
+        };
+        let changes_everything = PlannedUpdate {
+            repeat: true,
+            ..planned(crowded, everything, true)
+        };
+        let [t, u, p, q] = ["t", "u", "p", "q"].map(|c| c.repeat(79) + "…");
+        let everything_said = format!(
+            "“{t}” · a repeating event, first on Fri, Dec 18, 2026, 3:00 PM \
+             (Europe/Berlin)\n\
+             Note: Emails the 8 guests: bo@example.com, cy@example.com, \
+             dee@example.com and 5 more\n\
+             Title: “{t}” → “{u}”\n\
+             Time: Fri, Dec 18, 2026, 3:00 – 4:00 PM (Europe/Berlin) → \
+             Sat, Dec 19, 2026, 11:00 PM – Sun, Dec 20, 2026, 1:00 AM \
+             (Europe/Berlin)\n\
+             Changes how the event repeats\n\
+             Place: {p} → {q}\n\
+             New description\n\
+             Invites: fay@example.com, gil@example.com, hal@example.com \
+             and 1 more\n\
+             Uninvites: bo@example.com, cy@example.com, dee@example.com \
+             and 1 more\n\
+             Answers: accepted",
+        );
+
         let cases = [
             // Which event: its title made one line, cut at 80 characters,
             // or none.
             (
                 deleting(event("Project\nsync\r\t"), false, berlin()),
-                "“Project sync”, Fri, Dec 18, 2026, 3:00 PM\n\
+                "“Project sync” · Fri, Dec 18, 2026, 3:00 PM\n\
                  Deletes the event\n\
                  The event has no guests",
             ),
             (
                 deleting(event("Say “hi”"), false, berlin()),
-                "“Say “hi””, Fri, Dec 18, 2026, 3:00 PM\n\
+                "“Say “hi”” · Fri, Dec 18, 2026, 3:00 PM\n\
                  Deletes the event\n\
                  The event has no guests",
             ),
             (
                 deleting(event("\u{202E}Sync\u{200B}"), false, berlin()),
-                "“Sync”, Fri, Dec 18, 2026, 3:00 PM\n\
+                "“Sync” · Fri, Dec 18, 2026, 3:00 PM\n\
                  Deletes the event\n\
                  The event has no guests",
             ),
             (
                 deleting(event(" \n\u{2066} "), false, berlin()),
-                "An untitled event, Fri, Dec 18, 2026, 3:00 PM\n\
+                "An untitled event · Fri, Dec 18, 2026, 3:00 PM\n\
                  Deletes the event\n\
                  The event has no guests",
             ),
@@ -600,56 +774,57 @@ mod test {
             // named; else at its offset, named; or its first day.
             (
                 deleting(sync(), false, ny),
-                "“Sync”, Fri, Dec 18, 2026, 9:00 AM\n\
+                "“Sync” · Fri, Dec 18, 2026, 9:00 AM\n\
                  Deletes the event\n\
                  The event has no guests",
             ),
             (
                 deleting(sync(), false, None),
-                "“Sync”, Fri, Dec 18, 2026, 3:00 PM (Europe/Berlin)\n\
+                "“Sync” · Fri, Dec 18, 2026, 3:00 PM (Europe/Berlin)\n\
                  Deletes the event\n\
                  The event has no guests",
             ),
             (
-                deleting(zoneless, false, None),
-                "“Sync”, Fri, Dec 18, 2026, 3:00 PM (UTC+01:00)\n\
+                deleting(zoneless(), false, None),
+                "“Sync” · Fri, Dec 18, 2026, 3:00 PM (UTC+01:00)\n\
                  Deletes the event\n\
                  The event has no guests",
             ),
             (
                 deleting(all_day(), false, berlin()),
-                "“Offsite”, Fri, Dec 18, 2026 (all day)\n\
+                "“Offsite” · Fri, Dec 18, 2026 (all day)\n\
                  Deletes the event\n\
                  The event has no guests",
             ),
             // A series, and one of its occurrences.
             (
                 deleting(series(), false, berlin()),
-                "“Standup”, a repeating event, first on \
+                "“Standup” · a repeating event, first on \
                  Fri, Dec 18, 2026, 3:00 PM\n\
                  Deletes every occurrence\n\
                  The event has no guests",
             ),
             (
                 deleting(untitled_series, false, berlin()),
-                "An untitled repeating event, first on \
+                "An untitled event · a repeating event, first on \
                  Fri, Dec 18, 2026, 3:00 PM\n\
                  Deletes every occurrence\n\
                  The event has no guests",
             ),
             (
                 deleting(occurrence, false, berlin()),
-                "“Standup”, Fri, Dec 18, 2026, 3:00 PM \
+                "“Standup” · Fri, Dec 18, 2026, 3:00 PM \
                  (an occurrence of a repeating event)\n\
                  Deletes this occurrence\n\
                  The event has no guests",
             ),
-            // Whom a delete emails, or doesn't.
+            // Whom a delete emails, as a note second, or that it emails
+            // nobody, last.
             (
                 deleting(with_guests(sync(), &[BO]), true, berlin()),
-                "“Sync”, Fri, Dec 18, 2026, 3:00 PM\n\
-                 Deletes the event\n\
-                 Emails the guest, bo@example.com",
+                "“Sync” · Fri, Dec 18, 2026, 3:00 PM\n\
+                 Note: Emails the guest, bo@example.com\n\
+                 Deletes the event",
             ),
             (
                 deleting(
@@ -660,48 +835,94 @@ mod test {
                     true,
                     berlin(),
                 ),
-                "“Sync”, Fri, Dec 18, 2026, 3:00 PM\n\
-                 Deletes the event\n\
-                 Emails the 4 guests: bo@example.com, cy@example.com, \
-                 d@x.com and 1 more",
+                "“Sync” · Fri, Dec 18, 2026, 3:00 PM\n\
+                 Note: Emails the 4 guests: bo@example.com, cy@example.com, \
+                 d@x.com and 1 more\n\
+                 Deletes the event",
             ),
             (
                 deleting(with_guests(sync(), &[BO]), false, berlin()),
-                "“Sync”, Fri, Dec 18, 2026, 3:00 PM\n\
+                "“Sync” · Fri, Dec 18, 2026, 3:00 PM\n\
                  Deletes the event\n\
                  Doesn't email the guest",
             ),
             (
                 deleting(with_guests(sync(), &[BO, CY]), false, berlin()),
-                "“Sync”, Fri, Dec 18, 2026, 3:00 PM\n\
+                "“Sync” · Fri, Dec 18, 2026, 3:00 PM\n\
                  Deletes the event\n\
                  Doesn't email the 2 guests",
             ),
             (
                 deleting(sync(), true, berlin()),
-                "“Sync”, Fri, Dec 18, 2026, 3:00 PM\n\
+                "“Sync” · Fri, Dec 18, 2026, 3:00 PM\n\
                  Deletes the event\n\
                  The event has no guests",
             ),
-            // What a change changes, in order: its title, where and when,
-            // its place and description.
+            // What a change changes, a line each, in order: its title,
+            // when, its place and description.
             (
                 changing(sync(), place, true),
-                "“Sync”, Fri, Dec 18, 2026, 3:00 PM\n\
-                 Renames the event to “Weekly sync”; New place: Room 4; \
+                "“Sync” · Fri, Dec 18, 2026, 3:00 PM\n\
+                 Title: “Sync” → “Weekly sync”\n\
+                 Place: none → Room 4\n\
                  New description\n\
                  The event has no guests",
             ),
             (
-                changing(sync(), no_place, true),
-                "“Sync”, Fri, Dec 18, 2026, 3:00 PM\n\
-                 Removes the place; Removes the description\n\
+                changing(placed, no_place, true),
+                "“Sync” · Fri, Dec 18, 2026, 3:00 PM\n\
+                 Place: Room 4 → none\n\
+                 Removes the description\n\
                  The event has no guests",
             ),
             (
                 changing(sync(), titled(" \n"), true),
-                "“Sync”, Fri, Dec 18, 2026, 3:00 PM\n\
-                 Removes the title\n\
+                "“Sync” · Fri, Dec 18, 2026, 3:00 PM\n\
+                 Title: “Sync” → none\n\
+                 The event has no guests",
+            ),
+            (
+                changing(event(""), titled("Kickoff"), true),
+                "An untitled event · Fri, Dec 18, 2026, 3:00 PM\n\
+                 Title: none → “Kickoff”\n\
+                 The event has no guests",
+            ),
+            // A `→` in a title or a place of a field, made `->`, so that
+            // the field holds one; elsewhere, kept.
+            (
+                changing(arrows, arrowed, true),
+                "“Plan → do” · Fri, Dec 18, 2026, 3:00 PM\n\
+                 Title: “Plan -> do” → “Do -> review”\n\
+                 Place: Hall -> Room 4 → Room->5\n\
+                 The event has no guests",
+            ),
+            // When it is and will be: the second without its day if both
+            // are at times on one day.
+            (
+                changing(
+                    sync(),
+                    moved(
+                        "2026-12-18T17:00:00+01:00",
+                        "2026-12-18T18:00:00+01:00",
+                    ),
+                    true,
+                ),
+                "“Sync” · Fri, Dec 18, 2026, 3:00 PM\n\
+                 Time: Fri, Dec 18, 2026, 3:00 – 4:00 PM → 5:00 – 6:00 PM\n\
+                 The event has no guests",
+            ),
+            (
+                changing(
+                    sync(),
+                    moved(
+                        "2026-12-18T11:30:00+01:00",
+                        "2026-12-18T13:00:00+01:00",
+                    ),
+                    true,
+                ),
+                "“Sync” · Fri, Dec 18, 2026, 3:00 PM\n\
+                 Time: Fri, Dec 18, 2026, 3:00 – 4:00 PM → \
+                 11:30 AM – 1:00 PM\n\
                  The event has no guests",
             ),
             (
@@ -713,8 +934,9 @@ mod test {
                     ),
                     true,
                 ),
-                "“Sync”, Fri, Dec 18, 2026, 3:00 PM\n\
-                 Moves the event to Sat, Dec 19, 2026, 3:00 – 3:30 PM\n\
+                "“Sync” · Fri, Dec 18, 2026, 3:00 PM\n\
+                 Time: Fri, Dec 18, 2026, 3:00 – 4:00 PM → \
+                 Sat, Dec 19, 2026, 3:00 – 3:30 PM\n\
                  The event has no guests",
             ),
             (
@@ -726,28 +948,47 @@ mod test {
                     ),
                     true,
                 ),
-                "“Sync”, Fri, Dec 18, 2026, 3:00 PM\n\
-                 Moves the event to Sat, Dec 19, 2026, 11:30 AM – 1:00 PM\n\
+                "“Sync” · Fri, Dec 18, 2026, 3:00 PM\n\
+                 Time: Fri, Dec 18, 2026, 3:00 – 4:00 PM → \
+                 Sat, Dec 19, 2026, 11:30 AM – 1:00 PM\n\
                  The event has no guests",
             ),
             (
                 changing(
                     sync(),
                     moved(
-                        "2026-12-19T23:00:00+01:00",
-                        "2026-12-20T01:00:00+01:00",
+                        "2026-12-18T23:00:00+01:00",
+                        "2026-12-19T01:00:00+01:00",
                     ),
                     true,
                 ),
-                "“Sync”, Fri, Dec 18, 2026, 3:00 PM\n\
-                 Moves the event to Sat, Dec 19, 2026, 11:00 PM – \
-                 Sun, Dec 20, 2026, 1:00 AM\n\
+                "“Sync” · Fri, Dec 18, 2026, 3:00 PM\n\
+                 Time: Fri, Dec 18, 2026, 3:00 – 4:00 PM → \
+                 Fri, Dec 18, 2026, 11:00 PM – Sat, Dec 19, 2026, 1:00 AM\n\
+                 The event has no guests",
+            ),
+            // Each side in its zone, named, if the user's isn't known.
+            (
+                update(
+                    &planned(
+                        sync(),
+                        moved(
+                            "2026-12-18T17:00:00+01:00",
+                            "2026-12-18T18:00:00+01:00",
+                        ),
+                        true,
+                    ),
+                    None,
+                ),
+                "“Sync” · Fri, Dec 18, 2026, 3:00 PM (Europe/Berlin)\n\
+                 Time: Fri, Dec 18, 2026, 3:00 – 4:00 PM (Europe/Berlin) → \
+                 5:00 – 6:00 PM (Europe/Berlin)\n\
                  The event has no guests",
             ),
             (
                 update(
                     &planned(
-                        sync(),
+                        zoneless(),
                         moved(
                             "2026-12-19T15:00:00+01:00",
                             "2026-12-19T15:30:00+01:00",
@@ -756,19 +997,21 @@ mod test {
                     ),
                     None,
                 ),
-                "“Sync”, Fri, Dec 18, 2026, 3:00 PM (Europe/Berlin)\n\
-                 Moves the event to Sat, Dec 19, 2026, 3:00 – 3:30 PM \
-                 (Europe/Berlin)\n\
+                "“Sync” · Fri, Dec 18, 2026, 3:00 PM (UTC+01:00)\n\
+                 Time: Fri, Dec 18, 2026, 3:00 – 4:00 PM (UTC+01:00) → \
+                 Sat, Dec 19, 2026, 3:00 – 3:30 PM (Europe/Berlin)\n\
                  The event has no guests",
             ),
+            // Whole days, and a move from them to times and back.
             (
                 changing(
                     all_day(),
                     moved_days("2026-12-19", "2026-12-19"),
                     true,
                 ),
-                "“Offsite”, Fri, Dec 18, 2026 (all day)\n\
-                 Moves the event to Sat, Dec 19, 2026 (all day)\n\
+                "“Offsite” · Fri, Dec 18, 2026 (all day)\n\
+                 Time: Fri, Dec 18, 2026 (all day) → \
+                 Sat, Dec 19, 2026 (all day)\n\
                  The event has no guests",
             ),
             (
@@ -777,23 +1020,45 @@ mod test {
                     moved_days("2026-12-19", "2026-12-20"),
                     true,
                 ),
-                "“Offsite”, Fri, Dec 18, 2026 (all day)\n\
-                 Moves the event to Sat, Dec 19, 2026 – \
-                 Sun, Dec 20, 2026 (all day)\n\
+                "“Offsite” · Fri, Dec 18, 2026 (all day)\n\
+                 Time: Fri, Dec 18, 2026 (all day) → \
+                 Sat, Dec 19, 2026 – Sun, Dec 20, 2026 (all day)\n\
+                 The event has no guests",
+            ),
+            (
+                changing(
+                    all_day(),
+                    moved(
+                        "2026-12-18T15:00:00+01:00",
+                        "2026-12-18T15:30:00+01:00",
+                    ),
+                    true,
+                ),
+                "“Offsite” · Fri, Dec 18, 2026 (all day)\n\
+                 Time: Fri, Dec 18, 2026 (all day) → \
+                 Fri, Dec 18, 2026, 3:00 – 3:30 PM\n\
+                 The event has no guests",
+            ),
+            (
+                changing(sync(), moved_days("2026-12-18", "2026-12-18"), true),
+                "“Sync” · Fri, Dec 18, 2026, 3:00 PM\n\
+                 Time: Fri, Dec 18, 2026, 3:00 – 4:00 PM → \
+                 Fri, Dec 18, 2026 (all day)\n\
                  The event has no guests",
             ),
             (
                 update(&moves_repeat, berlin().as_ref()),
-                "“Standup”, a repeating event, first on \
+                "“Standup” · a repeating event, first on \
                  Fri, Dec 18, 2026, 3:00 PM\n\
-                 Moves the event to Mon, Dec 21, 2026, 3:00 – 4:00 PM; \
+                 Time: Fri, Dec 18, 2026, 3:00 – 4:00 PM → \
+                 Mon, Dec 21, 2026, 3:00 – 4:00 PM\n\
                  Changes how the event repeats\n\
                  The event has no guests",
             ),
             // A move to the times it has already, which says nothing.
             (
                 update(&repeat_only, berlin().as_ref()),
-                "“Standup”, a repeating event, first on \
+                "“Standup” · a repeating event, first on \
                  Fri, Dec 18, 2026, 3:00 PM\n\
                  Changes how the event repeats\n\
                  The event has no guests",
@@ -804,24 +1069,25 @@ mod test {
                     moved_days("2026-12-18", "2026-12-18"),
                     true,
                 ),
-                "“Offsite”, Fri, Dec 18, 2026 (all day)\n\
+                "“Offsite” · Fri, Dec 18, 2026 (all day)\n\
                  Changes nothing\n\
                  The event has no guests",
             ),
             // Whom it invites and uninvites, and whom that emails.
             (
                 changing(with_guests(sync(), &[BO, CY]), inviting(&all), true),
-                "“Sync”, Fri, Dec 18, 2026, 3:00 PM\n\
-                 Invites dee@example.com, eve@example.com, fay@example.com \
-                 and 1 more; Uninvites bo@example.com\n\
-                 Emails the 6 guests: bo@example.com, cy@example.com, \
-                 dee@example.com and 3 more",
+                "“Sync” · Fri, Dec 18, 2026, 3:00 PM\n\
+                 Note: Emails the 6 guests: bo@example.com, cy@example.com, \
+                 dee@example.com and 3 more\n\
+                 Invites: dee@example.com, eve@example.com, fay@example.com \
+                 and 1 more\n\
+                 Uninvites: bo@example.com",
             ),
             (
                 changing(sync(), inviting(&[BO]), true),
-                "“Sync”, Fri, Dec 18, 2026, 3:00 PM\n\
-                 Invites bo@example.com\n\
-                 Emails the guest, bo@example.com",
+                "“Sync” · Fri, Dec 18, 2026, 3:00 PM\n\
+                 Note: Emails the guest, bo@example.com\n\
+                 Invites: bo@example.com",
             ),
             (
                 changing(
@@ -829,8 +1095,8 @@ mod test {
                     inviting(&[CY]),
                     false,
                 ),
-                "“Sync”, Fri, Dec 18, 2026, 3:00 PM\n\
-                 Uninvites bo@example.com\n\
+                "“Sync” · Fri, Dec 18, 2026, 3:00 PM\n\
+                 Uninvites: bo@example.com\n\
                  Doesn't email the 2 guests",
             ),
             (
@@ -839,9 +1105,9 @@ mod test {
                     inviting(&["Bo@Example.com"]),
                     true,
                 ),
-                "“Sync”, Fri, Dec 18, 2026, 3:00 PM\n\
-                 Changes nothing\n\
-                 Emails the guest, bo@example.com",
+                "“Sync” · Fri, Dec 18, 2026, 3:00 PM\n\
+                 Note: Emails the guest, bo@example.com\n\
+                 Changes nothing",
             ),
             // An answer, emailed to the organizer, whose address is made
             // one line, or not.
@@ -851,9 +1117,9 @@ mod test {
                     answering(Response::Accepted),
                     true,
                 ),
-                "“Sync”, Fri, Dec 18, 2026, 3:00 PM\n\
-                 Answers: accepted\n\
-                 Emails your answer to the organizer, dee@example.com",
+                "“Sync” · Fri, Dec 18, 2026, 3:00 PM\n\
+                 Note: Emails your answer to the organizer, dee@example.com\n\
+                 Answers: accepted",
             ),
             (
                 changing(
@@ -861,7 +1127,7 @@ mod test {
                     answering(Response::Declined),
                     false,
                 ),
-                "“Sync”, Fri, Dec 18, 2026, 3:00 PM\n\
+                "“Sync” · Fri, Dec 18, 2026, 3:00 PM\n\
                  Answers: declined\n\
                  Doesn't email your answer to the organizer",
             ),
@@ -871,9 +1137,9 @@ mod test {
                     answering(Response::Tentative),
                     true,
                 ),
-                "“Sync”, Fri, Dec 18, 2026, 3:00 PM\n\
-                 Answers: tentative\n\
-                 Emails the guest, bo@example.com",
+                "“Sync” · Fri, Dec 18, 2026, 3:00 PM\n\
+                 Note: Emails the guest, bo@example.com\n\
+                 Answers: tentative",
             ),
             (
                 changing(
@@ -881,7 +1147,7 @@ mod test {
                     answering(Response::Accepted),
                     false,
                 ),
-                "“Sync”, Fri, Dec 18, 2026, 3:00 PM\n\
+                "“Sync” · Fri, Dec 18, 2026, 3:00 PM\n\
                  Answers: accepted\n\
                  Doesn't email the guest",
             ),
@@ -891,10 +1157,13 @@ mod test {
                     renames_and_answers,
                     true,
                 ),
-                "“Sync”, Fri, Dec 18, 2026, 3:00 PM\n\
-                 Renames the event to “Sync”; Answers: accepted\n\
-                 Emails the guest, dee@example.com",
+                "“Sync” · Fri, Dec 18, 2026, 3:00 PM\n\
+                 Note: Emails the guest, dee@example.com\n\
+                 Title: “Sync” → “Lunch”\n\
+                 Answers: accepted",
             ),
+            // A change of everything: ten lines, whole under the caps.
+            (update(&changes_everything, None), everything_said.as_str()),
         ];
         for (shown, expected) in cases {
             assert_eq!(shown, expected);

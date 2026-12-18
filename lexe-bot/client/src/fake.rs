@@ -7946,9 +7946,10 @@ I can save a one-page summary of all three to `~/notes/summary.md`.";
 
     /// What a home says [`event_change`] will do.
     pub(super) const EVENT_PREVIEW: &str = "\
-“Project sync”, Fri, Dec 18, 2026, 3:00 PM
-Moves the event to Mon, Dec 21, 2026, 3:00 – 3:30 PM; Invites dee@example.com
-Emails the 3 guests: amy@example.com, bo@example.com, dee@example.com";
+“Project sync” · Fri, Dec 18, 2026, 3:00 PM
+Note: Emails the 3 guests: amy@example.com, bo@example.com, dee@example.com
+Time: Fri, Dec 18, 2026, 3:00 – 3:30 PM → Mon, Dec 21, 2026, 3:00 – 3:30 PM
+Invites: dee@example.com";
 
     pub(super) const EVENT_CHANGED: &str =
         r#"{"account":"user@example.com","changed":{"id":"evt-project-sync"}}"#;
@@ -9521,7 +9522,7 @@ mod test {
         ui.until("the approval", |m| approval(m).is_some()).await;
         let (call, preview) = approval(&ui.mirror).unwrap();
         assert_eq!(preview, script::EVENT_PREVIEW.lines().collect::<Vec<_>>());
-        assert_eq!(preview.len(), 3);
+        assert_eq!(preview.len(), 4);
 
         client.dispatch(Intent::Approve {
             chat: ui.mirror.chat.as_ref().expect("Open").id.clone(),

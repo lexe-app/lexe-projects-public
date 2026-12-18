@@ -2328,18 +2328,18 @@ async fn an_asked_event_call_says_what_it_does() {
         let change = json!({ "id": id, "notify": true, "title": "Brunch" });
         let (path, _, call) =
             ask(&world, &computer, "update_event", change).await;
-        let renames = "“Lunch”, Fri, Nov 20, 2026, 1:00 PM\n\
-                       Renames the event to “Brunch”\n\
-                       Emails the guest, bob@example.com";
+        let renames = "“Lunch” · Fri, Nov 20, 2026, 1:00 PM\n\
+                       Note: Emails the guest, bob@example.com\n\
+                       Title: “Lunch” → “Brunch”";
         let shown = card(&path, call);
         assert_eq!(shown.as_deref(), Some(renames), "{provider:?}");
 
         let delete = json!({ "id": id, "notify": true });
         let (path, _, call) =
             ask(&world, &computer, "delete_event", delete).await;
-        let deletes = "“Lunch”, Fri, Nov 20, 2026, 1:00 PM\n\
-                       Deletes the event\n\
-                       Emails the guest, bob@example.com";
+        let deletes = "“Lunch” · Fri, Nov 20, 2026, 1:00 PM\n\
+                       Note: Emails the guest, bob@example.com\n\
+                       Deletes the event";
         let shown = card(&path, call);
         assert_eq!(shown.as_deref(), Some(deletes), "{provider:?}");
 

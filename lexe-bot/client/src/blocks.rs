@@ -3377,11 +3377,14 @@ pub(crate) mod test {
         assert!(lines.is_empty());
         assert_eq!(previewed, call);
 
-        let (_, lines) = shown(Some("1\n2\n3\n4\n5"));
-        assert_eq!(lines, ["1", "2", "3", "4…"]);
-        let long = format!("\u{202E}{}\nDeletes it", "a".repeat(600));
+        let numbers = (1..=13).map(|n| n.to_string()).collect::<Vec<_>>();
+        let (_, lines) = shown(Some(&numbers.join("\n")));
+        let mut cut = numbers[..12].to_vec();
+        cut[11].push('…');
+        assert_eq!(lines, cut);
+        let long = format!("\u{202E}{}\nDeletes it", "a".repeat(1300));
         let (_, lines) = shown(Some(&long));
-        assert_eq!(lines, [format!("{}…", "a".repeat(499))]);
+        assert_eq!(lines, [format!("{}…", "a".repeat(1199))]);
     }
 
     /// An approval names what its call does as the call's block does, not
