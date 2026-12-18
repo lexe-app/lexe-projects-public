@@ -5381,7 +5381,7 @@ impl World {
         );
         seed.assistant(Some(script::REPORT_REASONING), script::REPORT);
         let email = seed.tool_call(
-            "send_email",
+            "send_mail",
             &script::email_call(),
             Some(Gate::Approval),
             None,

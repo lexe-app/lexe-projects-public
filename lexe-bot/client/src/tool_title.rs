@@ -18,6 +18,9 @@ const GIST: [&str; 7] = [
     "command", "pattern", "path", "query", "url", "to", "subject",
 ];
 
+/// How many of a list's strings a detail names before it says how many more.
+const MAX_LISTED: usize = 3;
+
 impl ToolTitle {
     /// The most characters of a [`detail`](Self::detail), with the `…` that
     /// ends one cut. A UI clips it to its width besides.
@@ -62,6 +65,11 @@ impl ToolTitle {
         if let Some(title) = Self::of_cloud_file(&name, arg, done, files_at) {
             return title;
         }
+        // A mail may go to a list of addresses, which `arg` doesn't read.
+        let to = match name.as_str() {
+            "send_mail" if arg("to").is_none() => listed(input, "to"),
+            _ => None,
+        };
         let (action, detail) = match name.as_str() {
             // The fake's names for `read` and `write`.
             "read" | "read_file" => (words("Reading", "Read"), arg("path")),
@@ -157,7 +165,7 @@ impl ToolTitle {
             "draft_mail" =>
                 (words("Drafting a mail", "Drafted a mail"), arg("subject")),
             "send_mail" =>
-                (words("Sending a mail", "Sent a mail"), arg("subject")),
+                (words("Emailing", "Emailed"), arg("to").or(to.as_deref())),
             "list_calendars" => (
                 words("Checking your calendars", "Checked your calendars"),
                 None,
@@ -302,6 +310,19 @@ fn whole_args(input: &str) -> Vec<(String, Option<String>)> {
             _ => (name, None),
         })
         .collect()
+}
+
+/// The strings of the list in member `name` of `input`, a JSON object: the
+/// first few, then how many more. None unless it is a list of strings.
+fn listed(input: &str, name: &str) -> Option<String> {
+    let args = serde_json::from_str::<Map<String, Value>>(input).ok()?;
+    let list = args.get(name)?.as_array()?;
+    let list = list.iter().map(Value::as_str).collect::<Option<Vec<_>>>()?;
+    let first = list[..list.len().min(MAX_LISTED)].join(", ");
+    match list.len().saturating_sub(MAX_LISTED) {
+        0 => Some(first),
+        more => Some(format!("{first} and {more} more")),
+    }
 }
 
 /// The members of `input`, the start of a JSON object, by name, in order,
@@ -515,7 +536,7 @@ mod test {
     read_mail -: Reading a mail | Read a mail
     save_attachment path: Saving an attachment | Saved an attachment
     draft_mail subject: Drafting a mail | Drafted a mail
-    send_mail subject: Sending a mail | Sent a mail
+    send_mail to: Emailing | Emailed
     list_calendars -: Checking your calendars | Checked your calendars
     list_events text: Checking your calendar | Checked your calendar
     create_event title: Adding an event | Added an event
@@ -790,6 +811,25 @@ mod test {
             let (action, _) = shown("edit_memory", &input, ToolStatus::Failed);
             assert_eq!(action, "Changing its memory");
         }
+    }
+
+    /// A mail names whom it went to: an address, or a list's first few
+    /// addresses, then how many more.
+    #[test]
+    fn a_mail_names_whom_it_went_to() {
+        let sent = |to: Value| {
+            let input = serde_json::json!({ "to": to, "subject": "Hi" });
+            shown("send_mail", &input.to_string(), ToolStatus::Done)
+        };
+        let emailed =
+            |to: Option<&str>| ("Emailed".to_owned(), to.map(str::to_owned));
+        let two = serde_json::json!(["a@x.io", "b@x.io"]);
+        assert_eq!(sent(two), emailed(Some("a@x.io, b@x.io")));
+        let four = serde_json::json!(["a@x.io", "b@x.io", "c@x.io", "d@x.io"]);
+        let named = "a@x.io, b@x.io, c@x.io and 1 more";
+        assert_eq!(sent(four), emailed(Some(named)));
+        assert_eq!(sent(serde_json::json!([])), emailed(None));
+        assert_eq!(sent(serde_json::json!(["a@x.io", 1])), emailed(None));
     }
 
     /// A tool without words of its own shows its name as it is, and the most
