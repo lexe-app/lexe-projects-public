@@ -328,6 +328,13 @@ pub struct Settings {
     /// The model a chat starts on unless its request names another; `None`
     /// for the provider's default.
     pub model: Option<ModelId>,
+    /// Whether `model` stays as it is when the user picks another model for
+    /// a new chat. While `false`, a client writes that pick as `model`, so
+    /// that a new chat starts on the model last picked for one.
+    // compat: An older device's settings lack it, and are `false`, which
+    // serializes as before it existed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub model_fixed: bool,
     pub mode: Lossless<Mode>,
     // compat: An older device's settings lack it, and are `ask`, which
     // serializes as before it existed.
@@ -1421,6 +1428,7 @@ mod test {
             (
                 Body::Settings(Settings {
                     model: Some(ModelId::from("glm-5.3")),
+                    model_fixed: true,
                     mode: Mode::Ask.into(),
                     send: SendMode::Auto.into(),
                     unattended: true,
@@ -1436,6 +1444,7 @@ mod test {
                 json!({
                     "kind": "settings",
                     "model": "glm-5.3",
+                    "model_fixed": true,
                     "mode": "ask",
                     "send": "auto",
                     "unattended": true,
@@ -2031,9 +2040,9 @@ mod test {
         }
     }
 
-    /// An older device's settings, which have no `send`, read as `ask`, and
-    /// have memory on, and a copy leaves both out, as does one of settings
-    /// set to `ask`.
+    /// An older device's settings, which have no `send`, read as `ask`, with
+    /// memory on and the model not fixed, and a copy leaves all three out,
+    /// as does one of settings set to `ask`, or with the model not fixed.
     #[test]
     fn settings_without_send_ask() {
         let older = json!({
@@ -2046,12 +2055,19 @@ mod test {
         let settings = settings.unwrap();
         assert_eq!(*settings.send, SendMode::Ask);
         assert!(settings.memory);
+        assert!(!settings.model_fixed);
         assert_eq!(serde_json::to_value(&settings).unwrap(), older);
 
         let mut asked = older.clone();
         asked["send"] = json!("ask");
         let settings = serde_json::from_value::<Settings>(asked).unwrap();
         assert_eq!(*settings.send, SendMode::Ask);
+        assert_eq!(serde_json::to_value(&settings).unwrap(), older);
+
+        let mut unfixed = older.clone();
+        unfixed["model_fixed"] = json!(false);
+        let settings = serde_json::from_value::<Settings>(unfixed).unwrap();
+        assert!(!settings.model_fixed);
         assert_eq!(serde_json::to_value(&settings).unwrap(), older);
     }
 

@@ -46,6 +46,7 @@ pub(super) fn routine(
 fn settings(unattended: bool) -> Body {
     Body::Settings(Settings {
         model: None,
+        model_fixed: false,
         mode: Mode::Auto.into(),
         send: Default::default(),
         unattended,
@@ -547,6 +548,7 @@ async fn only_an_auto_routines_run_goes_ahead_unasked() {
     let home = world.home;
     let settings = Settings {
         model: None,
+        model_fixed: false,
         mode: Mode::Ask.into(),
         send: Default::default(),
         unattended: true,

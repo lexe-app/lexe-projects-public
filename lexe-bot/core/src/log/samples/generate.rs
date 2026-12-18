@@ -2704,6 +2704,7 @@ fn settings(
 ) -> Body {
     Body::Settings(Settings {
         model: model.map(ModelId::from),
+        model_fixed: false,
         mode: mode.into(),
         send: Default::default(),
         unattended,

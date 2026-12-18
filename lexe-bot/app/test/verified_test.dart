@@ -41,6 +41,7 @@ final failure = FailedCheckView(
 /// Settings with the cloud home's last check `check`.
 SettingsUpdate settings(HostCheckView check) => SettingsUpdate(
   settings: SettingsView(
+    modelFixed: false,
     mode: ApprovalMode.ask,
     send: sendAsk,
     memory: true,

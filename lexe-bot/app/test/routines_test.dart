@@ -95,6 +95,7 @@ RoutineView routine({
 );
 
 SettingsView settings({ApprovalMode mode = ApprovalMode.ask}) => SettingsView(
+  modelFixed: false,
   mode: mode,
   send: sendAsk,
   memory: true,

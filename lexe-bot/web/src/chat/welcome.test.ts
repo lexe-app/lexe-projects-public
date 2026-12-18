@@ -261,6 +261,7 @@ describe("a model picked in the composer", () => {
   const settings = (model: string | null) =>
     ({
       model,
+      model_fixed: false,
       new_chat_model: model ?? FLASH.id,
       mode: "auto",
       send: { mode: "ask" },
@@ -321,6 +322,7 @@ describe("a model picked in the composer", () => {
       {
         kind: "set_settings",
         model: GLM.id,
+        model_fixed: false,
         mode: "auto",
         send: "ask",
         memory: false,
@@ -335,6 +337,21 @@ describe("a model picked in the composer", () => {
     const { target } = render(ChatPage, {});
     await pick(target, "GLM 5.3");
     expect(sent("set_settings")).toEqual([]);
+  });
+
+  it("is a new chat's alone while the settings fix their model", async () => {
+    views.settings = { ...settings(null), model_fixed: true };
+    const { target, fill } = render(ChatPage, {});
+    await pick(target, "GLM 5.3");
+    expect(sent("set_settings")).toEqual([]);
+    expect(picker(target).getAttribute("aria-label")).toBe("Model: GLM 5.3");
+
+    // Its first message names it.
+    fill(".composer textarea", "Hi");
+    target.querySelector<HTMLFormElement>(".composer")!.requestSubmit();
+    expect(sent("send")).toEqual([
+      { kind: "send", chat: null, text: "Hi", model: GLM.id, attachments: [] },
+    ]);
   });
 
   it("is a new chat's alone until the settings are read", async () => {

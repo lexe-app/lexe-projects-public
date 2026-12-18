@@ -252,6 +252,7 @@ async fn an_account_on_ask_is_asked() {
     let mut world = World::new(HomeKind::Cloud).await;
     let settings = Settings {
         model: None,
+        model_fixed: false,
         mode: Mode::Ask.into(),
         send: Default::default(),
         unattended: false,

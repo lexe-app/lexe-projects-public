@@ -2873,6 +2873,7 @@ mod test {
             request_to(laptop, None, Request::Routine(routine_of(laptop))),
             Body::Settings(Settings {
                 model: None,
+                model_fixed: false,
                 mode: Mode::Auto.into(),
                 send: Default::default(),
                 unattended: true,
@@ -3260,6 +3261,7 @@ mod test {
         });
         let settings = Body::Settings(Settings {
             model: None,
+            model_fixed: false,
             mode: Mode::Ask.into(),
             send: Default::default(),
             unattended: false,

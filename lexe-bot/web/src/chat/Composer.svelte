@@ -56,8 +56,8 @@ const seesImages = $derived(
   views.models.find((m) => m.id === model)?.sees_images ?? false,
 );
 
-// A pick and refusals are the chat's they were made for. The settings keep
-// the pick for the new chats after it.
+// A pick and refusals are the chat's they were made for. Unless the settings
+// fix their model, they keep the pick for the new chats after it.
 $effect(() => {
   void id;
   picked = null;
@@ -66,13 +66,13 @@ $effect(() => {
 
 /**
  * Sets the open chat's model. With none open, sets the new chat's and, once
- * the settings are there, their model for new chats.
+ * the settings are there, their model for new chats, unless they fix it.
  */
 function pick(next: string) {
   if (chat) return dispatch({ kind: "set_model", chat: chat.id, model: next });
   picked = next;
   const settings = views.settings;
-  if (!settings || settings.model === next) return;
+  if (!settings || settings.model_fixed || settings.model === next) return;
   setSettings(settings, { model: next });
 }
 

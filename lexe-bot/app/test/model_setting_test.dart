@@ -33,6 +33,7 @@ Future<void> pumpSettings(
     SettingsUpdate(
       settings: SettingsView(
         model: model,
+        modelFixed: false,
         mode: ApprovalMode.ask,
         send: sendAsk,
         memory: true,

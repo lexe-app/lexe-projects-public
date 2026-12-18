@@ -38,6 +38,7 @@ pub(super) fn set_memory(world: &mut World, text: &str) {
 fn settings(on: bool) -> Body {
     Body::Settings(Settings {
         model: None,
+        model_fixed: false,
         mode: Mode::Ask.into(),
         send: Default::default(),
         unattended: false,

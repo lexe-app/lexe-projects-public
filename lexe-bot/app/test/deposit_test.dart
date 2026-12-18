@@ -47,6 +47,7 @@ import 'fixtures.dart'
 
 SettingsView settings(DepositView deposit, [List<int> earlier = const []]) =>
     SettingsView(
+      modelFixed: false,
       mode: ApprovalMode.ask,
       send: sendAsk,
       memory: true,

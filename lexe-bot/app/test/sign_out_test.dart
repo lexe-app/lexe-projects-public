@@ -125,6 +125,7 @@ void main() {
     final expires = DateTime.now().add(const Duration(days: 30));
     final expiresAt = expires.millisecondsSinceEpoch ~/ 1000;
     SettingsView settings(DepositView deposit) => SettingsView(
+      modelFixed: false,
       mode: ApprovalMode.ask,
       send: sendAsk,
       memory: true,

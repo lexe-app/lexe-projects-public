@@ -18,6 +18,7 @@ import 'fixtures.dart' show TestStore, aboutNothing, sendAsk, unverified;
 
 const SettingsUpdate settings = SettingsUpdate(
   settings: SettingsView(
+    modelFixed: false,
     mode: ApprovalMode.ask,
     send: sendAsk,
     memory: true,

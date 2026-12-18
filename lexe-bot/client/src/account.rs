@@ -2590,13 +2590,14 @@ impl AccountState {
         written.or(self.model.settings())
     }
 
-    /// The `settings` record that sets `model`, `mode`, `send` and
-    /// `memory`, and `unattended` to `true`. It is the latest with those
-    /// changed, so that the rest, and what this version doesn't know, is
-    /// written back as it was read.
+    /// The `settings` record that sets `model`, `model_fixed`, `mode`,
+    /// `send` and `memory`, and `unattended` to `true`. It is the latest
+    /// with those changed, so that the rest, and what this version doesn't
+    /// know, is written back as it was read.
     pub fn new_settings(
         &self,
         model: Option<ModelId>,
+        model_fixed: bool,
         mode: Mode,
         send: LogSendMode,
         memory: bool,
@@ -2604,6 +2605,7 @@ impl AccountState {
         let Some(latest) = self.settings() else {
             return Settings {
                 model,
+                model_fixed,
                 mode: mode.into(),
                 send: send.into(),
                 unattended: true,
@@ -2617,6 +2619,7 @@ impl AccountState {
         let send = helpers::rewritten(&latest.send, send, helpers::send_mode);
         Settings {
             model,
+            model_fixed,
             mode,
             send,
             unattended: true,
@@ -3345,6 +3348,7 @@ impl AccountState {
         let send = settings.map_or(LogSendMode::default(), |s| *s.send);
         SettingsView {
             model: model.map(|model| model.0.clone()),
+            model_fixed: settings.is_some_and(|s| s.model_fixed),
             new_chat_model: self.turn_model(None),
             mode: helpers::approval_mode(mode),
             send: SendView::new(helpers::send_mode(send)),
@@ -4957,7 +4961,8 @@ mod test {
         let set = |log: &mut Log, model: &str| {
             let model = Some(ModelId::from(model));
             let (mode, send) = (Mode::default(), LogSendMode::default());
-            let settings = log.state.new_settings(model, mode, send, true);
+            let settings =
+                log.state.new_settings(model, false, mode, send, true);
             log.write(other_device(), Body::Settings(settings));
         };
         let name = |log: &mut Log, model: &str| {

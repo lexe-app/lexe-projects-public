@@ -148,6 +148,7 @@ void main() {
     expect(sets(sent), [
       SetSettingsIntent(
         model: before.model,
+        modelFixed: before.modelFixed,
         mode: before.mode,
         send: SendMode.auto,
         memory: before.memory,
@@ -191,6 +192,7 @@ void main() {
     expect(sets(sent), [
       SetSettingsIntent(
         model: before.model,
+        modelFixed: before.modelFixed,
         mode: before.mode,
         send: SendMode.ask,
         memory: before.memory,
@@ -231,6 +233,7 @@ void main() {
       expect(sets(sent), [
         SetSettingsIntent(
           model: before.model,
+          modelFixed: before.modelFixed,
           mode: mode,
           send: SendMode.auto,
           memory: before.memory,
@@ -252,6 +255,7 @@ void main() {
       expect(sets(sent), [
         SetSettingsIntent(
           model: model.id,
+          modelFixed: before.modelFixed,
           mode: before.mode,
           send: SendMode.auto,
           memory: before.memory,
@@ -267,6 +271,7 @@ void main() {
       expect(sets(sent), [
         SetSettingsIntent(
           model: before.model,
+          modelFixed: before.modelFixed,
           mode: before.mode,
           send: SendMode.auto,
           memory: !before.memory,

@@ -41,6 +41,7 @@ fn set_about(world: &mut World, name: Option<&str>, tz: Option<&str>) {
 fn settings(on: bool) -> Body {
     Body::Settings(Settings {
         model: None,
+        model_fixed: false,
         mode: Mode::Ask.into(),
         send: Default::default(),
         unattended: false,

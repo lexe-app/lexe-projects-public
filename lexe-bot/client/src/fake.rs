@@ -5255,6 +5255,7 @@ impl World {
             at,
             Body::Settings(Settings {
                 model: None,
+                model_fixed: false,
                 mode: Mode::default().into(),
                 send: Default::default(),
                 unattended: true,
@@ -5474,6 +5475,7 @@ impl World {
         let at = now - 60 * 60 * 1000;
         let settings = Settings {
             model: None,
+            model_fixed: false,
             mode: Mode::Ask.into(),
             send: Default::default(),
             unattended: true,
@@ -6093,6 +6095,7 @@ impl World {
         let at = now - 5 * 60 * 1000;
         let settings = Settings {
             model: None,
+            model_fixed: false,
             mode: Mode::Auto.into(),
             send: SendMode::Auto.into(),
             unattended: true,
@@ -12534,6 +12537,7 @@ mod test {
 
         client.dispatch(Intent::SetSettings {
             model: None,
+            model_fixed: false,
             mode: ApprovalMode::Ask,
             send: SendMode::Ask,
             memory: false,
@@ -12636,7 +12640,8 @@ mod test {
         .await;
     }
 
-    /// Settings show at once; a routine shows as asked for until its home
+    /// Settings show at once, and a fixed model stays fixed through a change
+    /// of another setting; a routine shows as asked for until its home
     /// writes it, and is gone once deleted.
     #[tokio::test(start_paused = true)]
     async fn sets_settings_and_routines() {
@@ -12644,8 +12649,10 @@ mod test {
         let mut ui = Ui::new(&client);
         ui.until("ready", ready).await;
         let settings = Mirror::snapshot(&client).settings.unwrap();
+        assert!(!settings.model_fixed);
         let asking = SettingsView {
             model: Some("glm-5.3".to_owned()),
+            model_fixed: true,
             new_chat_model: Some("glm-5.3".to_owned()),
             mode: ApprovalMode::Ask,
             send: SendView::new(SendMode::Ask),
@@ -12657,13 +12664,21 @@ mod test {
             earlier_deposits: Vec::new(),
             verification: settings.verification,
         };
-        client.dispatch(Intent::SetSettings {
-            model: asking.model.clone(),
-            mode: asking.mode,
-            send: asking.send.mode,
-            memory: asking.memory,
-        });
-        assert_eq!(Mirror::snapshot(&client).settings, Some(asking));
+        let set = |settings: &SettingsView| Intent::SetSettings {
+            model: settings.model.clone(),
+            model_fixed: settings.model_fixed,
+            mode: settings.mode,
+            send: settings.send.mode,
+            memory: settings.memory,
+        };
+        client.dispatch(set(&asking));
+        assert_eq!(Mirror::snapshot(&client).settings, Some(asking.clone()));
+        let remembering = SettingsView {
+            memory: true,
+            ..asking
+        };
+        client.dispatch(set(&remembering));
+        assert_eq!(Mirror::snapshot(&client).settings, Some(remembering));
 
         // It wakes its home, which writes it.
         let home = ui.mirror.homes[0].id.clone();

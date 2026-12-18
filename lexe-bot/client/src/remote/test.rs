@@ -6762,6 +6762,7 @@ async fn a_setting_changed_keeps_what_a_later_device_wrote() {
 
     let set = |model: &str, mode, send| Intent::SetSettings {
         model: Some(model.to_owned()),
+        model_fixed: false,
         mode,
         send,
         memory: true,
@@ -7064,6 +7065,7 @@ async fn turns_memory_off_and_on() {
     let shown = |w: &Watch| w.settings.as_ref().map(|s| s.memory);
     let set = |memory| Intent::SetSettings {
         model: None,
+        model_fixed: false,
         mode: ApprovalMode::Ask,
         send: SendMode::Ask,
         memory,
@@ -7084,6 +7086,46 @@ async fn turns_memory_off_and_on() {
     };
     servers_hold(&platform, "on", on).await;
     assert_eq!(platform.servers().wakes, 0);
+}
+
+/// The model fixed for new chats shows at once and is written as `true`,
+/// and stays so through a later change of another setting.
+#[tokio::test]
+async fn fixes_the_model_for_new_chats() {
+    let (client, platform, mut watch) = signed_up().await;
+    let writer = Writer::of(&client);
+    let written = |s: &Servers| {
+        let settings = writer.read(s).settings().cloned();
+        serde_json::to_value(settings).unwrap()
+    };
+    let shown = |w: &Watch| w.settings.as_ref().map(|s| s.model_fixed);
+    let set = |mode| Intent::SetSettings {
+        model: None,
+        model_fixed: true,
+        mode,
+        send: SendMode::Ask,
+        memory: true,
+    };
+    watch.until("the settings", |w| shown(w).is_some()).await;
+    assert_eq!(shown(&watch), Some(false));
+
+    client.dispatch(set(ApprovalMode::Ask));
+    watch.until("fixed", |w| shown(w) == Some(true)).await;
+    let fixed = |s: &Servers| written(s)["model_fixed"] == true;
+    servers_hold(&platform, "fixed", fixed).await;
+
+    client.dispatch(set(ApprovalMode::Auto));
+    let auto = |w: &Watch| {
+        let settings = w.settings.as_ref();
+        settings.is_some_and(|s| s.mode == ApprovalMode::Auto)
+    };
+    watch.until("auto", auto).await;
+    assert_eq!(shown(&watch), Some(true));
+    let kept = |s: &Servers| {
+        let written = written(s);
+        written["mode"] == "auto" && written["model_fixed"] == true
+    };
+    servers_hold(&platform, "auto, still fixed", kept).await;
 }
 
 // --- About you --- //

@@ -408,9 +408,11 @@ pub enum Intent {
 
     // --- Settings and routines --- //
     /// Writes the account's settings. A UI asks before it turns `send` on,
-    /// as `settings.send.confirm` words it.
+    /// as `settings.send.confirm` words it. While `model_fixed` is `false`,
+    /// a UI writes a model picked for a new chat as `model` too.
     SetSettings {
         model: Option<String>,
+        model_fixed: bool,
         mode: ApprovalMode,
         send: SendMode,
         memory: bool,

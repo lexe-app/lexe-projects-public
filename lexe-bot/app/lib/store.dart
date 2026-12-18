@@ -215,7 +215,7 @@ class ClientStore {
 
   /// The model picked for the next new chat, until its first message is
   /// sent; none for [defaultModel]. A pick sets the settings' model too,
-  /// unless they haven't come yet.
+  /// unless they haven't come yet, or fix their model.
   final ValueNotifier<String?> newChatModel = ValueNotifier(null);
 
   /// The block that the chat [openChat] opened goes to, or the message whose
@@ -311,6 +311,7 @@ class ClientStore {
   /// default. Writes nothing before the settings come.
   void setSettings({
     ({String? id})? model,
+    bool? modelFixed,
     ApprovalMode? mode,
     SendMode? send,
     bool? memory,
@@ -320,6 +321,7 @@ class ClientStore {
     this.dispatch(
       SetSettingsIntent(
         model: model == null ? now.model : model.id,
+        modelFixed: modelFixed ?? now.modelFixed,
         mode: mode ?? now.mode,
         send: send ?? now.send.mode,
         memory: memory ?? now.memory,

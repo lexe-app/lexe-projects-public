@@ -17,6 +17,7 @@ const KIMI: &str = "kimi-k3";
 fn settings(model: Option<&str>) -> Body {
     Body::Settings(Settings {
         model: model.map(ModelId::from),
+        model_fixed: false,
         mode: Mode::Ask.into(),
         send: Default::default(),
         unattended: false,

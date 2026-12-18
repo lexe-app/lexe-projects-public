@@ -350,6 +350,33 @@ describe("a model picked on a new chat's page, on the fake", () => {
     expect(sent("set_settings")).toHaveLength(1);
   });
 
+  it("is the new chat's alone while the settings fix their model", {
+    timeout: 30_000,
+  }, async () => {
+    const { views, sent, picker, choose, page } = await started();
+    const { setSettings } = await import("../lib/views.svelte");
+    setSettings(views.settings!, { model_fixed: true });
+    await until(() => expect(views.settings?.model_fixed).toBe(true));
+    const before = views.settings?.model;
+    await choose("GLM 5.3");
+    expect(picker("Model")).toBe("Model: GLM 5.3");
+    // Only the change that fixed it.
+    expect(sent("set_settings")).toHaveLength(1);
+
+    // Its first message names it.
+    const box =
+      page().querySelector<HTMLTextAreaElement>(".composer textarea")!;
+    box.value = "Hi";
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+    box.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+    );
+    expect(sent("send")).toMatchObject([{ text: "Hi", model: "glm-5.3" }]);
+    await until(() => expect(views.chat?.model).toBe("glm-5.3"));
+    expect(sent("set_settings")).toHaveLength(1);
+    expect(views.settings?.model).toBe(before);
+  });
+
   it("leaves the settings alone, picked in an open chat", {
     timeout: 30_000,
   }, async () => {

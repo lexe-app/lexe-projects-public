@@ -274,8 +274,8 @@ class ComposerState extends State<Composer> {
   }
 
   /// Sets the open chat's model to `model`, or else the next new chat's and,
-  /// if the settings have come, theirs for new chats. On a desktop, the user
-  /// goes on writing in the field.
+  /// if the settings have come and don't fix their model, theirs for new
+  /// chats. On a desktop, the user goes on writing in the field.
   void pickModel(String model) {
     final store = this.widget.store;
     final chat = this.widget.chat;
@@ -283,7 +283,8 @@ class ComposerState extends State<Composer> {
       store.dispatch(rs.SetModelIntent(chat: chat, model: model));
     } else {
       store.newChatModel.value = model;
-      if (store.settings.value?.model != model) {
+      final settings = store.settings.value;
+      if (settings != null && !settings.modelFixed && settings.model != model) {
         store.setSettings(model: (id: model));
       }
     }

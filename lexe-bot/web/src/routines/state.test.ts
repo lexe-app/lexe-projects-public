@@ -60,6 +60,7 @@ const machine = (state: HomeView["state"]) => home("machine", state);
 
 const ask: SettingsView = {
   model: null,
+  model_fixed: false,
   new_chat_model: null,
   mode: "ask",
   send: {

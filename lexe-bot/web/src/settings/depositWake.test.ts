@@ -39,6 +39,7 @@ const account = {
 /** The settings, with the key not left. */
 const neverOpened: SettingsView = {
   model: null,
+  model_fixed: false,
   new_chat_model: null,
   mode: "ask",
   send: {

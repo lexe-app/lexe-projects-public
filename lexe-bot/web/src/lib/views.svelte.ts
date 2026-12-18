@@ -98,8 +98,8 @@ export function setSettings(
   settings: SettingsView,
   change: Partial<Extract<Intent, { kind: "set_settings" }>>,
 ): void {
-  const { model, mode, send, memory } = settings;
-  const kept = { model, mode, send: send.mode, memory };
+  const { model, model_fixed, mode, send, memory } = settings;
+  const kept = { model, model_fixed, mode, send: send.mode, memory };
   dispatch({ kind: "set_settings", ...kept, ...change });
 }
 

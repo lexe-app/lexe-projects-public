@@ -2297,6 +2297,7 @@ fn sends(send: SendMode) -> Body {
 fn settings(mode: Mode, send: SendMode) -> Body {
     Body::Settings(Settings {
         model: None,
+        model_fixed: false,
         mode: mode.into(),
         send: send.into(),
         unattended: false,

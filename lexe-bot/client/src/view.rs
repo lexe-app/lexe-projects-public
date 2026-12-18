@@ -489,6 +489,11 @@ impl PriceView {
 pub struct SettingsView {
     /// The model the settings name for chats; `None` for the default.
     pub model: Option<String>,
+    /// Whether `model` stays as it is when the user picks another model for
+    /// a new chat. While `false`, as an account starts, a UI writes that
+    /// pick as `model`, so that new chats start on the model last picked
+    /// for one.
+    pub model_fixed: bool,
     /// The model a new chat runs on unless one is picked for it: `model`
     /// while the server lists it, else the default. `None` while the client
     /// lists none.

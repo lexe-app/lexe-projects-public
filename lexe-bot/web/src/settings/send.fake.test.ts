@@ -57,8 +57,8 @@ async function start(scenario: FakeScenario, send: SendMode) {
       .filter((intent) => intent.kind === "set_settings");
   /** The settings as shown, as an intent would carry them. */
   const shown = () => {
-    const { model, mode, send, memory } = views.settings!;
-    const kept = { model, mode, send: send.mode, memory };
+    const { model, model_fixed, mode, send, memory } = views.settings!;
+    const kept = { model, model_fixed, mode, send: send.mode, memory };
     return { kind: "set_settings", ...kept } satisfies Intent;
   };
   const dialog = () => document.querySelector("dialog");

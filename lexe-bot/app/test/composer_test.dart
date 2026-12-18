@@ -158,19 +158,21 @@ Future<void> pickModel(
 
 final desktop = TargetPlatformVariant.only(TargetPlatform.macOS);
 
-/// The settings, naming `model` for new chats, the others not as they
-/// start.
-SettingsView settingsNaming(String? model) => SettingsView(
-  model: model,
-  newChatModel: model ?? "deepseek-v4.1-flash",
-  mode: ApprovalMode.auto,
-  send: sendAsk,
-  memory: false,
-  about: aboutNothing,
-  deposit: const CheckingDepositView(),
-  earlierDeposits: const [],
-  verification: unverified,
-);
+/// The settings, naming `model` for new chats, fixed if `fixed`, the
+/// others not as they start.
+SettingsView settingsNaming(String? model, {bool fixed = false}) =>
+    SettingsView(
+      model: model,
+      modelFixed: fixed,
+      newChatModel: model ?? "deepseek-v4.1-flash",
+      mode: ApprovalMode.auto,
+      send: sendAsk,
+      memory: false,
+      about: aboutNothing,
+      deposit: const CheckingDepositView(),
+      earlierDeposits: const [],
+      verification: unverified,
+    );
 
 void main() {
   testWidgets("on a desktop, Enter sends", (tester) async {
@@ -571,6 +573,7 @@ void main() {
     // runs on the default, which sees images.
     t.store.settings.value = const SettingsView(
       model: "deepseek-v4-1-flash",
+      modelFixed: false,
       newChatModel: "deepseek-v4.1-flash",
       mode: ApprovalMode.ask,
       send: sendAsk,
@@ -797,6 +800,7 @@ void main() {
       expect(t.dispatched, [
         const SetSettingsIntent(
           model: "glm-5.3",
+          modelFixed: false,
           mode: ApprovalMode.auto,
           send: SendMode.ask,
           memory: false,
@@ -815,6 +819,26 @@ void main() {
       await tester.pump();
       await pickModel(tester, "GLM 5.3");
       expect(t.dispatched, isEmpty);
+    });
+
+    testWidgets("for a new chat, is its alone while the settings fix their "
+        "model", (tester) async {
+      final t = await pumpComposer(tester, chat: null);
+      t.store.models.value = models;
+      t.store.settings.value = settingsNaming(null, fixed: true);
+      await tester.pump();
+      await pickModel(tester, "GLM 5.3");
+      expect(t.dispatched, isEmpty);
+      expect(find.byTooltip("Model: GLM 5.3"), findsOne);
+
+      await tester.enterText(find.byType(TextField), "Hello");
+      await tester.pump();
+      await tester.tap(find.byTooltip("Send"));
+      await tester.pump();
+      expect(t.dispatched.whereType<SetSettingsIntent>(), isEmpty);
+      expect(t.dispatched.whereType<SendIntent>(), [
+        const SendIntent(text: "Hello", model: "glm-5.3"),
+      ]);
     });
 
     testWidgets("is a new chat's alone until the settings come", (

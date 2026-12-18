@@ -1936,6 +1936,7 @@ impl Account {
             }
             Intent::SetSettings {
                 model,
+                model_fixed,
                 mode,
                 send,
                 memory,
@@ -1949,7 +1950,8 @@ impl Account {
                     SendMode::Auto => LogSendMode::Auto,
                 };
                 let model = model.map(ModelId);
-                let settings = state.new_settings(model, mode, send, memory);
+                let settings =
+                    state.new_settings(model, model_fixed, mode, send, memory);
                 let record =
                     state.write(now, Body::Settings(settings), &self.keys)?;
                 return Ok(vec![Effect::Append(vec![record])]);

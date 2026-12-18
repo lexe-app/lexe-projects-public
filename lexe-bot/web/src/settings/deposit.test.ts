@@ -16,6 +16,7 @@ const DEC_4 = Date.UTC(2026, 11, 4, 12) / 1000;
 function settings(deposit: DepositView, earlier: number[] = []): SettingsView {
   return {
     model: null,
+    model_fixed: false,
     new_chat_model: null,
     mode: "ask",
     send: {

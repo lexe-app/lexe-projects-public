@@ -80,6 +80,7 @@ async fn a_cloud_host_cannot_make_a_machine_home_act() {
         ),
         Body::Settings(Settings {
             model: None,
+            model_fixed: false,
             mode: Mode::Auto.into(),
             send: Default::default(),
             unattended: true,
@@ -177,6 +178,7 @@ async fn a_forged_send_changes_no_gate() {
     let settings = |send: SendMode| {
         Body::Settings(Settings {
             model: None,
+            model_fixed: false,
             mode: Mode::Auto.into(),
             send: send.into(),
             unattended: false,
