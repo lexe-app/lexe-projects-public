@@ -612,7 +612,11 @@ class PaymentPanel extends StatelessWidget {
       ChargingPaymentState() => [
         for (final (i, line) in chargingLines(payment!).indexed)
           i == 0 ? BusyLine(line) : Text(line, style: text),
-        Text("This message updates when the wallet responds.", style: hint),
+        Text(
+          "Your wallet may take a few minutes to respond. You can leave, and "
+          "the charge goes on while you're away.",
+          style: hint,
+        ),
       ],
       UnconfirmedPaymentState(:final cantCheck) => [
         for (final line in unconfirmedLines(cantCheck: cantCheck))

@@ -1458,14 +1458,18 @@ void main() {
   });
 
   group("a payment's panel", () {
-    testWidgets("charges a wallet, and waits for its answer", (tester) async {
+    testWidgets("charges a wallet, and says the person can leave while it "
+        "waits for its answer", (tester) async {
       final t = await openPage(
         tester,
         noPlan(payment: paying(const ChargingPaymentState())),
       );
       expect(find.text("Charging your wallet…"), findsOneWidget);
       expect(
-        find.text("This message updates when the wallet responds."),
+        find.text(
+          "Your wallet may take a few minutes to respond. You can leave, and "
+          "the charge goes on while you're away.",
+        ),
         findsOne,
       );
       expect(find.textContaining("sats"), findsNothing);
