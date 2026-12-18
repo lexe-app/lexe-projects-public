@@ -61,8 +61,15 @@ The keys are test keys, for these logs alone.
   still shows, and a home's memories from before a clear: husks where the
   records stood, and a purge that names them and the one file only they
   referred to. Husks that don't hold, dropped: a home's, one at another
-  number, one for a `home` record, one with content. A husk of a later
-  list, read as its record; and purges that break the rules, rejected.
+  number, one for a `home` record, one with content. A husk of list 2,
+  a later list to the release that wrote this sample, read as its record;
+  and purges that break the rules, rejected.
+- `previews`: a gated call whose node says what it will do, approved and
+  run, then its chat deleted and erased with husks of list 2, which empty
+  the call's preview too. Husks of the call that keep its preview, of
+  list 2 and of list 1, dropped; a husk of list 1 of a call without one,
+  as an older device writes it, and a husk of list 3 with a field no
+  release knows, checked by its kind alone, each read as its record.
 
 ## Adding samples
 

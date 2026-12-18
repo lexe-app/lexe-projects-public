@@ -623,6 +623,7 @@ mod test {
             ("counts-and-unknowns", 7),
             ("counts-and-unknowns", 9),
             ("counts-and-unknowns", 10),
+            ("previews", 17),
             ("secrets", 10),
         ];
         let later =

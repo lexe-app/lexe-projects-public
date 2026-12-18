@@ -58,6 +58,7 @@ pub(super) fn logs() -> Vec<Log> {
         secrets(),
         erasing(),
         about(),
+        previews(),
     ]
 }
 
@@ -301,10 +302,11 @@ impl Log {
         name
     }
 
-    /// Erases what `owed` names: replaces each record with its husk,
-    /// signed with the account key, and appends a device's purge, which
-    /// must leave the model as a reader of the log now reads it.
-    fn erase(&mut self, owed: &Owed, note: &str) {
+    /// Erases what `owed` names: replaces each record with its husk, which
+    /// names `list` as its `v`, signed with the account key, and appends a
+    /// device's purge, which must leave the model as a reader of the log
+    /// now reads it.
+    fn erase(&mut self, owed: &Owed, list: u8, note: &str) {
         let account_pk = *self.account.public_key();
         for &seq in owed.seqs() {
             let at = seq as usize - 1;
@@ -312,7 +314,11 @@ impl Log {
             let signed = self.log_key.open_record(sealed).unwrap();
             let hash =
                 erase::entry_hash(&account_pk, seq, sealed, Some(&signed));
-            let husk = erase::husk(&signed, seq, hash).expect("A husk");
+            let mut husk = erase::husk(&signed, seq, hash).expect("A husk");
+            let Body::Purged { v, .. } = &mut husk.body else {
+                panic!("Not a husk");
+            };
+            *v = list;
             let sealed = self
                 .log_key
                 .seal_record(&mut self.rng, &self.account, &husk)
@@ -2223,8 +2229,11 @@ fn erasing() -> Log {
     let owed = log.model.owed();
     let room_hash = BlobHash::from_array([0x63; 32]);
     assert_eq!(owed.blobs().collect::<Vec<_>>(), [&room_hash]);
+    // The release that wrote this sample knew list 1 alone. List 1 and
+    // list 2 empty these records the same.
     log.erase(
         &owed,
+        1,
         "A device erases what the deletion and the clear left: the chat's \
          records but the fork's messages, the memories before the clear, \
          and the file only erased records referred to.",
@@ -2233,7 +2242,7 @@ fn erasing() -> Log {
     // Husks that don't hold, and one of a later list that does.
     let blank = chat(a, cloud_home(), "", None, None);
     let husk = |seq, was: Body| Body::Purged {
-        v: erase::HUSK_VERSION,
+        v: 1,
         seq,
         hash: [0x5a; 32],
         was: Box::new(was),
@@ -2278,6 +2287,7 @@ fn erasing() -> Log {
         Expect::Dropped(DropCause::Signature),
         "and one that holds content.",
     );
+    // List 2 was a later list to the release that wrote this sample.
     let body = husk(log.next_seq(), blank);
     log.append(
         cloud_home().into(),
@@ -2375,6 +2385,159 @@ fn about() -> Log {
         |json| json["body"]["unknown_field"] = json!("kept"),
         Expect::Applied,
         "A copy that repeats both changes neither.",
+    );
+    log
+}
+
+fn previews() -> Log {
+    let mut log = Log::new(
+        "previews",
+        "A gated call whose node says what it will do, approved and run, \
+         then its chat deleted and erased: husks of list 2, which empty the \
+         call's preview too. Then husks that keep a preview, dropped, and \
+         husks that hold: one of list 1, as an older device writes it, and \
+         one of a later list, which holds what this release doesn't know.",
+        0x0d,
+    );
+    let cloud = log.cloud(cloud_home());
+    let a = chat_id(0xf1);
+    let [u1, a1, t1, p1, r1, a2] =
+        std::array::from_fn(|i| node_id(0xf1 + i as u8));
+    let text = "Cancel my dentist appointment.";
+    let preview = "“Dentist”, Mon, Jan 18, 2027, 9:00 AM\n\
+                   Deletes it\n\
+                   It has no guests";
+
+    let body = home(cloud_home(), HomeKind::Cloud, "Cloud", cloud, false);
+    log.write(d1(), body, "A device adds the cloud home.");
+    let asked = log.write(
+        d1(),
+        request(cloud_home(), None, new_chat(a, text)),
+        "A new chat: a turn.",
+    );
+    log.write(
+        cloud_home(),
+        chat(a, cloud_home(), "Dentist", None, None),
+        "The home creates it.",
+    );
+    let body = log.node(u1, a, None, user(text, vec![], d1(), Some(asked)));
+    log.write(cloud_home(), body, "The user's message.");
+    let body = log.node(a1, a, Some(u1), assistant("I'll delete it."));
+    log.write(cloud_home(), body, "The model's answer.");
+    let call = Payload::ToolCall {
+        call: "call_1".to_owned(),
+        name: "delete_event".to_owned(),
+        input: r#"{"id":"e1","notify":false}"#.to_owned(),
+        gate: Some(Gate::Approval),
+        reason: None,
+        preview: Some(preview.to_owned()),
+    };
+    let called = log.node(t1, a, Some(a1), call);
+    log.write(
+        cloud_home(),
+        called.clone(),
+        "A call that waits for an approval, whose node says what it will \
+         do.",
+    );
+    let approve = Request::Approve {
+        call: t1,
+        allow: true,
+        sig: None,
+    };
+    let approved = log.write(
+        d1(),
+        request(cloud_home(), Some(a), approve),
+        "The user approves it.",
+    );
+    log.write(
+        cloud_home(),
+        log.approval(p1, a, t1, true, approved),
+        "The approval node, under the call.",
+    );
+    let result = Payload::ToolResult {
+        call: "call_1".to_owned(),
+        output: vec![Part::Text {
+            text: "Deleted".to_owned(),
+        }],
+        is_error: false,
+    };
+    let body = log.node(r1, a, Some(p1), result);
+    log.write(cloud_home(), body, "The call's result.");
+    let body = log.node(a2, a, Some(r1), assistant("Deleted."));
+    log.write(cloud_home(), body, "The model's last word.");
+    log.write(cloud_home(), ack(asked, Outcome::Done), "The turn ends.");
+    log.write(d1(), Body::Delete { chat: a }, "The user deletes the chat.");
+
+    let owed = log.model.owed();
+    log.erase(
+        &owed,
+        2,
+        "A device erases the chat's records with husks of list 2, which \
+         empty the call's preview too.",
+    );
+
+    // Husks of the call that keep its preview, which don't hold.
+    let blank = called.blanked().expect("The call holds content");
+    let mut kept = blank.clone();
+    let Body::Node(Node {
+        payload:
+            Payload::ToolCall {
+                preview: kept_preview,
+                ..
+            },
+        ..
+    }) = &mut kept
+    else {
+        panic!("Not a call's node");
+    };
+    *kept_preview = Some(preview.to_owned());
+    let husk = |v, seq, was: Body| Body::Purged {
+        v,
+        seq,
+        hash: [0x5a; 32],
+        was: Box::new(was),
+    };
+    let body = husk(2, log.next_seq(), kept.clone());
+    log.append(
+        cloud_home().into(),
+        d1(),
+        body,
+        |_| (),
+        Expect::Dropped(DropCause::Signature),
+        "A husk of list 2 of the call that keeps its preview is dropped,",
+    );
+    let body = husk(1, log.next_seq(), kept);
+    log.append(
+        cloud_home().into(),
+        d1(),
+        body,
+        |_| (),
+        Expect::Dropped(DropCause::Signature),
+        "as is one of list 1, which this release checks against its own.",
+    );
+
+    // Husks that hold: one of list 1, and one of a later list.
+    let body = husk(1, log.next_seq(), blank.clone());
+    log.append(
+        cloud_home().into(),
+        d1(),
+        body,
+        |_| (),
+        Expect::Rejected(Rejection::ChatDeleted),
+        "A husk of list 1 of a call without a preview, as an older device \
+         writes one, holds: it reads as the record it stands for, a node \
+         of the deleted chat, rejected as that is.",
+    );
+    let body = husk(3, log.next_seq(), blank);
+    log.append(
+        cloud_home().into(),
+        d1(),
+        body,
+        |json| json["body"]["was"]["payload"]["unknown_field"] = json!("kept"),
+        Expect::Rejected(Rejection::ChatDeleted),
+        "A husk of a later list that holds a field no release knows, which \
+         this release checks by its kind alone: it reads as a node of the \
+         deleted chat too.",
     );
     log
 }

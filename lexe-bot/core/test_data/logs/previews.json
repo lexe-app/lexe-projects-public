@@ -1,0 +1,56 @@
+{
+  "epoch": 0,
+  "seq": 17,
+  "homes": [
+    {
+      "home": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "home_kind": "cloud",
+      "name": "Cloud",
+      "pk": "1835ee6fde1909dcc15f2836c6bad98f7107de0c23d75ae93808d358cd79dce8",
+      "retired": false
+    }
+  ],
+  "settings": null,
+  "deposits": [],
+  "prompts": [],
+  "chats": [],
+  "pending": [],
+  "routines": [],
+  "connections": [],
+  "writers": [
+    {
+      "writer": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "next_n": 10
+    },
+    {
+      "writer": "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
+      "next_n": 5
+    }
+  ],
+  "skips": [],
+  "rejected": [
+    {
+      "seq": 16,
+      "why": "chat_deleted"
+    },
+    {
+      "seq": 17,
+      "why": "chat_deleted"
+    }
+  ],
+  "dropped": {
+    "count": 2,
+    "last": [
+      {
+        "seq": 14,
+        "why": "signature"
+      },
+      {
+        "seq": 15,
+        "why": "signature"
+      }
+    ]
+  },
+  "stray_answers": [],
+  "unread": []
+}
