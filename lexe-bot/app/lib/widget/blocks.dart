@@ -61,7 +61,10 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         WaitingOfferState,
         WaitingQuestionState;
 import 'package:flutter/foundation.dart' show ValueListenable, listEquals;
+import 'package:flutter/gestures.dart'
+    show PointerDeviceKind, PointerUpEvent, kLongPressTimeout, kTouchSlop;
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show BoxHitTestResult, RenderProxyBox;
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart' show NumberFormat;
 import 'package:lexe_bot/about.dart' show aboutTool;
@@ -125,6 +128,7 @@ class BlockActions {
     required this.homes,
     required this.modelName,
     required this.chat,
+    this.chatModel,
     required this.run,
     this.sending = onItsWay,
     required this.onEdit,
@@ -162,6 +166,10 @@ class BlockActions {
 
   /// The open chat's id.
   final String chat;
+
+  /// The model the open chat is set to, which a reply names only if it came
+  /// from another.
+  final String? chatModel;
 
   /// The open chat's run.
   final rs.RunView run;
@@ -323,7 +331,6 @@ class BlockView extends StatelessWidget {
       blockKey: block.key,
       reply: reply,
       actions: this.actions,
-      last: this.last,
     ),
     final ReasoningBlockContent reasoning => _Reasoning(
       reasoning: reasoning,
@@ -1295,13 +1302,11 @@ class AssistantMessage extends StatelessWidget {
     required this.blockKey,
     required this.reply,
     required this.actions,
-    required this.last,
   });
 
   final String blockKey;
   final AssistantBlockContent reply;
   final BlockActions actions;
-  final bool last;
 
   List<MessageAction> messageActions(BuildContext context) => [
     MessageAction(
@@ -1361,7 +1366,10 @@ class AssistantMessage extends StatelessWidget {
     return HoverActions(
       alignment: CrossAxisAlignment.start,
       actions: messageActions,
-      alwaysVisible: streaming || this.last || !isDesktop || branches != null,
+      alwaysVisible:
+          streaming ||
+          this.actions.blocks.lastReply == this.blockKey ||
+          branches != null,
       leading: [
         if (streaming)
           const Padding(
@@ -1372,7 +1380,8 @@ class AssistantMessage extends StatelessWidget {
           BranchSwitcher(branches: branches, actions: this.actions),
       ],
       trailing: [
-        if (this.reply.model.isNotEmpty)
+        if (this.reply.model.isNotEmpty &&
+            this.reply.model != this.actions.chatModel)
           Flexible(
             child: Padding(
               padding: const EdgeInsets.only(left: Space.s200),
@@ -1584,8 +1593,10 @@ class MessageSelection extends StatelessWidget {
   );
 }
 
-/// A message with a row of action buttons under it, which a pointer reveals
-/// on hover unless `alwaysVisible`.
+/// A message with a row of action buttons under it, which show on hover, on
+/// keyboard focus or, as a touch has no hover, on a tap of the message,
+/// unless `alwaysVisible`. Hidden, they keep their space, and still take the
+/// keys and a screen reader.
 class HoverActions extends StatefulWidget {
   const HoverActions({
     super.key,
@@ -1610,11 +1621,30 @@ class HoverActions extends StatefulWidget {
 
 class _HoverActionsState extends State<HoverActions> {
   bool hovered = false;
+  bool focused = false;
+  bool tapped = false;
+
+  /// Where and when a touch went down on the message, to tell a tap.
+  (Offset, Duration)? touched;
+
+  void touchUp(PointerUpEvent up) {
+    final touched = this.touched;
+    this.touched = null;
+    if (touched == null) return;
+    final (at, since) = touched;
+    final moved = (up.position - at).distance >= kTouchSlop;
+    if (moved || up.timeStamp - since >= kLongPressTimeout) return;
+    this.setState(() => this.tapped = !this.tapped);
+  }
 
   @override
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
-    final visible = this.widget.alwaysVisible || this.hovered;
+    final visible =
+        this.widget.alwaysVisible ||
+        this.hovered ||
+        this.focused ||
+        this.tapped;
     final row = Row(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -1637,17 +1667,58 @@ class _HoverActionsState extends State<HoverActions> {
       child: Column(
         crossAxisAlignment: this.widget.alignment,
         children: [
-          this.widget.child,
+          // A listener, as the message's selection would win a tap.
+          Listener(
+            onPointerDown: (down) {
+              if (down.kind != PointerDeviceKind.touch) return;
+              this.touched = (down.position, down.timeStamp);
+            },
+            onPointerUp: this.touchUp,
+            onPointerCancel: (_) => this.touched = null,
+            child: this.widget.child,
+          ),
           const SizedBox(height: Space.s100),
-          // Hidden actions keep their space, so hovering moves nothing.
-          Visibility.maintain(
-            visible: visible,
-            child: IgnorePointer(ignoring: !visible, child: row),
+          // Hidden actions keep their space, so showing them moves nothing.
+          Focus(
+            canRequestFocus: false,
+            skipTraversal: true,
+            onFocusChange: (focused) =>
+                this.setState(() => this.focused = focused),
+            child: Visibility.maintain(
+              visible: visible,
+              child: _NoPointer(ignoring: !visible, child: row),
+            ),
           ),
         ],
       ),
     );
   }
+}
+
+/// Its child, which no pointer reaches while `ignoring`. [IgnorePointer]
+/// would also block a screen reader's taps.
+class _NoPointer extends SingleChildRenderObjectWidget {
+  const _NoPointer({required this.ignoring, required super.child});
+
+  final bool ignoring;
+
+  @override
+  _RenderNoPointer createRenderObject(BuildContext context) =>
+      _RenderNoPointer(this.ignoring);
+
+  @override
+  void updateRenderObject(BuildContext context, _RenderNoPointer render) =>
+      render.ignoring = this.ignoring;
+}
+
+class _RenderNoPointer extends RenderProxyBox {
+  _RenderNoPointer(this.ignoring);
+
+  bool ignoring;
+
+  @override
+  bool hitTest(BoxHitTestResult result, {required Offset position}) =>
+      !this.ignoring && super.hitTest(result, position: position);
 }
 
 /// `‹ 2 / 3 ›`: which of a message's branches shows, and the others.

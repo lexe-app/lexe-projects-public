@@ -44,6 +44,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         OpenChatIntent,
         OpenConnectState,
         PasswordChangedUpdate,
+        PendingSendBlockContent,
         QuestionBlockContent,
         ReadySessionView,
         ReasoningBlockContent,
@@ -980,6 +981,19 @@ class BlockList extends ChangeNotifier {
         _ => false,
       };
       if (shows) return this.turnOf(key);
+    }
+    return null;
+  }
+
+  /// The chat's last reply, whose actions always show, unless a message
+  /// follows it.
+  String? get lastReply {
+    for (final key in this._keys.reversed) {
+      final content = this._blocks[key]?.value.content;
+      if (content is AssistantBlockContent) return key;
+      if (content is UserBlockContent || content is PendingSendBlockContent) {
+        return null;
+      }
     }
     return null;
   }

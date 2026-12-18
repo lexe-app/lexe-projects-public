@@ -213,6 +213,7 @@ class _ChatPaneState extends State<ChatPane> {
                           homes: store.homes,
                           modelName: store.modelName,
                           chat: chat.id,
+                          chatModel: chat.model,
                           run: chat.run,
                           sending: sendWait(
                             chat,
