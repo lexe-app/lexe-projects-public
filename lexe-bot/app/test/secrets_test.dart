@@ -3,7 +3,10 @@
 // field, a save that wakes the home and leaves no value in the widget tree
 // from the moment the client has it, the sites for requests or pages, the
 // home's refusal over an empty value, a delete once asked, and the card of
-// a secret typed into a page.
+// a secret typed into a page. Once the home wakes and says it takes one, a
+// secret's edit: of its uses and sites alone, refused by its field, one
+// form at a time with the one that adds, and on a phone its buttons under
+// the secret's words.
 
 import 'package:app_rs_dart/ffi/app_rs.dart' show AppClient;
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
@@ -16,7 +19,9 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         OpenChatIntent,
         PutSecretIntent,
         SecretUseView,
-        ToolCallBlockContent;
+        SetSecretUsesIntent,
+        ToolCallBlockContent,
+        WakeIntent;
 import 'package:flutter/material.dart' hide Intent;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/appearance.dart' show Appearance, AppearanceScope;
@@ -36,14 +41,15 @@ const String pageLine =
     "name. Your agent doesn't see it, but a command it runs could read it "
     "from the browser afterwards.";
 
-/// Settings over the fake's `scenario`, tall enough to build all of it,
-/// once the cloud home's secrets are read. Each intent sent is recorded in
-/// `sent`.
+/// Settings over the fake's `scenario`, `width` wide and tall enough to
+/// build all of it, once the cloud home's secrets are read. Each intent sent
+/// is recorded in `sent`.
 Future<({ClientStore store, List<Intent> sent})> pumpSettings(
   WidgetTester tester, {
   String scenario = "secrets_kept",
+  double width = 800,
 }) async {
-  const size = Size(800, 9600);
+  final size = Size(width, 9600);
   tester.view.physicalSize = size * tester.view.devicePixelRatio;
   addTearDown(tester.view.resetPhysicalSize);
   final sent = <Intent>[];
@@ -124,6 +130,37 @@ List<String> held(WidgetTester tester) => [
   ))
     editable.controller.text,
 ];
+
+/// The button labelled `label` in the row of the cloud home's secret
+/// `name`, the nearest row around its name.
+Finder rowButton(String name, String label) => find.descendant(
+  of: find
+      .ancestor(of: inCloud(find.text(name)), matching: find.byType(Row))
+      .first,
+  matching: find.ancestor(
+    of: find.text(label),
+    matching: find.bySubtype<ButtonStyleButton>(),
+  ),
+);
+
+/// Whether each use the cloud home's form offers is ticked, in order.
+List<bool?> ticked(WidgetTester tester) => [
+  for (final tile in tester.widgetList<CheckboxListTile>(
+    inCloud(find.byType(CheckboxListTile)),
+  ))
+    tile.value,
+];
+
+/// Wakes the cloud home, and draws until it says it takes an edit.
+Future<void> wake(WidgetTester tester, ClientStore store) async {
+  store.dispatch(WakeIntent(home: home(store, "Cloud").id));
+  await drawUntil(
+    tester,
+    () => home(store, "Cloud").secrets.setsUses,
+    what: "the home taking an edit",
+  );
+  await tester.pumpAndSettle();
+}
 
 /// The names the cloud home's list shows, in order.
 List<String> listed(WidgetTester tester) => [
@@ -340,6 +377,151 @@ void main() {
     expect(put.name, "bank-password");
     expect(put.uses, [SecretUseView.program, SecretUseView.page]);
     expect(put.sites, "login.bank.example");
+  });
+
+  testWidgets("an edit shows once the home says it takes one; it opens "
+      "filled in, without a name or a value, sends the uses and sites alone, "
+      "and closes once done", (tester) async {
+    final (:store, :sent) = await pumpSettings(tester);
+    expect(button("Edit"), findsNothing);
+    await wake(tester, store);
+    expect(button("Edit"), findsNWidgets(3));
+    expect(button("Delete"), findsNWidgets(3));
+
+    await tester.tap(rowButton("weather-key", "Edit"));
+    await tester.pumpAndSettle();
+    expect(inCloud(find.text("Edit weather-key")), findsOne);
+    expect(inCloud(find.text("The value stays as it is.")), findsOne);
+    expect(field("Name"), findsNothing);
+    expect(field("Value"), findsNothing);
+    expect(ticked(tester), [true, false, false]);
+    const sites = "Sites, one per line";
+    expect(
+      tester.widget<TextField>(field(sites)).controller?.text,
+      "api.weather.example",
+    );
+
+    await tester.tap(
+      inCloud(find.widgetWithText(CheckboxListTile, "Typed into a page")),
+    );
+    await tester.pumpAndSettle();
+    await type(tester, sites, "api.weather.example\nwww.weather.example");
+    await press(tester, "Save");
+    final set = sent.whereType<SetSecretUsesIntent>().single;
+    expect(set.name, "weather-key");
+    expect(set.uses, [SecretUseView.request, SecretUseView.page]);
+    expect(set.sites, "api.weather.example\nwww.weather.example");
+    expect(sent.whereType<PutSecretIntent>(), isEmpty);
+    const line =
+        "In requests to api.weather.example and www.weather.example and "
+        "pages on api.weather.example and www.weather.example";
+    await untilShown(tester, inCloud(find.text(line)));
+    await drawUntil(
+      tester,
+      () => home(store, "Cloud").secrets.change == null,
+      what: "the edit dismissed",
+    );
+    expect(field(sites), findsNothing);
+    expect(inCloud(find.text("Edit weather-key")), findsNothing);
+  });
+
+  testWidgets("an edit's bad site shows on its field, and the home's "
+      "refusal of a secret since deleted over the buttons", (tester) async {
+    final (:store, sent: _) = await pumpSettings(tester);
+    await wake(tester, store);
+    await tester.tap(rowButton("deploy-key", "Edit"));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      inCloud(
+        find.widgetWithText(CheckboxListTile, "In requests to sites I name"),
+      ),
+    );
+    await tester.pumpAndSettle();
+    const sites = "Sites, one per line";
+    await type(tester, sites, "api.deploy.example:443");
+    await press(tester, "Save");
+    await drawUntil(
+      tester,
+      () =>
+          tester.widget<TextField>(field(sites)).decoration?.errorText != null,
+      what: "the site's refusal",
+    );
+
+    await tester.tap(rowButton("deploy-key", "Delete"));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.ancestor(
+          of: find.text("Delete"),
+          matching: find.bySubtype<ButtonStyleButton>(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await drawUntil(
+      tester,
+      () => !listed(tester).contains("deploy-key"),
+      what: "deploy-key gone",
+    );
+    await type(tester, sites, "api.deploy.example");
+    await press(tester, "Save");
+    await untilShown(
+      tester,
+      inCloud(find.text("No secret is named deploy-key")),
+    );
+  });
+
+  testWidgets("no Add while an edit is open, and an edit opens in place of "
+      "the form that adds one", (tester) async {
+    final (:store, :sent) = await pumpSettings(tester);
+    await wake(tester, store);
+
+    await tester.tap(rowButton("weather-key", "Edit"));
+    await tester.pumpAndSettle();
+    expect(button("Add a secret"), findsNothing);
+    await press(tester, "Cancel");
+    expect(inCloud(find.text("Edit weather-key")), findsNothing);
+    expect(button("Add a secret"), findsOne);
+
+    await press(tester, "Add a secret");
+    expect(field("Name"), findsOne);
+    expect(field("Value"), findsOne);
+    expect(ticked(tester), [false, false, false]);
+    expect(button("Add a secret"), findsNothing);
+
+    await tester.tap(rowButton("deploy-key", "Edit"));
+    await tester.pumpAndSettle();
+    expect(inCloud(find.text("Edit deploy-key")), findsOne);
+    expect(field("Name"), findsNothing);
+    expect(ticked(tester), [false, true, false]);
+    expect(button("Add a secret"), findsNothing);
+    expect(sent.whereType<SetSecretUsesIntent>(), isEmpty);
+  });
+
+  testWidgets("on a phone, Edit and Delete go under a secret's words, at "
+      "their start, and Delete alone stays beside them", (tester) async {
+    final (:store, sent: _) = await pumpSettings(tester, width: 390);
+    final name = inCloud(find.text("weather-key"));
+    final uses = inCloud(find.text("In requests to api.weather.example"));
+    final delete = rowButton("weather-key", "Delete");
+    expect(
+      tester.getTopLeft(delete).dy,
+      lessThan(tester.getBottomLeft(uses).dy),
+    );
+    expect(
+      tester.getTopLeft(delete).dx,
+      greaterThan(tester.getTopRight(uses).dx),
+    );
+
+    await wake(tester, store);
+    final edit = rowButton("weather-key", "Edit");
+    expect(
+      tester.getTopLeft(edit).dy,
+      greaterThan(tester.getBottomLeft(uses).dy),
+    );
+    expect(tester.getTopLeft(edit).dx, tester.getTopLeft(name).dx);
+    expect(tester.getTopLeft(delete).dy, tester.getTopLeft(edit).dy);
   });
 
   test("a typed secret's card names its site, never the secret, on the "
