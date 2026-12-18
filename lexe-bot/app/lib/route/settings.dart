@@ -1319,26 +1319,6 @@ class _AgentSettings extends StatelessWidget {
         );
         final asking = stillAsking(store.homes.value);
         final away = depositLines(settings, wake: toWake?.label);
-        // Writes the given settings, and the rest as the store has them now,
-        // which another device may have changed while a confirmation was open.
-        void set({
-          String? model,
-          ApprovalMode? mode,
-          SendMode? send,
-          bool? memory,
-        }) {
-          final now = store.settings.value;
-          if (now == null) return;
-          store.dispatch(
-            rs.SetSettingsIntent(
-              model: model ?? now.model,
-              mode: mode ?? now.mode,
-              send: send ?? now.send.mode,
-              memory: memory ?? now.memory,
-            ),
-          );
-        }
-
         final send = settings.send;
         final models = store.models.value;
         final defaultModel = models
@@ -1376,14 +1356,7 @@ class _AgentSettings extends StatelessWidget {
                     openModelPrices(context, models);
                     return;
                   }
-                  store.dispatch(
-                    rs.SetSettingsIntent(
-                      model: model,
-                      mode: settings.mode,
-                      send: settings.send.mode,
-                      memory: settings.memory,
-                    ),
-                  );
+                  store.setSettings(model: (id: model));
                 },
                 selectedItemBuilder: (context) => [
                   const SizedBox.shrink(),
@@ -1443,7 +1416,7 @@ class _AgentSettings extends StatelessWidget {
             // machine home without a sandbox still asks for some tools.
             RadioGroup<ApprovalMode>(
               groupValue: settings.mode,
-              onChanged: (mode) => set(mode: mode),
+              onChanged: (mode) => store.setSettings(mode: mode),
               child: Column(
                 children: [
                   const ListTile(
@@ -1492,7 +1465,7 @@ class _AgentSettings extends StatelessWidget {
                   );
                   if (!sure) return;
                 }
-                set(send: on ? SendMode.auto : SendMode.ask);
+                store.setSettings(send: on ? SendMode.auto : SendMode.ask);
               },
             ),
             // What lexe.cloud holds of the cloud home, which nothing here
@@ -1536,7 +1509,7 @@ class _AgentSettings extends StatelessWidget {
                 style: TextStyle(color: p.fgSecondary),
               ),
               value: settings.memory,
-              onChanged: (memory) => set(memory: memory),
+              onChanged: (memory) => store.setSettings(memory: memory),
             ),
             ListTile(
               title: const Text("Your routines"),

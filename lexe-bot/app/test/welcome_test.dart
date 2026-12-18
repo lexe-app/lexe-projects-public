@@ -41,6 +41,8 @@ void main() {
     t.store.newChatModel.value = "fast";
     await tester.tap(find.text(suggestions[2]));
     expect(t.dispatched.last, SendIntent(text: suggestions[2], model: "fast"));
+    // The next new chat's is the settings' again.
+    expect(t.store.newChatModel.value, isNull);
   });
 
   testWidgets("a new chat on a computer says what lexe.bot does there", (

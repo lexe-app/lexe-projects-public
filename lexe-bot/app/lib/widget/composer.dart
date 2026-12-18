@@ -189,7 +189,7 @@ class ComposerState extends State<Composer> {
       rs.SendIntent(
         chat: chat,
         text: this.controller.text.trim(),
-        model: chat == null ? this.widget.store.newChatModel.value : null,
+        model: chat == null ? this.widget.store.takeNewChatModel() : null,
         attachments: attachments,
       ),
     );
@@ -273,15 +273,19 @@ class ComposerState extends State<Composer> {
     if (chat != null) this.widget.store.dispatch(rs.StopIntent(chat: chat));
   }
 
-  /// Sets the open chat's model to `model`, or the one a new chat starts on.
-  /// On a desktop, the user goes on writing in the field.
+  /// Sets the open chat's model to `model`, or else the next new chat's and,
+  /// if the settings have come, theirs for new chats. On a desktop, the user
+  /// goes on writing in the field.
   void pickModel(String model) {
     final store = this.widget.store;
     final chat = this.widget.chat;
-    if (chat == null) {
-      store.newChatModel.value = model;
-    } else {
+    if (chat != null) {
       store.dispatch(rs.SetModelIntent(chat: chat, model: model));
+    } else {
+      store.newChatModel.value = model;
+      if (store.settings.value?.model != model) {
+        store.setSettings(model: (id: model));
+      }
     }
     if (isDesktop) this.focusNode.requestFocus();
   }

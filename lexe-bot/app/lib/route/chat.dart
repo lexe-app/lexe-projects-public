@@ -997,7 +997,7 @@ class _NewChatWelcomeState extends State<NewChatWelcome> {
                     onPressed: () => store.dispatch(
                       rs.SendIntent(
                         text: text,
-                        model: store.newChatModel.value,
+                        model: store.takeNewChatModel(),
                       ),
                     ),
                     child: Text(text, textAlign: TextAlign.center),

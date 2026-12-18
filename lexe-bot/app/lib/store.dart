@@ -9,6 +9,7 @@ import 'package:app_rs_dart/ffi/app_rs.dart'
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
         ApprovalBlockContent,
+        ApprovalMode,
         AssistantBlockContent,
         AttachmentView,
         Block,
@@ -51,8 +52,10 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         RunView,
         SearchUpdate,
         SearchView,
+        SendMode,
         SessionUpdate,
         SessionView,
+        SetSettingsIntent,
         SettingsUpdate,
         SettingsView,
         ShowBranchIntent,
@@ -210,7 +213,9 @@ class ClientStore {
   final ValueNotifier<List<RoutineView>> routines = ValueNotifier(const []);
   final ValueNotifier<SearchView> search = ValueNotifier(const OffSearchView());
 
-  /// The model the next new chat starts on; none for the default.
+  /// The model picked for the next new chat, until its first message is
+  /// sent; none for [defaultModel]. A pick sets the settings' model too,
+  /// unless they haven't come yet.
   final ValueNotifier<String?> newChatModel = ValueNotifier(null);
 
   /// The block that the chat [openChat] opened goes to, or the message whose
@@ -290,6 +295,36 @@ class ClientStore {
     if (chat != null && at != null) {
       this.jump.value = (chat: chat, key: at, mark: true);
     }
+  }
+
+  /// Takes [newChatModel] for a new chat's first message, which leaves none
+  /// picked for the chat after it.
+  String? takeNewChatModel() {
+    final model = this.newChatModel.value;
+    this.newChatModel.value = null;
+    return model;
+  }
+
+  /// Writes the given settings, and the rest as the store has them now,
+  /// which another device may have changed while a confirmation was open.
+  /// `model` names the model for new chats by its id, or none for the
+  /// default. Writes nothing before the settings come.
+  void setSettings({
+    ({String? id})? model,
+    ApprovalMode? mode,
+    SendMode? send,
+    bool? memory,
+  }) {
+    final now = this.settings.value;
+    if (now == null) return;
+    this.dispatch(
+      SetSettingsIntent(
+        model: model == null ? now.model : model.id,
+        mode: mode ?? now.mode,
+        send: send ?? now.send.mode,
+        memory: memory ?? now.memory,
+      ),
+    );
   }
 
   /// Asks lexe.bot to mail `email` a link that resets its account, if an

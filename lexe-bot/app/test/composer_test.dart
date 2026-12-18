@@ -21,7 +21,10 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         PriceView,
         RunView,
         SendIntent,
+        SendMode,
         SetModelIntent,
+        SetSettingsIntent,
+        SettingsUpdate,
         SettingsView,
         StopIntent,
         TapIntent,
@@ -33,7 +36,9 @@ import 'package:flutter/material.dart' hide Intent;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/app.dart' show LexeBotApp;
+import 'package:lexe_bot/appearance.dart' show Appearance, AppearanceScope;
 import 'package:lexe_bot/route/chat.dart' show ChatHeader, ChatPane;
+import 'package:lexe_bot/route/settings.dart' show SettingsPage;
 import 'package:lexe_bot/style.dart' show LxIcons, LxPalette, LxTheme, Space;
 import 'package:lexe_bot/widget/block_list.dart' show BlockListView;
 import 'package:lexe_bot/widget/chats.dart' show ChatTile;
@@ -42,7 +47,7 @@ import 'package:lexe_bot/widget/composer.dart' show Composer, ComposerState;
 import 'package:lexe_bot/widget/models.dart' show ModelPicker, ModelsCaption;
 
 import 'drops.dart' show dragFiles, dropFiles, dropFolder;
-import 'fake.dart' show drawUntil, untilShown;
+import 'fake.dart' show drawUntil, startFake, until, untilShown, waitFor;
 import 'fixtures.dart';
 
 Future<TestStore> pumpComposer(
@@ -152,6 +157,20 @@ Future<void> pickModel(
 }
 
 final desktop = TargetPlatformVariant.only(TargetPlatform.macOS);
+
+/// The settings, naming `model` for new chats, the others not as they
+/// start.
+SettingsView settingsNaming(String? model) => SettingsView(
+  model: model,
+  newChatModel: model ?? "deepseek-v4.1-flash",
+  mode: ApprovalMode.auto,
+  send: sendAsk,
+  memory: false,
+  about: aboutNothing,
+  deposit: const CheckingDepositView(),
+  earlierDeposits: const [],
+  verification: unverified,
+);
 
 void main() {
   testWidgets("on a desktop, Enter sends", (tester) async {
@@ -731,9 +750,8 @@ void main() {
       );
     });
 
-    testWidgets("sets the model a new chat's first send carries", (
-      tester,
-    ) async {
+    testWidgets("sets the model a new chat's first send carries, and no "
+        "more", (tester) async {
       final t = await pumpComposer(tester, chat: null);
       t.store.models.value = models;
       await tester.pump();
@@ -747,11 +765,114 @@ void main() {
       expect(t.dispatched.whereType<SendIntent>(), [
         const SendIntent(text: "Hello", model: "glm-5.3"),
       ]);
+      expect(t.store.newChatModel.value, isNull);
     });
 
-    testWidgets("sets an open chat's model", (tester) async {
+    testWidgets("after a new chat's first send, shows the settings' model", (
+      tester,
+    ) async {
+      final t = await pumpComposer(tester, chat: null);
+      t.store.models.value = models;
+      t.apply(SettingsUpdate(settings: settingsNaming(null)));
+      await tester.pump();
+      await pickModel(tester, "GLM 5.3");
+      await tester.enterText(find.byType(TextField), "Hello");
+      await tester.pump();
+      await tester.tap(find.byTooltip("Send"));
+      await tester.pump();
+
+      // Settings, here or on another device, name another model since.
+      t.apply(SettingsUpdate(settings: settingsNaming("deepseek-v4.1-flash")));
+      await tester.pump();
+      expect(find.byTooltip("Model: DeepSeek V4.1 Flash"), findsOne);
+    });
+
+    testWidgets("for a new chat, sets the settings' too, the rest as they "
+        "are", (tester) async {
+      final t = await pumpComposer(tester, chat: null);
+      t.store.models.value = models;
+      t.store.settings.value = settingsNaming(null);
+      await tester.pump();
+      await pickModel(tester, "GLM 5.3");
+      expect(t.dispatched, [
+        const SetSettingsIntent(
+          model: "glm-5.3",
+          mode: ApprovalMode.auto,
+          send: SendMode.ask,
+          memory: false,
+        ),
+      ]);
+      // It shows at once, before the settings come back.
+      expect(find.byTooltip("Model: GLM 5.3"), findsOne);
+    });
+
+    testWidgets("writes nothing that the settings name already", (
+      tester,
+    ) async {
+      final t = await pumpComposer(tester, chat: null);
+      t.store.models.value = models;
+      t.store.settings.value = settingsNaming("glm-5.3");
+      await tester.pump();
+      await pickModel(tester, "GLM 5.3");
+      expect(t.dispatched, isEmpty);
+    });
+
+    testWidgets("is a new chat's alone until the settings come", (
+      tester,
+    ) async {
+      final t = await pumpComposer(tester, chat: null);
+      t.store.models.value = models;
+      await tester.pump();
+      await pickModel(tester, "GLM 5.3");
+      expect(t.dispatched, isEmpty);
+      expect(find.byTooltip("Model: GLM 5.3"), findsOne);
+    });
+
+    testWidgets("for a new chat, is then Settings' model for new chats, on "
+        "the fake", (tester) async {
+      // All of Settings, built.
+      tester.view.physicalSize =
+          const Size(800, 3000) * tester.view.devicePixelRatio;
+      addTearDown(tester.view.resetPhysicalSize);
+      // The fake starts outside the test's fake clock, which would hold its
+      // replies.
+      final store = await tester.runAsync(() async {
+        final store = startFake("signed_in");
+        await until(
+          () => store.models.value.isNotEmpty && store.settings.value != null,
+        );
+        return store;
+      });
+      expect(store!.settings.value!.model, isNot("glm-5.3"));
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: LxTheme.light(),
+          home: Scaffold(body: Composer(store: store, chat: null, run: null)),
+        ),
+      );
+      await pickModel(tester, "GLM 5.3");
+      await waitFor(tester, () => store.settings.value?.model == "glm-5.3");
+
+      await tester.pumpWidget(
+        AppearanceScope(
+          appearance: Appearance(ThemeMode.system),
+          child: MaterialApp(
+            theme: LxTheme.light(),
+            home: SettingsPage(store: store, onChat: (_) {}),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final menu = find.byType(DropdownButton<String?>);
+      expect(tester.widget<DropdownButton<String?>>(menu).value, "glm-5.3");
+    });
+
+    testWidgets("sets an open chat's model, and leaves the settings alone", (
+      tester,
+    ) async {
       final t = await pumpComposer(tester);
       t.store.models.value = models;
+      t.store.settings.value = settingsNaming(null);
       await tester.pump();
       await pickModel(tester, "GLM 5.3");
       expect(t.dispatched, [const SetModelIntent(chat: "a", model: "glm-5.3")]);
