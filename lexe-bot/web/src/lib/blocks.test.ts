@@ -181,6 +181,12 @@ describe("a turn's blocks", () => {
   it("names what the agent did after a block", () => {
     expect(effectsAfter(items, 0)).toEqual(["Sent an email"]);
     expect(effectsAfter(items, 3)).toEqual([]);
+    const sent = { what: "Sent a mail", detail: "{}" };
+    const mailed = call("m", { effects: [sent] }, null);
+    expect(effectsAfter([user("u"), mailed, ...items], 0)).toEqual([
+      "Sent a mail",
+      "Sent an email",
+    ]);
   });
 
   it("tries a turn again only while its end ends the chat", () => {
@@ -457,11 +463,13 @@ describe("foldSteps", () => {
   });
 
   it("keeps an earlier reply, an effect and a waiting call out", () => {
+    const paid = { what: "Paid", detail: "{}" };
     const items = [
       user("u"),
       reply("r1"),
       call("a", {}, null),
       effect("e"),
+      call("pay", { effects: [paid] }, null),
       reply("r2"),
       call("w", { status: "waiting" }, null),
       approval("p", "w"),
@@ -472,6 +480,7 @@ describe("foldSteps", () => {
       "u",
       "r1",
       "e",
+      "pay",
       "r2",
       "w",
       "p",

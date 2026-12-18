@@ -99,8 +99,8 @@ export function tryAgainFrom(
 
 /** What the agent did after block `index` that can't be taken back. */
 export function effectsAfter(items: readonly Block[], index: number): string[] {
-  return items.slice(index + 1).flatMap((block) => {
-    const content = block.content;
+  return items.slice(index + 1).flatMap(({ content }) => {
+    if (content.kind === "tool_call") return content.effects.map((e) => e.what);
     return content.kind === "effect" ? [content.what] : [];
   });
 }
@@ -312,7 +312,10 @@ export function holders(
 function isStep(row: Line | Stack): boolean {
   if (!("block" in row)) return true;
   const content = row.block.content;
-  if (content.kind === "tool_call") return content.status !== "waiting";
+  // A call that did something for good stays out, as an effect does.
+  if (content.kind === "tool_call") {
+    return content.status !== "waiting" && !content.effects.length;
+  }
   return content.kind === "reasoning";
 }
 

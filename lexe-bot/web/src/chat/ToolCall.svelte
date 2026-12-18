@@ -34,12 +34,12 @@ import { openLiveView } from "./watch";
 
 /**
  * A call to a tool, closed until the user opens it: what it does, how far it
- * is, how the user answered it, why it failed and the files it gave back;
- * then, opened, its arguments and output: a finished web call's as what it
- * found. Long output shows its first lines until "Show all", and a long
- * search its first results. Output with a line too long for it has Wrap,
- * at the end of the bar above it, which wraps its long lines, or lets them
- * scroll again.
+ * is, whether the user denied it, why it failed and the files it gave back;
+ * then, opened, its arguments, its output, a finished web call's as what it
+ * found, and what it did that can't be taken back. Long output shows its
+ * first lines until "Show all", and a long search its first results. Output
+ * with a line too long for it has Wrap, at the end of the bar above it,
+ * which wraps its long lines, or lets them scroll again.
  */
 let {
   key,
@@ -139,7 +139,12 @@ const offersWrap = $derived(lines.length > 0 && (wide || wrapped));
 const shownInput = $derived(hasInput(content.input));
 /** Whether the card has nothing to show, as such a call's before its output. */
 const empty = $derived(
-  !shownInput && !web && !lines.length && !answer?.at && !answer?.by,
+  !shownInput &&
+    !web &&
+    !lines.length &&
+    !content.effects.length &&
+    !answer?.at &&
+    !answer?.by,
 );
 /** What "Show all" shows: a search's results, or else the lines. */
 const hidden = $derived(
@@ -227,10 +232,12 @@ async function showAbout(e: MouseEvent) {
         </span>
       {/if}
       {#if failure}<span class="why">{failure}</span>{/if}
-      {#if answer?.allow}
-        <span class="answer" title={answered}>
-          <Icon name="shield-check" size={14} /> Allowed
-        </span>
+      <!-- A failed call may still have done something, such as a mail that
+      may have gone, which its title doesn't say. -->
+      {#if content.status === "failed"}
+        {#each content.effects as effect, i (i)}
+          <span class="why">{effect.what}</span>
+        {/each}
       {/if}
     {/snippet}
     {#if !empty}
@@ -297,7 +304,17 @@ async function showAbout(e: MouseEvent) {
             </button>
           </div>
         {/if}
-        <!-- With neither who nor when, the row's mark says it all. -->
+        {#each content.effects as effect, i (i)}
+          <div class="effect">
+            <p>
+              <Icon name="zap" size={14} />
+              <span class="what">{effect.what}</span>
+              <span class="note">Going back won't undo this action</span>
+            </p>
+            <ToolInput input={effect.detail} />
+          </div>
+        {/each}
+        <!-- With neither who nor when, the row's status says it all. -->
         {#if answer?.at || answer?.by}
           <p class="answered">
             <Icon name={answer.allow ? "shield-check" : "shield-x"} size={14} />
@@ -415,15 +432,6 @@ async function showAbout(e: MouseEvent) {
 
   .files {
     margin-top: var(--space-2);
-  }
-
-  .answer {
-    display: inline-flex;
-    flex: none;
-    gap: var(--space-1);
-    align-items: center;
-    color: var(--text-muted);
-    font-size: var(--fs-xs);
   }
 
   .card {
@@ -574,6 +582,29 @@ async function showAbout(e: MouseEvent) {
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 2;
     line-clamp: 2;
+  }
+
+  .effect {
+    border-top: 1px solid var(--border);
+    color: var(--text-2);
+  }
+
+  .effect p {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-1) var(--space-2);
+    align-items: center;
+    margin: 0;
+    padding: var(--space-2) var(--space-4) 0;
+    font-size: var(--fs-sm);
+  }
+
+  .effect .what {
+    color: var(--text-strong);
+  }
+
+  .effect :global(pre) {
+    padding: var(--space-2) var(--space-4) var(--space-3);
   }
 
   .answered {
