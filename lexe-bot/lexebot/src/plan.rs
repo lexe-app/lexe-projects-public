@@ -367,19 +367,11 @@ pub fn plan(
 /// request of the chat's open turn. The turn stops for it, as at the user's
 /// stop, and the move goes once the turn ends.
 pub fn head_move_behind(model: &Model, opener: &PendingRequest) -> bool {
-    first_head_move(model, opener).is_some()
-}
-
-/// The sequence number of the first request that moves the chat's head
-/// behind `opener`, the request of the chat's open turn, if any: nothing
-/// written after it reaches the turn.
-fn first_head_move(model: &Model, opener: &PendingRequest) -> Option<u64> {
-    let moved = model.pending(&opener.home).find(|pending| {
+    model.pending(&opener.home).any(|pending| {
         pending.request.moves_head()
             && pending.chat == opener.chat
             && pending.seq > opener.seq
-    });
-    moved.map(|moved| moved.seq)
+    })
 }
 
 /// `tz`, a request's or the user's setting's time zone, if the home takes
@@ -525,9 +517,10 @@ fn turn(
 
     // A turn at a gated call goes on at whichever comes first: an approval
     // of the call, or a `send`, which the harness takes after finishing the
-    // call as not approved. Neither counts once written after a move of the
-    // head, which cuts the turn off: `steers` stops there, and the plan
-    // refuses an approval after it.
+    // call as not approved. A move of the head behind the turn cuts it off:
+    // `steers` stops there, and no approval read with the move counts, even
+    // one written before it, as the turn would run only to be stopped, its
+    // call begun or not as the stop found it. The plan refuses the approval.
     let mut approval = None;
     if prepare.is_empty()
         && let Some(call) = helpers::awaited(model, head)
@@ -536,9 +529,9 @@ fn turn(
             .first()
             .and_then(|(send, _)| pending.iter().find(|p| p.re == *send))
             .map(|send| send.seq);
-        // An approval counts only if written before both.
-        let cut = [first_send, first_head_move(model, opener)];
-        let cut = cut.into_iter().flatten().min();
+        // An approval counts only if written before the first `send`, and
+        // while no move waits.
+        let moved = head_move_behind(model, opener);
         let approve =
             pending.iter().find_map(|pending| match pending.request {
                 Request::Approve {
@@ -546,8 +539,9 @@ fn turn(
                     allow,
                     sig,
                     ..
-                } if pending.seq > opener.seq
-                    && cut.is_none_or(|cut| pending.seq < cut)
+                } if !moved
+                    && pending.seq > opener.seq
+                    && first_send.is_none_or(|send| pending.seq < send)
                     && asked == call.id =>
                     Some((pending, allow, sig)),
                 _ => None,

@@ -5,7 +5,10 @@ use lexe_bot_core::log::{Gate, HomeKind, Memory, Outcome};
 use serde_json::Map;
 
 use super::*;
-use crate::plan::{self, Plan, Rules, TurnPlan};
+use crate::{
+    home::Home,
+    plan::{self, Plan, Rules, TurnPlan},
+};
 
 /// For each kind of turn the planner opens, the turn that
 /// [`TurnPlan::turn`] works out from the log as read is the one
@@ -150,6 +153,33 @@ async fn only_a_head_move_behind_a_turn_stops_it() {
     assert!(plan::goes_on(&world.model(), &g));
 }
 
+/// A turn at its gate takes an approval only while no move of the chat's
+/// head waits behind it. Read with a move, even one written after it, the
+/// approval opens no gate: the plan refuses it, and the turn is left to
+/// stop with its call not run.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_approval_read_with_a_move_opens_no_gate() {
+    let mut world = World::new(HomeKind::Machine).await;
+    let (reader, _dir) = reader(&mut world).await;
+    let c = chat_id();
+    world.new_chat(c, "remove a file");
+    check(&world, &reader, c).await;
+    let call = world.write_node(c, call(Some(Gate::Approval)));
+
+    let approve = world.approve(c, call, true);
+    let Plan::Turn(turn) = planned(&world, &reader, c).await else {
+        panic!("Not a turn");
+    };
+    assert_eq!(turn.approval.map(|(re, _)| re), Some(approve));
+
+    world.request(Some(c), Request::SetHead { head: None });
+    let plan = planned(&world, &reader, c).await;
+    assert!(matches!(plan, Plan::Answer(_)), "{plan:?}");
+    assert_eq!(plan.requests(), [approve]);
+
+    reader.stop().await;
+}
+
 /// A second home of the account, which reads the log, and its state
 /// directory.
 async fn reader(world: &mut World) -> (Running, TempDir) {
@@ -172,6 +202,26 @@ async fn reader(world: &mut World) -> (Running, TempDir) {
     (reader, dir)
 }
 
+/// The world's home's rules, with the rest as `reader` has them.
+fn rules<'a>(world: &World, reader: &'a Home) -> Rules<'a> {
+    Rules {
+        home: world.home,
+        ..Rules::of(reader)
+    }
+}
+
+/// The next step of `chat`'s lane for the world's home, from the log as
+/// `reader` reads it.
+async fn planned(world: &World, reader: &Running, chat: ChatId) -> Plan {
+    world.read_by(reader).await;
+    let home = &reader.home;
+    let rules = rules(world, home);
+    home.log.read_moves(|model, moves| {
+        let moved = moves.get(&chat).copied();
+        plan::plan(model, &rules, chat, moved, &mut SysRng::new())
+    })
+}
+
 /// Plans `chat`'s open turn for the world's home, and checks that the turn
 /// worked out from the log as `reader` reads it equals what `reader`'s
 /// [`Home::turn`](crate::home::Home::turn) reads once the world's home
@@ -181,19 +231,12 @@ async fn check(
     reader: &Running,
     chat: ChatId,
 ) -> Vec<&'static str> {
-    world.read_by(reader).await;
-    let home = &reader.home;
-    let rules = Rules {
-        home: world.home,
-        ..Rules::of(home)
-    };
-    let plan = home.log.read_moves(|model, moves| {
-        let moved = moves.get(&chat).copied();
-        plan::plan(model, &rules, chat, moved, &mut SysRng::new())
-    });
+    let plan = planned(world, reader, chat).await;
     let Plan::Turn(plan) = plan else {
         panic!("Not a turn: {plan:?}");
     };
+    let home = &reader.home;
+    let rules = rules(world, home);
     let TurnPlan {
         opener, prepare, ..
     } = &*plan;

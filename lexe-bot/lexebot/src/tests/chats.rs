@@ -12,6 +12,7 @@ use lexe_bot_core::{
     ids::{ModelId, WriterId},
     log::{Body, HomeKind, Outcome, Request},
 };
+use tokio::sync::watch;
 
 use super::*;
 
@@ -779,27 +780,44 @@ async fn a_move_before_an_approval_cuts_the_call_off() {
     running.stop().await;
 }
 
-/// An approval written before a move of the chat's head, the home reading
-/// both at once, is taken: the call runs to its end, as one that can't be
-/// cancelled does, then the turn ends as stopped and the move goes.
+/// A call that its turn began before a move of the chat's head was written
+/// runs to its end, as one that can't be cancelled does: then the turn ends
+/// as stopped, saying nothing more, and the move goes.
 #[tokio::test(flavor = "multi_thread")]
-async fn an_approval_before_a_move_runs_the_call() {
+async fn a_call_begun_before_a_move_runs_to_its_end() {
     let mut world = World::new(HomeKind::Cloud).await;
-    let (running, _) = world.start(at_a_gate()).await;
+    let mut scripts = at_a_gate();
+    scripts.push(vec![say("Never said")]);
+    let (harness, mut ends) = Ends::new(scripts);
+    let running = world.start_with(harness).await;
+    world.prompt_saved(&running).await;
     let (c, hi, send, call) = turn_at_a_gate(&mut world).await;
-    running.stop().await;
+    let ran = |world: &World| {
+        let execs = world.computer.execs();
+        execs.iter().filter(|exec| removes(exec)).count()
+    };
 
-    let approve = world.approve(c, call, true);
+    // The approval goes in and the call runs; its result waits.
+    world.backend.hold_after(world.backend.appended() + 1);
+    world.approve(c, call, true);
+    world.backend.wait_held().await;
+    assert_eq!(ran(&world), 1);
+
+    // The move stops the turn in its third run, after the reply's and the
+    // one that reached the gate.
     let rewind = world.request(Some(c), Request::SetHead { head: hi });
-    let (running, _) = world.start(vec![vec![say("Never said")]]).await;
-    world.answered(approve).await;
+    ended(&mut ends, 3, "The turn heard the move").await;
+    world.backend.release();
     world.answered(rewind).await;
     world.path_is(c, &["user: hi", "assistant: Hi"]).await;
 
-    let execs = world.computer.execs();
-    assert_eq!(execs.iter().filter(|exec| removes(exec)).count(), 1);
-    let ran = ["allowed", "result c1: ran rm a.txt"];
-    assert_eq!(below(&world.model(), call), ran);
+    assert_eq!(ran(&world), 1);
+    let ran_call = ["allowed", "result c1: ran rm a.txt"];
+    world
+        .until("the call's result", |model| {
+            (below(model, call) == ran_call).then_some(())
+        })
+        .await;
     assert_eq!(outcome(&world, send), Some(Outcome::Stopped));
     world.assert_clean().await;
     running.stop().await;
@@ -841,48 +859,9 @@ async fn a_message_after_a_move_opens_its_own_turn() {
 /// log is slow to take a node.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stop_reaches_a_turn_waiting_for_the_log() {
-    /// Tells when a turn's run returns.
-    struct Ends(ScriptedHarness, Arc<tokio::sync::Notify>);
-
-    #[async_trait]
-    impl Harness for Ends {
-        async fn run(
-            &self,
-            turn: Turn,
-            computer: &dyn Computer,
-            out: &mut dyn TurnSink,
-            ctl: &mut TurnControl,
-        ) -> Result<TurnEnd, HarnessError> {
-            let end = self.0.run(turn, computer, out, ctl).await;
-            self.1.notify_one();
-            end
-        }
-
-        async fn compact(&self, turn: Turn) -> Result<Payload, HarnessError> {
-            self.0.compact(turn).await
-        }
-    }
-
-    #[async_trait]
-    impl Agent for Ends {
-        fn prompt(&self) -> Prompt {
-            self.0.prompt()
-        }
-
-        async fn request(
-            &self,
-            turn: &Turn,
-            computer: &dyn Computer,
-        ) -> Option<ProviderRequest> {
-            self.0.request(turn, computer).await
-        }
-    }
-
     let mut world = World::new(HomeKind::Cloud).await;
     let scripts = vec![vec![say("Partly"), say("Never")]];
-    let scripted = ScriptedHarness::new(scripts);
-    let ended = Arc::new(tokio::sync::Notify::new());
-    let harness = Arc::new(Ends(scripted, ended.clone()));
+    let (harness, mut ends) = Ends::new(scripts);
     let running = world.start_with(harness).await;
     world.prompt_saved(&running).await;
 
@@ -893,9 +872,7 @@ async fn a_stop_reaches_a_turn_waiting_for_the_log() {
     let new = world.new_chat(c, "hi");
     world.backend.wait_held().await;
     running.home.stop(c);
-    tokio::time::timeout(PATIENCE, ended.notified())
-        .await
-        .expect("The turn heard the stop");
+    ended(&mut ends, 1, "The turn heard the stop").await;
 
     world.backend.release();
     world.answered(new).await;
@@ -1178,6 +1155,58 @@ async fn send_busy(world: &mut World, chat: ChatId, text: &str) -> RecordRef {
         })
         .await;
     send
+}
+
+/// A scripted harness that counts the runs of a turn that have returned.
+struct Ends(ScriptedHarness, watch::Sender<usize>);
+
+impl Ends {
+    /// The harness of `scripts`, and its count.
+    fn new(scripts: Vec<Vec<Step>>) -> (Arc<Self>, watch::Receiver<usize>) {
+        let (ends, count) = watch::channel(0);
+        (Arc::new(Self(ScriptedHarness::new(scripts), ends)), count)
+    }
+}
+
+#[async_trait]
+impl Harness for Ends {
+    async fn run(
+        &self,
+        turn: Turn,
+        computer: &dyn Computer,
+        out: &mut dyn TurnSink,
+        ctl: &mut TurnControl,
+    ) -> Result<TurnEnd, HarnessError> {
+        let end = self.0.run(turn, computer, out, ctl).await;
+        self.1.send_modify(|ends| *ends += 1);
+        end
+    }
+
+    async fn compact(&self, turn: Turn) -> Result<Payload, HarnessError> {
+        self.0.compact(turn).await
+    }
+}
+
+#[async_trait]
+impl Agent for Ends {
+    fn prompt(&self) -> Prompt {
+        self.0.prompt()
+    }
+
+    async fn request(
+        &self,
+        turn: &Turn,
+        computer: &dyn Computer,
+    ) -> Option<ProviderRequest> {
+        self.0.request(turn, computer).await
+    }
+}
+
+/// Waits until `runs` runs of a turn have returned, by [`Ends`]'s count.
+async fn ended(ends: &mut watch::Receiver<usize>, runs: usize, what: &str) {
+    let wait = ends.wait_for(|ends| *ends >= runs);
+    let waited = tokio::time::timeout(PATIENCE, wait).await;
+    assert!(waited.is_ok_and(|ends| ends.is_ok()), "{what}");
 }
 
 /// Waits until `chat`'s turn waits at gated call `call`, and returns the
