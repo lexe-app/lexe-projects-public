@@ -49,37 +49,146 @@ async function start() {
   return { ...app, open };
 }
 
+/**
+ * The dialog that asks which file, once a menu's Export opens it: its
+ * choices' radios, and a button by its words.
+ */
+async function asked() {
+  const shown = () =>
+    document.querySelector<HTMLDialogElement>("body > dialog");
+  await until(() => expect(shown()?.open).toBe(true));
+  const dialog = shown()!;
+  const radios = [
+    ...dialog.querySelectorAll<HTMLInputElement>("input[type=radio]"),
+  ];
+  const button = (name: string) =>
+    [...dialog.querySelectorAll("button")].find((b) => words(b) === name)!;
+  return { dialog, radios, button };
+}
+
+/** The client's export, watched: what each call asked for. */
+async function watchExport() {
+  const { Client } = await import("../../wasm/lexe_bot_wasm.js");
+  return vi.spyOn(Client.prototype, "exportChat");
+}
+
 describe("exporting a chat, on the fake", () => {
-  it("saves it from the chat's menu and its row's", {
+  it("asks which file from the chat's menu and its row's", {
+    timeout: 30_000,
+  }, async () => {
+    const { open, click, flushSync } = await start();
+    const exported = await watchExport();
+
+    expect(open("Chat actions")).toEqual([
+      "New chat on this home",
+      "Export",
+      "Delete",
+    ]);
+    click("Export");
+    const { dialog, radios, button } = await asked();
+    expect(words(dialog.querySelector("h2"))).toBe("Export chat");
+    const said = (selector: string) =>
+      [...dialog.querySelectorAll(selector)].map(words);
+    expect(said("label .name")).toEqual(["Normal", "Debug"]);
+    expect(said("label .line")).toEqual([
+      "The messages, and each tool by name.",
+      "Also each tool's input and result, the model's reasoning, and its " +
+        "instructions. May hold the contents of mail and files that the " +
+        "chat read.",
+    ]);
+    // One group of radios, Normal chosen and focused.
+    expect(new Set(radios.map((r) => r.name)).size).toBe(1);
+    expect(radios.map((r) => r.checked)).toEqual([true, false]);
+    expect(document.activeElement).toBe(radios[0]);
+    expect(said("button")).toEqual(["Cancel", "Export"]);
+    button("Cancel").click();
+    flushSync();
+    expect(document.querySelector("body > dialog")).toBeNull();
+
+    expect(open(`More for ${TITLE}`)).toEqual(["Rename", "Export", "Delete"]);
+    click("Export");
+    // A click on the backdrop targets the dialog itself.
+    (await asked()).dialog.click();
+    flushSync();
+    expect(document.querySelector("body > dialog")).toBeNull();
+    expect(exported).not.toHaveBeenCalled();
+    expect(download).not.toHaveBeenCalled();
+  });
+
+  it("saves the Normal file on Export, or on Enter", {
     timeout: 30_000,
   }, async () => {
     const { open, click } = await start();
-    const items = ["New chat on this home", "Export", "Delete"];
-    expect(open("Chat actions")).toEqual(items);
+    const exported = await watchExport();
+
+    open("Chat actions");
     click("Export");
+    (await asked()).button("Export").click();
     await until(() => expect(download).toHaveBeenCalledTimes(1));
+    expect(exported).toHaveBeenCalledExactlyOnceWith(
+      expect.any(String),
+      "normal",
+    );
     const [name, text] = download.mock.calls[0];
     expect(name).toBe(`${TITLE}.md`);
     expect(text).toMatch(/^# Tidy Downloads\n\nExported from lexe\.bot\. \d/);
 
-    expect(open(`More for ${TITLE}`)).toEqual(["Rename", "Export", "Delete"]);
+    open(`More for ${TITLE}`);
     click("Export");
+    const { radios } = await asked();
+    radios[0].dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+    );
     await until(() => expect(download).toHaveBeenCalledTimes(2));
+    expect(exported).toHaveBeenLastCalledWith(
+      exported.mock.calls[0][0],
+      "normal",
+    );
     expect(download.mock.calls[1]).toEqual([name, text]);
+  });
+
+  it("saves the Debug file once Debug is chosen", {
+    timeout: 30_000,
+  }, async () => {
+    const { open, click, flushSync } = await start();
+    const exported = await watchExport();
+
+    open("Chat actions");
+    click("Export");
+    const { dialog, radios, button } = await asked();
+    dialog.querySelectorAll("label")[1].click();
+    flushSync();
+    expect(radios.map((r) => r.checked)).toEqual([false, true]);
+    button("Export").click();
+    await until(() => expect(download).toHaveBeenCalledTimes(1));
+    expect(exported).toHaveBeenCalledExactlyOnceWith(
+      expect.any(String),
+      "debug",
+    );
+    const [name, text] = download.mock.calls[0];
+    expect(name).toBe(`${TITLE} (debug).md`);
+    expect(text).toMatch(
+      /^# Tidy Downloads\n\nExported from lexe\.bot with debug details\. \d/,
+    );
+
+    // Each time, it opens on Normal.
+    open("Chat actions");
+    click("Export");
+    expect((await asked()).radios.map((r) => r.checked)).toEqual([true, false]);
   });
 
   it("says why it couldn't", { timeout: 30_000 }, async () => {
     const { open, click, shows } = await start();
-    const { Client } = await import("../../wasm/lexe_bot_wasm.js");
     const refusal: ErrorView = {
       kind: "other",
       message: "That chat doesn't exist",
     };
-    vi.spyOn(Client.prototype, "exportChat").mockImplementationOnce(() => {
+    (await watchExport()).mockImplementationOnce(() => {
       throw refusal;
     });
     open("Chat actions");
     click("Export");
+    (await asked()).button("Export").click();
     await shows("That chat doesn't exist");
     expect(download).not.toHaveBeenCalled();
   });
