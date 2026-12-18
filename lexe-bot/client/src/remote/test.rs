@@ -7673,7 +7673,8 @@ async fn saving_a_routine_wakes_its_home() {
 
 /// A run by hand asks the routine's home for it and wakes the home, as a
 /// message does; its row reads `running` until the home answers. A run of a
-/// routine that is off is refused unsent.
+/// routine that is off is refused unsent, and one that fails or stops says
+/// so.
 #[tokio::test]
 async fn running_a_routine_by_hand_wakes_its_home() {
     let (client, platform, mut watch) = signed_up().await;
@@ -7738,6 +7739,35 @@ async fn running_a_routine_by_hand_wakes_its_home() {
     };
     writer.write(&mut platform.servers(), home.into(), ack);
     watch.until("run", |w| running(w) == [false, false]).await;
+
+    let too_old = "This lexebot is too old for lexe.bot until it updates";
+    let failed = Outcome::Failed {
+        message: too_old.to_owned(),
+    };
+    for (outcome, error) in [
+        (failed, format!("Couldn't run the routine. {too_old}.")),
+        (
+            Outcome::Stopped,
+            "Couldn't run the routine. Try again.".to_owned(),
+        ),
+    ] {
+        let errors = watch.errors.len();
+        client.dispatch(Intent::RunRoutine {
+            id: on.id.to_string(),
+        });
+        let asked = |s: &Servers| writer.read(s).pending(&home).count() == 1;
+        servers_hold(&platform, "the run", asked).await;
+        let re = writer
+            .read(&platform.servers())
+            .pending(&home)
+            .next()
+            .unwrap()
+            .re;
+        let ack = Body::Ack { re, outcome };
+        writer.write(&mut platform.servers(), home.into(), ack);
+        watch.until("the error", |w| w.errors.len() > errors).await;
+        assert_eq!(watch.errors[errors].message, error);
+    }
 }
 
 /// The answer a turn waits for wakes the asleep cloud home, which takes it

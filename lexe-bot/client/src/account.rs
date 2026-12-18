@@ -1125,10 +1125,10 @@ impl AccountState {
             _ if re.writer == self.device => {
                 let error = match outcome {
                     TurnOutcome::Failed { message } =>
-                        ErrorView::new(ErrorKind::Other, message),
+                        helpers::request_failed(&request, &message),
                     TurnOutcome::NoCredit { .. } => self.no_credit(),
                     TurnOutcome::Stopped | TurnOutcome::Steps { .. } =>
-                        ErrorView::new(ErrorKind::Other, "Stopped"),
+                        helpers::request_failed(&request, "Try again."),
                     // Only a turn's, noted above.
                     TurnOutcome::NoAnswer => return,
                 };
@@ -4164,6 +4164,35 @@ mod helpers {
     use std::str::FromStr;
 
     use super::*;
+
+    /// What the user sees of this device's `request` that failed for `why`.
+    pub(super) fn request_failed(request: &Request, why: &str) -> ErrorView {
+        let what = match request {
+            Request::NewChat { .. }
+            | Request::Send { .. }
+            | Request::Edit { .. } => "Couldn't send the message",
+            Request::Regenerate { .. } =>
+                "Couldn't write a new version of the reply",
+            Request::SetHead { .. } => "Couldn't go back in the chat",
+            Request::Fork { .. } => "Couldn't start the new chat",
+            Request::Rename { .. } => "Couldn't rename the chat",
+            Request::SetModel { .. } => "Couldn't change the chat's model",
+            Request::Approve { .. } => "Couldn't send your answer",
+            Request::Routine(routine) if routine.deleted =>
+                "Couldn't delete the routine",
+            Request::Routine(_) => "Couldn't save the routine",
+            Request::RunRoutine { .. } => "Couldn't run the routine",
+            Request::Disconnect { .. } => "Couldn't disconnect the account",
+            Request::Unknown => "Couldn't finish that",
+        };
+        // A home's words may lack the full stop.
+        let stop = if why.ends_with(['.', '!', '?']) {
+            ""
+        } else {
+            "."
+        };
+        ErrorView::new(ErrorKind::Other, format!("{what}. {why}{stop}"))
+    }
 
     /// `record`, sealed with `keys`, for the outbox and the log.
     pub(super) fn seal(
