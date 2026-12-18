@@ -68,8 +68,9 @@ The keys are test keys, for these logs alone.
   run, then its chat deleted and erased with husks of list 2, which empty
   the call's preview too. Husks of the call that keep its preview, of
   list 2 and of list 1, dropped; a husk of list 1 of a call without one,
-  as an older device writes it, and a husk of list 3 with a field no
-  release knows, checked by its kind alone, each read as its record.
+  as an older device writes it, and a husk of the last list there can
+  be, 255, with a field no release knows, checked by its kind alone, each
+  read as its record.
 - `reads`: how far the user saw each chat, from two devices: the largest
   number a chat's reads name, a lower one written late changing nothing,
   and the first read's number, where reads start. A read of a number not

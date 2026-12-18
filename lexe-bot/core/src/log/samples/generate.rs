@@ -2529,7 +2529,10 @@ fn previews() -> Log {
          writes one, holds: it reads as the record it stands for, a node \
          of the deleted chat, rejected as that is.",
     );
-    let body = husk(3, log.next_seq(), blank);
+    // Of the last list there can be, so that it stays a later one to every
+    // release: a reader that knows a husk's list takes no field it doesn't
+    // know in it.
+    let body = husk(u8::MAX, log.next_seq(), blank);
     log.append(
         cloud_home().into(),
         d1(),
