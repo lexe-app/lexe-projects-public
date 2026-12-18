@@ -5,7 +5,7 @@ import { parentPath, writtenFile } from "../files/files";
 import type { Answer } from "../lib/blocks";
 import { now } from "../lib/clock.svelte";
 import { plural, waited, when } from "../lib/format";
-import { filesPath, followLink } from "../lib/router.svelte";
+import { chatPath, filesPath, followLink } from "../lib/router.svelte";
 import { views } from "../lib/views.svelte";
 import { ABOUT_TITLE } from "../settings/about";
 import { memoryBlock } from "../settings/memory";
@@ -311,7 +311,12 @@ async function showAbout(e: MouseEvent) {
     <div class="files"><MessageFiles {files} align="start" /></div>
   {/if}
   {#if written}
-    <a class="open" href={written} onclick={(e) => followLink(e, written)}>
+    <!-- Files offers the way back to this call. -->
+    <a
+      class="open"
+      href={written}
+      onclick={(e) => followLink(e, written, chatPath(chat, key))}
+    >
       <Icon name="folder" size={14} /> Open in Files
     </a>
   {/if}

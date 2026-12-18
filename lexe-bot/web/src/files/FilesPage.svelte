@@ -17,6 +17,7 @@ import {
   followLink,
   navigate,
   type Route,
+  router,
   trashPath,
 } from "../lib/router.svelte";
 import { connected, dispatch, views } from "../lib/views.svelte";
@@ -701,6 +702,7 @@ it. -->
       {:else if filePath !== null}
         {@const newer = home.files.file?.newer}
         {@const back = filesPath(home.id, shownPath, null, route.pageNumber)}
+        {@const chat = router.back}
         {#if newer === "changed"}
           <div class="callout" role="status">
             <Icon name="refresh" size={16} />
@@ -721,9 +723,17 @@ it. -->
           file={home.files.file}
           onretry={reread}
         />
-        <a class="back" href={back} onclick={(e) => go(e, back)}>
-          <Icon name="chevron-left" size={16} /> Back to {parts.at(-1)?.label}
-        </a>
+        <!-- A file opened from a chat leads back to it, as well as up. -->
+        <div class="ways-back">
+          {#if chat}
+            <a class="back" href={chat} onclick={(e) => followLink(e, chat)}>
+              <Icon name="chevron-left" size={16} /> Back to chat
+            </a>
+          {/if}
+          <a class="back" href={back} onclick={(e) => go(e, back)}>
+            <Icon name="chevron-left" size={16} /> Back to {parts.at(-1)?.label}
+          </a>
+        </div>
       {:else if folder?.state.kind === "failed"}
         <div class="callout bad">
           <Icon name="alert" size={16} />
@@ -1214,6 +1224,13 @@ it. -->
 
   .pair {
     max-width: 24rem;
+  }
+
+  /* Side by side, each whole on a line of its own where they don't fit. */
+  .ways-back {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2) var(--space-6);
   }
 
   .back {

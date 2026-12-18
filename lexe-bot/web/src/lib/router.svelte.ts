@@ -1,6 +1,6 @@
 /**
- * A minimal History API router: the current path, query and fragment, routes
- * and `navigate`.
+ * A minimal History API router: the current path, query and fragment, where
+ * the current entry was opened from, routes and `navigate`.
  */
 
 export type Route =
@@ -146,31 +146,53 @@ export function trashPath(
   return `${folder}${folder.includes("?") ? "&" : "?"}trash`;
 }
 
+/**
+ * The in-app path that an entry's state, `{ back }`, says it was opened
+ * from; null for any other state, or for a path that leads off the app.
+ */
+function backOf(state: unknown): string | null {
+  const back =
+    typeof state === "object" && state !== null && "back" in state
+      ? state.back
+      : null;
+  // A second `/` or `\` leads off the app: browsers read the two alike.
+  return typeof back === "string" && /^\/(?![/\\])/.test(back) ? back : null;
+}
+
 export const router = $state({
   path: location.pathname,
   search: location.search,
   hash: location.hash,
+  /** The in-app path the current entry was opened from, if it says. */
+  back: backOf(history.state),
 });
 
 function follow() {
   router.path = location.pathname;
   router.search = location.search;
   router.hash = location.hash;
+  router.back = backOf(history.state);
 }
 
 window.addEventListener("popstate", follow);
 
 /**
  * Goes to `path`, with any query and fragment, without a page load: a new
- * history entry, or in place of the current one if `replace`, or if `path`
- * is already current but for its fragment.
+ * history entry, opened from the in-app path `back` if given; or in place of
+ * the current one if `replace`; or, if `path` is already current but for its
+ * fragment, the current one still, which keeps where it was opened from.
  */
-export function navigate(path: string, { replace = false } = {}): void {
+export function navigate(
+  path: string,
+  { replace = false, back }: { replace?: boolean; back?: string } = {},
+): void {
   const [where] = path.split("#");
-  if (replace || where === location.pathname + location.search) {
+  if (where === location.pathname + location.search) {
+    history.replaceState(history.state, "", path);
+  } else if (replace) {
     history.replaceState(null, "", path);
   } else {
-    history.pushState(null, "", path);
+    history.pushState(back ? { back } : null, "", path);
   }
   follow();
 }
@@ -192,14 +214,19 @@ export function takeFragment(): string {
 }
 
 /**
- * Follows an in-app link without a page load, unless a modifier key asks for
- * a new tab. Returns whether it did.
+ * Follows an in-app link without a page load, as opened from the in-app path
+ * `back` if given, unless a modifier key asks for a new tab. Returns whether
+ * it did.
  */
-export function followLink(e: MouseEvent, path: string): boolean {
+export function followLink(
+  e: MouseEvent,
+  path: string,
+  back?: string,
+): boolean {
   if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) {
     return false;
   }
   e.preventDefault();
-  navigate(path);
+  navigate(path, { back });
   return true;
 }

@@ -27,13 +27,16 @@ afterEach(() => {
   unmountPage = unmountToaster = () => {};
   document.body.replaceChildren();
   vi.restoreAllMocks();
+  // The next test's entry says nothing of where it was opened from.
+  history.replaceState(null, "");
 });
 
 /**
  * The fake in `scenario`, and its Files page, as `show` mounts it for a
  * folder, a file in it, and a home, or where new chats go, or for the
  * home's Trash in the folder's place; or as `open` mounts it at an address,
- * which it follows as the app does; with the app's toaster.
+ * as opened from the in-app path `back` if given, which it follows as the
+ * app does; with the app's toaster.
  */
 async function start(scenario: FakeScenario) {
   vi.resetModules();
@@ -69,12 +72,15 @@ async function start(scenario: FakeScenario) {
     unmountPage = () => unmount(shown);
     flushSync();
   };
-  const open = (to: string) => {
+  const open = (to: string, back?: string) => {
     unmountPage();
     // Back at this origin, from wherever an earlier test's download left
     // the window.
     (window as unknown as HappyDom).happyDOM.setURL(ORIGIN);
     navigate(to, { replace: true });
+    // The entry as a link from `back` leaves it, read as a move to it is.
+    history.replaceState(back ? { back } : null, "");
+    window.dispatchEvent(new PopStateEvent("popstate"));
     const props = {
       get route() {
         const route = parseRoute(router.path, router.search);
@@ -379,6 +385,41 @@ describe("the Files page, on the fake", () => {
     expect(words(document.activeElement!)).toBe("brief.md");
     scroll(0);
     await until(() => expect(bar.classList).not.toContain("scrolled"));
+  });
+
+  it("offers the way back to the chat a file was opened from", {
+    timeout: 30_000,
+  }, async () => {
+    const page = await start(awake);
+    const home = page.views.homes.find((h) => h.selected)!.id;
+    const brief = `/files/${home}?path=companies/acme&file=companies/acme/brief.md`;
+    const chat = "/chat/ab12#cd34";
+    page.open(brief, chat);
+    await until(() => expect(page.control("Download")).toBeTruthy());
+    expect(page.all(".back")).toEqual(["Back to chat", "Back to acme"]);
+    expect(page.control("Back to chat")?.getAttribute("href")).toBe(chat);
+
+    // Opened otherwise, the file offers the way up alone.
+    page.open(brief);
+    await until(() => expect(page.control("Download")).toBeTruthy());
+    expect(page.all(".back")).toEqual(["Back to acme"]);
+  });
+
+  it("leaves the way back to the chat behind once the file is closed", {
+    timeout: 30_000,
+  }, async () => {
+    const page = await start(awake);
+    const home = page.views.homes.find((h) => h.selected)!.id;
+    const brief = `/files/${home}?path=companies/acme&file=companies/acme/brief.md`;
+    page.open(brief, "/chat/ab12#cd34");
+    await until(() => expect(page.control("Back to chat")).toBeDefined());
+
+    page.click("Back to acme");
+    await until(() => expect(page.all(".entries li")).toHaveLength(4));
+    const row = page.all(".entries a").find((e) => e?.startsWith("brief.md"));
+    page.click(row!);
+    await until(() => expect(page.control("Download")).toBeTruthy());
+    expect(page.all(".back")).toEqual(["Back to acme"]);
   });
 
   it("links a home not there to where new chats go", {

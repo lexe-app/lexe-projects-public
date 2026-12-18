@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   chatPath,
   filesPath,
@@ -225,5 +225,67 @@ describe("takeFragment", () => {
     expect(router.hash).toBe("");
     expect(location.pathname + location.hash).toBe("/chat/ab");
     expect(takeFragment()).toBe("");
+  });
+});
+
+describe("where an entry was opened from", () => {
+  // An entry that says nothing of where it was opened from.
+  beforeEach(() => {
+    history.replaceState(null, "", "/");
+    navigate("/", { replace: true });
+  });
+
+  const chat = chatPath("ab", "cd");
+  const file = filesPath("ef", "notes", "notes/a.md");
+
+  it("reads it from an entry pushed with it, and none from one without", () => {
+    navigate(file, { back: chat });
+    expect(router.back).toBe(chat);
+    navigate(filesPath("ef", "notes", "notes/b.md"));
+    expect(router.back).toBeNull();
+  });
+
+  it("keeps it as the entry's fragment changes, not as a page replaces it", () => {
+    navigate(file, { back: chat });
+    navigate(`${file}#top`);
+    expect(router.back).toBe(chat);
+    navigate(file, { replace: true });
+    expect(router.back).toBe(chat);
+    navigate("/sign-in", { replace: true });
+    expect(router.back).toBeNull();
+  });
+
+  it("reads none from a state that isn't an in-app path", () => {
+    const states = [
+      5,
+      chat,
+      { back: 5 },
+      { back: "chat/ab" },
+      { back: "//evil.example" },
+      { back: "/\\evil.example" },
+      { back: "https://evil.example/" },
+    ];
+    for (const state of states) {
+      // What a move through history does: the entry, then `popstate`.
+      history.replaceState(state, "", file);
+      window.dispatchEvent(new PopStateEvent("popstate"));
+      expect(router.back).toBeNull();
+    }
+  });
+
+  it("reads it again on a move back through history to the entry", () => {
+    navigate(file, { back: chat });
+    navigate("/settings");
+    expect(router.back).toBeNull();
+    history.back();
+    expect(router.path).toBe("/files/ef");
+    expect(router.back).toBe(chat);
+  });
+
+  it("reads it on a page load, as a reload keeps it", async () => {
+    history.replaceState({ back: chat }, "", file);
+    vi.resetModules();
+    const { router } = await import("./router.svelte");
+    expect(router.back).toBe(chat);
   });
 });
