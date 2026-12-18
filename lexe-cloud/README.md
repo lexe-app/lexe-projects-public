@@ -248,7 +248,9 @@ done | sha256sum -c
 
 `source_tree` is the git tree id of the source the server was built from.
 `Same source` says you hold it, and each file the server sends as built
-prints `OK`. The server sends `landing.html` at `/`.
+prints `OK`. If `Same source` doesn't print, stop there: an older server
+names no tree, and one built from unpublished source names a tree no
+commit here has. The server sends `landing.html` at `/`.
 `lexe-cloud-frontend` is staging's site. This checks what the server
 sends now; the `lexe-cloud` CLI makes a page's checks from a binary you
 build yourself.
