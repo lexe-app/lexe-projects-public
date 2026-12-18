@@ -101,6 +101,13 @@ import 'package:lexe_bot/widget/markdown.dart'
 import 'package:lexe_bot/widget/message_cap.dart' show OverCapPaste, maxMessage;
 import 'package:lexe_bot/widget/pictures.dart' show LoadPicture, PicturesCard;
 
+/// What a message waiting to be sent shows under it: what it waits for, and
+/// whether something runs to send it.
+typedef SendWait = ({String label, bool busy});
+
+/// A message on its way.
+const SendWait onItsWay = (label: "Sending", busy: true);
+
 /// What a block's actions need from the chat around it.
 class BlockActions {
   const BlockActions({
@@ -114,6 +121,7 @@ class BlockActions {
     required this.modelName,
     required this.chat,
     required this.run,
+    this.sending = onItsWay,
     required this.onEdit,
     required this.onCredits,
     required this.onMemory,
@@ -155,6 +163,9 @@ class BlockActions {
 
   /// Whether the open chat's turn runs.
   bool get running => this.run != rs.RunView.idle;
+
+  /// What a message waiting to be sent shows under it, if anything.
+  final SendWait? sending;
 
   /// Starts editing the user message whose block has the key, or stops on
   /// null.
@@ -301,7 +312,7 @@ class BlockView extends StatelessWidget {
     PendingSendBlockContent(:final text, :final attachments) => _PendingSend(
       text: text,
       files: attachments,
-      held: this.actions.run == rs.RunView.halted,
+      wait: this.actions.sending,
     ),
     final AssistantBlockContent reply => AssistantMessage(
       blockKey: block.key,
@@ -1109,15 +1120,14 @@ class _PendingSend extends StatelessWidget {
   const _PendingSend({
     required this.text,
     required this.files,
-    required this.held,
+    required this.wait,
   });
 
   final String text;
   final List<AttachmentView> files;
 
-  /// Held by a halted home, which the header and the notice say, so it
-  /// isn't labelled as sending.
-  final bool held;
+  /// What it waits for, if anything.
+  final SendWait? wait;
 
   @override
   Widget build(BuildContext context) {
@@ -1132,15 +1142,17 @@ class _PendingSend extends StatelessWidget {
             bubble: this.text.isEmpty ? null : _FoldedBubble(text: this.text),
           ),
         ),
-        if (!this.held) ...[
+        if (this.wait case final wait?) ...[
           const SizedBox(height: Space.s100),
           Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(LxIcons.pending, size: 14, color: p.fgTertiary),
-              const SizedBox(width: Space.s100),
+              if (wait.busy) ...[
+                Icon(LxIcons.pending, size: 14, color: p.fgTertiary),
+                const SizedBox(width: Space.s100),
+              ],
               Text(
-                "Sending",
+                wait.label,
                 style: Fonts.fontUI.copyWith(
                   color: p.fgTertiary,
                   fontSize: Fonts.size100,

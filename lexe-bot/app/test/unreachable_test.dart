@@ -23,6 +23,7 @@ import 'package:flutter/material.dart' hide Intent;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/app.dart' show LexeBotApp;
 import 'package:lexe_bot/route/chat.dart' show ChatHeader, ChatPane;
+import 'package:lexe_bot/style.dart' show LxIcons;
 import 'package:lexe_bot/widget/composer.dart' show Composer;
 import 'package:lexe_bot/widget/homes.dart'
     show HomeDot, HomeTile, UnreachableNotice, homeStatus, unreachableWords;
@@ -222,8 +223,14 @@ void main() {
       }
       expect(inPane(find.textContaining("Couldn't wake")), findsNothing);
       expect(inPane(find.text("Try again")), findsNothing);
+      // Its message waits for the home, with nothing running to send it.
+      if (pending) {
+        expect(inPane(find.text("Waiting for Cloud")), findsOne);
+        expect(inPane(find.byIcon(LxIcons.pending)), findsNothing);
+      }
 
-      // Once it is reached, the chat waits as before.
+      // Once it is reached, the chat waits as before, and the message is
+      // on its way.
       t.apply(
         HomesUpdate(
           homes: cloudIn(const OnlineHomeState(computer: ComputerView.ready)),
@@ -231,6 +238,10 @@ void main() {
       );
       await tester.pump();
       expect(notice, findsNothing);
+      if (pending) {
+        expect(inPane(find.text("Sending")), findsOne);
+        expect(inPane(find.byIcon(LxIcons.pending)), findsOne);
+      }
     });
   }
 

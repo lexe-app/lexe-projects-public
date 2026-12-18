@@ -12,6 +12,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         OfflineHomeState,
         OnlineHomeState,
         OpenChatIntent,
+        RefusedSyncState,
         RunView,
         UnreachableHomeState,
         WakeIntent,
@@ -19,7 +20,13 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         WakingHomeState;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/route/chat.dart'
-    show canStop, creditWait, runStatus, unreachableWait, waitSince;
+    show
+        canStop,
+        creditWait,
+        runStatus,
+        sendWait,
+        unreachableWait,
+        waitSince;
 import 'package:lexe_bot/widget/chats.dart' show ChatMarker;
 
 import 'fake.dart';
@@ -137,6 +144,48 @@ void main() {
     );
     final connecting = cloudIn(const ConnectingHomeState()).first;
     expect(runStatus(queued, connecting), "Waiting for Cloud");
+  });
+
+  test("a message waiting to be sent says what it waits for, with a "
+      "spinner only while something runs, in the web's words", () {
+    const chat = ChatView(
+      id: "a",
+      home: "cloud",
+      title: "Notes",
+      run: RunView.idle,
+      modelQuiet: false,
+      pending: true,
+      held: false,
+      browser: false,
+    );
+    const error = ErrorView(kind: ErrorKind.other, message: "No");
+    (String, bool)? said(HomeState state, {bool refused = false}) {
+      final wait = sendWait(
+        chat,
+        cloudIn(state).first,
+        null,
+        refused ? const RefusedSyncState(error: error) : null,
+      );
+      return wait == null ? null : (wait.label, wait.busy);
+    }
+
+    const ready = OnlineHomeState(computer: ComputerView.ready);
+    expect(said(ready), ("Sending", true));
+    expect(said(const ConnectingHomeState()), ("Sending", true));
+    expect(said(const WakingHomeState(step: WakeStep.placing)), (
+      "Waiting for Cloud to wake",
+      true,
+    ));
+    expect(said(const FailedHomeState(error: error)), (
+      "Waiting for Cloud",
+      false,
+    ));
+    expect(said(const UnreachableHomeState(error: error)), (
+      "Waiting for Cloud",
+      false,
+    ));
+    expect(said(const OfflineHomeState()), ("Waiting for Cloud", false));
+    expect(said(ready, refused: true), ("Not sent", false));
   });
 
   test("the header says what the web's status says, in its words", () {

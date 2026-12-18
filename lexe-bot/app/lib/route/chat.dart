@@ -14,6 +14,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         HaltedHomeState,
         HomeKind,
         HomeView,
+        NextComputer,
         NoComputerHomeState,
         OfflineHomeState,
         OfflineSyncState,
@@ -38,7 +39,7 @@ import 'package:lexe_bot/style.dart'
 import 'package:lexe_bot/widget/block_list.dart'
     show BlockListView, BlockListViewState;
 import 'package:lexe_bot/widget/blocks.dart'
-    show BlockActions, CreditCallout, ErrorCallout;
+    show BlockActions, CreditCallout, ErrorCallout, SendWait, onItsWay;
 import 'package:lexe_bot/widget/chats.dart' show deleteChat, renameChat;
 import 'package:lexe_bot/widget/components.dart'
     show LxLogo, ReadableWidth, Spinner, Waited, announce, isDesktop;
@@ -179,56 +180,70 @@ class _ChatPaneState extends State<ChatPane> {
             Expanded(
               child: chat == null
                   ? NewChatWelcome(store: store)
-                  : BlockListView(
-                      key: this.list,
-                      blocks: store.blocks,
-                      editing: this.editing,
-                      jump: store.jump,
-                      head: _VerifiedHead(store: store, home: chat.home),
-                      actions: BlockActions(
-                        dispatch: store.dispatch,
-                        send: (text) {
-                          store.dispatch(
-                            rs.SendIntent(chat: chat.id, text: text),
-                          );
-                          this.list.currentState?.toBottom();
-                        },
-                        picture: store.picture,
-                        report: store.reportReply,
+                  // A message waiting to be sent says what it waits for.
+                  : ListenableBuilder(
+                      listenable: Listenable.merge([
+                        store.homes,
+                        store.credits,
+                        store.session,
+                      ]),
+                      builder: (context, _) => BlockListView(
+                        key: this.list,
                         blocks: store.blocks,
-                        models: store.models,
-                        homes: store.homes,
-                        modelName: store.modelName,
-                        chat: chat.id,
-                        run: chat.run,
-                        onEdit: this.onEdit,
-                        onCredits: () => openCredits(context, store),
-                        onMemory: () => openSettings(
-                          context,
-                          store,
-                          onChat: (chat) =>
-                              store.dispatch(rs.OpenChatIntent(chat: chat)),
-                          memoryOf: chat.home,
-                        ),
-                        onAbout: () => openSettings(
-                          context,
-                          store,
-                          onChat: (chat) =>
-                              store.dispatch(rs.OpenChatIntent(chat: chat)),
-                          about: true,
-                        ),
-                        onFile: (path) => openFilesPage(
-                          context,
-                          store,
-                          home: chat.home,
-                          file: path,
-                        ),
-                        onBrowser: ({required control}) => openLiveView(
-                          context,
-                          store,
+                        editing: this.editing,
+                        jump: store.jump,
+                        head: _VerifiedHead(store: store, home: chat.home),
+                        actions: BlockActions(
+                          dispatch: store.dispatch,
+                          send: (text) {
+                            store.dispatch(
+                              rs.SendIntent(chat: chat.id, text: text),
+                            );
+                            this.list.currentState?.toBottom();
+                          },
+                          picture: store.picture,
+                          report: store.reportReply,
+                          blocks: store.blocks,
+                          models: store.models,
+                          homes: store.homes,
+                          modelName: store.modelName,
                           chat: chat.id,
-                          home: chat.home,
-                          control: control,
+                          run: chat.run,
+                          sending: sendWait(
+                            chat,
+                            store.home(chat.home),
+                            store.readCredit,
+                            syncOf(store.session.value)?.state,
+                          ),
+                          onEdit: this.onEdit,
+                          onCredits: () => openCredits(context, store),
+                          onMemory: () => openSettings(
+                            context,
+                            store,
+                            onChat: (chat) =>
+                                store.dispatch(rs.OpenChatIntent(chat: chat)),
+                            memoryOf: chat.home,
+                          ),
+                          onAbout: () => openSettings(
+                            context,
+                            store,
+                            onChat: (chat) =>
+                                store.dispatch(rs.OpenChatIntent(chat: chat)),
+                            about: true,
+                          ),
+                          onFile: (path) => openFilesPage(
+                            context,
+                            store,
+                            home: chat.home,
+                            file: path,
+                          ),
+                          onBrowser: ({required control}) => openLiveView(
+                            context,
+                            store,
+                            chat: chat.id,
+                            home: chat.home,
+                            control: control,
+                          ),
                         ),
                       ),
                     ),
@@ -458,6 +473,38 @@ String? unreachableWait(ChatView chat, HomeView? home) => switch (chat.run) {
     RefusedSyncState() => (label: "Not sent", stuck: true),
     _ => null,
   };
+}
+
+/// What a message of `chat` waiting to be sent shows under it, in the web's
+/// words, by what holds it:
+/// - its halted home: nothing, as the home's notice says why;
+/// - this device's `sync` refused: that it isn't sent;
+/// - `home` waking: the wake;
+/// - nothing running that would reach `home`: the home.
+SendWait? sendWait(
+  ChatView chat,
+  HomeView? home,
+  CreditsView? credits,
+  SyncState? sync,
+) {
+  if (chat.run == RunView.halted) return null;
+  if (sync is RefusedSyncState) return (label: "Not sent", busy: false);
+  if (home == null) return onItsWay;
+  if (home.state is WakingHomeState) {
+    return (label: "Waiting for ${home.name} to wake", busy: true);
+  }
+  final held =
+      creditWait(chat, home, credits) != null ||
+      switch (home.state) {
+        FailedHomeState() ||
+        UnreachableHomeState() ||
+        OfflineHomeState() ||
+        UnpairedHomeState() ||
+        NoComputerHomeState(next: NextComputer.withPlan) => true,
+        _ => false,
+      };
+  if (!held) return onItsWay;
+  return (label: "Waiting for ${waitedFor(home)}", busy: false);
 }
 
 /// What the agent is doing, for the header, in the web's words for it. A run
