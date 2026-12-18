@@ -1078,8 +1078,15 @@ final class EndedFlow extends FlowPanel {
 
 /// The flow's panel, or null once connected, as the wallet then shows.
 FlowPanel? flowPanel(ConnectView connect, OfferView offer) {
-  EndedFlow ended(List<String> lines) =>
-      EndedFlow(lines, _connectAgain(connect.by));
+  // The next step goes last, and only where the flow can start again.
+  EndedFlow ended(List<String> lines, [String? next]) {
+    final again = _connectAgain(connect.by);
+    return EndedFlow([
+      ...lines,
+      if (again != null && next != null) next,
+    ], again);
+  }
+
   return switch (connect.state) {
     StartingConnectState() => const BusyFlow("Starting…"),
     CompletingConnectState() => const BusyFlow("Finishing the connection…"),
@@ -1092,10 +1099,10 @@ FlowPanel? flowPanel(ConnectView connect, OfferView offer) {
     ConnectedConnectState() => null,
     RejectedConnectState(:final why) => ended([
       why ?? "Couldn't connect the wallet.",
-    ]),
+    ], "Try again, or choose another wallet."),
     ExpiredConnectState() => ended([
       "The request timed out before it was approved.",
-    ]),
+    ], "Try again, and approve the connection in your wallet."),
     FailedConnectState(:final error) => ended([error.message]),
   };
 }

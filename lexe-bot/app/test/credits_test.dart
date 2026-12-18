@@ -2126,24 +2126,28 @@ void main() {
       }
     });
 
-    test("says why it ended, and tries the same flow again", () {
+    test("says why it ended and what to do next, and tries again", () {
       const zeus = NwcConnectBy(wallet: NwcWallet.zeus);
-      // The wallet's words, or the server's, alone.
+      const another = "Try again, or choose another wallet.";
+      // The wallet's words, or the server's, then the next step.
       expect(
         said(panelOf(zeus, const RejectedConnectState(why: "Budget too high"))),
         [
           "ended",
-          ["Budget too high"],
+          ["Budget too high", another],
           const AgainFlow(NwcConnectHow(wallet: NwcWallet.zeus)),
         ],
       );
       final silent = panelOf(zeus, const RejectedConnectState()) as EndedFlow;
-      expect(silent.lines, ["Couldn't connect the wallet."]);
+      expect(silent.lines, ["Couldn't connect the wallet.", another]);
       expect(
         said(panelOf(const LexeConnectBy(), const ExpiredConnectState())),
         [
           "ended",
-          ["The request timed out before it was approved."],
+          [
+            "The request timed out before it was approved.",
+            "Try again, and approve the connection in your wallet.",
+          ],
           const AgainFlow(LexeConnectHow()),
         ],
       );
@@ -2160,6 +2164,11 @@ void main() {
       // Another page's flow, whose wallet this one doesn't know, just closes.
       final unknown = panelOf(const NwcConnectBy(), failed) as EndedFlow;
       expect(unknown.again, isNull);
+      // With no way to start it again, no next step.
+      final refused =
+          panelOf(const NwcConnectBy(), const RejectedConnectState())
+              as EndedFlow;
+      expect(refused.lines, ["Couldn't connect the wallet."]);
     });
   });
 
@@ -2975,7 +2984,7 @@ void main() {
         creditsOf(store).offer,
       );
       final ended = panel as EndedFlow;
-      expect(ended.lines, [isNotEmpty]);
+      expect(ended.lines, [isNotEmpty, "Try again, or choose another wallet."]);
       expect(ended.again, const AgainFlow(LexeConnectHow()));
 
       final expires = await start("connect_expires");
@@ -2987,7 +2996,10 @@ void main() {
         said(flowPanel(creditsOf(expires).connect!, creditsOf(expires).offer)),
         [
           "ended",
-          ["The request timed out before it was approved."],
+          [
+            "The request timed out before it was approved.",
+            "Try again, and approve the connection in your wallet.",
+          ],
           const AgainFlow(LexeConnectHow()),
         ],
       );
