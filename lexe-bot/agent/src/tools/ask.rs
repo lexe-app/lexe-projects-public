@@ -80,15 +80,22 @@ impl Tool for AskTool {
             "properties": {
                 "question": {
                     "type": "string",
+                    "maxLength": Question::MAX_QUESTION_CHARS,
                     "description": "The question, as plain text of at most \
                                     300 characters.",
                 },
                 "options": {
                     "type": "array",
-                    "items": { "type": "string" },
-                    "description": "2 to 6 answers, each as plain text of at \
-                                    most 80 characters, in the words the \
-                                    user would say it in. For a choice, each \
+                    "items": {
+                        "type": "string",
+                        "maxLength": Question::MAX_OPTION_CHARS,
+                    },
+                    "minItems": Question::MIN_OPTIONS,
+                    "maxItems": Question::MAX_OPTIONS,
+                    "description": "2 to 6 answers, such as [\"Small\", \
+                                    \"Large\"], each as plain text of at most \
+                                    80 characters, in the words the user \
+                                    would say it in. For a choice, each \
                                     answer names one option.",
                 },
             },
