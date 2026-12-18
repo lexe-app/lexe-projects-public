@@ -24,7 +24,10 @@
 //! An open view must not keep its computer awake for ever, so it pauses
 //! once its chat has run nothing, and the person has done nothing in it,
 //! for [`PAUSE_AFTER`]: it asks nothing more until [`LiveView::go_on`]. A
-//! hidden view asks nothing either, and gives back control.
+//! hidden view asks nothing either, but keeps control, so that a person
+//! who looks up a password elsewhere comes back to it. The home ends
+//! control by itself once their input stops for a while, and the view,
+//! shown again, says who holds it as the home's next answer does.
 //!
 //! No frame or event outlives its use: none is kept, stored, logged or
 //! shown in a `Debug` output.
@@ -435,28 +438,22 @@ impl LiveView {
     }
 
     /// The UI is hidden, as a tab in the background or an app not in
-    /// front, or shown again. A hidden view asks nothing and gives back
+    /// front, or shown again. A hidden view asks nothing, but keeps
     /// control; shown again, it wakes its home if it sleeps.
     pub fn set_hidden(&self, hidden: bool) {
         let view = &*self.0;
         let now = view.now();
-        let give_back = {
+        {
             let mut shared = view.lock();
             if shared.hidden == hidden {
                 return;
             }
             shared.hidden = hidden;
             shared.active_at_ms = now;
-            hidden && shared.let_go()
-        };
-        if hidden {
-            view.unask();
         }
-        if give_back {
-            view.send_give_back();
-        }
-        if !hidden {
-            view.wake();
+        match hidden {
+            true => view.unask(),
+            false => view.wake(),
         }
         view.kick();
     }

@@ -1,9 +1,9 @@
 //! A cloud home's live view: it asks for each frame in the home's session,
 //! once open, and shows those that pass the pictures' check, until the home
 //! closes it or never answers. It pauses once nothing happens in it, and
-//! asks nothing while hidden. Control moves as the home answers the view's
-//! own take, and the person's input goes in batches, only while the view
-//! holds control.
+//! asks nothing while hidden, but keeps control. Control moves as the home
+//! answers the view's own take, and the person's input goes in batches,
+//! only while the view holds control.
 
 use std::pin::pin;
 
@@ -57,6 +57,14 @@ fn shown(control: LiveControl) -> LiveViewState {
         control,
         waiting: false,
     }
+}
+
+/// Asserts that `event` is a frame whose tab shows `control`.
+fn shows(event: LiveViewEvent, control: LiveControl) {
+    let LiveViewEvent::Frame { view, .. } = event else {
+        panic!("A frame: {event:?}");
+    };
+    assert_eq!(view, shown(control));
 }
 
 /// A view of a new chat's tab on the cloud home, online; what the home's
@@ -420,8 +428,8 @@ async fn pauses_until_it_goes_on() {
     home.abort();
 }
 
-/// A hidden view stops asking at once, and gives back control; shown
-/// again, it asks again.
+/// A hidden view stops asking at once, but keeps control; shown again, it
+/// asks again.
 #[tokio::test]
 async fn asks_nothing_while_hidden() {
     let o = Opened::new().await;
@@ -431,14 +439,44 @@ async fn asks_nothing_while_hidden() {
     o.asked(1).await;
 
     o.view.set_hidden(true);
-    poll_until("control given back", async || o.controls().len() == 2).await;
-    assert!(!o.controls()[1].1);
     o.quiet().await;
+    assert_eq!(o.controls().len(), 1);
 
     let asked = o.asks().len();
     o.view.set_hidden(false);
     o.asked(asked + 1).await;
     watching.abort();
+}
+
+/// Shown again, a view that kept control while hidden says who holds it as
+/// the home's next answer does: still this device, whose input goes, or
+/// nobody, as the home ended control meanwhile, and then no input goes.
+#[tokio::test]
+async fn shown_again_it_says_who_holds_control() {
+    let o = Opened::new().await;
+    o.run(RunState::Thinking);
+    let mine = |seq| frame(seq, jpeg(640), 1280, BrowserControlState::Mine);
+    let none = |seq| frame(seq, jpeg(640), 1280, BrowserControlState::None);
+    let down = pointer(LivePointerAct::Down, 1, 1);
+    assert_eq!(o.control(true, BrowserControlOutcome::Done).await, Ok(()));
+    let event = o.next_while(async {}).await;
+    assert!(matches!(event, LiveViewEvent::State { .. }), "{event:?}");
+    shows(o.next_while(o.answer(1, mine(1))).await, LiveControl::Mine);
+
+    o.view.set_hidden(true);
+    o.quiet().await;
+    o.view.set_hidden(false);
+    shows(o.next_while(o.answer(2, mine(2))).await, LiveControl::Mine);
+    o.view.input(vec![down.0.clone()]);
+    poll_until("the input", async || o.inputs().len() == 1).await;
+
+    o.view.set_hidden(true);
+    o.view.set_hidden(false);
+    shows(o.next_while(o.answer(3, none(3))).await, LiveControl::None);
+    o.view.input(vec![down.0]);
+    o.quiet().await;
+    assert_eq!(o.inputs(), [vec![down.1]]);
+    assert_eq!(o.controls().len(), 1);
 }
 
 /// Hidden, a view forgets its ask in flight at once, so the frame that
@@ -468,12 +506,6 @@ async fn holds_control_only_by_its_own_take() {
     let o = Opened::new().await;
     o.run(RunState::Thinking);
     let mine = |seq| frame(seq, jpeg(640), 1280, BrowserControlState::Mine);
-    let shows = |event: LiveViewEvent, control| {
-        let LiveViewEvent::Frame { view, .. } = event else {
-            panic!("A frame: {event:?}");
-        };
-        assert_eq!(view, shown(control));
-    };
     let down = pointer(LivePointerAct::Down, 1, 1);
 
     shows(o.next_while(o.answer(1, mine(1))).await, LiveControl::None);
