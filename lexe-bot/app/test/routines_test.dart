@@ -836,7 +836,7 @@ void main() {
       return t;
     }
 
-    const allowed = "May go ahead without asking";
+    const allowed = "Skip approvals for this routine";
 
     bool switchedOn(WidgetTester tester) =>
         tester.widget<SwitchListTile>(find.byType(SwitchListTile)).value;

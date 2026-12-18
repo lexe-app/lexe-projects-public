@@ -470,7 +470,7 @@ describe("letting a routine go ahead without asking", () => {
   /** The form's checkbox for it, and the words that describe the box. */
   function goAheadBox(target: HTMLElement) {
     const box = [...target.querySelectorAll("label")]
-      .find((l) => l.textContent?.trim() === "May go ahead without asking")!
+      .find((l) => l.textContent?.trim() === "Skip approvals for this routine")!
       .querySelector("input")!;
     const hint = box.getAttribute("aria-describedby")!;
     const words = document.getElementById(hint)!.textContent;
@@ -481,8 +481,9 @@ describe("letting a routine go ahead without asking", () => {
     const { target, fill, submit } = render(RoutinesPage, {});
     const { box, words } = goAheadBox(target);
     expect(words).toBe(
-      "The routine's runs don't wait for your approval, but payments over " +
-        "your wallet budget still do.",
+      "A run always starts at its time. With this on, its actions don't " +
+        "wait for your approval, but payments over your wallet budget still " +
+        "do.",
     );
     expect(box.checked).toBe(false);
     fill("textarea", "Water the plants");

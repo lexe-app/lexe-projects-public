@@ -1125,10 +1125,11 @@ class _RoutineEditorState extends State<_RoutineEditor> {
               const SizedBox(height: Space.s300),
               SwitchListTile.adaptive(
                 contentPadding: EdgeInsets.zero,
-                title: const Text("May go ahead without asking"),
+                title: const Text("Skip approvals for this routine"),
                 subtitle: Text(
-                  "The routine's runs don't wait for your approval, but "
-                  "payments over your wallet budget still do.",
+                  "A run always starts at its time. With this on, its actions "
+                  "don't wait for your approval, but payments over your "
+                  "wallet budget still do.",
                   style: TextStyle(color: p.fgSecondary),
                 ),
                 value: this.auto,

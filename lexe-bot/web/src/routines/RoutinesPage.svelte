@@ -544,11 +544,12 @@ function run(routine: RoutineView) {
               aria-describedby="{id}-auto-hint"
               bind:checked={auto}
             />
-            May go ahead without asking
+            Skip approvals for this routine
           </label>
           <p id="{id}-auto-hint" class="hint check-hint">
-            The routine's runs don't wait for your approval, but payments over
-            your wallet budget still do.
+            A run always starts at its time. With this on, its actions don't
+            wait for your approval, but payments over your wallet budget still
+            do.
           </p>
         </div>
         {#if checked && lacking}
