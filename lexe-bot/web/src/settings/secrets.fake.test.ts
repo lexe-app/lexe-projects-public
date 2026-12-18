@@ -83,6 +83,26 @@ async function start(scenario: FakeScenario = "secrets_kept") {
     input(label).click();
     flushSync();
   };
+  /** The row of secret `name`. */
+  const row = (name: string) =>
+    [...cloud().querySelectorAll("li")].find(
+      (li) => words(li.querySelector(".name")) === name,
+    )!;
+  /** Each row's buttons. */
+  const rowButtons = () =>
+    [...cloud().querySelectorAll("li")].map((li) =>
+      [...li.querySelectorAll("button")].map(words),
+    );
+  /** Wakes the cloud home, and waits until its status offers Edit. */
+  const wake = async () => {
+    const home = views.homes.find((h) => h.name === "Cloud")!.id;
+    app.dispatch({ kind: "wake", home });
+    await until(() => {
+      flushSync();
+      expect(rowButtons().flat()).toContain("Edit");
+    });
+    return home;
+  };
   const dialog = () => document.querySelector("dialog");
   /** Answers the dialog with its button `name`, and lets the page see it. */
   const answer = async (name: string) => {
@@ -96,6 +116,9 @@ async function start(scenario: FakeScenario = "secrets_kept") {
     sent,
     cloud,
     listed,
+    row,
+    rowButtons,
+    wake,
     press,
     input,
     type,
@@ -232,6 +255,111 @@ describe("a cloud home's secrets, in Settings on the fake", () => {
         "shop-password",
         "weather-key",
       ]);
+    });
+  });
+
+  it("edits a secret's uses once the home says it takes that, with no value", {
+    timeout: 30_000,
+  }, async () => {
+    const {
+      cloud,
+      listed,
+      row,
+      rowButtons,
+      wake,
+      press,
+      type,
+      tick,
+      sent,
+      flushSync,
+    } = await start();
+    const form = () => cloud().querySelector("form");
+    const heading = () => words(form()?.querySelector("h5"));
+    expect(rowButtons()).toEqual([["Delete"], ["Delete"], ["Delete"]]);
+    const home = await wake();
+    expect(rowButtons()).toEqual([
+      ["Edit", "Delete"],
+      ["Edit", "Delete"],
+      ["Edit", "Delete"],
+    ]);
+
+    const buttons = () => [...cloud().querySelectorAll("button")].map(words);
+    press("Edit", row("weather-key"));
+    expect(heading()).toBe("Edit weather-key");
+    expect(buttons()).not.toContain("Add a secret");
+    press("Cancel");
+    press("Add a secret");
+    expect(heading()).toBe("Add a secret");
+    press("Edit", row("weather-key"));
+    expect(heading()).toBe("Edit weather-key");
+    expect(cloud().querySelectorAll("form")).toHaveLength(1);
+    expect(buttons()).not.toContain("Add a secret");
+    expect(form()?.querySelector("[type=password]")).toBeNull();
+
+    tick("Typed into a page");
+    type("Sites, one per line", "api.weather.example\nwww.weather.example");
+    press("Save");
+    expect(sent("set_secret_uses")).toEqual([
+      {
+        kind: "set_secret_uses",
+        home,
+        name: "weather-key",
+        uses: ["request", "page"],
+        sites: "api.weather.example\nwww.weather.example",
+      },
+    ]);
+    const sites = "api.weather.example and www.weather.example";
+    await until(() => {
+      flushSync();
+      expect(listed()).toContainEqual([
+        "weather-key",
+        `In requests to ${sites} and pages on ${sites}`,
+      ]);
+      expect(form()).toBeNull();
+    });
+  });
+
+  it("shows a bad site on its field, and the home's refusal of a secret since deleted", {
+    timeout: 30_000,
+  }, async () => {
+    const {
+      cloud,
+      listed,
+      row,
+      wake,
+      press,
+      input,
+      type,
+      tick,
+      answer,
+      flushSync,
+    } = await start();
+    await wake();
+    press("Edit", row("deploy-key"));
+    tick("In requests to sites I name");
+    type("Sites, one per line", "api.deploy.example:443");
+    press("Save");
+    await until(() => {
+      flushSync();
+      const sites = input("Sites, one per line");
+      expect(sites.getAttribute("aria-invalid")).toBe("true");
+      const note = cloud().querySelector(`#${sites.id}-note`);
+      expect(words(note)).toMatch(/^api\.deploy\.example:443 isn't a site's/);
+    });
+
+    press("Delete", row("deploy-key"));
+    await answer("Delete");
+    await until(() => {
+      flushSync();
+      expect(listed().map(([name]) => name)).not.toContain("deploy-key");
+    });
+    type("Sites, one per line", "api.deploy.example");
+    press("Save");
+    await until(() => {
+      flushSync();
+      expect(words(cloud().querySelector("form [role=alert]"))).toBe(
+        "No secret is named deploy-key",
+      );
     });
   });
 

@@ -19,7 +19,8 @@ import {
 /**
  * The secrets a cloud home keeps for its agent to use by name, in
  * Settings: each with its uses and sites, never a value, and the form that
- * adds one. A machine home keeps none, which one line says.
+ * adds one or changes one's uses. A machine home keeps none, which one line
+ * says.
  */
 let { home }: { home: HomeView } = $props();
 
@@ -34,7 +35,14 @@ const error = (field: SecretFieldView | null) => fieldError(put, field);
 /** Why the last delete failed. */
 const unDeleted = $derived(change?.deleting ? fieldError(change, null) : null);
 
-let adding = $state(false);
+/** The form open: one that adds a secret, or edits the named one's uses. */
+let form = $state<{ kind: "add" } | { kind: "edit"; name: string } | null>(
+  null,
+);
+/** A refusal of no field the form shows: an edit has no name's. */
+const general = $derived(
+  error(null) ?? (form?.kind === "edit" ? error("name") : null),
+);
 let name = $state("");
 /** The value typed, until the client accepts it or the form closes. */
 let value = $state("");
@@ -57,7 +65,7 @@ $effect(() => {
 });
 
 // A change the home made shows in the list, so it shows here no more, and
-// a put's form closes with its value.
+// the form that asked it closes, a put's with its value.
 $effect(() => {
   if (change?.state.kind !== "done") return;
   if (!change.deleting) close();
@@ -65,7 +73,7 @@ $effect(() => {
 });
 
 function close() {
-  adding = false;
+  form = null;
   name = "";
   value = "";
   sites = "";
@@ -79,17 +87,43 @@ function cancel() {
   if (put && !saving) dispatch({ kind: "dismiss_secret_change", home: home.id });
 }
 
+/** Opens the form that adds a secret, in place of any other. */
+function add() {
+  cancel();
+  form = { kind: "add" };
+}
+
+/** Opens the form that edits `secret`'s uses, as they are, in place of any. */
+function edit(secret: SecretView) {
+  cancel();
+  form = { kind: "edit", name: secret.name };
+  for (const { use } of USES) used[use] = secret.uses.includes(use);
+  sites = secret.sites.join("\n");
+}
+
 function save(e: SubmitEvent) {
   e.preventDefault();
-  if (saving) return;
+  if (saving || !form) return;
+  const uses = USES.map(({ use }) => use).filter((use) => used[use]);
+  const named = hasSites ? sites : "";
+  if (form.kind === "edit") {
+    dispatch({
+      kind: "set_secret_uses",
+      home: home.id,
+      name: form.name,
+      uses,
+      sites: named,
+    });
+    return;
+  }
   pending = true;
   dispatch({
     kind: "put_secret",
     home: home.id,
     name: name.trim(),
     value,
-    uses: USES.map(({ use }) => use).filter((use) => used[use]),
-    sites: hasSites ? sites : "",
+    uses,
+    sites: named,
   });
 }
 
@@ -121,6 +155,16 @@ async function remove(secret: SecretView) {
               <p class="name">{secret.name}</p>
               <p class="muted small">{usesLine(secret)}</p>
             </div>
+            {#if home.secrets.sets_uses}
+              <button
+                type="button"
+                class="ghost sm edit"
+                disabled={saving}
+                onclick={() => edit(secret)}
+              >
+                Edit
+              </button>
+            {/if}
             <button
               type="button"
               class="ghost sm end delete"
@@ -142,62 +186,69 @@ async function remove(secret: SecretView) {
         <p>{wait}</p>
       </div>
     {/if}
-    {#if adding}
+    {#if form}
       <form
         class="add"
-        aria-labelledby="{id}-add"
+        aria-labelledby="{id}-form"
         autocomplete="off"
         onsubmit={save}
       >
-        <h5 id="{id}-add">Add a secret</h5>
-        <div class="field">
-          <label for="{id}-name">Name</label>
-          <input
-            id="{id}-name"
-            type="text"
-            autocomplete="off"
-            autocapitalize="none"
-            spellcheck="false"
-            placeholder="stripe-key"
-            aria-invalid={!!error("name")}
-            aria-describedby="{id}-name-note"
-            bind:value={name}
-          />
-          {#if error("name")}
-            <p class="error-text" id="{id}-name-note">{error("name")}</p>
-          {:else}
-            <p class="hint" id="{id}-name-note">
-              Lowercase letters, digits and hyphens. Your agent calls it by
-              this name.
-            </p>
-          {/if}
-        </div>
-        <div class="field">
-          <label for="{id}-value">Value</label>
-          <!-- Not a login: no password manager is to offer to keep it. -->
-          <input
-            id="{id}-value"
-            type="password"
-            autocomplete="off"
-            autocapitalize="none"
-            spellcheck="false"
-            data-1p-ignore
-            data-lpignore="true"
-            data-bwignore
-            aria-invalid={!!error("value")}
-            aria-describedby="{id}-value-note"
-            bind:value
-          />
-          {#if error("value")}
-            <p class="error-text" id="{id}-value-note">{error("value")}</p>
-          {:else}
-            <p class="hint" id="{id}-value-note">
-              {retype
-                ? "Type the value again."
-                : "Never shown again, here or anywhere."}
-            </p>
-          {/if}
-        </div>
+        {#if form.kind === "edit"}
+          <hgroup>
+            <h5 id="{id}-form">Edit {form.name}</h5>
+            <p class="hint">The value stays as it is.</p>
+          </hgroup>
+        {:else}
+          <h5 id="{id}-form">Add a secret</h5>
+          <div class="field">
+            <label for="{id}-name">Name</label>
+            <input
+              id="{id}-name"
+              type="text"
+              autocomplete="off"
+              autocapitalize="none"
+              spellcheck="false"
+              placeholder="stripe-key"
+              aria-invalid={!!error("name")}
+              aria-describedby="{id}-name-note"
+              bind:value={name}
+            />
+            {#if error("name")}
+              <p class="error-text" id="{id}-name-note">{error("name")}</p>
+            {:else}
+              <p class="hint" id="{id}-name-note">
+                Lowercase letters, digits and hyphens. Your agent calls it by
+                this name.
+              </p>
+            {/if}
+          </div>
+          <div class="field">
+            <label for="{id}-value">Value</label>
+            <!-- Not a login: no password manager is to offer to keep it. -->
+            <input
+              id="{id}-value"
+              type="password"
+              autocomplete="off"
+              autocapitalize="none"
+              spellcheck="false"
+              data-1p-ignore
+              data-lpignore="true"
+              data-bwignore
+              aria-invalid={!!error("value")}
+              aria-describedby="{id}-value-note"
+              bind:value
+            />
+            {#if error("value")}
+              <p class="error-text" id="{id}-value-note">{error("value")}</p>
+            {:else}
+              <p class="hint" id="{id}-value-note">
+                {retype
+                  ? "Type the value again."
+                  : "Never shown again, here or anywhere."}
+              </p>
+            {/if}
+          </div>
+        {/if}
         <fieldset aria-describedby="{id}-uses-note">
           <legend>Where your agent may use it</legend>
           {#each USES as choice (choice.use)}
@@ -236,7 +287,7 @@ async function remove(secret: SecretView) {
             <p class="error-text" id="{id}-uses-note">{error("uses")}</p>
           {/if}
         </fieldset>
-        {#if error(null)}<p class="error-text" role="alert">{error(null)}</p>{/if}
+        {#if general}<p class="error-text" role="alert">{general}</p>{/if}
         <div class="actions">
           <button type="submit" class="sm" disabled={saving}>
             {saving ? "Saving…" : "Save"}
@@ -246,13 +297,14 @@ async function remove(secret: SecretView) {
           </button>
         </div>
       </form>
-    {:else}
+    {/if}
+    {#if !form}
       <div class="actions">
         <button
           type="button"
           class="secondary sm"
           disabled={saving}
-          onclick={() => (adding = true)}
+          onclick={add}
         >
           Add a secret
         </button>
@@ -280,6 +332,11 @@ async function remove(secret: SecretView) {
     color: var(--text-strong);
     font-size: var(--fs-sm);
     font-weight: var(--fw-label);
+  }
+
+  /* The edit form's hint sits right under its heading. */
+  hgroup h5 {
+    margin-bottom: 0;
   }
 
   ul {
@@ -311,6 +368,12 @@ async function remove(secret: SecretView) {
     color: var(--text-strong);
     font-size: var(--fs-sm);
     overflow-wrap: anywhere;
+  }
+
+  /* Edit's words stand as far from Delete's as Save stands from Cancel's:
+     the actions' gap, then Delete's border and padding. */
+  .edit {
+    margin-right: calc(var(--space-2) - 2 * var(--space-3) - 1px);
   }
 
   .delete {
