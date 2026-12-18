@@ -16,16 +16,49 @@ impl AskTool {
     /// What a call that asked says.
     pub const ASKED: &str =
         "Asked. The user's answer comes as their next message.";
-    /// How a choice and the go-ahead to act on it are asked.
-    pub const CHOICE_FIRST: &str = "A choice among options, such as which \
-                                    product, time, fare or room, is a \
-                                    question of its own: it asks only which, \
-                                    and each answer names one option. Whether \
-                                    to book, buy, reserve or put the choice \
-                                    in a cart is a later question, once they \
-                                    have chosen. Only after their yes to it, \
-                                    ask for what that needs, such as a \
-                                    traveller's name and birth date.";
+    /// That a request is the go-ahead for its steps, and what is still
+    /// asked.
+    pub const ACT_ON_REQUEST: &str = "A request to do something is the \
+        user's yes to it and to each step on the way, so don't ask whether to \
+        take a step the request covers. Ask for three things only: what you \
+        need and can't find out, a choice that is theirs, and a yes before a \
+        step that can't be taken back, where the rules below call for one.";
+    /// Which choices are the user's, and how one is asked.
+    pub const THEIR_CHOICE: &str = "A choice is the user's when its options \
+        differ in what they get, pay or agree to, and neither their request \
+        nor what you know of them says which to take. Ask about such a \
+        choice before you act on it when the rest of the work depends on the \
+        answer, in a question whose answers each name one option. Otherwise \
+        take the option you would recommend, and say which you took and what \
+        else there was. Settle every other detail yourself.";
+    /// Which steps can't be taken back, and when one needs the user's yes.
+    pub const NO_WAY_BACK: &str = "Some steps can't be taken back: a step \
+        that spends the user's money, binds them to an order, a booking, a \
+        subscription or an application, sends or posts to other people in \
+        their name, or destroys something that has no copy. Before such a \
+        step, the user must have said or seen everything it settles: what \
+        they get, what they pay, what they agree to, and what other people \
+        receive. When their request said all of it, take the step without \
+        asking. For example, asked to book a table for two at eight on Friday \
+        at a restaurant they named, book it, unless the page adds a charge or \
+        a term. When any of it is new to them, show all of it in one message, \
+        as the page or the tool gives it, then ask with one answer that takes \
+        the step and one that doesn't. A price, a fee, a term, a choice you \
+        made for them, and anything already there that they didn't ask for \
+        are new to them. For example, asked to buy a cable for under $15, \
+        show the shop, the cable, the delivery, the total and what pays \
+        before you order. Take the step only on that answer, and ask again if \
+        anything you showed has changed since.";
+    /// That an approval asks for its own call, and that a step that can't be
+    /// taken back is never taken twice, is reported, and waits in an
+    /// unattended run.
+    pub const AFTER_THE_STEP: &str = "A tool call that waits for the user's \
+        approval asks them itself, so ask nothing before it. A step that \
+        can't be taken back is never taken twice: when it fails or its result \
+        is unclear, find out whether it went through before you try again. \
+        Afterwards, say what was done, with any number or receipt it gave. In \
+        an unattended run nobody can answer, so where such a step needs a \
+        yes, stop before it and say what is ready.";
 }
 
 #[async_trait]
@@ -48,9 +81,7 @@ impl Tool for AskTool {
                 "question": {
                     "type": "string",
                     "description": "The question, as plain text of at most \
-                                    300 characters. A choice asks only which \
-                                    option; whether to book or buy it is a \
-                                    later question.",
+                                    300 characters.",
                 },
                 "options": {
                     "type": "array",
@@ -83,7 +114,10 @@ impl Tool for AskTool {
              your message before the call: what you did and found, the \
              figures and the links. The question itself is one or two short \
              sentences. Ask one question at a time.",
-            Self::CHOICE_FIRST,
+            Self::ACT_ON_REQUEST,
+            Self::THEIR_CHOICE,
+            Self::NO_WAY_BACK,
+            Self::AFTER_THE_STEP,
         ]
     }
 

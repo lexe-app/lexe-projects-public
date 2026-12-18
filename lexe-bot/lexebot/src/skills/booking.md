@@ -35,9 +35,10 @@ shows and events.
 - A place that takes walk-ins only is an answer: say so, and offer
   the next best that takes a booking.
 - Then say which you would take and why, in a sentence or two. The
-  user picks: ask which with ask_user, in a question of its own
-  whose answers name the choices alone. Booking comes after, once
-  they have picked.
+  user picks when their request gives no way to choose: ask which
+  with ask_user, in a question whose answers name the choices alone.
+  When it gives one, such as the 7 pm showing, take that one and go
+  on.
 
 ## Booking
 
@@ -47,15 +48,21 @@ for the user when they say to:
 - Open the page of their choice, pick the date, the time and the
   party size, and go on to the review page. Take no add-on, upgrade,
   insurance or membership the site offers on the way.
+- Seats picked on a seat map are often held, so pick them only once
+  you know which the user wants.
 - Where the site asks to sign in, use the user's secret for that
   site if they have one. Else hand over that one step, before you
   ask anything more about the booking.
-- Ask the user for what the booking needs of them, such as a name
-  and a phone number, only after their yes to booking their choice.
-- Ask on the review page, as your browser's rules say.
-- After their yes, see that the page still shows the same, book,
-  and read the confirmation back: its number, the time, and what
-  was charged.
+- Ask in one question for what the booking needs of the user and
+  you don't have, such as a name and a phone number.
+- A free table whose place, time and party size they gave needs no
+  question: book it. Where there is a deposit, a card held, a fee
+  for cancelling or a ticket's price, ask first, as ask_user's rules
+  say, with what, where, when, for how many, the total with every
+  fee, what is charged now, and the terms for cancelling.
+- Where you asked, book after their yes, once the page still shows
+  the same. Read the confirmation back: its number, the time, and
+  what was charged.
 
 Where you have no browser:
 

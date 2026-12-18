@@ -1,8 +1,9 @@
 //! A new chat's prompt: the skills and, on a cloud home, that its computer
 //! is its own and sleeps, which it adds to its harness's; the rule on what
 //! someone else wrote, which every home's holds; where a service is
-//! reached, through a connection or, on a cloud home, in the browser; on a
-//! cloud home, to ask before a click that commits the user; and, on a
+//! reached, through a connection or, on a cloud home, in the browser; when
+//! to act on a request and when to ask first, which every home's holds,
+//! with a cloud home's line on which click can't be taken back; and, on a
 //! machine home, to ask before installing.
 
 use lexe_bot_agent::{test_utils::endpoint::Reply, tools::ask::AskTool};
@@ -81,14 +82,24 @@ async fn every_home_says_once_that_outside_text_is_no_instruction() {
     }
 }
 
-/// Every home's prompt says once, with `ask_user`'s rules, to ask a choice
-/// in a question of its own, and whether to book or buy it in a later one.
+/// Every home's prompt says once, with `ask_user`'s rules, that a request
+/// is the user's yes to its steps; which choices are theirs; which steps
+/// can't be taken back, and when one needs a yes; and how such a step is
+/// taken and reported.
 #[tokio::test(flavor = "multi_thread")]
-async fn every_home_asks_the_choice_before_the_go_ahead() {
-    let rule = format!("\n- {}\n", AskTool::CHOICE_FIRST);
+async fn every_home_acts_on_a_request_and_asks_what_is_new() {
+    let rules = [
+        AskTool::ACT_ON_REQUEST,
+        AskTool::THEIR_CHOICE,
+        AskTool::NO_WAY_BACK,
+        AskTool::AFTER_THE_STEP,
+    ];
     for kind in [HomeKind::Cloud, HomeKind::Machine] {
         let (sent, _) = first_system(kind).await;
-        assert_eq!(sent.matches(&rule).count(), 1, "{kind:?}");
+        for rule in rules {
+            let rule = format!("\n- {rule}\n");
+            assert_eq!(sent.matches(&rule).count(), 1, "{kind:?}: {rule}");
+        }
     }
 }
 
@@ -110,35 +121,24 @@ async fn a_cloud_home_uses_its_browser_where_nothing_connects() {
     assert!(!machine.contains(browser::NO_CONNECTION), "{machine}");
 }
 
-/// A cloud home's prompt says once to ask before any click that commits the
-/// user, also when the final total shows only after it; what the question
-/// shows for a booking; to let the user choose among options that differ;
-/// to say what it has done before it hands over;
-/// never to offer a sign-in or a test of whether it is human as an answer;
-/// to press such a test once at most, and say so; and to leave a site that
-/// blocks it, naming only sites it tried. A machine home has no browser, so
+/// A cloud home's prompt says once which click on a page can't be taken
+/// back, and that the clicks on the way to it are made without asking; to
+/// say what it has done before it hands over; never to offer a sign-in or a
+/// test of whether it is human as an answer; to press such a test once at
+/// most, and say so; and to leave a site that blocks it, naming only sites
+/// it tried. Asking before such a click is for `ask_user`'s rules alone, so
+/// the browser's hold none of their own. A machine home has no browser, so
 /// its prompt says none of it.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_cloud_home_asks_before_a_click_that_commits() {
+async fn a_cloud_home_clicks_on_to_the_step_that_completes() {
     let rules = [
-        "Before a click that orders, pays, books, reserves, buys a ticket, \
-         subscribes, applies or sends something in the user's name, stop and \
-         ask. A button named Complete reservation, Book, Reserve, Place \
-         order, Pay, Subscribe or Apply is such a click, and so is Confirm or \
-         Submit on a page that does one of these, whatever the site says \
-         comes after it.",
-        "When the final total shows only after such a click, as behind a \
-         Reserve button, ask before it with what the page shows so far and \
-         say that fees may follow; then ask again on the final review page, \
-         before the click that completes it.",
-        "Which product, showing, seats, fare or room to take is the user's \
-         choice when they didn't say and the options differ in what they \
-         get: show the options and ask before you pick one. Pick seats on a \
-         seat map only once the user has said which, since picking them often \
-         holds them.",
-        "For a table, a room, a seat or a ticket, show what, where, the date \
-         and time, for how many, the total with every fee and tax the page \
-         shows, what is charged now, and the terms for cancelling.",
+        "On a page, the step that can't be taken back is the click that \
+         completes the order, the booking, the payment or the sending, \
+         whatever its button is called. The clicks on the way to it, such as \
+         choosing among results, filling a form, putting a thing in a cart or \
+         opening a checkout, settle nothing, so make them without asking. \
+         Read the page before a click that may complete, and where you can't \
+         tell whether it does, treat it as one that does.",
         "Before you hand over, say in a message what you have done so far: \
          what you put in a cart, which page is open, and any test you \
          pressed.",
@@ -158,6 +158,15 @@ async fn a_cloud_home_asks_before_a_click_that_commits() {
     for rule in rules {
         assert_eq!(cloud.matches(rule).count(), 1, "{rule}");
         assert!(!machine.contains(rule), "{rule}");
+    }
+
+    let gone = [
+        "Before a click that orders, pays, books",
+        "Before an act that sends anything to others",
+        "then ask about the booking or the order on the review page",
+    ];
+    for old in gone {
+        assert!(!cloud.contains(old), "{old}");
     }
 }
 
