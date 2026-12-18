@@ -1,6 +1,6 @@
-//! The user's secrets on a cloud home: kept, replaced and deleted as a
-//! client asks, squared with the log at the start, scrubbed from 8
-//! characters, and used by the agent by name.
+//! The user's secrets on a cloud home: kept, replaced, given other uses and
+//! deleted as a client asks, squared with the log at the start, scrubbed
+//! from 8 characters, and used by the agent by name.
 
 use lexe_bot_agent::test_utils::endpoint::Reply;
 use lexe_bot_core::{
@@ -113,6 +113,127 @@ async fn a_secret_is_kept_replaced_and_deleted() {
     running.stop().await;
 }
 
+/// A change of a secret's uses and sites keeps its value, and the fields of
+/// its entry that this version doesn't know, which another writer came
+/// before with. The record that follows has the new uses and sites, never
+/// the value, and the tools use them: a request to a new site sends the
+/// value as it was.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_of_uses_keeps_the_value() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let site = FakeSite::start().await;
+    let replies = [Reply::calls("", &[CHARGE]), Reply::text("Charged")];
+    let endpoint = ScriptedEndpoint::start(replies).await;
+    let reach = Reach::Local(site.addr);
+    let running = world.start_reaching(&endpoint, reach).await;
+    let mut client = Client::new(&running);
+    let home = world.home;
+    let put = client.put("stripe-key", VALUE, &[PROGRAM], &[]).await;
+    assert_eq!(put, SecretOutcome::Done);
+
+    // Another writer's next version, with a field this one doesn't know.
+    let (_, mut vault) = world.vault();
+    let [VaultEntry::Secret(entry)] = vault.entries.as_mut_slice() else {
+        panic!("One secret");
+    };
+    entry.rest.insert("label".to_owned(), json!("Stripe"));
+    world.set_vault(2, &vault);
+
+    let (uses, sites) = ([REQUEST, PAGE], [SITE, "files.stripe.com"]);
+    let set = client.set_uses("stripe-key", &uses, &sites).await;
+    assert_eq!(set, SecretOutcome::Done);
+    let (version, vault) = world.vault();
+    assert_eq!(version, 3);
+    let [VaultEntry::Secret(entry)] = vault.entries.as_slice() else {
+        panic!("One secret");
+    };
+    let sites = sites.map(str::to_owned).to_vec();
+    assert_eq!(entry.name, "stripe-key");
+    assert_eq!(entry.value, VALUE);
+    let used = entry.uses.iter().map(|used| **used).collect::<Vec<_>>();
+    assert_eq!(used, uses);
+    assert_eq!(entry.sites, sites);
+    assert_eq!(entry.rest.get("label"), Some(&json!("Stripe")));
+    let secret = UserSecret {
+        home,
+        name: "stripe-key".to_owned(),
+        uses: uses.to_vec(),
+        sites,
+    };
+    assert_eq!(world.model().secret(&home, "stripe-key"), Some(&secret));
+
+    let chat = chat_id();
+    world.new_chat(chat, "Charge it");
+    let shown = world
+        .until("the answer", |model| {
+            let shown = path(model, &chat);
+            (shown.last()? == "assistant: Charged").then_some(shown)
+        })
+        .await;
+    assert_scrubbed(&shown);
+    assert_eq!(site.got(), [format!("Bearer {VALUE}")]);
+    let records = test_utils::records(&world.backend, &world.account);
+    let shown = format!("{records:?}");
+    assert!(!shown.contains(VALUE), "{shown}");
+    running.stop().await;
+}
+
+/// A change of uses is refused by its field, and writes nothing: of a name
+/// the home doesn't keep, of one deleted, with no use, or with a site that
+/// isn't one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_of_uses_is_refused_by_its_field() {
+    let world = World::new(HomeKind::Cloud).await;
+    let (running, _) = world.start(Vec::new()).await;
+    let mut client = Client::new(&running);
+    let home = world.home;
+    let put = client.put("stripe-key", VALUE, &[PROGRAM], &[]).await;
+    assert_eq!(put, SecretOutcome::Done);
+    let put = client.put("old-key", OTHER, &[PROGRAM], &[]).await;
+    assert_eq!(put, SecretOutcome::Done);
+    assert_eq!(client.delete("old-key").await, SecretOutcome::Done);
+    let (version, _) = world.vault();
+    let kept = world.model().secret(&home, "stripe-key").cloned();
+
+    let unnamed = |name: &str| {
+        let why = format!("No secret is named {name}");
+        SecretOutcome::Refused(Refusal::of(SecretField::Name, why))
+    };
+    let unknown = client.set_uses("other-key", &[PROGRAM], &[]).await;
+    assert_eq!(unknown, unnamed("other-key"));
+    let deleted = client.set_uses("old-key", &[PROGRAM], &[]).await;
+    assert_eq!(deleted, unnamed("old-key"));
+
+    let field = |outcome| match outcome {
+        SecretOutcome::Refused(refusal) => refusal.field,
+        outcome => panic!("{outcome:?}"),
+    };
+    let unused = client.set_uses("stripe-key", &[], &[]).await;
+    assert_eq!(field(unused), Some(SecretField::Uses));
+    let port = ["api.stripe.com:443"];
+    let ported = client.set_uses("stripe-key", &[REQUEST], &port).await;
+    assert_eq!(field(ported), Some(SecretField::Sites));
+    let siteless = client.set_uses("stripe-key", &[PAGE], &[]).await;
+    assert_eq!(field(siteless), Some(SecretField::Sites));
+
+    assert_eq!(world.vault().0, version);
+    assert_eq!(world.model().secret(&home, "stripe-key").cloned(), kept);
+    running.stop().await;
+}
+
+/// The status says that a cloud home takes a change of a secret's uses,
+/// and a machine home's says nothing of it.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_status_says_a_cloud_home_sets_uses() {
+    for (kind, sets) in [(HomeKind::Cloud, true), (HomeKind::Machine, false)] {
+        let world = World::new(kind).await;
+        let (running, _) = world.start(Vec::new()).await;
+        let mut client = Client::new(&running);
+        assert_eq!(client.sets_uses().await, sets, "{kind:?}");
+        running.stop().await;
+    }
+}
+
 /// A put that another writer came before reads the vault again, and keeps
 /// what it puts and what the other wrote, which it doesn't know.
 #[tokio::test(flavor = "multi_thread")]
@@ -197,6 +318,8 @@ async fn a_machine_home_keeps_no_secrets() {
     let refused = SecretOutcome::Refused(Refusal::whole(Home::NO_SECRETS));
     let put = client.put("stripe-key", VALUE, &[PROGRAM], &[]).await;
     assert_eq!(put, refused);
+    let set = client.set_uses("stripe-key", &[PROGRAM], &[]).await;
+    assert_eq!(set, refused);
     assert_eq!(client.delete("stripe-key").await, refused);
     running.stop().await;
 }
@@ -667,11 +790,48 @@ impl<'a> Client<'a> {
         self.change(put).await
     }
 
+    /// Uses secret `name` for `uses`, with `sites`, keeping its value.
+    async fn set_uses(
+        &mut self,
+        name: &str,
+        uses: &[SecretUse],
+        sites: &[&str],
+    ) -> SecretOutcome {
+        self.request += 1;
+        let set = ToHome::SetSecretUses {
+            request: self.request,
+            name: name.to_owned(),
+            uses: uses.to_vec(),
+            sites: sites.iter().map(|site| site.to_string()).collect(),
+        };
+        self.change(set).await
+    }
+
     async fn delete(&mut self, name: &str) -> SecretOutcome {
         self.request += 1;
         let request = self.request;
         let name = name.to_owned();
         self.change(ToHome::DeleteSecret { request, name }).await
+    }
+
+    /// Whether the home's status, which it sends first, says that it takes
+    /// `set_secret_uses`.
+    async fn sets_uses(&mut self) -> bool {
+        let wait = async {
+            loop {
+                let (_, outbound) = self.rx.recv().await.expect("Connected");
+                if let Outbound::Session(ToClient::Status {
+                    sets_secret_uses,
+                    ..
+                }) = outbound
+                {
+                    return sets_secret_uses;
+                }
+            }
+        };
+        tokio::time::timeout(PATIENCE, wait)
+            .await
+            .expect("Timed out waiting for the status")
     }
 
     /// Sends `message`, and waits for its answer.

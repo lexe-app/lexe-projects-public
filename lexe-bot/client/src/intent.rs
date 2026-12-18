@@ -511,6 +511,16 @@ pub enum Intent {
         uses: Vec<SecretUseView>,
         sites: String,
     },
+    /// Asks cloud home `home` to use secret `name` for `uses`, with
+    /// `sites`, one per line, for the `request` and `page` uses, keeping its
+    /// value, as `put_secret` asks to keep one. Only a home whose
+    /// `secrets.sets_uses` says so takes it.
+    SetSecretUses {
+        home: String,
+        name: String,
+        uses: Vec<SecretUseView>,
+        sites: String,
+    },
     /// Asks cloud home `home` to delete secret `name`, as `put_secret` asks
     /// to keep one.
     DeleteSecret {

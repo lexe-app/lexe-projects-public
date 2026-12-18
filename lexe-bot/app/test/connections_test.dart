@@ -113,7 +113,7 @@ HomeView cloud(
     connect: connect,
     files: const HomeFilesView(changesFiles: false, hasTrash: false),
     memory: const MemoryView(text: "", maxLen: 8000),
-    secrets: const HomeSecretsView(kept: []),
+    secrets: const HomeSecretsView(kept: [], setsUses: false),
   );
 }
 

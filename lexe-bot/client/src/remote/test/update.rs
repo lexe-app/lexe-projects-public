@@ -49,6 +49,7 @@ fn status(update: Option<Release>) -> ToClient {
         changes_files: false,
         watches_files: false,
         has_trash: false,
+        sets_secret_uses: false,
         enclaves: None,
     }
 }

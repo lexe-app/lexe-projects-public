@@ -70,8 +70,8 @@ struct HubState {
     /// The computer's disk, as last measured.
     disk: Option<DiskUse>,
     sandbox: Option<SandboxState>,
-    /// The home is a cloud home, which watches files for its clients and
-    /// keeps a Trash.
+    /// The home is a cloud home, which alone watches files for its clients,
+    /// keeps a Trash and keeps secrets.
     cloud: bool,
     /// What the home's checkers last verified.
     enclaves: Enclaves,
@@ -501,6 +501,7 @@ impl HubState {
             changes_files: true,
             watches_files: self.cloud,
             has_trash: self.cloud,
+            sets_secret_uses: self.cloud,
             enclaves: Some(self.enclaves.clone()),
         }
     }
@@ -636,6 +637,7 @@ mod test {
             changes_files: true,
             watches_files: false,
             has_trash: false,
+            sets_secret_uses: false,
             enclaves: Some(DIRECT),
         };
         let connections = ToClient::Connections {

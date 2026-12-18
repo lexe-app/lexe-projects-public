@@ -350,7 +350,7 @@ const List<HomeView> homes = [
     connect: HomeConnectView(),
     files: HomeFilesView(changesFiles: false, hasTrash: false),
     memory: MemoryView(text: "", maxLen: 8000),
-    secrets: HomeSecretsView(kept: []),
+    secrets: HomeSecretsView(kept: [], setsUses: false),
     state: AsleepHomeState(),
   ),
   HomeView(
@@ -362,7 +362,7 @@ const List<HomeView> homes = [
     connect: HomeConnectView(),
     files: HomeFilesView(changesFiles: false, hasTrash: false),
     memory: MemoryView(text: "", maxLen: 8000),
-    secrets: HomeSecretsView(kept: []),
+    secrets: HomeSecretsView(kept: [], setsUses: false),
     state: UnpairedHomeState(pairing: NeedsCodePairingState()),
   ),
 ];

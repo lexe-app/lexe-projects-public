@@ -2089,6 +2089,15 @@ impl Account {
                 let home = state.known_home(&home)?;
                 return state.put_secret(home, name, value, uses, &sites);
             }
+            Intent::SetSecretUses {
+                home,
+                name,
+                uses,
+                sites,
+            } => {
+                let home = state.known_home(&home)?;
+                return state.set_secret_uses(home, name, uses, &sites);
+            }
             Intent::DeleteSecret { home, name } => {
                 let home = state.known_home(&home)?;
                 return state.delete_secret(home, name);

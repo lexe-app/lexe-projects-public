@@ -373,6 +373,7 @@ impl Home {
                 | ToHome::RestoreTrash { .. }
                 | ToHome::DeleteTrash { .. }
                 | ToHome::PutSecret { .. }
+                | ToHome::SetSecretUses { .. }
                 | ToHome::DeleteSecret { .. }
                 | ToHome::StartOver
                 | ToHome::Update
@@ -475,6 +476,15 @@ impl Home {
             } =>
                 self.change_secret(client, request, |connections| async move {
                     connections.put_secret(name, value, uses, sites).await
+                }),
+            ToHome::SetSecretUses {
+                request,
+                name,
+                uses,
+                sites,
+            } =>
+                self.change_secret(client, request, |connections| async move {
+                    connections.set_secret_uses(name, uses, sites).await
                 }),
             ToHome::DeleteSecret { request, name } =>
                 self.change_secret(client, request, |connections| async move {

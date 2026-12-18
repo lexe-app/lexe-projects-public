@@ -1246,11 +1246,13 @@ impl AccountState {
                 changes_files,
                 watches_files,
                 has_trash,
+                sets_secret_uses,
                 // The session keeps a cloud home's, for Settings.
                 enclaves: _,
             } => {
                 self.files_status(home, changes_files, has_trash);
                 self.watch_status(home, watches_files);
+                self.secrets_status(home, sets_secret_uses);
                 match sandbox {
                     Some(sandbox) => self.sandboxes.insert(home, sandbox),
                     None => self.sandboxes.remove(&home),

@@ -1035,15 +1035,21 @@ class FfiConverterQrCode {
 class HomeSecretsView {
   final List<SecretView> kept;
   final SecretChangeView? change;
-  const HomeSecretsView({required this.kept, this.change});
+  final bool setsUses;
+  const HomeSecretsView({
+    required this.kept,
+    this.change,
+    required this.setsUses,
+  });
   @override
   operator ==(other) =>
       identical(this, other) ||
       other is HomeSecretsView &&
           _uniffiDeepEquals(kept, other.kept) &&
-          change == other.change;
+          change == other.change &&
+          setsUses == other.setsUses;
   @override
-  get hashCode => (_uniffiDeepHash(kept), change).hashCode;
+  get hashCode => (_uniffiDeepHash(kept), change, setsUses).hashCode;
 }
 
 class FfiConverterHomeSecretsView {
@@ -1063,8 +1069,13 @@ class FfiConverterHomeSecretsView {
     );
     final change = change_lifted.value;
     new_offset += change_lifted.bytesRead;
+    final setsUses_lifted = FfiConverterBool.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final setsUses = setsUses_lifted.value;
+    new_offset += setsUses_lifted.bytesRead;
     return LiftRetVal(
-      HomeSecretsView(kept: kept, change: change),
+      HomeSecretsView(kept: kept, change: change, setsUses: setsUses),
       new_offset - buf.offsetInBytes,
     );
   }
@@ -1073,6 +1084,7 @@ class FfiConverterHomeSecretsView {
     final total_length =
         FfiConverterSequenceSecretView.allocationSize(value.kept) +
         FfiConverterOptionalSecretChangeView.allocationSize(value.change) +
+        FfiConverterBool.allocationSize(value.setsUses) +
         0;
     final buf = Uint8List(total_length);
     write(value, buf);
@@ -1089,12 +1101,17 @@ class FfiConverterHomeSecretsView {
       value.change,
       Uint8List.view(buf.buffer, new_offset),
     );
+    new_offset += FfiConverterBool.write(
+      value.setsUses,
+      Uint8List.view(buf.buffer, new_offset),
+    );
     return new_offset - buf.offsetInBytes;
   }
 
   static int allocationSize(HomeSecretsView value) {
     return FfiConverterSequenceSecretView.allocationSize(value.kept) +
         FfiConverterOptionalSecretChangeView.allocationSize(value.change) +
+        FfiConverterBool.allocationSize(value.setsUses) +
         0;
   }
 }
@@ -10556,12 +10573,18 @@ class FfiConverterIntent {
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 85:
-        final lifted = DeleteSecretIntent.read(subview);
+        final lifted = SetSecretUsesIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 86:
+        final lifted = DeleteSecretIntent.read(subview);
+        return LiftRetVal<Intent>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 87:
         final lifted = DismissSecretChangeIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
@@ -14823,6 +14846,102 @@ class PutSecretIntent extends Intent {
   get hashCode => (home, name, value, _uniffiDeepHash(uses), sites).hashCode;
 }
 
+class SetSecretUsesIntent extends Intent {
+  final String home;
+  final String name;
+  final List<SecretUseView> uses;
+  final String sites;
+  const SetSecretUsesIntent({
+    required this.home,
+    required this.name,
+    required this.uses,
+    required this.sites,
+  });
+  SetSecretUsesIntent._(
+    String this.home,
+    String this.name,
+    List<SecretUseView> this.uses,
+    String this.sites,
+  );
+  static LiftRetVal<SetSecretUsesIntent> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final home_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final home = home_lifted.value;
+    new_offset += home_lifted.bytesRead;
+    final name_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final name = name_lifted.value;
+    new_offset += name_lifted.bytesRead;
+    final uses_lifted = FfiConverterSequenceSecretUseView.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final uses = uses_lifted.value;
+    new_offset += uses_lifted.bytesRead;
+    final sites_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final sites = sites_lifted.value;
+    new_offset += sites_lifted.bytesRead;
+    return LiftRetVal(
+      SetSecretUsesIntent._(home, name, uses, sites),
+      new_offset,
+    );
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return FfiConverterString.allocationSize(home) +
+        FfiConverterString.allocationSize(name) +
+        FfiConverterSequenceSecretUseView.allocationSize(uses) +
+        FfiConverterString.allocationSize(sites) +
+        4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 85);
+    int new_offset = buf.offsetInBytes + 4;
+    new_offset += FfiConverterString.write(
+      home,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterString.write(
+      name,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterSequenceSecretUseView.write(
+      uses,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterString.write(
+      sites,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is SetSecretUsesIntent &&
+          home == other.home &&
+          name == other.name &&
+          _uniffiDeepEquals(uses, other.uses) &&
+          sites == other.sites;
+  @override
+  get hashCode => (home, name, _uniffiDeepHash(uses), sites).hashCode;
+}
+
 class DeleteSecretIntent extends Intent {
   final String home;
   final String name;
@@ -14859,7 +14978,7 @@ class DeleteSecretIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 85);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 86);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       home,
@@ -14908,7 +15027,7 @@ class DismissSecretChangeIntent extends Intent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 86);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 87);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       home,

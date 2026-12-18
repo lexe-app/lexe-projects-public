@@ -126,7 +126,7 @@ use lexe_bot_core::{
     products::Products,
     question::Question,
     release::{Commit, Release},
-    secret::{self, Refusal},
+    secret::{self, Refusal, SecretField},
     session::{
         ComputerState, ConnectOutcome, ConnectUrl, ConnectionsState,
         DeltaField, DiskUse, Run, RunState, SandboxState, SecretOutcome,
@@ -3302,7 +3302,9 @@ impl Ctx {
             } => self.start_flow(&mut world, home, flow, provider, grants),
             ToHome::ConnectCancel { flow } if fake.flow == Some(flow) =>
                 fake.flow = None,
-            ToHome::PutSecret { .. } | ToHome::DeleteSecret { .. } =>
+            ToHome::PutSecret { .. }
+            | ToHome::SetSecretUses { .. }
+            | ToHome::DeleteSecret { .. } =>
                 self.answer_secret(&mut world, home, message),
             ToHome::BrowserFrame { .. }
             | ToHome::BrowserControl { .. }
@@ -3320,9 +3322,10 @@ impl Ctx {
 
     /// Answers this device's change of `home`'s secrets as `lexebot` does:
     /// a cloud home records it, though the fake keeps no value, unless it
-    /// would keep more than it may, and a machine home refuses it.
+    /// would keep more than it may, or change the uses of one it doesn't
+    /// keep, and a machine home refuses it.
     fn answer_secret(&self, world: &mut World, home: HomeId, message: ToHome) {
-        let (request, change) = match message {
+        let (request, change, sets_uses) = match message {
             ToHome::PutSecret {
                 request,
                 name,
@@ -3337,6 +3340,22 @@ impl Ctx {
                     uses,
                     sites,
                 },
+                false,
+            ),
+            ToHome::SetSecretUses {
+                request,
+                name,
+                uses,
+                sites,
+            } => (
+                request,
+                UserSecret {
+                    home,
+                    name,
+                    uses,
+                    sites,
+                },
+                true,
             ),
             ToHome::DeleteSecret { request, name } => (
                 request,
@@ -3346,16 +3365,22 @@ impl Ctx {
                     uses: Vec::new(),
                     sites: Vec::new(),
                 },
+                false,
             ),
             _ => return,
         };
         let model = &world.home(home).model;
+        let kept = model
+            .secret(&home, &change.name)
+            .is_some_and(|kept| !kept.is_deleted());
         let full = !change.is_deleted()
-            && model
-                .secret(&home, &change.name)
-                .is_none_or(UserSecret::is_deleted)
+            && !kept
             && model.secrets(&home).count() >= secret::MAX_SECRETS;
         let outcome = match world.home(home).kind {
+            HomeKind::Cloud if sets_uses && !kept => {
+                let why = format!("No secret is named {}", change.name);
+                SecretOutcome::Refused(Refusal::of(SecretField::Name, why))
+            }
             HomeKind::Cloud if full => {
                 let max = secret::MAX_SECRETS;
                 let why = format!(
@@ -6758,6 +6783,7 @@ impl FakeHome {
             changes_files: true,
             watches_files: self.kind == HomeKind::Cloud,
             has_trash: self.kind == HomeKind::Cloud,
+            sets_secret_uses: self.kind == HomeKind::Cloud,
             enclaves: None,
         }
     }
@@ -8340,7 +8366,9 @@ mod test {
         client::Updates,
         intent::ConnectHow,
         platform::native::NativePlatform,
-        secrets::{SecretChangeState, SecretUseView, SecretView},
+        secrets::{
+            SecretChangeState, SecretFieldView, SecretUseView, SecretView,
+        },
         update::Update,
         view::{
             AccountView, ApprovalMode, ApprovalState, Block, BlockContent,
@@ -10042,6 +10070,52 @@ mod test {
         });
         let bank = page("bank-password", "login.bank.example");
         ui.until("listed", |m| kept(m, "bank-password") == Some(bank.clone()))
+            .await;
+    }
+
+    /// The cloud home says it takes a change of a secret's uses once it
+    /// wakes, as one wakes it. The list then shows the new uses and sites,
+    /// and a change of a name it doesn't keep is refused by the name's
+    /// field.
+    #[tokio::test(start_paused = true)]
+    async fn changes_a_secrets_uses() {
+        let client = client(Scenario::SecretsKept);
+        let mut ui = Ui::new(&client);
+        ui.until("ready", ready).await;
+        let cloud = |m: &Mirror| cloud_connect(m).expect("Seeded").clone();
+        assert!(!cloud(&ui.mirror).secrets.sets_uses);
+        let home = cloud(&ui.mirror).id;
+        let set = |name: &str| Intent::SetSecretUses {
+            home: home.clone(),
+            name: name.to_owned(),
+            uses: vec![SecretUseView::Request, SecretUseView::Page],
+            sites: "api.weather.example\nWww.Weather.example\n".to_owned(),
+        };
+
+        client.dispatch(set("weather-key"));
+        let weather = SecretView {
+            name: "weather-key".to_owned(),
+            uses: vec![SecretUseView::Request, SecretUseView::Page],
+            sites: vec![
+                "api.weather.example".to_owned(),
+                "www.weather.example".to_owned(),
+            ],
+        };
+        let kept = |m: &Mirror| {
+            let mut kept = cloud(m).secrets.kept.into_iter();
+            kept.find(|secret| secret.name == "weather-key")
+        };
+        ui.until("changed", |m| kept(m) == Some(weather.clone()))
+            .await;
+        assert!(cloud(&ui.mirror).secrets.sets_uses);
+
+        client.dispatch(set("mail-key"));
+        let refused = SecretChangeState::Failed {
+            field: Some(SecretFieldView::Name),
+            why: "No secret is named mail-key".to_owned(),
+        };
+        let shown = |m: &Mirror| cloud(m).secrets.change.map(|c| c.state);
+        ui.until("refused", |m| shown(m) == Some(refused.clone()))
             .await;
     }
 

@@ -1,15 +1,15 @@
 //! The secrets a cloud home keeps for its agent to use by name, which the
-//! user adds and deletes in Settings: listed from the log, and changed
-//! through the home's session.
+//! user adds, puts to other uses and deletes in Settings: listed from the
+//! log, and changed through the home's session.
 //!
 //! A change goes to the home once its session is open, and wakes a home
 //! asleep. The value of a secret put rests in this device only until then:
 //! the message that carries it is handed to the session, and nothing keeps
-//! a copy. A change sent that has no answer in
-//! [`ANSWER_WAIT`](crate::files::ANSWER_WAIT), as from a
-//! home too old to know secrets, or whose session ends first, fails.
+//! a copy. A change of uses carries no value. A change sent that has no
+//! answer in [`ANSWER_WAIT`](crate::files::ANSWER_WAIT), as from a home too
+//! old to know secrets, or whose session ends first, fails.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use lexe_bot_core::{
     ids::HomeId,
@@ -40,6 +40,9 @@ pub struct HomeSecretsView {
     pub kept: Vec<SecretView>,
     /// The change this device asked last, until dismissed.
     pub change: Option<SecretChangeView>,
+    /// The home takes `set_secret_uses`, as its last status said; false
+    /// until one has, and from a home too old to.
+    pub sets_uses: bool,
 }
 
 /// A secret a home keeps, as the log names it: never its value.
@@ -122,6 +125,10 @@ pub(crate) struct SecretChanges {
     homes: BTreeMap<HomeId, Change>,
     /// The number of the last request made.
     requests: u64,
+    /// The homes that take `set_secret_uses`, as their last status said,
+    /// kept while their session is closed: a change of uses then waits for
+    /// it, as a put does.
+    sets_uses: BTreeSet<HomeId>,
 }
 
 struct Change {
@@ -147,25 +154,10 @@ impl AccountState {
         sites: &str,
     ) -> Result<Vec<Effect>, ErrorView> {
         self.keeps_secrets(home)?;
-        let uses = uses.into_iter().map(helpers::wire_use).collect::<Vec<_>>();
-        let sites = match uses.iter().any(|used| used.has_sites()) {
-            true => helpers::sites(sites),
-            false => Vec::new(),
-        };
+        let (uses, sites) = helpers::uses(uses, sites);
         let checked = secret::check(&name, value.expose(), &uses, &sites);
         if let Err(refusal) = checked {
-            let view = SecretChangeView {
-                name,
-                deleting: false,
-                accepted: false,
-                state: helpers::refused(refusal),
-            };
-            let change = Change {
-                view,
-                request: 0,
-                unsent: None,
-            };
-            self.secret_changes.homes.insert(home, change);
+            self.refuse_secret(home, name, refusal);
             return Ok(Vec::new());
         }
 
@@ -175,6 +167,33 @@ impl AccountState {
             request,
             name: name.clone(),
             value,
+            uses,
+            sites,
+        };
+        Ok(self.change_secret(home, name, false, request, message))
+    }
+
+    /// Asks cloud home `home` to use secret `name` for `uses`, with `sites`
+    /// as `put_secret` takes them, keeping its value: checked, sent and
+    /// shown as a put is.
+    pub fn set_secret_uses(
+        &mut self,
+        home: HomeId,
+        name: String,
+        uses: Vec<SecretUseView>,
+        sites: &str,
+    ) -> Result<Vec<Effect>, ErrorView> {
+        self.keeps_secrets(home)?;
+        let (uses, sites) = helpers::uses(uses, sites);
+        if let Err(refusal) = secret::check_uses(&uses, &sites) {
+            self.refuse_secret(home, name, refusal);
+            return Ok(Vec::new());
+        }
+
+        let request = self.secret_changes.next_request();
+        let message = ToHome::SetSecretUses {
+            request,
+            name: name.clone(),
             uses,
             sites,
         };
@@ -214,6 +233,23 @@ impl AccountState {
                 "Only the cloud home keeps secrets",
             )),
         }
+    }
+
+    /// Makes the change that `home` shows to secret `name` one that this
+    /// device's check refused, as `refusal` says, which sends nothing.
+    fn refuse_secret(&mut self, home: HomeId, name: String, refusal: Refusal) {
+        let view = SecretChangeView {
+            name,
+            deleting: false,
+            accepted: false,
+            state: helpers::refused(refusal),
+        };
+        let change = Change {
+            view,
+            request: 0,
+            unsent: None,
+        };
+        self.secret_changes.homes.insert(home, change);
     }
 
     /// Makes `message`, numbered `request`, the change that `home` shows to
@@ -295,6 +331,14 @@ impl AccountState {
         }
     }
 
+    /// `home`'s status said whether it takes `set_secret_uses`.
+    pub fn secrets_status(&mut self, home: HomeId, sets_uses: bool) {
+        match sets_uses {
+            true => self.secret_changes.sets_uses.insert(home),
+            false => self.secret_changes.sets_uses.remove(&home),
+        };
+    }
+
     /// `home`'s session ended: the change sent to it fails, as its answer
     /// can no longer come, while one still to be sent waits for the next.
     pub fn secrets_session_ended(&mut self, home: HomeId) {
@@ -334,6 +378,7 @@ impl AccountState {
         HomeSecretsView {
             kept: kept.collect(),
             change: change.map(|change| change.view.clone()),
+            sets_uses: self.secret_changes.sets_uses.contains(&home),
         }
     }
 }
@@ -348,9 +393,23 @@ impl SecretChanges {
 mod helpers {
     use super::*;
 
+    /// `uses` as the session carries them, and the sites that `sites`
+    /// gives, one per line, if one of them is on sites; else none.
+    pub(super) fn uses(
+        uses: Vec<SecretUseView>,
+        sites: &str,
+    ) -> (Vec<SecretUse>, Vec<String>) {
+        let uses = uses.into_iter().map(wire_use).collect::<Vec<_>>();
+        let sites = match uses.iter().any(|used| used.has_sites()) {
+            true => self::sites(sites),
+            false => Vec::new(),
+        };
+        (uses, sites)
+    }
+
     /// The sites that `text` gives one per line, in lowercase, as a
     /// domain name is the same in any case; blank lines left out.
-    pub(super) fn sites(text: &str) -> Vec<String> {
+    fn sites(text: &str) -> Vec<String> {
         let lines = text.lines().map(str::trim);
         lines
             .filter(|line| !line.is_empty())
@@ -393,7 +452,7 @@ mod helpers {
         }
     }
 
-    pub(super) fn wire_use(used: SecretUseView) -> SecretUse {
+    fn wire_use(used: SecretUseView) -> SecretUse {
         match used {
             SecretUseView::Request => SecretUse::Request,
             SecretUseView::Program => SecretUse::Program,

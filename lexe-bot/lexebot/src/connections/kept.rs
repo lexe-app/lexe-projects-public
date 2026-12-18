@@ -1,14 +1,14 @@
 //! The user's secrets that the home keeps in its vault (SPEC section 14):
-//! kept and deleted as a client asks, and read by name for the agent's
-//! tools. A secret's record follows its entry, as a connection's does, and
-//! the log decides which exist: a tool uses one only while the log shows
-//! it kept, with the uses and sites the log shows.
+//! kept, given other uses and deleted as a client asks, and read by name
+//! for the agent's tools. A secret's record follows its entry, as a
+//! connection's does, and the log decides which exist: a tool uses one only
+//! while the log shows it kept, with the uses and sites the log shows.
 
 use async_trait::async_trait;
 use lexe_bot_core::{
     ids::HomeId,
     log::{Body, SecretUse, UserSecret},
-    secret::{self, Refusal},
+    secret::{self, Refusal, SecretField},
     session::{SecretOutcome, SecretValue},
     vault::{SecretEntry, Vault, VaultEntry},
 };
@@ -49,6 +49,56 @@ impl Connections {
 
         // Scrubbed before anything may carry it.
         self.secrets.add_user(value.expose());
+        self.keep(&mut held, name, value, uses, sites).await
+    }
+
+    /// Uses secret `name` for `uses`, with `sites`, as a client asks,
+    /// keeping its value: writes the vault, then the record, as a put does.
+    /// Refuses a name the log doesn't show kept, or whose value the vault
+    /// doesn't hold. Waits for the vault's first read.
+    pub(crate) async fn set_secret_uses(
+        &self,
+        name: String,
+        uses: Vec<SecretUse>,
+        sites: Vec<String>,
+    ) -> SecretOutcome {
+        let checked = secret::check_name(&name)
+            .map_err(|why| Refusal::of(SecretField::Name, why))
+            .and_then(|()| secret::check_uses(&uses, &sites));
+        if let Err(refusal) = checked {
+            return SecretOutcome::Refused(refusal);
+        }
+        self.until_started().await;
+        let mut held = self.vault.lock().await;
+        let VaultState::Open { vault, .. } = &*held else {
+            return refused(Self::unopened(&held));
+        };
+        let recorded = self.log.read(|model| {
+            model
+                .secret(&self.home, &name)
+                .is_some_and(|s| !s.is_deleted())
+        });
+        let entry = vault.secrets().find(|entry| entry.name == name);
+        let Some(entry) = entry.filter(|_| recorded) else {
+            let why = format!("No secret is named {name}");
+            return SecretOutcome::Refused(Refusal::of(SecretField::Name, why));
+        };
+
+        let value = SecretValue::new(entry.value.clone());
+        self.keep(&mut held, name, value, uses, sites).await
+    }
+
+    /// Keeps secret `name`, of `value`, for `uses`, with `sites`, in the
+    /// open vault `held`, in place of any entry of that name, whose fields
+    /// this version doesn't know it keeps; then writes its record.
+    async fn keep(
+        &self,
+        held: &mut VaultState,
+        name: String,
+        value: SecretValue,
+        uses: Vec<SecretUse>,
+        sites: Vec<String>,
+    ) -> SecretOutcome {
         let keep = |vault: &mut Vault| {
             let rest = vault
                 .secrets()
@@ -64,7 +114,7 @@ impl Connections {
                 rest,
             }));
         };
-        match self.write(&mut held, keep).await {
+        match self.write(held, keep).await {
             Ok(()) => (),
             Err(WriteError::TooLong(_)) =>
                 return refused(

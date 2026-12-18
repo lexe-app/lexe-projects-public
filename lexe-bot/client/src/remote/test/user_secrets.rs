@@ -1,6 +1,7 @@
 //! The user's secrets on a cloud home: a change goes in the home's session,
 //! which it wakes, and shows as the home answers, while the list is the
-//! log's. No view and no `Debug` shows a value.
+//! log's. A change of uses carries no value, and goes to a home whose status
+//! says it takes one. No view and no `Debug` shows a value.
 
 use lexe_bot_core::{
     log::{SecretUse, UserSecret},
@@ -44,20 +45,75 @@ fn put(
     }
 }
 
+/// Asks `home` to use `name` for `uses` with `sites`, keeping its value.
+fn set_uses(
+    home: HomeId,
+    name: &str,
+    uses: &[SecretUseView],
+    sites: &str,
+) -> Intent {
+    Intent::SetSecretUses {
+        home: home.to_string(),
+        name: name.to_owned(),
+        uses: uses.to_vec(),
+        sites: sites.to_owned(),
+    }
+}
+
+/// A ready home's status, running nothing, that says whether it takes
+/// `set_secret_uses`.
+fn status(sets_secret_uses: bool) -> ToClient {
+    ToClient::Status {
+        computer: ComputerState::Ready,
+        runs: Vec::new(),
+        sandbox: None,
+        lexebot: None,
+        update: None,
+        halted: None,
+        disk: None,
+        changes_files: false,
+        watches_files: false,
+        has_trash: false,
+        sets_secret_uses,
+        enclaves: None,
+    }
+}
+
+/// Brings `home`'s `lexebot` up, its status saying whether it takes
+/// `set_secret_uses`; returns what its sessions receive, and what they are
+/// to send.
+#[allow(clippy::type_complexity)]
+fn greeting(
+    platform: &TestPlatform,
+    client: &Client,
+    home: HomeId,
+    sets_secret_uses: bool,
+) -> (Arc<Mutex<Vec<ToHome>>>, Arc<Mutex<Vec<ToClient>>>) {
+    lexebot_greets(platform, client, home, vec![status(sets_secret_uses)]);
+    let servers = platform.servers();
+    let lexebot = &servers.lexebots[&home];
+    (lexebot.received.clone(), lexebot.sends.clone())
+}
+
+/// The changes of secrets that `received` holds.
+fn changes_heard(received: &Mutex<Vec<ToHome>>) -> Vec<ToHome> {
+    let received = received.lock().unwrap();
+    let changes = received.iter().filter(|message| {
+        matches!(
+            message,
+            ToHome::PutSecret { .. }
+                | ToHome::SetSecretUses { .. }
+                | ToHome::DeleteSecret { .. }
+        )
+    });
+    changes.cloned().collect()
+}
+
 /// Waits until `received` holds `len` changes of secrets; returns them.
 async fn changes(received: &Mutex<Vec<ToHome>>, len: usize) -> Vec<ToHome> {
-    let changes = || {
-        let received = received.lock().unwrap();
-        let changes = received.iter().filter(|message| {
-            matches!(
-                message,
-                ToHome::PutSecret { .. } | ToHome::DeleteSecret { .. }
-            )
-        });
-        changes.cloned().collect::<Vec<_>>()
-    };
-    poll_until("changes of secrets", async || changes().len() >= len).await;
-    changes()
+    let heard = async || changes_heard(received).len() >= len;
+    poll_until("changes of secrets", heard).await;
+    changes_heard(received)
 }
 
 /// What this device can check fails at once, by its field, and holds no
@@ -209,4 +265,154 @@ async fn a_change_shows_its_answer_or_fails_unanswered() {
     watch
         .until("dismissed", |w| shown(w, cloud).change.is_none())
         .await;
+}
+
+/// A change of uses goes to the home at once, with its sites as a put's go
+/// and no value, and shows the home's answer: done, or refused by its
+/// field. A use or a site this device can check fails at once, and sends
+/// nothing. One the home never answers fails as a put does.
+#[tokio::test]
+async fn a_change_of_uses_goes_without_a_value() {
+    let (client, platform, mut watch) = signed_up().await;
+    let cloud = *platform.servers().homes.keys().next().unwrap();
+    let (received, sends) = greeting(&platform, &client, cloud, true);
+    watch
+        .until("taking changes of uses", |w| shown(w, cloud).sets_uses)
+        .await;
+    let both = [SecretUseView::Request, SecretUseView::Page];
+
+    // Refused here: no use, then a site with a port.
+    let field = |w: &Watch| match change(w, cloud) {
+        Some(SecretChangeState::Failed { field, .. }) => field,
+        _ => None,
+    };
+    client.dispatch(set_uses(cloud, "stripe-key", &[], ""));
+    let unused = Some(SecretFieldView::Uses);
+    watch.until("no use refused", |w| field(w) == unused).await;
+    client.dispatch(set_uses(cloud, "stripe-key", &both, "a.com:443"));
+    let ported = Some(SecretFieldView::Sites);
+    watch.until("a site refused", |w| field(w) == ported).await;
+    let accepted = |w: &Watch| shown(w, cloud).change.map(|c| c.accepted);
+    assert_eq!(accepted(&watch), Some(false));
+
+    let sites = "API.Stripe.com\n\n  dashboard.stripe.com \n";
+    client.dispatch(set_uses(cloud, "stripe-key", &both, sites));
+    let heard = changes(&received, 1).await;
+    let [
+        ToHome::SetSecretUses {
+            request,
+            name,
+            uses,
+            sites,
+        },
+    ] = heard.as_slice()
+    else {
+        panic!("One change of uses: {heard:?}");
+    };
+    assert_eq!(name, "stripe-key");
+    assert_eq!(*uses, [SecretUse::Request, SecretUse::Page]);
+    assert_eq!(*sites, ["api.stripe.com", "dashboard.stripe.com"]);
+    let going = |w: &Watch| {
+        let change = shown(w, cloud).change;
+        change.is_some_and(|change| change.accepted && !change.deleting)
+    };
+    watch.until("accepted", going).await;
+
+    // Refused by the home, by its field.
+    let why = "No secret is named stripe-key";
+    let refused = Refusal::of(SecretField::Name, why);
+    sends.lock().unwrap().push(ToClient::SecretChanged {
+        request: *request,
+        outcome: SecretOutcome::Refused(refused),
+    });
+    let refused = Some(SecretChangeState::Failed {
+        field: Some(SecretFieldView::Name),
+        why: why.to_owned(),
+    });
+    watch
+        .until("refused", |w| change(w, cloud) == refused)
+        .await;
+
+    // Done, then one never answered.
+    let program = [SecretUseView::Program];
+    client.dispatch(set_uses(cloud, "deploy-key", &program, "a.com"));
+    let heard = changes(&received, 2).await;
+    let ToHome::SetSecretUses { request, sites, .. } = &heard[1] else {
+        panic!("A change of uses: {heard:?}");
+    };
+    assert!(sites.is_empty(), "{sites:?}");
+    sends.lock().unwrap().push(ToClient::SecretChanged {
+        request: *request,
+        outcome: SecretOutcome::Done,
+    });
+    let done = Some(SecretChangeState::Done);
+    watch.until("done", |w| change(w, cloud) == done).await;
+    client.dispatch(set_uses(cloud, "deploy-key", &program, ""));
+    changes(&received, 3).await;
+    let why = "The home didn't answer. Check the list, and try again.";
+    let unanswered = Some(SecretChangeState::Failed {
+        field: None,
+        why: why.to_owned(),
+    });
+    watch
+        .until("unanswered", |w| change(w, cloud) == unanswered)
+        .await;
+    assert_eq!(changes_heard(&received).len(), 3);
+}
+
+/// A change of uses asleep wakes the home, and goes once its session opens.
+/// Whether the home takes one follows its last status, kept while the home
+/// sleeps.
+#[tokio::test]
+async fn whether_uses_change_follows_the_status() {
+    let (client, platform, mut watch) = signed_up_with_credit().await;
+    let cloud = *platform.servers().homes.keys().next().unwrap();
+    let (_, sends) = greeting(&platform, &client, cloud, false);
+    watch.until("online", online(cloud)).await;
+    assert!(!shown(&watch, cloud).sets_uses);
+    sends.lock().unwrap().push(status(true));
+    watch
+        .until("taking changes of uses", |w| shown(w, cloud).sets_uses)
+        .await;
+
+    platform.servers().lexebots.remove(&cloud);
+    watch
+        .until("asleep", state_is(cloud, HomeState::Asleep))
+        .await;
+    assert!(shown(&watch, cloud).sets_uses);
+    let wakes = platform.servers().wakes;
+    let program = [SecretUseView::Program];
+    client.dispatch(set_uses(cloud, "deploy-key", &program, ""));
+    let saving = Some(SecretChangeState::Saving);
+    watch.until("saving", |w| change(w, cloud) == saving).await;
+    servers_hold(&platform, "the wake", |s| s.wakes > wakes).await;
+
+    let (received, sends) = greeting(&platform, &client, cloud, true);
+    let heard = changes(&received, 1).await;
+    assert!(
+        matches!(heard.as_slice(), [ToHome::SetSecretUses { .. }]),
+        "{heard:?}"
+    );
+    sends.lock().unwrap().push(status(false));
+    watch
+        .until("no longer", |w| !shown(w, cloud).sets_uses)
+        .await;
+}
+
+/// A machine home keeps no secrets, so a change of uses of one is refused
+/// at once.
+#[tokio::test]
+async fn a_machine_home_takes_no_change_of_uses() {
+    let (client, platform, mut watch) = signed_up().await;
+    let laptop = machine_home(&platform, &Writer::of(&client), "Laptop", false);
+    let listed = |w: &Watch| w.homes.iter().any(|h| h.id == laptop.to_string());
+    watch.until("the laptop", listed).await;
+
+    let program = [SecretUseView::Program];
+    client.dispatch(set_uses(laptop, "deploy-key", &program, ""));
+    watch.until("the refusal", |w| !w.errors.is_empty()).await;
+    let messages = watch.errors.iter().map(|e| e.message.as_str());
+    let messages = messages.collect::<Vec<_>>();
+    assert_eq!(messages, ["Only the cloud home keeps secrets"]);
+    assert!(shown(&watch, laptop).change.is_none());
 }

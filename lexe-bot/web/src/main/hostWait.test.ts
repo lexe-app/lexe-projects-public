@@ -46,7 +46,7 @@ const home = (id: string, state: HomeState): HomeView => ({
     trash: null,
   },
   memory: { text: "", max_len: 8000, changed: null },
-  secrets: { kept: [], change: null },
+  secrets: { kept: [], change: null, sets_uses: false },
 });
 
 /** A turn of the open chat, waiting for home `h`. */

@@ -255,6 +255,16 @@ pub enum ToHome {
         uses: Vec<SecretUse>,
         sites: Vec<String>,
     },
+    /// Use secret `name` for `uses`, with `sites` for the `request` and
+    /// `page` uses, keeping its value, which no device need send again. The
+    /// answer, `secret_changed`, echoes `request`; a home older than the
+    /// message ignores it.
+    SetSecretUses {
+        request: u64,
+        name: String,
+        uses: Vec<SecretUse>,
+        sites: Vec<String>,
+    },
     /// Delete secret `name`. The answer, `secret_changed`, echoes `request`.
     DeleteSecret { request: u64, name: String },
     /// A picture of `chat`'s tab in the agent's browser, newer than the one
@@ -352,6 +362,12 @@ pub enum ToClient {
         // compat: Absent from a home older than these, which ignores them.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         has_trash: bool,
+        /// The home takes `set_secret_uses`. Only a cloud home does. Absent
+        /// when false.
+        // compat: Absent from a home older than the message, which ignores
+        // it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        sets_secret_uses: bool,
         /// What the home's checkers last verified of the enclaves it calls.
         /// `None` if it isn't [`Enclaves`], so that the status still reads.
         // compat: Absent from a home older than the field.
@@ -453,8 +469,8 @@ pub enum ToClient {
     /// Why the home didn't update, as `update` asked, in words for its
     /// user, to the client that asked alone. The home changed nothing.
     UpdateRefused { why: String },
-    /// The answer to `put_secret` or `delete_secret` `request`, to the
-    /// client that asked alone.
+    /// The answer to `put_secret`, `set_secret_uses` or `delete_secret`
+    /// `request`, to the client that asked alone.
     SecretChanged {
         request: u64,
         outcome: SecretOutcome,
@@ -590,7 +606,8 @@ pub struct Connectable {
 #[serde(transparent)]
 pub struct SecretValue(String);
 
-/// How a `put_secret` or a `delete_secret` ended, tagged by its `kind`.
+/// How a `put_secret`, a `set_secret_uses` or a `delete_secret` ended,
+/// tagged by its `kind`.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SecretOutcome {
@@ -1235,6 +1252,7 @@ impl ClientSession {
             | ToHome::RestoreTrash { .. }
             | ToHome::DeleteTrash { .. }
             | ToHome::PutSecret { .. }
+            | ToHome::SetSecretUses { .. }
             | ToHome::DeleteSecret { .. }
             | ToHome::StartOver
             | ToHome::Update
@@ -2258,6 +2276,7 @@ mod test {
             changes_files: true,
             watches_files: true,
             has_trash: true,
+            sets_secret_uses: true,
             enclaves: Some(Enclaves {
                 models: EnclaveCheck::Checking,
                 search: Some(EnclaveCheck::Failed),
@@ -2934,6 +2953,7 @@ mod test {
                     changes_files: false,
                     watches_files: false,
                     has_trash: false,
+                    sets_secret_uses: false,
                     enclaves: None,
                 }),
                 ClientEvent::Message(ToClient::Delta {
@@ -2984,8 +3004,9 @@ mod test {
         );
     }
 
-    /// An older home's status, without the sandbox, a halt, a disk, or the
-    /// files' changes and watch, still parses.
+    /// An older home's status, without the sandbox, a halt, a disk, the
+    /// files' changes and watch, or the change of a secret's uses, still
+    /// parses.
     #[test]
     fn an_older_homes_status_parses() {
         let older =
@@ -3001,6 +3022,7 @@ mod test {
             changes_files: false,
             watches_files: false,
             has_trash: false,
+            sets_secret_uses: false,
             enclaves: None,
         };
         assert_eq!(serde_json::from_value::<ToClient>(older).unwrap(), status);
@@ -3398,6 +3420,24 @@ mod test {
                 }),
             ),
             (
+                ToHome::SetSecretUses {
+                    request: 6,
+                    name: "stripe-key".to_owned(),
+                    uses: vec![SecretUse::Request, SecretUse::Page],
+                    sites: vec![
+                        "api.stripe.com".to_owned(),
+                        "dashboard.stripe.com".to_owned(),
+                    ],
+                },
+                json!({
+                    "kind": "set_secret_uses",
+                    "request": 6,
+                    "name": "stripe-key",
+                    "uses": ["request", "page"],
+                    "sites": ["api.stripe.com", "dashboard.stripe.com"],
+                }),
+            ),
+            (
                 ToHome::DeleteSecret {
                     request: 5,
                     name: "stripe-key".to_owned(),
@@ -3545,6 +3585,7 @@ mod test {
                     "changes_files": true,
                     "watches_files": true,
                     "has_trash": true,
+                    "sets_secret_uses": true,
                     "enclaves": {
                         "models": { "state": "checking" },
                         "search": { "state": "failed" },
@@ -3563,6 +3604,7 @@ mod test {
                     changes_files: false,
                     watches_files: false,
                     has_trash: false,
+                    sets_secret_uses: false,
                     enclaves: None,
                 },
                 json!({
@@ -3588,6 +3630,7 @@ mod test {
                     changes_files: false,
                     watches_files: false,
                     has_trash: false,
+                    sets_secret_uses: false,
                     enclaves: None,
                 },
                 json!({
