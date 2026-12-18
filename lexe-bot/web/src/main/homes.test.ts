@@ -141,7 +141,7 @@ describe("homeStatus", () => {
       return [label, tone];
     };
     expect(status("ready")).toEqual(["Online", "ok"]);
-    expect(status("starting")).toEqual(["Starting", "warn"]);
+    expect(status("starting")).toEqual(["Starting", ""]);
     expect(status("failed")).toEqual(["Computer failed", "bad"]);
   });
 
@@ -182,7 +182,7 @@ describe("homeAsks", () => {
     const pairing = { kind: "needs_code", error: null } as const;
     const unpaired = home("machine", { kind: "unpaired", pairing });
     expect(homeAsks(unpaired, read)).toEqual(
-      expect.objectContaining({ label: "Not paired", tone: "warn" }),
+      expect.objectContaining({ label: "Not paired", tone: "" }),
     );
     const asleep = home("cloud", { kind: "asleep" });
     expect(homeAsks(asleep, creditsView("used_up"))).toEqual(

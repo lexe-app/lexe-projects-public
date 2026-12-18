@@ -33,7 +33,10 @@ export function homeIcon(home: HomeView): IconName {
 
 export interface HomeStatus {
   label: string;
-  /** The pill's colour: online, on the way, or wrong. */
+  /**
+   * The pill's colour: red where it went wrong, amber where something will
+   * be lost unless the person acts, else grey.
+   */
   tone: "ok" | "warn" | "bad" | "";
   /** More on the state, such as a wake's step. */
   detail?: string | null;
@@ -50,7 +53,7 @@ export function homeStatus(
   home: HomeView,
   credits: CreditsView | null,
 ): HomeStatus {
-  if (removing(home)) return { label: "Removing", tone: "warn" };
+  if (removing(home)) return { label: "Removing", tone: "" };
   const state = home.state;
   switch (state.kind) {
     case "asleep":
@@ -84,7 +87,7 @@ export function homeStatus(
       const at = WAKE_STEPS.indexOf(state.step);
       return {
         label: "Waking",
-        tone: "warn",
+        tone: "",
         detail: wakeLabel(home),
         // How long a new host takes to boot isn't known.
         progress:
@@ -98,7 +101,7 @@ export function homeStatus(
         detail: `${home.name} isn't running lexe.bot`,
       };
     case "connecting":
-      return { label: "Connecting", tone: "warn" };
+      return { label: "Connecting", tone: "" };
     // The client tries again by itself, so there is nothing to do.
     case "unreachable":
       return {
@@ -109,7 +112,7 @@ export function homeStatus(
     case "unpaired":
       return {
         label: "Not paired",
-        tone: "warn",
+        tone: "",
         detail:
           state.pairing.kind === "checking"
             ? "Checking the code…"
@@ -120,7 +123,7 @@ export function homeStatus(
         case "starting":
           return {
             label: "Starting",
-            tone: "warn",
+            tone: "",
             detail: `${home.name}'s computer is starting`,
           };
         case "failed":
