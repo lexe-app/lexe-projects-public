@@ -1114,7 +1114,7 @@ async fn the_probe_finds_a_sandbox_that_doesnt_hold() {
     else {
         panic!("An empty directory proves a sandbox");
     };
-    assert!(why.contains("can't tell"), "{why}");
+    assert!(why.contains("can't test the sandbox"), "{why}");
 }
 
 /// With one narrow share, a command reaches the shares and the places
