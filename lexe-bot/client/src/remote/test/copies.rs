@@ -230,7 +230,11 @@ async fn opens_copies_while_the_home_sleeps() {
     assert!((opened_at..=asleep_at).contains(&matched_at));
     s.until_folder("the folder stays", |_, copy| copy.is_some())
         .await;
+    // Closed first, or the file that still shows would pass for the one
+    // opened again. Its copy loads only once the store has kept when it
+    // last matched, which the next client reads.
     s.close();
+    s.watch.until("closed", |w| files(w).file.is_none()).await;
     s.open("./notes/a.md");
     assert_eq!(s.until_shown("one", is_copy).await.path, "notes/a.md");
 
