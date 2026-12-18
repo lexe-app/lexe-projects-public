@@ -731,10 +731,6 @@ impl BrowserHandOver {
     /// Why a call fails in a chat without a page.
     const NO_PAGE: &str = "This chat has no page in the browser: open it \
                            with browser_open first, then hand it over.";
-    /// Why a call fails in a turn nobody attends.
-    const UNATTENDED: &str = "Nobody can take the browser in an unattended \
-                              run. Say in your reply what the user needs to \
-                              do in it.";
 }
 
 #[async_trait]
@@ -793,9 +789,6 @@ impl Tool for BrowserHandOver {
         input: Value,
         cx: &mut ToolContext<'_>,
     ) -> Result<String, ToolError> {
-        if cx.unattended() {
-            return Err(ToolError::Failed(Self::UNATTENDED.to_owned()));
-        }
         HandOver::from_value(input).map_err(ToolError::Failed)?;
         let chat = helpers::session(cx.chat())?;
         let computer = &AsMachine(cx.computer().await?);

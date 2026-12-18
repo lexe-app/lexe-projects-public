@@ -134,11 +134,11 @@ pub(super) async fn run_in(
     (answer, shown.collect())
 }
 
-/// `browser_hand_over` ends the turn with the chat's page in front, and
-/// fails in a chat without one, in a turn nobody attends, and for a task
-/// out of bounds.
+/// `browser_hand_over` ends the turn with the chat's page in front, in a
+/// turn the user attends or one nobody does, and fails in a chat without
+/// one and for a task out of bounds.
 #[tokio::test]
-async fn hand_over_needs_a_page_and_a_person() {
+async fn hand_over_needs_a_page() {
     let (open, _, browser, computer) = tools();
     browser.serve(URL, page(&["They smile."]));
     let hand_over = BrowserHandOver(open.0.clone());
@@ -167,8 +167,7 @@ async fn hand_over_needs_a_page_and_a_person() {
     assert_eq!(run(task.clone(), false).await, handed);
     assert!(browser.sent("Target.activateTarget").len() > fronted);
 
-    let unattended = Err(BrowserHandOver::UNATTENDED.to_owned());
-    assert_eq!(run(task, true).await, unattended);
+    assert_eq!(run(task, true).await, handed);
     let long = json!({ "task": "a".repeat(HandOver::MAX_TASK_CHARS + 1) });
     let too_long = Err("The task is over 80 characters.".to_owned());
     assert_eq!(run(long, false).await, too_long);

@@ -4,16 +4,19 @@ use std::iter;
 
 use lexe_bot_agent::{test_utils::endpoint::Reply, tools::ask::AskTool};
 use lexe_bot_core::{
+    browser::HandOver,
     ids::{RoutineId, WriterId},
     log::{
         Body, HomeKind, Mode, Outcome, Routine, RoutineRun, Schedule, Settings,
         model::Rejection,
     },
 };
-use serde_json::{Map, json};
+use lexe_cloud_browser::fake::{Site, node};
+use serde_json::{Map, Value, json};
 
 use super::{refusals::ack, *};
 use crate::{
+    browser::computer::fake_browser,
     schedule,
     test_utils::{Device, Lines, backend::Route},
     time,
@@ -391,6 +394,41 @@ async fn a_run_ends_on_a_question_the_user_answers() {
     world.path_is(chat, &path).await;
 
     answer_attended(&mut world, chat, "Small").await;
+    running.stop().await;
+}
+
+/// A routine's run may end on a hand-over of its browser's page, which
+/// waits for the user however long they take, as a question does. Their
+/// answer starts a turn they attend.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_ends_on_a_hand_over_the_user_answers() {
+    const URL: &str = "https://example.com/";
+    let mut world = World::new(HomeKind::Cloud).await;
+    let (browser, computer) = fake_browser();
+    world.computer = computer;
+    let page = Site {
+        title: "Sign in".to_owned(),
+        nodes: Value::Array(vec![node(1, "RootWebArea", "Sign in", &[])]),
+    };
+    browser.serve(URL, page);
+    auto_settings(&mut world);
+    let open = format!(r#"{{"url": "{URL}"}}"#);
+    let task = r#"{"task": "Sign in to example.com"}"#;
+    let replies = [
+        Reply::calls("", &[("o1", "browser_open", &open)]),
+        Reply::calls("", &[("h1", "browser_hand_over", task)]),
+    ];
+    let replies = replies.into_iter().chain(remembers());
+    let endpoint = ScriptedEndpoint::start(replies).await;
+    let running = world.start_tapped(&endpoint).await;
+
+    let chat = run_to_its_end(&mut world, "Book a table").await;
+    let path = path(&world.model(), &chat);
+    let handed = &path[path.len() - 2..];
+    assert_eq!(handed[0], "call h1");
+    assert!(handed[1].starts_with("result h1: Handed over."), "{path:?}");
+
+    answer_attended(&mut world, chat, HandOver::DONE).await;
     running.stop().await;
 }
 
