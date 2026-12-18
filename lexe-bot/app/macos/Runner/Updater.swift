@@ -1,3 +1,4 @@
+#if !MAC_APP_STORE
 import FlutterMacOS
 import Sparkle
 
@@ -8,7 +9,8 @@ import Sparkle
 /// user restarts; otherwise Sparkle installs the update when the app quits.
 ///
 /// Only a build whose Info.plist names a feed and a key has an updater, as
-/// CI's do.
+/// CI's do. The Mac App Store's build (`MAC_APP_STORE`) leaves it out, with
+/// Sparkle, as the store updates it.
 ///
 /// Dart's methods:
 /// - `state`: the state below, or `nil` without an updater.
@@ -123,3 +125,4 @@ final class Updater: NSObject, SPUUpdaterDelegate {
     }
   }
 }
+#endif

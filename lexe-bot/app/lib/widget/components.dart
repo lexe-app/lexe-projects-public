@@ -33,15 +33,15 @@ bool get isApple => switch (defaultTargetPlatform) {
 
 /// Whether the app may take a payment here. Not where a store lets an app
 /// sell what it unlocks by the store's own billing alone, which this app
-/// doesn't offer, so people pay on the web there: on iOS, and in Google
-/// Play's build ([forGooglePlay]).
+/// doesn't offer, so people pay on the web there: on iOS, and in the builds
+/// for Google Play and the Mac App Store ([forStore]).
 bool get takesPayment =>
-    defaultTargetPlatform != TargetPlatform.iOS && !forGooglePlay;
+    defaultTargetPlatform != TargetPlatform.iOS && !forStore;
 
-/// Whether this is Google Play's build, as [cfg.googlePlay] says; tests set
-/// it.
+/// Whether this is a store's build, Google Play's or the Mac App Store's,
+/// as [cfg.googlePlay] and [cfg.macAppStore] say; tests set it.
 @visibleForTesting
-bool forGooglePlay = cfg.googlePlay;
+bool forStore = cfg.googlePlay || cfg.macAppStore;
 
 /// Whether the step before an account's first use on a device shows here.
 /// No platform shows it now, though iOS did last. Its page stays for a store

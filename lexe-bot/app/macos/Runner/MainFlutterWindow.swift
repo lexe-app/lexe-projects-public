@@ -2,7 +2,9 @@ import Cocoa
 import FlutterMacOS
 
 class MainFlutterWindow: NSWindow {
-  private var updater: Updater?
+  #if !MAC_APP_STORE
+    private var updater: Updater?
+  #endif
 
   override func awakeFromNib() {
     let flutterViewController = FlutterViewController()
@@ -18,7 +20,9 @@ class MainFlutterWindow: NSWindow {
     self.minSize = NSSize(width: 420, height: 520)
 
     RegisterGeneratedPlugins(registry: flutterViewController)
-    self.updater = Updater(messenger: flutterViewController.engine.binaryMessenger)
+    #if !MAC_APP_STORE
+      self.updater = Updater(messenger: flutterViewController.engine.binaryMessenger)
+    #endif
 
     super.awakeFromNib()
   }

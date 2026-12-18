@@ -13,3 +13,22 @@ PRODUCT_NAME = lexe.bot$(FLAVOR_NAME_SUFFIX)
 PRODUCT_BUNDLE_IDENTIFIER = bot.lexe.app$(FLAVOR_ID_SUFFIX)
 
 PRODUCT_COPYRIGHT = Copyright © 2026 Lexe Corporation. All rights reserved.
+
+// The Mac App Store's build, as `just build-macos-store` makes it with
+// LEXE_BOT_MAC_APP_STORE=YES. The store updates it, so it leaves out Sparkle,
+// neither linked nor embedded, with the updater that drives it, and its
+// entitlements lack Sparkle's exceptions. Every other build is the download's.
+LEXE_BOT_MAC_APP_STORE = NO
+EXCLUDED_SOURCE_FILE_NAMES = $(MAC_APP_STORE_EXCLUDED_$(LEXE_BOT_MAC_APP_STORE))
+MAC_APP_STORE_EXCLUDED_YES = Sparkle Sparkle.framework
+SWIFT_ACTIVE_COMPILATION_CONDITIONS = $(inherited) $(MAC_APP_STORE_CONDITION_$(LEXE_BOT_MAC_APP_STORE))
+MAC_APP_STORE_CONDITION_YES = MAC_APP_STORE
+// The exclusion keeps Sparkle out of the bundle alone, as its package still
+// links it; with no code left that uses it, the linker drops it.
+OTHER_LDFLAGS = $(inherited) $(MAC_APP_STORE_LDFLAGS_$(LEXE_BOT_MAC_APP_STORE))
+MAC_APP_STORE_LDFLAGS_YES = -Wl,-dead_strip_dylibs
+
+// A release build's entitlements; a debug or profile build names its own.
+CODE_SIGN_ENTITLEMENTS = Runner/$(RELEASE_ENTITLEMENTS_$(LEXE_BOT_MAC_APP_STORE))
+RELEASE_ENTITLEMENTS_NO = Release.entitlements
+RELEASE_ENTITLEMENTS_YES = Store.entitlements

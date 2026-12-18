@@ -58,6 +58,12 @@ const bool macKeychain = bool.fromEnvironment("LEXE_BOT_MAC_KEYCHAIN");
 /// bundle sets it; the APK beside it takes payment.
 const bool googlePlay = bool.fromEnvironment("LEXE_BOT_GOOGLE_PLAY");
 
+/// Whether this is the Mac app's build for the Mac App Store, which takes no
+/// payment and has no updater, as `--dart-define=LEXE_BOT_MAC_APP_STORE=true`
+/// says. Only `just build-macos-store` sets it, with the Xcode setting of the
+/// same name, which leaves Sparkle out.
+const bool macAppStore = bool.fromEnvironment("LEXE_BOT_MAC_APP_STORE");
+
 /// Whether the `design` flavor has a fake updater with an update ready, as
 /// `--dart-define=LEXE_BOT_FAKE_UPDATE=true` says. Otherwise it has no
 /// updater, as no build but CI's has.
@@ -73,13 +79,15 @@ const String fakeStorefront = String.fromEnvironment(
 
 /// The app's updater: in `design`, the fake that [fakeUpdate] asks for, if
 /// any; else Sparkle's, in a Mac build that has one, which keeps the drafts
-/// of a restart in `dataDir`.
+/// of a restart in `dataDir`. The Mac App Store's build has none, as the
+/// store updates it.
 Future<Updater?> openUpdater(String dataDir) async {
   if (flavor == "design") {
     return fakeUpdate
         ? FakeUpdater(const UpdateReady(FakeUpdater.version))
         : null;
   }
+  if (macAppStore) return null;
   return SparkleUpdater.open(dataDir);
 }
 

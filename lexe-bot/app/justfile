@@ -158,6 +158,17 @@ build kind *args:
 macos-updater deployment:
     ./macos-updater.sh "$1"
 
+# The Mac App Store's build, for `flavor`'s app record, `staging` or `prod`:
+# the release build without Sparkle and without payment, as the Xcode setting
+# and the Dart define `LEXE_BOT_MAC_APP_STORE` say together. CI signs and
+# packages it; `args` go to `flutter build macos`, as the download build's do.
+[doc("Builds the Mac app for the Mac App Store in `flavor`")]
+build-macos-store flavor *args:
+    case "$1" in staging | prod) ;; \
+        *) echo >&2 "No Mac App Store app for flavor: $1"; exit 1 ;; esac
+    FLUTTER_XCODE_LEXE_BOT_MAC_APP_STORE=YES "{{ flutter_bin }}" build macos \
+        --flavor "$1" --release --dart-define=LEXE_BOT_MAC_APP_STORE=true "${@:2}"
+
 # Flutter has no flavors on Windows, so `flavor`, `design`, `dev`,
 # `staging` or `prod`, goes to the app as a Dart define, and to the runner's
 # CMake, which names the app by it, in the environment.

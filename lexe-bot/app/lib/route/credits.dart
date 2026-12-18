@@ -1458,8 +1458,8 @@ class _TopUpState extends State<_TopUp> {
 /// What stands in the buttons that pay for `purpose` where the app takes no
 /// payment: in the App Store's United States storefront, what the web sells
 /// and a link to its credit page in the system browser; anywhere else, as in
-/// Google Play's build, a line alone. Nothing until the storefront, read on
-/// iOS as this is first drawn, answers.
+/// the builds for Google Play and the Mac App Store, a line alone. Nothing
+/// until the storefront, read on iOS as this is first drawn, answers.
 class _OnTheWeb extends StatefulWidget {
   const _OnTheWeb({
     required this.purpose,
