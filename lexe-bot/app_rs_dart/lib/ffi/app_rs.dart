@@ -596,7 +596,10 @@ abstract class AppClientInterface {
   void dispatch({required Intent intent});
   Future<Uint8List> download({required String hash});
   Future<void> emptyTrash({required String home});
-  Future<ChatExport> exportChat({required String chat});
+  Future<ChatExport> exportChat({
+    required String chat,
+    required ExportDetail detail,
+  });
   Future<ErrorView?> joinWaitlist({required String email});
   AppLiveView liveView({required String chat, required int maxWidth});
   Future<void> makeFolder({required String home, required String path});
@@ -864,11 +867,15 @@ class AppClient implements AppClientInterface {
     );
   }
 
-  Future<ChatExport> exportChat({required String chat}) {
+  Future<ChatExport> exportChat({
+    required String chat,
+    required ExportDetail detail,
+  }) {
     return uniffiRustCallAsync(
       () => uniffi_lexe_bot_app_rs_fn_method_appclient_export_chat(
         uniffiClonePointer(),
         FfiConverterString.lower(chat),
+        FfiConverterExportDetail.lower(detail),
       ),
       ffi_lexe_bot_app_rs_rust_future_poll_rust_buffer,
       ffi_lexe_bot_app_rs_rust_future_complete_rust_buffer,
@@ -2383,12 +2390,13 @@ external Pointer<Void> uniffi_lexe_bot_app_rs_fn_method_appclient_empty_trash(
   RustBuffer home,
 );
 
-@Native<Pointer<Void> Function(Pointer<Void>, RustBuffer)>(
-  assetId: _uniffiAssetId,
-)
+@Native<
+  Pointer<Void> Function(Pointer<Void>, RustBuffer, lexe_bot_client.RustBuffer)
+>(assetId: _uniffiAssetId)
 external Pointer<Void> uniffi_lexe_bot_app_rs_fn_method_appclient_export_chat(
   Pointer<Void> ptr,
   RustBuffer chat,
+  lexe_bot_client.RustBuffer detail,
 );
 
 @Native<Pointer<Void> Function(Pointer<Void>, RustBuffer)>(
@@ -3199,7 +3207,7 @@ void _checkApiChecksums() {
   if (uniffi_lexe_bot_app_rs_checksum_method_appclient_empty_trash() != 55002) {
     throw UniffiInternalError.panicked("UniFFI API checksum mismatch");
   }
-  if (uniffi_lexe_bot_app_rs_checksum_method_appclient_export_chat() != 50761) {
+  if (uniffi_lexe_bot_app_rs_checksum_method_appclient_export_chat() != 20230) {
     throw UniffiInternalError.panicked("UniFFI API checksum mismatch");
   }
   if (uniffi_lexe_bot_app_rs_checksum_method_appclient_join_waitlist() !=

@@ -23421,6 +23421,42 @@ class FfiConverterErrorKind {
   }
 }
 
+enum ExportDetail { normal, debug }
+
+class FfiConverterExportDetail {
+  static LiftRetVal<ExportDetail> read(Uint8List buf) {
+    final index = buf.buffer.asByteData(buf.offsetInBytes).getInt32(0);
+    switch (index) {
+      case 1:
+        return LiftRetVal(ExportDetail.normal, 4);
+      case 2:
+        return LiftRetVal(ExportDetail.debug, 4);
+      default:
+        throw UniffiInternalError(
+          UniffiInternalError.unexpectedEnumCase,
+          "Unable to determine enum variant",
+        );
+    }
+  }
+
+  static ExportDetail lift(RustBuffer buffer) {
+    return FfiConverterExportDetail.read(buffer.asUint8List()).value;
+  }
+
+  static RustBuffer lower(ExportDetail input) {
+    return toRustBuffer(createUint8ListFromInt(input.index + 1));
+  }
+
+  static int allocationSize(ExportDetail _value) {
+    return 4;
+  }
+
+  static int write(ExportDetail value, Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, value.index + 1);
+    return 4;
+  }
+}
+
 sealed class FolderRequestState {
   const FolderRequestState();
   RustBuffer lower();

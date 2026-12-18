@@ -26,7 +26,7 @@ use lexe_bot_core::{
 };
 
 use crate::{
-    account::{AccountState, LiveItem, MarkdownField},
+    account::{AccountState, LiveItem, MarkdownField, TurnEnd},
     connections,
     folders::{self, Asked},
     live_view::LiveView,
@@ -228,6 +228,18 @@ impl AccountState {
             *title = titled;
         }
         true
+    }
+
+    /// The latest turn of `chat` to end early, or with no answer, when the
+    /// chat's head was `head`: it shows after node `head`, or before the
+    /// path's first node for `None`.
+    pub(crate) fn turn_end(
+        &self,
+        chat: ChatId,
+        head: Option<NodeId>,
+    ) -> Option<&TurnEnd> {
+        let ends = self.turn_ends.get(&chat)?;
+        ends.iter().rfind(|end| end.head == head)
     }
 }
 
@@ -805,10 +817,7 @@ impl Renderer<'_> {
     /// under any thought of its turn, while nothing else of the turn shows
     /// and no other version of the turn follows its message.
     fn turn_end(&mut self, head: Option<NodeId>, rest: &[&Node]) {
-        let Some(ends) = self.state.turn_ends.get(&self.chat) else {
-            return;
-        };
-        let Some(end) = ends.iter().rfind(|end| end.head == head) else {
+        let Some(end) = self.state.turn_end(self.chat, head) else {
             return;
         };
         // A turn that wrote no node ends at its message, so another version
@@ -849,9 +858,7 @@ impl Renderer<'_> {
             .iter()
             .take_while(|next| !matches!(next.payload, Payload::User { .. }));
         let last = turn.last().map_or(node.id, |last| last.id);
-        let ends = self.state.turn_ends.get(&self.chat);
-        let end = ends
-            .and_then(|ends| ends.iter().rfind(|end| end.head == Some(last)));
+        let end = self.state.turn_end(self.chat, Some(last));
         end.is_some_and(|end| matches!(end.outcome, TurnOutcome::Stopped))
     }
 
@@ -1124,9 +1131,6 @@ fn products(node: &Node, input: &str, output: &[Part]) -> Option<BlockContent> {
     })
 }
 
-/// The result of the provider's call `call` in `rest`, the path after its
-/// node, before any later call that reuses the id: its output, and whether
-/// it failed.
 /// The address an `offer_connection` call's `result` names connected, if
 /// it ran and did.
 fn connected_to((output, is_error): (&[Part], bool)) -> Option<String> {
@@ -1138,10 +1142,22 @@ fn connected_to((output, is_error): (&[Part], bool)) -> Option<String> {
     Some(answer.get("connected")?.as_str()?.to_owned())
 }
 
+/// The result of the provider's call `call` in `rest`, the path after its
+/// node, before any later call that reuses the id: its output, and whether
+/// it failed.
 pub(crate) fn result<'a>(
     call: &str,
     rest: &[&'a Node],
 ) -> Option<(&'a [Part], bool)> {
+    let (_, output, is_error) = result_node(call, rest)?;
+    Some((output, is_error))
+}
+
+/// [`result`], with the node that holds it.
+pub(crate) fn result_node<'a>(
+    call: &str,
+    rest: &[&'a Node],
+) -> Option<(&'a Node, &'a [Part], bool)> {
     rest.iter()
         .take_while(|later| match &later.payload {
             Payload::ToolCall { call: later, .. } => later != call,
@@ -1152,7 +1168,7 @@ pub(crate) fn result<'a>(
                 call: c,
                 output,
                 is_error,
-            } if c == call => Some((output.as_slice(), *is_error)),
+            } if c == call => Some((*later, output.as_slice(), *is_error)),
             _ => None,
         })
 }
@@ -1220,7 +1236,7 @@ fn output_part(part: &Part) -> Option<OutputPart> {
 
 /// Why a gated call asks, in words for the user, for the `reason` its node
 /// gives: none for a reason this version doesn't know.
-fn asks_why(reason: Option<GateReason>) -> Option<String> {
+pub(crate) fn asks_why(reason: Option<GateReason>) -> Option<String> {
     let why = match reason? {
         GateReason::Exposed =>
             "This chat has read your mail or calendar, so the agent asks \

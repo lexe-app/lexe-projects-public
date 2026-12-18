@@ -56,8 +56,8 @@ use crate::{
         AccountDeletion, AccountView, ApprovalMode, AttachmentView, Block,
         ChatExportView, ChatSummary, ChatView, CodeTask, ConnectBy,
         ConnectState, CreditHistoryView, CreditsChange, CreditsView,
-        EmailChange, ErrorKind, ErrorView, HomeView, LinkView, ModelView,
-        NwcWallet, PayWith, PaymentState, PictureView, PortalView,
+        EmailChange, ErrorKind, ErrorView, ExportDetail, HomeView, LinkView,
+        ModelView, NwcWallet, PayWith, PaymentState, PictureView, PortalView,
         RecoveryChange, RenewalView, RoutineView, ScheduleView, SearchView,
         SendMode, SessionStep, SessionTask, SessionView, SettingsView,
         SignupPolicy,
@@ -842,12 +842,16 @@ impl Client {
 
     // --- Export --- //
 
-    /// Chat `chat` as a Markdown file, made from what this device holds:
-    /// the chat need not be open, nor its home awake. Fails for a chat the
-    /// device doesn't hold.
-    pub fn export_chat(&self, chat: &str) -> Result<ChatExportView, ErrorView> {
+    /// Chat `chat` as a Markdown file with `detail`, made from what this
+    /// device holds: the chat need not be open, nor its home awake. Fails
+    /// for a chat the device doesn't hold.
+    pub fn export_chat(
+        &self,
+        chat: &str,
+        detail: ExportDetail,
+    ) -> Result<ChatExportView, ErrorView> {
         self.inner.read(|state| match state.session.account() {
-            Some(account) => account.state.export(chat),
+            Some(account) => account.state.export(chat, detail),
             None => Err(ErrorView::locked()),
         })
     }

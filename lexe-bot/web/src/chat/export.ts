@@ -11,7 +11,7 @@ import { toast } from "../ui/toast.svelte";
  */
 export async function exportChat(chat: string): Promise<void> {
   try {
-    const { name, text } = (await connected()).exportChat(chat);
+    const { name, text } = (await connected()).exportChat(chat, "normal");
     download(name, text);
   } catch (e) {
     toast({ message: (e as ErrorView).message, tone: "error" });

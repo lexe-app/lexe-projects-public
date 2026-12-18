@@ -29,6 +29,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         ErrorKind,
         ErrorUpdate,
         ErrorView,
+        ExportDetail,
         FailedSessionView,
         HandOverBlockContent,
         HomeView,
@@ -144,7 +145,8 @@ class ClientStore {
       );
       return (await attached).attachment;
     },
-    exportChat: (chat) => client.exportChat(chat: chat),
+    exportChat: (chat) =>
+        client.exportChat(chat: chat, detail: ExportDetail.normal),
     reportReply: (node, note) => client.reportReply(node: node, note: note),
     loadPicture: (file) => client.picture(file: file),
     fileCalls: fileCalls ?? ClientFileCalls(client),

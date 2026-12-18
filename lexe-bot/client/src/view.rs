@@ -1884,9 +1884,23 @@ pub enum TurnOutcome {
 #[cfg_attr(feature = "ts", derive(TS))]
 pub struct ChatExportView {
     /// The file's name: the chat's title made safe on every system, then
-    /// `.md`.
+    /// `.md` for a `normal` file, or ` (debug).md` for a `debug` one.
     pub name: String,
     pub text: String,
+}
+
+/// How much of a chat its export holds.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(rename_all = "snake_case")]
+pub enum ExportDetail {
+    /// The messages, and each tool call by its name.
+    Normal,
+    /// Also what the device holds of how they came to be: each tool
+    /// call's input and result, reasoning, times, ids and token counts,
+    /// and what the chat's home gives the model.
+    Debug,
 }
 
 // --- Homes --- //

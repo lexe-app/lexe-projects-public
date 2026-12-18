@@ -446,7 +446,7 @@ at: number, };
 export type ChatExportView = { 
 /**
  * The file's name: the chat's title made safe on every system, then
- * `.md`.
+ * `.md` for a `normal` file, or ` (debug).md` for a `debug` one.
  */
 name: string, text: string, };
 
@@ -1106,6 +1106,11 @@ export type ExcerptSpan = { text: string,
  * A word of the query.
  */
 mark: boolean, };
+
+/**
+ * How much of a chat its export holds.
+ */
+export type ExportDetail = "normal" | "debug";
 
 /**
  * A check that failed.
