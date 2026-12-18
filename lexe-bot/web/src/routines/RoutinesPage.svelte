@@ -68,6 +68,13 @@ let editing = $state.raw<{
   button: HTMLElement;
 } | null>(null);
 let promptField = $state<HTMLTextAreaElement>();
+/** A new routine's form is open, from "New routine" until added or left. */
+let adding = $state(false);
+let newButton = $state<HTMLButtonElement>();
+/** "New routine" takes the focus once it shows, after a new routine's form. */
+let focusNew = false;
+/** The form shows to edit or add a routine, or while there are none. */
+const formShown = $derived(!!editing || adding || !views.routines.length);
 /** The days a weekly routine may pick, in this browser's order. */
 const week = weekOrder();
 
@@ -176,7 +183,7 @@ function save(e: SubmitEvent) {
       enabled: true,
       ...change,
     });
-    clear();
+    stopAdding();
     return;
   }
   // It may have been turned on or off since the edit began, so save the
@@ -196,9 +203,32 @@ function saveRoutine(
   dispatch({ kind: "save_routine", ...kept, ...change });
 }
 
+/** Opens a new routine's form, at its first field. */
+async function startAdding() {
+  adding = true;
+  await tick();
+  promptField?.focus();
+}
+
+/** Closes a new routine's form, empty, for "New routine" to show. */
+function stopAdding() {
+  adding = false;
+  clear();
+  focusNew = true;
+}
+
+// "New routine" shows once the form closes, which for a first routine waits
+// until it is listed.
+$effect(() => {
+  if (!newButton || !focusNew) return;
+  focusNew = false;
+  newButton.focus();
+});
+
 /** Loads `routine` into the form, from its edit `button`. */
 async function edit(routine: RoutineView, button: HTMLElement) {
   const shown = scheduleFields(routine.schedule);
+  adding = false;
   editing = { routine, shown, button };
   prompt = routine.prompt;
   name = routine.name ?? "";
@@ -214,7 +244,7 @@ async function edit(routine: RoutineView, button: HTMLElement) {
   promptField?.focus();
 }
 
-/** Back to a new routine, focus back on the edit button. */
+/** Ends the edit, focus back on the edit button. */
 function stopEditing() {
   const button = editing?.button;
   editing = null;
@@ -362,168 +392,184 @@ function run(routine: RoutineView) {
       <p class="none">No routines yet.</p>
     {/if}
 
-    <form class="new" onsubmit={save} novalidate>
-      <h2>{editing ? "Edit routine" : "New routine"}</h2>
-      <div class="field">
-        <label for="{id}-prompt">What should the agent do?</label>
-        <textarea
-          id="{id}-prompt"
-          rows="3"
-          placeholder="Summarize what changed in my notes"
-          aria-invalid={checked && !prompt.trim()}
-          bind:this={promptField}
-          bind:value={prompt}
-        ></textarea>
-      </div>
-      <div class="field">
-        <label for="{id}-name">Name (optional)</label>
-        <input
-          id="{id}-name"
-          maxlength={MAX_NAME}
-          placeholder="Notes summary"
-          bind:value={name}
-        />
-      </div>
-      <div class="row">
+    {#if !formShown}
+      <button
+        type="button"
+        class="secondary new-routine"
+        bind:this={newButton}
+        onclick={startAdding}
+      >
+        <Icon name="plus" size={16} /> New routine
+      </button>
+    {:else}
+      <form class="new" onsubmit={save} novalidate>
+        <h2>{editing ? "Edit routine" : "New routine"}</h2>
         <div class="field">
-          <label for="{id}-repeat">When</label>
-          <select
-            id="{id}-repeat"
-            value={repeat}
-            onchange={(e) => (repeat = e.currentTarget.value as typeof repeat)}
-          >
-            {#if editing && !editing.shown}
-              <option value="kept">
-                As it is: {scheduleLine(describeSchedule(editing.routine.schedule))}
-              </option>
-            {/if}
-            <option value="daily">Every day</option>
-            <option value="weekdays">Weekdays</option>
-            <option value="weekly">Weekly</option>
-            <option value="once">Once</option>
-            <option value="cron">On a cron schedule</option>
-          </select>
+          <label for="{id}-prompt">What should the agent do?</label>
+          <textarea
+            id="{id}-prompt"
+            rows="3"
+            placeholder="Summarize what changed in my notes"
+            aria-invalid={checked && !prompt.trim()}
+            bind:this={promptField}
+            bind:value={prompt}
+          ></textarea>
         </div>
-        {#if repeat === "once"}
+        <div class="field">
+          <label for="{id}-name">Name (optional)</label>
+          <input
+            id="{id}-name"
+            maxlength={MAX_NAME}
+            placeholder="Notes summary"
+            bind:value={name}
+          />
+        </div>
+        <div class="row">
           <div class="field">
-            <label for="{id}-date">Date</label>
-            <input id="{id}-date" type="date" bind:value={date} />
+            <label for="{id}-repeat">When</label>
+            <select
+              id="{id}-repeat"
+              value={repeat}
+              onchange={(e) => (repeat = e.currentTarget.value as typeof repeat)}
+            >
+              {#if editing && !editing.shown}
+                <option value="kept">
+                  As it is: {scheduleLine(describeSchedule(editing.routine.schedule))}
+                </option>
+              {/if}
+              <option value="daily">Every day</option>
+              <option value="weekdays">Weekdays</option>
+              <option value="weekly">Weekly</option>
+              <option value="once">Once</option>
+              <option value="cron">On a cron schedule</option>
+            </select>
           </div>
-        {/if}
-        {#if repeat === "cron"}
-          <div class="field">
-            <label for="{id}-expr">Cron expression</label>
-            <input
-              id="{id}-expr"
-              class="mono"
-              placeholder="0 9 * * 1"
-              aria-invalid={checked && !schedule}
-              bind:value={expr}
-            />
-          </div>
-        {:else if repeat !== "kept"}
-          <div class="field">
-            <label for="{id}-time">Time</label>
-            <input
-              id="{id}-time"
-              type="time"
-              aria-invalid={checked && !schedule}
-              bind:value={time}
-            />
-          </div>
-        {/if}
-      </div>
-      {#if repeat === "weekly"}
-        <fieldset class="days">
-          <legend>Days</legend>
-          {#each week as day (day)}
-            <label class="check">
+          {#if repeat === "once"}
+            <div class="field">
+              <label for="{id}-date">Date</label>
+              <input id="{id}-date" type="date" bind:value={date} />
+            </div>
+          {/if}
+          {#if repeat === "cron"}
+            <div class="field">
+              <label for="{id}-expr">Cron expression</label>
               <input
-                type="checkbox"
-                aria-label={WEEKDAYS[day]}
-                checked={days.includes(day)}
-                onchange={() => toggleDay(day)}
+                id="{id}-expr"
+                class="mono"
+                placeholder="0 9 * * 1"
+                aria-invalid={checked && !schedule}
+                bind:value={expr}
               />
-              {WEEKDAYS[day].slice(0, 3)}
-            </label>
-          {/each}
-        </fieldset>
-      {/if}
-      {#if repeat !== "kept"}
-        <p class="hint zone">Times are in {LOCAL_TZ}.</p>
-      {/if}
-      <div class="row">
-        <div class="field">
-          <label for="{id}-home">On</label>
-          <!-- A routine stays on its home, and posts only to its chats. -->
-          <select
-            id="{id}-home"
-            value={homeId}
-            disabled={!!editing}
-            onchange={(e) => {
-              home = e.currentTarget.value;
-              chat = "";
-            }}
-          >
-            {#each views.homes as option (option.id)}
-              <option value={option.id}>{option.name}</option>
-            {/each}
-          </select>
-        </div>
-        <div class="field">
-          <label for="{id}-chat">Posting to</label>
-          <select
-            id="{id}-chat"
-            value={chat}
-            aria-describedby={chatDeleted ? `${id}-chat-hint` : undefined}
-            onchange={(e) => (chat = e.currentTarget.value)}
-          >
-            <option value="">A new chat each time</option>
-            {#each chatChoices as option (option.id)}
-              <option value={option.id}>{option.label}</option>
-            {/each}
-            <!-- It shows, but can't be chosen again. -->
-            {#if unlisted}
-              <option value={unlisted} disabled>
-                {chatDeleted ? "A deleted chat" : "A chat still loading"}
-              </option>
-            {/if}
-          </select>
-          {#if chatDeleted}
-            <p id="{id}-chat-hint" class="hint">
-              Its chat was deleted. It will post to a new chat each time.
-            </p>
+            </div>
+          {:else if repeat !== "kept"}
+            <div class="field">
+              <label for="{id}-time">Time</label>
+              <input
+                id="{id}-time"
+                type="time"
+                aria-invalid={checked && !schedule}
+                bind:value={time}
+              />
+            </div>
           {/if}
         </div>
-      </div>
-      <div>
-        <label class="check">
-          <input
-            type="checkbox"
-            aria-describedby="{id}-auto-hint"
-            bind:checked={auto}
-          />
-          May go ahead without asking
-        </label>
-        <p id="{id}-auto-hint" class="hint check-hint">
-          Its runs don't wait for your approval. Payments over your wallet
-          budget still do.
-        </p>
-      </div>
-      {#if checked && lacking}
-        <p class="error-text">{lacking}</p>
-      {/if}
-      <div class="actions">
-        {#if editing}
-          <button type="submit">Save</button>
-          <button type="button" class="ghost" onclick={stopEditing}>
-            Cancel
-          </button>
-        {:else}
-          <button type="submit">Add routine</button>
+        {#if repeat === "weekly"}
+          <fieldset class="days">
+            <legend>Days</legend>
+            {#each week as day (day)}
+              <label class="check">
+                <input
+                  type="checkbox"
+                  aria-label={WEEKDAYS[day]}
+                  checked={days.includes(day)}
+                  onchange={() => toggleDay(day)}
+                />
+                {WEEKDAYS[day].slice(0, 3)}
+              </label>
+            {/each}
+          </fieldset>
         {/if}
-      </div>
-    </form>
+        {#if repeat !== "kept"}
+          <p class="hint zone">Times are in {LOCAL_TZ}.</p>
+        {/if}
+        <div class="row">
+          <div class="field">
+            <label for="{id}-home">On</label>
+            <!-- A routine stays on its home, and posts only to its chats. -->
+            <select
+              id="{id}-home"
+              value={homeId}
+              disabled={!!editing}
+              onchange={(e) => {
+                home = e.currentTarget.value;
+                chat = "";
+              }}
+            >
+              {#each views.homes as option (option.id)}
+                <option value={option.id}>{option.name}</option>
+              {/each}
+            </select>
+          </div>
+          <div class="field">
+            <label for="{id}-chat">Posting to</label>
+            <select
+              id="{id}-chat"
+              value={chat}
+              aria-describedby={chatDeleted ? `${id}-chat-hint` : undefined}
+              onchange={(e) => (chat = e.currentTarget.value)}
+            >
+              <option value="">A new chat each time</option>
+              {#each chatChoices as option (option.id)}
+                <option value={option.id}>{option.label}</option>
+              {/each}
+              <!-- It shows, but can't be chosen again. -->
+              {#if unlisted}
+                <option value={unlisted} disabled>
+                  {chatDeleted ? "A deleted chat" : "A chat still loading"}
+                </option>
+              {/if}
+            </select>
+            {#if chatDeleted}
+              <p id="{id}-chat-hint" class="hint">
+                Its chat was deleted. It will post to a new chat each time.
+              </p>
+            {/if}
+          </div>
+        </div>
+        <div>
+          <label class="check">
+            <input
+              type="checkbox"
+              aria-describedby="{id}-auto-hint"
+              bind:checked={auto}
+            />
+            May go ahead without asking
+          </label>
+          <p id="{id}-auto-hint" class="hint check-hint">
+            Its runs don't wait for your approval. Payments over your wallet
+            budget still do.
+          </p>
+        </div>
+        {#if checked && lacking}
+          <p class="error-text">{lacking}</p>
+        {/if}
+        <div class="actions">
+          {#if editing}
+            <button type="submit">Save</button>
+            <button type="button" class="ghost" onclick={stopEditing}>
+              Cancel
+            </button>
+          {:else}
+            <button type="submit">Add routine</button>
+            {#if adding}
+              <button type="button" class="ghost" onclick={stopAdding}>
+                Cancel
+              </button>
+            {/if}
+          {/if}
+        </div>
+      </form>
+    {/if}
   </div>
 </div>
 
@@ -666,6 +712,10 @@ function run(routine: RoutineView) {
 
   .none {
     color: var(--text-muted);
+  }
+
+  .new-routine {
+    align-self: flex-start;
   }
 
   .new {

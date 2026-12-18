@@ -300,10 +300,8 @@ describe("editing a routine", () => {
         auto: true,
       },
     ]);
-    // Back to a new routine, focus back where the edit began.
-    expect(heading()).toBe("New routine");
-    expect(prompt.value).toBe("");
-    expect(field<HTMLSelectElement>("On").disabled).toBe(false);
+    // The form closes, focus back where the edit began.
+    expect(heading()).toBeUndefined();
     expect(document.activeElement).toBe(editButton);
   });
 
@@ -397,7 +395,6 @@ describe("editing a routine", () => {
     fill(`[id='${name.id}']`, "  Herbs ");
     submit();
     expect(sent[0]).toMatchObject({ id: "r", name: "Herbs" });
-    expect(name.value).toBe("");
 
     target.querySelector<HTMLElement>("[aria-label='Edit routine']")!.click();
     flushSync();
@@ -406,14 +403,11 @@ describe("editing a routine", () => {
     expect(sent[1]).toMatchObject({ id: "r", name: null });
   });
 
-  it("goes back to a new routine, unsaved, on Cancel", () => {
-    const { click, heading, field, editButton } = editing(routine());
+  it("closes, unsaved, on Cancel", () => {
+    const { click, heading, editButton } = editing(routine());
     click("Cancel");
     expect(sent).toEqual([]);
-    expect(heading()).toBe("New routine");
-    expect(field<HTMLTextAreaElement>("What should the agent do?").value).toBe(
-      "",
-    );
+    expect(heading()).toBeUndefined();
     expect(document.activeElement).toBe(editButton);
   });
 
@@ -421,6 +415,7 @@ describe("editing a routine", () => {
     const { heading } = editing(routine());
     views.routines = [];
     flushSync();
+    // With no routines left, the form is a new one's.
     expect(heading()).toBe("New routine");
   });
 });
@@ -512,7 +507,6 @@ describe("letting a routine go ahead without asking", () => {
       box.click();
       submit();
       expect(sent).toMatchObject([{ id: "r", auto: !auto }]);
-      expect(box.checked).toBe(false);
     },
   );
 
@@ -607,6 +601,40 @@ describe("a weekly routine", () => {
 });
 
 describe("a new routine", () => {
+  it("opens from New routine, at its prompt, and closes on Cancel", async () => {
+    const { click, control, fill, heading, field } = form(routine());
+    expect(heading()).toBeUndefined();
+    const prompt = () =>
+      field<HTMLTextAreaElement>("What should the agent do?");
+
+    click("New routine");
+    await turns();
+    expect(heading()).toBe("New routine");
+    expect(document.activeElement).toBe(prompt());
+    fill("textarea", "Water the plants");
+    click("Cancel");
+    expect(sent).toEqual([]);
+    expect(heading()).toBeUndefined();
+    expect(document.activeElement).toBe(control("New routine"));
+
+    // It opens again empty.
+    click("New routine");
+    expect(prompt().value).toBe("");
+  });
+
+  it("shows at once while there are none, and closes once added", () => {
+    const { fill, submit, heading, control } = form();
+    fill("textarea", "Water the plants");
+    submit();
+    expect(sent).toMatchObject([{ prompt: "Water the plants" }]);
+    // Open until the routine is listed.
+    expect(heading()).toBe("New routine");
+    views.routines = [routine()];
+    flushSync();
+    expect(heading()).toBeUndefined();
+    expect(document.activeElement).toBe(control("New routine"));
+  });
+
   it("saves its name, if given", () => {
     const { target, fill, submit } = render(RoutinesPage, {});
     const name = `[id='${labelFor(target, "Name (optional)")}']`;
