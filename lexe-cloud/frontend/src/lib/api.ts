@@ -23,6 +23,11 @@ export interface Site {
   deploy_env: DeployEnv;
   /** Whether anyone may sign up, rather than only the keys it admits. */
   signup_open: boolean;
+  /**
+   * The git tree id of the source it was built from: a commit with that
+   * tree builds this site. Absent if built from no commit.
+   */
+  source_tree?: string;
   /** Whether it takes an email address, which it mails a code to verify. */
   takes_email: boolean;
 }

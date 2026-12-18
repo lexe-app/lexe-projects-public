@@ -941,6 +941,12 @@ pub struct Site {
     /// invited. True from an older server, where any key may.
     #[serde(default = "default_true")]
     pub signup_open: bool,
+    /// The git tree id, 40 hex digits, of this repository's root as the
+    /// server was built from it: a commit with this tree builds the site it
+    /// serves (`lexe-cloud/README.md`, "The site"). Absent from a server
+    /// built from changes not committed, and from an older server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_tree: Option<String>,
     /// Whether the server takes an email address for an account's
     /// receipts, which it mails a code to verify. True from an older
     /// server, which always does.
@@ -1750,5 +1756,38 @@ mod test {
             matches!(refused, Err(InvalidRequest::Malformed(_))),
             "{refused:?}",
         );
+    }
+
+    /// A site names its source tree if it has one, and an older server's,
+    /// which names none, still reads.
+    #[test]
+    fn site_names_its_source_tree() {
+        let tree = "c869c34be1e2be4f2967c0af496b00bf56b2a59a";
+        let site = Site {
+            deploy_env: "staging".to_owned(),
+            signup_open: false,
+            source_tree: Some(tree.to_owned()),
+            takes_email: false,
+        };
+        let json = serde_json::to_value(&site).unwrap();
+        assert_eq!(json["source_tree"], tree);
+        assert_eq!(serde_json::from_value::<Site>(json).unwrap(), site);
+
+        let unnamed = Site {
+            source_tree: None,
+            ..site
+        };
+        let json = serde_json::to_value(&unnamed).unwrap();
+        assert!(json.get("source_tree").is_none(), "{json}");
+
+        let older = r#"{"deploy_env":"prod"}"#;
+        let older = serde_json::from_str::<Site>(older).unwrap();
+        let expected = Site {
+            deploy_env: "prod".to_owned(),
+            signup_open: true,
+            source_tree: None,
+            takes_email: true,
+        };
+        assert_eq!(older, expected);
     }
 }
