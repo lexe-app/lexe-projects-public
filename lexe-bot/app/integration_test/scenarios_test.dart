@@ -13,15 +13,16 @@
 // what the home remembers in Settings, what lexe.cloud holds while you're
 // away and what this device checked of its hosts, a routine that waits for
 // a device, a routine's run that waits for you, from its line to its chat, a
-// machine home without a sandbox, with approvals on auto, a machine home's
-// update restarted into or refused, a wallet connected, refused, left open or
-// disconnected, the plan started, due, paused or ended, its method and its
-// renewal changed or refused, extra credits bought, each by card, wallet or
-// invoice, the account deleted here, refused or deleted elsewhere, the
-// account reset elsewhere, and mail and calendar offered in a chat, connected,
-// skipped, broken and connected again, refused or disconnected, in the chat
-// and in Settings, a call that asks first because its chat read mail, the
-// chats searched, and a chat's export menus.
+// routine's reply you haven't seen, a machine home without a sandbox, with
+// approvals on auto, a machine home's update restarted into or refused, a
+// wallet connected, refused, left open or disconnected, the plan started,
+// due, paused or ended, its method and its renewal changed or refused, extra
+// credits bought, each by card, wallet or invoice, the account deleted here,
+// refused or deleted elsewhere, the account reset elsewhere, and mail and
+// calendar offered in a chat, connected, skipped, broken and connected again,
+// refused or disconnected, in the chat and in Settings, a call that asks
+// first because its chat read mail, the chats searched, and a chat's export
+// menus.
 // It screenshots each, in light and in dark.
 //
 // `just run-design <scenario>` runs the app in one.
@@ -748,6 +749,11 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await h.tap(t.button("Routines"));
     await h.until(t.text("It won't run"));
     await h.shoot("98-routine-missed-routines");
+  },
+  "routine_replied": (t) async {
+    final h = t.h;
+    await h.until(find.byTooltip("New reply"));
+    await h.shoot("98-routine-replied-chats");
   },
   "computer_deleted": (t) =>
       shootComputer(t, "99-computer-deleted", "comes with the plan"),

@@ -83,7 +83,71 @@ class _ChatPaneState extends State<ChatPane> {
   /// The block list, which goes to its end as the user sends.
   final GlobalKey<BlockListViewState> list = GlobalKey();
 
+  /// Says when the app comes to the foreground or leaves it.
+  late final AppLifecycleListener lifecycle;
+
+  /// Whether the app is in the foreground, as its lifecycle last said.
+  bool foreground = true;
+
+  /// Whether the pane is on screen: under no page, though maybe a dialog.
+  bool onstage = true;
+
+  /// The chat this pane last told the client that the user can see.
+  String? viewing;
+
+  @override
+  void initState() {
+    super.initState();
+    this.lifecycle = AppLifecycleListener(onStateChange: this.lifecycleChanged);
+    this.widget.store.chat.addListener(this.tellViewing);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // The navigator stops the tickers of what a page covers.
+    this.onstage = TickerMode.valuesOf(this.context).enabled;
+    // After the frame, as what the client then sends may change the views.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (this.mounted) this.tellViewing();
+    });
+  }
+
+  @override
+  void dispose() {
+    this.lifecycle.dispose();
+    this.widget.store.chat.removeListener(this.tellViewing);
+    if (this.viewing != null) {
+      this.widget.store.dispatch(const rs.ViewingIntent());
+    }
+    super.dispose();
+  }
+
   void onEdit(String? key) => this.setState(() => this.editing = key);
+
+  void lifecycleChanged(AppLifecycleState state) {
+    final foreground = switch (state) {
+      AppLifecycleState.resumed => true,
+      AppLifecycleState.hidden ||
+      AppLifecycleState.paused ||
+      AppLifecycleState.detached => false,
+      AppLifecycleState.inactive => null,
+    };
+    if (foreground == null) return;
+    this.foreground = foreground;
+    this.tellViewing();
+  }
+
+  /// Tells the client which chat the user can see, if that changed, so that
+  /// it reads its replies: the open chat, while the pane is on screen and
+  /// the app in the foreground.
+  void tellViewing() {
+    final open = this.widget.store.chat.value?.id;
+    final viewing = this.foreground && this.onstage ? open : null;
+    if (viewing == this.viewing) return;
+    this.viewing = viewing;
+    this.widget.store.dispatch(rs.ViewingIntent(chat: viewing));
+  }
 
   @override
   Widget build(BuildContext context) {

@@ -590,33 +590,63 @@ class ChatTile extends StatelessWidget {
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
             ),
-            trailing: switch (marker) {
-              ChatMarker.pending => Tooltip(
-                message: "Waits for its home",
-                child: Icon(LxIcons.pending, size: 16, color: p.fgTertiary),
-              ),
-              ChatMarker.you => Tooltip(
-                message: status ?? ChatMarker.you.status,
-                child: Container(
-                  width: 8,
-                  height: 8,
-                  decoration: BoxDecoration(
-                    color: p.warning,
-                    shape: BoxShape.circle,
-                  ),
+            trailing: _markers(
+              p,
+              unread: chat.unread,
+              marker: switch (marker) {
+                ChatMarker.pending => Tooltip(
+                  message: "Waits for its home",
+                  child: Icon(LxIcons.pending, size: 16, color: p.fgTertiary),
                 ),
-              ),
-              ChatMarker.working => Tooltip(
-                message: "lexe.bot is working",
-                child: Spinner(size: 13),
-              ),
-              null => null,
-            },
+                ChatMarker.you => Tooltip(
+                  message: status ?? ChatMarker.you.status,
+                  child: _Dot(color: p.warning),
+                ),
+                ChatMarker.working => Tooltip(
+                  message: "lexe.bot is working",
+                  child: Spinner(size: 13),
+                ),
+                null => null,
+              },
+            ),
           ),
         ),
       ),
     );
   }
+}
+
+/// A chat's markers, if any: a reply the user hasn't seen, in the accent's
+/// color, before the marker of its run.
+Widget? _markers(LxPalette p, {required bool unread, required Widget? marker}) {
+  if (!unread) return marker;
+  final dot = Tooltip(
+    message: "New reply",
+    child: _Dot(color: p.link),
+  );
+  if (marker == null) return dot;
+  return Row(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      dot,
+      const SizedBox(width: Space.s200),
+      marker,
+    ],
+  );
+}
+
+/// A small dot, as a chat's marker.
+class _Dot extends StatelessWidget {
+  const _Dot({required this.color});
+
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    width: 8,
+    height: 8,
+    decoration: BoxDecoration(color: this.color, shape: BoxShape.circle),
+  );
 }
 
 /// Asks for a chat's new title, and renames it.
