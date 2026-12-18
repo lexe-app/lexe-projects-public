@@ -782,26 +782,23 @@ class UserMessage extends StatelessWidget {
         icon: LxIcons.copy,
         onPressed: () => copyText(context, this.user.text, what: "Message"),
       ),
-    // A routine's run sent it, not the person.
-    if (this.user.routine == null) ...[
-      MessageAction(
-        label: "Edit message",
-        icon: LxIcons.edit,
-        onPressed: () => this.actions.onEdit(this.blockKey),
-      ),
-      MessageAction(
-        label: "Rewind to before this message",
-        icon: LxIcons.rewind,
-        onPressed: () => this.actions.pastEffects(
-          context,
-          this.blockKey,
-          verb: "Rewind",
-          act: () => this.actions.dispatch(
-            rs.RewindIntent(chat: this.actions.chat, node: this.user.node),
-          ),
+    MessageAction(
+      label: "Edit message",
+      icon: LxIcons.edit,
+      onPressed: () => this.actions.onEdit(this.blockKey),
+    ),
+    MessageAction(
+      label: "Rewind to before this message",
+      icon: LxIcons.rewind,
+      onPressed: () => this.actions.pastEffects(
+        context,
+        this.blockKey,
+        verb: "Rewind",
+        act: () => this.actions.dispatch(
+          rs.RewindIntent(chat: this.actions.chat, node: this.user.node),
         ),
       ),
-    ],
+    ),
   ];
 
   @override

@@ -219,8 +219,7 @@ node: string, text: string, attachments: Array<AttachmentView>,
  */
 mine: boolean, 
 /**
- * Sent by a routine's run, not by the person: that routine. Such a
- * message offers neither Edit nor Rewind.
+ * Sent by a routine's run, not by the person: that routine.
  */
 routine: RoutineRef | null, branches: Branches | null, } | { "kind": "pending_send", text: string, attachments: Array<AttachmentView>, } | { "kind": "assistant", node: string, markdown: Array<MdBlock>, 
 /**

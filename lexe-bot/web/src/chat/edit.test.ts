@@ -10,6 +10,18 @@ vi.mock("../lib/views.svelte", () => ({
   dispatch: (intent: Intent) => dispatched.push(intent),
   views: { chat: null, models: [], homes: [] },
 }));
+// The confirmation, as the user agrees to it.
+const confirmDialog = vi.hoisted(() =>
+  vi.fn(
+    async (_: {
+      title: string;
+      body: string;
+      confirmLabel: string;
+      danger: boolean;
+    }) => true,
+  ),
+);
+vi.mock("../ui/confirm", () => ({ confirmDialog }));
 
 const TOO_LONG = "Too long: a message can carry 100,000 characters at most.";
 
@@ -60,8 +72,11 @@ function editing() {
 
 const until = (check: () => void) => vi.waitFor(check, { interval: 5 });
 
-/** The message "Water the plants", which a run of `routine` sent, shown. */
-function fromRoutine(routine: RoutineRef) {
+/**
+ * The message "Water the plants", which a run of `routine` sent, shown,
+ * with `effects` after it.
+ */
+function fromRoutine(routine: RoutineRef, effects: string[] = []) {
   const block: Block = {
     key: "k",
     at: null,
@@ -80,13 +95,14 @@ function fromRoutine(routine: RoutineRef) {
     chat: "c1",
     running: false,
     endsTurn: true,
-    effectsAfter: () => [],
+    effectsAfter: () => effects,
     turnMessage: null,
   });
 }
 
 beforeEach(() => {
   dispatched.length = 0;
+  confirmDialog.mockClear();
 });
 
 describe("an edit open when a turn starts", () => {
@@ -146,14 +162,56 @@ describe("an edit past the message cap", () => {
 });
 
 describe("a message that a routine's run sent", () => {
-  it("names the routine, and offers Copy, but neither Edit nor Rewind", () => {
+  it("names the routine, and offers Copy, Edit and Rewind", () => {
     const shown = fromRoutine({ id: "r", name: "Plants" });
     expect(shown.lines()).toContain("Routine: Plants");
     const buttons = [...shown.target.querySelectorAll("button")];
     const named = buttons.map((b) => b.getAttribute("aria-label"));
-    expect(named).toEqual(["Copy message"]);
+    expect(named).toEqual([
+      "Copy message",
+      "Edit message",
+      "Rewind to before this message",
+    ]);
 
     const unnamed = fromRoutine({ id: "r", name: null });
     expect(unnamed.lines()).toContain("Routine");
+  });
+
+  it("opens its edit with its text, which sends a new version", async () => {
+    const shown = fromRoutine({ id: "r", name: "Plants" });
+    shown.target
+      .querySelector<HTMLElement>('[aria-label="Edit message"]')!
+      .click();
+    flushSync();
+    const field = () =>
+      shown.target.querySelector<HTMLTextAreaElement>(".edit textarea");
+    expect(field()?.value).toBe("Water the plants");
+    shown.fill(".edit textarea", "Water the ferns");
+    shown.submit();
+    await until(() => expect(field()).toBeNull());
+    expect(dispatched).toEqual([
+      { kind: "edit", chat: "c1", node: "n1", text: "Water the ferns" },
+    ]);
+  });
+
+  it("asks before a rewind past what the agent did, then rewinds", async () => {
+    const effects = ["Sent an email to ana@example.com"];
+    const shown = fromRoutine({ id: "r", name: "Plants" }, effects);
+    shown.target
+      .querySelector<HTMLElement>(
+        '[aria-label="Rewind to before this message"]',
+      )!
+      .click();
+    await until(() =>
+      expect(dispatched).toEqual([{ kind: "rewind", chat: "c1", node: "n1" }]),
+    );
+    expect(confirmDialog).toHaveBeenCalledWith({
+      title: "Rewind past what the agent did?",
+      body:
+        "The chat goes back, but this stays done: " +
+        "Sent an email to ana@example.com.",
+      confirmLabel: "Rewind",
+      danger: false,
+    });
   });
 });

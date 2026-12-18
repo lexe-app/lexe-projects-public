@@ -4,6 +4,8 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         ChatUpdate,
         ChatView,
         EditIntent,
+        EffectBlockContent,
+        RewindIntent,
         RoutineRef,
         RunView,
         SendIntent,
@@ -191,9 +193,8 @@ void main() {
     });
   });
 
-  testWidgets("a message a routine's run sent names it, and can't be edited", (
-    tester,
-  ) async {
+  testWidgets("a message a routine's run sent names it, and is edited and "
+      "rewound as a person's", (tester) async {
     /// `text`, which a run of the routine `name` sent, as block `key`.
     Block run(String key, String text, String? name) => Block(
       key: key,
@@ -206,9 +207,15 @@ void main() {
         routine: RoutineRef(id: "r$key", name: name),
       ),
     );
+    const emailed = "Sent an email to sam@example.com";
     final t = TestStore()..signIn();
     t.openChat([
       run("1", "Water the plants", "Plants"),
+      const Block(
+        key: "e",
+        at: 2,
+        content: EffectBlockContent(node: "n-e", what: emailed, detail: "{}"),
+      ),
       replyBlock("2", "Done"),
       run("3", "Feed the cat", null),
     ]);
@@ -222,7 +229,33 @@ void main() {
     expect(find.text("Routine"), findsOneWidget);
     await tester.longPress(find.text("Water the plants"));
     await tester.pumpAndSettle();
-    expect(menu(tester), ["Copy message"]);
+    expect(menu(tester), [
+      "Copy message",
+      "Edit message",
+      "Rewind to before this message",
+    ]);
+
+    // Its edit opens with its text.
+    await tester.tap(find.text("Edit message"));
+    await tester.pumpAndSettle();
+    expect(text(tester), "Water the plants");
+    await tester.tap(find.text("Cancel"));
+    await tester.pumpAndSettle();
+
+    // Its rewind asks first, past what the agent did after it.
+    await tester.longPress(find.text("Water the plants"));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text("Rewind to before this message"));
+    await tester.pumpAndSettle();
+    final dialog = find.byType(AlertDialog);
+    expect(find.text("Rewind anyway?"), findsOne);
+    expect(find.descendant(of: dialog, matching: find.text(emailed)), findsOne);
+    expect(t.dispatched.whereType<RewindIntent>(), isEmpty);
+    await tester.tap(find.widgetWithText(FilledButton, "Rewind"));
+    await tester.pumpAndSettle();
+    expect(t.dispatched.whereType<RewindIntent>(), [
+      const RewindIntent(chat: "a", node: "node-1"),
+    ]);
   });
 
   group("an edit past the message cap", () {

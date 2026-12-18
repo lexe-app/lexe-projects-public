@@ -1312,8 +1312,7 @@ pub enum BlockContent {
         attachments: Vec<AttachmentView>,
         /// Sent from this device.
         mine: bool,
-        /// Sent by a routine's run, not by the person: that routine. Such a
-        /// message offers neither Edit nor Rewind.
+        /// Sent by a routine's run, not by the person: that routine.
         routine: Option<RoutineRef>,
         branches: Option<Branches>,
     },

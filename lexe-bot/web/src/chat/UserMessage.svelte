@@ -13,7 +13,7 @@ import { confirmPastEffects } from "./past";
  * A message of the user's and its files, with its versions, Copy, Edit (in
  * place: a new version from here, with the same files) and Rewind (back to
  * before it, its text and files in the composer). One that a routine's run
- * sent says so, and offers neither Edit nor Rewind.
+ * sent says so.
  */
 let {
   key,
@@ -148,26 +148,24 @@ function onpaste(e: ClipboardEvent & { currentTarget: HTMLTextAreaElement }) {
           <Icon name="copy" size={15} />
         </button>
       {/if}
-      {#if !content.routine}
-        <button
-          type="button"
-          class="ghost icon sm"
-          aria-label="Edit message"
-          title="Edit: send a new version"
-          onclick={edit}
-        >
-          <Icon name="pencil" size={15} />
-        </button>
-        <button
-          type="button"
-          class="ghost icon sm"
-          aria-label="Rewind to before this message"
-          title="Rewind: back to before this message"
-          onclick={rewind}
-        >
-          <Icon name="rewind" size={15} />
-        </button>
-      {/if}
+      <button
+        type="button"
+        class="ghost icon sm"
+        aria-label="Edit message"
+        title="Edit: send a new version"
+        onclick={edit}
+      >
+        <Icon name="pencil" size={15} />
+      </button>
+      <button
+        type="button"
+        class="ghost icon sm"
+        aria-label="Rewind to before this message"
+        title="Rewind: back to before this message"
+        onclick={rewind}
+      >
+        <Icon name="rewind" size={15} />
+      </button>
     </div>
   {/if}
 </div>
