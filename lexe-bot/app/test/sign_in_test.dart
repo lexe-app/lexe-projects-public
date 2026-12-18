@@ -173,15 +173,19 @@ void main() {
         findsOneWidget,
       );
       expect(
-        find.text(
-          "You sign in with it, and get your receipts there. If you lose "
-          "both your password and your recovery code, a link mailed to it "
-          "can reset your account: you keep the number, plan and credits, "
-          "and lose the chats and files. Anyone who can read that mailbox "
-          "can do the same.",
-        ),
+        find.text("You sign in with it, and get your receipts there."),
         findsOneWidget,
       );
+      // What a reset by email keeps waits behind its question.
+      const reset =
+          "Your recovery code, which you get next, lets you set a new one. "
+          "If you lose both, a link mailed to this address can reset your "
+          "account: you keep the number, plan and credits, and lose the "
+          "chats and files. Anyone who can read that mailbox can do the same.";
+      expect(find.text(reset), findsNothing);
+      await tester.tap(find.text("What if I lose my password?"));
+      await tester.pumpAndSettle();
+      expect(find.text(reset), findsOneWidget);
       expect(field("Confirm password"), findsOneWidget);
       expect(find.text("Continue"), findsOneWidget);
       await tester.enterText(field("Email"), "new@example.com");

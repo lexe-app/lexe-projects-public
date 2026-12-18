@@ -408,18 +408,14 @@ class _SignedOutFlowState extends State<SignedOutFlow> {
                 decoration: InputDecoration(
                   labelText: "Email",
                   helperText:
-                      "You sign in with it, and get your receipts there. If "
-                      "you lose both your password and your recovery code, a "
-                      "link mailed to it can reset your account: you keep "
-                      "the number, plan and credits, and lose the chats and "
-                      "files. Anyone who can read that mailbox can do the "
-                      "same.",
-                  helperMaxLines: 10,
+                      "You sign in with it, and get your receipts there.",
+                  helperMaxLines: 3,
                   errorText: errorOf(ErrorKind.email),
                   errorMaxLines: 3,
                 ),
               ),
-              const SizedBox(height: Space.s400),
+              const _LosePassword(),
+              const SizedBox(height: Space.s200),
             ],
             ...newPassword(label: "Password", autofocus: !withEmail),
             if (asksInvite) ...[
@@ -2173,6 +2169,37 @@ class _UpdateProgress extends StatelessWidget {
             color: p.fgSecondary,
             fontSize: Fonts.size200,
           ),
+        ),
+      ],
+    );
+  }
+}
+
+/// Sign-up's "What if I lose my password?", which opens to its answer.
+class _LosePassword extends StatelessWidget {
+  const _LosePassword();
+
+  @override
+  Widget build(BuildContext context) {
+    final style = Fonts.fontUI.copyWith(
+      color: LxPalette.of(context).fgSecondary,
+      fontSize: Fonts.size100,
+    );
+    return ExpansionTile(
+      title: Text("What if I lose my password?", style: style),
+      dense: true,
+      tilePadding: EdgeInsets.zero,
+      childrenPadding: const EdgeInsets.only(bottom: Space.s200),
+      expandedCrossAxisAlignment: CrossAxisAlignment.start,
+      shape: const Border(),
+      collapsedShape: const Border(),
+      children: [
+        Text(
+          "Your recovery code, which you get next, lets you set a new one. If "
+          "you lose both, a link mailed to this address can reset your "
+          "account: you keep the number, plan and credits, and lose the chats "
+          "and files. Anyone who can read that mailbox can do the same.",
+          style: style,
         ),
       ],
     );
