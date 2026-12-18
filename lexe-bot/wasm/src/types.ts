@@ -247,10 +247,11 @@ title: ToolTitle,
  * What this call shares with the next if they did the same thing,
  * so that a UI shows three or more of them in a row as one line,
  * with any thoughts between them: none for a call that shows its
- * own line always. A call that finished well, with text alone, no
+ * own line always. A call that finished, with text alone, no
  * versions and no answer to an approval, has its title's action,
  * and a command the whole command too, as two commands may have
- * nothing in common.
+ * nothing in common. One that failed has a newline first, so that
+ * calls that failed share theirs only with each other.
  */
 repeats: string | null, 
 /**

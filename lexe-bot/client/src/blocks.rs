@@ -559,11 +559,12 @@ impl Renderer<'_> {
         let title = self.title(node.id, name, input, titled);
         let branches = self.own_branches(node);
         // A call with versions or an answer shows them on its own line.
-        let quiet = status == ToolStatus::Done
+        let quiet = matches!(status, ToolStatus::Done | ToolStatus::Failed)
             && approval.is_none()
             && branches.is_none()
             && output.iter().all(|p| matches!(p, OutputPart::Text { .. }));
-        let repeats = quiet.then(|| repeats(name, input, &title));
+        let failed = status == ToolStatus::Failed;
+        let repeats = quiet.then(|| repeats(name, input, &title, failed));
         self.push(
             node.id.to_string(),
             Some(node.at),
@@ -1074,16 +1075,19 @@ fn running(block: &Block) -> bool {
 
 /// What a finished call of tool `name` with arguments `input`, titled
 /// `title`, shares with the next if they did the same thing: the title's
-/// action, and for a command the whole command, not the title's cut one.
-fn repeats(name: &str, input: &str, title: &ToolTitle) -> String {
+/// action, and for a command the whole command, not the title's cut one. One
+/// that `failed` starts with a newline, so that it shares with failed calls
+/// alone: no action starts with one, as an action is on one line.
+fn repeats(name: &str, input: &str, title: &ToolTitle, failed: bool) -> String {
+    let mark = if failed { "\n" } else { "" };
     let action = &title.action;
     if name != "shell" {
-        return action.clone();
+        return format!("{mark}{action}");
     }
     let args = serde_json::from_str::<serde_json::Value>(input).ok();
     let command = args.as_ref().and_then(|args| args.get("command")?.as_str());
     // An action is on one line, so no other tool's is the same.
-    format!("{action}\n{}", command.unwrap_or_default())
+    format!("{mark}{action}\n{}", command.unwrap_or_default())
 }
 
 /// The approval of tool call `node` in `rest`, the path after it: whether it
@@ -3505,11 +3509,12 @@ pub(crate) mod test {
         assert_eq!(repeated(&mut log), repeats.map(Some));
     }
 
-    /// Only a call that finished well repeats: done, with text alone or
-    /// nothing, and not asked first. One that failed, gave back a file, was
-    /// denied or allowed, runs or waits shows its own line.
+    /// Only a call that finished repeats: done or failed, with text alone or
+    /// nothing, and not asked first. One that failed is marked, so that it
+    /// repeats only calls that failed. One that gave back a file, was denied
+    /// or allowed, runs or waits shows its own line.
     #[test]
-    fn only_a_call_that_finished_well_repeats() {
+    fn only_a_call_that_finished_repeats() {
         let read = ("read", r#"{"path":"notes.md"}"#);
         let asked = |n: u8| Payload::ToolCall {
             call: format!("call_{n}"),
@@ -3565,8 +3570,35 @@ pub(crate) mod test {
         ];
         assert_eq!(statuses, shown);
         let read = Some("Read".to_owned());
-        let repeats = [read.clone(), read, None, None, None, None, None, None];
+        let failed = Some("\nReading".to_owned());
+        let repeats =
+            [read.clone(), read, failed, None, None, None, None, None];
         assert_eq!(repeated(&mut log), repeats);
+
+        // Failed calls of one tool share theirs, whatever their inputs, as
+        // calls that went well do, and a failed command's holds its command.
+        let error = |text: &str| {
+            let text = text.to_owned();
+            Some((vec![Part::Text { text }], true))
+        };
+        let command = r#"{"command":"npm test"}"#;
+        let mut log = started();
+        for (path, n) in ["a.md", "b.md", "c.md"].into_iter().zip([3, 5, 7]) {
+            let input = serde_json::json!({ "path": path }).to_string();
+            let missing = error("No such file");
+            called(&mut log, n, ("read", input.as_str()), missing);
+        }
+        let exited = error("1 failing\n\nCommand exited with code 1");
+        called(&mut log, 9, ("shell", command), exited);
+        called(&mut log, 11, ("shell", command), said("1 passing"));
+        let repeats = [
+            "\nReading",
+            "\nReading",
+            "\nReading",
+            "\nRan\nnpm test",
+            "Ran\nnpm test",
+        ];
+        assert_eq!(repeated(&mut log), repeats.map(|r| Some(r.to_owned())));
     }
 
     /// A call that shows versions shows its own line: its own, as one of
