@@ -16,6 +16,7 @@ import {
   newComputer,
   noWake,
   removing,
+  sidebarStatus,
   tryingAgain,
   waitedFor,
   wakeNote,
@@ -168,6 +169,26 @@ describe("homeStatus", () => {
   });
 });
 
+describe("sidebarStatus", () => {
+  it("reads a home out of credit as asleep, as the credits line says why", () => {
+    const credits = { kind: "credits" } as const;
+    const asleep = home("cloud", { kind: "asleep" });
+    const plain = { label: "Asleep", tone: "plain", action: credits };
+    expect(sidebarStatus(asleep, creditsView("below_zero"))).toEqual(plain);
+    const message = "Your allowance is used up.";
+    const error = { kind: "no_credit", message } as const;
+    const refused = home("cloud", { kind: "failed", error });
+    expect(sidebarStatus(refused, creditsView("used_up"))).toEqual(plain);
+    // Elsewhere, as homeStatus says.
+    expect(sidebarStatus(asleep, creditsView(null))).toEqual(
+      homeStatus(asleep, creditsView(null)),
+    );
+    const other = { kind: "other", message: "Took too long" } as const;
+    const failed = home("cloud", { kind: "failed", error: other });
+    expect(sidebarStatus(failed, creditsView("used_up")).tone).toBe("bad");
+  });
+});
+
 describe("homeAsks", () => {
   const online = { kind: "online", computer: "ready" } as const;
 
@@ -184,9 +205,17 @@ describe("homeAsks", () => {
     expect(homeAsks(unpaired, read)).toEqual(
       expect.objectContaining({ label: "Not paired", tone: "" }),
     );
+    // Want of credit is the credits line's to say.
     const asleep = home("cloud", { kind: "asleep" });
-    expect(homeAsks(asleep, creditsView("used_up"))).toEqual(
-      expect.objectContaining({ tone: "bad" }),
+    expect(homeAsks(asleep, creditsView("used_up"))).toBeNull();
+    const message = "Your allowance is used up.";
+    const refusal = { kind: "no_credit", message } as const;
+    const refused = home("cloud", { kind: "failed", error: refusal });
+    expect(homeAsks(refused, creditsView("used_up"))).toBeNull();
+    const next = "with_plan";
+    const deleted = home("cloud", { kind: "no_computer", deleted_at: 0, next });
+    expect(homeAsks(deleted, creditsView("no_plan"))).toEqual(
+      expect.objectContaining({ label: "No computer" }),
     );
   });
 

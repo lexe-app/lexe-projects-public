@@ -141,9 +141,7 @@ describe("a new chat's page, on the fake", () => {
     expect(page().querySelector(".suggestions")).toBeNull();
 
     // The cloud home offers no wake, which would be refused without the plan.
-    expect(words(cloud())).toMatch(
-      /^Cloud No plan See your credit Desktop$/,
-    );
+    expect(words(cloud())).toMatch(/^Cloud Asleep See your credit Desktop$/);
   });
 
   it("restarts a lapsed plan for what it owes", {
@@ -167,9 +165,7 @@ describe("a new chat's page, on the fake", () => {
       /^\$50 pays for 2 months, from \w+ \d+ to \w+ \d+(, \d{4})?\.$/,
     );
     expect(page().querySelector("textarea")).toBeNull();
-    expect(words(cloud())).toMatch(
-      /^Cloud Plan lapsed See your credit Desktop$/,
-    );
+    expect(words(cloud())).toMatch(/^Cloud Asleep See your credit Desktop$/);
   });
 
   it("pays from a connected wallet", { timeout: 30_000 }, async () => {
@@ -248,9 +244,7 @@ describe("a new chat's page, on the fake", () => {
     expect(control("See your credit")?.getAttribute("href")).toBe("/credits");
     expect(page().querySelector("textarea")).not.toBeNull();
     // The cloud home offers no wake, which the allowance would refuse.
-    expect(words(cloud())).toMatch(
-      /^Cloud Out of credits See your credit Desktop$/,
-    );
+    expect(words(cloud())).toMatch(/^Cloud Asleep See your credit Desktop$/);
   });
 
   it("says that what is said and kept is private", {

@@ -161,9 +161,23 @@ export function homeStatus(
 }
 
 /**
+ * How `home` reads in the sidebar, whose credits line says when the account
+ * is out of credit: as `homeStatus` says, but a cloud home that can't wake
+ * for want of credit reads as asleep.
+ */
+export function sidebarStatus(
+  home: HomeView,
+  credits: CreditsView | null,
+): HomeStatus {
+  const status = homeStatus(home, credits);
+  if (!refusedForCredit(home, credits)) return status;
+  return { label: "Asleep", tone: "plain", action: status.action };
+}
+
+/**
  * What `home` asks of the person, as its pill, or null while it asks
  * nothing. In the phone's drawer, where each home has one line, only such a
- * home is marked.
+ * home is marked. Want of credit is the drawer's credits line's to say.
  */
 export function homeAsks(
   home: HomeView,
@@ -172,15 +186,13 @@ export function homeAsks(
   if (removing(home)) return null;
   const status = homeStatus(home, credits);
   const state = home.state;
-  if (
+  const asks =
     status.action?.kind === "credits" ||
     state.kind === "halted" ||
     state.kind === "failed" ||
     (state.kind === "unpaired" && state.pairing.kind !== "checking") ||
-    (state.kind === "online" && state.computer === "failed")
-  ) {
-    return status;
-  }
+    (state.kind === "online" && state.computer === "failed");
+  if (asks && !refusedForCredit(home, credits)) return status;
   if (home.disk?.warning) {
     return { label: home.disk.warning.title, tone: "warn" };
   }
@@ -214,6 +226,17 @@ function wake(
 ): HomeStatus["action"] {
   if (wakeRefused(home, credits)) return CREDITS;
   return standing(credits) === "ready" ? { kind: "wake", label } : undefined;
+}
+
+/** Whether `home` sleeps, or failed to wake, for want of credit. */
+function refusedForCredit(
+  home: HomeView,
+  credits: CreditsView | null,
+): boolean {
+  const state = home.state;
+  return state.kind === "failed"
+    ? state.error.kind === "no_credit"
+    : state.kind === "asleep" && wakeRefused(home, credits);
 }
 
 /** Whether a wake of `home` would be refused for want of credit. */

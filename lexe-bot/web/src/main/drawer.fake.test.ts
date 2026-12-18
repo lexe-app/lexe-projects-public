@@ -98,13 +98,10 @@ describe("the sidebar's drawer, in a narrow window", () => {
 
     button("Chats and homes", target)!.click();
     flushSync();
-    // The cloud home asks for credit and keeps its Desktop; the laptop asks
-    // to be paired.
+    // Want of credit is the credits line's to say, so the cloud home keeps
+    // only its Desktop; the laptop is not paired.
     const lines = () => [...drawer()!.querySelectorAll(".home")];
-    expect(lines().map(words)).toEqual([
-      "Cloud Credit below zero",
-      "Work laptop Not paired",
-    ]);
+    expect(lines().map(words)).toEqual(["Cloud", "Work laptop Not paired"]);
     expect(drawer()!.querySelector(".under")).toBeNull();
     expect(button("Desktop", lines()[0])).toBeDefined();
 

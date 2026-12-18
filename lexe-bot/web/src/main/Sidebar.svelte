@@ -21,7 +21,13 @@ import Menu from "../ui/Menu.svelte";
 import Spinner from "../ui/Spinner.svelte";
 import ChatSearch from "./ChatSearch.svelte";
 import HaltNotice from "./HaltNotice.svelte";
-import { diskRow, homeAsks, homeIcon, homeStatus, pairShown } from "./homes";
+import {
+  diskRow,
+  homeAsks,
+  homeIcon,
+  pairShown,
+  sidebarStatus,
+} from "./homes";
 import PairForm from "./PairForm.svelte";
 import UpdateNotice from "./UpdateNotice.svelte";
 
@@ -245,7 +251,7 @@ function wake(home: HomeView, button: HTMLElement) {
           {/if}
         </li>
       {:else}
-        {@const status = homeStatus(home, views.credits)}
+        {@const status = sidebarStatus(home, views.credits)}
         {@const failed = hostFailed(views.settings, home)}
         <li class={["home", home.selected && "selected"]}>
           <button
