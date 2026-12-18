@@ -10,7 +10,6 @@ import { views } from "../lib/views.svelte";
 import { ABOUT_TITLE } from "../settings/about";
 import { memoryBlock } from "../settings/memory";
 import Icon from "../ui/Icon.svelte";
-import type { IconName } from "../ui/icons";
 import Spinner from "../ui/Spinner.svelte";
 import Branches from "./Branches.svelte";
 import Disclosure from "./Disclosure.svelte";
@@ -27,6 +26,7 @@ import {
   SHORT_LINES,
   SHORT_RESULTS,
   statusText,
+  toolIcon,
   webResult,
   whyFailed,
 } from "./tool";
@@ -53,41 +53,6 @@ let {
   /** The user's answer, once given, if the call asked for one. */
   answer?: Answer;
 } = $props();
-
-/**
- * By the agent's tool names, and the fake's, in the order of the app's
- * `ToolCallCard._icons` in `blocks.dart`.
- */
-const ICONS: Record<string, IconName> = {
-  shell: "terminal",
-  read: "file",
-  write: "file",
-  edit: "file",
-  list: "folder",
-  search: "search",
-  read_file: "file",
-  write_file: "file",
-  remember: "bookmark",
-  edit_memory: "bookmark",
-  set_about_user: "user",
-  web_search: "search",
-  read_page: "file",
-  browser_open: "file",
-  browser_read: "file",
-  browser_click: "pointer",
-  browser_type: "pencil",
-  browser_choose: "pointer",
-  browser_key: "keyboard",
-  browser_back: "chevron-left",
-  browser_upload: "upload",
-  browser_tabs: "copy",
-  read_skill: "file",
-  search_cloud_files: "search",
-  list_cloud_folder: "folder",
-  read_cloud_file: "file",
-  save_cloud_file: "download",
-  upload_cloud_file: "upload",
-};
 
 /** A command that exited non-zero shows its exit status, not "Failed". */
 const status = $derived(statusText([content]));
@@ -205,7 +170,7 @@ async function showAbout(e: MouseEvent) {
       {@const since = content.working_since}
       {@const clock = since === null ? null : waited(since, now())}
       <span class="icon">
-        <Icon name={ICONS[content.name ?? ""] ?? "zap"} size={15} />
+        <Icon name={toolIcon(content.name)} size={15} />
       </span>
       <span class={["action", content.status === "waiting" && "waits"]}>
         {content.title.action}

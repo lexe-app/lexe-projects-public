@@ -171,10 +171,14 @@ describe("calls in a row that did the same thing", () => {
     return { ...page, stack, toggle, lines };
   }
 
-  it("show as one line, closed: how many, what, and to what", () => {
+  it("show as one line, closed: what, to what, and how many times", () => {
     const page = open(run);
     expect(page.target.querySelectorAll(".stack")).toHaveLength(1);
-    expect(shown(page.toggle()!)).toBe("4 Added an event Standup, Lunch");
+    expect(shown(page.toggle()!)).toBe(
+      "Added an event Standup, Lunch · 4 times",
+    );
+    // The call's icon, plain, in place of a filled count.
+    expect(page.toggle()?.querySelector(".icon svg")).not.toBeNull();
     expect(spoken(page.toggle()!)).toBe("Added an event, 4 times");
     expect(page.toggle()?.getAttribute("aria-expanded")).toBe("false");
     expect(page.lines()).toEqual([]);
@@ -192,7 +196,7 @@ describe("calls in a row that did the same thing", () => {
       asked("d", "Your size?"),
     ]);
     expect(shown(page.toggle()!)).toBe(
-      "4 Asking Which size?, What size?, Your size? Failed",
+      "Asking Which size?, What size?, Your size? · 4 times Failed",
     );
     expect(spoken(page.toggle()!)).toBe("Asking, 4 times, failed");
     expect(page.toggle()?.querySelector(".why")).toBeNull();
@@ -253,7 +257,7 @@ describe("calls in a row that did the same thing", () => {
     views.blocks = { chat: chat.id, items: run };
     flushSync();
     expect(page.toggle()?.getAttribute("aria-expanded")).toBe("true");
-    expect(words(page.toggle()?.querySelector(".number"))).toBe("4");
+    expect(words(page.toggle()?.querySelector(".times"))).toBe("· 4 times");
     expect(page.lines()).toHaveLength(5);
   });
 

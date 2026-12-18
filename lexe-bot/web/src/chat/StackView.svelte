@@ -1,14 +1,16 @@
 <script lang="ts">
 import type { Snippet } from "svelte";
 import type { Line, Stack } from "../lib/blocks";
+import Icon from "../ui/Icon.svelte";
 import Disclosure from "./Disclosure.svelte";
-import { statusText } from "./tool";
+import { statusText, toolIcon } from "./tool";
 
 /**
  * Calls in a row that did the same thing, closed until the user opens it:
- * how many, what they did, what each did it to, once each, and if they
- * failed, the status a failed call's line shows; then, opened, each line as
- * it shows outside a stack, the thoughts between them too.
+ * the first call's icon, what they did, what each did it to, once each, how
+ * many times, and if they failed, the status a failed call's line shows;
+ * then, opened, each line as it shows outside a stack, the thoughts between
+ * them too.
  */
 let { stack, line }: { stack: Stack; line: Snippet<[Line]> } = $props();
 
@@ -18,7 +20,7 @@ const calls = $derived(
   ),
 );
 const action = $derived(calls[0].title.action);
-const detail = $derived(
+const targets = $derived(
   [...new Set(calls.flatMap(({ title }) => title.detail ?? []))].join(", "),
 );
 /** Their status, if they failed: a stack's calls all failed, or none did. */
@@ -35,11 +37,17 @@ const heard = $derived.by(() => {
 <div class="stack">
   <Disclosure key={stack.key}>
     {#snippet summary()}
-      <span class="number" aria-hidden="true">{calls.length}</span>
+      <span class="icon">
+        <Icon name={toolIcon(calls[0].name)} size={15} />
+      </span>
       <span class="action" aria-hidden="true">{action}</span>
       <!-- Whole, as a browser may put a space where a hidden part starts. -->
       <span class="sr-only">{heard}</span>
-      {#if detail}<span class="detail" aria-hidden="true">{detail}</span>{/if}
+      {#if targets}<span class="detail" aria-hidden="true">{targets}</span>{/if}
+      <!-- Past what they did it to, which a narrow row clips. -->
+      <span class="times" aria-hidden="true">
+        {targets && "· "}{calls.length} times
+      </span>
       {#if failed}<span class="pill" aria-hidden="true">{failed}</span>{/if}
     {/snippet}
     <div class="lines">
@@ -56,25 +64,12 @@ const heard = $derived.by(() => {
     padding: 0 var(--gutter) var(--space-2);
   }
 
-  /* In a call's icon's place, and as wide for a count of one or two
-   * digits. */
-  .number {
+  /* As a call's line has them. */
+  .icon {
+    display: inline-flex;
     flex: none;
-    min-width: 1.5rem;
-    height: 1.25rem;
-    padding: 0 0.3rem;
-    margin-left: -0.3rem;
-    border-radius: var(--radius-sm);
-    background: var(--text-2);
-    color: var(--bg);
-    font-size: var(--fs-xs);
-    font-weight: var(--fw-strong);
-    font-variant-numeric: tabular-nums;
-    line-height: 1.25rem;
-    text-align: center;
   }
 
-  /* As a call's line has them. */
   .action {
     flex: none;
     color: var(--text-2);
@@ -84,16 +79,21 @@ const heard = $derived.by(() => {
     color: var(--text-strong);
   }
 
-  .detail {
-    min-width: 0;
-    overflow: hidden;
+  .detail,
+  .times {
     color: var(--text-muted);
     font-size: var(--fs-xs);
     font-weight: 400;
-    text-overflow: ellipsis;
     white-space: nowrap;
   }
 
+  .detail {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .times,
   .pill {
     flex: none;
   }

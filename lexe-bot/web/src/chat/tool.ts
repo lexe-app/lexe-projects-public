@@ -6,6 +6,7 @@ import type {
   ToolStatus,
   ToolTitle,
 } from "../../wasm/lexe_bot_wasm.js";
+import type { IconName } from "../ui/icons";
 import { pageUrl } from "./markdown";
 
 type Call = Extract<BlockContent, { kind: "tool_call" }>;
@@ -17,6 +18,46 @@ function parse(json: string): unknown {
   } catch {
     return null;
   }
+}
+
+/**
+ * By the agent's tool names, and the fake's, in the order of the app's
+ * `ToolCallCard._icons` in `blocks.dart`.
+ */
+const ICONS: Record<string, IconName> = {
+  shell: "terminal",
+  read: "file",
+  write: "file",
+  edit: "file",
+  list: "folder",
+  search: "search",
+  read_file: "file",
+  write_file: "file",
+  remember: "bookmark",
+  edit_memory: "bookmark",
+  set_about_user: "user",
+  web_search: "search",
+  read_page: "file",
+  browser_open: "file",
+  browser_read: "file",
+  browser_click: "pointer",
+  browser_type: "pencil",
+  browser_choose: "pointer",
+  browser_key: "keyboard",
+  browser_back: "chevron-left",
+  browser_upload: "upload",
+  browser_tabs: "copy",
+  read_skill: "file",
+  search_cloud_files: "search",
+  list_cloud_folder: "folder",
+  read_cloud_file: "file",
+  save_cloud_file: "download",
+  upload_cloud_file: "upload",
+};
+
+/** A call's icon, by its tool's name. */
+export function toolIcon(name: string | null): IconName {
+  return ICONS[name ?? ""] ?? "zap";
 }
 
 /** A call's title on one line: "Running ls". */
