@@ -110,7 +110,10 @@ describe("a wallet, on the fake", () => {
     await reach("rejected");
     expect(panel()).toMatchObject({
       kind: "ended",
-      lines: [expect.stringMatching(/./)],
+      lines: [
+        expect.stringMatching(/./),
+        "Try again, or choose another wallet.",
+      ],
       again: how,
     });
   });
@@ -122,7 +125,10 @@ describe("a wallet, on the fake", () => {
     await reach("expired");
     expect(panel()).toEqual({
       kind: "ended",
-      lines: ["The request timed out before it was approved."],
+      lines: [
+        "The request timed out before it was approved.",
+        "Try again, and approve the connection in your wallet.",
+      ],
       again: how,
     });
   });

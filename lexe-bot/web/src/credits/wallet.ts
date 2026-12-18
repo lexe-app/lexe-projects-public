@@ -97,11 +97,12 @@ export function flowPanel(
   { by, state }: ConnectView,
   offer: CreditsView["offer"],
 ): FlowPanel | null {
-  const ended = (lines: string[]): FlowPanel => ({
-    kind: "ended",
-    lines,
-    again: connectAgain(by),
-  });
+  // The next step goes last, and only where the flow can start again.
+  const ended = (lines: string[], next?: string): FlowPanel => {
+    const again = connectAgain(by);
+    const shown = again && next ? [...lines, next] : lines;
+    return { kind: "ended", lines: shown, again };
+  };
   switch (state.kind) {
     case "starting":
       return { kind: "busy", line: "Starting…" };
@@ -112,9 +113,15 @@ export function flowPanel(
     case "connected":
       return null;
     case "rejected":
-      return ended([state.why ?? "Couldn't connect the wallet."]);
+      return ended(
+        [state.why ?? "Couldn't connect the wallet."],
+        "Try again, or choose another wallet.",
+      );
     case "expired":
-      return ended(["The request timed out before it was approved."]);
+      return ended(
+        ["The request timed out before it was approved."],
+        "Try again, and approve the connection in your wallet.",
+      );
     case "failed":
       return ended([state.error.message]);
   }

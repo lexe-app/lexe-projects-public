@@ -244,25 +244,29 @@ describe("a flow that connects a wallet", () => {
     }
   });
 
-  it("says why it ended, and tries the same flow again", () => {
+  it("says why it ended and what to do next, and tries again", () => {
     const by = { kind: "nwc", wallet: "zeus" } as const;
     const again = { kind: "nwc", wallet: "zeus" };
-    // The wallet's words, or the server's, alone.
+    const another = "Try again, or choose another wallet.";
+    // The wallet's words, or the server's, then the next step.
     const rejected = { kind: "rejected", why: "Budget too high" } as const;
     expect(panelOf({ by, state: rejected })).toEqual({
       kind: "ended",
-      lines: ["Budget too high"],
+      lines: ["Budget too high", another],
       again,
     });
     const silent = { kind: "rejected", why: null } as const;
     expect(panelOf({ by, state: silent })).toMatchObject({
-      lines: ["Couldn't connect the wallet."],
+      lines: ["Couldn't connect the wallet.", another],
     });
     expect(
       panelOf({ by: { kind: "lexe" }, state: { kind: "expired" } }),
     ).toEqual({
       kind: "ended",
-      lines: ["The request timed out before it was approved."],
+      lines: [
+        "The request timed out before it was approved.",
+        "Try again, and approve the connection in your wallet.",
+      ],
       again: { kind: "lexe" },
     });
     const error = { kind: "other", message: "That isn't a connection string" };
@@ -276,6 +280,12 @@ describe("a flow that connects a wallet", () => {
     // Another page's flow, whose wallet this one doesn't know, just closes.
     const unknown = { kind: "nwc", wallet: null } as const;
     expect(panelOf({ by: unknown, state: failed })).toMatchObject({
+      again: null,
+    });
+    // With no way to start it again, no next step.
+    expect(panelOf({ by: unknown, state: silent })).toEqual({
+      kind: "ended",
+      lines: ["Couldn't connect the wallet."],
       again: null,
     });
   });
