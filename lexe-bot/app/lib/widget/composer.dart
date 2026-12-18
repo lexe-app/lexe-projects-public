@@ -53,7 +53,7 @@ class Composer extends StatefulWidget {
     super.key,
     required this.store,
     required this.chat,
-    required this.running,
+    required this.run,
     this.autofocus = false,
     this.onSend,
     this.pickFiles = openFiles,
@@ -64,8 +64,8 @@ class Composer extends StatefulWidget {
   /// None for a new chat.
   final String? chat;
 
-  /// A turn runs, which the composer's button can stop.
-  final bool running;
+  /// The turn's run, while the composer's button can stop it.
+  final rs.RunView? run;
   final bool autofocus;
 
   /// Called after each message it sends.
@@ -299,7 +299,7 @@ class ComposerState extends State<Composer> {
       this.send();
       return KeyEventResult.handled;
     }
-    if (key == LogicalKeyboardKey.escape && this.widget.running) {
+    if (key == LogicalKeyboardKey.escape && this.widget.run != null) {
       this.stop();
       return KeyEventResult.handled;
     }
@@ -311,7 +311,7 @@ class ComposerState extends State<Composer> {
     final p = LxPalette.of(context);
     final files = this.files;
     final empty = this.controller.text.trim().isEmpty && files.isEmpty;
-    final stops = this.widget.running && empty;
+    final stops = this.widget.run != null && empty;
     final hint = this.widget.chat == null
         ? "Ask lexe.bot to do something"
         : "Reply to lexe.bot";
@@ -491,6 +491,7 @@ class ComposerState extends State<Composer> {
         const SizedBox(width: Space.s200),
         _ComposerButton(
           stops: stops,
+          muted: this.widget.run == rs.RunView.waitingApproval,
           enabled: stops || this.canSend,
           onPressed: stops ? this.stop : this.send,
         ),
@@ -611,11 +612,15 @@ class _FileChip extends StatelessWidget {
 class _ComposerButton extends StatelessWidget {
   const _ComposerButton({
     required this.stops,
+    required this.muted,
     required this.enabled,
     required this.onPressed,
   });
 
   final bool stops;
+
+  /// Outlined, as Stop is while the run waits for the user.
+  final bool muted;
   final bool enabled;
   final VoidCallback onPressed;
 
@@ -629,8 +634,9 @@ class _ComposerButton extends StatelessWidget {
           : (isDesktop ? "Send ($shortcut)" : "Send"),
       onPressed: this.enabled ? this.onPressed : null,
       style: IconButton.styleFrom(
-        backgroundColor: p.foreground,
-        foregroundColor: p.background,
+        backgroundColor: this.muted ? Colors.transparent : p.foreground,
+        foregroundColor: this.muted ? p.foreground : p.background,
+        side: this.muted ? BorderSide(color: p.border, width: 1.5) : null,
         disabledBackgroundColor: p.border,
         disabledForegroundColor: p.fgTertiary,
         fixedSize: const Size.square(38),

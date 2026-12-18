@@ -250,7 +250,9 @@ class _ChatPaneState extends State<ChatPane> {
                                 key: this.composer,
                                 store: store,
                                 chat: chat?.id,
-                                running: chat != null && canStop(chat, home),
+                                run: chat != null && canStop(chat, home)
+                                    ? chat.run
+                                    : null,
                                 onSend: () =>
                                     this.list.currentState?.toBottom(),
                                 // Focus makes a new computer for a home whose

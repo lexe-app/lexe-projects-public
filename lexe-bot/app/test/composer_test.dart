@@ -17,6 +17,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         ModelsUpdate,
         OnlineHomeState,
         PriceView,
+        RunView,
         SendIntent,
         SetModelIntent,
         StopIntent,
@@ -30,7 +31,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/app.dart' show LexeBotApp;
 import 'package:lexe_bot/route/chat.dart' show ChatHeader, ChatPane;
-import 'package:lexe_bot/style.dart' show LxTheme, Space;
+import 'package:lexe_bot/style.dart' show LxIcons, LxPalette, LxTheme, Space;
 import 'package:lexe_bot/widget/block_list.dart' show BlockListView;
 import 'package:lexe_bot/widget/chats.dart' show ChatTile;
 import 'package:lexe_bot/widget/components.dart' show Spinner;
@@ -43,7 +44,7 @@ import 'fixtures.dart';
 
 Future<TestStore> pumpComposer(
   WidgetTester tester, {
-  bool running = false,
+  RunView? run,
   String? chat = "a",
   List<XFile> picked = const [],
 }) async {
@@ -55,7 +56,7 @@ Future<TestStore> pumpComposer(
         body: Composer(
           store: t.store,
           chat: chat,
-          running: running,
+          run: run,
           pickFiles: () async => picked,
         ),
       ),
@@ -196,7 +197,7 @@ void main() {
   }, variant: desktop);
 
   testWidgets("on a desktop, Escape stops a running turn", (tester) async {
-    final t = await pumpComposer(tester, running: true);
+    final t = await pumpComposer(tester, run: RunView.thinking);
     await tester.showKeyboard(find.byType(TextField));
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
     await tester.pump();
@@ -239,7 +240,7 @@ void main() {
   testWidgets(
     "its button stops a running turn while it is empty",
     (tester) async {
-      final t = await pumpComposer(tester, running: true);
+      final t = await pumpComposer(tester, run: RunView.thinking);
       await tester.tap(find.byTooltip("Stop"));
       expect(t.dispatched.last, const StopIntent(chat: "a"));
 
@@ -251,6 +252,21 @@ void main() {
     },
     variant: TargetPlatformVariant.only(TargetPlatform.iOS),
   );
+
+  testWidgets("its Stop is outlined while the turn waits for the user", (
+    tester,
+  ) async {
+    Color? fill() => tester
+        .widget<IconButton>(find.widgetWithIcon(IconButton, LxIcons.stop))
+        .style
+        ?.backgroundColor
+        ?.resolve({});
+    await pumpComposer(tester, run: RunView.waitingApproval);
+    expect(fill(), Colors.transparent);
+
+    await pumpComposer(tester, run: RunView.tool);
+    expect(fill(), LxPalette.light.foreground);
+  });
 
   testWidgets(
     "a new chat starts on the model chosen for it",

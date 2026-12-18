@@ -286,7 +286,10 @@ class BlockView extends StatelessWidget {
     ApprovalBlockContent(state: AnsweredApprovalState()) =>
       const SizedBox.shrink(),
     _ when this.stacked => this.content(block),
-    _ => _BlockRow(padding: _padding(block.content), child: this.content(block)),
+    _ => _BlockRow(
+      padding: _padding(block.content),
+      child: this.content(block),
+    ),
   };
 
   Widget content(Block block) => switch (block.content) {
