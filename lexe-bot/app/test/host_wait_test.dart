@@ -25,6 +25,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/app.dart' show LexeBotApp;
 import 'package:lexe_bot/route/chat.dart' show ChatHeader;
 import 'package:lexe_bot/widget/chats.dart' show ChatTile;
+import 'package:lexe_bot/widget/components.dart' show Spinner;
 import 'package:lexe_bot/widget/composer.dart' show Composer;
 import 'package:lexe_bot/widget/homes.dart' show HomeTile;
 
@@ -120,6 +121,12 @@ void main() {
     expect(inTile("Cloud", "Waking: finding a host"), findsOne);
     expect(inHeader("Waking Cloud"), findsOne);
     expect(bars(tester, "Cloud").single.value, isNotNull);
+    // The bar is its one sign of progress.
+    final spinner = find.descendant(
+      of: tile("Cloud"),
+      matching: find.byType(Spinner),
+    );
+    expect(spinner, findsNothing);
     // Over the composer.
     expect(find.text(usual), findsOne);
     expect(

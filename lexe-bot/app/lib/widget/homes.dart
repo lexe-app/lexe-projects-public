@@ -203,8 +203,8 @@ double? _wakeProgress(WakeStep step) => switch (step) {
 IconData homeIcon(HomeView home) =>
     home.kind == HomeKind.cloud ? LxIcons.cloud : LxIcons.laptop;
 
-/// A dot for a home's state: green when online, red when failed, unreachable
-/// or halted.
+/// A dot for a home's state: green when online; red when it, or its computer,
+/// failed, or it is unreachable or halted; else grey, as on its way.
 class HomeDot extends StatelessWidget {
   const HomeDot({super.key, required this.state});
 
@@ -214,14 +214,11 @@ class HomeDot extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
     final color = switch (this.state) {
-      OnlineHomeState(computer: ComputerView.starting || ComputerView.failed) =>
-        p.warning,
-      OnlineHomeState() => p.success,
-      WakingHomeState() || ConnectingHomeState() => p.warning,
+      OnlineHomeState(computer: ComputerView.failed) ||
       FailedHomeState() ||
       UnreachableHomeState() ||
       HaltedHomeState() => p.error,
-      UnpairedHomeState(pairing: CheckingPairingState()) => p.warning,
+      OnlineHomeState(computer: ComputerView.ready) => p.success,
       _ => p.fgTertiary,
     };
     return Container(
@@ -240,7 +237,7 @@ class HomeDot extends StatelessWidget {
   final status = homeStatus(home, credits);
   final asks = switch (home.state) {
     HaltedHomeState() || FailedHomeState() => (status, p.error),
-    OnlineHomeState(computer: ComputerView.failed) => (status, p.warning),
+    OnlineHomeState(computer: ComputerView.failed) => (status, p.error),
     NoComputerHomeState() when wakeRefused(home, credits) => (
       status,
       p.fgSecondary,
@@ -380,8 +377,8 @@ class HomeTile extends StatelessWidget {
         label: "Pair",
         onPressed: this.onPair,
       ),
+      // A wake shows its progress under the home's state instead.
       UnpairedHomeState(pairing: CheckingPairingState()) ||
-      WakingHomeState() ||
       ConnectingHomeState() => const Padding(
         padding: EdgeInsets.symmetric(horizontal: Space.s200),
         child: Spinner(),

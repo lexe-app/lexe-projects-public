@@ -148,7 +148,8 @@ void main() {
     }
 
     expect(await shown(ComputerView.ready), ("Online", p.success));
-    expect(await shown(ComputerView.starting), ("Starting", p.warning));
+    expect(await shown(ComputerView.starting), ("Starting", p.fgTertiary));
+    expect((await shown(ComputerView.failed)).$2, p.error);
   });
 
   testWidgets("offers each home's action by its state", (tester) async {
