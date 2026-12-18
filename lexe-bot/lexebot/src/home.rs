@@ -114,11 +114,11 @@ pub struct Home {
 impl Home {
     /// Why a home refuses to start over.
     pub const NOT_HALTED: &str =
-        "This home hasn't halted, so it has nothing to start over";
+        "This home hasn't stopped, so there is nothing to restart";
     /// Why a home refuses to update.
     pub const NO_UPDATE: &str = "No update is ready";
     /// Why a machine home refuses a secret.
-    pub const NO_SECRETS: &str = "Only lexe.bot's cloud home keeps secrets";
+    pub const NO_SECRETS: &str = "Only Cloud keeps secrets";
 
     pub fn id(&self) -> HomeId {
         self.config.home
@@ -151,11 +151,11 @@ impl Home {
     pub fn too_old(&self) -> &'static str {
         match self.place {
             Place::Cloud { .. } =>
-                "Your cloud computer's lexebot is too old for that. It \
-                 updates by itself: try again later",
+                "Cloud's software is too old for this request. Cloud \
+                 updates by itself, so try again later",
             Place::Machine { .. } =>
-                "This computer's lexebot is too old for that: run `lexebot \
-                 update` here, then try again",
+                "This computer's lexebot is too old for this request, so run \
+                 `lexebot update` on this computer, then try again",
         }
     }
 
@@ -533,7 +533,7 @@ impl Home {
             let outcome = tokio::select! {
                 changed = changed => changed.unwrap_or_else(|_| {
                     home.end_if_poisoned();
-                    refused("The home failed to change the secret")
+                    refused("Cloud failed to change the secret")
                 }),
                 () = home.stopped() => return,
             };

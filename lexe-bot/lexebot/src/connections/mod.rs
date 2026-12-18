@@ -407,15 +407,18 @@ enum VaultState {
 /// Why a write of the vault failed.
 #[derive(Debug, thiserror::Error)]
 enum WriteError {
-    #[error("This home's connections are unavailable")]
+    #[error("Cloud's connected accounts are unavailable")]
     Unavailable,
-    #[error("The home halted: {0}")]
+    #[error("Cloud has stopped. {0}")]
     Halted(String),
-    #[error("The vault is full: {0}")]
+    #[error("Cloud has no room for more connections and secrets ({0})")]
     TooLong(#[from] TooLong),
-    #[error("Saving the vault failed: {0}")]
+    #[error("Couldn't save your connections and secrets. Error: {0}")]
     Backend(#[from] BackendError),
-    #[error("Saving the vault kept conflicting with another write")]
+    #[error(
+        "Other changes kept saving at the same time, so Cloud couldn't save \
+         your connections and secrets"
+    )]
     Conflicts,
 }
 
@@ -567,7 +570,8 @@ impl Connections {
     };
     /// Why a connection has no token, and a flow opens none, until
     /// [`Self::start`] ends.
-    const STARTING: &str = "Connections are starting; try again soon";
+    const STARTING: &str =
+        "Cloud is still loading your connections, so try again soon";
     /// How long [`Self::revoke_held`] waits for the provider.
     const REVOKE_WAIT: Duration = Duration::from_secs(10);
 
@@ -677,7 +681,10 @@ impl Connections {
         *held = match read {
             Ok(read) => self.open(read),
             Err(e) => VaultState::Absent {
-                why: format!("lexe.bot's server keeps no vault: {e}"),
+                why: format!(
+                    "Cloud couldn't load your connected accounts from \
+                     lexe.bot's server. Error: {e}"
+                ),
             },
         };
 
@@ -779,11 +786,11 @@ impl Connections {
         let connection = self.log.read(|model| model.connection(&id).cloned());
         let connection = match connection {
             Some(connection) if connection.home != self.home =>
-                return Ok(Err("Another home's connection")),
+                return Ok(Err("This connection belongs to another home")),
             Some(connection) if connection.state.is_disconnected() =>
-                return Ok(Err("Already disconnected")),
+                return Ok(Err("This account is already disconnected")),
             Some(connection) => connection,
-            None => return Ok(Err("No such connection")),
+            None => return Ok(Err("This connection doesn't exist")),
         };
         self.until_started().await;
         let mut held = self.vault.lock().await;
@@ -879,7 +886,7 @@ impl Connections {
         };
         let mut held = self.vault.lock().await;
         let VaultState::Open { vault, .. } = &*held else {
-            let why = "This home's connections are unavailable";
+            let why = "Cloud's connected accounts are unavailable";
             return Err(failed(why.to_owned()));
         };
         let subject = &redeemed.subject;
@@ -902,8 +909,8 @@ impl Connections {
         if other {
             let at = provider.name();
             return Err(format!(
-                "{address} is already connected through {at}. Disconnect it \
-                 first to connect this account"
+                "{address} is already connected through {at}. Disconnect \
+                 {address} first to connect this account"
             ));
         }
 
@@ -984,10 +991,10 @@ impl Connections {
                 tracing::warn!("This home's vault doesn't open: {e}");
                 let why = match e {
                     VaultError::Format(_) =>
-                        "This home's connections were saved by a newer \
-                         lexebot: update it to use them",
+                        "A newer lexebot saved your connected accounts, so \
+                         update lexebot to use the accounts",
                     VaultError::Open(_) | VaultError::Malformed =>
-                        "This home's connections don't open",
+                        "Cloud couldn't open your connected accounts",
                 };
                 VaultState::Unreadable {
                     version,

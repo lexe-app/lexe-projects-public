@@ -788,8 +788,7 @@ impl Running {
             .cloud_secret()
             .map(|secret| VaultKey::derive(secret, &id))
             .ok_or_else(|| {
-                "Only lexe.bot's cloud home connects mail and calendar for now"
-                    .to_owned()
+                "Only Cloud connects mail and calendar for now".to_owned()
             });
         let connections = Arc::new(Connections::new(
             id,

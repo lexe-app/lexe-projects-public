@@ -260,12 +260,12 @@ pub enum AppendError {
     #[error(transparent)]
     TooLong(#[from] TooLong),
     /// The log has another record with its `n`.
-    #[error("The log refused this home's record: {0}")]
+    #[error("This home's change was refused. Reason: {0}")]
     Refused(String),
     /// The model rejected it.
-    #[error("The log refused this home's record: {0}")]
+    #[error("This home's change was refused. Reason: {0}")]
     Rejected(Rejection),
-    #[error("The home halted: {0}")]
+    #[error("This home has stopped. {0}")]
     Halted(String),
     #[error("The home is stopping")]
     Stopped,
@@ -294,10 +294,11 @@ impl HomeLog {
         Duration::from_secs(30)
     };
     /// Why a home halts, as its user reads it.
-    pub const SHORTER_LOG: &str =
-        "The server's log is shorter than what this home last read";
-    pub const CHANGED_LOG: &str =
-        "The server's log differs from what this home last read";
+    pub const SHORTER_LOG: &str = "lexe.bot's server sent an older copy of \
+                                   your chats than the copy it sent before";
+    pub const CHANGED_LOG: &str = "lexe.bot's server sent a copy of your \
+                                   chats that doesn't match the copy it sent \
+                                   before";
 
     /// The log as the replica, if any, has it, as writer `me`, which signs
     /// with `signer`. [`Self::catch_up`] reads on from the backend. A home
@@ -1211,8 +1212,8 @@ impl HomeLog {
                 drop(seen);
                 let max = self.max_replica_bytes;
                 let why = format!(
-                    "The server's log would take this home's replica past \
-                     {max} bytes"
+                    "lexebot keeps at most {max} bytes of your chats on this \
+                     computer, and lexe.bot's server sent more"
                 );
                 return self.halt(&why, &format!("at record {seq}"));
             }
@@ -1302,8 +1303,8 @@ impl HomeLog {
         if self.replica.is_some() && unauthentic > self.max_unauthentic {
             let max = self.max_unauthentic;
             let why = format!(
-                "The server's log has more than {max} records that this \
-                 account didn't write"
+                "lexe.bot's server sent more than {max} changes to your chats \
+                 that your account didn't make"
             );
             let detail = format!(
                 "read {unauthentic} that no writer signed or that don't open"

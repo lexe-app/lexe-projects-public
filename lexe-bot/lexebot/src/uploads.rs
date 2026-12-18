@@ -28,7 +28,7 @@ pub async fn place(home: &Home, attachments: &[BlobRef]) -> Result<(), String> {
     for attachment in attachments {
         place_one(home, attachment).await.map_err(|why| {
             let name = uploads::name(attachment.name.as_deref());
-            format!("Couldn't put {name} on the computer: {why}")
+            format!("Couldn't put {name} on the computer. {why}")
         })?;
     }
     Ok(())
@@ -202,16 +202,20 @@ mod helpers {
             BackendError::Api {
                 status: StatusCode::NOT_FOUND,
                 ..
-            } => "it isn't on the server, as its upload didn't finish or the \
-                  account was reset since it was sent"
+            } => "The file's upload didn't finish, or the account was reset \
+                  after the file was sent, so lexe.bot's server doesn't have \
+                  the file"
                 .to_owned(),
             BackendError::Api {
                 status: StatusCode::TOO_MANY_REQUESTS,
                 ..
-            } => "the account has read as much as it may for now. Try again \
-                  later"
+            } => "The account has reached its download limit for now. Try \
+                  again later"
                 .to_owned(),
-            _ => format!("it couldn't be fetched from the server: {error}"),
+            _ => format!(
+                "The file couldn't be downloaded from lexe.bot's server. \
+                 Error: {error}"
+            ),
         }
     }
 
@@ -219,8 +223,12 @@ mod helpers {
     pub(super) fn unopened(error: OpenError) -> String {
         match error {
             OpenError::WrongHash =>
-                "what the server sent doesn't match its hash".to_owned(),
-            _ => format!("it doesn't open with the account's key: {error}"),
+                "The file that lexe.bot's server sent doesn't match the \
+                 attached file"
+                    .to_owned(),
+            _ => format!(
+                "The file doesn't open with your account's key. Error: {error}"
+            ),
         }
     }
 
@@ -228,8 +236,10 @@ mod helpers {
     pub(super) fn unwritten(error: ComputerError) -> String {
         match error {
             ComputerError::Unavailable =>
-                "the computer is unavailable".to_owned(),
-            _ => format!("the computer refused to write it: {error}"),
+                "The computer is unavailable".to_owned(),
+            _ => format!(
+                "The computer refused to save the file. Reason: {error}"
+            ),
         }
     }
 }

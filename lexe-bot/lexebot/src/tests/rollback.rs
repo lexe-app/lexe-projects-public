@@ -114,7 +114,7 @@ async fn a_rebuilt_replica_holds_the_backend_to_its_end() {
     let (running, _) = world.start(Vec::new()).await;
     let log = &running.home.log;
     let why = world.until("the halt", |_| log.halted()).await;
-    assert!(why.contains("shorter"), "{why}");
+    assert!(why.contains("an older copy"), "{why}");
     running.stop().await;
     assert_eq!(world.backend.log().len(), records - 1);
 }
@@ -246,7 +246,7 @@ async fn a_log_too_large_for_the_replica_halts_the_home() {
     let socket = world.dir.path().join(MachineFiles::SOCKET);
     let local = Connection::open(&socket).await.unwrap();
     let halted = local.about.halted.clone().unwrap();
-    assert!(halted.contains("past 50000 bytes"), "{halted}");
+    assert!(halted.contains("at most 50000 bytes"), "{halted}");
     running.stop().await;
     let replica = world.dir.path().join(MachineFiles::REPLICA);
     assert!(fs::metadata(replica).unwrap().len() <= 50_000);

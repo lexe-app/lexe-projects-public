@@ -83,7 +83,7 @@ impl Login {
             .and_then(|name| name.split('.').next())
             .unwrap_or_default();
         match name.is_empty() {
-            true => "This machine".to_owned(),
+            true => "This computer".to_owned(),
             // The backend's limit.
             false => name.chars().take(64).collect(),
         }

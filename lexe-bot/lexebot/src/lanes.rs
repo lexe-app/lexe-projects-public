@@ -199,7 +199,7 @@ impl ChatLane {
     /// What a turn that panicked ends with, in place of the panic's
     /// message, which the panic hook logged.
     const PANICKED: &str =
-        "This turn failed on an error in lexe.bot itself. Try again.";
+        "An error in lexe.bot itself stopped the agent. Try again.";
 
     fn new(
         home: Arc<Home>,

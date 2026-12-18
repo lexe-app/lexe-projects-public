@@ -2417,7 +2417,7 @@ pub fn account_reset(at: u64) -> ErrorResponse {
 
 /// The backend's refusal of a lexebot older than it takes.
 fn too_old() -> ErrorResponse {
-    let msg = "This lexebot is too old for lexe.bot: update it";
+    let msg = "This lexebot is too old for lexe.bot, so update lexebot";
     ErrorResponse::new(BotErrorKind::UpdateRequired, msg)
 }
 

@@ -96,8 +96,8 @@ async fn a_later_kind_is_refused() {
     for re in later.into_iter().chain([send]) {
         world.answered(re).await;
     }
-    let message = "Your cloud computer's lexebot is too old for that. It \
-                   updates by itself: try again later";
+    let message = "Cloud's software is too old for this request. Cloud \
+                   updates by itself, so try again later";
     for re in later {
         let failed = Outcome::Failed {
             message: message.to_owned(),
@@ -136,8 +136,8 @@ async fn a_later_kind_pending_at_a_start_is_refused_once() {
     let send = world.send(c, "still there?");
     world.answered(send).await;
 
-    let message = "This computer's lexebot is too old for that: run \
-                   `lexebot update` here, then try again";
+    let message = "This computer's lexebot is too old for this request, so \
+                   run `lexebot update` on this computer, then try again";
     for re in later {
         let failed = Outcome::Failed {
             message: message.to_owned(),

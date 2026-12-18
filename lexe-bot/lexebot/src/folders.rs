@@ -32,8 +32,9 @@ pub(crate) mod request;
 pub const OWN: &str = "lexebot";
 
 /// What the user reads before sharing a guarded place.
-pub const GUARDED_WARNING: &str =
-    "This folder holds keys or logins: whoever reads them can act as you.";
+pub const GUARDED_WARNING: &str = "This folder holds keys or logins, so \
+                                   anyone who reads the folder can act as \
+                                   you.";
 
 /// A machine home's shared folders, and its computer's bounds, which each
 /// change of them rebuilds.

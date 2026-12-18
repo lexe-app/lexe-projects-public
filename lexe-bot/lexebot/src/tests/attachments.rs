@@ -153,24 +153,24 @@ async fn an_unplaced_attachment_ends_its_turn() {
     let cases = [
         (
             missing,
-            "Couldn't put missing.txt on the computer: it isn't on the \
-             server, as its upload didn't finish or the account was reset \
-             since it was sent",
+            "Couldn't put missing.txt on the computer. The file's upload \
+             didn't finish, or the account was reset after the file was \
+             sent, so lexe.bot's server doesn't have the file",
         ),
         (
             wrong,
-            "Couldn't put wrong.txt on the computer: what the server sent \
-             doesn't match its hash",
+            "Couldn't put wrong.txt on the computer. The file that \
+             lexe.bot's server sent doesn't match the attached file",
         ),
         (
             budget,
-            "Couldn't put budget.txt on the computer: the account has read \
-             as much as it may for now. Try again later",
+            "Couldn't put budget.txt on the computer. The account has \
+             reached its download limit for now. Try again later",
         ),
         (
             refused.clone(),
-            "Couldn't put refused.txt on the computer: the computer refused \
-             to write it: No space left on device",
+            "Couldn't put refused.txt on the computer. The computer refused \
+             to save the file. Reason: No space left on device",
         ),
     ];
     let mut expected = vec!["user: hi".to_owned(), "assistant: Hello".into()];
@@ -219,9 +219,9 @@ async fn an_unplaced_steer_ends_the_turn_after_its_message() {
     let steer = helpers::send(&mut world, chat, "Also this", vec![missing]);
     world.answered(new).await;
     world.answered(steer).await;
-    let why = "Couldn't put missing.txt on the computer: it isn't on the \
-               server, as its upload didn't finish or the account was reset \
-               since it was sent";
+    let why = "Couldn't put missing.txt on the computer. The file's upload \
+               didn't finish, or the account was reset after the file was \
+               sent, so lexe.bot's server doesn't have the file";
     assert_eq!(helpers::failure(&world, new).as_deref(), Some(why));
     assert_eq!(helpers::failure(&world, steer).as_deref(), Some(why));
     let kept = ["user: hi", "assistant: Thinking", "user: Also this"];

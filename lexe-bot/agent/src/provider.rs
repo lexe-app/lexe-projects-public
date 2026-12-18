@@ -227,8 +227,7 @@ impl ProviderError {
     fn status_words(status: u16, message: &str) -> String {
         match status {
             300..=399 => format!(
-                "The model couldn't be reached ({status}: a redirect). Try \
-                 again."
+                "The model couldn't be reached (redirect {status}). Try again."
             ),
             429 => "The model is busy. Try again in a moment, or pick another \
                     model."
@@ -320,7 +319,7 @@ mod test {
         };
         assert_eq!(
             words(307),
-            "The model couldn't be reached (307: a redirect). Try again."
+            "The model couldn't be reached (redirect 307). Try again."
         );
         assert_eq!(
             words(429),

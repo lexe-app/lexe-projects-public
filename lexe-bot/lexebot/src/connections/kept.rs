@@ -18,7 +18,8 @@ use crate::user_secrets::{Kept, SecretSource};
 
 impl Connections {
     /// Why a secret is neither kept nor used before [`Self::start`] ends.
-    const SECRETS_STARTING: &str = "Secrets are starting; try again soon";
+    const SECRETS_STARTING: &str =
+        "Cloud is still loading your secrets, so try again soon";
 
     /// Keeps secret `name`, of `value`, for `uses`, with `sites`, as a client
     /// asks, in place of any of that name: writes the vault, then the record.
@@ -43,7 +44,7 @@ impl Connections {
         if !replaces && vault.secrets().count() >= secret::MAX_SECRETS {
             let max = secret::MAX_SECRETS;
             return refused(format!(
-                "This home keeps at most {max} secrets; delete one first"
+                "Cloud keeps at most {max} secrets, so delete a secret first"
             ));
         }
 
@@ -118,8 +119,8 @@ impl Connections {
             Ok(()) => (),
             Err(WriteError::TooLong(_)) =>
                 return refused(
-                    "This home's vault is full: delete a secret, or keep a \
-                     shorter one",
+                    "Cloud has no room for this secret, so delete a secret, \
+                     or save a shorter secret",
                 ),
             Err(e) => {
                 tracing::warn!("Failed to keep a secret: {e}");

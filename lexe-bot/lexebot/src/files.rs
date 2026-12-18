@@ -296,7 +296,8 @@ where
     F: Future<Output = Result<T, String>> + Send + 'static,
 {
     if !home.files.start(client) {
-        let why = "Too many requests at once. Try again in a moment.";
+        let why =
+            "Too many requests are under way at once. Try again in a moment.";
         home.hub.send_to(client, message(Err(why.to_owned())));
         return false;
     }
@@ -429,7 +430,7 @@ impl Target {
         "A shared folder can't be renamed or removed from here.";
     /// Why a change in a share to read only fails.
     const READ_ONLY: &str = "This computer shares this folder to read only, \
-        so nothing in it can be changed from here.";
+        so nothing in the folder can be changed from here.";
 
     /// `path` on `home`, once its computer is ready to act on it, after
     /// waiting for up to [`READY_WAIT`].
@@ -555,7 +556,7 @@ impl Target {
                 let shown = self.shown();
                 format!(
                     "{shown} holds keys or logins, so it stays closed unless \
-                     this computer shares it by name."
+                     this computer shares {shown} by name."
                 )
             }
             ComputerError::Unshared(_) => helpers::unshared(&self.shown()),
@@ -668,7 +669,8 @@ impl Uploads {
         let (client, id) = key;
         let under_way = uploads.keys().filter(|(c, _)| *c == client).count();
         if under_way >= Self::MAX {
-            let why = "Too many uploads at once. Try again in a moment.";
+            let why = "Too many uploads are under way at once. Try again in \
+                       a moment.";
             return Err(why.to_owned());
         }
         let gathering =
@@ -843,26 +845,30 @@ impl Act {
             Self::Read => ("file", "read this file"),
             Self::Upload => ("folder", "upload this file"),
             Self::MakeFolder => ("folder", "make this folder"),
-            Self::Rename => ("file or folder", "rename this"),
-            Self::Remove => ("file or folder", "remove this"),
-            Self::Trash => ("file or folder", "move this to the Trash"),
+            Self::Rename => ("file or folder", "rename this file or folder"),
+            Self::Remove => ("file or folder", "remove this file or folder"),
+            Self::Trash =>
+                ("file or folder", "move this file or folder to the Trash"),
             Self::ListTrash => ("folder", "list the Trash"),
-            Self::Restore => ("file or folder", "put this back"),
-            Self::Delete => ("file or folder", "delete this"),
+            Self::Restore => ("file or folder", "put this file or folder back"),
+            Self::Delete => ("file or folder", "delete this file or folder"),
             Self::Empty => ("file or folder", "empty the Trash"),
         };
         match error {
             ComputerError::Unavailable =>
                 "The computer isn't running.".to_owned(),
-            ComputerError::NotFound(_) => format!("No such {what}."),
+            ComputerError::NotFound(_) => format!("This {what} doesn't exist."),
             ComputerError::PermissionDenied(_)
             | ComputerError::Unshared(_)
             | ComputerError::ReadOnly(_) => match self {
                 Self::List | Self::Read | Self::ListTrash => format!(
-                    "The computer doesn't let lexe.bot open this {what}."
+                    "This computer doesn't give lexe.bot permission to open \
+                     this {what}."
                 ),
-                _ =>
-                    "The computer doesn't let lexe.bot change this.".to_owned(),
+                _ => format!(
+                    "This computer doesn't give lexe.bot permission to change \
+                     this {what}."
+                ),
             },
             ComputerError::Exists(_) =>
                 "Something is already there.".to_owned(),

@@ -150,7 +150,8 @@ impl Microsoft {
             Some(
                 "invalid_grant" | "interaction_required" | "consent_required",
             ) => OAuthError::Refused(
-                "Microsoft refused the grant: connect the account again"
+                "Microsoft no longer accepts lexe.bot's access to this \
+                 account, so connect the account again"
                     .to_owned(),
             ),
             Some(error) => OAuthError::Failed(format!(
@@ -284,7 +285,7 @@ impl OAuthProvider for Microsoft {
         ];
         let tokens = self.post(&form).await?;
         let missing = |what: &str| {
-            OAuthError::Failed(format!("Microsoft gave no {what}; try again"))
+            OAuthError::Failed(format!("Microsoft gave no {what}. Try again"))
         };
         let refresh_token = tokens
             .refresh_token
@@ -330,16 +331,16 @@ impl OAuthProvider for Microsoft {
     fn refusal_why(&self, error: &str) -> String {
         match error {
             "access_denied" =>
-                "Nothing was connected: you said no at Microsoft, or your \
-                 organisation must approve lexe.bot first, which its \
-                 Microsoft 365 admin can do"
+                "You said no at Microsoft, or your organisation must approve \
+                 lexe.bot first, so nothing was connected. Your \
+                 organisation's Microsoft 365 admin can approve lexe.bot"
                     .to_owned(),
             "consent_required" =>
                 "Your organisation must approve lexe.bot before this account \
-                 can connect: ask its Microsoft 365 admin"
+                 can connect, so ask your organisation's Microsoft 365 admin"
                     .to_owned(),
             "temporarily_unavailable" | "server_error" =>
-                "Microsoft couldn't sign you in just now: try again in a few \
+                "Microsoft couldn't sign you in just now. Try again in a few \
                  minutes"
                     .to_owned(),
             // Microsoft's docs list one code besides RFC 6749's.
@@ -356,8 +357,9 @@ impl OAuthProvider for Microsoft {
     fn ungranted_why(&self, ungiven: &str) -> String {
         format!(
             "Microsoft gave no access to {ungiven}, so nothing was \
-             connected: your organisation may have approved less than \
-             lexe.bot asks for, which its Microsoft 365 admin can change"
+             connected. Your organisation may have approved less than \
+             lexe.bot asks for, and your organisation's Microsoft 365 \
+             admin can change the approval"
         )
     }
 }

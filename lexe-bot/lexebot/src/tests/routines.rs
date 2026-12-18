@@ -932,12 +932,12 @@ async fn a_run_by_hand_refused() {
 
     let records = world.backend.log().len();
     let unknown = RoutineId::from_rng(&mut SysRng::new());
-    let none = "No such routine on this home";
+    let none = "That routine isn't on this home";
     let cases = [
         (
             None,
             off.id,
-            "This routine is off. Turn it on to run it now.",
+            "This routine is off, so it can't run. Turn the routine on first.",
         ),
         (None, unknown, none),
         (None, deleted.id, none),

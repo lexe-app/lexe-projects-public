@@ -1107,7 +1107,7 @@ async fn the_probe_finds_a_sandbox_that_doesnt_hold() {
     let Sandbox::Off(why) = Sandbox::probe(open, state_dir).await else {
         panic!("No sandbox is in force");
     };
-    assert!(why.contains("still sees"), "{why}");
+    assert!(why.contains("can still reach"), "{why}");
     let empty = tempfile::tempdir().unwrap();
     let Sandbox::Off(why) =
         Sandbox::probe(vec!["/usr/bin/env".to_owned()], empty.path()).await

@@ -239,7 +239,7 @@ async fn not_all_goes_to_the_trash() {
     let own = "This is lexe.bot's own folder, so it can't be changed.";
     let outside = "Only what is in the home folder goes to the Trash.";
     let trash = "The Trash can't go in the Trash.";
-    let in_trash = "This is in the Trash already.";
+    let in_trash = "This file or folder is in the Trash already.";
     let cases = [
         ("", home),
         ("~", home),
@@ -252,8 +252,8 @@ async fn not_all_goes_to_the_trash() {
         (".local/share", trash),
         (TRASH, trash),
         (".local/share/Trash/files/b.md", in_trash),
-        ("nowhere.md", "No such file or folder."),
-        ("nowhere/a.md", "No such file or folder."),
+        ("nowhere.md", "This file or folder doesn't exist."),
+        ("nowhere/a.md", "This file or folder doesn't exist."),
     ];
     for (request, (path, why)) in (1..).zip(cases) {
         let trashed = client.trash(request, path).await;
@@ -325,7 +325,7 @@ async fn put_back_returns_an_item_where_it_was() {
     assert_eq!(client.list(11, "site.v2 2").await, site);
 
     // One that is gone fails.
-    let gone = not_restored("This isn't in the Trash.");
+    let gone = not_restored("This file or folder isn't in the Trash.");
     assert_eq!(client.restore(12, "site.v2").await, gone);
     running.stop().await;
 }
@@ -358,7 +358,7 @@ async fn trash_is_deleted_for_good() {
     assert!(!there(&world, &format!("{TRASH}/info/docs.trashinfo")).await);
     let left = world.computer.read(Path::new(&sizes), None).await;
     assert_eq!(left.unwrap().data, b"2 1700000000 other%20one\n");
-    let gone = failed("This isn't in the Trash.");
+    let gone = failed("This file or folder isn't in the Trash.");
     assert_eq!(client.delete_trash(6, Some("docs")).await, gone);
 
     assert_eq!(client.delete_trash(7, None).await, done);
@@ -387,7 +387,7 @@ async fn an_id_reaches_nothing_outside_the_trash() {
     let (running, _) = world.start(Vec::new()).await;
     let mut client = RelayClient::admitted(&world).await;
 
-    let not_in = "This isn't in the Trash.";
+    let not_in = "This file or folder isn't in the Trash.";
     let ids = [
         "",
         ".",

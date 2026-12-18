@@ -812,8 +812,7 @@ async fn without_a_connection_a_tool_says_to_offer_one() {
     }
 
     let world = World::new().await;
-    let machine =
-        "Only lexe.bot's cloud home connects mail and calendar for now";
+    let machine = "Only Cloud connects mail and calendar for now";
     world.connections.set_unavailable(machine);
     let input = json!({
         "from": "2026-11-20T00:00:00Z",
@@ -872,7 +871,9 @@ async fn a_broken_connection_is_not_called() {
 async fn a_refused_token_says_the_connection_is_broken() {
     let world = World::new().await;
     let refused = TokenError::Broken {
-        why: "Google refused the grant: connect the account again".to_owned(),
+        why: "Google no longer accepts lexe.bot's access to this account, \
+              so connect the account again"
+            .to_owned(),
     };
     let connected = world.connection(&ada(), &[Grant::Mail]);
     world.connections.add(connected, Err(refused));
@@ -1071,8 +1072,7 @@ async fn an_offer_asks_unless_connected() {
         Some(Gate::Approval)
     );
 
-    let machine =
-        "Only lexe.bot's cloud home connects mail and calendar for now";
+    let machine = "Only Cloud connects mail and calendar for now";
     world.connections.set_unavailable(machine);
     assert_eq!(world.tool("offer_connection").gate(Mode::Auto, &mail), None);
     let why = world.run("offer_connection", mail).await.unwrap_err();
@@ -2249,8 +2249,8 @@ async fn an_asked_event_call_says_what_it_does() {
         let (path, _, call) =
             ask(&world, &computer, "update_event", change).await;
         let renames = "“Lunch”, Fri, Nov 20, 2026, 1:00 PM\n\
-                       Renames it to “Brunch”\n\
-                       Emails its guest, bob@example.com";
+                       Renames the event to “Brunch”\n\
+                       Emails the guest, bob@example.com";
         let shown = preview_of(&path, call);
         assert_eq!(shown.as_deref(), Some(renames), "{provider:?}");
 
@@ -2258,8 +2258,8 @@ async fn an_asked_event_call_says_what_it_does() {
         let (path, _, call) =
             ask(&world, &computer, "delete_event", delete).await;
         let deletes = "“Lunch”, Fri, Nov 20, 2026, 1:00 PM\n\
-                       Deletes it\n\
-                       Emails its guest, bob@example.com";
+                       Deletes the event\n\
+                       Emails the guest, bob@example.com";
         let shown = preview_of(&path, call);
         assert_eq!(shown.as_deref(), Some(deletes), "{provider:?}");
 

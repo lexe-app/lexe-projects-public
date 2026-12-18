@@ -174,7 +174,7 @@ pub enum Ask {
 
 /// A node that wasn't stored.
 #[derive(Debug, thiserror::Error)]
-#[error("Failed to store a node: {0}")]
+#[error("Failed to save part of this chat: {0}")]
 pub struct SinkError(pub String);
 
 /// Why a message's attachments aren't on the computer.
@@ -273,8 +273,8 @@ pub enum HarnessError {
     /// The path has an entry of a later version of this harness, which this
     /// one can't read.
     #[error(
-        "A newer lexebot has continued this chat, which this one can't read. \
-         Update lexebot to go on."
+        "A newer lexebot has continued this chat, so this lexebot can't \
+         read the chat. Update lexebot to go on."
     )]
     Newer,
 }

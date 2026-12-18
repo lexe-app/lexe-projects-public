@@ -58,7 +58,7 @@ const LEFTOVER: SignedDuration = SignedDuration::from_hours(24);
 /// Why a home without a Trash refuses a request of it.
 const NO_TRASH: &str = "This computer has no Trash.";
 /// Why an `id` that names no entry fails.
-const NOT_IN_TRASH: &str = "This isn't in the Trash.";
+const NOT_IN_TRASH: &str = "This file or folder isn't in the Trash.";
 
 /// Answers `client`'s `trash_file` `request` for `path`.
 pub(crate) fn trash(
@@ -212,7 +212,8 @@ async fn restoring(home: &Home, id: &str) -> Result<String, String> {
         Err(error) => return Err(Act::Restore.why(error)),
     };
     let Some(info) = info else {
-        return Err("The Trash doesn't say where this was.".to_owned());
+        let why = "The Trash has no record of where this file or folder was.";
+        return Err(why.to_owned());
     };
     let to = helpers::shown(&info.path);
     let to = Path::new(&to);
@@ -220,7 +221,8 @@ async fn restoring(home: &Home, id: &str) -> Result<String, String> {
         || to.starts_with(Marks::DIR)
         || helpers::in_trash(to);
     if refused {
-        return Err("This can't be put back where it was.".to_owned());
+        let why = "This file or folder can't be put back where it was.";
+        return Err(why.to_owned());
     }
 
     // Whether it is a folder, which names it with no extension. A link
@@ -403,7 +405,8 @@ mod helpers {
             return Err("The Trash can't go in the Trash.".to_owned());
         }
         if in_trash(&path) {
-            return Err("This is in the Trash already.".to_owned());
+            let why = "This file or folder is in the Trash already.";
+            return Err(why.to_owned());
         }
         Ok(path)
     }

@@ -447,7 +447,7 @@ impl Sandbox {
             Ok(true) => (),
             _ =>
                 return Self::Off(format!(
-                    "{shown} is empty, so its probe can't tell"
+                    "{shown} is empty, so lexebot can't test the sandbox"
                 )),
         }
         // `/proc/<pid>/root` leads around a mount namespace, for a process
@@ -472,8 +472,9 @@ impl Sandbox {
         };
         match output.status.code() {
             Some(0) => Self::InForce(wrapper),
-            Some(SEEN) =>
-                Self::Off(format!("a command in it still sees {shown}")),
+            Some(SEEN) => Self::Off(format!(
+                "a command in the sandbox can still reach {shown}"
+            )),
             _ => {
                 let stderr = String::from_utf8_lossy(&output.stderr);
                 let why = stderr.lines().next().unwrap_or("no error said");
@@ -1436,7 +1437,7 @@ mod helpers {
             return Err(format!("{shown} is a link, not a directory"));
         }
         if metadata.uid() != uid() {
-            return Err(format!("{shown} is another user's"));
+            return Err(format!("{shown} belongs to another user"));
         }
         Ok(metadata.mode())
     }
@@ -1531,8 +1532,8 @@ mod helpers {
             });
         pathless.then(|| {
             format!(
-                "the session bus at {address} can't be hidden, as only a \
-                 socket with a path can be"
+                "the session bus at {address} has no socket with a path, so \
+                 lexebot can't hide the session bus from commands"
             )
         })
     }

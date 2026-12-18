@@ -1338,7 +1338,8 @@ mod test {
     /// any other error shows as it is.
     #[test]
     fn a_too_old_login_names_the_update() {
-        let msg = "This lexebot is too old for lexe.bot: update it".to_owned();
+        let msg = "This lexebot is too old for lexe.bot, so update lexebot";
+        let msg = msg.to_owned();
         let refused = BackendError::Api {
             status: StatusCode::UPGRADE_REQUIRED,
             said: Some((BotErrorKind::UpdateRequired.code(), msg)),

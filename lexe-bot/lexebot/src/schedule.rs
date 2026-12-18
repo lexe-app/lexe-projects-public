@@ -73,12 +73,13 @@ pub async fn run_now(
     let found = home.log.read(|model| model.routine(&id).cloned());
     let Some(routine) = found.filter(|routine| routine.home == home.id())
     else {
-        return Ok(Answers::refused([re], "No such routine on this home"));
+        return Ok(Answers::refused([re], "That routine isn't on this home"));
     };
     // Only this lane turns a routine off, so the log won't refuse the run
     // as disabled.
     if !routine.enabled {
-        let off = "This routine is off. Turn it on to run it now.";
+        let off =
+            "This routine is off, so it can't run. Turn the routine on first.";
         return Ok(Answers::refused([re], off));
     }
 
@@ -603,15 +604,17 @@ mod helpers {
             Schedule::Cron { expr, tz } => {
                 Cron::from_str(expr).map_err(|e| e.to_string())?;
                 TimeZone::get(tz)
-                    .map_err(|_| format!("No such time zone: {tz}"))?;
+                    .map_err(|_| format!("There is no time zone named {tz}"))?;
             }
-            Schedule::Unknown =>
-                return Err("A schedule this home doesn't know".to_owned()),
+            Schedule::Unknown => {
+                let why = "This kind of schedule needs a newer lexebot";
+                return Err(why.to_owned());
+            }
         }
         if let Some(chat) = routine.chat
             && !is_live_chat(model, home, &chat)
         {
-            return Err("No such chat on this home".to_owned());
+            return Err("The routine's chat isn't on this home".to_owned());
         }
         Ok(())
     }

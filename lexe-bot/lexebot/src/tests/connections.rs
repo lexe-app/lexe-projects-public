@@ -220,7 +220,7 @@ async fn an_unreadable_vault_waits_for_no_connection_left() {
     world.backend.set_vault(world.home, unreadable.clone());
     let (running, _) = world.start(Vec::new()).await;
     let mut client = Client::new(&running);
-    let why = "This home's connections don't open".to_owned();
+    let why = "Cloud couldn't open your connected accounts".to_owned();
     let unavailable = ConnectionsState::Unavailable { why: why.clone() };
     client.connections(unavailable).await;
     let began = Instant::now();
@@ -479,7 +479,7 @@ async fn a_machine_home_connects_nothing() {
     let google = FakeGoogle::start().await;
     world.backend.set_connect(clients(&google));
     let (running, _) = world.start(Vec::new()).await;
-    let why = "Only lexe.bot's cloud home connects mail and calendar for now";
+    let why = "Only Cloud connects mail and calendar for now";
     let unavailable = ConnectionsState::Unavailable {
         why: why.to_owned(),
     };
@@ -672,8 +672,8 @@ async fn a_failed_flow_says_why() {
     });
     let outcome = client.connect(&[Grant::Mail, Grant::Calendar]).await;
     let why = "The access to your mail and your calendar was left unticked, \
-               so nothing was connected: connect again, and tick the \
-               boxes for what you want connected"
+               so nothing was connected. Connect again, and tick the boxes \
+               for what you want connected"
         .to_owned();
     assert_eq!(outcome, ConnectOutcome::Failed { why });
 
@@ -686,7 +686,7 @@ async fn a_failed_flow_says_why() {
         (
             StatusCode::SERVICE_UNAVAILABLE,
             BotErrorKind::AtCapacity,
-            "lexe.bot's server is busy: try again in a few minutes",
+            "lexe.bot's server is busy, so try again in a few minutes",
         ),
         (
             StatusCode::CONFLICT,
@@ -717,7 +717,7 @@ async fn a_flow_that_panics_fails_and_closes() {
     let running = running.await.unwrap();
     let mut client = Client::ready(&running).await;
 
-    let why = "The sign-in failed on an error in lexe.bot itself; try again";
+    let why = "The sign-in failed on an error in lexe.bot itself. Try again";
     let failed = ConnectOutcome::Failed {
         why: why.to_owned(),
     };
@@ -834,7 +834,7 @@ async fn a_second_account_at_one_address_connects_nothing() {
     let personal = MicrosoftAccount::personal(id, "Dan@Contoso.example");
     microsoft.consent(MicrosoftConsent::Give(personal));
     let why = "Dan@Contoso.example is already connected through Microsoft. \
-               Disconnect it first to connect this account"
+               Disconnect Dan@Contoso.example first to connect this account"
         .to_owned();
     let refused = client.connect(&[Grant::Mail]).await;
     assert_eq!(refused, ConnectOutcome::Failed { why });
@@ -1472,7 +1472,8 @@ async fn a_call_the_start_outlasts_is_told_so() {
 
     world.answered(new).await;
     let after = path(&world.model(), &chat);
-    let error = "error r1: Connections are starting; try again soon";
+    let error =
+        "error r1: Cloud is still loading your connections, so try again soon";
     let expected = ["call r1", error, "assistant: Later, then"];
     assert_eq!(after[before.len()..], expected);
     assert!(google.calls().is_empty());
@@ -1583,7 +1584,8 @@ async fn a_flow_the_start_outlasts_is_told_so() {
 
     let began = Instant::now();
     let flow = client.begin(&[Grant::Mail]);
-    let why = "Connections are starting; try again soon".to_owned();
+    let why =
+        "Cloud is still loading your connections, so try again soon".to_owned();
     assert_eq!(client.ended(flow).await, ConnectOutcome::Failed { why });
     assert!(began.elapsed() >= Connections::START_WAIT);
     assert_eq!(world.backend.open_flows(), 0);

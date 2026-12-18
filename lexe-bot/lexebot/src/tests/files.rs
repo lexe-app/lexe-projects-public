@@ -383,13 +383,13 @@ async fn a_missing_path_fails() {
     assert_eq!(
         client.list(1, "nowhere").await,
         FilesOutcome::Failed {
-            why: why("No such folder.")
+            why: why("This folder doesn't exist.")
         }
     );
     assert_eq!(
         client.read(2, "nowhere.md").await,
         FileOutcome::Failed {
-            why: why("No such file.")
+            why: why("This file doesn't exist.")
         }
     );
     running.stop().await;
@@ -631,7 +631,7 @@ async fn a_device_browses_the_shares() {
     };
     assert_eq!(client.list(1, "").await, top);
     let gone = FilesOutcome::Failed {
-        why: "No such folder.".to_owned(),
+        why: "This folder doesn't exist.".to_owned(),
     };
     assert_eq!(client.list(2, "~/old").await, gone);
 
@@ -739,7 +739,7 @@ async fn a_device_is_refused_what_no_share_holds() {
     let notes = client.read(21, "~/notes.md").await;
     assert!(matches!(notes, FileOutcome::Read { .. }), "{notes:?}");
     let why = "~/.ssh/id holds keys or logins, so it stays closed unless \
-        this computer shares it by name."
+        this computer shares ~/.ssh/id by name."
         .to_owned();
     assert_eq!(
         client.read(22, "~/.ssh/id").await,
@@ -766,7 +766,7 @@ async fn a_device_changes_only_what_may_change() {
 
     // Nothing in a share to read.
     let read_only = "This computer shares this folder to read only, so \
-        nothing in it can be changed from here.";
+        nothing in the folder can be changed from here.";
     let changes = [
         make(4, "~/docs/new"),
         rename(5, "~/docs/plan.md", "~/docs/plan2.md"),
@@ -829,7 +829,7 @@ async fn a_change_goes_by_the_real_place() {
 
     // Through a share to change, into one to read.
     let read_only = "This computer shares this folder to read only, so \
-        nothing in it can be changed from here.";
+        nothing in the folder can be changed from here.";
     let made = client.change(3, make(3, "~/code/to-docs/new")).await;
     assert_eq!(made, failed(read_only));
     let upload = piece(2, "~/code/to-docs/new.txt", 0, b"new", true);
@@ -925,7 +925,8 @@ async fn a_request_waits_for_the_computer() {
             })
             .await;
     }
-    let why = "Too many requests at once. Try again in a moment.".to_owned();
+    let why = "Too many requests are under way at once. Try again in a moment."
+        .to_owned();
     assert_eq!(client.list(max + 1, "").await, FilesOutcome::Failed { why });
     world.computer.set_state(ComputerState::Ready);
     let listing = listed("", vec![file("notes.md", 2)]);
@@ -1022,7 +1023,7 @@ async fn a_file_reads_in_ranges() {
     let lens = (data.len() as u64, size);
     assert_eq!(lens, (MAX_FILE_CHUNK_LEN, MAX_FILE_CHUNK_LEN + 5));
 
-    let why = "No such file.".to_owned();
+    let why = "This file doesn't exist.".to_owned();
     let missing = FileRangeOutcome::Failed { why };
     assert_eq!(client.read_range(6, "nowhere", 0, 4).await, missing);
     running.stop().await;
@@ -1123,7 +1124,7 @@ async fn a_stopped_upload_leaves_nothing() {
         assert_eq!(client.write(upload.into(), first).await, written);
     }
     let fifth = piece(8, "8.bin", 0, b"x", false);
-    let why = "Too many uploads at once. Try again in a moment.";
+    let why = "Too many uploads are under way at once. Try again in a moment.";
     assert_eq!(client.write(8, fifth).await, not_written(why));
     assert_eq!(gathering(&world, "").await.len(), 4);
 
@@ -1226,7 +1227,7 @@ async fn a_client_changes_files() {
     let there = failed("Something is already there.");
     assert_eq!(client.change(2, make(2, "docs")).await, there);
     assert_eq!(client.change(3, make(3, "a.txt")).await, there);
-    let no_folder = failed("No such folder.");
+    let no_folder = failed("This folder doesn't exist.");
     assert_eq!(client.change(4, make(4, "x/y")).await, no_folder);
     let top = listed("", vec![dir("docs"), file("a.txt", 1), file("b.txt", 1)]);
     assert_eq!(client.list(5, "").await, top);
@@ -1240,7 +1241,7 @@ async fn a_client_changes_files() {
         client.change(7, rename(7, "b.txt", "docs/a.md")).await,
         there
     );
-    let missing = failed("No such file or folder.");
+    let missing = failed("This file or folder doesn't exist.");
     assert_eq!(client.change(8, rename(8, "zzz", "z")).await, missing);
     assert_eq!(client.change(9, rename(9, "docs", "papers")).await, done);
     let papers = listed("papers", vec![file("a.md", 1)]);

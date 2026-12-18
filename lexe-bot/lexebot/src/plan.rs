@@ -297,7 +297,7 @@ pub fn plan(
                 Request::NewChat { .. } | Request::Fork { .. }
             );
         if no_chat {
-            return helpers::refuse(pending, "No such chat");
+            return helpers::refuse(pending, "That chat doesn't exist");
         }
         if let Some(refused) = helpers::too_many_files(pending) {
             return Plan::Answer(refused);
@@ -312,10 +312,15 @@ pub fn plan(
                 },
             Request::SetHead { .. } if after_opener => Step::Wait,
             Request::SetHead { head: to, .. } => match (existing, to) {
-                (None, _) =>
-                    Step::Now(helpers::refuse(pending, "No such chat")),
+                (None, _) => Step::Now(helpers::refuse(
+                    pending,
+                    "That chat doesn't exist",
+                )),
                 (_, Some(to)) if !helpers::on_tree(model, &chat, to) =>
-                    Step::Now(helpers::refuse(pending, "No such message")),
+                    Step::Now(helpers::refuse(
+                        pending,
+                        "That message isn't in this chat",
+                    )),
                 (Some(_), to) => {
                     let body = Body::Head {
                         chat,
@@ -739,7 +744,7 @@ mod helpers {
             ..
         } = &call.payload
         else {
-            return Err("Not a gated tool call");
+            return Err("This tool call doesn't wait for an approval");
         };
         match gate {
             Gate::Approval => Ok(()),
@@ -750,9 +755,9 @@ mod helpers {
                 ed25519::verify::signed_bytes_by_signer(
                     account_pk, &message, &sig,
                 )
-                .map_err(|_| "The approval's signature isn't the account's")
+                .map_err(|_| "The approval isn't signed by this account")
             }
-            Gate::Unknown => Err("A gate this home doesn't know"),
+            Gate::Unknown => Err("This kind of approval needs a newer lexebot"),
         }
     }
 
@@ -838,7 +843,7 @@ mod helpers {
                 if !rules.tap.models().contains(wanted) {
                     return Some(Answers::refused(
                         [pending.re],
-                        "No such model",
+                        "That model isn't available",
                     ));
                 }
                 (chat.title.clone(), Some(wanted.clone()))
@@ -896,7 +901,7 @@ mod helpers {
             .into_iter()
             .find(|on| on.id == *node)
             .filter(|node| matches!(node.payload, Payload::User { .. }))
-            .ok_or("Not a message of this chat")
+            .ok_or("That message isn't in this chat")
     }
 
     /// A fork's records: the chat, answering it, then its head.
@@ -909,16 +914,16 @@ mod helpers {
         start: &Option<NodeId>,
     ) -> Plan {
         let Some(from) = model.chat(from_chat) else {
-            return refuse(pending, "No such chat");
+            return refuse(pending, "That chat doesn't exist");
         };
         if start.is_some_and(|start| !on_tree(model, from_chat, &start)) {
-            return refuse(pending, "No such message");
+            return refuse(pending, "That message isn't in this chat");
         }
         let bodies = vec![
             Body::Chat {
                 chat,
                 home: rules.home,
-                title: [&from.title, " (fork)"].concat(),
+                title: [&from.title, " (copy)"].concat(),
                 model: from.model.clone(),
                 re: Some(pending.re),
             },

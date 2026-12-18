@@ -33,7 +33,7 @@ const MAX_FLOWS: usize = 4;
 /// Why a flow that panicked failed, in place of the panic's message, which
 /// the panic hook logged.
 const PANICKED: &str =
-    "The sign-in failed on an error in lexe.bot itself; try again";
+    "The sign-in failed on an error in lexe.bot itself. Try again";
 /// How often a flow asks the backend for the provider's redirect.
 const POLL: Duration = if cfg!(test) {
     Duration::from_millis(20)
@@ -76,7 +76,8 @@ pub(crate) fn begin(
         return;
     }
     if flows.len() >= MAX_FLOWS {
-        let why = "Too many sign-ins are open: finish or cancel one first";
+        let why =
+            "Too many sign-ins are open, so finish or cancel a sign-in first";
         let outcome = ConnectOutcome::Failed {
             why: why.to_owned(),
         };
@@ -177,10 +178,10 @@ async fn connect(
             tracing::warn!("Failed to open a connect flow: {e}");
             return failed(match e {
                 e if e.kind() == Some(BotErrorKind::AtCapacity) =>
-                    "lexe.bot's server is busy: try again in a few minutes",
+                    "lexe.bot's server is busy, so try again in a few minutes",
                 BackendError::Api { .. } =>
                     "lexe.bot's server refused the sign-in",
-                _ => "Couldn't reach lexe.bot's server; try again",
+                _ => "Couldn't reach lexe.bot's server. Try again",
             });
         }
     };
@@ -211,8 +212,8 @@ async fn connect(
                 return failed(&provider.refusal_why(&error)),
             Ok(Some(ConnectReturn::Unknown)) =>
                 return failed(
-                    "lexe.bot's server answered what this home \
-                               doesn't know: update lexebot",
+                    "lexe.bot's server sent an answer that this lexebot \
+                     can't read, so update lexebot",
                 ),
             Err(e) if e.kind() == Some(BotErrorKind::NotFound) =>
                 return Some(ConnectOutcome::Expired),

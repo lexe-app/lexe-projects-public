@@ -75,7 +75,7 @@ async fn a_lane_that_panics_ends_what_it_held() {
     poison(&running.home.stopped_turns);
     let call = head(&world.model(), &c).unwrap();
     let approve = world.approve(c, call, true);
-    let turn = "This turn failed on an error in lexe.bot itself. Try again.";
+    let turn = "An error in lexe.bot itself stopped the agent. Try again.";
     let error = watcher.until_run(RunState::Idle).await;
     assert_eq!(error.as_deref(), Some(turn));
     world.answered(first).await;
@@ -156,7 +156,7 @@ mod helpers {
             .path_is(c, &["user: hi", "user: again", "assistant: Hello"])
             .await;
 
-        let why = "This turn failed on an error in lexe.bot itself. Try again.";
+        let why = "An error in lexe.bot itself stopped the agent. Try again.";
         let failed = Outcome::Failed {
             message: why.to_owned(),
         };

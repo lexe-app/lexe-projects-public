@@ -130,9 +130,9 @@ impl ConnectionSource for FakeConnections {
     async fn disconnect(&self, id: &ConnectionId) -> Result<bool, String> {
         let mut connections = self.connections.lock().unwrap();
         let connection = connections.iter_mut().find(|c| c.id == *id);
-        let connection = connection.ok_or("No such connection")?;
+        let connection = connection.ok_or("This connection doesn't exist")?;
         if connection.state.is_disconnected() {
-            return Err("Already disconnected".to_owned());
+            return Err("This account is already disconnected".to_owned());
         }
         let revoked = connection.provider != ConnectionProvider::Microsoft;
         connection.state = ConnectionState::Disconnected { revoked };

@@ -137,7 +137,8 @@ impl Google {
     fn refusal(status: StatusCode, body: &[u8]) -> OAuthError {
         match oauth::token_error(body, &[]) {
             Some("invalid_grant") => {
-                let why = "Google refused the grant: connect the account again";
+                let why = "Google no longer accepts lexe.bot's access to \
+                           this account, so connect the account again";
                 OAuthError::Refused(why.to_owned())
             }
             Some(error) => {
@@ -243,7 +244,7 @@ impl OAuthProvider for Google {
         ];
         let tokens = self.post(&form).await?;
         let missing = |what: &str| {
-            OAuthError::Failed(format!("Google gave no {what}; try again"))
+            OAuthError::Failed(format!("Google gave no {what}. Try again"))
         };
         let refresh_token = tokens
             .refresh_token
@@ -305,7 +306,8 @@ impl OAuthProvider for Google {
                 "You said no at Google, so nothing was connected".to_owned(),
             "admin_policy_enforced" | "org_internal" =>
                 "Your organisation must let lexe.bot in before this account \
-                 can connect: ask its Google Workspace admin"
+                 can connect, so ask your organisation's Google Workspace \
+                 admin"
                     .to_owned(),
             error => match oauth::sign_in_error(error, &[]) {
                 Some(error) => format!("Google refused the sign-in ({error})"),
@@ -317,7 +319,7 @@ impl OAuthProvider for Google {
     fn ungranted_why(&self, ungiven: &str) -> String {
         format!(
             "The access to {ungiven} was left unticked, so nothing was \
-             connected: connect again, and tick the boxes for what you want \
+             connected. Connect again, and tick the boxes for what you want \
              connected"
         )
     }

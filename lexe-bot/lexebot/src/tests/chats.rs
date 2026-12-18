@@ -228,7 +228,7 @@ async fn a_chats_life() {
     world.answered(fork).await;
     let model = world.model();
     assert_eq!(path(&model, &f), ["user: hello"]);
-    assert_eq!(model.chat(&f).unwrap().title, "hi (fork)");
+    assert_eq!(model.chat(&f).unwrap().title, "hi (copy)");
 
     // Rename, and change the model: one the provider has, one it hasn't.
     let rename = world.request(

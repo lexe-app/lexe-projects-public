@@ -126,7 +126,8 @@ impl Dropbox {
     fn refusal(status: StatusCode, body: &[u8]) -> OAuthError {
         match oauth::token_error(body, &[]) {
             Some("invalid_grant") => OAuthError::Refused(
-                "Dropbox refused the grant: connect the account again"
+                "Dropbox no longer accepts lexe.bot's access to this \
+                 account, so connect the account again"
                     .to_owned(),
             ),
             Some(error) => OAuthError::Failed(format!(
@@ -250,7 +251,7 @@ impl OAuthProvider for Dropbox {
         ];
         let tokens = self.post(&form).await?;
         let refresh_token = tokens.refresh_token.ok_or_else(|| {
-            let why = "Dropbox gave no refresh token; try again".to_owned();
+            let why = "Dropbox gave no refresh token. Try again".to_owned();
             OAuthError::Failed(why)
         })?;
         let (subject, address) = self.identity(&tokens.access_token).await?;
@@ -300,7 +301,7 @@ impl OAuthProvider for Dropbox {
             "access_denied" =>
                 "You said no at Dropbox, so nothing was connected".to_owned(),
             "temporarily_unavailable" | "server_error" =>
-                "Dropbox couldn't sign you in just now: try again in a few \
+                "Dropbox couldn't sign you in just now. Try again in a few \
                  minutes"
                     .to_owned(),
             error => match oauth::sign_in_error(error, &[]) {
@@ -314,8 +315,9 @@ impl OAuthProvider for Dropbox {
     /// grant's scopes is one of an app that asks less than lexe.bot needs.
     fn ungranted_why(&self, ungiven: &str) -> String {
         format!(
-            "Dropbox gave no access to {ungiven}, so nothing was connected: \
-             lexe.bot's Dropbox app lacks a permission it needs"
+            "lexe.bot's Dropbox app lacks a permission it needs, so \
+             Dropbox gave no access to {ungiven}, and nothing was \
+             connected"
         )
     }
 }
