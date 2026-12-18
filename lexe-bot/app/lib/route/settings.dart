@@ -1575,8 +1575,9 @@ String _ask(List<String> tools) => tools.length == 1 ? "asks" : "ask";
 /// `why` as it comes, trimmed, without a full stop of its own to end it.
 String _bare(String why) => why.trim().replaceFirst(RegExp(r"\.$"), "");
 
-/// Changes the password: the current one, a new one with the core's
-/// verdict, typed again, and how the change went.
+/// Changes the password: "Change password" opens a form for the current
+/// one, a new one with the core's verdict, typed again, and how the change
+/// went. Once changed, the form closes, saying so beside its button.
 class ChangePasswordForm extends StatefulWidget {
   const ChangePasswordForm({
     super.key,
@@ -1600,6 +1601,10 @@ class _ChangePasswordFormState extends State<ChangePasswordForm> {
   late final StreamSubscription<PasswordChangedUpdate> outcomes;
   bool passwordOk = false;
 
+  /// The form is open: from "Change password" until it changes or is
+  /// cancelled.
+  bool open = false;
+
   /// A change was asked for, so the confirmation says if it differs.
   bool checked = false;
 
@@ -1612,13 +1617,18 @@ class _ChangePasswordFormState extends State<ChangePasswordForm> {
     this.outcomes = this.widget.store.passwordChanged.listen((outcome) {
       this.setState(() {
         this.outcome = outcome;
-        if (outcome.error != null) return;
-        this.current.clear();
-        this.password.clear();
-        this.confirm.clear();
-        this.checked = false;
+        if (outcome.error == null) this.close();
       });
     });
+  }
+
+  /// Closes the form, empty.
+  void close() {
+    this.open = false;
+    this.current.clear();
+    this.password.clear();
+    this.confirm.clear();
+    this.checked = false;
   }
 
   @override
@@ -1649,6 +1659,25 @@ class _ChangePasswordFormState extends State<ChangePasswordForm> {
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
     final changing = this.widget.changing;
+    if (!this.open) {
+      return Wrap(
+        spacing: Space.s300,
+        runSpacing: Space.s200,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          OutlinedButton(
+            onPressed: () => this.setState(() {
+              this.open = true;
+              this.outcome = null;
+            }),
+            style: smallOutlined(),
+            child: const Text("Change password"),
+          ),
+          if (this.outcome case PasswordChangedUpdate(error: null))
+            const _PasswordChanged(),
+        ],
+      );
+    }
     return AutofillGroup(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1664,7 +1693,11 @@ class _ChangePasswordFormState extends State<ChangePasswordForm> {
             ),
           ),
           const SizedBox(height: Space.s300),
-          PasswordField(controller: this.current, label: "Current password"),
+          PasswordField(
+            controller: this.current,
+            label: "Current password",
+            autofocus: true,
+          ),
           const SizedBox(height: Space.s300),
           PasswordField(
             controller: this.password,
@@ -1703,23 +1736,20 @@ class _ChangePasswordFormState extends State<ChangePasswordForm> {
                       message: error.message,
                     ),
                   ),
-                  PasswordChangedUpdate() => Row(
-                    children: [
-                      Icon(LxIcons.done, size: 18, color: p.success, fill: 1),
-                      const SizedBox(width: Space.s200),
-                      Text(
-                        "Password changed",
-                        style: Fonts.fontUI.copyWith(
-                          color: p.success,
-                          fontSize: Fonts.size200,
-                        ),
-                      ),
-                    ],
-                  ),
-                  null => const SizedBox.shrink(),
+                  _ => const SizedBox.shrink(),
                 },
               ),
               const SizedBox(width: Space.s300),
+              TextButton(
+                onPressed: changing
+                    ? null
+                    : () => this.setState(() {
+                        this.close();
+                        this.outcome = null;
+                      }),
+                child: const Text("Cancel"),
+              ),
+              const SizedBox(width: Space.s200),
               FilledButton(
                 onPressed: this.passwordOk && !changing ? this.submit : null,
                 style: FilledButton.styleFrom(minimumSize: const Size(160, 44)),
@@ -1731,6 +1761,30 @@ class _ChangePasswordFormState extends State<ChangePasswordForm> {
           ),
         ],
       ),
+    );
+  }
+}
+
+/// "Password changed", beside the button that opens the form again.
+class _PasswordChanged extends StatelessWidget {
+  const _PasswordChanged();
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(LxIcons.done, size: 18, color: p.success, fill: 1),
+        const SizedBox(width: Space.s200),
+        Text(
+          "Password changed",
+          style: Fonts.fontUI.copyWith(
+            color: p.success,
+            fontSize: Fonts.size200,
+          ),
+        ),
+      ],
     );
   }
 }

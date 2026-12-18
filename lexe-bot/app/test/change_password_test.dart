@@ -1,5 +1,5 @@
-// The password's change in Settings: what the password does, and the new
-// one typed twice, as the web asks for it.
+// The password's change in Settings: a button that opens the form, what the
+// password does, and the new one typed twice, as the web asks for it.
 
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show ChangePasswordIntent, PasswordChangedUpdate;
@@ -22,8 +22,8 @@ String? errorUnder(WidgetTester tester, String label) => tester
     .errorText;
 
 void main() {
-  testWidgets("says what the password does, and changes it only once the "
-      "new one is typed twice alike", (tester) async {
+  testWidgets("opens from its button, says what the password does, and "
+      "changes it only once the new one is typed twice alike", (tester) async {
     final t = TestStore()..signIn();
     await tester.pumpWidget(
       MaterialApp(
@@ -34,6 +34,22 @@ void main() {
           ),
         ),
       ),
+    );
+    final open = find.widgetWithText(OutlinedButton, "Change password");
+    expect(field("Current password"), findsNothing);
+
+    // Cancel closes it, empty.
+    await tester.tap(open);
+    await tester.pump();
+    await tester.enterText(field("Current password"), "typed");
+    await tester.tap(find.text("Cancel"));
+    await tester.pump();
+    expect(field("Current password"), findsNothing);
+    await tester.tap(open);
+    await tester.pump();
+    expect(
+      tester.widget<TextField>(field("Current password")).controller!.text,
+      isEmpty,
     );
     expect(
       find.text(
@@ -73,10 +89,17 @@ void main() {
       ChangePasswordIntent(current: current, password: password),
     ]);
 
-    // Changed, every field empties.
+    // Changed, the form closes, and says so beside its button.
     t.apply(const PasswordChangedUpdate());
     await tester.pump();
     expect(find.text("Password changed"), findsOneWidget);
+    expect(field("Current password"), findsNothing);
+    expect(open, findsOne);
+
+    // Opened again, it is empty.
+    await tester.tap(open);
+    await tester.pump();
+    expect(find.text("Password changed"), findsNothing);
     for (final label in [
       "Current password",
       "New password",

@@ -238,13 +238,16 @@ void main() {
       find.text("Account number"),
       find.text("Email"),
       find.text("Password"),
-      find.text("Current password"),
+      find.widgetWithText(OutlinedButton, "Change password"),
       find.text("Recovery code"),
       find.widgetWithText(OutlinedButton, "Replace recovery code"),
       find.text("ABOUT YOU"),
     ];
     final tops = [for (final finder in order) top(finder)];
     expect(tops, [...tops]..sort());
+
+    // The password's form waits behind its button.
+    expect(find.text("Current password"), findsNothing);
 
     // The credit is the chats', not Settings'.
     expect(find.text("Credits"), findsNothing);
