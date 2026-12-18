@@ -2720,51 +2720,31 @@ impl Tool for Previews {
     }
 }
 
-/// A gated call's node keeps what its tool says the call will do, capped,
-/// however long the tool made it.
+/// A gated call's node keeps what its tool says the call will do, capped
+/// ([`text::preview`]), however long the tool made it, and nothing for a
+/// preview that says nothing.
 #[tokio::test]
 async fn a_calls_preview_is_kept_capped() {
     let long = format!("one \u{7}\n\n two\nthree\n{}\nfive", "é".repeat(600));
-    let input = json!({ "preview": long }).to_string();
-    let calls = [("p1", "previews", input.as_str())];
-    let endpoint = ScriptedEndpoint::start([Reply::calls("", &calls)]).await;
-    let harness = harness_with(&endpoint, vec![Arc::new(Previews)], None);
-    let ask = turn(&harness, asked("Preview"), Mode::Ask);
-    let sink = RecordingSink::default();
-    let (end, sink, _) = run(&harness, ask, &computer(), sink, nothing).await;
-    let gated = sink.finished()[1].0;
-    assert_eq!(end.unwrap(), TurnEnd::Approval { call: gated });
-    let Payload::ToolCall { preview, .. } = &payloads(&sink)[1] else {
-        panic!("Not a call");
-    };
     let capped = format!("one\ntwo\nthree\n{}…", "é".repeat(485));
-    assert_eq!(preview.as_deref(), Some(capped.as_str()));
-}
-
-/// A call's preview keeps at most 4 lines and 500 characters in all, each
-/// line without control characters and trimmed, and no empty line. A cut
-/// ends in "…". Nothing left is none.
-#[test]
-fn a_preview_is_capped() {
-    let preview = helpers::preview;
-    assert_eq!(preview("Deletes it").as_deref(), Some("Deletes it"));
-    let messy = " a\u{1b}[1m \r\n\n\tb\u{7}\n";
-    assert_eq!(preview(messy).as_deref(), Some("a[1m\nb"));
-    assert_eq!(preview("1\n2\n3\n4\n5").as_deref(), Some("1\n2\n3\n4…"));
-
-    let most = "é".repeat(500);
-    assert_eq!(preview(&most).as_deref(), Some(most.as_str()));
-    let cut = format!("{}…", "é".repeat(499));
-    assert_eq!(preview(&format!("{most}é")), Some(cut));
-    let lines = format!("a\n{}", "b".repeat(600));
-    let cut = format!("a\n{}…", "b".repeat(497));
-    assert_eq!(preview(&lines), Some(cut));
-    let at_break = format!("{}\n{}", "x".repeat(498), "y".repeat(10));
-    let cut = format!("{}…", "x".repeat(498));
-    assert_eq!(preview(&at_break), Some(cut));
-
-    assert_eq!(preview(" \n\u{7}\n"), None);
-    assert_eq!(preview(""), None);
+    let said = [(long.as_str(), Some(capped.as_str())), (" \n\u{7}", None)];
+    for (said, kept) in said {
+        let input = json!({ "preview": said }).to_string();
+        let calls = [("p1", "previews", input.as_str())];
+        let replies = [Reply::calls("", &calls)];
+        let endpoint = ScriptedEndpoint::start(replies).await;
+        let harness = harness_with(&endpoint, vec![Arc::new(Previews)], None);
+        let ask = turn(&harness, asked("Preview"), Mode::Ask);
+        let sink = RecordingSink::default();
+        let (end, sink, _) =
+            run(&harness, ask, &computer(), sink, nothing).await;
+        let gated = sink.finished()[1].0;
+        assert_eq!(end.unwrap(), TurnEnd::Approval { call: gated });
+        let Payload::ToolCall { preview, .. } = &payloads(&sink)[1] else {
+            panic!("Not a call");
+        };
+        assert_eq!(preview.as_deref(), kept);
+    }
 }
 
 /// A path that a later version of this harness wrote to runs, without

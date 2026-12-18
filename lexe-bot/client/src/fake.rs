@@ -423,6 +423,11 @@ pub enum Scenario {
     /// Signed in, with the cloud home awake and a chat on it waiting at the
     /// agent's offer to connect the user's mail.
     OfferWaiting,
+    /// Signed in, with the cloud home awake, the user's calendar at Google
+    /// connected to it, and a chat on it waiting at the agent's change of
+    /// an event, whose approval says which event, what the change does and
+    /// whom it emails.
+    EventChangeWaiting,
     /// Signed in, with the cloud home awake, where each flow that connects
     /// the user's mail or calendar fails a few seconds after it opens, as
     /// the user said no at the provider.
@@ -727,6 +732,14 @@ impl Client {
             Scenario::OfferWaiting => {
                 let cloud = world.wake_cloud();
                 world.offer_waits(cloud, now);
+            }
+            Scenario::EventChangeWaiting => {
+                let cloud = world.wake_cloud();
+                let google = ConnectionProvider::Google;
+                let state = ConnectionState::Connected;
+                let calendar = vec![Grant::Calendar];
+                world.connect(cloud, now - day * 1000, google, calendar, state);
+                world.event_change_waits(cloud, now);
             }
             Scenario::BrowserHandOver | Scenario::BrowserElsewhere => {
                 let cloud = world.wake_cloud();
@@ -2111,6 +2124,7 @@ impl Ctx {
             | Scenario::ConnectionFlowOpen
             | Scenario::ConnectionsUnavailable
             | Scenario::OfferWaiting
+            | Scenario::EventChangeWaiting
             | Scenario::ConnectionFails
             | Scenario::ConnectionExpires
             | Scenario::HomeHalted
@@ -2277,6 +2291,7 @@ impl Ctx {
             | Scenario::ConnectionBroken
             | Scenario::ConnectionsUnavailable
             | Scenario::OfferWaiting
+            | Scenario::EventChangeWaiting
             | Scenario::ConnectionFails
             | Scenario::ConnectionExpires
             | Scenario::HomeHalted
@@ -4657,11 +4672,11 @@ impl Ctx {
             let node = model.node(&call).map(|entry| &entry.node.payload);
             match (head == Some(call), node) {
                 (true, Some(Payload::ToolCall { call, name, .. })) =>
-                    Some((call.clone(), name == OFFER_CONNECTION)),
+                    Some((call.clone(), name.clone())),
                 _ => None,
             }
         });
-        let Some((provider_call, offer)) = waiting else {
+        let Some((provider_call, name)) = waiting else {
             let message = "This call no longer waits for an answer".to_owned();
             let outcome = Outcome::Failed { message };
             return self.write(home, Body::Ack { re, outcome });
@@ -4675,14 +4690,18 @@ impl Ctx {
             Some(re),
         );
 
-        let (output, is_error, reply) = match (offer, allow) {
-            (false, true) => (script::WROTE, false, script::SAVED_REPLY),
-            (false, false) =>
-                ("The user denied this call.", true, script::DENIED_REPLY),
-            (true, true) =>
+        let denied = "The user denied this call.";
+        let (output, is_error, reply) = match (name.as_str(), allow) {
+            (OFFER_CONNECTION, true) =>
                 (script::ALREADY_CONNECTED, false, script::CONNECTED_REPLY),
-            (true, false) =>
+            (OFFER_CONNECTION, false) =>
                 ("The user said not now.", true, script::NOT_NOW_REPLY),
+            (script::UPDATE_EVENT, true) =>
+                (script::EVENT_CHANGED, false, script::EVENT_CHANGED_REPLY),
+            (script::UPDATE_EVENT, false) =>
+                (denied, true, script::EVENT_KEPT_REPLY),
+            (_, true) => (script::WROTE, false, script::SAVED_REPLY),
+            (_, false) => (denied, true, script::DENIED_REPLY),
         };
         self.run(home, chat, RunState::Tool);
         let replied = async {
@@ -5941,6 +5960,24 @@ impl World {
         seed.assistant(None, script::OFFER_MAIL_REPLY);
         let input = json!({ "kind": Grant::Mail }).to_string();
         seed.tool_call(OFFER_CONNECTION, &input, Some(Gate::Approval), None);
+    }
+
+    /// A chat on `home` from a few minutes before `now`, waiting at the
+    /// agent's move of an event, whose node says what the move will do, as
+    /// [`Scenario::EventChangeWaiting`] has it.
+    fn event_change_waits(&mut self, home: HomeId, now: u64) {
+        let device = self.device;
+        let mut seed = Seeder::new(self, home, now - 5 * 60 * 1000);
+        seed.new_chat(device, script::EVENT_ASK, "Project sync");
+        seed.assistant(None, script::EVENT_REPLY);
+        seed.node(Payload::ToolCall {
+            call: "call_event".to_owned(),
+            name: script::UPDATE_EVENT.to_owned(),
+            input: script::event_change(),
+            gate: Some(Gate::Approval),
+            reason: None,
+            preview: Some(script::EVENT_PREVIEW.to_owned()),
+        });
     }
 
     /// A chat on the cloud home from an hour before `now` whose agent typed
@@ -7781,6 +7818,42 @@ I can save a one-page summary of all three to `~/notes/summary.md`.";
     pub(super) const LATE_REPLY: &str =
         "Sent Sam a note that you're ten minutes late.";
 
+    pub(super) const UPDATE_EVENT: &str = "update_event";
+
+    pub(super) const EVENT_ASK: &str =
+        "Move the project sync to Monday, same time, and invite Dee";
+
+    pub(super) const EVENT_REPLY: &str =
+        "I'll move it to Monday at 3:00 PM and invite Dee.";
+
+    /// The move that [`EVENT_ASK`] asks for.
+    pub(super) fn event_change() -> String {
+        let guests = ["amy@example.com", "bo@example.com", "dee@example.com"];
+        json!({
+            "id": "evt-project-sync",
+            "notify": true,
+            "start": "2026-12-21T15:00",
+            "end": "2026-12-21T15:30",
+            "attendees": guests,
+        })
+        .to_string()
+    }
+
+    /// What a home says [`event_change`] will do.
+    pub(super) const EVENT_PREVIEW: &str = "\
+“Project sync”, Fri, Dec 18, 2026, 3:00 PM
+Moves it to Mon, Dec 21, 2026, 3:00 – 3:30 PM; Invites dee@example.com
+Emails its 3 guests: amy@example.com, bo@example.com, dee@example.com";
+
+    pub(super) const EVENT_CHANGED: &str =
+        r#"{"account":"user@example.com","changed":{"id":"evt-project-sync"}}"#;
+
+    pub(super) const EVENT_CHANGED_REPLY: &str =
+        "Moved the project sync to Monday at 3:00 PM, and invited Dee.";
+
+    pub(super) const EVENT_KEPT_REPLY: &str =
+        "Okay, the project sync stays on Friday.";
+
     pub(super) const QUICK_REPLY: &str = "Sure! Here is a quick answer, with \
                                          a [link](https://lexe.app) and some \
                                          `code`.";
@@ -9320,6 +9393,40 @@ mod test {
         ui.until("the command run", ran).await;
     }
 
+    /// The seeded change of an event asks first, and its approval says what
+    /// the change does, a line each. Approved, it is made.
+    #[tokio::test(start_paused = true)]
+    async fn an_event_change_says_what_it_does() {
+        let client = client(Scenario::EventChangeWaiting);
+        let mut ui = Ui::new(&client);
+        ui.until("ready", ready).await;
+        let sync = |c: &&ChatSummary| c.title == "Project sync";
+        let chat = ui.mirror.chats.iter().find(sync);
+        let chat = chat.expect("Seeded").id.clone();
+        client.dispatch(Intent::OpenChat { chat: Some(chat) });
+        let approval = |m: &Mirror| {
+            m.blocks.iter().find_map(|block| match &block.content {
+                BlockContent::Approval { call, preview, .. } =>
+                    Some((call.clone(), preview.clone())),
+                _ => None,
+            })
+        };
+        ui.until("the approval", |m| approval(m).is_some()).await;
+        let (call, preview) = approval(&ui.mirror).unwrap();
+        assert_eq!(preview, script::EVENT_PREVIEW.lines().collect::<Vec<_>>());
+        assert_eq!(preview.len(), 3);
+
+        client.dispatch(Intent::Approve {
+            chat: ui.mirror.chat.as_ref().expect("Open").id.clone(),
+            call,
+            allow: true,
+        });
+        let changed = |m: &Mirror| {
+            has(m, |block| finished_with(block, "Moved the project sync"))
+        };
+        ui.until("the change made", changed).await;
+    }
+
     /// Opens the chat waiting at the agent's offer, in
     /// [`Scenario::OfferWaiting`]; returns the cloud home's id.
     async fn open_offer(client: &Client, ui: &mut Ui) -> String {
@@ -10062,6 +10169,7 @@ mod test {
             ("connection_flow_open", Scenario::ConnectionFlowOpen),
             ("connections_unavailable", Scenario::ConnectionsUnavailable),
             ("offer_waiting", Scenario::OfferWaiting),
+            ("event_change_waiting", Scenario::EventChangeWaiting),
             ("connection_fails", Scenario::ConnectionFails),
             ("connection_expires", Scenario::ConnectionExpires),
             ("home_halted", Scenario::HomeHalted),

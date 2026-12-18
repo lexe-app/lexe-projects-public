@@ -114,6 +114,7 @@ void main() {
             name: "send_email",
             title: ToolTitle(action: "Send an email"),
             input: "{}",
+            preview: [],
             state: AskedApprovalState(signed: false),
           ),
         ),

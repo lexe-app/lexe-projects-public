@@ -2634,8 +2634,8 @@ String formatBytes(int bytes) {
   return "${size.toStringAsFixed(digits)} ${units[unit]}";
 }
 
-/// The agent asks to run a call, and why where the client says: Allow or
-/// Deny, then what was answered.
+/// The agent asks to run a call, why where the client says, and what the call
+/// will do where its tool says: Allow or Deny, then what was answered.
 class ApprovalCard extends StatelessWidget {
   const ApprovalCard({
     super.key,
@@ -2753,6 +2753,28 @@ class ApprovalCard extends StatelessWidget {
                   fontSize: Fonts.size200,
                   height: 1.4,
                 ),
+              ),
+            ),
+          // What the call will do, as its tool says, a line each, as part of
+          // the question, with a gap between its lines so that a wrapped row
+          // doesn't read as a line.
+          if (this.approval.preview.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: Space.s100, left: 26),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                spacing: Space.s100,
+                children: [
+                  for (final line in this.approval.preview)
+                    Text(
+                      line,
+                      style: Fonts.fontUI.copyWith(
+                        color: p.foreground,
+                        fontSize: Fonts.size200,
+                        height: 1.4,
+                      ),
+                    ),
+                ],
               ),
             ),
           const SizedBox(height: Space.s200),

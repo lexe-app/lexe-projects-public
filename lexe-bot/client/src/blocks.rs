@@ -22,6 +22,7 @@ use lexe_bot_core::{
     products::Products,
     question::Question,
     session::DeltaField,
+    text,
 };
 
 use crate::{
@@ -420,10 +421,12 @@ impl Renderer<'_> {
                 input,
                 gate,
                 reason,
-                ..
+                preview,
             } => {
                 let gate = gate.map(|gate| (gate, *reason));
-                return self.tool_call(node, rest, call, name, input, gate);
+                let preview = preview.as_deref();
+                return self
+                    .tool_call(node, rest, call, name, input, gate, preview);
             }
             Payload::Summary { text } => BlockContent::Summary {
                 node: node.id.to_string(),
@@ -443,7 +446,8 @@ impl Renderer<'_> {
     }
 
     /// A tool call's block, with its result from `rest`, and its approval's
-    /// if it is gated, with why it asks.
+    /// if it is gated, with why it asks and what the call will do, as its
+    /// `preview` says.
     fn tool_call(
         &mut self,
         node: &Node,
@@ -452,6 +456,7 @@ impl Renderer<'_> {
         name: &str,
         input: &str,
         gate: Option<(Gate, Option<GateReason>)>,
+        preview: Option<&str>,
     ) {
         // The log takes an approval only of a gated call.
         let approval = gate.and_then(|_| approval(node, rest));
@@ -594,6 +599,7 @@ impl Renderer<'_> {
                 name: name.to_owned(),
                 title,
                 input: input.to_owned(),
+                preview: preview.map(text::preview).unwrap_or_default(),
                 state,
                 why: asks_why(reason),
             },
@@ -3301,6 +3307,57 @@ pub(crate) mod test {
         let exposed = "Asks first because this chat has read mail or calendar.";
         let said = [Some(unsandboxed), Some(exposed), None, None];
         assert_eq!(whys, said.map(|why| why.map(str::to_owned)));
+    }
+
+    /// An approval says what its call will do, a line each, as its node's
+    /// preview says, capped as this release's home caps it, as a home of
+    /// another may write more; a node without a preview says nothing more.
+    /// The call's own block shows none of it.
+    #[test]
+    fn an_approval_says_what_its_call_will_do() {
+        // The block of a call that gives `preview`, and its approval's lines.
+        let shown = |preview: Option<&str>| {
+            let mut log = started();
+            let call = Payload::ToolCall {
+                call: "call_3".to_owned(),
+                name: "delete_event".to_owned(),
+                input: r#"{"id":"e1","notify":true}"#.to_owned(),
+                gate: Some(Gate::Approval),
+                reason: None,
+                preview: preview.map(str::to_owned),
+            };
+            log.node(id(3), call, None);
+            let blocks = log.blocks();
+            let call = blocks.iter().find_map(|block| match &block.content {
+                BlockContent::ToolCall { .. } => Some(block.content.clone()),
+                _ => None,
+            });
+            let lines = blocks.iter().find_map(|block| match &block.content {
+                BlockContent::Approval { preview, .. } => Some(preview.clone()),
+                _ => None,
+            });
+            (call.expect("A call"), lines.expect("An approval"))
+        };
+
+        let deletes = "“Sync”, Fri, Dec 18, 2026, 3:00 PM\n\
+                       Deletes it\n\
+                       Emails its guest, bo@example.com";
+        let (previewed, lines) = shown(Some(deletes));
+        let said = [
+            "“Sync”, Fri, Dec 18, 2026, 3:00 PM",
+            "Deletes it",
+            "Emails its guest, bo@example.com",
+        ];
+        assert_eq!(lines, said);
+        let (call, lines) = shown(None);
+        assert!(lines.is_empty());
+        assert_eq!(previewed, call);
+
+        let (_, lines) = shown(Some("1\n2\n3\n4\n5"));
+        assert_eq!(lines, ["1", "2", "3", "4…"]);
+        let long = format!("\u{202E}{}\nDeletes it", "a".repeat(600));
+        let (_, lines) = shown(Some(&long));
+        assert_eq!(lines, [format!("{}…", "a".repeat(499))]);
     }
 
     /// An approval names what its call does as the call's block does, not

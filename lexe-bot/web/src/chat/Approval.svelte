@@ -6,7 +6,10 @@ import Spinner from "../ui/Spinner.svelte";
 import ToolInput from "./ToolInput.svelte";
 import { titleText } from "./tool";
 
-/** The agent asks to run a tool: Allow or Deny, then the answer. */
+/**
+ * The agent asks to run a tool: what the call will do, as its tool says,
+ * and its input; Allow or Deny, then the answer.
+ */
 let {
   chat,
   content,
@@ -47,6 +50,11 @@ function answer(allow: boolean) {
   </header>
   {#if state.kind !== "answered"}
     {#if content.why}<p class="why">{content.why}</p>{/if}
+    {#if content.preview.length > 0}
+      <div class="preview">
+        {#each content.preview as line}<p>{line}</p>{/each}
+      </div>
+    {/if}
     <div class="input"><ToolInput input={content.input} /></div>
   {/if}
   {#if state.kind === "asked"}
@@ -116,11 +124,25 @@ function answer(allow: boolean) {
   }
 
   /* Under the question, past its icon. */
-  .why {
+  .why,
+  .preview {
     margin-top: calc(-1 * var(--space-2));
     padding-left: calc(16px + var(--space-2));
-    color: var(--text-2);
     font-size: var(--fs-sm);
+  }
+
+  .why {
+    color: var(--text-2);
+  }
+
+  /* What the call will do reads as part of the question, with a gap
+   * between its lines so that a wrapped row doesn't read as a line. */
+  .preview {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+    color: var(--text-strong);
+    overflow-wrap: anywhere;
   }
 
   .input {

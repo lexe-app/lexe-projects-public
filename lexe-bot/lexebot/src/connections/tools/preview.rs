@@ -896,6 +896,8 @@ mod test {
         ];
         for (shown, expected) in cases {
             assert_eq!(shown, expected);
+            // Whole, as the harness keeps it and a client shows it.
+            assert_eq!(text::preview(&shown).join("\n"), shown);
         }
     }
 }

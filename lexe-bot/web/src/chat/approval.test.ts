@@ -9,14 +9,28 @@ type Asks = Extract<BlockContent, { kind: "approval" }>;
 
 const WHY = "Asks first because this computer runs commands outside a sandbox.";
 const ASKED = { kind: "asked", signed: false } as const;
+/** What a move of an event will do, as its tool says. */
+const PREVIEW = [
+  "“Project sync”, Fri, Dec 18, 2026, 3:00 PM",
+  "Moves it to Mon, Dec 21, 2026, 3:00 – 3:30 PM; Invites dee@example.com",
+  "Emails its 3 guests: amy@example.com, bo@example.com, dee@example.com",
+];
 
-/** A `shell` call's approval, in `state`, saying `why` it asks. */
-const approval = (state: Asks["state"], why: string | null = WHY): Asks => ({
+/**
+ * A `shell` call's approval, in `state`, saying `why` it asks, and what the
+ * call will do in the lines of `preview`.
+ */
+const approval = (
+  state: Asks["state"],
+  why: string | null = WHY,
+  preview: string[] = [],
+): Asks => ({
   kind: "approval",
   call: "c1",
   name: "shell",
   title: { action: "Running", detail: "ls" },
   input: JSON.stringify({ command: "ls" }),
+  preview,
   state,
   why,
 });
@@ -43,6 +57,44 @@ describe("an approval's card", () => {
       content: approval(ASKED, null),
     });
     expect(text()).toBe("Allow: Running ls $ ls Deny Allow");
+  });
+
+  it("says what the call will do, a line each, until it is answered", () => {
+    for (const state of [ASKED, { kind: "answering", allow: true } as const]) {
+      const { lines, text, set } = render(Approval, {
+        chat: "c",
+        content: approval(state, WHY, PREVIEW),
+      });
+      // Under the question and why, above the input.
+      expect(lines().slice(0, 4)).toEqual([WHY, ...PREVIEW]);
+      const shown = text();
+      expect(shown.indexOf(PREVIEW[2])).toBeLessThan(shown.indexOf("$ ls"));
+
+      const answered = { kind: "answered", allow: true, by: null } as const;
+      set({ content: approval(answered, WHY, PREVIEW) });
+      expect(text()).toBe("Allowed: Running ls");
+    }
+  });
+
+  it("adds nothing where the tool says nothing more", () => {
+    const { target, text } = render(Approval, {
+      chat: "c",
+      content: approval(ASKED),
+    });
+    expect(text()).toBe(`Allow: Running ls ${WHY} $ ls Deny Allow`);
+    const parts = [...(target.querySelector("section")?.children ?? [])];
+    const tags = parts.map((part) => part.tagName);
+    expect(tags).toEqual(["HEADER", "P", "DIV", "DIV"]);
+  });
+
+  it("shows each line as the text it is", () => {
+    const said = ["<b>Sync</b> &amp;", "[Sync](https://evil.example) *now*"];
+    const { target, lines } = render(Approval, {
+      chat: "c",
+      content: approval(ASKED, null, said),
+    });
+    expect(lines()).toEqual(said);
+    expect(target.querySelector("b, a, em")).toBe(null);
   });
 
   it("shows a list of texts one to a line", () => {

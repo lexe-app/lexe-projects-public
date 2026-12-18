@@ -149,6 +149,7 @@ void main() {
                 name: "send_email",
                 title: ToolTitle(action: "send_email"),
                 input: "{}",
+                preview: [],
                 state: AnsweredApprovalState(allow: true),
               ),
             ),

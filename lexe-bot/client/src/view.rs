@@ -1378,6 +1378,11 @@ pub enum BlockContent {
         title: ToolTitle,
         /// The call's arguments, as JSON text.
         input: String,
+        /// What the call will do, in plain words for the user, as its tool
+        /// said when the call was planned: a few lines of plain text, as
+        /// [`text::preview`] makes them. Empty if the tool said nothing
+        /// more than the input.
+        preview: Vec<String>,
         state: ApprovalState,
         /// Why it asks, in words for the user, when neither the mode nor
         /// the tool has it ask.

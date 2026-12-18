@@ -20043,6 +20043,7 @@ class ApprovalBlockContent extends BlockContent {
   final String name;
   final ToolTitle title;
   final String input;
+  final List<String> preview;
   final ApprovalState state;
   final String? why;
   const ApprovalBlockContent({
@@ -20050,6 +20051,7 @@ class ApprovalBlockContent extends BlockContent {
     required this.name,
     required this.title,
     required this.input,
+    required this.preview,
     required this.state,
     this.why,
   });
@@ -20058,6 +20060,7 @@ class ApprovalBlockContent extends BlockContent {
     String this.name,
     ToolTitle this.title,
     String this.input,
+    List<String> this.preview,
     ApprovalState this.state,
     String? this.why,
   );
@@ -20083,6 +20086,11 @@ class ApprovalBlockContent extends BlockContent {
     );
     final input = input_lifted.value;
     new_offset += input_lifted.bytesRead;
+    final preview_lifted = FfiConverterSequenceString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final preview = preview_lifted.value;
+    new_offset += preview_lifted.bytesRead;
     final state_lifted = FfiConverterApprovalState.read(
       Uint8List.view(buf.buffer, new_offset),
     );
@@ -20094,7 +20102,7 @@ class ApprovalBlockContent extends BlockContent {
     final why = why_lifted.value;
     new_offset += why_lifted.bytesRead;
     return LiftRetVal(
-      ApprovalBlockContent._(call, name, title, input, state, why),
+      ApprovalBlockContent._(call, name, title, input, preview, state, why),
       new_offset,
     );
   }
@@ -20112,6 +20120,7 @@ class ApprovalBlockContent extends BlockContent {
         FfiConverterString.allocationSize(name) +
         FfiConverterToolTitle.allocationSize(title) +
         FfiConverterString.allocationSize(input) +
+        FfiConverterSequenceString.allocationSize(preview) +
         FfiConverterApprovalState.allocationSize(state) +
         FfiConverterOptionalString.allocationSize(why) +
         4;
@@ -20137,6 +20146,10 @@ class ApprovalBlockContent extends BlockContent {
       input,
       Uint8List.view(buf.buffer, new_offset),
     );
+    new_offset += FfiConverterSequenceString.write(
+      preview,
+      Uint8List.view(buf.buffer, new_offset),
+    );
     new_offset += FfiConverterApprovalState.write(
       state,
       Uint8List.view(buf.buffer, new_offset),
@@ -20156,10 +20169,12 @@ class ApprovalBlockContent extends BlockContent {
           name == other.name &&
           title == other.title &&
           input == other.input &&
+          _uniffiDeepEquals(preview, other.preview) &&
           state == other.state &&
           why == other.why;
   @override
-  get hashCode => (call, name, title, input, state, why).hashCode;
+  get hashCode =>
+      (call, name, title, input, _uniffiDeepHash(preview), state, why).hashCode;
 }
 
 class OfferBlockContent extends BlockContent {

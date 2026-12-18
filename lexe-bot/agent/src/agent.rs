@@ -53,6 +53,7 @@ use lexe_bot_core::{
     ids::{ModelId, NodeId},
     log::{BlobRef, Gate, GateReason, Mode, Node, Part, Payload, Prompt},
     session::DeltaField,
+    text,
 };
 use serde_json::{Map, Value};
 
@@ -128,12 +129,6 @@ impl AgentHarness {
     const CALLS_PER_REPORT: usize = 8;
     /// As [`Self::CALLS_PER_REPORT`], in web pages read.
     const PAGES_PER_REPORT: usize = 3;
-    /// The most lines of a call's preview ([`Bound::preview`]) that its node
-    /// keeps.
-    const PREVIEW_LINES: usize = 4;
-    /// The most characters of a call's preview that its node keeps, its
-    /// line breaks among them.
-    const PREVIEW_CHARS: usize = 500;
     /// The rules after the tools' own.
     const RULES: [&str; 17] = [
         "When asked what you are, say you are lexe.bot and what you can do \
@@ -1088,7 +1083,7 @@ impl Run<'_> {
     /// Stores the node of `call`, the response's `index`th, under the item
     /// its arguments streamed on, with what its tool said of it when it was
     /// planned, `bound`: what its approval binds, and its preview, capped
-    /// ([`helpers::preview`]).
+    /// ([`text::preview`]).
     async fn finish_call(
         &mut self,
         index: usize,
@@ -1106,7 +1101,9 @@ impl Run<'_> {
             input: call.arguments.text(),
             gate,
             reason,
-            preview: preview.as_deref().and_then(helpers::preview),
+            preview: preview
+                .map(|preview| text::preview(&preview).join("\n"))
+                .filter(|preview| !preview.is_empty()),
         };
         let entry = (!value.is_null()).then(|| Entry {
             bound: value,
@@ -1240,30 +1237,6 @@ mod helpers {
     /// The provider caches the chat's prefix under it.
     pub(super) fn chat(path: &[Node]) -> Option<NodeId> {
         path.first().map(|node| node.id)
-    }
-
-    /// A tool's `preview` of a call, as the call's node keeps it, so that
-    /// no tool can bloat the log: each line without control characters and
-    /// trimmed, empty lines dropped, at most
-    /// [`AgentHarness::PREVIEW_LINES`] lines and
-    /// [`AgentHarness::PREVIEW_CHARS`] characters, a cut marked with "…".
-    /// `None` if nothing is left.
-    pub(super) fn preview(preview: &str) -> Option<String> {
-        let mut lines = preview.lines().filter_map(|line| {
-            let line = line.replace(char::is_control, "");
-            let line = line.trim();
-            (!line.is_empty()).then(|| line.to_owned())
-        });
-        let most = AgentHarness::PREVIEW_CHARS;
-        let kept = lines.by_ref().take(AgentHarness::PREVIEW_LINES);
-        let text = kept.collect::<Vec<_>>().join("\n");
-        if text.chars().nth(most).is_none() && lines.next().is_none() {
-            return (!text.is_empty()).then_some(text);
-        }
-        // The longest start that leaves room for the mark.
-        let end = text.char_indices().nth(most - 1);
-        let end = end.map_or(text.len(), |(end, _)| end);
-        Some(format!("{}…", text[..end].trim_end()))
     }
 
     pub(super) fn provider(e: ProviderError) -> HarnessError {

@@ -1,6 +1,13 @@
 //! Labels, such as a chat's title, a routine's name or a tool call's
 //! detail, and the characters that can make one read as other than it is;
-//! links that open the host they show; and names made clear of those taken.
+//! a tool call's preview, a few such labels; links that open the host they
+//! show; and names made clear of those taken.
+
+/// The most lines of a call's [`preview`] that its node keeps and a client
+/// shows.
+pub const PREVIEW_LINES: usize = 4;
+/// The most characters of a call's [`preview`], its line breaks among them.
+pub const PREVIEW_CHARS: usize = 500;
 
 /// `text` as a label of at most `max` characters: on one line, each run of
 /// white space one space, without control characters or those that
@@ -41,6 +48,26 @@ pub fn cut_label(text: &str, max: usize) -> Option<String> {
     }
     let kept = label(&line, max.saturating_sub(1)).unwrap_or_default();
     Some(kept + "…")
+}
+
+/// `text`, what a tool says a call will do, as the call's preview: its
+/// lines, each a [`label`], without the empty ones, cut if over
+/// [`PREVIEW_LINES`] lines or [`PREVIEW_CHARS`] characters to end in "…"
+/// within both. Empty if nothing is left. The harness keeps it so on the
+/// call's node, and a client shows it so again, as a home of another
+/// release may have written the node.
+pub fn preview(text: &str) -> Vec<String> {
+    let mut lines = text.lines().filter_map(|line| label(line, usize::MAX));
+    let kept = lines.by_ref().take(PREVIEW_LINES).collect::<Vec<_>>();
+    let joined = kept.join("\n");
+    if joined.chars().nth(PREVIEW_CHARS).is_none() && lines.next().is_none() {
+        return kept;
+    }
+    // The longest start that leaves room for the mark.
+    let end = joined.char_indices().nth(PREVIEW_CHARS - 1);
+    let end = end.map_or(joined.len(), |(end, _)| end);
+    let cut = format!("{}…", joined[..end].trim_end());
+    cut.split('\n').map(str::to_owned).collect()
 }
 
 /// Whether `url` is an `http` or `https` address that opens the host it
@@ -170,6 +197,34 @@ mod test {
         assert_eq!(cut("Watering a lot").as_deref(), Some("Watering…"));
         assert_eq!(cut("語".repeat(12).as_str()), Some("語".repeat(9) + "…"));
         assert_eq!(cut(" \u{200B} "), None);
+    }
+
+    /// A preview keeps at most 4 lines and 500 characters in all, each line
+    /// a label, and no empty line. A cut ends in "…" within both.
+    #[test]
+    fn previews() {
+        assert_eq!(preview("Deletes it"), ["Deletes it"]);
+        let messy = " a\u{1b}[1m \r\n\n\tb\u{7}\n";
+        assert_eq!(preview(messy), ["a[1m", "b"]);
+        let misleading = "\u{202E}“Sync”\u{200B}\nDeletes it";
+        assert_eq!(preview(misleading), ["“Sync”", "Deletes it"]);
+        assert_eq!(preview("a\n \t\u{3000}\nb"), ["a", "b"]);
+        assert_eq!(preview("1\n2\n3\n4"), ["1", "2", "3", "4"]);
+        assert_eq!(preview("1\n2\n3\n4\n5"), ["1", "2", "3", "4…"]);
+
+        let most = "é".repeat(500);
+        assert_eq!(preview(&most), [most.as_str()]);
+        let cut = format!("{}…", "é".repeat(499));
+        assert_eq!(preview(&format!("{most}é")), [cut]);
+        let lines = format!("a\n{}", "b".repeat(600));
+        let cut = format!("{}…", "b".repeat(497));
+        assert_eq!(preview(&lines), ["a".to_owned(), cut]);
+        let at_break = format!("{}\n{}", "x".repeat(498), "y".repeat(10));
+        let cut = format!("{}…", "x".repeat(498));
+        assert_eq!(preview(&at_break), [cut]);
+
+        assert!(preview(" \n\u{7}\n").is_empty());
+        assert!(preview("").is_empty());
     }
 
     #[test]
