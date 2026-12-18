@@ -393,7 +393,9 @@ String? unreachableWait(ChatView chat, HomeView? home) => switch (chat.run) {
   };
 }
 
-/// What the agent is doing, for the header, in the web's words for it.
+/// What the agent is doing, for the header, in the web's words for it. A run
+/// that waits for the user's approval says nothing there, as the approval's
+/// card asks.
 String? runStatus(ChatView chat, HomeView? home) {
   if (!chat.pending && chat.run == RunView.idle) return null;
   final name = home?.name ?? "its home";
@@ -408,7 +410,7 @@ String? runStatus(ChatView chat, HomeView? home) {
     (RunView.thinking, _) =>
       chat.modelQuiet ? "Still waiting for the model" : "Thinking",
     (RunView.tool, _) => "Working",
-    (RunView.waitingApproval, _) => "Waiting for you",
+    (RunView.waitingApproval, _) => null,
   };
 }
 
@@ -463,15 +465,9 @@ class ChatHeader extends StatelessWidget {
         final since = chat == null || unsynced != null
             ? null
             : waitSince(chat, home);
-        // A run that waits for the user, at a gated call or for its halted
-        // home to start over, has no spinner, nor has a request this device
-        // can't send.
-        final waits =
-            unsynced?.stuck ??
-            switch (chat?.run) {
-              RunView.waitingApproval || RunView.halted => true,
-              _ => false,
-            };
+        // A run that waits for its halted home to start over has no
+        // spinner, nor has a request this device can't send.
+        final waits = unsynced?.stuck ?? chat?.run == RunView.halted;
         return Container(
           height: 56,
           padding: EdgeInsets.only(

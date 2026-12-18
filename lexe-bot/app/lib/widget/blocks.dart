@@ -262,18 +262,32 @@ class BlockView extends StatelessWidget {
   @override
   Widget build(BuildContext context) => ValueListenableBuilder(
     valueListenable: this.block,
-    builder: (context, block, _) => switch (block.content) {
-      // An answered approval folds into its tool call, which shows the
-      // answer.
-      ApprovalBlockContent(state: AnsweredApprovalState()) =>
-        const SizedBox.shrink(),
-      _ when this.stacked => this.content(block),
-      _ => _BlockRow(
-        padding: _padding(block.content),
-        child: this.content(block),
-      ),
+    builder: (context, block, _) {
+      final approval = switch (block.content) {
+        ToolCallBlockContent(status: ToolStatus.waiting, :final node) =>
+          this.actions.blocks.approvalOf(node),
+        _ => null,
+      };
+      if (approval == null) return this.row(block);
+      // A call that waits for its approval gives way to the approval's card
+      // until it is answered.
+      return ValueListenableBuilder(
+        valueListenable: approval,
+        builder: (context, approval, _) => approvalAnswer(approval) == null
+            ? const SizedBox.shrink()
+            : this.row(block),
+      );
     },
   );
+
+  /// The block's row: none for an answered approval, which folds into its
+  /// tool call, as the call shows the answer.
+  Widget row(Block block) => switch (block.content) {
+    ApprovalBlockContent(state: AnsweredApprovalState()) =>
+      const SizedBox.shrink(),
+    _ when this.stacked => this.content(block),
+    _ => _BlockRow(padding: _padding(block.content), child: this.content(block)),
+  };
 
   Widget content(Block block) => switch (block.content) {
     final UserBlockContent user => UserMessage(

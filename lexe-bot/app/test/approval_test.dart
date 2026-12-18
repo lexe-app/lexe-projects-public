@@ -1,23 +1,30 @@
 // An approval's card says why it asks, where the client says, under the
-// question.
+// question. Until it is answered, it stands in for its call's row.
 
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
+        AnsweredApprovalState,
         AnsweringApprovalState,
         ApprovalBlockContent,
         ApprovalState,
         AskedApprovalState,
+        Block,
+        BlocksUpdate,
         ChatSummary,
         OpenChatIntent,
         RunView,
+        ToolStatus,
         ToolTitle;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/style.dart' show Fonts, LxTheme;
-import 'package:lexe_bot/widget/blocks.dart' show ApprovalCard, BlockActions;
+import 'package:lexe_bot/widget/blocks.dart'
+    show ApprovalCard, BlockActions, ToolCallCard;
 
+import 'block_list_test.dart' show pumpList;
 import 'fake.dart';
 import 'fixtures.dart';
+import 'stack_test.dart' show call;
 
 /// The client's words for a call that asks because its computer has no
 /// sandbox.
@@ -115,6 +122,57 @@ void main() {
     await pumpCard(tester);
     expect(texts(), findsExactly(withWhy - 1));
     expect(find.text(unsandboxed), findsNothing);
+  });
+
+  testWidgets("stands in for its call's row until it is answered", (
+    tester,
+  ) async {
+    final waiting = call(
+      "c",
+      command,
+      action: "Running",
+      status: ToolStatus.waiting,
+    );
+    const asked = Block(
+      key: "p",
+      at: 2,
+      content: ApprovalBlockContent(
+        call: "n-c",
+        name: "shell",
+        title: ToolTitle(action: "Running", detail: command),
+        input: "{}",
+        state: AskedApprovalState(signed: false),
+      ),
+    );
+    final t = await pumpList(
+      tester,
+      blocks: [userBlock("u", "Get the invoice"), waiting, asked],
+      run: RunView.waitingApproval,
+    );
+    expect(find.byType(ApprovalCard), findsOne);
+    expect(find.byType(ToolCallCard), findsNothing);
+
+    t.apply(
+      const BlocksUpdate(
+        chat: "a",
+        blocks: [
+          Block(
+            key: "p",
+            at: 2,
+            content: ApprovalBlockContent(
+              call: "n-c",
+              name: "shell",
+              title: ToolTitle(action: "Running", detail: command),
+              input: "{}",
+              state: AnsweredApprovalState(allow: true),
+            ),
+          ),
+        ],
+      ),
+    );
+    await tester.pump();
+    expect(find.byType(ApprovalCard), findsNothing);
+    expect(find.byType(ToolCallCard), findsOne);
   });
 
   test("on the fake, a call outside the sandbox says so", () async {

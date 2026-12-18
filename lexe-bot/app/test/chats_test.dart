@@ -41,14 +41,11 @@ void main() {
     final others = store.chats.value.where((c) => c.id != chat.id);
     expect(others.map(ChatMarker.of), everyElement(isNull));
 
-    // Open, it says so. Its home sleeps, so a stop would reach no home: Deny
-    // ends the call.
+    // Open, its header leaves the asking to the approval's card. Its home
+    // sleeps, so a stop would reach no home: Deny ends the call.
     store.dispatch(OpenChatIntent(chat: chat.id));
     await until(() => store.chat.value?.id == chat.id);
-    expect(
-      runStatus(store.chat.value!, store.home(chat.home)),
-      "Waiting for you",
-    );
+    expect(runStatus(store.chat.value!, store.home(chat.home)), isNull);
     expect(store.home(chat.home)?.state, isA<AsleepHomeState>());
     expect(canStop(store.chat.value!, store.home(chat.home)), isFalse);
 

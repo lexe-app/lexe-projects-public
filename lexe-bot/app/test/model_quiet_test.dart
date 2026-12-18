@@ -141,8 +141,9 @@ void main() {
     expect(inHeader(find.textContaining("Thinking · 2 h")), findsOne);
     await show(RunView.thinking, quiet: true);
     expect(inHeader(find.textContaining("$quietStatus · 2 h")), findsOne);
+    // The approval's card asks, and the header says nothing.
     await show(RunView.waitingApproval);
-    expect(inHeader(find.text("Waiting for you")), findsOne);
+    expect(inHeader(find.text("Waiting for you")), findsNothing);
   });
 
   test("the quiet changes no other run's status", () {
