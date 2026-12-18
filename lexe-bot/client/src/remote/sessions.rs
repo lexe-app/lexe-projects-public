@@ -1045,10 +1045,8 @@ impl Ctx {
         session: &mut ClientSession,
         event: ClientEvent,
     ) {
-        let unpaired = |error: Option<&str>| HomeState::Unpaired {
-            pairing: PairingState::NeedsCode {
-                error: error.map(|e| ErrorView::new(ErrorKind::Other, e)),
-            },
+        let unpaired = |error| HomeState::Unpaired {
+            pairing: PairingState::NeedsCode { error },
         };
         match event {
             ClientEvent::Open | ClientEvent::Paired => {
@@ -1109,7 +1107,7 @@ impl Ctx {
                 self.set_home_state(home, unpaired(None)),
             ClientEvent::PairFailed => self.set_home_state(
                 home,
-                unpaired(Some("That code is wrong, or it expired")),
+                unpaired(Some(ErrorView::wrong_pairing_code())),
             ),
         }
     }

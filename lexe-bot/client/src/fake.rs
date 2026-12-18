@@ -3222,7 +3222,7 @@ impl Ctx {
         self.set_home_state(home, HomeState::Unpaired { pairing });
         self.platform.sleep(Duration::from_millis(800)).await;
         if digits != PAIRING_CODE.replace(' ', "") {
-            let error = ErrorView::new(ErrorKind::Other, "That code is wrong");
+            let error = ErrorView::wrong_pairing_code();
             let pairing = PairingState::NeedsCode { error: Some(error) };
             return self.set_home_state(home, HomeState::Unpaired { pairing });
         }

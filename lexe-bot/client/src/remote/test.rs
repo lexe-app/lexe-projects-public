@@ -12266,6 +12266,15 @@ async fn opens_sessions_and_pairs() {
         .until("checking", |w| state_of(machine)(w) == checking)
         .await;
     watch.until("a wrong code", needs_code(true)).await;
+    let Some(HomeState::Unpaired {
+        pairing: PairingState::NeedsCode { error: Some(error) },
+    }) = state_of(machine)(&watch)
+    else {
+        unreachable!("Needs a code");
+    };
+    let again = "That code is wrong or has expired. Run lexebot pair again \
+                 for a new code.";
+    assert_eq!(error.message, again);
     let pair = Intent::Pair {
         home: machine.to_string(),
         code: Secret::new(shown.as_str()),

@@ -898,6 +898,13 @@ impl ErrorView {
         Self::new(ErrorKind::BadCode, "That code is wrong or has expired.")
     }
 
+    /// A pairing code refused: wrong, or past its 5 minutes.
+    pub(crate) fn wrong_pairing_code() -> Self {
+        let message = "That code is wrong or has expired. Run lexebot pair \
+                       again for a new code.";
+        Self::new(ErrorKind::Other, message)
+    }
+
     /// An email refused, as another account signs in with it.
     pub(crate) fn email_taken() -> Self {
         let message = "Another account already uses that email";
