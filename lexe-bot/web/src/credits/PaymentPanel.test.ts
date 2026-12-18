@@ -52,11 +52,12 @@ describe("a payment's panel", () => {
   });
   afterEach(() => vi.useRealTimers());
 
-  it("says the wallet is charged", () => {
+  it("says the wallet is charged, and that the person can leave", () => {
     const { lines, set } = render(PaymentPanel, { payment: payment() });
     expect(lines()).toEqual([
       "Charging your wallet…",
-      "This message updates when the wallet responds.",
+      "Your wallet may take a few minutes to respond. You can leave, and the " +
+        "charge goes on while you're away.",
     ]);
     set({ payment: payment({ sats: 25_000 }) });
     expect(lines()).toContain("25,000 sats");

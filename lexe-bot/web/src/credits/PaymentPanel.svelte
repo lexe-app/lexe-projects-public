@@ -101,7 +101,10 @@ $effect(() => {
     {@const [charging, sats] = chargingLines(payment)}
     <p class="busy"><Spinner size={14} /> {charging}</p>
     {#if sats}<p>{sats}</p>{/if}
-    <p class="hint">This message updates when the wallet responds.</p>
+    <p class="hint">
+      Your wallet may take a few minutes to respond. You can leave, and the
+      charge goes on while you're away.
+    </p>
     <FakeWallet waits="charge" />
   {:else if status?.kind === "unconfirmed"}
     {#each unconfirmedLines(status.cant_check) as line (line)}<p>{line}</p>{/each}
