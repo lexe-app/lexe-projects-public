@@ -10,6 +10,10 @@ import {
   copyNotice,
   crumbs,
   formatSize,
+  PER_PAGE,
+  pageCount,
+  pageEntries,
+  pagerNumbers,
   parentPath,
   pathWords,
   shownAs,
@@ -85,6 +89,58 @@ describe("paths", () => {
     expect(parentPath("~/notes/summary.md")).toBe("~/notes");
     expect(parentPath("/etc")).toBe("/");
     expect(parentPath("companies/acme/")).toBe("companies");
+  });
+});
+
+describe("pages", () => {
+  it("fills a page with 100 entries, and one page with none", () => {
+    expect(PER_PAGE).toBe(100);
+    expect(pageCount(0)).toBe(1);
+    expect(pageCount(100)).toBe(1);
+    expect(pageCount(101)).toBe(2);
+    expect(pageCount(1000)).toBe(10);
+    expect(pageCount(1001)).toBe(11);
+  });
+
+  it("finds the entries on a page", () => {
+    const entries = Array.from({ length: 250 }, (_, i) => i + 1);
+    expect(pageEntries(entries, 1)).toEqual(entries.slice(0, 100));
+    expect(pageEntries(entries, 2)[0]).toBe(101);
+    expect(pageEntries(entries, 3)).toEqual(entries.slice(200));
+  });
+});
+
+describe("pagerNumbers", () => {
+  // A run of numbers left out.
+  const _ = null;
+
+  it("shows the first, the last, and the page with its neighbours", () => {
+    expect(pagerNumbers(1, 13)).toEqual([1, 2, _, 13]);
+    expect(pagerNumbers(2, 13)).toEqual([1, 2, 3, _, 13]);
+    expect(pagerNumbers(7, 13)).toEqual([1, _, 6, 7, 8, _, 13]);
+    expect(pagerNumbers(12, 13)).toEqual([1, _, 11, 12, 13]);
+    expect(pagerNumbers(13, 13)).toEqual([1, _, 12, 13]);
+  });
+
+  it("shows a number in place of a run of one left out", () => {
+    expect(pagerNumbers(3, 13)).toEqual([1, 2, 3, 4, _, 13]);
+    expect(pagerNumbers(4, 13)).toEqual([1, 2, 3, 4, 5, _, 13]);
+    expect(pagerNumbers(10, 13)).toEqual([1, _, 9, 10, 11, 12, 13]);
+  });
+
+  it("shows each of seven pages or fewer", () => {
+    expect(pagerNumbers(1, 1)).toEqual([1]);
+    expect(pagerNumbers(1, 2)).toEqual([1, 2]);
+    expect(pagerNumbers(2, 2)).toEqual([1, 2]);
+    expect(pagerNumbers(1, 7)).toEqual([1, 2, 3, 4, 5, 6, 7]);
+    expect(pagerNumbers(4, 7)).toEqual([1, 2, 3, 4, 5, 6, 7]);
+  });
+
+  it("leaves runs out of eight pages", () => {
+    expect(pagerNumbers(1, 8)).toEqual([1, 2, _, 8]);
+    expect(pagerNumbers(4, 8)).toEqual([1, 2, 3, 4, 5, _, 8]);
+    expect(pagerNumbers(5, 8)).toEqual([1, _, 4, 5, 6, 7, 8]);
+    expect(pagerNumbers(8, 8)).toEqual([1, _, 7, 8]);
   });
 });
 

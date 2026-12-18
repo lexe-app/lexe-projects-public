@@ -73,6 +73,7 @@ describe("parseRoute", () => {
       home: null,
       path: "",
       file: null,
+      pageNumber: 1,
       trash: false,
     });
     expect(parseRoute("/files/ab12/", "?path=notes&file=notes/a.md")).toEqual({
@@ -80,6 +81,7 @@ describe("parseRoute", () => {
       home: "ab12",
       path: "notes",
       file: "notes/a.md",
+      pageNumber: 1,
       trash: false,
     });
     expect(parseRoute("/files/NOT-HEX")).toEqual({ page: "not_found" });
@@ -99,6 +101,7 @@ describe("parseRoute", () => {
       home: "ab",
       path: "~/a b/c&d",
       file: "~/a b/c&d/e.md",
+      pageNumber: 1,
       trash: false,
     });
   });
@@ -111,11 +114,55 @@ describe("parseRoute", () => {
       home: "ab",
       path: "~/a b",
       file: null,
+      pageNumber: 1,
       trash: true,
     });
     // No file is open over the Trash.
     expect(parseRoute("/files/ab", "?file=a.md&trash")).toMatchObject({
       file: null,
+      trash: true,
+    });
+  });
+
+  it("reads a folder's page, a whole number from 1, else the first", () => {
+    const page = (query: string) => {
+      const route = parseRoute("/files", query);
+      return route.page === "files" && route.pageNumber;
+    };
+    expect(page("")).toBe(1);
+    expect(page("?page=1")).toBe(1);
+    expect(page("?path=notes&page=7")).toBe(7);
+    for (const wrong of ["0", "-2", "x", "2.5", ""]) {
+      expect(page(`?page=${wrong}`)).toBe(1);
+    }
+  });
+
+  it("round-trips a folder's page, written past the first alone", () => {
+    expect(filesPath("ab", "notes", null, 1)).toBe("/files/ab?path=notes");
+    expect(filesPath("ab", "notes", null, 3)).toBe(
+      "/files/ab?path=notes&page=3",
+    );
+    expect(round(filesPath("ab", "notes", "notes/a.md", 3))).toEqual({
+      page: "files",
+      home: "ab",
+      path: "notes",
+      file: "notes/a.md",
+      pageNumber: 3,
+      trash: false,
+    });
+  });
+
+  it("round-trips the page that the Trash's way back goes to", () => {
+    expect(trashPath("ab", "notes", 1)).toBe("/files/ab?path=notes&trash");
+    expect(trashPath("ab", "notes", 3)).toBe(
+      "/files/ab?path=notes&page=3&trash",
+    );
+    expect(round(trashPath(null, "notes", 3))).toEqual({
+      page: "files",
+      home: null,
+      path: "notes",
+      file: null,
+      pageNumber: 3,
       trash: true,
     });
   });

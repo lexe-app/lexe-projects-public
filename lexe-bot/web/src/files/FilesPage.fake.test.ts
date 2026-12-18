@@ -15,6 +15,10 @@ const until = (check: () => void, timeout = 10_000) =>
   vi.waitFor(check, { timeout, interval: 10 });
 const words = (e: Element) => e.textContent?.replace(/\s+/g, " ").trim();
 
+/** happy-dom's window, which can be set to an address. */
+type HappyDom = { happyDOM: { setURL(url: string): void } };
+const ORIGIN = location.origin;
+
 let unmountPage = () => {};
 let unmountToaster = () => {};
 afterEach(() => {
@@ -28,7 +32,8 @@ afterEach(() => {
 /**
  * The fake in `scenario`, and its Files page, as `show` mounts it for a
  * folder, a file in it, and a home, or where new chats go, or for the
- * home's Trash in the folder's place; with the app's toaster.
+ * home's Trash in the folder's place; or as `open` mounts it at an address,
+ * which it follows as the app does; with the app's toaster.
  */
 async function start(scenario: FakeScenario) {
   vi.resetModules();
@@ -37,6 +42,7 @@ async function start(scenario: FakeScenario) {
   const { flushSync, mount, unmount } = await import("svelte");
   const Page = (await import("./FilesPage.svelte")).default;
   const Toaster = (await import("../ui/Toaster.svelte")).default;
+  const { navigate, parseRoute, router } = await import("../lib/router.svelte");
   await until(() => expect(views.homes.length).toBeGreaterThan(0));
 
   const toaster = mount(Toaster, {
@@ -51,8 +57,32 @@ async function start(scenario: FakeScenario) {
     trash = false,
   ) => {
     unmountPage();
-    const route = { page: "files", home, path, file, trash } as const;
+    const route = {
+      page: "files",
+      home,
+      path,
+      file,
+      pageNumber: 1,
+      trash,
+    } as const;
     const shown = mount(Page, { target, props: { route } });
+    unmountPage = () => unmount(shown);
+    flushSync();
+  };
+  const open = (to: string) => {
+    unmountPage();
+    // Back at this origin, from wherever an earlier test's download left
+    // the window.
+    (window as unknown as HappyDom).happyDOM.setURL(ORIGIN);
+    navigate(to, { replace: true });
+    const props = {
+      get route() {
+        const route = parseRoute(router.path, router.search);
+        if (route.page !== "files") throw new Error(`Not files: ${to}`);
+        return route;
+      },
+    };
+    const shown = mount(Page, { target, props });
     unmountPage = () => unmount(shown);
     flushSync();
   };
@@ -104,6 +134,7 @@ async function start(scenario: FakeScenario) {
     flushSync,
     target,
     show,
+    open,
     all,
     control,
     click,
@@ -1089,5 +1120,231 @@ describe("the Trash, on the fake", () => {
     );
     expect(all(".entries li")).toEqual([]);
     expect(control("Try again")).toBeDefined();
+  });
+});
+
+describe("a folder's pages, on the fake", () => {
+  const many = "render-cost/many";
+
+  /**
+   * The Files page on the fake, its cloud home awake and given `many`, a
+   * folder of 1,000 files, ten pages; the home's id; and the pager's words,
+   * and the number of the page shown.
+   */
+  async function manyPage() {
+    const page = await start("connections_none");
+    page.dispatch({
+      kind: "send",
+      chat: null,
+      text: "render-cost:files",
+      model: null,
+    });
+    const replied = () =>
+      page.views.blocks.items.some(
+        ({ content }) => content.kind === "assistant" && !content.streaming,
+      );
+    await until(() => expect(replied()).toBe(true));
+    const home = page.views.homes.find((h) => h.selected)!.id;
+    const pager = () => page.all(".pager :is(.step, li)").join(" ");
+    const current = () =>
+      words(page.target.querySelector(".pager [aria-current=page]")!);
+    return { ...page, home, pager, current };
+  }
+
+  /** The words of the first and the last entry the list shows. */
+  const ends = (rows: (string | undefined)[]) => [rows[0], rows.at(-1)];
+
+  it("shows a folder of more than 100 by pages of 100, with a pager", {
+    timeout: 30_000,
+  }, async () => {
+    const page = await manyPage();
+    page.open(`/files/${page.home}?path=${many}`);
+    await until(() => expect(page.all(".entries li")).toHaveLength(100));
+    expect(ends(page.all(".entries li"))).toEqual([
+      "file-0001.txt 2 bytes",
+      "file-0100.txt 2 bytes",
+    ]);
+    const nav = page.target.querySelector("nav.pager");
+    expect(nav?.getAttribute("aria-label")).toBe("Pages");
+    expect(page.pager()).toBe("Previous 1 2 … 10 Next");
+    // Neither the page shown nor Previous, on the first, is a link.
+    expect(page.current()).toBe("1");
+    expect(page.target.querySelector(".pager [aria-current]")?.tagName).toBe(
+      "SPAN",
+    );
+    const previous = page.control("Previous");
+    expect(previous?.hasAttribute("href")).toBe(false);
+    expect(previous?.getAttribute("aria-disabled")).toBe("true");
+    expect(page.control("Next")?.getAttribute("href")).toBe(
+      `/files/${page.home}?path=${many}&page=2`,
+    );
+  });
+
+  it("turns the page by Next and by a number, then focuses the path", {
+    timeout: 30_000,
+  }, async () => {
+    const page = await manyPage();
+    page.open(`/files/${page.home}?path=${many}`);
+    await until(() => expect(page.all(".entries li")).toHaveLength(100));
+
+    page.click("Next");
+    expect(location.search).toBe(`?path=${many}&page=2`);
+    expect(ends(page.all(".entries li"))).toEqual([
+      "file-0101.txt 2 bytes",
+      "file-0200.txt 2 bytes",
+    ]);
+    expect(page.pager()).toBe("Previous 1 2 3 … 10 Next");
+    const crumb = page.target.querySelector(".crumbs [aria-current=page]");
+    await until(() => expect(document.activeElement).toBe(crumb));
+    expect(words(crumb!)).toBe("many");
+
+    page.click("10");
+    expect(location.search).toBe(`?path=${many}&page=10`);
+    expect(ends(page.all(".entries li"))).toEqual([
+      "file-0901.txt 2 bytes",
+      "file-1000.txt 2 bytes",
+    ]);
+    expect(page.pager()).toBe("Previous 1 … 9 10 Next");
+    expect(page.current()).toBe("10");
+    expect(page.control("Next")?.getAttribute("aria-disabled")).toBe("true");
+    expect(page.control("Previous")?.getAttribute("href")).toBe(
+      `/files/${page.home}?path=${many}&page=9`,
+    );
+  });
+
+  it("closes a file back to the page it was opened from", {
+    timeout: 30_000,
+  }, async () => {
+    const page = await manyPage();
+    const at = `/files/${page.home}?path=${many}`;
+    page.open(`${at}&page=3`);
+    await until(() => expect(page.all(".entries li")).toHaveLength(100));
+    expect(page.current()).toBe("3");
+
+    page.click("file-0201.txt 2 bytes");
+    expect(location.search).toBe(
+      `?path=${many}&file=${many}/file-0201.txt&page=3`,
+    );
+    await until(() => expect(page.control("Back to many")).toBeDefined());
+    expect(page.control("Back to many")?.getAttribute("href")).toBe(
+      `${at}&page=3`,
+    );
+    page.click("Back to many");
+    await until(() => expect(page.all(".entries li")).toHaveLength(100));
+    expect(page.all(".entries li")[0]).toBe("file-0201.txt 2 bytes");
+    expect(page.current()).toBe("3");
+  });
+
+  it("opens the Trash with the way back to the page", {
+    timeout: 30_000,
+  }, async () => {
+    const page = await manyPage();
+    const at = `/files/${page.home}?path=${many}`;
+    page.open(`${at}&page=4`);
+    await until(() => expect(page.all(".entries li")).toHaveLength(100));
+    page.click("Trash");
+    expect(location.search).toBe(`?path=${many}&page=4&trash`);
+    await until(() => expect(page.control("Back to many")).toBeDefined());
+    expect(page.control("Back to many")?.getAttribute("href")).toBe(
+      `${at}&page=4`,
+    );
+  });
+
+  it("shows the last page for a number past it", {
+    timeout: 30_000,
+  }, async () => {
+    const page = await manyPage();
+    page.open(`/files/${page.home}?path=${many}&page=99`);
+    await until(() => expect(page.all(".entries li")).toHaveLength(100));
+    expect(page.all(".entries li")[0]).toBe("file-0901.txt 2 bytes");
+    expect(page.current()).toBe("10");
+    // The address stays as it was; the links go from the last page.
+    expect(location.search).toBe(`?path=${many}&page=99`);
+    expect(page.control("file-0901.txt 2 bytes")?.getAttribute("href")).toBe(
+      `/files/${page.home}?path=${many}&file=${many}/file-0901.txt&page=10`,
+    );
+  });
+
+  it("keeps the page as hidden entries show and hide, past it the last", {
+    timeout: 30_000,
+  }, async () => {
+    const page = await manyPage();
+    const { connected } = await import("../lib/views.svelte");
+    await (await connected()).makeFolder(page.home, `${many}/.cache`);
+    page.open(`/files/${page.home}?path=${many}&page=11`);
+    await until(() => expect(page.all(".entries li")).toHaveLength(100));
+    expect(page.current()).toBe("10");
+
+    page.click("Show hidden (1)");
+    expect(page.all(".entries li")).toEqual(["file-1000.txt 2 bytes"]);
+    expect(page.pager()).toBe("Previous 1 … 10 11 Next");
+    expect(page.current()).toBe("11");
+
+    page.click("Hide hidden");
+    expect(page.all(".entries li")[0]).toBe("file-0901.txt 2 bytes");
+    expect(page.current()).toBe("10");
+  });
+
+  /**
+   * The Files page on the fake, its cloud home awake, with `count` folders,
+   * from `f-001`, made in the folder at `path`; and the home's id.
+   */
+  async function withFolders(path: string, count: number) {
+    const page = await start("connections_none");
+    const home = page.views.homes.find((h) => h.selected)!.id;
+    const client = await (await import("../lib/views.svelte")).connected();
+    await Promise.all(
+      Array.from({ length: count }, (_, i) =>
+        client.makeFolder(home, `${path}/f-${`${i + 1}`.padStart(3, "0")}`),
+      ),
+    );
+    return { ...page, home };
+  }
+
+  it("shows no pager for 100 entries or fewer", {
+    timeout: 30_000,
+  }, async () => {
+    const page = await withFolders("notes/drafts", 100);
+    page.open(`/files/${page.home}?path=notes/drafts&page=2`);
+    await until(() => expect(page.all(".entries li")).toHaveLength(100));
+    expect(page.target.querySelector(".pager")).toBeNull();
+  });
+
+  it("says a folder holds more on its last page alone", {
+    timeout: 30_000,
+  }, async () => {
+    // `notes/daily` says it holds more: with these, 103 entries.
+    const page = await withFolders("notes/daily", 101);
+    const more = "This folder holds more files than shown here.";
+    page.open(`/files/${page.home}?path=notes/daily`);
+    await until(() => expect(page.all(".entries li")).toHaveLength(100));
+    expect(page.text()).not.toContain(more);
+
+    page.click("Next");
+    expect(page.all(".entries li")).toEqual([
+      "f-101",
+      expect.stringMatching(/^2026-11-17\.md /),
+      expect.stringMatching(/^2026-11-18\.md /),
+    ]);
+    expect(page.text()).toContain(more);
+  });
+
+  it("carries the page on a file's link, but not a folder's nor a crumb", {
+    timeout: 30_000,
+  }, async () => {
+    const page = await withFolders("notes/daily", 101);
+    const at = `/files/${page.home}`;
+    page.open(`${at}?path=notes/daily&page=2`);
+    await until(() => expect(page.all(".entries li")).toHaveLength(3));
+    const hrefs = (selector: string) =>
+      [...page.target.querySelectorAll(selector)].map((a) =>
+        a.getAttribute("href"),
+      );
+    expect(hrefs(".entries a")).toEqual([
+      `${at}?path=notes/daily/f-101`,
+      `${at}?path=notes/daily&file=notes/daily/2026-11-17.md&page=2`,
+      `${at}?path=notes/daily&file=notes/daily/2026-11-18.md&page=2`,
+    ]);
+    expect(hrefs(".crumbs a")).toEqual([at, `${at}?path=notes`]);
   });
 });

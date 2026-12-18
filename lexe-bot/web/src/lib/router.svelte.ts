@@ -10,14 +10,16 @@ export type Route =
   | { page: "routines" }
   /**
    * A home's files, where new chats go if `home` is null: the folder at
-   * `path`, and the file at `file`, if one is open; or if `trash`, the
-   * home's Trash in the folder's place, over which no file is open.
+   * `path`, on page `pageNumber` of its list, from 1, and the file at
+   * `file`, if one is open; or if `trash`, the home's Trash in the folder's
+   * place, over which no file is open.
    */
   | {
       page: "files";
       home: string | null;
       path: string;
       file: string | null;
+      pageNumber: number;
       trash: boolean;
     }
   | { page: "credits" }
@@ -87,7 +89,17 @@ export function parseRoute(path: string, search = ""): Route {
     const path = query.get("path") ?? "";
     const trash = query.has("trash");
     const file = trash ? null : query.get("file");
-    return { page: "files", home: files[1] ?? null, path, file, trash };
+    // A whole number of 1 or more, else the first page.
+    const page = query.get("page") ?? "";
+    const pageNumber = /^[1-9]\d*$/.test(page) ? Number(page) : 1;
+    return {
+      page: "files",
+      home: files[1] ?? null,
+      path,
+      file,
+      pageNumber,
+      trash,
+    };
   }
   return PAGES[trimmed] ?? { page: "not_found" };
 }
@@ -103,16 +115,18 @@ export function chatPath(chat: string | null, block?: string | null): string {
 
 /**
  * The path of `home`'s files, or else of where new chats go: the folder at
- * `path`, with the file at `file` open.
+ * `path`, on page `pageNumber` of its list, with the file at `file` open.
  */
 export function filesPath(
   home: string | null,
   path = "",
   file: string | null = null,
+  pageNumber = 1,
 ): string {
   const query = new URLSearchParams();
   if (path) query.set("path", path);
   if (file) query.set("file", file);
+  if (pageNumber > 1) query.set("page", `${pageNumber}`);
   // A query may hold a `/` or `~` as it is, which reads better.
   const search = query.toString().replace(/%2F|%7E/g, decodeURIComponent);
   return `/files${home ? `/${home}` : ""}${search ? `?${search}` : ""}`;
@@ -120,10 +134,15 @@ export function filesPath(
 
 /**
  * The path of `home`'s Trash, or else that of the home where new chats go,
- * shown in the place of the folder at `path`, which its way back goes to.
+ * shown in the place of the folder at `path`, whose page `pageNumber` its
+ * way back goes to.
  */
-export function trashPath(home: string | null, path = ""): string {
-  const folder = filesPath(home, path);
+export function trashPath(
+  home: string | null,
+  path = "",
+  pageNumber = 1,
+): string {
+  const folder = filesPath(home, path, null, pageNumber);
   return `${folder}${folder.includes("?") ? "&" : "?"}trash`;
 }
 

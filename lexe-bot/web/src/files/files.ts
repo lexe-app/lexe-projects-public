@@ -72,6 +72,37 @@ export function baseName(path: string): string {
   return path.replace(/\/+$/, "").split("/").pop() || path;
 }
 
+/** How many of a folder's entries a page of its list holds. */
+export const PER_PAGE = 100;
+
+/** How many pages `count` entries fill: one, even for none. */
+export function pageCount(count: number): number {
+  return Math.max(1, Math.ceil(count / PER_PAGE));
+}
+
+/** The entries on page `page`, from 1, of `entries`. */
+export function pageEntries<T>(entries: T[], page: number): T[] {
+  return entries.slice((page - 1) * PER_PAGE, page * PER_PAGE);
+}
+
+/**
+ * The numbers a pager shows on page `page` of `count`: each, of seven pages
+ * or fewer; else the first, the last, and the page with a neighbour each
+ * side, a null for each run left out between them, or for a run of one, its
+ * number.
+ */
+export function pagerNumbers(page: number, count: number): (number | null)[] {
+  if (count <= 7) return Array.from({ length: count }, (_, i) => i + 1);
+  const kept = [...new Set([1, page - 1, page, page + 1, count])].filter(
+    (n) => n >= 1 && n <= count,
+  );
+  return kept.flatMap((n, i) => {
+    const skipped = n - (kept[i - 1] ?? 0) - 1;
+    if (!skipped) return [n];
+    return [skipped === 1 ? n - 1 : null, n];
+  });
+}
+
 const UNITS = ["KB", "MB", "GB"];
 
 /**

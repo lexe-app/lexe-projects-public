@@ -34,12 +34,15 @@ import {
   copyNotice,
   crumbs,
   formatSize,
+  pageCount,
+  pageEntries,
   parentPath,
   pathWords,
   unreachable,
 } from "./files";
 import NameField from "./NameField.svelte";
 import OpenFile from "./OpenFile.svelte";
+import Pager from "./Pager.svelte";
 import TransferList from "./TransferList.svelte";
 import {
   changed,
@@ -50,14 +53,14 @@ import {
 
 /**
  * A home's files: the folder the address names, its path as links up, and
- * what it holds, folders first; or the file the address names, or the
- * home's Trash, in the list's place. Read live from the home's computer,
- * while its session is open: a home out of reach says so, and offers its
- * wake or pairing, as the sidebar does, over what this device has of the
- * folder or file, if it has it. A home that takes the calls that change
- * files offers to upload, make a folder, and download, rename or delete each
- * entry. A delete where the folder has a Trash moves the entry there, from
- * which it can be put back.
+ * what it holds, folders first, a page of 100 at a time, the page the
+ * address names; or the file the address names, or the home's Trash, in the
+ * list's place. Read live from the home's computer, while its session is
+ * open: a home out of reach says so, and offers its wake or pairing, as the
+ * sidebar does, over what this device has of the folder or file, if it has
+ * it. A home that takes the calls that change files offers to upload, make
+ * a folder, and download, rename or delete each entry. A delete where the
+ * folder has a Trash moves the entry there, from which it can be put back.
  */
 let {
   route,
@@ -142,6 +145,14 @@ const hiddenCount = $derived(
 );
 const entries = $derived(
   listing?.entries.filter((entry) => showHidden || !entry.hidden) ?? [],
+);
+/**
+ * How many pages the entries fill, and the one that shows: the address's,
+ * or the last if it's past it; or until the folder lists, the address's.
+ */
+const pages = $derived(pageCount(entries.length));
+const pageNumber = $derived(
+  listing ? Math.min(route.pageNumber, pages) : route.pageNumber,
 );
 /**
  * Whether the folder shown takes calls: listed, while its home's session is
@@ -385,7 +396,7 @@ async function undo(home: string, id: string) {
 /** Opens the Trash in the folder's place, then focuses where it went. */
 async function openTrash() {
   if (!homeId) return;
-  navigate(trashPath(homeId, shownPath));
+  navigate(trashPath(homeId, shownPath, pageNumber));
   await focusHere();
 }
 
@@ -615,7 +626,7 @@ it. -->
           <div class="pair" bind:this={pairBox}><PairForm {home} /></div>
         {/if}
       {:else if trashShown}
-        {@const back = filesPath(home.id, path)}
+        {@const back = filesPath(home.id, path, null, route.pageNumber)}
         {@const backLabel = crumbs(home.name, path).at(-1)?.label}
         <section class="trash" aria-labelledby="{id}-trash">
           <a class="back" href={back} onclick={(e) => go(e, back)}>
@@ -689,6 +700,7 @@ it. -->
         </section>
       {:else if filePath !== null}
         {@const newer = home.files.file?.newer}
+        {@const back = filesPath(home.id, shownPath, null, route.pageNumber)}
         {#if newer === "changed"}
           <div class="callout" role="status">
             <Icon name="refresh" size={16} />
@@ -709,11 +721,7 @@ it. -->
           file={home.files.file}
           onretry={reread}
         />
-        <a
-          class="back"
-          href={filesPath(home.id, shownPath)}
-          onclick={(e) => go(e, filesPath(home.id, shownPath))}
-        >
+        <a class="back" href={back} onclick={(e) => go(e, back)}>
           <Icon name="chevron-left" size={16} /> Back to {parts.at(-1)?.label}
         </a>
       {:else if folder?.state.kind === "failed"}
@@ -761,12 +769,12 @@ it. -->
                   </span>
                 </li>
               {/if}
-              {#each entries as entry (entry.name)}
+              {#each pageEntries(entries, pageNumber) as entry (entry.name)}
                 {@const at = childPath(shownPath, entry.name)}
                 {@const to =
                   entry.kind === "dir"
                     ? filesPath(home.id, at)
-                    : filesPath(home.id, shownPath, at)}
+                    : filesPath(home.id, shownPath, at, pageNumber)}
                 {@const icon = entry.kind === "dir" ? "folder" : "file"}
                 {@const renaming =
                   naming?.kind === "rename" && naming.entry === entry.name}
@@ -852,7 +860,15 @@ it. -->
           {:else}
             <p class="none">This folder is empty.</p>
           {/if}
-          {#if listing.more}
+          {#if pages > 1}
+            <Pager
+              current={pageNumber}
+              count={pages}
+              href={(n) => filesPath(home.id, shownPath, null, n)}
+              {go}
+            />
+          {/if}
+          {#if listing.more && pageNumber === pages}
             <p class="none">This folder holds more files than shown here.</p>
           {/if}
           {#if shares}
