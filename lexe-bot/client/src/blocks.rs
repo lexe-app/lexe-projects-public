@@ -31,6 +31,7 @@ use crate::{
     folders::{self, Asked},
     live_view::LiveView,
     markdown::{self, MdBlock},
+    preview,
     view::{
         ApprovalState, AttachmentView, Block, BlockContent, Branches,
         FolderRequestState, OfferState, OrderView, OutputPart, PictureView,
@@ -612,7 +613,7 @@ impl Renderer<'_> {
                 name: name.to_owned(),
                 title,
                 input: input.to_owned(),
-                preview: preview.map(text::preview).unwrap_or_default(),
+                preview: preview.map(text::preview).and_then(preview::read),
                 state,
                 why: asks_why(reason),
             },
@@ -1288,8 +1289,8 @@ pub(crate) mod test {
         keys::Keys,
         update::Update,
         view::{
-            self, ErrorKind, ErrorView, HomeState, OrderStage, RoutineRef,
-            RunView, TurnOutcome, WakeStep,
+            self, ErrorKind, ErrorView, HomeState, OrderStage, PreviewRow,
+            PreviewView, RoutineRef, RunView, TurnOutcome, WakeStep,
         },
     };
 
@@ -3333,13 +3334,13 @@ pub(crate) mod test {
         assert_eq!(whys, said.map(|why| why.map(str::to_owned)));
     }
 
-    /// An approval says what its call will do, a line each, as its node's
-    /// preview says, capped as this release's home caps it, as a home of
-    /// another may write more; a node without a preview says nothing more.
-    /// The call's own block shows none of it.
+    /// An approval says what its call will do, as its node's preview says,
+    /// capped as this release's home caps it, as a home of another may
+    /// write more, and laid out by the forms of its lines; a node without a
+    /// preview says nothing more. The call's own block shows none of it.
     #[test]
     fn an_approval_says_what_its_call_will_do() {
-        // The block of a call that gives `preview`, and its approval's lines.
+        // The block of a call that gives `preview`, and its approval's.
         let shown = |preview: Option<&str>| {
             let mut log = started();
             let call = Payload::ToolCall {
@@ -3356,35 +3357,50 @@ pub(crate) mod test {
                 BlockContent::ToolCall { .. } => Some(block.content.clone()),
                 _ => None,
             });
-            let lines = blocks.iter().find_map(|block| match &block.content {
+            let said = blocks.iter().find_map(|block| match &block.content {
                 BlockContent::Approval { preview, .. } => Some(preview.clone()),
                 _ => None,
             });
-            (call.expect("A call"), lines.expect("An approval"))
+            (call.expect("A call"), said.expect("An approval"))
+        };
+        // A preview of `name` alone and plain `rows`.
+        let plain = |name: String, rows: Vec<String>| PreviewView {
+            name,
+            detail: None,
+            rows: rows
+                .into_iter()
+                .map(|text| PreviewRow::Text { text })
+                .collect(),
+            notes: Vec::new(),
         };
 
-        let deletes = "“Sync”, Fri, Dec 18, 2026, 3:00 PM\n\
-                       Deletes it\n\
-                       Emails its guest, bo@example.com";
-        let (previewed, lines) = shown(Some(deletes));
-        let said = [
-            "“Sync”, Fri, Dec 18, 2026, 3:00 PM",
-            "Deletes it",
-            "Emails its guest, bo@example.com",
-        ];
-        assert_eq!(lines, said);
-        let (call, lines) = shown(None);
-        assert!(lines.is_empty());
+        let deletes = "“Sync” · Fri, Dec 18, 2026, 3:00 PM\n\
+                       Note: Emails the guest, bo@example.com\n\
+                       Deletes the event";
+        let (previewed, said) = shown(Some(deletes));
+        let laid_out = PreviewView {
+            name: "“Sync”".to_owned(),
+            detail: Some("Fri, Dec 18, 2026, 3:00\u{a0}PM".to_owned()),
+            rows: vec![PreviewRow::Text {
+                text: "Deletes the event".to_owned(),
+            }],
+            notes: vec!["Emails the guest, bo@example.com".to_owned()],
+        };
+        assert_eq!(said, Some(laid_out));
+        let (call, said) = shown(None);
+        assert_eq!(said, None);
         assert_eq!(previewed, call);
 
         let numbers = (1..=13).map(|n| n.to_string()).collect::<Vec<_>>();
-        let (_, lines) = shown(Some(&numbers.join("\n")));
+        let (_, said) = shown(Some(&numbers.join("\n")));
         let mut cut = numbers[..12].to_vec();
         cut[11].push('…');
-        assert_eq!(lines, cut);
+        let first = cut.remove(0);
+        assert_eq!(said, Some(plain(first, cut)));
         let long = format!("\u{202E}{}\nDeletes it", "a".repeat(1300));
-        let (_, lines) = shown(Some(&long));
-        assert_eq!(lines, [format!("{}…", "a".repeat(1199))]);
+        let (_, said) = shown(Some(&long));
+        let cut = format!("{}…", "a".repeat(1199));
+        assert_eq!(said, Some(plain(cut, Vec::new())));
     }
 
     /// An approval names what its call does as the call's block does, not

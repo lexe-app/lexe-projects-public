@@ -197,8 +197,8 @@ class Beside extends StatelessWidget {
 }
 
 /// What went wrong, in the error color, or what stands in the way, in the
-/// warning color: its `title`, its `lines`, and what may be done under
-/// them.
+/// warning color, or a note in a color and with an icon of its own: its
+/// `title`, its `lines`, and what may be done under them.
 class Callout extends StatelessWidget {
   const Callout({
     super.key,
@@ -207,6 +207,8 @@ class Callout extends StatelessWidget {
     this.after,
     this.children = const [],
     this.bad = true,
+    this.color,
+    this.icon,
     this.alert = true,
   });
 
@@ -219,8 +221,14 @@ class Callout extends StatelessWidget {
   /// Under the lines: what may be done.
   final List<Widget> children;
 
-  /// In the error color, else the warning color.
+  /// In the error color, else the warning color, unless in [color].
   final bool bad;
+
+  /// Its color, in place of the error or the warning color.
+  final Color? color;
+
+  /// Its icon, in place of the warning sign.
+  final IconData? icon;
 
   /// Read out as it shows, as something that just went wrong.
   final bool alert;
@@ -228,7 +236,7 @@ class Callout extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
-    final color = this.bad ? p.error : p.warning;
+    final color = this.color ?? (this.bad ? p.error : p.warning);
     final text = Fonts.fontUI.copyWith(
       color: p.foreground,
       fontSize: Fonts.size200,
@@ -255,7 +263,12 @@ class Callout extends StatelessWidget {
           children: [
             Padding(
               padding: const EdgeInsets.only(top: 1),
-              child: Icon(LxIcons.warning, size: 18, color: color, fill: 1),
+              child: Icon(
+                this.icon ?? LxIcons.warning,
+                size: 18,
+                color: color,
+                fill: 1,
+              ),
             ),
             const SizedBox(width: Space.s200),
             Expanded(

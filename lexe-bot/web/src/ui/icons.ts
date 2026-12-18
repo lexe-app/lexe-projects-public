@@ -9,6 +9,7 @@ export const PATHS = {
   alert:
     '<circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5"/><path d="M12 16.5v.01"/>',
   "arrow-down": '<path d="M12 5v14M6 13l6 6 6-6"/>',
+  "arrow-right": '<path d="M5 12h14M13 6l6 6-6 6"/>',
   bookmark: '<path d="M6.5 3.5h11v17L12 16.5l-5.5 4Z"/>',
   bot: '<rect x="4" y="8" width="16" height="12" rx="2.5"/><path d="M12 8V4.5M9 13v2M15 13v2"/>',
   branch:

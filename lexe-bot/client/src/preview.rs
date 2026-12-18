@@ -1,0 +1,344 @@
+//! What a call will do, as its tool said, laid out by the forms of its lines:
+//! the first says what the call acts on, its name and, after its last ` · `,
+//! a detail; a line `Note: sentence` is a note; a line `Label: value` is a
+//! field, and a change from one side to the other if its value holds one
+//! ` → `; any other line is plain text. A tool starts each line with its own
+//! words, and what a stranger wrote sits inside one, so that it can't move a
+//! split at the first `: ` or at the last ` · `. Once split, each part keeps
+//! a range of times on one line, as [`tied`] ties it.
+
+use crate::view::{PreviewRow, PreviewView};
+
+/// The most characters of a field's label.
+const MAX_LABEL_CHARS: usize = 20;
+/// The most words of a field's label.
+const MAX_LABEL_WORDS: usize = 3;
+
+/// `lines`, a call's preview as [`text::preview`] caps it, laid out by
+/// their forms. `None` if there are none.
+///
+/// [`text::preview`]: lexe_bot_core::text::preview
+pub(crate) fn read(lines: Vec<String>) -> Option<PreviewView> {
+    let mut lines = lines.into_iter();
+    let first = lines.next()?;
+    let (name, detail) = match first.rsplit_once(" · ") {
+        Some((name, detail)) => (tied(name), Some(tied(detail))),
+        None => (tied(&first), None),
+    };
+    let mut rows = Vec::new();
+    let mut notes = Vec::new();
+    for line in lines {
+        match line.split_once(": ") {
+            Some(("Note", note)) => notes.push(tied(note)),
+            Some((label, value)) if is_label(label) =>
+                rows.push(field(label, value)),
+            _ => rows.push(PreviewRow::Text { text: tied(&line) }),
+        }
+    }
+    Some(PreviewView {
+        name,
+        detail,
+        rows,
+        notes,
+    })
+}
+
+/// Whether `label` is a field's: one to three words of ASCII letters,
+/// starting with a capital, of at most 20 characters in all.
+fn is_label(label: &str) -> bool {
+    let is_word = |word: &str| {
+        !word.is_empty() && word.bytes().all(|b| b.is_ascii_alphabetic())
+    };
+    label.len() <= MAX_LABEL_CHARS
+        && label.starts_with(|c: char| c.is_ascii_uppercase())
+        && label.split(' ').count() <= MAX_LABEL_WORDS
+        && label.split(' ').all(is_word)
+}
+
+/// The field `label`, set to `value`: a change from the side before its
+/// ` → ` to the side after, if it holds one with text on both sides.
+fn field(label: &str, value: &str) -> PreviewRow {
+    let change = value.split_once(" → ").filter(|(from, to)| {
+        !from.is_empty() && !to.is_empty() && !to.contains(" → ")
+    });
+    let (from, to) = match change {
+        Some((from, to)) => (Some(tied(from)), tied(to)),
+        None => (None, tied(value)),
+    };
+    PreviewRow::Field {
+        label: tied(label),
+        from,
+        to,
+    }
+}
+
+/// `text` with the spaces that a line mustn't break at made no-break: on
+/// either side of an en dash that stands alone, and between a clock's time
+/// and its AM or PM, so that `3:00 – 3:30 PM` stays on one line. A line may
+/// break after a dash even before a no-break space, so a word joiner holds
+/// the dash to the space after it.
+fn tied(text: &str) -> String {
+    let mut tied = String::with_capacity(text.len());
+    let mut words = text.split(' ').peekable();
+    while let Some(word) = words.next() {
+        tied.push_str(word);
+        let Some(&next) = words.peek() else { break };
+        let clock = word.ends_with(|c: char| c.is_ascii_digit())
+            && ["AM", "PM"].into_iter().any(|half| {
+                next.strip_prefix(half).is_some_and(|rest| {
+                    !rest.starts_with(|c: char| c.is_alphanumeric())
+                })
+            });
+        let tie = match word {
+            "–" => "\u{2060}\u{a0}",
+            _ if next == "–" || clock => "\u{a0}",
+            _ => " ",
+        };
+        tied.push_str(tie);
+    }
+    tied
+}
+
+#[cfg(test)]
+mod test {
+    use lexe_bot_core::text;
+
+    use super::*;
+
+    /// What a client shows of a preview of `text`, capped as a client caps
+    /// it.
+    fn shown(text: &str) -> Option<PreviewView> {
+        read(text::preview(text))
+    }
+
+    /// `text` as the reader writes it, where each `~` stands for a tie, as
+    /// in TeX: a no-break space, joined to a dash before it. The helpers
+    /// below take their texts so.
+    fn nb(text: &str) -> String {
+        text.replace("–~", "–\u{2060}~").replace('~', "\u{a0}")
+    }
+
+    /// A preview of `name`, `detail`, `rows` and `notes`.
+    fn view(
+        name: &str,
+        detail: Option<&str>,
+        rows: Vec<PreviewRow>,
+        notes: &[&str],
+    ) -> PreviewView {
+        PreviewView {
+            name: nb(name),
+            detail: detail.map(nb),
+            rows,
+            notes: notes.iter().copied().map(nb).collect(),
+        }
+    }
+
+    /// The field `label`, changed from `from` to `to`.
+    fn changed(label: &str, from: &str, to: &str) -> PreviewRow {
+        PreviewRow::Field {
+            label: label.to_owned(),
+            from: Some(nb(from)),
+            to: nb(to),
+        }
+    }
+
+    /// The field `label`, set to `to`.
+    fn set(label: &str, to: &str) -> PreviewRow {
+        PreviewRow::Field {
+            label: label.to_owned(),
+            from: None,
+            to: nb(to),
+        }
+    }
+
+    /// The plain line `text`.
+    fn plain(text: &str) -> PreviewRow {
+        PreviewRow::Text { text: nb(text) }
+    }
+
+    /// A home's change of everything: the event's name and when it is, the
+    /// note of whom it emails, and a row for each thing, in order.
+    #[test]
+    fn a_change_is_laid_out() {
+        let everything = "“Weekly sync” · a repeating event, first on \
+                          Fri, Dec 18, 2026, 3:00 PM\n\
+                          Note: Emails the 8 guests: bo@example.com, \
+                          cy@example.com, dee@example.com and 5 more\n\
+                          Title: “Weekly sync” → “Team sync”\n\
+                          Time: Fri, Dec 18, 2026, 3:00 – 4:00 PM → \
+                          5:00 – 6:00 PM\n\
+                          Changes how the event repeats\n\
+                          Place: none → Room 4\n\
+                          New description\n\
+                          Invites: fay@example.com, gil@example.com, \
+                          hal@example.com and 1 more\n\
+                          Uninvites: bo@example.com\n\
+                          Answers: accepted";
+        let laid_out = view(
+            "“Weekly sync”",
+            Some("a repeating event, first on Fri, Dec 18, 2026, 3:00~PM"),
+            vec![
+                changed("Title", "“Weekly sync”", "“Team sync”"),
+                changed(
+                    "Time",
+                    "Fri, Dec 18, 2026, 3:00~–~4:00~PM",
+                    "5:00~–~6:00~PM",
+                ),
+                plain("Changes how the event repeats"),
+                changed("Place", "none", "Room 4"),
+                plain("New description"),
+                set(
+                    "Invites",
+                    "fay@example.com, gil@example.com, hal@example.com and \
+                     1 more",
+                ),
+                set("Uninvites", "bo@example.com"),
+                set("Answers", "accepted"),
+            ],
+            &["Emails the 8 guests: bo@example.com, cy@example.com, \
+               dee@example.com and 5 more"],
+        );
+        assert_eq!(shown(everything), Some(laid_out));
+    }
+
+    /// A delete, and a change that emails nobody, whose last line says so,
+    /// plainly.
+    #[test]
+    fn a_delete_is_laid_out() {
+        let deletes = "“Standup” · Fri, Dec 18, 2026, 3:00 PM (an occurrence \
+                       of a repeating event)\n\
+                       Note: Emails the guest, bo@example.com\n\
+                       Deletes this occurrence";
+        let laid_out = view(
+            "“Standup”",
+            Some(
+                "Fri, Dec 18, 2026, 3:00~PM (an occurrence of a repeating \
+                 event)",
+            ),
+            vec![plain("Deletes this occurrence")],
+            &["Emails the guest, bo@example.com"],
+        );
+        assert_eq!(shown(deletes), Some(laid_out));
+
+        let quiet = "An untitled event · Fri, Dec 18, 2026 (all day)\n\
+                     Answers: declined\n\
+                     Doesn't email your answer to the organizer";
+        let laid_out = view(
+            "An untitled event",
+            Some("Fri, Dec 18, 2026 (all day)"),
+            vec![
+                set("Answers", "declined"),
+                plain("Doesn't email your answer to the organizer"),
+            ],
+            &[],
+        );
+        assert_eq!(shown(quiet), Some(laid_out));
+    }
+
+    /// An older home's sentences: its first line a name with no detail, and
+    /// the rest plain, but for those of a field's form.
+    #[test]
+    fn an_older_homes_preview_is_laid_out() {
+        let moves = "“cool event with cool people”, Fri, Dec 18, 2026, \
+                     12:30 PM\n\
+                     Moves the event to Fri, Dec 18, 2026, 1:30 – 2:30 PM\n\
+                     Emails the guest, bo@example.com";
+        let laid_out = view(
+            "“cool event with cool people”, Fri, Dec 18, 2026, 12:30~PM",
+            None,
+            vec![
+                plain("Moves the event to Fri, Dec 18, 2026, 1:30~–~2:30~PM"),
+                plain("Emails the guest, bo@example.com"),
+            ],
+            &[],
+        );
+        assert_eq!(shown(moves), Some(laid_out));
+
+        let older = "“Sync”, Fri, Dec 18, 2026, 3:00 PM\n\
+                     Renames the event to “Lunch”; New place: Room 4\n\
+                     New place: Room 4\n\
+                     Emails the 3 guests: a@example.com, b@example.com, \
+                     c@example.com";
+        let laid_out = view(
+            "“Sync”, Fri, Dec 18, 2026, 3:00~PM",
+            None,
+            vec![
+                plain("Renames the event to “Lunch”; New place: Room 4"),
+                set("New place", "Room 4"),
+                plain(
+                    "Emails the 3 guests: a@example.com, b@example.com, \
+                     c@example.com",
+                ),
+            ],
+            &[],
+        );
+        assert_eq!(shown(older), Some(laid_out));
+    }
+
+    /// A label is one to three words of letters, from a capital, of 20
+    /// characters at most; a change has one ` → `, with text on both sides;
+    /// a name is what comes before the first line's last ` · `.
+    #[test]
+    fn forms_are_read_strictly() {
+        let lines = "“Tea · cake” · Fri, Dec 18, 2026\n\
+                     Place: Hall → Room 4 → Room 5\n\
+                     Place: none →\n\
+                     Moved from: Room 4\n\
+                     Where it moves to: Room 5\n\
+                     Placeholder elsewhere: Room 5\n\
+                     place: Room 5\n\
+                     Room 4: Room 5";
+        let laid_out = view(
+            "“Tea · cake”",
+            Some("Fri, Dec 18, 2026"),
+            vec![
+                set("Place", "Hall → Room 4 → Room 5"),
+                set("Place", "none →"),
+                set("Moved from", "Room 4"),
+                plain("Where it moves to: Room 5"),
+                plain("Placeholder elsewhere: Room 5"),
+                plain("place: Room 5"),
+                plain("Room 4: Room 5"),
+            ],
+            &[],
+        );
+        assert_eq!(shown(lines), Some(laid_out));
+    }
+
+    /// A range of times keeps to one line, across days or all day, its dash
+    /// joined to the space after it, as does a time and its AM or PM; other
+    /// spaces stay.
+    #[test]
+    fn times_are_tied() {
+        let cases = [
+            (
+                "Fri, Dec 18, 2026, 3:00 – 4:00 PM",
+                "Fri, Dec 18, 2026, 3:00~–~4:00~PM",
+            ),
+            (
+                "Fri, Dec 18, 2026, 11:30 PM – Sat, Dec 19, 2026, 1:00 AM",
+                "Fri, Dec 18, 2026, 11:30~PM~–~Sat, Dec 19, 2026, 1:00~AM",
+            ),
+            (
+                "Fri, Dec 18, 2026 – Sat, Dec 19, 2026 (all day)",
+                "Fri, Dec 18, 2026~–~Sat, Dec 19, 2026 (all day)",
+            ),
+            ("Moves it to Room 4", "Moves it to Room 4"),
+            ("Invites 2 AMAs, 3:00–4:00", "Invites 2 AMAs, 3:00–4:00"),
+        ];
+        for (text, said) in cases {
+            assert_eq!(tied(text), nb(said), "{text}");
+        }
+        let range = "3:00\u{a0}–\u{2060}\u{a0}4:00\u{a0}PM";
+        assert_eq!(tied("3:00 – 4:00 PM"), range);
+    }
+
+    /// A preview of one line is a name alone; one of none, nothing.
+    #[test]
+    fn a_short_preview_is_laid_out() {
+        let name = view("Deletes it", None, Vec::new(), &[]);
+        assert_eq!(shown("Deletes it"), Some(name));
+        assert_eq!(shown(" \n\u{7}\n"), None);
+        assert_eq!(read(Vec::new()), None);
+    }
+}

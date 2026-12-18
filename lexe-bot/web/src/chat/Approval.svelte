@@ -8,7 +8,7 @@ import { titleText } from "./tool";
 
 /**
  * The agent asks to run a tool: what the call will do, as its tool says,
- * and its input; Allow or Deny, then the answer.
+ * laid out as a small record, and its input; Allow or Deny, then the answer.
  */
 let {
   chat,
@@ -19,6 +19,11 @@ let {
 } = $props();
 
 const state = $derived(content.state);
+/**
+ * What the call will do, while the card asks. Its first line names what the
+ * call acts on, in place of the question's detail.
+ */
+const preview = $derived(state.kind === "answered" ? null : content.preview);
 
 function answer(allow: boolean) {
   dispatch({ kind: "approve", chat, call: content.call, allow });
@@ -43,16 +48,54 @@ function answer(allow: boolean) {
         Allow:
       {/if}
       {content.title.action}
-      {#if content.title.detail}
+      {#if content.title.detail && !preview}
         <span class="detail">{content.title.detail}</span>
       {/if}
     </h3>
   </header>
   {#if state.kind !== "answered"}
     {#if content.why}<p class="why">{content.why}</p>{/if}
-    {#if content.preview.length > 0}
+    {#if preview}
       <div class="preview">
-        {#each content.preview as line}<p>{line}</p>{/each}
+        <div class="summary">
+          <p class="name">{preview.name}</p>
+          {#if preview.detail}<p class="when">{preview.detail}</p>{/if}
+        </div>
+        {#if preview.rows.length > 0}
+          <div class="rows">
+            {#each preview.rows as row}
+              {#if row.kind === "text"}
+                <p class="text">{row.text}</p>
+              {:else}
+                <p class="entry">
+                  <span class="label"
+                    >{row.label}<span class="sr-only">:</span></span
+                  >
+                  {#if row.from === null}
+                    <span class="to">{row.to}</span>
+                  {:else}
+                    <span class="change">
+                      <span class="from"
+                        ><span class="sr-only">{"from "}</span>{row.from}</span
+                      >
+                      <span class="to">
+                        <span class="arrow"
+                          ><Icon name="arrow-right" size={14} /></span
+                        ><span class="sr-only">{"to "}</span>{row.to}
+                      </span>
+                    </span>
+                  {/if}
+                </p>
+              {/if}
+            {/each}
+          </div>
+        {/if}
+        {#each preview.notes as note}
+          <p class="callout notice" role="note">
+            <Icon name="mail" size={16} />
+            {note}
+          </p>
+        {/each}
       </div>
     {/if}
     <div class="input"><ToolInput input={content.input} /></div>
@@ -130,14 +173,81 @@ function answer(allow: boolean) {
     color: var(--text-2);
   }
 
-  /* What the call will do reads as part of the question, with a gap
-   * between its lines so that a wrapped row doesn't read as a line. */
+  /* What the call will do, as a small record: what it acts on, then a row
+   * for each thing it does, then each note. */
   .preview {
     display: flex;
     flex-direction: column;
-    gap: var(--space-1);
+    gap: var(--space-3);
     color: var(--text-strong);
     overflow-wrap: anywhere;
+  }
+
+  /* The record is a section of its own, not more of why. */
+  .why + .preview {
+    margin-top: 0;
+  }
+
+  .name {
+    font-size: var(--fs-base);
+    font-weight: var(--fw-strong);
+    line-height: 1.4;
+  }
+
+  .when {
+    color: var(--text-muted);
+  }
+
+  /* Labels in a column of their own, as a tool's input shows its
+   * arguments, up to a share of the width past which a label wraps; a gap
+   * between rows so that a wrapped row doesn't read as two. */
+  .rows {
+    display: grid;
+    grid-template-columns: fit-content(40%) minmax(0, 1fr);
+    gap: var(--space-2) var(--space-4);
+  }
+
+  .entry {
+    display: grid;
+    grid-column: 1 / -1;
+    grid-template-columns: subgrid;
+  }
+
+  .text {
+    grid-column: 1 / -1;
+  }
+
+  .label {
+    color: var(--text-muted);
+    font-weight: var(--fw-label);
+  }
+
+  /* A change: what it was, quieter, then an arrow and what it becomes.
+   * Where both don't fit on a line, the second goes under. */
+  .change {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 var(--space-2);
+    min-width: 0;
+  }
+
+  .from {
+    color: var(--text-muted);
+  }
+
+  .change .to {
+    display: flex;
+    gap: var(--space-1);
+    min-width: 0;
+    font-weight: var(--fw-label);
+  }
+
+  .arrow {
+    display: flex;
+    flex: none;
+    align-items: center;
+    height: 1lh;
+    color: var(--text-muted);
   }
 
   .input {

@@ -12,14 +12,17 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         Block,
         BlocksUpdate,
         ChatSummary,
+        FieldPreviewRow,
         OpenChatIntent,
+        PreviewView,
         RunView,
+        TextPreviewRow,
         ToolStatus,
         ToolTitle;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/store.dart' show ClientStore;
-import 'package:lexe_bot/style.dart' show Fonts, LxTheme;
+import 'package:lexe_bot/style.dart' show Fonts, LxIcons, LxTheme, Space;
 import 'package:lexe_bot/widget/blocks.dart'
     show ApprovalCard, BlockActions, ToolCallCard;
 
@@ -35,22 +38,47 @@ const String unsandboxed =
 
 const String command = "curl -o invoice.pdf https://acme.example";
 
-/// What a move of an event will do, as its tool says.
-const List<String> moves = [
-  "“Project sync”, Fri, Dec 18, 2026, 3:00 PM",
-  "Moves the event to Mon, Dec 21, 2026, 3:00 – 3:30 PM; Invites "
-      "dee@example.com",
-  "Emails the 3 guests: amy@example.com, bo@example.com, dee@example.com",
-];
+const String oldTime = "Fri, Dec 18, 2026, 3:00 – 3:30 PM";
+const String newTime = "Mon, Dec 21, 2026, 3:00 – 3:30 PM";
+const String note =
+    "Emails the 3 guests: amy@example.com, bo@example.com, dee@example.com";
+
+/// What a move of an event will do, as its tool says, laid out.
+const PreviewView moves = PreviewView(
+  name: "“Project sync”",
+  detail: "Fri, Dec 18, 2026, 3:00 PM",
+  rows: [
+    FieldPreviewRow(label: "Time", from: oldTime, to: newTime),
+    FieldPreviewRow(label: "Place", from: "none", to: "Room 4"),
+    FieldPreviewRow(label: "Invites", to: "dee@example.com"),
+    TextPreviewRow(text: "Changes how the event repeats"),
+  ],
+  notes: [note],
+);
+
+/// What an older home says of a move, in sentences: a name and plain rows.
+const PreviewView moved = PreviewView(
+  name: "“cool event with cool people”, Fri, Dec 18, 2026, 12:30 PM",
+  rows: [
+    TextPreviewRow(
+      text: "Moves the event to Fri, Dec 18, 2026, 1:30 – 2:30 PM",
+    ),
+    TextPreviewRow(text: "Emails the guest, bo@example.com"),
+  ],
+  notes: [],
+);
 
 /// The card of an approval of `shell` in `state`, with `why`, saying what the
-/// call will do in the lines of `preview`.
+/// call will do as `preview` lays it out, `width` wide.
 Future<void> pumpCard(
   WidgetTester tester, {
   String? why,
-  List<String> preview = const [],
+  PreviewView? preview,
   ApprovalState state = const AskedApprovalState(signed: false),
+  double width = 800,
 }) async {
+  tester.view.physicalSize = Size(width, 900) * tester.view.devicePixelRatio;
+  addTearDown(tester.view.resetPhysicalSize);
   final t = TestStore()..signIn();
   await tester.pumpWidget(
     MaterialApp(
@@ -93,12 +121,6 @@ Future<void> pumpCard(
 /// The card's lines of text.
 Finder texts() =>
     find.descendant(of: find.byType(ApprovalCard), matching: find.byType(Text));
-
-/// The card's paddings.
-Finder paddings() => find.descendant(
-  of: find.byType(ApprovalCard),
-  matching: find.byType(Padding),
-);
 
 /// The approval that `store`'s open chat asks, if any.
 ApprovalBlockContent? asked(ClientStore store) => [
@@ -149,6 +171,14 @@ void main() {
     expect(find.textContaining("shell"), findsNothing);
   });
 
+  testWidgets("leaves out its call's detail where a preview says more", (
+    tester,
+  ) async {
+    await pumpCard(tester, preview: moves);
+    expect(find.text("Allow: Running", findRichText: true), findsOne);
+    expect(find.textContaining(command, findRichText: true), findsNothing);
+  });
+
   testWidgets("says nothing more where the client gives no why", (
     tester,
   ) async {
@@ -159,7 +189,7 @@ void main() {
     expect(find.text(unsandboxed), findsNothing);
   });
 
-  testWidgets("says what the call will do, a line each, under why", (
+  testWidgets("lays out what the call will do under why, in order", (
     tester,
   ) async {
     for (final state in const [
@@ -167,56 +197,221 @@ void main() {
       AnsweringApprovalState(allow: true),
     ]) {
       await pumpCard(tester, why: unsandboxed, preview: moves, state: state);
-      var above = tester.getBottomLeft(find.text(unsandboxed)).dy;
-      for (final line in moves) {
-        final shown = find.text(line);
-        expect(shown, findsOne);
-        expect(tester.getTopLeft(shown).dy, greaterThanOrEqualTo(above));
-        above = tester.getBottomLeft(shown).dy;
+      // What it acts on, each row, then the note, above the details.
+      final shown = [
+        unsandboxed,
+        "“Project sync”",
+        "Fri, Dec 18, 2026, 3:00 PM",
+        "Time",
+        "Place",
+        "Invites",
+        "Changes how the event repeats",
+        note,
+        "Details",
+      ];
+      for (var i = 1; i < shown.length; i++) {
+        final above = tester.getBottomLeft(find.text(shown[i - 1])).dy;
+        expect(
+          tester.getTopLeft(find.text(shown[i])).dy,
+          greaterThanOrEqualTo(above),
+        );
       }
-      expect(above, lessThan(tester.getTopLeft(find.text("Details")).dy));
     }
 
-    // Past the icon, as the question is, in the card's text style.
+    // The name past the icon, as the question is, and stronger than the
+    // rows; when it is, quieter.
     final question = find.textContaining("Allow:");
-    final first = find.text(moves.first);
-    expect(tester.getTopLeft(first).dx, tester.getTopLeft(question).dx);
-    final why = tester.widget<Text>(find.text(unsandboxed));
-    expect(tester.widget<Text>(first).style!.fontSize, why.style!.fontSize);
+    final name = find.text(moves.name);
+    expect(tester.getTopLeft(name).dx, tester.getTopLeft(question).dx);
+    final named = tester.widget<Text>(name).style!;
+    final row = tester.widget<Text>(find.text("Room 4")).style!;
+    expect(named.fontSize, greaterThan(row.fontSize!));
+    expect(named.fontVariations, [Fonts.weightSemiBold]);
+    final when = tester.widget<Text>(find.text(moves.detail!)).style!;
+    expect(when.color, isNot(row.color));
+  });
 
-    // A long line wraps, and none is cut.
-    final long = find.text(moves[1]);
-    expect(
-      tester.getSize(long).height,
-      greaterThan(tester.getSize(first).height),
-    );
-    expect(tester.widget<Text>(long).maxLines, isNull);
-
-    // A line starts more than a row's height under the last row of the line
-    // above it, and a wrapped row exactly a row's height under its own: so a
-    // wrapped row doesn't read as a line. The first line is one row.
-    final row = tester.getSize(first).height;
-    for (var i = 1; i < moves.length; i++) {
-      final lastRow = tester.getBottomLeft(find.text(moves[i - 1])).dy - row;
-      final top = tester.getTopLeft(find.text(moves[i])).dy;
-      expect(top - lastRow, greaterThan(row));
+  testWidgets("lines up its labels, and a plain row across both columns", (
+    tester,
+  ) async {
+    await pumpCard(tester, preview: moves);
+    final labels = ["Time", "Place", "Invites"].map(find.text);
+    final values = [oldTime, "none", "dee@example.com"].map(find.text);
+    final labelX = labels.map((label) => tester.getTopLeft(label).dx).toSet();
+    final valueX = values.map((value) => tester.getTopLeft(value).dx).toSet();
+    expect(labelX, hasLength(1));
+    expect(valueX, hasLength(1));
+    // Each label on a line of its own, as tall as its value's.
+    final line = tester.getSize(find.text("dee@example.com")).height;
+    for (final label in labels) {
+      expect(tester.getSize(label).height, line);
     }
+    expect(
+      valueX.single,
+      greaterThan(tester.getTopRight(find.text("Invites")).dx),
+    );
+    final plain = find.text("Changes how the event repeats");
+    expect(tester.getTopLeft(plain).dx, labelX.single);
+  });
+
+  testWidgets("shows a change from one side, by an arrow, to the other", (
+    tester,
+  ) async {
+    for (final width in [800.0, 390.0]) {
+      await pumpCard(tester, preview: moves, width: width);
+      expect(tester.takeException(), isNull);
+      final arrows = find.byIcon(LxIcons.arrowRight);
+      expect(arrows, findsExactly(2));
+      expect(find.text("→", findRichText: true), findsNothing);
+
+      // Sides that fit share a line, the arrow between them.
+      final (none, room) = (find.text("none"), find.text("Room 4"));
+      final short = tester.getCenter(arrows.last);
+      expect(short.dx, greaterThan(tester.getTopRight(none).dx));
+      expect(short.dx, lessThan(tester.getTopLeft(room).dx));
+      expect(tester.getTopLeft(room).dy, tester.getTopLeft(none).dy);
+
+      // Sides that don't stack: the first, then the arrow and the second,
+      // none cut.
+      final long = tester.getCenter(arrows.first);
+      expect(
+        tester.getTopLeft(find.text(newTime)).dy,
+        greaterThan(tester.getBottomLeft(find.text(oldTime)).dy - 1),
+      );
+      expect(long.dx, lessThan(tester.getTopLeft(find.text(newTime)).dx));
+      expect(long.dy, lessThan(tester.getBottomLeft(find.text(newTime)).dy));
+      for (final side in [oldTime, newTime]) {
+        expect(tester.widget<Text>(find.text(side)).maxLines, isNull);
+      }
+
+      // The second side stronger than the first.
+      final first = tester.widget<Text>(find.text(oldTime)).style!;
+      final second = tester.widget<Text>(find.text(newTime)).style!;
+      expect(second.fontVariations, [Fonts.weightMedium]);
+      expect(first.color, isNot(second.color));
+    }
+
+    // Read out as one: a change from one side to the other, else a label
+    // and what it is set to.
+    final semantics = tester.ensureSemantics();
+    expect(find.bySemanticsLabel("Time: from $oldTime to $newTime"), findsOne);
+    expect(find.bySemanticsLabel("Invites: dee@example.com"), findsOne);
+    semantics.dispose();
+  });
+
+  testWidgets("keeps a long side, or a long label, within the card", (
+    tester,
+  ) async {
+    const long = PreviewView(
+      name: "“Project sync”",
+      rows: [
+        FieldPreviewRow(
+          label: "Placeholder label ab",
+          from: "none",
+          to: "https://meet.example.com/abcdefghijklmnopqrstuvwxyz0123456789",
+        ),
+      ],
+      notes: [],
+    );
+    await pumpCard(tester, preview: long, width: 390);
+    expect(tester.takeException(), isNull);
+
+    // At twice the text's size, the label wraps within its share.
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    await pumpCard(tester, preview: long, width: 390);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets("shows each note apart, after the rows, with an icon", (
+    tester,
+  ) async {
+    for (final width in [800.0, 390.0]) {
+      await pumpCard(tester, preview: moves, width: width);
+      final shown = find.text(note);
+      final mail = find.byIcon(LxIcons.mail);
+      expect(shown, findsOne);
+      expect(mail, findsOne);
+      expect(
+        tester.getTopLeft(mail).dy,
+        greaterThanOrEqualTo(
+          tester.getBottomLeft(find.text("Changes how the event repeats")).dy,
+        ),
+      );
+      expect(
+        tester.getTopRight(mail).dx,
+        lessThan(tester.getTopLeft(shown).dx),
+      );
+      expect(tester.widget<Text>(shown).maxLines, isNull);
+    }
+  });
+
+  testWidgets("shows an older home's sentences, its first line strong", (
+    tester,
+  ) async {
+    for (final width in [800.0, 390.0]) {
+      await pumpCard(tester, why: unsandboxed, preview: moved, width: width);
+      expect(tester.takeException(), isNull);
+      final name = find.text(moved.name);
+      final [first, second] = [
+        for (final row in moved.rows) find.text((row as TextPreviewRow).text),
+      ];
+      // A long line wraps, none is cut, and a gap parts the rows, so that a
+      // wrapped row doesn't read as two.
+      final named = tester.widget<Text>(name).style!;
+      final line = named.fontSize! * named.height!;
+      expect(tester.getSize(name).height, greaterThan(line * 1.5));
+      expect(tester.widget<Text>(name).maxLines, isNull);
+      for (final (above, below) in [(name, first), (first, second)]) {
+        final gap =
+            tester.getTopLeft(below).dy - tester.getBottomLeft(above).dy;
+        expect(gap, greaterThanOrEqualTo(Space.s200));
+      }
+      expect(tester.getTopLeft(first).dx, tester.getTopLeft(name).dx);
+      expect(find.byIcon(LxIcons.arrowRight), findsNothing);
+      expect(find.byIcon(LxIcons.mail), findsNothing);
+    }
+  });
+
+  testWidgets("shows a name alone, where its tool says no more", (
+    tester,
+  ) async {
+    const alone = PreviewView(name: "Deletes it", rows: [], notes: []);
+    await pumpCard(tester, why: unsandboxed, preview: alone);
+    final name = find.text("Deletes it");
+    expect(name, findsOne);
+    expect(
+      tester.getTopLeft(name).dy,
+      greaterThan(tester.getBottomLeft(find.text(unsandboxed)).dy),
+    );
+    expect(
+      tester.getBottomLeft(name).dy,
+      lessThan(tester.getTopLeft(find.text("Details")).dy),
+    );
   });
 
   testWidgets("says nothing more where its tool says nothing more", (
     tester,
   ) async {
-    await pumpCard(tester, why: unsandboxed, preview: moves);
-    final withLines = texts().evaluate().length;
-    final withPadding = paddings().evaluate().length;
     await pumpCard(tester, why: unsandboxed);
-    expect(texts(), findsExactly(withLines - moves.length));
-    expect(paddings(), findsExactly(withPadding - 1));
+    // No name, label or note, and the details right under why.
+    for (final word in [moves.name, "Time", "Invites", note]) {
+      expect(find.text(word), findsNothing);
+    }
+    final gap =
+        tester.getTopLeft(find.text("Details")).dy -
+        tester.getBottomLeft(find.text(unsandboxed)).dy;
+    expect(gap, lessThan(Space.s400));
   });
 
   testWidgets("shows each line as the text it is", (tester) async {
     const said = ["<b>Sync</b> &amp;", "[Sync](https://evil.example) *now*"];
-    await pumpCard(tester, preview: said);
+    final preview = PreviewView(
+      name: said[0],
+      rows: [TextPreviewRow(text: said[1])],
+      notes: [],
+    );
+    await pumpCard(tester, preview: preview);
     for (final line in said) {
       expect(find.text(line), findsOne);
     }
@@ -250,7 +445,7 @@ void main() {
     );
     expect(find.byType(ApprovalCard), findsOne);
     expect(find.byType(ToolCallCard), findsNothing);
-    expect(find.text(moves.first), findsOne);
+    expect(find.text(moves.name), findsOne);
 
     t.apply(
       const BlocksUpdate(
@@ -274,7 +469,7 @@ void main() {
     await tester.pump();
     expect(find.byType(ApprovalCard), findsNothing);
     expect(find.byType(ToolCallCard), findsOne);
-    expect(find.text(moves.first), findsNothing);
+    expect(find.text(moves.name), findsNothing);
   });
 
   test("on the fake, a call outside the sandbox says so", () async {
@@ -290,13 +485,20 @@ void main() {
     await openChat(store, "Project sync");
     await until(() => asked(store) != null);
     expect(asked(store)!.name, "update_event");
-    expect(asked(store)!.preview, [
-      "“Project sync” · Fri, Dec 18, 2026, 3:00 PM",
-      "Note: Emails the 3 guests: amy@example.com, bo@example.com, "
-          "dee@example.com",
-      "Time: Fri, Dec 18, 2026, 3:00 – 3:30 PM → Mon, Dec 21, 2026, "
-          "3:00 – 3:30 PM",
-      "Invites: dee@example.com",
-    ]);
+    // Its times tied, so that a range keeps to one line.
+    const shown = PreviewView(
+      name: "“Project sync”",
+      detail: "Fri, Dec 18, 2026, 3:00\u00a0PM",
+      rows: [
+        FieldPreviewRow(
+          label: "Time",
+          from: "Fri, Dec 18, 2026, 3:00\u00a0–\u2060\u00a03:30\u00a0PM",
+          to: "Mon, Dec 21, 2026, 3:00\u00a0–\u2060\u00a03:30\u00a0PM",
+        ),
+        FieldPreviewRow(label: "Invites", to: "dee@example.com"),
+      ],
+      notes: [note],
+    );
+    expect(asked(store)!.preview, shown);
   });
 }

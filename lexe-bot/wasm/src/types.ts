@@ -293,11 +293,10 @@ title: ToolTitle,
 input: string, 
 /**
  * What the call will do, in plain words for the user, as its tool
- * said when the call was planned: a few lines of plain text, as
- * [`text::preview`] makes them. Empty if the tool said nothing
- * more than the input.
+ * said when the call was planned, capped as [`text::preview`] caps
+ * it. `None` if the tool said nothing more than the input.
  */
-preview: Array<string>, state: ApprovalState, 
+preview: PreviewView | null, state: ApprovalState, 
 /**
  * Why it asks, in words for the user, when neither the mode nor
  * the tool has it ask.
@@ -2015,6 +2014,35 @@ allowance: AllowanceView | null, standing: PlanStanding, };
  * Stripe's page for the card and the renewal, tagged by its `kind`.
  */
 export type PortalView = { "kind": "starting" } | { "kind": "ready", url: string, } | { "kind": "failed", error: ErrorView, };
+
+/**
+ * A line of what a call does, tagged by its `kind`.
+ */
+export type PreviewRow = { "kind": "field", label: string, from: string | null, to: string, } | { "kind": "text", text: string, };
+
+/**
+ * What a call will do, as its tool said when the call was planned,
+ * laid out by the forms of its lines.
+ */
+export type PreviewView = { 
+/**
+ * What the call acts on, from the first line: an event's title.
+ */
+name: string, 
+/**
+ * The rest of the first line, after its last ` · `: when the
+ * event is.
+ */
+detail: string | null, 
+/**
+ * What the call does, a line each, in the tool's order.
+ */
+rows: Array<PreviewRow>, 
+/**
+ * What the user should know before answering, as whom the call
+ * emails.
+ */
+notes: Array<string>, };
 
 /**
  * A price in credits, in a table's two units.

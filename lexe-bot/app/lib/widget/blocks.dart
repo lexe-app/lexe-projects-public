@@ -2,6 +2,7 @@
 
 import 'dart:async' show unawaited;
 import 'dart:convert' show JsonEncoder, jsonDecode;
+import 'dart:math' show max, min;
 
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart' as rs;
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
@@ -23,6 +24,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         DeclinedOfferState,
         EffectBlockContent,
         FailedTurnOutcome,
+        FieldPreviewRow,
         FileOutputPart,
         FolderRequestBlockContent,
         Grant,
@@ -38,6 +40,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         OrderBlockContent,
         PendingSendBlockContent,
         PicturesBlockContent,
+        PreviewView,
         ProductsBlockContent,
         QuestionBlockContent,
         QuestionState,
@@ -48,6 +51,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         StoppedTurnOutcome,
         SummaryBlockContent,
         TextOutputPart,
+        TextPreviewRow,
         ToolCallBlockContent,
         ToolStatus,
         ToolTitle,
@@ -99,6 +103,7 @@ import 'package:lexe_bot/widget/connections.dart'
 import 'package:lexe_bot/widget/markdown.dart'
     show Markdown, PacedMarkdown, markdownText, openLink;
 import 'package:lexe_bot/widget/message_cap.dart' show OverCapPaste, maxMessage;
+import 'package:lexe_bot/widget/payment.dart' show Callout;
 import 'package:lexe_bot/widget/pictures.dart' show LoadPicture, PicturesCard;
 
 /// What a message waiting to be sent shows under it: what it waits for, and
@@ -2695,7 +2700,10 @@ class ApprovalCard extends StatelessWidget {
     final p = LxPalette.of(context);
     final state = this.approval.state;
     final asked = state is AskedApprovalState;
-    final detail = this.approval.title.detail;
+    // What the call acts on, unless its preview says so under the question.
+    final detail = this.approval.preview == null
+        ? this.approval.title.detail
+        : null;
 
     final footer = switch (state) {
       AskedApprovalState() => Row(
@@ -2783,27 +2791,15 @@ class ApprovalCard extends StatelessWidget {
                 ),
               ),
             ),
-          // What the call will do, as its tool says, a line each, as part of
-          // the question, with a gap between its lines so that a wrapped row
-          // doesn't read as a line.
-          if (this.approval.preview.isNotEmpty)
+          // What the call will do, as its tool says, laid out: a section
+          // of its own after why, else under the question.
+          if (this.approval.preview case final preview?)
             Padding(
-              padding: const EdgeInsets.only(top: Space.s100, left: 26),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                spacing: Space.s100,
-                children: [
-                  for (final line in this.approval.preview)
-                    Text(
-                      line,
-                      style: Fonts.fontUI.copyWith(
-                        color: p.foreground,
-                        fontSize: Fonts.size200,
-                        height: 1.4,
-                      ),
-                    ),
-                ],
+              padding: EdgeInsets.only(
+                top: this.approval.why != null ? Space.s300 : Space.s100,
+                left: 26,
               ),
+              child: _Preview(preview: preview),
             ),
           const SizedBox(height: Space.s200),
           _Disclosure(
@@ -2829,6 +2825,148 @@ class ApprovalCard extends StatelessWidget {
           footer,
         ],
       ),
+    );
+  }
+}
+
+/// What a call will do, as its tool said, as a small record: what it acts
+/// on, strong, and when, quieter; a row for each thing it does, its label in
+/// a column of its own and a change shown from one side to the other; and
+/// each note, apart, in lavender, which stands apart from the card's amber.
+class _Preview extends StatelessWidget {
+  const _Preview({required this.preview});
+
+  final PreviewView preview;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    final body = Fonts.fontUI.copyWith(
+      color: p.foreground,
+      fontSize: Fonts.size200,
+      height: 1.4,
+    );
+    final quiet = body.copyWith(color: p.fgSecondary);
+    final strong = body.copyWith(fontVariations: [Fonts.weightMedium]);
+    final labelStyle = quiet.copyWith(fontVariations: [Fonts.weightMedium]);
+
+    // The labels' column is as wide as the widest, so that they line up.
+    final scaler = MediaQuery.textScalerOf(context);
+    final measured = DefaultTextStyle.of(context).style.merge(labelStyle);
+    double labelWidth(String label) {
+      final painter = TextPainter(
+        text: TextSpan(text: label, style: measured),
+        textDirection: TextDirection.ltr,
+        textScaler: scaler,
+      )..layout();
+      try {
+        return painter.width;
+      } finally {
+        painter.dispose();
+      }
+    }
+
+    final rows = this.preview.rows;
+    final widest = [
+      for (final row in rows)
+        if (row case FieldPreviewRow(:final label)) labelWidth(label),
+    ].fold(0.0, max).ceilToDouble();
+    // An icon's box as tall as a line, so that it sits on the first.
+    final line = scaler.scale(body.fontSize!) * body.height!;
+
+    // A field, its label `labels` wide, read out as one.
+    Widget field(String label, String? from, String to, double labels) {
+      final value = switch (from) {
+        null => Text(to, style: body),
+        // Each side keeps its line if both fit, else the second goes under.
+        final String from => Wrap(
+          spacing: Space.s200,
+          children: [
+            Text(from, style: quiet),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                SizedBox(
+                  width: 14,
+                  height: line,
+                  child: Icon(
+                    LxIcons.arrowRight,
+                    size: 14,
+                    color: p.fgSecondary,
+                  ),
+                ),
+                const SizedBox(width: Space.s100),
+                Flexible(child: Text(to, style: strong)),
+              ],
+            ),
+          ],
+        ),
+      };
+      return Semantics(
+        container: true,
+        excludeSemantics: true,
+        label: from == null ? "$label: $to" : "$label: from $from to $to",
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            SizedBox(
+              width: labels,
+              child: Text(label, style: labelStyle),
+            ),
+            const SizedBox(width: Space.s400),
+            Expanded(child: value),
+          ],
+        ),
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      spacing: Space.s300,
+      children: [
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              this.preview.name,
+              style: body.copyWith(
+                fontSize: Fonts.size300,
+                fontVariations: [Fonts.weightSemiBold],
+              ),
+            ),
+            if (this.preview.detail case final detail?)
+              Text(detail, style: quiet),
+          ],
+        ),
+        // A gap between rows, so that a wrapped row doesn't read as two.
+        if (rows.isNotEmpty)
+          LayoutBuilder(
+            builder: (context, constraints) {
+              // Up to a share of the width, past which a label wraps.
+              final labels = min(widest, constraints.maxWidth * 0.4);
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                spacing: Space.s200,
+                children: [
+                  for (final row in rows)
+                    switch (row) {
+                      FieldPreviewRow(:final label, :final from, :final to) =>
+                        field(label, from, to, labels),
+                      TextPreviewRow(:final text) => Text(text, style: body),
+                    },
+                ],
+              );
+            },
+          ),
+        for (final note in this.preview.notes)
+          Callout(
+            lines: [note],
+            color: p.link,
+            icon: LxIcons.mail,
+            alert: false,
+          ),
+      ],
     );
   }
 }

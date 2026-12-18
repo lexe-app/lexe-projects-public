@@ -8458,10 +8458,11 @@ mod test {
             ErrorView, ExportDetail, HomeUpdate, HomeView, MissedView,
             ModelView, NotKeptReason, NwcWallet, OfferState, OrderStage,
             OrderView, PayMethod, PayWith, PaymentState, PaymentView,
-            PictureView, PlanStanding, PortalView, ProductView, RoutineView,
-            RunView, SandboxView, ScheduleView, SearchView, SendMode, SendView,
-            SessionView, SettingsView, ToolStatus, TurnOutcome, WaitingView,
-            WalletKind, WalletStanding, WhyOut,
+            PictureView, PlanStanding, PortalView, PreviewRow, PreviewView,
+            ProductView, RoutineView, RunView, SandboxView, ScheduleView,
+            SearchView, SendMode, SendView, SessionView, SettingsView,
+            ToolStatus, TurnOutcome, WaitingView, WalletKind, WalletStanding,
+            WhyOut,
         },
     };
 
@@ -9502,7 +9503,7 @@ mod test {
     }
 
     /// The seeded change of an event asks first, and its approval says what
-    /// the change does, a line each. Approved, it is made.
+    /// the change does, laid out. Approved, it is made.
     #[tokio::test(start_paused = true)]
     async fn an_event_change_says_what_it_does() {
         let client = client(Scenario::EventChangeWaiting);
@@ -9521,8 +9522,35 @@ mod test {
         };
         ui.until("the approval", |m| approval(m).is_some()).await;
         let (call, preview) = approval(&ui.mirror).unwrap();
-        assert_eq!(preview, script::EVENT_PREVIEW.lines().collect::<Vec<_>>());
-        assert_eq!(preview.len(), 4);
+        let moves = PreviewView {
+            name: "“Project sync”".to_owned(),
+            detail: Some("Fri, Dec 18, 2026, 3:00\u{a0}PM".to_owned()),
+            rows: vec![
+                PreviewRow::Field {
+                    label: "Time".to_owned(),
+                    // Its times tied, so that a range keeps to one line.
+                    from: Some(
+                        "Fri, Dec 18, 2026, \
+                         3:00\u{a0}–\u{2060}\u{a0}3:30\u{a0}PM"
+                            .to_owned(),
+                    ),
+                    to: "Mon, Dec 21, 2026, \
+                         3:00\u{a0}–\u{2060}\u{a0}3:30\u{a0}PM"
+                        .to_owned(),
+                },
+                PreviewRow::Field {
+                    label: "Invites".to_owned(),
+                    from: None,
+                    to: "dee@example.com".to_owned(),
+                },
+            ],
+            notes: vec![
+                "Emails the 3 guests: amy@example.com, bo@example.com, \
+                 dee@example.com"
+                    .to_owned(),
+            ],
+        };
+        assert_eq!(preview, Some(moves));
 
         client.dispatch(Intent::Approve {
             chat: ui.mirror.chat.as_ref().expect("Open").id.clone(),

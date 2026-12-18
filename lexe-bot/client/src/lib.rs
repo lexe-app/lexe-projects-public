@@ -60,6 +60,7 @@ mod folders;
 mod keys;
 mod live_output;
 mod picture;
+mod preview;
 mod remote;
 mod search;
 #[cfg(all(test, not(target_arch = "wasm32")))]

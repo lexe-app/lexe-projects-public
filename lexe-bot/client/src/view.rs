@@ -1413,10 +1413,9 @@ pub enum BlockContent {
         /// The call's arguments, as JSON text.
         input: String,
         /// What the call will do, in plain words for the user, as its tool
-        /// said when the call was planned: a few lines of plain text, as
-        /// [`text::preview`] makes them. Empty if the tool said nothing
-        /// more than the input.
-        preview: Vec<String>,
+        /// said when the call was planned, capped as [`text::preview`] caps
+        /// it. `None` if the tool said nothing more than the input.
+        preview: Option<PreviewView>,
         state: ApprovalState,
         /// Why it asks, in words for the user, when neither the mode nor
         /// the tool has it ask.
@@ -1805,6 +1804,40 @@ pub enum ApprovalState {
         /// The device that answered, by its name, if this client knows it.
         by: Option<String>,
     },
+}
+
+/// What a call will do, as its tool said when the call was planned,
+/// laid out by the forms of its lines.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct PreviewView {
+    /// What the call acts on, from the first line: an event's title.
+    pub name: String,
+    /// The rest of the first line, after its last ` · `: when the
+    /// event is.
+    pub detail: Option<String>,
+    /// What the call does, a line each, in the tool's order.
+    pub rows: Vec<PreviewRow>,
+    /// What the user should know before answering, as whom the call
+    /// emails.
+    pub notes: Vec<String>,
+}
+
+/// A line of what a call does, tagged by its `kind`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PreviewRow {
+    /// `Label: value`: what the call sets, and from what, if it says.
+    Field {
+        label: String,
+        from: Option<String>,
+        to: String,
+    },
+    /// Any other line.
+    Text { text: String },
 }
 
 /// Where a request for a folder is, tagged by its `kind`.

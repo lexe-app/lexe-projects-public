@@ -365,6 +365,7 @@ final class LxIcons {
   static const IconData agent = Symbols.smart_toy_rounded;
   static const IconData approve = Symbols.check_rounded;
   static const IconData arrowDown = Symbols.arrow_downward_rounded;
+  static const IconData arrowRight = Symbols.arrow_forward_rounded;
   static const IconData attach = Symbols.attach_file_rounded;
 
   /// A chevron on Apple's platforms, an arrow elsewhere, as each platform's

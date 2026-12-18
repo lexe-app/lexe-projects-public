@@ -1,6 +1,10 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Block, BlockContent } from "../../wasm/lexe_bot_wasm.js";
+import type {
+  Block,
+  BlockContent,
+  PreviewView,
+} from "../../wasm/lexe_bot_wasm.js";
 import { announceChanges, live } from "../lib/announce.svelte";
 import { render } from "../test/mount.svelte";
 import Approval from "./Approval.svelte";
@@ -10,22 +14,30 @@ type Asks = Extract<BlockContent, { kind: "approval" }>;
 const WHY =
   "This computer runs commands outside a sandbox, so the agent asks first.";
 const ASKED = { kind: "asked", signed: false } as const;
-/** What a move of an event will do, as its tool says. */
-const PREVIEW = [
-  "“Project sync”, Fri, Dec 18, 2026, 3:00 PM",
-  "Moves the event to Mon, Dec 21, 2026, 3:00 – 3:30 PM; Invites " +
-    "dee@example.com",
-  "Emails the 3 guests: amy@example.com, bo@example.com, dee@example.com",
-];
+const FROM = "Fri, Dec 18, 2026, 3:00 – 3:30 PM";
+const TO = "Mon, Dec 21, 2026, 3:00 – 3:30 PM";
+const NOTE =
+  "Emails the 3 guests: amy@example.com, bo@example.com, dee@example.com";
+/** What a move of an event will do, as its tool says, laid out. */
+const PREVIEW: PreviewView = {
+  name: "“Project sync”",
+  detail: "Fri, Dec 18, 2026, 3:00 PM",
+  rows: [
+    { kind: "field", label: "Time", from: FROM, to: TO },
+    { kind: "field", label: "Invites", from: null, to: "dee@example.com" },
+    { kind: "text", text: "Changes how the event repeats" },
+  ],
+  notes: [NOTE],
+};
 
 /**
  * A `shell` call's approval, in `state`, saying `why` it asks, and what the
- * call will do in the lines of `preview`.
+ * call will do as `preview` lays it out.
  */
 const approval = (
   state: Asks["state"],
   why: string | null = WHY,
-  preview: string[] = [],
+  preview: PreviewView | null = null,
 ): Asks => ({
   kind: "approval",
   call: "c1",
@@ -61,21 +73,109 @@ describe("an approval's card", () => {
     expect(text()).toBe("Allow: Running ls $ ls Deny Allow");
   });
 
-  it("says what the call will do, a line each, until it is answered", () => {
+  it("says what the call will do, laid out, until it is answered", () => {
     for (const state of [ASKED, { kind: "answering", allow: true } as const]) {
       const { lines, text, set } = render(Approval, {
         chat: "c",
         content: approval(state, WHY, PREVIEW),
       });
-      // Under the question and why, above the input.
-      expect(lines().slice(0, 4)).toEqual([WHY, ...PREVIEW]);
+      // Under the question and why, above the input: what it acts on, a
+      // row for each thing it does, a change read out from and to, and the
+      // note last.
+      expect(lines().slice(0, 7)).toEqual([
+        WHY,
+        "“Project sync”",
+        "Fri, Dec 18, 2026, 3:00 PM",
+        `Time: from ${FROM} to ${TO}`,
+        "Invites: dee@example.com",
+        "Changes how the event repeats",
+        NOTE,
+      ]);
       const shown = text();
-      expect(shown.indexOf(PREVIEW[2])).toBeLessThan(shown.indexOf("$ ls"));
+      expect(shown.indexOf(NOTE)).toBeLessThan(shown.indexOf("$ ls"));
 
       const answered = { kind: "answered", allow: true, by: null } as const;
       set({ content: approval(answered, WHY, PREVIEW) });
       expect(text()).toBe("Allowed: Running ls");
     }
+  });
+
+  it("shows a change's sides apart, with an arrow and no words", () => {
+    const { target } = render(Approval, {
+      chat: "c",
+      content: approval(ASKED, null, PREVIEW),
+    });
+    const [change, invites] = target.querySelectorAll(".entry");
+    const visible = (e: Element) => {
+      const shown = e.cloneNode(true) as Element;
+      for (const hidden of shown.querySelectorAll(".sr-only")) hidden.remove();
+      return shown.textContent?.replace(/\s+/g, " ").trim();
+    };
+    expect(visible(change)).toBe(`Time ${FROM} ${TO}`);
+    expect(change.querySelector(".from")?.textContent).toContain(FROM);
+    const arrow = change.querySelector(".to svg");
+    expect(arrow?.getAttribute("aria-hidden")).toBe("true");
+    expect(visible(invites)).toBe("Invites dee@example.com");
+    expect(invites.querySelector(".from, svg")).toBe(null);
+  });
+
+  it("shows each note apart, after the rows, with an icon", () => {
+    const { target } = render(Approval, {
+      chat: "c",
+      content: approval(ASKED, null, PREVIEW),
+    });
+    const notice = target.querySelector(".notice");
+    expect(notice?.textContent?.trim()).toBe(NOTE);
+    expect(notice?.getAttribute("role")).toBe("note");
+    expect(notice?.querySelector("svg")).not.toBe(null);
+    expect(notice?.previousElementSibling?.className).toContain("rows");
+  });
+
+  it("leaves out its call's detail while a preview says more", () => {
+    const { target, set } = render(Approval, {
+      chat: "c",
+      content: approval(ASKED, null, PREVIEW),
+    });
+    const question = () => target.querySelector("h3")?.textContent?.trim();
+    expect(question()).toBe("Allow: Running");
+
+    const answered = { kind: "answered", allow: true, by: null } as const;
+    set({ content: approval(answered, null, PREVIEW) });
+    expect(question()?.replace(/\s+/g, " ")).toBe("Allowed: Running ls");
+  });
+
+  it("shows an older home's sentences, its first line strong", () => {
+    const moved = {
+      name: "“cool event with cool people”, Fri, Dec 18, 2026, 12:30 PM",
+      detail: null,
+      rows: [
+        { kind: "text", text: "Moves the event to Fri, Dec 18, 2026" } as const,
+        { kind: "text", text: "Emails the guest, bo@example.com" } as const,
+      ],
+      notes: [],
+    };
+    const { target, lines } = render(Approval, {
+      chat: "c",
+      content: approval(ASKED, WHY, moved),
+    });
+    expect(lines()).toEqual([
+      WHY,
+      moved.name,
+      "Moves the event to Fri, Dec 18, 2026",
+      "Emails the guest, bo@example.com",
+    ]);
+    expect(target.querySelector(".name")?.textContent).toBe(moved.name);
+    expect(target.querySelector(".entry, .arrow, .notice")).toBe(null);
+  });
+
+  it("shows a name alone, where its tool says no more", () => {
+    const named = { name: "Deletes it", detail: null, rows: [], notes: [] };
+    const { target, lines } = render(Approval, {
+      chat: "c",
+      content: approval(ASKED, WHY, named),
+    });
+    expect(lines()).toEqual([WHY, "Deletes it"]);
+    expect(target.querySelector(".rows, .notice")).toBe(null);
   });
 
   it("adds nothing where the tool says nothing more", () => {
@@ -91,9 +191,15 @@ describe("an approval's card", () => {
 
   it("shows each line as the text it is", () => {
     const said = ["<b>Sync</b> &amp;", "[Sync](https://evil.example) *now*"];
+    const preview = {
+      name: said[0],
+      detail: null,
+      rows: [{ kind: "text", text: said[1] } as const],
+      notes: [],
+    };
     const { target, lines } = render(Approval, {
       chat: "c",
-      content: approval(ASKED, null, said),
+      content: approval(ASKED, null, preview),
     });
     expect(lines()).toEqual(said);
     expect(target.querySelector("b, a, em")).toBe(null);

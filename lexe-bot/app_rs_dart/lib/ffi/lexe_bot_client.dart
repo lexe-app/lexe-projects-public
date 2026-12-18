@@ -7334,6 +7334,105 @@ class FfiConverterPlanView {
   }
 }
 
+class PreviewView {
+  final String name;
+  final String? detail;
+  final List<PreviewRow> rows;
+  final List<String> notes;
+  const PreviewView({
+    required this.name,
+    this.detail,
+    required this.rows,
+    required this.notes,
+  });
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is PreviewView &&
+          name == other.name &&
+          detail == other.detail &&
+          _uniffiDeepEquals(rows, other.rows) &&
+          _uniffiDeepEquals(notes, other.notes);
+  @override
+  get hashCode =>
+      (name, detail, _uniffiDeepHash(rows), _uniffiDeepHash(notes)).hashCode;
+}
+
+class FfiConverterPreviewView {
+  static PreviewView lift(RustBuffer buf) {
+    return FfiConverterPreviewView.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<PreviewView> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final name_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final name = name_lifted.value;
+    new_offset += name_lifted.bytesRead;
+    final detail_lifted = FfiConverterOptionalString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final detail = detail_lifted.value;
+    new_offset += detail_lifted.bytesRead;
+    final rows_lifted = FfiConverterSequencePreviewRow.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final rows = rows_lifted.value;
+    new_offset += rows_lifted.bytesRead;
+    final notes_lifted = FfiConverterSequenceString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final notes = notes_lifted.value;
+    new_offset += notes_lifted.bytesRead;
+    return LiftRetVal(
+      PreviewView(name: name, detail: detail, rows: rows, notes: notes),
+      new_offset - buf.offsetInBytes,
+    );
+  }
+
+  static RustBuffer lower(PreviewView value) {
+    final total_length =
+        FfiConverterString.allocationSize(value.name) +
+        FfiConverterOptionalString.allocationSize(value.detail) +
+        FfiConverterSequencePreviewRow.allocationSize(value.rows) +
+        FfiConverterSequenceString.allocationSize(value.notes) +
+        0;
+    final buf = Uint8List(total_length);
+    write(value, buf);
+    return toRustBuffer(buf);
+  }
+
+  static int write(PreviewView value, Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    new_offset += FfiConverterString.write(
+      value.name,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterOptionalString.write(
+      value.detail,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterSequencePreviewRow.write(
+      value.rows,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterSequenceString.write(
+      value.notes,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset - buf.offsetInBytes;
+  }
+
+  static int allocationSize(PreviewView value) {
+    return FfiConverterString.allocationSize(value.name) +
+        FfiConverterOptionalString.allocationSize(value.detail) +
+        FfiConverterSequencePreviewRow.allocationSize(value.rows) +
+        FfiConverterSequenceString.allocationSize(value.notes) +
+        0;
+  }
+}
+
 class PriceView {
   final String perWords;
   final String perTokens;
@@ -20208,7 +20307,7 @@ class ApprovalBlockContent extends BlockContent {
   final String name;
   final ToolTitle title;
   final String input;
-  final List<String> preview;
+  final PreviewView? preview;
   final ApprovalState state;
   final String? why;
   const ApprovalBlockContent({
@@ -20216,7 +20315,7 @@ class ApprovalBlockContent extends BlockContent {
     required this.name,
     required this.title,
     required this.input,
-    required this.preview,
+    this.preview,
     required this.state,
     this.why,
   });
@@ -20225,7 +20324,7 @@ class ApprovalBlockContent extends BlockContent {
     String this.name,
     ToolTitle this.title,
     String this.input,
-    List<String> this.preview,
+    PreviewView? this.preview,
     ApprovalState this.state,
     String? this.why,
   );
@@ -20251,7 +20350,7 @@ class ApprovalBlockContent extends BlockContent {
     );
     final input = input_lifted.value;
     new_offset += input_lifted.bytesRead;
-    final preview_lifted = FfiConverterSequenceString.read(
+    final preview_lifted = FfiConverterOptionalPreviewView.read(
       Uint8List.view(buf.buffer, new_offset),
     );
     final preview = preview_lifted.value;
@@ -20285,7 +20384,7 @@ class ApprovalBlockContent extends BlockContent {
         FfiConverterString.allocationSize(name) +
         FfiConverterToolTitle.allocationSize(title) +
         FfiConverterString.allocationSize(input) +
-        FfiConverterSequenceString.allocationSize(preview) +
+        FfiConverterOptionalPreviewView.allocationSize(preview) +
         FfiConverterApprovalState.allocationSize(state) +
         FfiConverterOptionalString.allocationSize(why) +
         4;
@@ -20311,7 +20410,7 @@ class ApprovalBlockContent extends BlockContent {
       input,
       Uint8List.view(buf.buffer, new_offset),
     );
-    new_offset += FfiConverterSequenceString.write(
+    new_offset += FfiConverterOptionalPreviewView.write(
       preview,
       Uint8List.view(buf.buffer, new_offset),
     );
@@ -20334,12 +20433,11 @@ class ApprovalBlockContent extends BlockContent {
           name == other.name &&
           title == other.title &&
           input == other.input &&
-          _uniffiDeepEquals(preview, other.preview) &&
+          preview == other.preview &&
           state == other.state &&
           why == other.why;
   @override
-  get hashCode =>
-      (call, name, title, input, _uniffiDeepHash(preview), state, why).hashCode;
+  get hashCode => (call, name, title, input, preview, state, why).hashCode;
 }
 
 class OfferBlockContent extends BlockContent {
@@ -26409,6 +26507,170 @@ class FailedPortalView extends PortalView {
   get hashCode => error.hashCode;
 }
 
+sealed class PreviewRow {
+  const PreviewRow();
+  RustBuffer lower();
+  int allocationSize();
+  int write(Uint8List buf);
+}
+
+class FfiConverterPreviewRow {
+  static PreviewRow lift(RustBuffer buffer) {
+    return FfiConverterPreviewRow.read(buffer.asUint8List()).value;
+  }
+
+  static LiftRetVal<PreviewRow> read(Uint8List buf) {
+    final index = buf.buffer.asByteData(buf.offsetInBytes).getInt32(0);
+    final subview = Uint8List.view(buf.buffer, buf.offsetInBytes + 4);
+    switch (index) {
+      case 1:
+        final lifted = FieldPreviewRow.read(subview);
+        return LiftRetVal<PreviewRow>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 2:
+        final lifted = TextPreviewRow.read(subview);
+        return LiftRetVal<PreviewRow>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      default:
+        throw UniffiInternalError(
+          UniffiInternalError.unexpectedEnumCase,
+          "Unable to determine enum variant",
+        );
+    }
+  }
+
+  static RustBuffer lower(PreviewRow value) {
+    return value.lower();
+  }
+
+  static int allocationSize(PreviewRow value) {
+    return value.allocationSize();
+  }
+
+  static int write(PreviewRow value, Uint8List buf) {
+    return value.write(buf) - buf.offsetInBytes;
+  }
+}
+
+class FieldPreviewRow extends PreviewRow {
+  final String label;
+  final String? from;
+  final String to;
+  const FieldPreviewRow({required this.label, this.from, required this.to});
+  FieldPreviewRow._(String this.label, String? this.from, String this.to);
+  static LiftRetVal<FieldPreviewRow> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final label_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final label = label_lifted.value;
+    new_offset += label_lifted.bytesRead;
+    final from_lifted = FfiConverterOptionalString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final from = from_lifted.value;
+    new_offset += from_lifted.bytesRead;
+    final to_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final to = to_lifted.value;
+    new_offset += to_lifted.bytesRead;
+    return LiftRetVal(FieldPreviewRow._(label, from, to), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return FfiConverterString.allocationSize(label) +
+        FfiConverterOptionalString.allocationSize(from) +
+        FfiConverterString.allocationSize(to) +
+        4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 1);
+    int new_offset = buf.offsetInBytes + 4;
+    new_offset += FfiConverterString.write(
+      label,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterOptionalString.write(
+      from,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterString.write(
+      to,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is FieldPreviewRow &&
+          label == other.label &&
+          from == other.from &&
+          to == other.to;
+  @override
+  get hashCode => (label, from, to).hashCode;
+}
+
+class TextPreviewRow extends PreviewRow {
+  final String text;
+  const TextPreviewRow({required this.text});
+  TextPreviewRow._(String this.text);
+  static LiftRetVal<TextPreviewRow> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final text_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final text = text_lifted.value;
+    new_offset += text_lifted.bytesRead;
+    return LiftRetVal(TextPreviewRow._(text), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return FfiConverterString.allocationSize(text) + 4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 2);
+    int new_offset = buf.offsetInBytes + 4;
+    new_offset += FfiConverterString.write(
+      text,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) || other is TextPreviewRow && text == other.text;
+  @override
+  get hashCode => text.hashCode;
+}
+
 sealed class QuestionState {
   const QuestionState();
   RustBuffer lower();
@@ -32082,6 +32344,56 @@ class FfiConverterOptionalPortalView {
   }
 }
 
+class FfiConverterOptionalPreviewView {
+  static PreviewView? lift(RustBuffer buf) {
+    return FfiConverterOptionalPreviewView.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<PreviewView?> read(Uint8List buf) {
+    if (ByteData.view(buf.buffer, buf.offsetInBytes).getInt8(0) == 0) {
+      return LiftRetVal(null, 1);
+    }
+    final result = FfiConverterPreviewView.read(
+      Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
+    );
+    return LiftRetVal<PreviewView?>(result.value, result.bytesRead + 1);
+  }
+
+  static int allocationSize([PreviewView? value]) {
+    if (value == null) {
+      return 1;
+    }
+    return FfiConverterPreviewView.allocationSize(value) + 1;
+  }
+
+  static RustBuffer lower(PreviewView? value) {
+    if (value == null) {
+      return toRustBuffer(Uint8List.fromList([0]));
+    }
+    final length = FfiConverterOptionalPreviewView.allocationSize(value);
+    final Pointer<Uint8> frameData = calloc<Uint8>(length);
+    final buf = frameData.asTypedList(length);
+    FfiConverterOptionalPreviewView.write(value, buf);
+    final bytes = calloc<ForeignBytes>();
+    bytes.ref.len = length;
+    bytes.ref.data = frameData;
+    return RustBuffer.fromBytes(bytes.ref);
+  }
+
+  static int write(PreviewView? value, Uint8List buf) {
+    if (value == null) {
+      buf[0] = 0;
+      return 1;
+    }
+    buf[0] = 1;
+    return FfiConverterPreviewView.write(
+          value,
+          Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
+        ) +
+        1;
+  }
+}
+
 class FfiConverterOptionalProofView {
   static ProofView? lift(RustBuffer buf) {
     return FfiConverterOptionalProofView.read(buf.asUint8List()).value;
@@ -34109,6 +34421,51 @@ class FfiConverterSequencePlaceView {
   }
 
   static RustBuffer lower(List<PlaceView> value) {
+    final buf = Uint8List(allocationSize(value));
+    write(value, buf);
+    return toRustBuffer(buf);
+  }
+}
+
+class FfiConverterSequencePreviewRow {
+  static List<PreviewRow> lift(RustBuffer buf) {
+    return FfiConverterSequencePreviewRow.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<List<PreviewRow>> read(Uint8List buf) {
+    List<PreviewRow> res = [];
+    final length = buf.buffer.asByteData(buf.offsetInBytes).getInt32(0);
+    int offset = buf.offsetInBytes + 4;
+    for (var i = 0; i < length; i++) {
+      final ret = FfiConverterPreviewRow.read(
+        Uint8List.view(buf.buffer, offset),
+      );
+      offset += ret.bytesRead;
+      res.add(ret.value);
+    }
+    return LiftRetVal(res, offset - buf.offsetInBytes);
+  }
+
+  static int write(List<PreviewRow> value, Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, value.length);
+    int offset = buf.offsetInBytes + 4;
+    for (var i = 0; i < value.length; i++) {
+      offset += FfiConverterPreviewRow.write(
+        value[i],
+        Uint8List.view(buf.buffer, offset),
+      );
+    }
+    return offset - buf.offsetInBytes;
+  }
+
+  static int allocationSize(List<PreviewRow> value) {
+    return value
+            .map((l) => FfiConverterPreviewRow.allocationSize(l))
+            .fold(0, (a, b) => a + b) +
+        4;
+  }
+
+  static RustBuffer lower(List<PreviewRow> value) {
     final buf = Uint8List(allocationSize(value));
     write(value, buf);
     return toRustBuffer(buf);

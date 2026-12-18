@@ -44,6 +44,11 @@
     var(--lx-warning-background) 45%,
     transparent
   );
+  /* A note of something to know before answering, as an approval's:
+   * lavender, apart from the warning's amber and an error's red, on an
+   * opaque ground that holds on either. */
+  --notice: var(--lx-link-text);
+  --notice-soft: color-mix(in srgb, var(--notice) 8%, var(--surface));
   /* Code's keywords. Its other tokens take the colours above, each at least
    * 4.5:1 on `--surface-2`, a code block's, in both themes. */
   --code-keyword: color-mix(in srgb, var(--lx-link-text) 75%, black);
@@ -129,6 +134,8 @@
     var(--lx-warning-background) 12%,
     transparent
   );
+  --notice: #a98bfc;
+  --notice-soft: color-mix(in srgb, var(--notice) 14%, var(--surface));
   --code-keyword: color-mix(in srgb, var(--lx-link-text) 70%, white);
 
   --shadow-sm: 0 1px 2px rgb(0 0 0 / 0.4);
@@ -667,7 +674,8 @@ input[type="checkbox"] {
   font-size: var(--fs-sm);
 }
 
-/* A notice in the flow: an error, a warning or a note. */
+/* A box in the flow: a note, an error (`bad`), a warning (`warn`), or
+ * something to know before answering (`notice`). */
 .callout {
   display: flex;
   gap: var(--space-2);
@@ -694,6 +702,18 @@ input[type="checkbox"] {
 
 .callout.warn {
   background: var(--warn-soft);
+}
+
+/* Something to know before answering, as an approval's note, edged so
+ * that it stands apart on a tinted card. */
+.callout.notice {
+  border: 1px solid color-mix(in srgb, var(--notice) 40%, transparent);
+  background: var(--notice-soft);
+  color: var(--text-strong);
+}
+
+.callout.notice > svg {
+  color: var(--notice);
 }
 
 /* The cards of the credit page, and of the plan on a new chat's page, under
