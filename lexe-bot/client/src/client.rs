@@ -320,6 +320,8 @@ pub(crate) struct State {
     held: Vec<Intent>,
     /// This device's IANA time zone, as its UI last told it.
     tz: Option<String>,
+    /// The chat the user can see, as its UI last told it.
+    viewing: Option<ChatId>,
     /// How many emits rendered a delta alone.
     #[cfg(test)]
     delta_emits: usize,
@@ -867,6 +869,8 @@ impl Inner {
         if let Some(account) = state.session.account_mut() {
             effects.append(&mut account.state.effects);
         }
+        // A reply the user sees, as it comes or as they look, is read.
+        effects.extend(state.read_viewed(now));
         state.emit(now);
         drop(state);
         self.run(effects);
@@ -934,6 +938,7 @@ impl State {
             model_consent: false,
             held: Vec::new(),
             tz: None,
+            viewing: None,
             #[cfg(test)]
             delta_emits: 0,
             #[cfg(test)]
@@ -959,6 +964,10 @@ impl State {
         }
         if let Intent::SetTimeZone { tz } = intent {
             self.tz = tz.filter(|tz| !tz.is_empty());
+            return Vec::new();
+        }
+        if let Intent::Viewing { chat } = intent {
+            self.viewing = chat.and_then(|chat| chat.parse().ok());
             return Vec::new();
         }
         match self.session {
@@ -1179,6 +1188,17 @@ impl State {
     /// Shows `error` for a moment.
     pub fn error(&mut self, error: ErrorView) {
         self.once.push(Update::Error { error });
+    }
+
+    /// Writes, at `now`, that the user saw the chat they can see, if its
+    /// last turn ended after what they saw of it.
+    fn read_viewed(&mut self, now: u64) -> Option<Effect> {
+        let chat = self.viewing?;
+        let Session::Ready(account) = &mut self.session else {
+            return None;
+        };
+        let record = account.state.read(chat, now, &account.keys)?;
+        Some(Effect::Append(vec![record]))
     }
 
     /// Sends what changed since the views were last sent, as they stand at
@@ -2067,8 +2087,8 @@ impl Account {
             | Intent::ResendEmailCode
             | Intent::CancelEmailChange
             | Intent::RemoveEmail { .. }
-            | Intent::SetTimeZone { .. } =>
-                unreachable!("The session's intents"),
+            | Intent::SetTimeZone { .. }
+            | Intent::Viewing { .. } => unreachable!("The session's intents"),
         };
         // A halted home runs nothing until it starts over, so it is asked
         // nothing but to disconnect.

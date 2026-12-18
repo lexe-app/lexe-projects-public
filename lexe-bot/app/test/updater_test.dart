@@ -64,6 +64,7 @@ ChatsUpdate chatAt(RunView run) => ChatsUpdate(
       run: run,
       pending: false,
       held: true,
+      unread: false,
     ),
   ],
 );

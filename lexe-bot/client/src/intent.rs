@@ -165,6 +165,13 @@ pub enum Intent {
     OpenChat {
         chat: Option<String>,
     },
+    /// Tells the client which chat the user can see: the chat on screen
+    /// while the tab is visible or the app in the foreground, else none.
+    /// While its last turn ended after what the user saw of it, the client
+    /// writes that they saw it, which clears its `unread` on every device.
+    Viewing {
+        chat: Option<String>,
+    },
     /// Sends a message to `chat`, or to a new chat on the selected home,
     /// which opens. One sent while a turn runs steers it or follows it.
     Send {

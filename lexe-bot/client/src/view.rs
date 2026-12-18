@@ -1149,6 +1149,11 @@ pub struct ChatSummary {
     /// The log has it, so it can be exported. A chat asked for is held once
     /// its home has written it, which may be after its first answer.
     pub held: bool,
+    /// The agent ended a turn in it, a routine's run included, since the
+    /// user last saw it on any device, as `viewing` tells, or, in a chat
+    /// they never saw, since the account's first read: a turn that ended
+    /// before then never counts.
+    pub unread: bool,
 }
 
 /// The open chat. Its blocks come in `blocks` updates.

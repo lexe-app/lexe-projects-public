@@ -31,6 +31,7 @@ const SUMMARY: ChatSummary = {
   run: "idle",
   pending: false,
   held: true,
+  unread: false,
 };
 /** A chat the core has open from before. */
 const GROCERIES: ChatView = {

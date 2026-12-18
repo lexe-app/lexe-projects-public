@@ -77,6 +77,7 @@ ChatSummary laptopChat(RunView run, {String id = "b"}) => ChatSummary(
   run: run,
   pending: false,
   held: true,
+  unread: false,
 );
 
 /// The app in a window of `size`, signed in, with the laptop's `update` and
@@ -192,6 +193,7 @@ void main() {
             run: RunView.thinking,
             pending: false,
             held: true,
+            unread: false,
           ),
           // On the laptop, but waiting to start, or done.
           for (final run in [RunView.queued, RunView.waking, RunView.idle])

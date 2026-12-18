@@ -89,6 +89,7 @@ Future<void> openChat(
           run: run,
           pending: pending,
           held: !pending,
+          unread: false,
         ),
       ],
     ),

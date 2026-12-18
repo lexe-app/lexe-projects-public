@@ -165,6 +165,7 @@ mod methods;
 mod opened;
 mod passwords;
 mod quiet;
+mod reads;
 mod refused;
 mod reports;
 mod secrets;

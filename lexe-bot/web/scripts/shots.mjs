@@ -144,6 +144,7 @@ const SCENARIOS = {
     await chat.getByRole("note").getByText("credits below zero").waitFor();
     await shot("turn");
   },
+  routine_replied: drawer,
   computer_deleted: (ctx) => computer(ctx, /^This home's computer was deleted/),
   computer_deleted_active: (ctx) =>
     computer(ctx, /^This home's computer was deleted/),

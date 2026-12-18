@@ -185,6 +185,7 @@ describe("a plan Lexe gave", () => {
     run: "idle",
     pending: false,
     held: true,
+    unread: false,
   };
 
   it("says it is free by the greeting until the account has a chat", () => {

@@ -73,6 +73,7 @@ Future<void> openHalted(WidgetTester tester, TestStore t) async {
           run: RunView.halted,
           pending: false,
           held: true,
+          unread: false,
         ),
       ],
     ),
@@ -237,6 +238,7 @@ void main() {
       run: RunView.halted,
       pending: true,
       held: false,
+      unread: false,
     );
     expect(ChatMarker.of(asked), ChatMarker.you);
   });

@@ -56,7 +56,8 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         UnpairedHomeState,
         Update,
         UserBlockContent,
-        VerificationView;
+        VerificationView,
+        ViewingIntent;
 import 'package:flutter/services.dart' show SystemChannels;
 import 'package:flutter_test/flutter_test.dart' show WidgetTester;
 import 'package:lexe_bot/live_view.dart' show OpenLiveView;
@@ -78,7 +79,7 @@ class TestStore {
   }) {
     this.store = ClientStore(
       dispatch: (intent) {
-        this.dispatched.add(intent);
+        if (intent is! ViewingIntent) this.dispatched.add(intent);
         this.onDispatch?.call(intent);
       },
       askReset: (email) {
@@ -114,6 +115,8 @@ class TestStore {
     );
   }
 
+  /// What the app dispatched, in order, but which chat the user can see,
+  /// which a chat pane tells as it shows or goes.
   final List<Intent> dispatched = [];
 
   /// The name of each file uploaded, in order.
@@ -323,6 +326,7 @@ ChatSummary chatSummary(
   run: RunView.idle,
   pending: pending,
   held: held,
+  unread: false,
 );
 
 const ChatView chatView = ChatView(

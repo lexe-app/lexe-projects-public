@@ -46,6 +46,7 @@ const chat = (id: string, run: RunView): ChatSummary => ({
   run,
   pending: false,
   held: true,
+  unread: false,
 });
 const user = (key: string) =>
   ({ key, at: 1, content: { kind: "user", text: "Hi" } }) as Block;

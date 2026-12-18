@@ -14,6 +14,7 @@ const chat: ChatSummary = {
   run: "idle",
   pending: false,
   held: true,
+  unread: false,
 };
 
 afterEach(() => {

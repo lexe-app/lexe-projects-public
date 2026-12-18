@@ -49,7 +49,7 @@ const taken: ChatView = {
 
 const summary = (chat: ChatView): ChatSummary => {
   const { id, home, title, run, pending, held } = chat;
-  return { id, home, title, updated_at: 0, run, pending, held };
+  return { id, home, title, updated_at: 0, run, pending, held, unread: false };
 };
 
 const words = (e: Element | null | undefined) =>

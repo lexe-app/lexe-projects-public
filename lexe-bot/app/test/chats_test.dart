@@ -69,6 +69,7 @@ void main() {
       run: RunView.thinking,
       pending: false,
       held: true,
+      unread: false,
     );
     expect(ChatMarker.of(summary), ChatMarker.working);
 
@@ -98,6 +99,7 @@ void main() {
       run: RunView.thinking,
       pending: false,
       held: true,
+      unread: false,
     );
     expect(ChatMarker.of(summary), ChatMarker.working);
     const chat = ChatView(
@@ -120,6 +122,7 @@ void main() {
       run: RunView.queued,
       pending: false,
       held: true,
+      unread: false,
     );
     expect(ChatMarker.of(waits), ChatMarker.pending);
     const queued = ChatView(

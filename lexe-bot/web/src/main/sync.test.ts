@@ -60,6 +60,7 @@ describe("the chats, in a first sync", () => {
     run: "queued",
     pending: true,
     held: false,
+    unread: false,
   };
   /** The list's titles, and its lines in place of chats. */
   function chats(first: boolean, listed: ChatSummary[]) {

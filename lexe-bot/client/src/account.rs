@@ -227,6 +227,9 @@ pub(crate) struct AccountState {
     pub turn_ends: BTreeMap<ChatId, Vec<TurnEnd>>,
     /// When each chat last changed, by its records' times.
     updated: BTreeMap<ChatId, u64>,
+    /// Where each chat's records are in the log, which says whether it has
+    /// a reply the user hasn't seen.
+    seqs: BTreeMap<ChatId, ChatSeqs>,
     /// The items the homes stream that the log doesn't have yet, in the
     /// order they started.
     pub live: Vec<LiveItem>,
@@ -404,6 +407,15 @@ pub(crate) struct Mark {
     pub seq: u64,
     pub at: u64,
     pub hash: [u8; 32],
+}
+
+/// Where a chat's records are in the log, by sequence number.
+#[derive(Copy, Clone, Debug, Default)]
+struct ChatSeqs {
+    /// Its newest record.
+    newest: u64,
+    /// The ack that ended its last turn, if one did.
+    turn_ended: Option<u64>,
 }
 
 /// A turn that ended early.
@@ -769,6 +781,7 @@ impl AccountState {
             aside: BTreeSet::new(),
             turn_ends: BTreeMap::new(),
             updated: BTreeMap::new(),
+            seqs: BTreeMap::new(),
             live: Vec::new(),
             changed: Changed::All,
             runs: BTreeMap::new(),
@@ -861,7 +874,7 @@ impl AccountState {
         let (re, rejection) = match self.model.apply(seq, signed) {
             Ok(accepted) => {
                 let re = accepted.record.as_ref();
-                self.accepted(accepted);
+                self.accepted(seq, accepted);
                 (re, None)
             }
             Err(NotApplied::Rejected { re, rejection }) =>
@@ -918,8 +931,8 @@ impl AccountState {
         effects
     }
 
-    /// What follows from a record the model accepted.
-    fn accepted(&mut self, accepted: Accepted) {
+    /// What follows from a record the model accepted, at `seq`.
+    fn accepted(&mut self, seq: u64, accepted: Accepted) {
         let Accepted { record, answered } = accepted;
         let home = HomeId::from_array(record.writer.to_array());
         if self.model.home(&home).is_some() {
@@ -961,6 +974,20 @@ impl AccountState {
         if let Some(chat) = helpers::record_chat(&record.body) {
             let updated = self.updated.entry(chat).or_default();
             *updated = (*updated).max(record.at);
+        }
+        // An ack is of its request's chat, and ends a turn if it answers one.
+        let acked = match &record.body {
+            Body::Ack { .. } => answered.as_ref(),
+            _ => None,
+        };
+        let chat = helpers::record_chat(&record.body)
+            .or_else(|| acked.and_then(|answered| answered.chat));
+        if let Some(chat) = chat {
+            let seqs = self.seqs.entry(chat).or_default();
+            seqs.newest = seq;
+            if acked.is_some_and(|answered| answered.request.is_turn()) {
+                seqs.turn_ended = Some(seq);
+            }
         }
         if let (Body::Ack { outcome, .. }, Some(answered)) =
             (&record.body, answered)
@@ -1495,6 +1522,7 @@ impl AccountState {
         self.titles.clear();
         self.forget_live(chat);
         self.turn_ends.remove(&chat);
+        self.seqs.remove(&chat);
         if let Some(search) = &mut self.search {
             search.forget(chat);
         }
@@ -1684,6 +1712,51 @@ impl AccountState {
             kept: false,
         });
         Ok(record)
+    }
+
+    /// The number of the ack that ended `chat`'s last turn, if its user
+    /// hasn't seen as far, with how far they saw the chat: the largest
+    /// `seen` of its `read`s, this device's on their way included.
+    fn unseen_end(&self, chat: &ChatId) -> Option<(u64, Option<u64>)> {
+        let ended = self.seqs.get(chat)?.turn_ended?;
+        let bodies = self.outbox.iter().map(|mine| &mine.record.body);
+        let written = bodies.filter_map(|body| match body {
+            Body::Read { chat: read, seen } if read == chat => Some(*seen),
+            _ => None,
+        });
+        let seen = written.chain(self.model.seen(chat)).max();
+        seen.is_none_or(|seen| seen < ended)
+            .then_some((ended, seen))
+    }
+
+    /// Whether `chat` has a reply the user hasn't seen: its last turn ended
+    /// after the record that its furthest `read` names, this device's on
+    /// their way included, or, in a chat with none, after the account's
+    /// first `read`, before which nothing said what a user saw.
+    pub fn unread(&self, chat: &ChatId) -> bool {
+        match self.unseen_end(chat) {
+            Some((_, Some(_))) => true,
+            Some((ended, None)) =>
+                self.model.reads_from().is_some_and(|from| from < ended),
+            None => false,
+        }
+    }
+
+    /// This device's `read` of `chat`, at `at`, as its user sees it, if the
+    /// chat's last turn ended after what they saw of it, whether or not it
+    /// shows `unread`, so that a first `read` is written: it names the
+    /// newest of the chat's records.
+    pub fn read(
+        &mut self,
+        chat: ChatId,
+        at: u64,
+        keys: &Keys,
+    ) -> Option<Record> {
+        self.unseen_end(&chat)?;
+        let seen = self.seqs.get(&chat)?.newest;
+        let record = self.write(at, Body::Read { chat, seen }, keys).ok()?;
+        self.mark_changed(Changed::All);
+        Some(record)
     }
 
     /// The outbox's purge: its first record, if a purge that names
@@ -2347,6 +2420,7 @@ impl AccountState {
                 run: self.run(&chat.id),
                 pending: false,
                 held: true,
+                unread: self.unread(&chat.id),
             })
             .collect::<Vec<_>>();
         let requested = self.unanswered().filter_map(|asked| {
@@ -2375,6 +2449,7 @@ impl AccountState {
                 },
                 pending: self.pending(chat),
                 held: false,
+                unread: false,
             })
         });
         chats.extend(requested);

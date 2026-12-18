@@ -348,6 +348,10 @@ pub enum Scenario {
     /// each was to run once, an hour or two ago: one on, which runs once the
     /// cloud home wakes, and one off.
     RoutineMissed,
+    /// Signed in, with a routine whose run, an hour ago on the cloud home,
+    /// replied in a chat the user hasn't seen since, so that it is
+    /// `unread`.
+    RoutineReplied,
     /// Signed in, with the plan broken and the cloud home's computer
     /// deleted three days ago, so that it gets a new one with the plan.
     ComputerDeleted,
@@ -764,6 +768,9 @@ impl Client {
                 world.pair_laptop().update = Some(Ctx::release()),
             _ => (),
         }
+        if scenario == Scenario::RoutineReplied {
+            world.routine_replied(now);
+        }
         let backend = FakeBackend {
             world: Arc::new(Mutex::new(world)),
             scenario,
@@ -1015,13 +1022,13 @@ impl Backend for FakeBackend {
         let task: BoxFuture<'static, ()> = match effect {
             Effect::Account(intent) =>
                 Box::pin(async move { ctx.account(intent).await }),
-            Effect::Append(records) => {
+            // Taken once the task runs, as the client may append while it
+            // reads what the world just wrote, which holds the world.
+            Effect::Append(records) => Box::pin(async move {
                 ctx.lock().uploads.extend(records);
-                Box::pin(async move {
-                    ctx.platform.sleep(Ctx::LATENCY).await;
-                    ctx.upload();
-                })
-            }
+                ctx.platform.sleep(Ctx::LATENCY).await;
+                ctx.upload();
+            }),
             Effect::Session { home, message } => {
                 // The state asks for files as it takes a home's message too,
                 // which holds the world, so a task answers.
@@ -2080,6 +2087,7 @@ impl Ctx {
             | Scenario::CheckoutExpires
             | Scenario::RoutineWaits
             | Scenario::RoutineMissed
+            | Scenario::RoutineReplied
             | Scenario::ComputerDeleted
             | Scenario::ComputerDeletedActive
             | Scenario::ComputerNew
@@ -2246,6 +2254,7 @@ impl Ctx {
             | Scenario::CheckoutExpires
             | Scenario::RoutineWaits
             | Scenario::RoutineMissed
+            | Scenario::RoutineReplied
             | Scenario::ComputerDeleted
             | Scenario::ComputerDeletedActive
             | Scenario::ComputerNew
@@ -2360,7 +2369,10 @@ impl Ctx {
             return;
         }
         let mut world = self.lock();
-        let uploads = std::mem::take(&mut world.uploads);
+        let mut uploads = std::mem::take(&mut world.uploads);
+        // In the order the client numbered them, which its tasks may not
+        // have kept.
+        uploads.sort_by_key(|record| record.n);
         for record in uploads {
             self.append(&mut world, record);
         }
@@ -5404,6 +5416,36 @@ impl World {
         seed.tool_call("shell", &date, Some(Gate::Approval), None);
     }
 
+    /// Runs a routine on the cloud home an hour before `now`, in unix
+    /// milliseconds, which replies in a new chat, after this device's user
+    /// saw a seeded chat: the account's first read, after which a reply
+    /// can be unread.
+    fn routine_replied(&mut self, now: u64) {
+        let cloud = self.homes.values().find(|h| h.kind == HomeKind::Cloud);
+        let cloud = cloud.expect("Seeded").id;
+        let at = now - 60 * 60 * 1000;
+        let model = &self.homes.values().next().expect("Seeded").model;
+        let chat = model.chats().next().expect("Seeded").id;
+        let seen = self.log.len() as u64;
+        self.write(self.device, at, Body::Read { chat, seen });
+        let routine = Routine {
+            id: self.next_id(),
+            home: cloud,
+            schedule: Schedule::At { at }.into(),
+            prompt: "Send me a short note to start the day.".to_owned(),
+            name: None,
+            chat: None,
+            enabled: true,
+            auto: false,
+            deleted: false,
+            rest: Map::new(),
+        };
+        let mut seed = Seeder::new(self, cloud, at);
+        seed.routine_run(routine, at, "Morning note");
+        seed.assistant(None, script::MORNING_NOTE);
+        seed.ack(Outcome::Done);
+    }
+
     /// Turns the plan's switch `renews` off, or on, as the server does at
     /// `now`, in unix seconds. On needs an active plan whose pick can pay.
     fn set_renewal(&mut self, renews: bool, now: u64) -> Result<(), ErrorView> {
@@ -7273,6 +7315,15 @@ mod script {
 
     pub(super) const FIRST_REPLY: &str =
         "Let me look at what's in `~/notes` first.";
+
+    /// What a routine's run replies in [`Scenario::RoutineReplied`].
+    ///
+    /// [`Scenario::RoutineReplied`]: super::Scenario::RoutineReplied
+    pub(super) const MORNING_NOTE: &str = "Good morning. Three small \
+                                           things for today: a glass of \
+                                           water first, five minutes \
+                                           outside, and the one task that \
+                                           matters most before your mail.";
 
     /// The most responses of the model a turn takes, at which a home stops
     /// it.
@@ -9942,6 +9993,7 @@ mod test {
             ("checkout_expires", Scenario::CheckoutExpires),
             ("routine_waits", Scenario::RoutineWaits),
             ("routine_missed", Scenario::RoutineMissed),
+            ("routine_replied", Scenario::RoutineReplied),
             ("computer_deleted", Scenario::ComputerDeleted),
             ("computer_deleted_active", Scenario::ComputerDeletedActive),
             ("computer_new", Scenario::ComputerNew),
@@ -11196,6 +11248,90 @@ mod test {
         assert_eq!(waiting(&ui.mirror), None);
         ui.until("woken", |m| cloud(m) != HomeState::Asleep).await;
         ui.until("done", |m| run(m) == Some(RunView::Idle)).await;
+    }
+
+    /// A routine's reply, which comes while the user sees another chat,
+    /// whose `read` was the account's first, marks its own chat unread, and
+    /// not theirs, until they see it too: the client then writes one
+    /// `read`, which clears it.
+    #[tokio::test(start_paused = true)]
+    async fn marks_a_routines_reply_unread_until_seen() {
+        use crate::view::HomeKind;
+
+        let client = client(Scenario::SignedIn);
+        let mut ui = Ui::new(&client);
+        ui.until("ready", ready).await;
+        let unread = |m: &Mirror| {
+            let chats = m.chats.iter().filter(|chat| chat.unread);
+            chats.map(|chat| chat.id.clone()).collect::<Vec<_>>()
+        };
+        // Before any read, no reply is unread.
+        assert_eq!(unread(&ui.mirror), Vec::<String>::new());
+
+        // Seeing a chat writes the account's first read.
+        let seen = ui.mirror.chats[0].id.clone();
+        client.dispatch(Intent::OpenChat {
+            chat: Some(seen.clone()),
+        });
+        client.dispatch(Intent::Viewing {
+            chat: Some(seen.clone()),
+        });
+        let cloud = ui.mirror.homes.iter().find(|h| h.kind == HomeKind::Cloud);
+        client.dispatch(Intent::SaveRoutine {
+            id: None,
+            home: cloud.unwrap().id.clone(),
+            schedule: ScheduleView::At {
+                at: 4_000_000_000_000,
+            },
+            // A quick reply, which ends the turn without a call.
+            prompt: "Say hello, quick".to_owned(),
+            name: None,
+            chat: None,
+            enabled: true,
+            auto: false,
+        });
+        ui.until("saved", |m| !m.routines.is_empty()).await;
+        let id = ui.mirror.routines[0].id.clone();
+        client.dispatch(Intent::RunRoutine { id });
+        ui.until("the run's reply", |m| !unread(m).is_empty()).await;
+        let replied = unread(&ui.mirror);
+        assert_ne!(replied, [seen]);
+        let [replied] = &replied[..] else {
+            panic!("One chat unread: {replied:?}");
+        };
+
+        // The device's records, which its `read` adds one to.
+        let written = || {
+            client.inner().read(|state| {
+                let account = &state.session.account().unwrap().state;
+                account.model.next_n(&account.device)
+            })
+        };
+        let before = written();
+        client.dispatch(Intent::OpenChat {
+            chat: Some(replied.clone()),
+        });
+        client.dispatch(Intent::Viewing {
+            chat: Some(replied.clone()),
+        });
+        ui.drain();
+        assert_eq!(unread(&ui.mirror), Vec::<String>::new());
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        ui.drain();
+        assert_eq!(unread(&ui.mirror), Vec::<String>::new());
+        assert_eq!(written(), before + 1);
+        assert!(ui.errors.is_empty(), "{:?}", ui.errors);
+    }
+
+    /// In `routine_replied`, the routine's chat alone is unread.
+    #[tokio::test(start_paused = true)]
+    async fn a_routines_reply_waits_unread() {
+        let client = client(Scenario::RoutineReplied);
+        let mut ui = Ui::new(&client);
+        ui.until("the chats", |m| !m.chats.is_empty()).await;
+        let chats = ui.mirror.chats.iter().filter(|chat| chat.unread);
+        let unread = chats.map(|chat| chat.title.as_str()).collect::<Vec<_>>();
+        assert_eq!(unread, ["Morning note"]);
     }
 
     /// A routine that was to run once and never did says, if it is off, that
