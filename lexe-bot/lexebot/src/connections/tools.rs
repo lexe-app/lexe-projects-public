@@ -1924,8 +1924,9 @@ impl Tool for CreateEvent {
                 },
                 "end": {
                     "type": "string",
-                    "description": "Its local end time in `tz`; for an \
-                                    all-day event, its last day.",
+                    "description": "When it ends, given as `start` is, with \
+                                    its date, such as 2026-12-21T10:00; for \
+                                    an all-day event, its last day.",
                 },
                 "tz": {
                     "type": "string",
