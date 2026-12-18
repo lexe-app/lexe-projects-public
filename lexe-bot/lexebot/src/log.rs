@@ -1719,6 +1719,7 @@ mod helpers {
             Body::Settings(_) => "settings",
             Body::Request { .. } => "request",
             Body::Delete { .. } => "delete",
+            Body::Read { .. } => "read",
             Body::Chat { .. } => "chat",
             Body::Node(_) => "node",
             Body::Head { .. } => "head",

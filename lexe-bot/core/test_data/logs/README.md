@@ -70,6 +70,11 @@ The keys are test keys, for these logs alone.
   list 2 and of list 1, dropped; a husk of list 1 of a call without one,
   as an older device writes it, and a husk of list 3 with a field no
   release knows, checked by its kind alone, each read as its record.
+- `reads`: how far the user saw each chat, from two devices: the largest
+  number a chat's reads name, a lower one written late changing nothing,
+  and the first read's number, where reads start. A read of a number not
+  below its own, and a home's, rejected; and reads of a chat not created,
+  or deleted, keeping nothing.
 
 ## Adding samples
 

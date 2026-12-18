@@ -1,0 +1,100 @@
+{
+  "epoch": 0,
+  "seq": 19,
+  "homes": [
+    {
+      "home": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "home_kind": "cloud",
+      "name": "Cloud",
+      "pk": "34a982d2358bd1663305036107ce87971dad6a961bf8b2a037aff1d1bd9b6590",
+      "retired": false
+    }
+  ],
+  "settings": null,
+  "deposits": [],
+  "prompts": [],
+  "chats": [
+    {
+      "chat": "e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1",
+      "home": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "title": "Hi",
+      "model": null,
+      "head": "e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2",
+      "nodes": [
+        {
+          "id": "e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1",
+          "chat": "e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1",
+          "parent": null,
+          "at": 1800000240000,
+          "re": null,
+          "payload": {
+            "kind": "user",
+            "text": "Hi",
+            "attachments": [],
+            "author": "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
+            "from": {
+              "writer": "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
+              "n": 1
+            }
+          },
+          "harness": null
+        },
+        {
+          "id": "e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2",
+          "chat": "e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1",
+          "parent": "e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1",
+          "at": 1800000300000,
+          "re": null,
+          "payload": {
+            "kind": "assistant",
+            "text": "Hi there.",
+            "reasoning": "The user asked.",
+            "model": "glm-5.3",
+            "usage": {
+              "input_tokens": 1000,
+              "output_tokens": 100,
+              "cached_tokens": 500
+            }
+          },
+          "harness": null
+        }
+      ],
+      "seen": 6
+    }
+  ],
+  "reads_from": 12,
+  "pending": [],
+  "routines": [],
+  "connections": [],
+  "writers": [
+    {
+      "writer": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "next_n": 9
+    },
+    {
+      "writer": "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
+      "next_n": 7
+    },
+    {
+      "writer": "d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2",
+      "next_n": 3
+    }
+  ],
+  "skips": [],
+  "rejected": [
+    {
+      "seq": 15,
+      "why": "bad_read"
+    },
+    {
+      "seq": 16,
+      "why": "not_device"
+    }
+  ],
+  "dropped": {
+    "count": 0,
+    "last": []
+  },
+  "stray_answers": [],
+  "unread": []
+}

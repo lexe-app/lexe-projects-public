@@ -29,6 +29,7 @@ mod panics;
 mod plans;
 mod prompt;
 mod proxy;
+mod reads;
 mod real_model;
 mod refusals;
 mod restart;

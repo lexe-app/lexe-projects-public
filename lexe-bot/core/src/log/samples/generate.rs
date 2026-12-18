@@ -59,6 +59,7 @@ pub(super) fn logs() -> Vec<Log> {
         erasing(),
         about(),
         previews(),
+        reads(),
     ]
 }
 
@@ -2538,6 +2539,83 @@ fn previews() -> Log {
         "A husk of a later list that holds a field no release knows, which \
          this release checks by its kind alone: it reads as a node of the \
          deleted chat too.",
+    );
+    log
+}
+
+fn reads() -> Log {
+    let mut log = Log::new(
+        "reads",
+        "How far the user saw each chat, from their devices: the largest \
+         number a chat's reads name, whatever order they come in, until the \
+         chat's delete.",
+        0x0e,
+    );
+    let cloud = log.cloud(cloud_home());
+    let (a, b, never) = (chat_id(0xe1), chat_id(0xe2), chat_id(0xe3));
+    let read = |chat, seen| Body::Read { chat, seen };
+
+    let body = home(cloud_home(), HomeKind::Cloud, "Cloud", cloud, false);
+    log.write(d1(), body, "A device adds the cloud home.");
+    // A chat's first turn, from its request to its end: the ack's number.
+    let turn = |log: &mut Log, c: ChatId, text: &str, byte: u8| {
+        let (u, r) = (node_id(byte), node_id(byte + 1));
+        let asked = log.write(
+            d1(),
+            request(cloud_home(), None, new_chat(c, text)),
+            "A new chat on the cloud home: a turn.",
+        );
+        log.write(
+            cloud_home(),
+            chat(c, cloud_home(), text, None, None),
+            "The home creates the chat.",
+        );
+        let message = user(text, vec![], d1(), Some(asked));
+        let body = log.node(u, c, None, message);
+        log.write(cloud_home(), body, "The user's message.");
+        let body = log.node(r, c, Some(u), assistant("Hi there."));
+        log.write(cloud_home(), body, "The model's answer.");
+        let seq = log.next_seq();
+        log.write(cloud_home(), ack(asked, Outcome::Done), "The turn ends.");
+        seq
+    };
+    let ended_a = turn(&mut log, a, "Hi", 0xe1);
+    let ended_b = turn(&mut log, b, "Hello", 0xe3);
+
+    log.write(
+        d1(),
+        read(a, ended_a),
+        "A device's user saw the first chat up to its turn's end.",
+    );
+    log.write(
+        d2(),
+        read(a, ended_a - 1),
+        "Another device's read of less, written late, changes nothing.",
+    );
+    log.write(d2(), read(b, ended_b), "It saw the second chat.");
+    let seq = log.next_seq();
+    log.reject(
+        d1(),
+        read(a, seq),
+        Rejection::BadRead,
+        "A read of a number not below its own is rejected.",
+    );
+    log.reject(
+        cloud_home(),
+        read(a, ended_b),
+        Rejection::NotDevice,
+        "So is a home's.",
+    );
+    log.write(
+        d1(),
+        read(never, ended_b),
+        "A read of a chat not created keeps nothing.",
+    );
+    log.write(d1(), Body::Delete { chat: b }, "A device deletes a chat.");
+    log.write(
+        d2(),
+        read(b, ended_b),
+        "Another device's read of it, written late, keeps nothing.",
     );
     log
 }

@@ -20,9 +20,9 @@
 //! The reducer never panics, and a rejected record poisons nothing but
 //! what depends on it, as the nodes a home writes after a rejected one.
 //!
-//! - Devices write `home`, `settings`, `delete` and `deposit`; a home writing
-//!   one is rejected. A device may write any `request`, and a home only one
-//!   whose record names itself.
+//! - Devices write `home`, `settings`, `delete`, `read` and `deposit`; a home
+//!   writing one is rejected. A device may write any `request`, and a home only
+//!   one whose record names itself.
 //! - A chat's `chat`, `node` and `head` records are its home's, and a
 //!   routine's, a connection's and a secret's are its home's: another writer's
 //!   are rejected. A home is a writer some `home` record named.
@@ -42,6 +42,12 @@
 //! - A chat is created by its first `chat` record and never changes home. After
 //!   its `delete`, records for it and new requests for it are rejected, and its
 //!   pending requests are cancelled. A `delete` frees nothing.
+//! - A `read` names a number below its own. Of each chat, the model keeps the
+//!   largest number its `read`s name ([`Model::seen`]), so one written late
+//!   changes nothing. A `read` of a chat not created, or deleted, keeps
+//!   nothing, and a `delete` forgets what its chat's kept. The model keeps the
+//!   number of the first `read` too, of any chat ([`Model::reads_from`]):
+//!   before it, nothing said what a user saw.
 //! - A node's id is new, and its parent is its chat's head: `None` in an empty
 //!   chat. The node becomes the head. A `head` record moves the head to a known
 //!   node, or empties the chat.
@@ -133,6 +139,11 @@ pub struct Model {
     chats: BTreeMap<ChatId, Chat>,
     /// Every chat a `delete` named, created or not.
     deleted: BTreeSet<ChatId>,
+    /// Of each chat created and not deleted, the largest `seen` of its
+    /// `read` records.
+    reads: BTreeMap<ChatId, u64>,
+    /// The sequence number of the first `read` record, of any chat.
+    reads_from: Option<u64>,
     /// The homes that pending `new_chat` and `fork` requests name for chats
     /// not yet created.
     requested_chats: BTreeMap<ChatId, HomeId>,
@@ -377,6 +388,8 @@ pub enum Rejection {
     Disconnected,
     #[error("A purge names a number not below its own, or too many")]
     BadPurge,
+    #[error("A read names a number not below its own")]
+    BadRead,
 }
 
 /// Why a record's `re` answered nothing.
@@ -453,6 +466,8 @@ impl Model {
             deposits: Vec::new(),
             chats: BTreeMap::new(),
             deleted: BTreeSet::new(),
+            reads: BTreeMap::new(),
+            reads_from: None,
             requested_chats: BTreeMap::new(),
             nodes: BTreeMap::new(),
             routines: BTreeMap::new(),
@@ -656,8 +671,21 @@ impl Model {
             Body::Delete { chat } => {
                 self.check_device(writer)?;
                 self.deleted.insert(chat);
+                self.reads.remove(&chat);
                 self.requested_chats.remove(&chat);
                 self.cancel(|pending| pending.chat == Some(chat));
+                None
+            }
+            Body::Read { chat, seen } => {
+                self.check_device(writer)?;
+                if seen >= seq {
+                    return Err(Rejection::BadRead);
+                }
+                self.reads_from.get_or_insert(seq);
+                if self.chat(&chat).is_some() {
+                    let read = self.reads.entry(chat).or_default();
+                    *read = (*read).max(seen);
+                }
                 None
             }
             Body::Chat {
@@ -1296,6 +1324,18 @@ impl Model {
     /// Every chat deleted that was created.
     pub fn deleted_chats(&self) -> impl Iterator<Item = &Chat> {
         self.deleted.iter().filter_map(|chat| self.chats.get(chat))
+    }
+
+    /// How far the user saw `chat`, on any device: the largest `seen` of
+    /// its `read` records, if it has any.
+    pub fn seen(&self, chat: &ChatId) -> Option<u64> {
+        self.reads.get(chat).copied()
+    }
+
+    /// The sequence number of the first `read` record, of any chat, if
+    /// there is one: before it, nothing said what a user saw.
+    pub fn reads_from(&self) -> Option<u64> {
+        self.reads_from
     }
 
     pub fn node(&self, node: &NodeId) -> Option<&Entry> {
@@ -2012,7 +2052,8 @@ mod test {
     }
 
     /// Everything a model shows: the account, its chats and their trees,
-    /// the work pending and writers' counts.
+    /// the work pending, the chats' reads, the first read and writers'
+    /// counts.
     fn view(model: &Model) -> String {
         let chats = model
             .chats()
@@ -2031,7 +2072,7 @@ mod test {
         let writers = model.writers().collect::<Vec<_>>();
         format!(
             "{:?}\n{:?}\n{:?}\n{chats:#?}\n{nodes:?}\n{pending:#?}\n{:?}\n\
-             {:?}\n{:?}\n{:?}\n{writers:?}",
+             {:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{writers:?}",
             model.homes().collect::<Vec<_>>(),
             model.settings(),
             model.about(),
@@ -2039,6 +2080,8 @@ mod test {
             model.last_runs,
             model.prompts,
             model.connections,
+            model.reads,
+            model.reads_from,
         )
     }
 
@@ -2305,6 +2348,85 @@ mod test {
         assert_eq!(log.rejects(device(), send(c)), Rejection::ChatDeleted);
         let again = new_chat(c);
         assert_eq!(log.rejects(device(), again), Rejection::ChatDeleted);
+    }
+
+    /// A device's `read` of a chat: the model keeps the largest number the
+    /// chat's reads name, whatever order they come in, until the chat's
+    /// `delete`, and nothing of a chat not created, and the number of the
+    /// first read accepted, of any chat. One from a home, or naming a number
+    /// not below its own, is rejected. A read holds no content, so a deleted
+    /// chat's are never owed. A reader from before reads, which takes one as
+    /// a kind it doesn't know, counts it and skips it.
+    #[test]
+    fn a_chat_keeps_the_largest_read() {
+        let mut log = Log::new();
+        let c = chat(1);
+        let new = log.request(new_chat(c));
+        log.ok(home(), chat_body(c, "Cats", None));
+        log.ok(home(), user(1, c, None, Some(new)));
+        log.ok(home(), assistant(2, c, 1));
+        log.ok(home(), ack(new));
+        assert_eq!(log.model.seen(&c), None);
+        assert_eq!(log.model.reads_from(), None);
+
+        // Each read's sequence number.
+        let read = |seen| Body::Read { chat: c, seen };
+        let mut reads = Vec::new();
+        let mut reads_ok = |log: &mut Log, seen| {
+            log.ok(device(), read(seen));
+            reads.push(log.records.len() as u64);
+        };
+        let last = log.records.len() as u64;
+        // A rejected read starts nothing. The first accepted, though of a
+        // chat not created, keeps nothing of it, and is where reads start.
+        let from_home = log.rejects(home(), read(last));
+        assert_eq!(from_home, Rejection::NotDevice);
+        assert_eq!(log.model.reads_from(), None);
+        let unknown = chat(9);
+        log.ok(
+            device(),
+            Body::Read {
+                chat: unknown,
+                seen: last,
+            },
+        );
+        let from = log.records.len() as u64;
+        assert_eq!(log.model.seen(&unknown), None);
+        assert_eq!(log.model.reads_from(), Some(from));
+
+        reads_ok(&mut log, last);
+        assert_eq!(log.model.seen(&c), Some(last));
+        // A lower one after it, as an offline device's, changes nothing.
+        reads_ok(&mut log, last - 1);
+        assert_eq!(log.model.seen(&c), Some(last));
+
+        let own = log.records.len() as u64 + 1;
+        for seen in [own, own + 1, u64::MAX] {
+            assert_eq!(log.rejects(device(), read(seen)), Rejection::BadRead);
+        }
+        assert_eq!(log.model.seen(&c), Some(last));
+
+        // As a reader from before reads parses one: counted, and otherwise
+        // skipped.
+        let before = log.view_without(device());
+        let next_n = log.model.next_n(&device());
+        log.ok(device(), Body::Unknown);
+        assert_eq!(log.model.next_n(&device()), next_n + 1);
+        assert_eq!(log.view_without(device()), before);
+
+        // The delete forgets it, and a read after keeps nothing.
+        log.ok(device(), Body::Delete { chat: c });
+        assert_eq!(log.model.seen(&c), None);
+        reads_ok(&mut log, last);
+        assert_eq!(log.model.seen(&c), None);
+        assert_eq!(log.model.reads_from(), Some(from));
+
+        // The chat's records are owed, and its reads aren't.
+        let owed = log.model.owed().seqs;
+        assert!(!owed.is_empty());
+        for seq in reads {
+            assert!(!owed.contains(&seq), "{seq}");
+        }
     }
 
     #[test]
@@ -3813,6 +3935,8 @@ mod test {
             ),
             requests,
             chats.clone().prop_map(|chat| Body::Delete { chat }),
+            (chats.clone(), 0u64..40)
+                .prop_map(|(chat, seen)| Body::Read { chat, seen }),
             chat_bodies,
             node_bodies,
             (

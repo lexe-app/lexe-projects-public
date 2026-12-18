@@ -68,6 +68,10 @@ struct Summary {
     #[serde(skip_serializing_if = "Option::is_none")]
     about: Option<AboutSummary>,
     chats: Vec<ChatSummary>,
+    /// The sequence number of the first `read` record, of any chat. Absent
+    /// while the log has none, as in the samples from before them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reads_from: Option<u64>,
     pending: Vec<PendingSummary>,
     routines: Vec<RoutineSummary>,
     /// Each connection's latest `connection` record.
@@ -125,6 +129,10 @@ struct ChatSummary {
     /// The nodes written for it, depth first from each root, the earliest
     /// written first. A root's parent, if any, is another chat's.
     nodes: Vec<Value>,
+    /// The largest `seen` of its `read` records. Absent while it has none,
+    /// as in the samples from before them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    seen: Option<u64>,
 }
 
 #[derive(Serialize)]
@@ -316,6 +324,7 @@ impl Sample {
                 tz_changed: entry.tz_changed.map(ChangeSummary::of),
             }),
             chats: chats.into_iter().map(|c| helpers::chat(model, c)).collect(),
+            reads_from: model.reads_from(),
             pending,
             routines: routines
                 .into_iter()
@@ -449,7 +458,7 @@ mod names {
     /// Every [`Rejection`]. A variant added to it breaks the match in
     /// [`rejection`], beside this list, which must then take it too.
     #[cfg(test)]
-    pub(super) const REJECTIONS: [Rejection; 26] = [
+    pub(super) const REJECTIONS: [Rejection; 27] = [
         Rejection::Unreadable,
         Rejection::Replayed,
         Rejection::Overflow,
@@ -476,6 +485,7 @@ mod names {
         Rejection::RanAlready,
         Rejection::Disconnected,
         Rejection::BadPurge,
+        Rejection::BadRead,
     ];
 
     /// Every [`StrayAnswer`], as [`REJECTIONS`] is every rejection.
@@ -520,6 +530,7 @@ mod names {
             Rejection::RanAlready => "ran_already",
             Rejection::Disconnected => "disconnected",
             Rejection::BadPurge => "bad_purge",
+            Rejection::BadRead => "bad_read",
         }
     }
 
@@ -574,6 +585,7 @@ mod helpers {
             model: chat.model.clone(),
             head: chat.head,
             nodes,
+            seen: model.seen(&chat.id),
         }
     }
 }
@@ -727,11 +739,12 @@ mod test {
     mod kinds {
         use super::*;
 
-        pub(super) const RECORDS: [&str; 17] = [
+        pub(super) const RECORDS: [&str; 18] = [
             "home",
             "settings",
             "request",
             "delete",
+            "read",
             "chat",
             "node",
             "head",
@@ -776,6 +789,7 @@ mod test {
                 Body::Settings(_) => "settings",
                 Body::Request { .. } => "request",
                 Body::Delete { .. } => "delete",
+                Body::Read { .. } => "read",
                 Body::Chat { .. } => "chat",
                 Body::Node(_) => "node",
                 Body::Head { .. } => "head",

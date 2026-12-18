@@ -216,6 +216,7 @@ impl Body {
             | Self::Settings(_)
             | Self::About(_)
             | Self::Delete { .. }
+            | Self::Read { .. }
             | Self::Head { .. }
             | Self::Ack { .. }
             | Self::Routine { .. }

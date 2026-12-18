@@ -3,12 +3,13 @@
 //! [`Record`]s to it, each sealed under the log key, and each keeps a
 //! replica.
 //!
-//! Devices write *requests* (send this, rewind to there, fork here) and the
-//! account's homes and settings. A chat's home alone writes the chat: its
-//! nodes, its head, its title and model. A home takes the requests addressed
-//! to it in the log's order and answers each exactly once, with a record
-//! whose `re` names the request. A request with no answer after it is
-//! pending, and is how a home that just woke finds its work:
+//! Devices write *requests* (send this, rewind to there, fork here), the
+//! account's homes and settings, and how far their users saw each chat. A
+//! chat's home alone writes the chat: its nodes, its head, its title and
+//! model. A home takes the requests addressed to it in the log's order and
+//! answers each exactly once, with a record whose `re` names the request. A
+//! request with no answer after it is pending, and is how a home that just
+//! woke finds its work:
 //!
 //! - A turn's requests (`new_chat`, `send`, `edit`, `regenerate`) are answered
 //!   by an `ack` when the turn ends. Until then the chat is running.
@@ -144,6 +145,13 @@ pub enum Body {
     /// From a device: a chat's tombstone. It hides the chat and cancels its
     /// pending requests.
     Delete { chat: ChatId },
+    /// From a device: its user saw `chat` as of `seen`, the sequence number
+    /// of the newest of the chat's records the device held then, below the
+    /// `read`'s own. Readers keep the largest `seen` of each chat, so a
+    /// `read` written late changes nothing. It holds no content, so it is
+    /// never erased: a husk of it, a kind that older readers don't know,
+    /// would be dropped by them ([`erase`]).
+    Read { chat: ChatId, seen: u64 },
     /// From the chat's home: creates the chat or changes its title or
     /// model. The latest wins, and a chat's home never changes.
     Chat {
@@ -1477,6 +1485,17 @@ mod test {
                 json!({ "kind": "delete", "chat": "02".repeat(16) }),
             ),
             (
+                Body::Read {
+                    chat: chat(),
+                    seen: 1_234,
+                },
+                json!({
+                    "kind": "read",
+                    "chat": "02".repeat(16),
+                    "seen": 1_234,
+                }),
+            ),
+            (
                 Body::Chat {
                     chat: chat(),
                     home: home(),
@@ -2225,6 +2244,29 @@ mod test {
             rest: Map::new(),
         });
         let json = serde_json::to_value(about).unwrap();
+        let read = serde_json::from_value::<Older>(json).unwrap();
+        assert_eq!(read, Older::Unknown);
+    }
+
+    /// A reader from before `read` takes the record as a kind it doesn't
+    /// know, which it counts and skips.
+    #[test]
+    fn an_older_reader_skips_read() {
+        /// [`Body`] before `read`, in part.
+        #[derive(Debug, PartialEq, Deserialize)]
+        #[serde(tag = "kind", rename_all = "snake_case")]
+        enum Older {
+            Delete {
+                chat: ChatId,
+            },
+            #[serde(other)]
+            Unknown,
+        }
+        let read = Body::Read {
+            chat: chat(),
+            seen: 7,
+        };
+        let json = serde_json::to_value(read).unwrap();
         let read = serde_json::from_value::<Older>(json).unwrap();
         assert_eq!(read, Older::Unknown);
     }
