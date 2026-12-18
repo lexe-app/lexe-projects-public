@@ -776,6 +776,14 @@ input[type="checkbox"] {
   color: var(--bad);
 }
 
+/* A status that asks nothing: its words alone. */
+.pill.plain {
+  padding: 0;
+  background: none;
+  color: var(--text-muted);
+  font-weight: 400;
+}
+
 /* A thin bar, its `span` filled to a share; `warn` while it is too full. */
 .meter {
   overflow: hidden;

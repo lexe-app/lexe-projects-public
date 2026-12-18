@@ -35,9 +35,10 @@ export interface HomeStatus {
   label: string;
   /**
    * The pill's colour: red where it went wrong, amber where something will
-   * be lost unless the person acts, else grey.
+   * be lost unless the person acts, else grey. A home that works, or sleeps
+   * until it is used, is the common case, so it is `plain`: words alone.
    */
-  tone: "ok" | "warn" | "bad" | "";
+  tone: "warn" | "bad" | "" | "plain";
   /** More on the state, such as a wake's step. */
   detail?: string | null;
   /** For a wake: how far, from 0 to 1, or null while that isn't known. */
@@ -62,7 +63,7 @@ export function homeStatus(
       }
       return {
         label: "Asleep",
-        tone: "",
+        tone: "plain",
         // Writing wakes it only while the account can run, once known.
         detail: standing(credits) === "ready" ? "Wakes when you write" : null,
         action: wake(home, credits, "Wake now"),
@@ -133,7 +134,7 @@ export function homeStatus(
             detail: `${home.name}'s computer failed to start`,
           };
         default:
-          return { label: "Online", tone: "ok" };
+          return { label: "Online", tone: "plain" };
       }
     // Its notice, under the home, says why and starts it over.
     case "halted":

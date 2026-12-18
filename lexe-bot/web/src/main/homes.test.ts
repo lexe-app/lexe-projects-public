@@ -115,7 +115,7 @@ describe("homeStatus", () => {
     // Until the credit is read, it is asleep, and no wake is offered.
     expect(homeStatus(asleep, null)).toEqual({
       label: "Asleep",
-      tone: "",
+      tone: "plain",
       detail: null,
       action: undefined,
     });
@@ -140,7 +140,7 @@ describe("homeStatus", () => {
       );
       return [label, tone];
     };
-    expect(status("ready")).toEqual(["Online", "ok"]);
+    expect(status("ready")).toEqual(["Online", "plain"]);
     expect(status("starting")).toEqual(["Starting", ""]);
     expect(status("failed")).toEqual(["Computer failed", "bad"]);
   });
