@@ -31,7 +31,7 @@ use lexe_bot_core::{
     api,
     ids::{ModelId, NodeId},
     log::{Gate, GateReason, Mode, Payload, Prompt},
-    session::{ComputerState, DeltaField},
+    session::{ComputerState, DeltaField, TRASH_DAYS},
 };
 use lexe_byte_array::ByteArray;
 use secrecy::SecretString;
@@ -130,6 +130,16 @@ impl Site {
     later, and don't tell the user that something keeps running after you \
     answer.";
 
+    /// What a cloud home's agent is told of deleting the user's files: to
+    /// move them to the Trash, which the user can put them back from.
+    fn trash() -> String {
+        format!(
+            "To delete the user's files, move them to the Trash with `gio \
+             trash <path>`, where the user can put them back for \
+             {TRASH_DAYS} days. Use `rm` only for your own temporary files."
+        )
+    }
+
     /// What a new chat on a home at this site starts from: `harness`'s
     /// prompt, with a `skills` section, then a `computer` section on a
     /// cloud home.
@@ -137,7 +147,8 @@ impl Site {
         let mut prompt = harness.prompt();
         AgentHarness::add_section(&mut prompt, "skills", &skills::section());
         if let Self::Cloud(_) = self {
-            let computer = [Self::NOT_THEIRS, Self::SLEEP].join("\n\n");
+            let computer =
+                [Self::NOT_THEIRS, Self::SLEEP, &Self::trash()].join("\n\n");
             AgentHarness::add_section(&mut prompt, "computer", &computer);
         }
         prompt

@@ -17,10 +17,10 @@ use crate::{agent::Site, browser, connections::tools, untrusted};
 
 /// A new chat on any home lists the skills after its harness's rules. A
 /// cloud home's computer is the agent's own and sleeps, which stops what
-/// the agent left running, while a machine is the user's and doesn't
-/// sleep. So a cloud home's then says both, once, and a machine home's
-/// neither. The memory comes after both, and on a cloud home, the
-/// `<secrets>` section last.
+/// the agent left running, and keeps a Trash for the user's files, while a
+/// machine is the user's and doesn't sleep. So a cloud home's then says
+/// all three, once, and a machine home's none. The memory comes after both, and
+/// on a cloud home, the `<secrets>` section last.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_new_chat_lists_the_skills_and_a_cloud_home_its_computer() {
     let skills = "Skills are your own methods for tasks that need more than \
@@ -42,9 +42,13 @@ async fn a_new_chat_lists_the_skills_and_a_cloud_home_its_computer() {
                  turn what must be finished, make a routine of what is for \
                  later, and don't tell the user that something keeps \
                  running after you answer.";
+    let trash = "To delete the user's files, move them to the Trash with \
+                 `gio trash <path>`, where the user can put them back for \
+                 30 days. Use `rm` only for your own temporary files.";
     let not_theirs = Site::NOT_THEIRS;
-    let computer =
-        format!("\n\n<computer>\n{not_theirs}\n\n{sleep}\n</computer>");
+    let computer = format!(
+        "\n\n<computer>\n{not_theirs}\n\n{sleep}\n\n{trash}\n</computer>"
+    );
 
     let (sent, harness) = first_system(HomeKind::Cloud).await;
     let expected = format!("{harness}{skills}{computer}");
