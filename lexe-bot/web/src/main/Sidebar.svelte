@@ -10,6 +10,7 @@ import { openDesktopView } from "../desktop/open";
 import { deleteChat, signOut } from "../lib/actions";
 import { chatPath, followLink, navigate } from "../lib/router.svelte";
 import { dispatch, views } from "../lib/views.svelte";
+import { homeTitle } from "../settings/sections";
 import VerifiedLine from "../settings/VerifiedLine.svelte";
 import { verifiedCheck } from "../settings/verification";
 import AccountNumber from "../ui/AccountNumber.svelte";
@@ -19,13 +20,15 @@ import Menu from "../ui/Menu.svelte";
 import Spinner from "../ui/Spinner.svelte";
 import ChatSearch from "./ChatSearch.svelte";
 import HaltNotice from "./HaltNotice.svelte";
-import { diskRow, homeIcon, homeStatus, pairShown } from "./homes";
+import { diskRow, homeAsks, homeIcon, homeStatus, pairShown } from "./homes";
 import PairForm from "./PairForm.svelte";
 import UpdateNotice from "./UpdateNotice.svelte";
 
 /**
  * The search of the chats, "New chat" and the chats (each running or waiting
  * marked), the homes and their state, the credit, and the account's menu.
+ * In the drawer, each home has one line, which opens it in Settings, and
+ * the cloud home's Desktop.
  */
 let {
   account,
@@ -69,12 +72,12 @@ async function renamed(chat: string) {
   root.querySelector<HTMLElement>(`[data-chat="${chat}"]`)?.focus();
 }
 
-/** Follows the link to Settings, and focuses `home`'s disk row there. */
-async function showDisk(e: MouseEvent, home: HomeView) {
+/** Follows the link to Settings, and focuses the element `id` there. */
+async function showInSettings(e: MouseEvent, id: string) {
   if (!followLink(e, "/settings")) return;
   onnavigate();
   await tick();
-  document.getElementById(diskRow(home))?.focus();
+  document.getElementById(id)?.focus();
 }
 
 /** Wakes `home`, whose button goes as it wakes: focus goes to its row. */
@@ -206,107 +209,138 @@ function wake(home: HomeView, button: HTMLElement) {
   <h2 class="label" id="homes-label">Homes</h2>
   <ul class="homes" aria-labelledby="homes-label">
     {#each views.homes as home (home.id)}
-      {@const status = homeStatus(home, views.credits)}
-      {@const check = verifiedCheck(views.settings, home)}
-      <li class={["home", home.selected && "selected"]}>
-        <button
-          type="button"
-          class={["home-row", home.selected && "selected"]}
-          aria-pressed={home.selected}
-          title={home.selected ? "New chats go here" : "Send new chats here"}
-          onclick={() => dispatch({ kind: "select_home", home: home.id })}
-        >
-          <Icon name={homeIcon(home)} size={18} />
-          <span class="home-text">
-            <span class="home-name">{home.name}</span>
-            {#if status.detail}
-              <span class="home-detail">{status.detail}</span>
-            {/if}
-          </span>
-          <span class={["pill", status.tone]}>{status.label}</span>
-        </button>
-        {#if status.progress !== undefined}
-          {@const progress = status.progress}
-          <div
-            class={["wake", progress === null && "unknown"]}
-            role="progressbar"
-            aria-label="Waking {home.name}"
-            aria-valuemin={0}
-            aria-valuemax={1}
-            aria-valuenow={progress ?? undefined}
+      {#if onclose}
+        {@const asks = homeAsks(home, views.credits)}
+        <li class="home line">
+          <a
+            class="button home-row"
+            href="/settings"
+            onclick={(e) => showInSettings(e, homeTitle(home))}
           >
-            {#if progress !== null}
-              <span style:width="{progress * 100}%"></span>
-            {/if}
-          </div>
-        {/if}
-        <!-- While the home wakes, its row says the wake's step instead. -->
-        {#if check && home.state.kind !== "waking"}
-          <div class="under check"><VerifiedLine {check} short {onnavigate} /></div>
-        {/if}
-        {#if status.action || home.kind === "cloud"}
-          <div class="under actions">
-            {#if status.action?.kind === "wake"}
+            <Icon name={homeIcon(home)} size={18} />
+            <span class="home-text">
+              <span class="home-name">{home.name}</span>
+            </span>
+            {#if asks}<span class={["pill", asks.tone]}>{asks.label}</span>{/if}
+          </a>
+          {#if home.kind === "cloud"}
+            <button
+              type="button"
+              class="ghost icon sm"
+              aria-label="Desktop"
+              title="Desktop"
+              onclick={(e) => void openDesktopView(home.id, e.currentTarget)}
+            >
+              <Icon name="monitor" size={16} />
+            </button>
+          {/if}
+        </li>
+      {:else}
+        {@const status = homeStatus(home, views.credits)}
+        {@const check = verifiedCheck(views.settings, home)}
+        <li class={["home", home.selected && "selected"]}>
+          <button
+            type="button"
+            class={["home-row", home.selected && "selected"]}
+            aria-pressed={home.selected}
+            title={home.selected ? "New chats go here" : "Send new chats here"}
+            onclick={() => dispatch({ kind: "select_home", home: home.id })}
+          >
+            <Icon name={homeIcon(home)} size={18} />
+            <span class="home-text">
+              <span class="home-name">{home.name}</span>
+              {#if status.detail}
+                <span class="home-detail">{status.detail}</span>
+              {/if}
+            </span>
+            <span class={["pill", status.tone]}>{status.label}</span>
+          </button>
+          {#if status.progress !== undefined}
+            {@const progress = status.progress}
+            <div
+              class={["wake", progress === null && "unknown"]}
+              role="progressbar"
+              aria-label="Waking {home.name}"
+              aria-valuemin={0}
+              aria-valuemax={1}
+              aria-valuenow={progress ?? undefined}
+            >
+              {#if progress !== null}
+                <span style:width="{progress * 100}%"></span>
+              {/if}
+            </div>
+          {/if}
+          <!-- While the home wakes, its row says the wake's step instead. -->
+          {#if check && home.state.kind !== "waking"}
+            <div class="under check">
+              <VerifiedLine {check} short {onnavigate} />
+            </div>
+          {/if}
+          {#if status.action || home.kind === "cloud"}
+            <div class="under actions">
+              {#if status.action?.kind === "wake"}
+                <button
+                  type="button"
+                  class="ghost sm action"
+                  onclick={(e) => wake(home, e.currentTarget)}
+                >
+                  {status.action.label}
+                </button>
+              {:else if status.action?.kind === "credits"}
+                <a
+                  class="action"
+                  href="/credits"
+                  onclick={(e) => follow(e, "/credits")}
+                >
+                  See your credit
+                </a>
+              {/if}
+              {#if home.kind === "cloud"}
+                <button
+                  type="button"
+                  class="ghost sm desktop"
+                  onclick={(e) =>
+                    void openDesktopView(home.id, e.currentTarget)}
+                >
+                  <Icon name="monitor" size={14} /> Desktop
+                </button>
+              {/if}
+            </div>
+          {:else if pairShown(home, pairing === home.id)}
+            <div class="under pair"><PairForm {home} /></div>
+          {:else if home.state.kind === "unpaired"}
+            <div class="under">
               <button
                 type="button"
                 class="ghost sm action"
-                onclick={(e) => wake(home, e.currentTarget)}
+                onclick={() => (pairing = home.id)}
               >
-                {status.action.label}
+                Pair this device
               </button>
-            {:else if status.action?.kind === "credits"}
+            </div>
+          {/if}
+          {#if home.state.kind === "halted"}
+            <div class="under notice">
+              <HaltNotice home={home.id} halt={home.state.halt} compact />
+            </div>
+          {:else if home.disk?.warning}
+            <div class="under notice">
               <a
-                class="action"
-                href="/credits"
-                onclick={(e) => follow(e, "/credits")}
+                class="callout warn disk"
+                href="/settings"
+                onclick={(e) => showInSettings(e, diskRow(home))}
               >
-                See your credit
+                {home.disk.warning.title}
               </a>
-            {/if}
-            {#if home.kind === "cloud"}
-              <button
-                type="button"
-                class="ghost sm desktop"
-                onclick={(e) => void openDesktopView(home.id, e.currentTarget)}
-              >
-                <Icon name="monitor" size={14} /> Desktop
-              </button>
-            {/if}
-          </div>
-        {:else if pairShown(home, pairing === home.id)}
-          <div class="under pair"><PairForm {home} /></div>
-        {:else if home.state.kind === "unpaired"}
-          <div class="under">
-            <button
-              type="button"
-              class="ghost sm action"
-              onclick={() => (pairing = home.id)}
-            >
-              Pair this device
-            </button>
-          </div>
-        {/if}
-        {#if home.state.kind === "halted"}
-          <div class="under notice">
-            <HaltNotice home={home.id} halt={home.state.halt} compact />
-          </div>
-        {:else if home.disk?.warning}
-          <div class="under notice">
-            <a
-              class="callout warn disk"
-              href="/settings"
-              onclick={(e) => showDisk(e, home)}
-            >
-              {home.disk.warning.title}
-            </a>
-          </div>
-        {/if}
-        {#if home.update}
-          <div class="under notice">
-            <UpdateNotice home={home.id} update={home.update} compact />
-          </div>
-        {/if}
-      </li>
+            </div>
+          {/if}
+          {#if home.update}
+            <div class="under notice">
+              <UpdateNotice home={home.id} update={home.update} compact />
+            </div>
+          {/if}
+        </li>
+      {/if}
     {/each}
   </ul>
 
@@ -550,6 +584,12 @@ function wake(home: HomeView, button: HTMLElement) {
 
   .home:has(.under) {
     padding-bottom: var(--space-1);
+  }
+
+  .home.line {
+    display: flex;
+    gap: var(--space-1);
+    align-items: center;
   }
 
   .home.selected {

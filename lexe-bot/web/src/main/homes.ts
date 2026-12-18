@@ -157,6 +157,34 @@ export function homeStatus(
 }
 
 /**
+ * What `home` asks of the person, as its pill, or null while it asks
+ * nothing. In the phone's drawer, where each home has one line, only such a
+ * home is marked.
+ */
+export function homeAsks(
+  home: HomeView,
+  credits: CreditsView | null,
+): Pick<HomeStatus, "label" | "tone"> | null {
+  if (removing(home)) return null;
+  const status = homeStatus(home, credits);
+  const state = home.state;
+  if (
+    status.action?.kind === "credits" ||
+    state.kind === "halted" ||
+    state.kind === "failed" ||
+    (state.kind === "unpaired" && state.pairing.kind !== "checking") ||
+    (state.kind === "online" && state.computer === "failed")
+  ) {
+    return status;
+  }
+  if (home.disk?.warning) {
+    return { label: home.disk.warning.title, tone: "warn" };
+  }
+  if (home.update) return { label: "Update ready", tone: "" };
+  return null;
+}
+
+/**
  * Why no wake can help `home`, as its row says it, for a desktop's view
  * that closed so. The view never makes a computer, so the row's way out
  * goes with it only if it is the credit page, not "Start now".

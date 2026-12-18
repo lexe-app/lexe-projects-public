@@ -10,6 +10,7 @@ import {
   computerDeleted,
   confirmsName,
   headLine,
+  homeAsks,
   homeStatus,
   newComputer,
   noWake,
@@ -129,6 +130,54 @@ describe("homeStatus", () => {
       }
       expect(action(null)).toEqual({ kind: "wake", label });
     }
+  });
+});
+
+describe("homeAsks", () => {
+  const online = { kind: "online", computer: "ready" } as const;
+
+  it("marks only a home that asks something of the person", () => {
+    const read = creditsView(null);
+    expect(homeAsks(home("cloud", online), read)).toBeNull();
+    expect(homeAsks(home("cloud", { kind: "asleep" }), read)).toBeNull();
+    const error = { kind: "network", message: "The session broke." } as const;
+    const away = home("cloud", { kind: "unreachable", error });
+    expect(homeAsks(away, read)).toBeNull();
+
+    const pairing = { kind: "needs_code", error: null } as const;
+    const unpaired = home("machine", { kind: "unpaired", pairing });
+    expect(homeAsks(unpaired, read)).toEqual(
+      expect.objectContaining({ label: "Not paired", tone: "warn" }),
+    );
+    const asleep = home("cloud", { kind: "asleep" });
+    expect(homeAsks(asleep, creditsView("used_up"))).toEqual(
+      expect.objectContaining({ tone: "bad" }),
+    );
+  });
+
+  it("marks a full disk, then an update, in a home that works", () => {
+    const warning = { title: "Disk almost full", body: "Free some space." };
+    const disk = {
+      label: "Disk",
+      usage: "38 GB of 40 GB used",
+      used: "38 GB",
+      total: "40 GB",
+      used_bytes: 38e9,
+      total_bytes: 40e9,
+      fraction: 0.95,
+      warning,
+    };
+    const update = { release: "0.1.1-8f3c2a91d5e7", restarting: false };
+    const full = { ...home("cloud", online), disk, update };
+    expect(homeAsks(full, null)).toEqual({
+      label: "Disk almost full",
+      tone: "warn",
+    });
+    const updated = { ...home("machine", online), update };
+    expect(homeAsks(updated, null)).toEqual({
+      label: "Update ready",
+      tone: "",
+    });
   });
 });
 

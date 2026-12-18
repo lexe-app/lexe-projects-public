@@ -81,6 +81,41 @@ describe("the sidebar's drawer, in a narrow window", () => {
     expect(document.activeElement).toBe(desktop);
   });
 
+  it("gives each home one line, which opens it in Settings", {
+    timeout: 60_000,
+  }, async () => {
+    vi.resetModules();
+    narrow();
+    history.replaceState(null, "", "/");
+    const { views } = await startFake("no_credit");
+    const { flushSync, mount, unmount } = await import("svelte");
+    const App = (await import("../App.svelte")).default;
+    const target = document.body.appendChild(document.createElement("div"));
+    const app = mount(App, { target });
+    unmountApp = () => unmount(app);
+    await until(() => expect(views.credits?.out_of_credit).toBe(true));
+    await until(() => expect(button("Chats and homes", target)).toBeDefined());
+
+    button("Chats and homes", target)!.click();
+    flushSync();
+    // The cloud home asks for credit and keeps its Desktop; the laptop asks
+    // to be paired.
+    const lines = () => [...drawer()!.querySelectorAll(".home")];
+    expect(lines().map(words)).toEqual([
+      "Cloud Credit below zero",
+      "Work laptop Not paired",
+    ]);
+    expect(drawer()!.querySelector(".under")).toBeNull();
+    expect(button("Desktop", lines()[0])).toBeDefined();
+
+    lines()[1].querySelector("a")!.click();
+    await until(() => expect(drawer()).toBeNull());
+    expect(location.pathname).toBe("/settings");
+    await until(() =>
+      expect(words(document.activeElement)).toBe("Work laptop"),
+    );
+  });
+
   it("gives way to the credit page that the desktop's view opens", {
     timeout: 60_000,
   }, async () => {
