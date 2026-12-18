@@ -274,7 +274,7 @@ describe("editing a routine", () => {
     const { field, fill, submit, heading, editButton } = editing(before);
     await turns();
     expect(heading()).toBe("Edit routine");
-    const prompt = field<HTMLTextAreaElement>("What should the agent do?");
+    const prompt = field<HTMLTextAreaElement>("Message to the agent");
     expect(prompt.value).toBe("Water the plants");
     expect(document.activeElement).toBe(prompt);
     expect(field<HTMLInputElement>("Name (optional)").value).toBe("");
@@ -605,8 +605,7 @@ describe("a new routine", () => {
   it("opens from New routine, at its prompt, and closes on Cancel", async () => {
     const { click, control, fill, heading, field } = form(routine());
     expect(heading()).toBeUndefined();
-    const prompt = () =>
-      field<HTMLTextAreaElement>("What should the agent do?");
+    const prompt = () => field<HTMLTextAreaElement>("Message to the agent");
 
     click("New routine");
     await turns();
@@ -682,7 +681,7 @@ describe("a new routine", () => {
     });
 
     expect(fields()).toEqual(fresh);
-    const prompt = field<HTMLTextAreaElement>("What should the agent do?");
+    const prompt = field<HTMLTextAreaElement>("Message to the agent");
     expect(prompt.value).toBe("");
     choose("When", "weekly");
     expect(daysOn()).toEqual([]);

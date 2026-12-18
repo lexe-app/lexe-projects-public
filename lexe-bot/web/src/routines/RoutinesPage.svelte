@@ -405,7 +405,7 @@ function run(routine: RoutineView) {
       <form class="new" onsubmit={save} novalidate>
         <h2>{editing ? "Edit routine" : "New routine"}</h2>
         <div class="field">
-          <label for="{id}-prompt">What should the agent do?</label>
+          <label for="{id}-prompt">Message to the agent</label>
           <textarea
             id="{id}-prompt"
             rows="3"

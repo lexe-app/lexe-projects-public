@@ -401,7 +401,7 @@ void main() {
       expect(find.text("Say what the agent should do."), findsOneWidget);
 
       await tester.enterText(
-        find.widgetWithText(TextField, "What should the agent do?"),
+        find.widgetWithText(TextField, "Message to the agent"),
         "Water the plants",
       );
       await tester.pump();
@@ -424,7 +424,7 @@ void main() {
         await tester.tap(find.byTooltip("New routine"));
         await tester.pumpAndSettle();
         await tester.enterText(
-          find.widgetWithText(TextField, "What should the agent do?"),
+          find.widgetWithText(TextField, "Message to the agent"),
           "Water the plants",
         );
         await tester.enterText(name, typed);
@@ -454,7 +454,7 @@ void main() {
       await tester.tap(find.byTooltip("New routine"));
       await tester.pumpAndSettle();
       await tester.enterText(
-        find.widgetWithText(TextField, "What should the agent do?"),
+        find.widgetWithText(TextField, "Message to the agent"),
         "Water the plants",
       );
       await tester.tap(find.byType(DropdownButton<Repeat>));
@@ -507,10 +507,7 @@ void main() {
     testWidgets("opens afresh after a save", (tester) async {
       final t = await open(tester, []);
       final repeat = find.byType(DropdownButton<Repeat>);
-      final prompt = find.widgetWithText(
-        TextField,
-        "What should the agent do?",
-      );
+      final prompt = find.widgetWithText(TextField, "Message to the agent");
       final cron = find.widgetWithText(TextField, "Cron expression");
       await tester.tap(find.byTooltip("New routine"));
       await tester.pumpAndSettle();
@@ -858,7 +855,7 @@ void main() {
       expect(switchedOn(tester), isFalse);
 
       await tester.enterText(
-        find.widgetWithText(TextField, "What should the agent do?"),
+        find.widgetWithText(TextField, "Message to the agent"),
         "Water the plants",
       );
       await toggleAndSave(tester);
@@ -953,7 +950,7 @@ void main() {
       await tester.pumpAndSettle();
       if (edit == null) {
         await tester.enterText(
-          find.widgetWithText(TextField, "What should the agent do?"),
+          find.widgetWithText(TextField, "Message to the agent"),
           "Water the plants",
         );
       }

@@ -1563,7 +1563,7 @@ Finder within<T>(Finder finder) =>
 Future<void> addRoutine(Tour t) async {
   await t.h.tap(find.text("New routine").last);
   await t.type(
-    find.widgetWithText(TextField, "What should the agent do?"),
+    find.widgetWithText(TextField, "Message to the agent"),
     "Water "
     "the "
     "plants",

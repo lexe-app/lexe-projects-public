@@ -960,7 +960,7 @@ class _RoutineEditorState extends State<_RoutineEditor> {
                 minLines: 2,
                 maxLines: 6,
                 decoration: const InputDecoration(
-                  labelText: "What should the agent do?",
+                  labelText: "Message to the agent",
                   hintText: "Summarize what changed in my notes",
                 ),
               ),

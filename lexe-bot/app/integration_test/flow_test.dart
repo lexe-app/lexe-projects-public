@@ -529,9 +529,9 @@ class Tour {
     await h.until(find.text("No routines yet"));
     await h.shoot("35-routines-empty");
     await h.tap(find.text("New routine").last);
-    await h.until(find.text("What should the agent do?"));
+    await h.until(find.text("Message to the agent"));
     await this.type(
-      find.widgetWithText(TextField, "What should the agent do?"),
+      find.widgetWithText(TextField, "Message to the agent"),
       "Summarize what changed in my notes",
     );
     await this.hideKeyboard();
