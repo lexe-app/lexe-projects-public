@@ -596,9 +596,10 @@ void openRow(BuildContext context, PageStorageBucket storage, String key) =>
     storage.writeState(context, true, identifier: (_Disclosure, key));
 
 /// Calls in a row that did the same thing, closed until the user opens it:
-/// how many, what they did, and what each did it to, once each, in a call's
-/// box; then, opened, each line under it as it shows outside a stack, the
-/// thoughts between them too.
+/// how many, what they did, what each did it to, once each, and if they
+/// failed, the status a failed call's card shows, in a call's box; then,
+/// opened, each line under it as it shows outside a stack, the thoughts
+/// between them too.
 class StackView extends StatelessWidget {
   const StackView({
     super.key,
@@ -628,9 +629,14 @@ class StackView extends StatelessWidget {
       ];
       final action = calls.first.title.action;
       final detail = {for (final call in calls) ?call.title.detail};
+      // A stack's calls all failed, or none did.
+      final failed = calls.first.status == ToolStatus.failed
+          ? _failedLabel(calls)
+          : null;
+      final times = "$action, ${calls.length} times";
       final stack = _Disclosure(
         boxed: true,
-        label: "$action, ${calls.length} times",
+        label: failed == null ? times : "$times, ${failed.toLowerCase()}",
         header: Row(
           children: [
             _Count(count: calls.length),
@@ -644,6 +650,11 @@ class StackView extends StatelessWidget {
                 waits: false,
               ),
             ),
+            if (failed != null)
+              _CallStatus(
+                text: failed,
+                color: LxPalette.of(context).fgTertiary,
+              ),
           ],
         ),
         child: _OpenedRows(
@@ -2074,8 +2085,7 @@ class ToolCallCard extends StatelessWidget {
         "Denied",
       ),
       ToolStatus.done => (kind, p.fgTertiary, null),
-      ToolStatus.failed when code != null => (kind, p.fgTertiary, "Exit $code"),
-      ToolStatus.failed => (kind, p.fgTertiary, "Failed"),
+      ToolStatus.failed => (kind, p.fgTertiary, _failedLabel([call])),
     };
 
     final text = call.output
@@ -2110,16 +2120,7 @@ class ToolCallCard extends StatelessWidget {
                 Waited(
                   label: status,
                   since: call.workingSince,
-                  builder: (text) => Padding(
-                    padding: const EdgeInsets.only(left: Space.s200),
-                    child: Text(
-                      text,
-                      style: Fonts.fontUI.copyWith(
-                        color: color,
-                        fontSize: Fonts.size100,
-                      ),
-                    ),
-                  ),
+                  builder: (text) => _CallStatus(text: text, color: color),
                 ),
                 _ApprovalMark(
                   approval: approval,
@@ -2225,6 +2226,32 @@ class ToolCallCard extends StatelessWidget {
       ],
     );
   }
+}
+
+/// What a card says of `calls`, all failed: "Failed", or the exit status of
+/// commands that exited non-zero, if each exited with the same.
+String _failedLabel(List<ToolCallBlockContent> calls) {
+  final code = calls.first.exitCode;
+  final same = code != null && calls.every((call) => call.exitCode == code);
+  return same ? "Exit $code" : "Failed";
+}
+
+/// A call's status, or a stack's of calls that failed, at the end of its
+/// header's line.
+class _CallStatus extends StatelessWidget {
+  const _CallStatus({required this.text, required this.color});
+
+  final String text;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.only(left: Space.s200),
+    child: Text(
+      this.text,
+      style: Fonts.fontUI.copyWith(color: this.color, fontSize: Fonts.size100),
+    ),
+  );
 }
 
 /// A call's card, or a stack's header: a box on the chat's background.

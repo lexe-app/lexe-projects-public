@@ -25,17 +25,20 @@ import 'block_list_test.dart' show atTop, landAt, markOf, pumpList, tops;
 import 'fixtures.dart';
 
 /// Call `key`, which took `action` to `detail`, in `status`, giving back
-/// `output`. As the core says, only one that finished well, with text alone,
-/// may fold with others that did the same.
+/// `output`, and if a command that exited non-zero, `exitCode`. As the core
+/// says, only one that finished, with text alone, may fold with others that
+/// did the same: one that failed only with others that failed.
 Block call(
   String key,
   String detail, {
   String action = "Added an event",
   ToolStatus status = ToolStatus.done,
+  int? exitCode,
   List<OutputPart> output = const [TextOutputPart(text: "Added.")],
 }) {
+  final failed = status == ToolStatus.failed;
   final quiet =
-      status == ToolStatus.done &&
+      (status == ToolStatus.done || failed) &&
       output.every((part) => part is TextOutputPart);
   return Block(
     key: key,
@@ -44,14 +47,35 @@ Block call(
       node: "n-$key",
       name: "create_event",
       title: ToolTitle(action: action, detail: detail),
-      repeats: quiet ? action : null,
+      repeats: quiet ? "${failed ? "\n" : ""}$action" : null,
       input: '{"title": "$detail"}',
       status: status,
+      exitCode: exitCode,
       output: output,
       watch: false,
     ),
   );
 }
+
+/// Call `key`, which failed to ask `question`, as a model may again and
+/// again.
+Block asked(String key, String question) => call(
+  key,
+  question,
+  action: "Asking",
+  status: ToolStatus.failed,
+  output: const [TextOutputPart(text: "Give 2 to 6 options.")],
+);
+
+/// Call `key`, a command that exited with `code`.
+Block tested(String key, int code) => call(
+  key,
+  "npm test",
+  action: "Ran",
+  status: ToolStatus.failed,
+  exitCode: code,
+  output: [TextOutputPart(text: "1 failing\n\nCommand exited with code $code")],
+);
 
 /// A thought, `key`.
 Block thought(String key) => Block(
@@ -147,6 +171,22 @@ void main() {
       });
     }
 
+    test("folds calls that failed only with each other", () {
+      final [a, b] = [for (final key in "ab".split("")) asked(key, key)];
+      final [c, d] = [
+        for (final key in "cd".split("")) call(key, key, action: "Asking"),
+      ];
+      expect(rowsOf([a, b, c, d]), [
+        ["a"],
+        ["b"],
+        ["c"],
+        ["d"],
+      ]);
+      expect(rowsOf([a, b, asked("e", "e")]), [
+        ["a", "b", "e"],
+      ]);
+    });
+
     test("takes in the thoughts between a run's calls, not those before or "
         "after, and counts only its calls", () {
       expect(
@@ -182,6 +222,72 @@ void main() {
         findsOne,
       );
       expect(find.byType(ToolCallCard), findsNothing);
+    });
+
+    testWidgets("of calls that went well shows no status", (tester) async {
+      await pumpList(tester, blocks: run);
+      expect(find.text("Failed"), findsNothing);
+      expect(find.textContaining("Exit"), findsNothing);
+    });
+
+    testWidgets("of calls that failed says so as a failed call's card does, "
+        "but not why, to a screen reader too", (tester) async {
+      final semantics = tester.ensureSemantics();
+      await pumpList(
+        tester,
+        blocks: [
+          userBlock("u0", "Which size should I get?"),
+          asked("a", "Which size?"),
+          asked("b", "What size?"),
+          thought("t"),
+          asked("c", "Which size?"),
+          asked("d", "Your size?"),
+        ],
+      );
+      expect(find.descendant(of: stack, matching: find.text("4")), findsOne);
+      expect(
+        find.text(
+          "Asking  Which size?, What size?, Your size?",
+          findRichText: true,
+        ),
+        findsOne,
+      );
+      expect(
+        find.descendant(of: stack, matching: find.text("Failed")),
+        findsOne,
+      );
+      expect(find.text("Give 2 to 6 options."), findsNothing);
+      expect(find.bySemanticsLabel("Asking, 4 times, failed"), findsOne);
+      semantics.dispose();
+
+      // Each card says why.
+      await tester.tap(find.text("4"));
+      await tester.pumpAndSettle();
+      expect(find.text("Failed"), findsNWidgets(5));
+      expect(find.text("Give 2 to 6 options."), findsNWidgets(4));
+    });
+
+    testWidgets("of commands that failed shows their exit status if each "
+        "exited with the same, else \"Failed\"", (tester) async {
+      final t = await pumpList(
+        tester,
+        blocks: [
+          userBlock("u0", "Run the tests."),
+          for (final key in "abc".split("")) tested(key, 2),
+        ],
+      );
+      expect(
+        find.descendant(of: stack, matching: find.text("Exit 2")),
+        findsOne,
+      );
+
+      t.apply(BlocksUpdate(chat: "a", blocks: [tested("b", 1)]));
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(of: stack, matching: find.text("Failed")),
+        findsOne,
+      );
+      expect(find.text("Exit 2"), findsNothing);
     });
 
     testWidgets("says how many times, and whether it is open, to a screen "
