@@ -6,13 +6,16 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         EditIntent,
         RoutineRef,
         RunView,
+        SendIntent,
         UserBlockContent;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/route/chat.dart' show ChatPane;
 import 'package:lexe_bot/style.dart' show LxTheme;
-import 'package:lexe_bot/widget/blocks.dart' show EditMessage;
+import 'package:lexe_bot/widget/blocks.dart'
+    show EditMessage, StreamingDot, UserMessage;
 
+import 'fake.dart' show drawUntil, startFake, until, untilShown;
 import 'fixtures.dart';
 
 const tooLong = "Too long: a message can carry 100,000 characters at most.";
@@ -100,24 +103,21 @@ void main() {
     ]);
   });
 
+  // The home stops the turn before each, so each goes at once.
   group("while a turn runs", () {
-    testWidgets("an open edit can't send, and keeps its text", (tester) async {
+    testWidgets("an open edit sends", (tester) async {
       final t = await pumpEdit(tester);
       await tester.enterText(field, "Hello");
       t.apply(const ChatUpdate(chat: thinking));
       await tester.pump();
-      expect(canSend(tester), isFalse);
-      expect(text(tester), "Hello");
-
-      t.apply(const ChatUpdate(chat: chatView));
-      await tester.pump();
       expect(canSend(tester), isTrue);
       await tester.tap(send);
-      await tester.pumpAndSettle();
+      // The header's status may animate, which never settles.
+      await tester.pump(const Duration(seconds: 1));
       expect(edits(t), [EditIntent(chat: "a", node: "node-1", text: "Hello")]);
     });
 
-    testWidgets("no message offers an edit, a rewind or a regeneration", (
+    testWidgets("a message still offers an edit, a rewind and a regeneration", (
       tester,
     ) async {
       final t = TestStore()..signIn();
@@ -129,12 +129,65 @@ void main() {
           home: Scaffold(body: ChatPane(store: t.store)),
         ),
       );
-      expect(find.byTooltip("Regenerate reply"), findsNothing);
+      expect(find.byTooltip("Regenerate reply"), findsOne);
       expect(find.byTooltip("Fork chat from here"), findsOne);
       // The header's status may animate, which never settles.
       await tester.longPress(find.text("Hi"));
       await tester.pump(const Duration(seconds: 1));
-      expect(menu(tester), ["Copy message"]);
+      expect(menu(tester), [
+        "Copy message",
+        "Edit message",
+        "Rewind to before this message",
+      ]);
+    });
+
+    testWidgets("an edit stops the answer, then goes, on the fake", (
+      tester,
+    ) async {
+      final store = (await tester.runAsync(() async {
+        final store = startFake("signed_in");
+        await until(() => store.chats.value.isNotEmpty);
+        return store;
+      }))!;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: LxTheme.light(),
+          home: Scaffold(body: ChatPane(store: store)),
+        ),
+      );
+
+      // The fake's agent writes a long reply to a message with "long" in it.
+      // The chat's title is the message too.
+      const asked = "Tell me something long";
+      Finder message(String text) => find.descendant(
+        of: find.byType(UserMessage),
+        matching: find.text(text),
+      );
+      store.dispatch(const SendIntent(text: asked));
+      await untilShown(tester, find.byType(StreamingDot));
+      await tester.longPress(message(asked));
+      await tester.pump(const Duration(seconds: 1));
+      await tester.tap(find.text("Edit message"));
+      await tester.pump(const Duration(seconds: 1));
+      await tester.enterText(field, "Read this quickly");
+      await tester.pump();
+      expect(canSend(tester), isTrue);
+      await tester.tap(send);
+
+      // The edit is a second version, which the agent answers.
+      await untilShown(tester, message("Read this quickly"));
+      await drawUntil(
+        tester,
+        () => store.chat.value?.run == RunView.idle,
+        what: "the edit's answer",
+      );
+      expect(message(asked), findsNothing);
+      expect(find.text("2 / 2"), findsOne);
+      expect(find.text("Stopped"), findsNothing);
+
+      // The first version's answer was stopped.
+      await tester.tap(find.byTooltip("Previous version"));
+      await untilShown(tester, find.text("Stopped"));
     });
   });
 

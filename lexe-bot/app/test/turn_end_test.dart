@@ -21,7 +21,7 @@ import 'package:lexe_bot/route/chat.dart' show ChatPane;
 import 'package:lexe_bot/style.dart' show LxTheme;
 import 'package:lexe_bot/widget/blocks.dart' show ErrorCallout;
 
-import 'fake.dart' show drawUntil, startFake, until, untilShown;
+import 'fake.dart' show startFake, until, untilShown;
 import 'fixtures.dart';
 
 /// The end of a turn stopped at its bound.
@@ -191,22 +191,14 @@ void main() {
       greaterThan(tester.getTopLeft(thought).dy),
     );
 
-    // A second version, which thinks alone too. The turn's end may show
-    // before its home reports the run over, which "Try again" waits for.
-    final tryAgain = find.widgetWithText(OutlinedButton, "Try again");
-    await drawUntil(
-      tester,
-      () => tester.widget<OutlinedButton>(tryAgain).enabled,
-      what: "an enabled Try again",
-    );
-    await tester.tap(tryAgain);
+    // A second version, which thinks alone too.
+    await tester.tap(find.widgetWithText(OutlinedButton, "Try again"));
     await untilShown(tester, find.text("2 / 2"));
     expect(notice, findsOne);
   });
 
-  testWidgets("a failure's Try again waits for a turn that runs", (
-    tester,
-  ) async {
+  testWidgets("a failure's Try again is offered while a turn runs, which "
+      "its home stops first", (tester) async {
     await pumpChat(tester, [
       userBlock("u", "Tidy up"),
       failed,
@@ -215,6 +207,6 @@ void main() {
       of: find.text("Try again"),
       matching: find.bySubtype<ButtonStyleButton>(),
     );
-    expect(tester.widget<ButtonStyleButton>(button).enabled, isFalse);
+    expect(tester.widget<ButtonStyleButton>(button).enabled, isTrue);
   });
 }

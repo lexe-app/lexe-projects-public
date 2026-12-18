@@ -153,8 +153,7 @@ class BlockActions {
   /// The open chat's run.
   final rs.RunView run;
 
-  /// Whether the open chat's turn runs, until whose end no message offers
-  /// an edit, a rewind or a regeneration.
+  /// Whether the open chat's turn runs.
   bool get running => this.run != rs.RunView.idle;
 
   /// Starts editing the user message whose block has the key, or stops on
@@ -361,7 +360,6 @@ class BlockView extends StatelessWidget {
           onCredits: this.actions.onCredits,
           onContinue: this.last ? () => this.actions.send("Continue") : null,
           onTryAgain: this.last ? this.tryAgain(block.key) : null,
-          running: this.actions.running,
         ),
         // A turn that shows no reply or call has its versions here.
         if (branches != null)
@@ -785,7 +783,7 @@ class UserMessage extends StatelessWidget {
         onPressed: () => copyText(context, this.user.text, what: "Message"),
       ),
     // A routine's run sent it, not the person.
-    if (!this.actions.running && this.user.routine == null) ...[
+    if (this.user.routine == null) ...[
       MessageAction(
         label: "Edit message",
         icon: LxIcons.edit,
@@ -811,7 +809,6 @@ class UserMessage extends StatelessWidget {
     if (this.editing) {
       return EditMessage(
         initial: this.user.text,
-        running: this.actions.running,
         onCancel: () => this.actions.onEdit(null),
         onSend: (text) => this.actions.pastEffects(
           context,
@@ -1166,15 +1163,11 @@ class EditMessage extends StatefulWidget {
   const EditMessage({
     super.key,
     required this.initial,
-    required this.running,
     required this.onCancel,
     required this.onSend,
   });
 
   final String initial;
-
-  /// A turn runs, until whose end this can't send.
-  final bool running;
   final VoidCallback onCancel;
   final ValueChanged<String> onSend;
 
@@ -1194,10 +1187,7 @@ class _EditMessageState extends State<EditMessage> {
   /// Past [maxMessage], which the core would refuse.
   bool get tooLong => this.controller.text.length > maxMessage;
 
-  bool get canSend =>
-      this.controller.text.trim().isNotEmpty &&
-      !this.tooLong &&
-      !this.widget.running;
+  bool get canSend => this.controller.text.trim().isNotEmpty && !this.tooLong;
 
   @override
   void dispose() {
@@ -1313,20 +1303,19 @@ class AssistantMessage extends StatelessWidget {
       onPressed: () =>
           copyText(context, markdownText(this.reply.markdown), what: "Reply"),
     ),
-    if (!this.actions.running)
-      MessageAction(
-        label: "Regenerate reply",
-        icon: LxIcons.regenerate,
-        // It runs the whole turn again.
-        onPressed: () => this.actions.pastEffects(
-          context,
-          this.actions.blocks.turnOf(this.blockKey) ?? this.blockKey,
-          verb: "Regenerate",
-          act: () => this.actions.dispatch(
-            rs.RegenerateIntent(chat: this.actions.chat, node: this.reply.node),
-          ),
+    MessageAction(
+      label: "Regenerate reply",
+      icon: LxIcons.regenerate,
+      // It runs the whole turn again.
+      onPressed: () => this.actions.pastEffects(
+        context,
+        this.actions.blocks.turnOf(this.blockKey) ?? this.blockKey,
+        verb: "Regenerate",
+        act: () => this.actions.dispatch(
+          rs.RegenerateIntent(chat: this.actions.chat, node: this.reply.node),
         ),
       ),
+    ),
     MessageAction(
       label: "Fork chat from here",
       icon: LxIcons.fork,
@@ -3405,7 +3394,6 @@ class _TurnEnd extends StatelessWidget {
     required this.onCredits,
     this.onContinue,
     this.onTryAgain,
-    required this.running,
   });
 
   final TurnOutcome outcome;
@@ -3417,9 +3405,6 @@ class _TurnEnd extends StatelessWidget {
   /// Runs a failed turn, or one with no answer, again from its message,
   /// while the turn ends the chat.
   final ValueChanged<BuildContext>? onTryAgain;
-
-  /// A turn runs in the chat, which "Try again" waits for.
-  final bool running;
 
   @override
   Widget build(BuildContext context) {
@@ -3468,7 +3453,7 @@ class _TurnEnd extends StatelessWidget {
         if (this.onTryAgain case final onTryAgain?) ...[
           const SizedBox(width: Space.s200),
           OutlinedButton(
-            onPressed: this.running ? null : () => onTryAgain(context),
+            onPressed: () => onTryAgain(context),
             style: _calloutButton(),
             child: const Text("Try again"),
           ),
