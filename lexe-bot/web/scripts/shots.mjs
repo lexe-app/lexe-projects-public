@@ -1252,7 +1252,11 @@ async function liveView({ page, size, shot }) {
   await card.waitFor();
   await card.scrollIntoViewIfNeeded();
   await shot("card");
-  await page.getByRole("button", { name: "Watch" }).click();
+  // Its tab is open, so the chat's header opens its view.
+  await page
+    .locator(".chat-head")
+    .getByRole("button", { name: "See the agent's browser" })
+    .click();
   const view = page.getByRole("dialog", { name: "Your agent's browser" });
   await view.getByRole("img").waitFor();
   await shot("watching");
@@ -1288,7 +1292,8 @@ async function signOut({ page, shot }) {
   // The fake clears this device for 400 ms.
   await page.getByText("Signing out").waitFor();
   await shot("signing-out");
-  await page.getByText("Create your account").waitFor();
+  // The person still has the account, so the sign-in page shows.
+  await page.getByRole("heading", { name: "Sign in" }).waitFor();
   await shot("signed-out");
 }
 
