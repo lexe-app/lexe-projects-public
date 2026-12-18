@@ -1,8 +1,9 @@
 //! `shell`, held to the limits of `read_page` as far as a command's text
-//! shows. A command that sends a browser's User-Agent, or names a host that
-//! `read_page` leaves after a 429 Too Many Requests, isn't run. Each address
-//! a command names counts as a page read. The checks read only the command,
-//! so a script it runs goes unchecked.
+//! shows. A command that sends a browser's User-Agent, names a service that
+//! fetches pages for others, or names a host that `read_page` leaves after
+//! a 429 Too Many Requests, isn't run. Each address a command names counts
+//! as a page read. The checks read only the command, so a script it runs
+//! goes unchecked.
 
 use std::{collections::BTreeSet, sync::Arc};
 
@@ -15,10 +16,11 @@ use lexe_bot_core::log::{Gate, GateReason, Mode};
 use reqwest::Url;
 use serde_json::Value;
 
-use super::Refusals;
+use super::{Proxies, Refusals};
 
-/// `shell`, which refuses a command that fetches as a browser, or from a
-/// host that `read_page` leaves.
+/// `shell`, which refuses a command that fetches as a browser, through a
+/// service that fetches pages for others, or from a host that `read_page`
+/// leaves.
 pub(super) struct GuardedShell {
     shell: Arc<dyn Tool>,
     refusals: Arc<Refusals>,
@@ -45,6 +47,9 @@ impl GuardedShell {
         let command = command.unwrap_or_default();
         if Self::as_browser(command) {
             return Err(ToolError::Failed(Self::AS_BROWSER.to_owned()));
+        }
+        if let Some(why) = Proxies::refused(command) {
+            return Err(ToolError::Failed(format!("Not run: {why}")));
         }
         let left = Self::addresses(command).find_map(|url| {
             let host = url.host_str()?;

@@ -79,6 +79,11 @@ struct Refusal {
     until: Instant,
 }
 
+/// The services that fetch a page for whoever names its address. Sent an
+/// address, one learns it, and its fetch gets past a site that refused the
+/// computer's own, so neither `read_page` nor `shell` sends it one.
+struct Proxies;
+
 #[derive(Deserialize)]
 struct ReadInput {
     url: String,
@@ -143,7 +148,9 @@ impl ReadPage {
                 ToolError::Failed(why.to_owned())
             })?;
         let host = url.host_str().unwrap_or_default();
-        if let Some(why) = self.refused(host) {
+        let proxied =
+            Proxies::refused(host).map(|why| format!("Not read: {why}"));
+        if let Some(why) = proxied.or_else(|| self.refused(host)) {
             return Err(ToolError::Failed(why));
         }
 
@@ -228,6 +235,61 @@ impl Refusals {
     /// without it are left together.
     fn site(host: &str) -> &str {
         host.strip_prefix("www.").unwrap_or(host)
+    }
+}
+
+impl Proxies {
+    /// Their hosts, each with the hosts under it. Each serves only to fetch
+    /// pages for others, so a command names one for nothing else.
+    const HOSTS: &[&str] = &[
+        // A reader, which answers a page as text
+        "r.jina.ai",
+        // Scraping services, which fetch a page past a site's blocks
+        "api.crawlbase.com",
+        "api.firecrawl.dev",
+        "api.scrape.do",
+        "api.scraperapi.com",
+        "api.scrapfly.io",
+        "api.zenrows.com",
+        "app.scrapingbee.com",
+        // Open CORS proxies
+        "api.allorigins.win",
+        "cors-anywhere.herokuapp.com",
+        "corsproxy.io",
+        "thingproxy.freeboard.io",
+        // A site that serves a page past its paywall
+        "12ft.io",
+        // Google Translate's proxy, which serves a page from a host of its
+        // own
+        "translate.goog",
+    ];
+
+    /// Why a fetch isn't made, if `text` names a host of [`Self::HOSTS`]
+    /// or one under it, with or without a scheme before it.
+    fn refused(text: &str) -> Option<String> {
+        let in_host = |c: char| c.is_ascii_alphanumeric() || ".-".contains(c);
+        let proxy = text
+            .split(|c| !in_host(c))
+            .map(|word| word.trim_end_matches('.'))
+            .find_map(|word| {
+                Self::HOSTS.iter().find(|proxy| Self::under(word, proxy))
+            })?;
+        Some(format!(
+            "{proxy} fetches pages for whoever asks, so it would learn the \
+             page's address and get past a site that refuses this computer. \
+             Read pages at their own address, and where a site refuses you, \
+             use another site."
+        ))
+    }
+
+    /// Whether `host` is `proxy` or a host under it, in any case.
+    fn under(host: &str, proxy: &str) -> bool {
+        let Some(start) = host.len().checked_sub(proxy.len()) else {
+            return false;
+        };
+        let (above, end) = host.split_at(start);
+        end.eq_ignore_ascii_case(proxy)
+            && (above.is_empty() || above.ends_with('.'))
     }
 }
 

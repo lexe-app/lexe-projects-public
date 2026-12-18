@@ -754,6 +754,58 @@ async fn the_shell_leaves_a_host_that_answered_read_page_429() {
     assert_eq!(computer.execs().len(), 1);
 }
 
+/// Neither tool fetches through a service that fetches pages for others,
+/// however a command names it, and each says why, naming the service. A
+/// command that names the service's own site, or a page whose name holds
+/// its host, runs.
+#[tokio::test]
+async fn neither_tool_fetches_through_a_proxy() {
+    let [read_page, shell] = web_tools();
+    let computer = MemoryComputer::new(ComputerState::Ready);
+    let why = |proxy: &str| {
+        format!(
+            "{proxy} fetches pages for whoever asks, so it would learn the \
+             page's address and get past a site that refuses this computer. \
+             Read pages at their own address, and where a site refuses you, \
+             use another site."
+        )
+    };
+
+    let proxied = json!({ "url": "https://r.jina.ai/https://example.com/x" });
+    let read = run(&*read_page, &computer, proxied).await;
+    assert_eq!(read.unwrap_err(), format!("Not read: {}", why("r.jina.ai")));
+
+    let proxied = [
+        (
+            "curl -s https://r.jina.ai/https://example.com/x",
+            "r.jina.ai",
+        ),
+        ("curl R.Jina.AI/example.com/x", "r.jina.ai"),
+        (
+            "curl 'https://api.scraperapi.com/?url=https://example.com/x'",
+            "api.scraperapi.com",
+        ),
+        (
+            "curl https://example-com.translate.goog/x",
+            "translate.goog",
+        ),
+    ];
+    for (proxied, proxy) in proxied {
+        let refused = command(&*shell, &computer, proxied).await.unwrap_err();
+        assert_eq!(refused, format!("Not run: {}", why(proxy)), "{proxied}");
+    }
+    assert!(computer.execs().is_empty());
+
+    let fetching = [
+        "curl -s https://jina.ai/reader",
+        "curl -s https://example.com/r.jina.ai.html",
+    ];
+    for fetching in fetching {
+        command(&*shell, &computer, fetching).await.unwrap();
+    }
+    assert_eq!(computer.execs().len(), fetching.len());
+}
+
 /// `shell` counts each address that a command names as a page read, once,
 /// though a loop may fetch it more often; `read_page` counts its page.
 #[test]
