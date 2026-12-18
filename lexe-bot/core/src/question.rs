@@ -40,33 +40,98 @@ impl Question {
     }
 
     /// The question that a call's `input` asks, cleaned; or why it asks
-    /// none, in words the model can act on.
+    /// none, in words the model can act on. A refusal says all that is
+    /// wrong with the texts at once, and how long each over-long one is: a
+    /// model can't count characters, and each refusal costs it a call.
     pub fn from_value(input: Value) -> Result<Self, String> {
-        let input = serde_json::from_value::<Input>(input)
-            .map_err(|e| format!("Invalid arguments: {e}"))?;
         let (min, max) = (Self::MIN_OPTIONS, Self::MAX_OPTIONS);
+        // The reader's own words, as "expected a sequence", say what it met
+        // and not what to give.
+        let input = serde_json::from_value::<Input>(input).map_err(|_| {
+            format!(
+                "Give `question` as a text, and `options` as a list of \
+                 {min} to {max} texts, such as [\"Small\", \"Large\"]."
+            )
+        })?;
         if !(min..=max).contains(&input.options.len()) {
             return Err(format!("Give {min} to {max} options."));
         }
-        let question = text::checked_label(
-            &input.question,
-            "The question",
-            Self::MAX_QUESTION_CHARS,
-        )?;
-        let mut options = Vec::<String>::with_capacity(input.options.len());
-        for (n, option) in (1..).zip(&input.options) {
-            let what = format!("Option {n}");
-            let option =
-                text::checked_label(option, &what, Self::MAX_OPTION_CHARS)?;
-            let lower = option.to_lowercase();
-            let alike = |other: &String| other.to_lowercase() == lower;
-            if let Some(at) = options.iter().position(alike) {
-                let first = at + 1;
-                return Err(format!("Options {first} and {n} are alike."));
+
+        let mut wrong = Vec::<String>::new();
+        let question = text::label(&input.question, usize::MAX);
+        match question.as_ref().map(|question| question.chars().count()) {
+            None => wrong.push("The question is empty.".to_owned()),
+            Some(chars) if chars > Self::MAX_QUESTION_CHARS => {
+                let max = Self::MAX_QUESTION_CHARS;
+                wrong.push(format!(
+                    "The question has {chars} characters, and may have at \
+                     most {max}."
+                ));
             }
-            options.push(option);
+            Some(_) => (),
         }
-        Ok(Self { question, options })
+
+        // Each option that isn't empty, by its number.
+        let mut options = Vec::<(usize, String)>::new();
+        // Each over the limit, by its number, with its length.
+        let mut long = Vec::<(usize, usize)>::new();
+        // The first two alike, by their numbers.
+        let mut alike = None;
+        for (n, option) in (1..).zip(&input.options) {
+            let Some(option) = text::label(option, usize::MAX) else {
+                wrong.push(format!("Option {n} is empty."));
+                continue;
+            };
+            let chars = option.chars().count();
+            if chars > Self::MAX_OPTION_CHARS {
+                long.push((n, chars));
+            }
+            let lower = option.to_lowercase();
+            let same =
+                |(_, other): &&(usize, String)| other.to_lowercase() == lower;
+            if let Some((first, _)) = options.iter().find(same) {
+                alike.get_or_insert((*first, n));
+            }
+            options.push((n, option));
+        }
+        wrong.extend(helpers::too_long(&long, Self::MAX_OPTION_CHARS));
+        if let Some((first, n)) = alike {
+            wrong.push(format!("Options {first} and {n} are alike."));
+        }
+
+        match question {
+            Some(question) if wrong.is_empty() => {
+                let options =
+                    options.into_iter().map(|(_, option)| option).collect();
+                Ok(Self { question, options })
+            }
+            _ => Err(wrong.join(" ")),
+        }
+    }
+}
+
+mod helpers {
+    /// That the options in `long`, each by its number with its length, are
+    /// over `max` characters; `None` if none is.
+    pub(super) fn too_long(
+        long: &[(usize, usize)],
+        max: usize,
+    ) -> Option<String> {
+        let (&(n, chars), rest) = long.split_first()?;
+        let first = format!("Option {n} has {chars} characters");
+        let Some((last, between)) = rest.split_last() else {
+            return Some(format!("{first}, and may have at most {max}."));
+        };
+        let said =
+            |(n, chars): &(usize, usize)| format!("option {n} has {chars}");
+        let between = between
+            .iter()
+            .map(|each| format!(", {}", said(each)))
+            .collect::<String>();
+        let last = said(last);
+        Some(format!(
+            "{first}{between} and {last}. Each may have at most {max}."
+        ))
     }
 }
 
@@ -104,12 +169,13 @@ mod test {
         let long = "a".repeat(Question::MAX_QUESTION_CHARS);
         assert!(parse(&long, &["a", "b"]).is_ok());
         let longer = format!("{long}a");
-        let refused = "The question is over 300 characters.";
+        let refused =
+            "The question has 301 characters, and may have at most 300.";
         assert_eq!(parse(&longer, &["a", "b"]), Err(refused.to_owned()));
         let option = "語".repeat(Question::MAX_OPTION_CHARS);
         assert!(parse("Which?", &["a", &option]).is_ok());
         let option = format!("{option}語");
-        let refused = "Option 2 is over 80 characters.";
+        let refused = "Option 2 has 81 characters, and may have at most 80.";
         assert_eq!(parse("Which?", &["a", &option]), Err(refused.to_owned()));
 
         let empty = parse(" \u{200F}", &["a", "b"]);
@@ -119,9 +185,49 @@ mod test {
         let alike = parse("Which?", &["Small", "Large", " small"]);
         let refused = "Options 1 and 3 are alike.";
         assert_eq!(alike, Err(refused.to_owned()));
+    }
 
-        let refused = Question::parse(r#"{"question":"Which?"}"#).unwrap_err();
-        assert!(refused.starts_with("Invalid arguments: missing field"));
+    /// An input of another shape is told the shape to give, whichever field
+    /// is wrong: a missing one, or one text where the list goes.
+    #[test]
+    fn an_input_of_another_shape_is_told_the_shape() {
+        let shape = "Give `question` as a text, and `options` as a list of 2 \
+                     to 6 texts, such as [\"Small\", \"Large\"].";
+        let inputs = [
+            r#"{"question":"Which?"}"#,
+            r#"{"options":["Small","Large"]}"#,
+            r#"{"question":"Which?","options":"Small"}"#,
+            r#"{"question":"Which?","options":["Small",2]}"#,
+            r#"["Which?"]"#,
+        ];
+        for input in inputs {
+            assert_eq!(
+                Question::parse(input),
+                Err(shape.to_owned()),
+                "{input}"
+            );
+        }
+        let refused = Question::parse("{").unwrap_err();
+        assert!(refused.starts_with("Invalid arguments: "));
+    }
+
+    /// A refusal says all that is wrong with the texts at once, and how long
+    /// each over-long one is.
+    #[test]
+    fn a_refusal_says_all_that_is_wrong() {
+        let question = "q".repeat(301);
+        let (a, b, c) = ("a".repeat(93), "b".repeat(87), "c".repeat(81));
+        let refused = parse(&question, &[&a, "Small", &b, " ", "small", &c]);
+        let all = "The question has 301 characters, and may have at most 300. \
+                   Option 4 is empty. Option 1 has 93 characters, option 3 \
+                   has 87 and option 6 has 81. Each may have at most 80. \
+                   Options 2 and 5 are alike.";
+        assert_eq!(refused, Err(all.to_owned()));
+
+        let refused = parse("Which?", &[&a, &b]);
+        let both = "Option 1 has 93 characters and option 2 has 87. Each may \
+                    have at most 80.";
+        assert_eq!(refused, Err(both.to_owned()));
     }
 
     /// A client reads a call's text as the tool takes it, read by the
