@@ -16,6 +16,16 @@ impl AskTool {
     /// What a call that asked says.
     pub const ASKED: &str =
         "Asked. The user's answer comes as their next message.";
+    /// How a choice and the go-ahead to act on it are asked.
+    pub const CHOICE_FIRST: &str = "A choice among options, such as which \
+                                    product, time, fare or room, is a \
+                                    question of its own: it asks only which, \
+                                    and each answer names one option. Whether \
+                                    to book, buy, reserve or put the choice \
+                                    in a cart is a later question, once they \
+                                    have chosen. Only after their yes to it, \
+                                    ask for what that needs, such as a \
+                                    traveller's name and birth date.";
     /// Why a call fails in a turn nobody attends.
     pub const UNATTENDED: &str = "Nobody can answer a question in an \
                                   unattended run. Decide for yourself, or \
@@ -42,14 +52,17 @@ impl Tool for AskTool {
                 "question": {
                     "type": "string",
                     "description": "The question, as plain text of at most \
-                                    300 characters.",
+                                    300 characters. A choice asks only which \
+                                    option; whether to book or buy it is a \
+                                    later question.",
                 },
                 "options": {
                     "type": "array",
                     "items": { "type": "string" },
                     "description": "2 to 6 answers, each as plain text of at \
                                     most 80 characters, in the words the \
-                                    user would say it in.",
+                                    user would say it in. For a choice, each \
+                                    answer names one option.",
                 },
             },
             "required": ["question", "options"],
@@ -74,6 +87,7 @@ impl Tool for AskTool {
              your message before the call: what you did and found, the \
              figures and the links. The question itself is one or two short \
              sentences. Ask one question at a time.",
+            Self::CHOICE_FIRST,
         ]
     }
 

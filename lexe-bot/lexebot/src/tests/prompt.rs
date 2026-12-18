@@ -5,7 +5,7 @@
 //! cloud home, to ask before a click that commits the user; and, on a
 //! machine home, to ask before installing.
 
-use lexe_bot_agent::test_utils::endpoint::Reply;
+use lexe_bot_agent::{test_utils::endpoint::Reply, tools::ask::AskTool};
 
 use super::{
     folders::MachineHome,
@@ -77,6 +77,17 @@ async fn every_home_says_once_that_outside_text_is_no_instruction() {
     }
 }
 
+/// Every home's prompt says once, with `ask_user`'s rules, to ask a choice
+/// in a question of its own, and whether to book or buy it in a later one.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_home_asks_the_choice_before_the_go_ahead() {
+    let rule = format!("\n- {}\n", AskTool::CHOICE_FIRST);
+    for kind in [HomeKind::Cloud, HomeKind::Machine] {
+        let (sent, _) = first_system(kind).await;
+        assert_eq!(sent.matches(&rule).count(), 1, "{kind:?}");
+    }
+}
+
 /// Every home reaches what a connection grants through the connection tools
 /// alone. Any other service a cloud home reaches in its browser, so its
 /// prompt says so once; a machine home has no browser, so its prompt
@@ -97,8 +108,8 @@ async fn a_cloud_home_uses_its_browser_where_nothing_connects() {
 
 /// A cloud home's prompt says once to ask before any click that commits the
 /// user, also when the final total shows only after it; what the question
-/// shows for a booking; to let the user choose among options that differ,
-/// in a question of its own; to say what it has done before it hands over;
+/// shows for a booking; to let the user choose among options that differ;
+/// to say what it has done before it hands over;
 /// never to offer a sign-in or a test of whether it is human as an answer;
 /// to press such a test once at most, and say so; and to leave a site that
 /// blocks it, naming only sites it tried. A machine home has no browser, so
@@ -118,11 +129,9 @@ async fn a_cloud_home_asks_before_a_click_that_commits() {
          before the click that completes it.",
         "Which product, showing, seats, fare or room to take is the user's \
          choice when they didn't say and the options differ in what they \
-         get: show the options and ask before you pick one. Ask it as a \
-         question of its own, whose answers name the options alone, and ask \
-         about booking or buying in a later question, once they have chosen. \
-         Pick seats on a seat map only once the user has said which, since \
-         picking them often holds them.",
+         get: show the options and ask before you pick one. Pick seats on a \
+         seat map only once the user has said which, since picking them often \
+         holds them.",
         "For a table, a room, a seat or a ticket, show what, where, the date \
          and time, for how many, the total with every fee and tax the page \
          shows, what is charged now, and the terms for cancelling.",

@@ -369,10 +369,8 @@ const GUIDELINES: &[&str] = &[
      the click that completes it. Which product, showing, seats, fare or \
      room to take is the user's choice when they didn't say and the options \
      differ in what they get: show the options and ask before you pick one. \
-     Ask it as a question of its own, whose answers name the options alone, \
-     and ask about booking or buying in a later question, once they have \
-     chosen. Pick seats on a seat map only once the user has said which, \
-     since picking them often holds them. \
+     Pick seats on a seat map only once the user has said which, since \
+     picking them often holds them. \
      Read the final review page, then ask with ask_user, giving one answer \
      that makes the click and one that doesn't. For an order, give the \
      total, what is bought, where it ships and what pays, as that page \

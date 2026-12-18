@@ -35,7 +35,9 @@ shows and events.
 - A place that takes walk-ins only is an answer: say so, and offer
   the next best that takes a booking.
 - Then say which you would take and why, in a sentence or two. The
-  user picks.
+  user picks: ask which with ask_user, in a question of its own
+  whose answers name the choices alone. Booking comes after, once
+  they have picked.
 
 ## Booking
 
@@ -48,6 +50,8 @@ for the user when they say to:
 - Where the site asks to sign in, use the user's secret for that
   site if they have one. Else hand over that one step, before you
   ask anything more about the booking.
+- Ask the user for what the booking needs of them, such as a name
+  and a phone number, only after their yes to booking their choice.
 - Ask on the review page, as your browser's rules say.
 - After their yes, see that the page still shows the same, book,
   and read the confirmation back: its number, the time, and what
