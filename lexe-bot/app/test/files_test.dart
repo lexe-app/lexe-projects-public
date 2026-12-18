@@ -628,7 +628,7 @@ void main() {
       expect(find.byType(AlertDialog), findsNothing);
       await untilListed(tester, store, (names) => !names.contains("data.csv"));
       expect(find.text("data.csv"), findsNothing);
-      expect(find.text("Moved to Trash"), findsOneWidget);
+      expect(find.text("Moved data.csv to the Trash"), findsOneWidget);
 
       // Only what went to the Trash comes back from it.
       await tester.pumpAndSettle();
@@ -670,7 +670,7 @@ void main() {
       // Past its way in.
       await tester.pump(const Duration(seconds: 1));
       final notice = find.ancestor(
-        of: find.text("Moved to Trash"),
+        of: find.text("Moved data.csv to the Trash"),
         matching: find.byType(Material),
       );
       expect(tester.getRect(notice.first).bottom, lessThanOrEqualTo(844 - 34));
@@ -705,7 +705,7 @@ void main() {
       await tester.pump();
       await drawUntil(tester, () => find.text("notes").evaluate().isEmpty);
       expect(find.text("todo.md"), findsOneWidget);
-      expect(find.text("Moved to Trash"), findsNothing);
+      expect(find.text("Moved notes to the Trash"), findsNothing);
     });
 
     testWidgets("downloads a file, saved for Open", (tester) async {
@@ -986,7 +986,7 @@ void main() {
       await openTrash(tester);
       await menu(tester, "ideas.md", "Delete for good");
       expect(find.text("Delete ideas.md for good?"), findsOneWidget);
-      expect(find.text("It can't be brought back."), findsOneWidget);
+      expect(find.text("Deleting can't be undone."), findsOneWidget);
       await tester.tap(find.text("Cancel"));
       await tester.pumpAndSettle();
 
@@ -1002,7 +1002,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text("Empty the Trash?"), findsOneWidget);
       expect(
-        find.text("Everything in it is deleted for good."),
+        find.text("Everything in the Trash is deleted for good."),
         findsOneWidget,
       );
       await tester.tap(find.text("Cancel"));

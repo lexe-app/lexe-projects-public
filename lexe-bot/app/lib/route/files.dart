@@ -475,7 +475,7 @@ class _FilesPageState extends State<FilesPage> {
             ),
           ),
         );
-        this.say("Moved to Trash", action: undo);
+        this.say("Moved ${entry.name} to the Trash", action: undo);
       });
     }
     final confirmed = await confirmForGood(
@@ -506,7 +506,7 @@ class _FilesPageState extends State<FilesPage> {
     final confirmed = await confirmForGood(
       this.context,
       title: "Delete ${entry.name} for good?",
-      body: "It can't be brought back.",
+      body: "Deleting can't be undone.",
       action: "Delete",
     );
     if (!confirmed || !this.mounted) return;
@@ -520,7 +520,7 @@ class _FilesPageState extends State<FilesPage> {
     final confirmed = await confirmForGood(
       this.context,
       title: "Empty the Trash?",
-      body: "Everything in it is deleted for good.",
+      body: "Everything in the Trash is deleted for good.",
       action: "Empty Trash",
     );
     if (!confirmed || !this.mounted) return;
