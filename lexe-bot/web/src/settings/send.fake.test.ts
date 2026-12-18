@@ -250,7 +250,7 @@ describe("the other agent settings, with sending on", () => {
       (m) => words(other.querySelector(".name")) === m.name,
     )!.id;
     expect(model).not.toBe(before.model);
-    expect(sent()).toEqual([{ ...before, model }]);
+    expect(sent()).toEqual([{ ...before, model, model_fixed: true }]);
     expect(sent()[0]).toMatchObject({ send: "auto" });
   });
 

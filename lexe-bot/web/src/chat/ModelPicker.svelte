@@ -9,13 +9,15 @@ import Menu from "../ui/Menu.svelte";
 /**
  * Picks a model: a button naming the picked one opens a menu of `models`,
  * each with its price against the cheapest model's, and where they have
- * prices, "How model prices work", which opens a dialog of them.
+ * prices, "How model prices work", which opens a dialog of them. With
+ * `lastUsed`, "Last used" is a choice too, above the models.
  */
 let {
   models,
   value,
   label,
   field = false,
+  lastUsed,
   onpick,
 }: {
   models: ModelView[];
@@ -24,11 +26,15 @@ let {
   label: string;
   /** Drawn as a form's field, in place of the composer's quiet pill. */
   field?: boolean;
+  /** "Last used", offered: whether it is the choice, and its pick. */
+  lastUsed?: { chosen: boolean; onpick: () => void };
   onpick: (id: string) => void;
 } = $props();
 
 const picked = $derived(
-  models.find((m) => m.id === value)?.name ?? "Default model",
+  lastUsed?.chosen
+    ? "Last used"
+    : (models.find((m) => m.id === value)?.name ?? "Default model"),
 );
 /** The dialog of the models' prices is open. */
 let explaining = $state(false);
@@ -51,11 +57,22 @@ let explaining = $state(false);
       hardware, where nobody else can read your chats.
     </p>
     <hr />
+    {#if lastUsed}
+      <button
+        type="button"
+        role="menuitemradio"
+        aria-checked={lastUsed.chosen}
+        onclick={lastUsed.onpick}
+      >
+        <Icon name="check" size={16} />
+        <span class="name">Last used</span>
+      </button>
+    {/if}
     {#each choices(models, value) as model (model.id)}
       <button
         type="button"
         role="menuitemradio"
-        aria-checked={model.id === value}
+        aria-checked={!lastUsed?.chosen && model.id === value}
         onclick={() => onpick(model.id)}
       >
         <Icon name="check" size={16} />

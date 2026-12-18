@@ -325,7 +325,7 @@ describe("a model picked on a new chat's page, on the fake", () => {
     return shown;
   }
 
-  it("is then Settings' model for new chats, and the next new chat's", {
+  it("is then the settings' model for new chats, and the next new chat's", {
     timeout: 30_000,
   }, async () => {
     const { views, show, picker, choose } = await started();
@@ -334,8 +334,11 @@ describe("a model picked on a new chat's page, on the fake", () => {
     expect(picker("Model")).toBe("Model: GLM 5.3");
     await until(() => expect(views.settings?.model).toBe("glm-5.3"));
 
+    // Settings goes on following the last pick.
     show({ page: "settings" });
-    expect(picker("Model for new chats")).toBe("Model for new chats: GLM 5.3");
+    expect(picker("Model for new chats")).toBe(
+      "Model for new chats: Last used",
+    );
     show({ page: "chat", chat: null });
     expect(picker("Model")).toBe("Model: GLM 5.3");
   });

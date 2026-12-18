@@ -465,7 +465,12 @@ function wake(home: HomeView, next: HTMLElement | null | undefined) {
                 models={views.models}
                 value={settings.new_chat_model}
                 label="Model for new chats"
-                onpick={(model) => setSettings(settings, { model })}
+                lastUsed={{
+                  chosen: !settings.model_fixed,
+                  onpick: () => setSettings(settings, { model_fixed: false }),
+                }}
+                onpick={(model) =>
+                  setSettings(settings, { model, model_fixed: true })}
               />
             </div>
             <fieldset class="choice">

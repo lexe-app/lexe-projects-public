@@ -133,6 +133,46 @@ describe("ModelPicker", () => {
     expect(document.activeElement?.textContent).toContain("DeepSeek");
   });
 
+  it("offers Last used first, after the caption, checked while chosen", async () => {
+    const lastUsed = { chosen: true, onpick: vi.fn() };
+    const page = render(ModelPicker, {
+      models: [FLASH, GLM],
+      value: GLM.id,
+      label: "Model for new chats",
+      lastUsed,
+      onpick: () => {},
+    });
+    const trigger = page.control("Last used");
+    expect(trigger.getAttribute("aria-label")).toBe(
+      "Model for new chats: Last used",
+    );
+    page.click("Last used");
+    await vi.waitFor(() =>
+      expect(document.activeElement?.role).toBe("menuitemradio"),
+    );
+    expect(parts()).toEqual([
+      "p",
+      "hr",
+      "menuitemradio",
+      "menuitemradio",
+      "menuitemradio",
+      "hr",
+      "menuitem",
+    ]);
+    const all = document.querySelectorAll<HTMLElement>("[role=menuitemradio]");
+    const rows = [...all].map((row) => ({
+      shown: row.textContent?.replace(/\s+/g, " ").trim(),
+      checked: row.getAttribute("aria-checked") === "true",
+    }));
+    expect(rows).toEqual([
+      { shown: "Last used", checked: true },
+      { shown: "DeepSeek V4.1 Flash Cheapest", checked: false },
+      { shown: "GLM 5.3 3.4x the price", checked: false },
+    ]);
+    all[0].click();
+    expect(lastUsed.onpick).toHaveBeenCalled();
+  });
+
   it("picks a model and closes", async () => {
     const { onpick } = await opened([FLASH, GLM]);
     document.querySelector<HTMLElement>("[role=menuitemradio]")?.click();
