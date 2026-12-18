@@ -638,7 +638,7 @@ function wake(home: HomeView, next: HTMLElement | null | undefined) {
                   {#if home.deletion && !removing(home)}
                     <button
                       type="button"
-                      class="ghost sm end remove"
+                      class="ghost sm end"
                       onclick={() => (removal = home.id)}
                     >
                       Remove this home
@@ -1067,7 +1067,6 @@ function wake(home: HomeView, next: HTMLElement | null | undefined) {
     font-weight: var(--fw-label);
   }
 
-  .remove,
   .delete button {
     color: var(--bad);
   }

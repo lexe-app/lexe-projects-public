@@ -108,7 +108,7 @@ async function showKept() {
         <p class={["hint", "count", count.over && "over"]}>{count.line}</p>
       {/if}
       {#if kept}
-        <button type="button" class="ghost sm end clear" onclick={clear}>
+        <button type="button" class="ghost sm end" onclick={clear}>
           Clear
         </button>
       {/if}
@@ -191,9 +191,5 @@ async function showKept() {
     display: flex;
     flex-wrap: wrap;
     gap: var(--space-2);
-  }
-
-  .clear {
-    color: var(--bad);
   }
 </style>
