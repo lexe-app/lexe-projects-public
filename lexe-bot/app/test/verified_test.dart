@@ -7,18 +7,14 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         CheckingDepositView,
         FailedCheckView,
         HomeKind,
-        HomesUpdate,
         HostCheckView,
         PassedCheckView,
         SettingsUpdate,
-        SettingsView,
-        WakeStep,
-        WakingHomeState;
+        SettingsView;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/app.dart' show LexeBotApp;
 import 'package:lexe_bot/route/verification.dart' show VerificationPage;
-import 'package:lexe_bot/widget/homes.dart' show HomeTile;
 import 'package:lexe_bot/widget/verified.dart'
     show hostFailed, verifiedCheck, verifiedShown, verifiedText;
 
@@ -119,7 +115,7 @@ void main() {
 
   group("the verified line", () {
     /// The app in a wide window, signed in with the cloud home's last check
-    /// `check`: the sidebar, and a new chat's welcome.
+    /// `check`, and a new chat's welcome.
     Future<TestStore> pumpApp(WidgetTester tester, HostCheckView check) async {
       tester.view.physicalSize =
           const Size(1280, 800) * tester.view.devicePixelRatio;
@@ -131,41 +127,7 @@ void main() {
       return t;
     }
 
-    /// `text` within the tile of the home `name`.
-    Finder inTile(String name, String text) => find.descendant(
-      of: find.widgetWithText(HomeTile, name),
-      matching: find.text(text),
-    );
-
     const full = "Verified by this device 5 min ago";
-
-    testWidgets("shows, short, under the cloud home's row, and never a "
-        "computer's", (tester) async {
-      await pumpApp(tester, passed(min * 5));
-      expect(inTile("Cloud", "Verified 5 min ago"), findsOneWidget);
-      expect(
-        find.descendant(
-          of: find.widgetWithText(HomeTile, "Work laptop"),
-          matching: find.textContaining("Verified"),
-        ),
-        findsNothing,
-      );
-      expect(
-        find.bySemanticsLabel("Verified 5 min ago. See what was checked."),
-        findsOneWidget,
-      );
-    });
-
-    testWidgets("gives way on the row to a wake's step", (tester) async {
-      final t = await pumpApp(tester, passed(min * 5));
-      t.apply(
-        HomesUpdate(
-          homes: cloudIn(const WakingHomeState(step: WakeStep.verifying)),
-        ),
-      );
-      await tester.pump();
-      expect(inTile("Cloud", "Verified 5 min ago"), findsNothing);
-    });
 
     testWidgets("shows nothing without a proof, and a failure after a pass", (
       tester,
@@ -178,7 +140,7 @@ void main() {
         ),
       );
       await tester.pump();
-      expect(inTile("Cloud", hostFailed), findsOneWidget);
+      expect(find.text(hostFailed), findsOneWidget);
       expect(find.textContaining("Verified"), findsNothing);
     });
 

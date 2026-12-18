@@ -22,10 +22,11 @@ import 'package:lexe_bot/style.dart' show LxPalette, LxTheme;
 import 'package:lexe_bot/widget/blocks.dart' show ErrorCallout;
 import 'package:lexe_bot/widget/components.dart' show UsageBar, WarningCallout;
 import 'package:lexe_bot/widget/composer.dart' show Composer;
-import 'package:lexe_bot/widget/homes.dart' show DiskRow, HaltNotice, HomeTile;
+import 'package:lexe_bot/widget/homes.dart' show DiskRow;
 
 import 'fake.dart';
 import 'fixtures.dart';
+import 'homes_test.dart' show homeLine;
 
 const online = OnlineHomeState(computer: ComputerView.ready);
 
@@ -93,12 +94,6 @@ Future<TestStore> pumpApp(
   return t;
 }
 
-/// `finder`, within the cloud home's first tile: the sidebar's, or the
-/// chats page's on a phone.
-Finder inTile(Finder finder) => find
-    .descendant(of: find.widgetWithText(HomeTile, "Cloud"), matching: finder)
-    .first;
-
 /// `finder`, within the disk's row.
 Finder inRow(Finder finder) =>
     find.descendant(of: find.byType(DiskRow), matching: finder);
@@ -152,14 +147,20 @@ void main() {
     ("wide", const Size(1280, 800)),
     ("phone", const Size(390, 844)),
   ]) {
-    testWidgets("the home list says the warning's title alone, which opens "
-        "Settings at the row ($window)", (tester) async {
+    testWidgets("the home's line says the warning's title alone, and opens "
+        "Settings with the row in view ($window)", (tester) async {
       final t = await pumpApp(tester, size, cloudIn(online, disk: full));
       final warning = full.warning!;
-      expect(inTile(find.text(warning.title)), findsOne);
+      expect(
+        find.descendant(
+          of: homeLine("Cloud"),
+          matching: find.text(warning.title),
+        ),
+        findsOne,
+      );
       expect(find.text(warning.body), findsNothing);
 
-      await tester.tap(inTile(find.text(warning.title)));
+      await tester.tap(homeLine("Cloud"));
       await tester.pumpAndSettle();
       final settings = find.byType(SettingsPage);
       final view = find.descendant(
@@ -169,7 +170,7 @@ void main() {
       final shown = tester.getRect(view.first);
       final row = tester.getRect(find.byType(DiskRow));
       expect(shown.top <= row.top && row.bottom <= shown.bottom, isTrue);
-      // Beside the row, its tile doesn't say it again.
+      // Settings says it once, in the row.
       expect(
         find.descendant(of: settings, matching: find.text(warning.title)),
         findsOne,
@@ -184,15 +185,17 @@ void main() {
     });
   }
 
-  testWidgets("a halted home's notice takes the warning's place", (
-    tester,
-  ) async {
+  testWidgets("a halted home's line says why it halted in the warning's "
+      "place", (tester) async {
     await pumpApp(
       tester,
       const Size(1280, 800),
       cloudIn(const HaltedHomeState(halt: halt), disk: full),
     );
-    expect(inTile(find.byType(HaltNotice)), findsOne);
+    expect(
+      find.descendant(of: homeLine("Cloud"), matching: find.text(halt.title)),
+      findsOne,
+    );
     expect(find.text(full.warning!.title), findsNothing);
   });
 

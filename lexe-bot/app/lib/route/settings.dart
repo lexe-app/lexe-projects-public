@@ -96,14 +96,14 @@ import 'package:lexe_bot/widget/secrets.dart' show HomeSecrets;
 import 'package:lexe_bot/widget/sync.dart' show erasesDeleted;
 
 /// Opens settings: a page on a phone, a dialog on a wide screen, scrolled to
-/// the disk of the home `diskOf`, to what the home `memoryOf` remembers, or
+/// the home `homeOf`, to what the home `memoryOf` remembers, or
 /// with `about` to what the user set about themselves, if given. A link to
 /// a chat from the routines closes it too, then calls `onChat`.
 Future<void> openSettings(
   BuildContext context,
   ClientStore store, {
   required ValueChanged<String> onChat,
-  String? diskOf,
+  String? homeOf,
   String? memoryOf,
   bool about = false,
 }) => openPage(
@@ -112,7 +112,7 @@ Future<void> openSettings(
     store: store,
     onChat: onChat,
     inDialog: inDialog,
-    diskOf: diskOf,
+    homeOf: homeOf,
     memoryOf: memoryOf,
     about: about,
   ),
@@ -124,7 +124,7 @@ class SettingsPage extends StatefulWidget {
     required this.store,
     required this.onChat,
     this.inDialog = false,
-    this.diskOf,
+    this.homeOf,
     this.memoryOf,
     this.about = false,
   });
@@ -137,8 +137,8 @@ class SettingsPage extends StatefulWidget {
   /// Shown in a dialog, which closes, rather than a page, which goes back.
   final bool inDialog;
 
-  /// The home whose disk's row it opens scrolled to.
-  final String? diskOf;
+  /// The home it opens scrolled to.
+  final String? homeOf;
 
   /// The home whose memory it opens scrolled to.
   final String? memoryOf;
@@ -193,7 +193,7 @@ class _SettingsPageState extends State<SettingsPage> {
             // A dialog is as wide as its page may be.
             useFullWidth: inDialog,
             padding: EdgeInsets.zero,
-            // So the disk's row is built to scroll to, however far down.
+            // So a home is built to scroll to, however far down.
             lazy: false,
             body: [
               const _Heading("Sign-in", LxIcons.login),
@@ -281,6 +281,7 @@ class _SettingsPageState extends State<SettingsPage> {
                               name: home.name,
                               icon: homeIcon(home),
                               under: true,
+                              reveal: home.id == this.widget.homeOf,
                               child: HomeTile(
                                 home: home,
                                 credits: store.readCredit,
@@ -293,11 +294,7 @@ class _SettingsPageState extends State<SettingsPage> {
                                     restartToUpdate(context, store, home.id),
                               ),
                             ),
-                            if (home.disk case final disk?)
-                              DiskRow(
-                                disk: disk,
-                                reveal: home.id == this.widget.diskOf,
-                              ),
+                            if (home.disk case final disk?) DiskRow(disk: disk),
                             if (showsConnections(home))
                               HomeConnections(
                                 home: home,
@@ -459,6 +456,7 @@ class _Place extends StatefulWidget {
     required this.name,
     required this.icon,
     this.under = false,
+    this.reveal = false,
     required this.child,
   });
 
@@ -468,6 +466,9 @@ class _Place extends StatefulWidget {
   /// A part of a section, or a home's tile, which the menu lists under the
   /// section.
   final bool under;
+
+  /// Goes here once built, as Settings opened at it.
+  final bool reveal;
 
   final Widget child;
 
@@ -486,6 +487,10 @@ class _PlaceState extends State<_Place> {
   void initState() {
     super.initState();
     this.places = _SettingsPageState.of(this.context).places..add(this);
+    if (!this.widget.reveal) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (this.mounted) unawaited(this.go());
+    });
   }
 
   @override

@@ -22,25 +22,21 @@ import 'package:lexe_bot/style.dart'
     show Fonts, LxIcons, LxPalette, LxRadius, Space;
 import 'package:lexe_bot/widget/components.dart'
     show SectionLabel, Spinner, confirmForGood, isApple, isDesktop;
-import 'package:lexe_bot/widget/homes.dart'
-    show HomeTile, haltOf, restartToUpdate, showPairDialog;
+import 'package:lexe_bot/widget/homes.dart' show HomeLine, haltOf;
 import 'package:lexe_bot/widget/sync.dart' show erasesDeleted, inFirstSync;
-import 'package:lexe_bot/widget/verified.dart' show VerifiedLine, verifiedCheck;
 
 /// Opens chat `chat`, at block `at` if given, as a search hit opens its
 /// message.
 typedef OpenChat = void Function(String chat, {String? at});
 
-/// The homes, then the chats, newest first, or while the search has words,
-/// the chats it found.
+/// The chats, newest first, then a line per home; or while the search has
+/// words, the chats it found.
 class ChatsList extends StatelessWidget {
   const ChatsList({
     super.key,
     required this.store,
     required this.onOpen,
-    required this.onCredits,
-    required this.onDisk,
-    required this.onVerification,
+    required this.onHome,
     this.onNewChat,
     this.selected,
     this.plan,
@@ -52,14 +48,8 @@ class ChatsList extends StatelessWidget {
   /// Opens a chat.
   final OpenChat onOpen;
 
-  /// Opens the credit page.
-  final VoidCallback onCredits;
-
-  /// Opens Settings at the disk of the home given.
-  final ValueChanged<String> onDisk;
-
-  /// Opens Verification, from the cloud home's verified line.
-  final VoidCallback onVerification;
+  /// Opens Settings at the home given.
+  final ValueChanged<String> onHome;
 
   /// Starts a new chat, from a row above the chats. None on a phone, whose
   /// button for it is at the bottom of the page.
@@ -103,35 +93,6 @@ class ChatsList extends StatelessWidget {
               padding: this.padding.copyWith(bottom: 0),
               sliver: SliverList.list(
                 children: [
-                  const SectionLabel("HOMES"),
-                  for (final home in homes)
-                    Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: Space.s200,
-                      ),
-                      child: HomeTile(
-                        home: home,
-                        credits: credits,
-                        dispatch: store.dispatch,
-                        onPair: () => showPairDialog(context, store, home.id),
-                        onCredits: this.onCredits,
-                        onUpdate: () =>
-                            restartToUpdate(context, store, home.id),
-                        onDisk: () => this.onDisk(home.id),
-                        verified: switch (verifiedCheck(
-                          store.settings.value,
-                          home,
-                        )) {
-                          final check? => VerifiedLine(
-                            check: check,
-                            onTap: this.onVerification,
-                            short: true,
-                          ),
-                          null => null,
-                        },
-                        dense: true,
-                      ),
-                    ),
                   const SectionLabel("CHATS"),
                   ChatSearchField(
                     key: const ValueKey("search"),
@@ -179,21 +140,18 @@ class ChatsList extends StatelessWidget {
                   ),
                 ),
               if (chats.isNotEmpty)
-                SliverPadding(
-                  padding: this.padding.copyWith(top: 0),
-                  sliver: SliverList.builder(
-                    itemCount: chats.length,
-                    itemBuilder: (context, i) => ChatTile(
-                      key: ValueKey(chats[i].id),
-                      chat: chats[i],
-                      home: homeNames[chats[i].home],
-                      halt: halts[chats[i].home],
-                      selected: chats[i].id == this.selected,
-                      onOpen: () => this.onOpen(chats[i].id),
-                      dispatch: store.dispatch,
-                      exportChat: store.exportChat,
-                      erases: erases,
-                    ),
+                SliverList.builder(
+                  itemCount: chats.length,
+                  itemBuilder: (context, i) => ChatTile(
+                    key: ValueKey(chats[i].id),
+                    chat: chats[i],
+                    home: homeNames[chats[i].home],
+                    halt: halts[chats[i].home],
+                    selected: chats[i].id == this.selected,
+                    onOpen: () => this.onOpen(chats[i].id),
+                    dispatch: store.dispatch,
+                    exportChat: store.exportChat,
+                    erases: erases,
                   ),
                 ),
               // A first sync lists only the chats made here until it ends.
@@ -204,6 +162,25 @@ class ChatsList extends StatelessWidget {
                 const SliverToBoxAdapter(
                   child: _Note("Your chats will show here."),
                 ),
+              SliverPadding(
+                padding: this.padding.copyWith(top: 0),
+                sliver: SliverList.list(
+                  children: [
+                    const SectionLabel("HOMES"),
+                    for (final home in homes)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: Space.s200,
+                        ),
+                        child: HomeLine(
+                          home: home,
+                          credits: credits,
+                          onTap: () => this.onHome(home.id),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
             ],
           ],
         );

@@ -34,6 +34,7 @@ import 'package:lexe_bot/widget/homes.dart' show HomeTile, UpdateNotice;
 
 import 'fake.dart';
 import 'fixtures.dart';
+import 'homes_test.dart' show homeLine, openHome;
 
 const String release = "0.1.1-8f3c2a91d5e7";
 const HomeUpdate ready = HomeUpdate(release: release, restarting: false);
@@ -95,8 +96,7 @@ Future<TestStore> pumpApp(
   return t;
 }
 
-/// `finder`, within the laptop's tile: the sidebar's, or the chats page's on
-/// a phone.
+/// `finder`, within the laptop's tile in Settings.
 Finder inTile(Finder finder) => find.descendant(
   of: find.widgetWithText(HomeTile, "Work laptop"),
   matching: finder,
@@ -107,11 +107,18 @@ void main() {
     ("wide", const Size(1280, 800)),
     ("phone", const Size(390, 844)),
   ]) {
-    testWidgets("the home list says it is ready, with the button, and no "
-        "more ($window)", (tester) async {
+    testWidgets("the laptop's line says it is ready, and no more ($window)", (
+      tester,
+    ) async {
       await pumpApp(tester, ready, size: size);
-      expect(inTile(find.text("Update ready")), findsOne);
-      expect(inTile(find.text("Restart to update")), findsOne);
+      expect(
+        find.descendant(
+          of: homeLine("Work laptop"),
+          matching: find.text("Update ready"),
+        ),
+        findsOne,
+      );
+      expect(find.text("Restart to update"), findsNothing);
       expect(find.text(detail), findsNothing);
       // The cloud home, with none, says nothing.
       expect(find.text("Update ready"), findsOne);
@@ -126,6 +133,7 @@ void main() {
       state: WorkingDeletionState(),
     );
     await pumpApp(tester, ready, deletion: working);
+    await openHome(tester, "Work laptop");
     expect(inTile(find.text("Removing")), findsOne);
     expect(find.text("Update ready"), findsNothing);
     expect(find.text("Restart to update"), findsNothing);
@@ -191,7 +199,7 @@ void main() {
         ],
       ),
     );
-    await tester.pump();
+    await openHome(tester, "Work laptop");
 
     await tester.tap(inTile(find.text("Restart to update")));
     await settle(tester);
@@ -205,7 +213,7 @@ void main() {
     ) async {
       final t = await pumpApp(tester, ready);
       t.apply(ChatsUpdate(chats: [laptopChat(run)]));
-      await tester.pump();
+      await openHome(tester, "Work laptop");
       Future<void> ask() async {
         await tester.tap(inTile(find.text("Restart to update")));
         await settle(tester);
@@ -240,6 +248,7 @@ void main() {
       tester,
       const HomeUpdate(release: release, restarting: true),
     );
+    await openHome(tester, "Work laptop");
     expect(inTile(find.text("Restart to update")), findsNothing);
     final button = find.widgetWithText(OutlinedButton, "Restarting");
     expect(inTile(button), findsOne);
@@ -298,6 +307,8 @@ void main() {
           const Size(1280, 800) * tester.view.devicePixelRatio;
       addTearDown(tester.view.resetPhysicalSize);
       await tester.pumpWidget(LexeBotApp(store: store));
+      await untilShown(tester, homeLine("Work laptop"));
+      await openHome(tester, "Work laptop");
       await untilShown(tester, inTile(find.text("Restart to update")));
       return store;
     }

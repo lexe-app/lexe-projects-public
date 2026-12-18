@@ -11,7 +11,6 @@ import 'package:lexe_bot/route/menus.dart' show AppMenus, HomeCommands;
 import 'package:lexe_bot/route/routines.dart' show openRoutines;
 import 'package:lexe_bot/route/settings.dart' show openSettings;
 import 'package:lexe_bot/route/signed_out.dart' show confirmSignOut;
-import 'package:lexe_bot/route/verification.dart' show openVerification;
 import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/style.dart'
     show LxBreakpoints, LxIcons, LxPalette, Space;
@@ -108,15 +107,12 @@ class _WideHome extends StatelessWidget {
                           padding: const EdgeInsets.only(bottom: Space.s400),
                           onOpen: openChat,
                           onNewChat: commands.newChat,
-                          onCredits: commands.credits,
-                          onDisk: (home) => openSettings(
+                          onHome: (home) => openSettings(
                             context,
                             store,
                             onChat: openChat,
-                            diskOf: home,
+                            homeOf: home,
                           ),
-                          onVerification: () =>
-                              openVerification(context, store),
                         ),
                       ),
                     ),
@@ -290,14 +286,12 @@ class _NarrowHome extends StatelessWidget {
                 store: store,
                 padding: const EdgeInsets.only(bottom: 96),
                 onOpen: openChat,
-                onCredits: commands.credits,
-                onDisk: (home) => openSettings(
+                onHome: (home) => openSettings(
                   context,
                   store,
                   onChat: openChat,
-                  diskOf: home,
+                  homeOf: home,
                 ),
-                onVerification: () => openVerification(context, store),
                 plan: PlanPrompt(store: store),
               ),
             ),

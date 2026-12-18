@@ -22,6 +22,7 @@ import 'package:lexe_bot/widget/chats.dart' show ChatTile;
 import 'package:lexe_bot/widget/homes.dart' show HomeTile;
 
 import 'fixtures.dart';
+import 'homes_test.dart' show openHome;
 
 const String note =
     "Waking: starting a new host. This can take about a minute.";
@@ -105,6 +106,7 @@ void main() {
       await tester.pump();
     }
 
+    await openHome(tester, "Cloud");
     await wakeAt(WakeStep.placing);
     expect(inTile("Cloud", "Waking: finding a host"), findsOne);
     expect(inHeader("Waking Cloud"), findsOne);
@@ -127,7 +129,7 @@ void main() {
     final t = await pumpQueued(tester);
     const online = OnlineHomeState(computer: ComputerView.ready);
     t.apply(HomesUpdate(homes: homesIn(booting, laptop: online)));
-    await tester.pump();
+    await openHome(tester, "Cloud");
     expect(inTile("Cloud", note), findsOne);
     expect(inTile("Work laptop", "Online"), findsOne);
     expect(bars(tester, "Work laptop"), isEmpty);

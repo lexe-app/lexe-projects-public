@@ -34,6 +34,7 @@ import 'package:lexe_bot/widget/homes.dart'
 
 import 'fake.dart';
 import 'fixtures.dart';
+import 'homes_test.dart' show homeLine, openHome;
 
 const halted = HaltedHomeState(halt: halt);
 
@@ -105,10 +106,14 @@ Future<void> openHalted(WidgetTester tester, TestStore t) async {
 }
 
 void main() {
-  testWidgets("its tile says why, as a failed home's does, with no wake", (
-    tester,
-  ) async {
+  testWidgets("its line and tile say why, as a failed home's do, with no "
+      "wake", (tester) async {
     final t = await pumpHalted(tester);
+    expect(
+      find.descendant(of: homeLine("Cloud"), matching: find.text(halt.title)),
+      findsOne,
+    );
+    await openHome(tester, "Cloud");
     expect(inTile(find.text(halt.title)), findsOne);
     expect(inTile(find.text(halt.body)), findsOne);
     final buttons = inTile(find.byType(OutlinedButton)).evaluate();
@@ -145,6 +150,7 @@ void main() {
     tester,
   ) async {
     final t = await pumpHalted(tester);
+    await openHome(tester, "Cloud");
     Future<void> ask() async {
       await tester.tap(inTile(find.text(halt.action)));
       await tester.pumpAndSettle();
@@ -251,7 +257,10 @@ void main() {
     t.apply(HomesUpdate(homes: cloudIn(const ConnectingHomeState())));
     await tester.pump();
     expect(find.byType(HaltNotice), findsNothing);
-    expect(inTile(find.text("Connecting")), findsOne);
+    expect(
+      find.descendant(of: homeLine("Cloud"), matching: find.text(halt.title)),
+      findsNothing,
+    );
 
     // Its held send is queued again, so on its way.
     t.apply(
@@ -277,7 +286,6 @@ void main() {
       ),
     );
     await tester.pump();
-    expect(inTile(find.text("Online")), findsOne);
     expect(find.byType(Composer), findsOne);
   });
 

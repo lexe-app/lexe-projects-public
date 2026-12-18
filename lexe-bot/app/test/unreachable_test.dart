@@ -29,6 +29,7 @@ import 'package:lexe_bot/widget/homes.dart'
 
 import 'fake.dart';
 import 'fixtures.dart';
+import 'homes_test.dart' show homeLine, openHome;
 
 const unreachable = UnreachableHomeState(
   error: ErrorView(
@@ -140,8 +141,13 @@ void main() {
     ("phone", const Size(390, 844)),
   ]) {
     testWidgets("its tile says it can't reach it, why, and that it tries "
-        "again, with no wake ($window)", (tester) async {
+        "again, with no wake, and its line nothing ($window)", (tester) async {
       await pumpUnreachable(tester, size: size);
+      expect(
+        find.descendant(of: homeLine("Cloud"), matching: find.byType(Text)),
+        findsOne,
+      );
+      await openHome(tester, "Cloud");
       expect(inTile(find.text("Can't reach")), findsOne);
       expect(inTile(find.text(words)), findsOne);
       expect(inTile(find.byType(OutlinedButton)), findsNothing);
@@ -151,6 +157,7 @@ void main() {
 
   testWidgets("its dot is a failed home's", (tester) async {
     final t = await pumpUnreachable(tester);
+    await openHome(tester, "Cloud");
     Color dot() {
       final box = tester.widget<Container>(
         find.descendant(

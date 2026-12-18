@@ -1,8 +1,9 @@
-// A home's tile, and removing a machine home on the fake.
+// A home's line and tile, and removing a machine home on the fake.
 
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
         AsleepHomeState,
+        ComputerView,
         CreditsView,
         DeleteHomeIntent,
         DeletionView,
@@ -15,24 +16,108 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         HomeKind,
         HomeSecretsView,
         HomeState,
+        HomeUpdate,
         HomeView,
         MemoryView,
+        NeedsCodePairingState,
         NextComputer,
         NoComputerHomeState,
         OfflineHomeState,
+        OnlineHomeState,
+        UnpairedHomeState,
+        UnreachableHomeState,
         WhyOut,
         WorkingDeletionState;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/store.dart' show ClientStore;
-import 'package:lexe_bot/style.dart' show LxTheme;
+import 'package:lexe_bot/style.dart' show LxPalette, LxTheme;
+import 'package:lexe_bot/widget/chats.dart' show ChatsList;
 import 'package:lexe_bot/widget/homes.dart'
-    show HomeTile, confirmsName, homeStatus, offeredWake, removing;
+    show
+        HomeLine,
+        HomeTile,
+        confirmsName,
+        homeAsks,
+        homeStatus,
+        offeredWake,
+        removing;
 
 import 'fake.dart';
 import 'fixtures.dart' show TestStore;
+import 'plan_screen_test.dart' show out;
+
+/// Home `name`'s line in the chats list.
+Finder homeLine(String name) => find.widgetWithText(HomeLine, name);
+
+/// Opens Settings at home `name`, by its line in the chats list, past the
+/// page's way in and its scroll to the home's tile.
+Future<void> openHome(WidgetTester tester, String name) async {
+  // The list builds only the lines near its view.
+  await tester.scrollUntilVisible(
+    homeLine(name),
+    200,
+    scrollable: find
+        .descendant(
+          of: find.byType(ChatsList),
+          matching: find.byType(Scrollable),
+        )
+        .first,
+  );
+  await tester.tap(homeLine(name));
+  // Each of the page's way in and the scroll starts its clock on the frame
+  // after it starts, so each takes a frame more than its time.
+  await tester.pump();
+  await tester.pump(const Duration(seconds: 1));
+  await tester.pump(const Duration(seconds: 1));
+}
 
 void main() {
+  test("a home's line says only what the home asks of the person", () {
+    const p = LxPalette.light;
+    final credits = (TestStore()..signIn()).store.readCredit;
+    HomeView home(HomeState state, {HomeUpdate? update}) => HomeView(
+      id: "h",
+      kind: HomeKind.cloud,
+      name: "Cloud",
+      selected: false,
+      connections: const [],
+      connect: const HomeConnectView(),
+      files: const HomeFilesView(changesFiles: false),
+      memory: const MemoryView(text: "", maxLen: 8000),
+      secrets: const HomeSecretsView(kept: []),
+      state: state,
+      update: update,
+    );
+    const online = OnlineHomeState(computer: ComputerView.ready);
+    const error = ErrorView(kind: ErrorKind.network, message: "Broke.");
+
+    // Its common states, and one the client mends by itself, ask nothing.
+    for (final state in [
+      online,
+      const AsleepHomeState(),
+      const UnreachableHomeState(error: error),
+    ]) {
+      expect(homeAsks(home(state), credits, p), isNull, reason: "$state");
+    }
+
+    expect(homeAsks(home(const FailedHomeState(error: error)), credits, p), (
+      "Broke.",
+      p.error,
+    ));
+    const unpaired = UnpairedHomeState(pairing: NeedsCodePairingState());
+    expect(homeAsks(home(unpaired), credits, p), ("Not paired", p.fgSecondary));
+    expect(homeAsks(home(const AsleepHomeState()), out(WhyOut.noPlan), p), (
+      "No plan",
+      p.error,
+    ));
+    const update = HomeUpdate(release: "0.1.1", restarting: false);
+    expect(homeAsks(home(online, update: update), credits, p), (
+      "Update ready",
+      p.fgSecondary,
+    ));
+  });
+
   testWidgets("offers each home's action by its state", (tester) async {
     final credits = (TestStore()..signIn()).store.readCredit;
     HomeView home(HomeState state, {DeletionView? deletion}) => HomeView(

@@ -18,11 +18,14 @@ import 'package:flutter/material.dart' hide Intent;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/app.dart' show LexeBotApp;
 import 'package:lexe_bot/route/chat.dart' show ChatPane, NewChatWelcome;
+import 'package:lexe_bot/route/settings.dart' show SettingsPage;
 import 'package:lexe_bot/widget/blocks.dart' show AssistantMessage, UserMessage;
 import 'package:lexe_bot/widget/chats.dart'
     show ChatSearchField, ChatTile, ChatsList, NewChatTile;
+import 'package:lexe_bot/widget/homes.dart' show HomeLine, HomeTile;
 
 import 'fixtures.dart';
+import 'homes_test.dart' show openHome;
 
 Future<TestStore> pumpApp(WidgetTester tester, Size size) async {
   tester.view.physicalSize = size * tester.view.devicePixelRatio;
@@ -118,6 +121,22 @@ void main() {
     expect(tile.selected, isTrue);
   });
 
+  testWidgets("a phone lists the chats first, then a line per home, which "
+      "opens Settings at it", (tester) async {
+    await pumpApp(tester, const Size(390, 844));
+    double top(Finder finder) => tester.getTopLeft(finder).dy;
+    final homes = top(find.text("HOMES"));
+    expect(top(find.text("CHATS")), lessThan(homes));
+    expect(top(find.byType(ChatTile).last), lessThan(homes));
+    expect(find.byType(HomeLine), findsExactly(2));
+    expect(find.byType(HomeTile), findsNothing);
+
+    await openHome(tester, "Work laptop");
+    expect(find.byType(SettingsPage), findsOne);
+    final tile = tester.getRect(find.widgetWithText(HomeTile, "Work laptop"));
+    expect(tile.top >= 0 && tile.bottom <= 844, isTrue);
+  });
+
   testWidgets("a failed cloud home offers to wake it again", (tester) async {
     final t = await pumpApp(tester, const Size(1280, 800));
     t.apply(
@@ -140,7 +159,7 @@ void main() {
         ],
       ),
     );
-    await tester.pump();
+    await openHome(tester, "Cloud");
 
     await tester.tap(find.text("Try again"));
     expect(t.dispatched.last, const WakeIntent(home: "cloud"));

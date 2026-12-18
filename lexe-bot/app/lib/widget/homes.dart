@@ -47,7 +47,6 @@ import 'package:lexe_bot/widget/components.dart'
         WarningCallout,
         confirmForGood,
         smallOutlined;
-import 'package:lexe_bot/widget/verified.dart' show VerifiedLine;
 
 /// What a home is doing, for the user, by the account's `credits` once
 /// read.
@@ -217,10 +216,89 @@ class HomeDot extends StatelessWidget {
   }
 }
 
-/// A home in a list: its name and state, the cloud home's verified line, a
-/// disk almost full, the action it needs (wake, pair, credit, or a halted
-/// home's start over), an update ready to restart into, and whether new chats
-/// go to it. Tapping it selects it.
+/// What `home` asks of the person, in a few words and the color its tile
+/// gives them, or null while it asks nothing.
+(String, Color)? homeAsks(HomeView home, CreditsView? credits, LxPalette p) {
+  if (removing(home)) return null;
+  if (outOfCreditLine(home, credits) case final out?) return (out, p.error);
+  final status = homeStatus(home, credits);
+  final asks = switch (home.state) {
+    HaltedHomeState() || FailedHomeState() => (status, p.error),
+    OnlineHomeState(computer: ComputerView.failed) => (status, p.warning),
+    NoComputerHomeState() when wakeRefused(home, credits) => (
+      status,
+      p.fgSecondary,
+    ),
+    UnpairedHomeState(pairing: NeedsCodePairingState()) => (
+      "Not paired",
+      p.fgSecondary,
+    ),
+    NoComputerHomeState(next: NextComputer.withPlan) => (status, p.fgSecondary),
+    _ => null,
+  };
+  if (asks != null) return asks;
+  if (home.disk?.warning case final warning?) return (warning.title, p.warning);
+  if (home.update != null) return ("Update ready", p.fgSecondary);
+  return null;
+}
+
+/// A home in the chats list, on one line: its name, and what it asks of the
+/// person while it asks something. A tap opens it in Settings, where the
+/// rest of it is.
+class HomeLine extends StatelessWidget {
+  const HomeLine({
+    super.key,
+    required this.home,
+    required this.credits,
+    required this.onTap,
+  });
+
+  final HomeView home;
+
+  /// The account's credit, once read.
+  final CreditsView? credits;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    final asks = homeAsks(this.home, this.credits, p);
+    return Material(
+      type: MaterialType.transparency,
+      child: ListTile(
+        dense: true,
+        visualDensity: VisualDensity.compact,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(LxRadius.r200),
+        ),
+        contentPadding: const EdgeInsets.symmetric(horizontal: Space.s300),
+        onTap: this.onTap,
+        leading: Icon(homeIcon(this.home), size: 20, color: p.fgSecondary),
+        title: Row(
+          children: [
+            Flexible(
+              child: Text(this.home.name, overflow: TextOverflow.ellipsis),
+            ),
+            if (asks case (final words, final color)) ...[
+              const SizedBox(width: Space.s300),
+              Flexible(
+                child: Text(
+                  words,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: color, fontSize: Fonts.size100),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// A home in Settings: its name and state, the action it needs (wake, pair,
+/// credit, or a halted home's start over), an update ready to restart into,
+/// and whether new chats go to it. Tapping it selects it.
 class HomeTile extends StatelessWidget {
   const HomeTile({
     super.key,
@@ -231,9 +309,6 @@ class HomeTile extends StatelessWidget {
     required this.onPair,
     required this.onCredits,
     required this.onUpdate,
-    this.onDisk,
-    this.verified,
-    this.dense = false,
   });
 
   final HomeView home;
@@ -255,18 +330,6 @@ class HomeTile extends StatelessWidget {
 
   /// Restarts a machine home into its update.
   final VoidCallback onUpdate;
-
-  /// Opens the disk's row in Settings, from the warning of a disk almost
-  /// full. Without it, as beside the row itself, the tile has no warning.
-  final VoidCallback? onDisk;
-
-  /// The cloud home's verified line, under its state while it isn't waking,
-  /// when the state says the wake's step instead.
-  final VerifiedLine? verified;
-
-  /// Compact, as in the home list, where an update's notice says only that
-  /// it is ready.
-  final bool dense;
 
   @override
   Widget build(BuildContext context) {
@@ -316,7 +379,6 @@ class HomeTile extends StatelessWidget {
     return Material(
       type: MaterialType.transparency,
       child: ListTile(
-        dense: this.dense,
         selected: home.selected,
         selectedTileColor: p.foreground.withValues(alpha: 0.05),
         selectedColor: p.foreground,
@@ -324,7 +386,6 @@ class HomeTile extends StatelessWidget {
           borderRadius: BorderRadius.circular(LxRadius.r200),
         ),
         contentPadding: const EdgeInsets.symmetric(horizontal: Space.s300),
-        visualDensity: this.dense ? VisualDensity.compact : null,
         onTap: home.selected
             ? null
             : () => this.dispatch(rs.SelectHomeIntent(home: home.id)),
@@ -355,18 +416,7 @@ class HomeTile extends StatelessWidget {
                   padding: const EdgeInsets.only(top: Space.s100),
                   child: Text(words),
                 ),
-              if ((home.disk?.warning, this.onDisk) case (
-                final warning?,
-                final onDisk?,
-              ))
-                _DiskWarning(title: warning.title, onPressed: onDisk),
             ],
-            if (this.verified case final verified?
-                when home.state is! WakingHomeState)
-              Padding(
-                padding: const EdgeInsets.only(top: Space.s100),
-                child: verified,
-              ),
             if (this.note case final note?)
               Padding(
                 padding: const EdgeInsets.only(top: Space.s100),
@@ -375,11 +425,7 @@ class HomeTile extends StatelessWidget {
             if (home.update case final update? when !removing(home))
               Padding(
                 padding: const EdgeInsets.only(top: Space.s200),
-                child: UpdateNotice(
-                  update: update,
-                  full: !this.dense,
-                  onRestart: this.onUpdate,
-                ),
+                child: UpdateNotice(update: update, onRestart: this.onUpdate),
               ),
             if (wakeStep != null)
               Padding(
@@ -509,21 +555,17 @@ class UnreachableNotice extends StatelessWidget {
   }
 }
 
-/// A machine home's update, ready to restart into: that it is ready, and the
-/// button that restarts it, which gives way to "Restarting" once pressed.
+/// A machine home's update, ready to restart into: that it is ready, what it
+/// is and what restarting does, and the button that restarts it, which gives way to "Restarting" once pressed.
 class UpdateNotice extends StatelessWidget {
   const UpdateNotice({
     super.key,
     required this.update,
     required this.onRestart,
-    this.full = false,
   });
 
   final HomeUpdate update;
   final VoidCallback onRestart;
-
-  /// Also says what the update is and what restarting does, as in Settings.
-  final bool full;
 
   @override
   Widget build(BuildContext context) {
@@ -538,18 +580,15 @@ class UpdateNotice extends StatelessWidget {
           "Update ready",
           style: text.copyWith(
             color: p.foreground,
-            fontSize: this.full ? Fonts.size200 : Fonts.size100,
             fontVariations: [Fonts.weightSemiBold],
           ),
         ),
-        if (this.full) ...[
-          const SizedBox(height: Space.s100),
-          Text(
-            "lexebot ${this.update.release} is downloaded. Restarting takes a "
-            "few seconds.",
-            style: text.copyWith(color: p.fgSecondary),
-          ),
-        ],
+        const SizedBox(height: Space.s100),
+        Text(
+          "lexebot ${this.update.release} is downloaded. Restarting takes a "
+          "few seconds.",
+          style: text.copyWith(color: p.fgSecondary),
+        ),
         const SizedBox(height: Space.s200),
         _TileButton(
           label: restarting ? "Restarting" : "Restart to update",
@@ -594,32 +633,15 @@ const Set<rs.RunView> _stoppedByRestart = {
 /// A cloud home's disk, under its tile in Settings: its label and use over a
 /// bar filled to the share used, and the core's warning once it is almost
 /// full.
-class DiskRow extends StatefulWidget {
-  const DiskRow({super.key, required this.disk, this.reveal = false});
+class DiskRow extends StatelessWidget {
+  const DiskRow({super.key, required this.disk});
 
   final DiskView disk;
-
-  /// Scrolls into view once built, as Settings opened at it.
-  final bool reveal;
-
-  @override
-  State<DiskRow> createState() => _DiskRowState();
-}
-
-class _DiskRowState extends State<DiskRow> {
-  @override
-  void initState() {
-    super.initState();
-    if (!this.widget.reveal) return;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (this.mounted) Scrollable.ensureVisible(this.context, alignment: 0.5);
-    });
-  }
 
   @override
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
-    final disk = this.widget.disk;
+    final disk = this.disk;
     final warning = disk.warning;
     final small = Fonts.fontUI.copyWith(
       color: p.fgSecondary,
@@ -672,43 +694,6 @@ class _DiskRowState extends State<DiskRow> {
               ),
             ),
           ],
-        ],
-      ),
-    );
-  }
-}
-
-/// A disk almost full, in a home's tile: the warning's title, in its tone,
-/// which opens the disk's row.
-class _DiskWarning extends StatelessWidget {
-  const _DiskWarning({required this.title, required this.onPressed});
-
-  final String title;
-  final VoidCallback onPressed;
-
-  @override
-  Widget build(BuildContext context) {
-    final p = LxPalette.of(context);
-    return TextButton(
-      onPressed: this.onPressed,
-      style: TextButton.styleFrom(
-        foregroundColor: p.warning,
-        padding: const EdgeInsets.symmetric(vertical: Space.s100),
-        minimumSize: const Size(0, 32),
-        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-        alignment: Alignment.centerLeft,
-        textStyle: Fonts.fontUI.copyWith(fontSize: Fonts.size200, height: 1.4),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Padding(
-            padding: EdgeInsets.only(top: 2),
-            child: Icon(LxIcons.warning, size: 16, fill: 1),
-          ),
-          const SizedBox(width: Space.s100),
-          Flexible(child: Text(this.title)),
         ],
       ),
     );

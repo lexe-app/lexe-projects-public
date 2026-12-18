@@ -66,6 +66,7 @@ import 'package:url_launcher_platform_interface/url_launcher_platform_interface.
 import 'fake.dart';
 import 'fixtures.dart'
     show RecordingLauncher, TestStore, cloudIn, replyBlock, userBlock;
+import 'homes_test.dart' show homeLine, openHome;
 import 'pay_on_web_test.dart' show buttons;
 
 const wide = Size(1280, 800);
@@ -204,7 +205,7 @@ void main() {
     testWidgets("an asleep cloud home says why as the credit line does, and "
         "leads to the credit", (tester) async {
       final t = await pumpApp(tester, credits: out(WhyOut.noPlan));
-      final tile = find.byType(HomeTile).first;
+      final line = homeLine("Cloud");
       final pill = find.descendant(
         of: find.byType(CreditsLabel).first,
         matching: find.byType(Text),
@@ -219,15 +220,17 @@ void main() {
         WhyOut.belowZero: "Credit below zero",
         WhyOut.unknown: "Out of credit",
       };
-      for (final MapEntry(key: why, value: line) in cases.entries) {
+      for (final MapEntry(key: why, value: words) in cases.entries) {
         t.apply(CreditsUpdate(credits: out(why)));
         await tester.pump();
-        final status = find.descendant(of: tile, matching: find.text(line));
+        final status = find.descendant(of: line, matching: find.text(words));
         expect(status, findsOne, reason: "$why");
         expect(colorOf(status), colorOf(pill), reason: "$why");
-        expect(tileButtons(tester), ["See your credit"], reason: "$why");
-        expect(find.text("Asleep"), findsNothing, reason: "$why");
       }
+
+      await openHome(tester, "Cloud");
+      expect(tileButtons(tester), ["See your credit"]);
+      expect(find.text("Asleep"), findsNothing);
     });
 
     testWidgets("coming back to the app reads the credit again, once it "
@@ -280,7 +283,8 @@ void main() {
       tester,
     ) async {
       final t = await pumpApp(tester, credits: out(WhyOut.noPlan));
-      final tile = find.byType(HomeTile).first;
+      await openHome(tester, "Cloud");
+      final tile = find.widgetWithText(HomeTile, "Cloud");
       expect(
         find.descendant(of: tile, matching: find.text("No plan")),
         findsOne,
@@ -667,8 +671,8 @@ void main() {
           ),
         ),
       );
-      await tester.pump();
-      final tile = find.byType(HomeTile).first;
+      await openHome(tester, "Cloud");
+      final tile = find.widgetWithText(HomeTile, "Cloud");
       expect(
         find.descendant(of: tile, matching: find.text("Core's")),
         findsOne,
@@ -774,6 +778,7 @@ void main() {
     testWidgets("a cloud home that would wake leads to the credit instead "
         "while the account is out of it, for any reason", (tester) async {
       final t = await pumpApp(tester, credits: null);
+      await openHome(tester, "Cloud");
       const failed = FailedHomeState(
         error: ErrorView(kind: ErrorKind.other, message: "No host"),
       );
@@ -808,6 +813,7 @@ void main() {
       tester,
     ) async {
       final t = await pumpApp(tester, credits: null);
+      await openHome(tester, "Cloud");
       Finder status(String text) => find.descendant(
         of: find.widgetWithText(HomeTile, "Cloud"),
         matching: find.text(text),
