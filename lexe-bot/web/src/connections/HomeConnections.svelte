@@ -174,10 +174,6 @@ async function disconnect(connection: ConnectionView) {
     margin-top: calc((var(--fs-sm) * 1.5 - 2rem) / 2);
   }
 
-  .disconnect {
-    color: var(--bad);
-  }
-
   .disconnect:last-child {
     margin-right: calc(-1px - var(--space-3));
   }
