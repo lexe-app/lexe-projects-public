@@ -51,6 +51,11 @@ List<Crumb> crumbs(String home, String path, [String? share]) {
   return all;
 }
 
+/// The folder or file at `path` on `home`, written as its trail is: "Cloud
+/// › notes › summary.md".
+String trailText(String home, String path) =>
+    crumbs(home, path).map((crumb) => crumb.label).join(" › ");
+
 /// The path of `name`, in the folder at `folder`.
 String childPath(String folder, String name) {
   if (folder.isEmpty) return name;

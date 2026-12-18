@@ -1,17 +1,19 @@
 // The Files page on the fake: each state of a home, "Cloud"'s folders and
-// files, uploads, new folders, renames and deletions with their refusals, a
-// file open as text, markdown or a picture, the copies this device keeps,
-// and the system's back.
+// files, uploads, new folders, renames and deletions with their refusals,
+// "Cloud"'s Trash, a file open as text, markdown or a picture, the copies
+// this device keeps, and the system's back.
 
 import 'dart:convert' show utf8;
 import 'dart:io' show File;
 import 'dart:typed_data' show Uint8List;
 
+import 'package:app_rs_dart/ffi/app_rs.dart' show trashNote;
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
         AsleepHomeState,
         ComputerView,
         CreditsView,
+        FailedTrashState,
         FileEntryView,
         FileKind,
         FileState,
@@ -19,18 +21,26 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         FolderView,
         HomeFilesView,
         HomeKind,
+        HomeState,
         HomeView,
         HomesUpdate,
+        ListFilesIntent,
+        ListTrashIntent,
         ListedFolderState,
+        ListedTrashState,
+        LoadingTrashState,
         OnlineHomeState,
         ReadFileIntent,
         TextFileState,
         TooLargeFileState,
+        TrashEntryView,
+        TrashState,
         WakeStep,
         WakingHomeState,
         WhyOut;
 import 'package:file_selector/file_selector.dart' show XFile;
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter_svg/flutter_svg.dart' show SvgPicture;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/files.dart'
@@ -67,13 +77,15 @@ void main() {
     return started!;
   }
 
-  /// Shows the Files page of `store`, tall enough for "Cloud"'s files.
+  /// Shows the Files page of `store`, tall enough for "Cloud"'s files, as
+  /// wide as a phone unless `width` says.
   Future<void> show(
     WidgetTester tester,
     ClientStore store, {
     PickFiles? pickFiles,
+    double width = 390,
   }) async {
-    tester.view.physicalSize = const Size(390, 1600);
+    tester.view.physicalSize = Size(width, 1600);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     await tester.pumpWidget(
@@ -132,6 +144,17 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(seconds: 1));
     await tester.tap(find.text(name).last);
+  }
+
+  /// Picks `item` in the menu of a phone's header.
+  Future<void> more(WidgetTester tester, String item) async {
+    await tester.tap(find.byTooltip("More"));
+    // The menu's way in and out, past any spinner, which never settles.
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    await tester.tap(find.text(item).last);
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
   }
 
   /// Picks `name` in the menu of entry `entry`.
@@ -217,7 +240,9 @@ void main() {
         find.text("Cloud is asleep. Wake it to see its files."),
         findsOneWidget,
       );
+      // Nothing to refresh, nor any other of the header's.
       expect(find.byTooltip("Refresh"), findsNothing);
+      expect(find.byTooltip("More"), findsNothing);
 
       await tester.runAsync(
         () => Future<void>.delayed(const Duration(seconds: 1)),
@@ -488,15 +513,90 @@ void main() {
       expect(entries(tester), hasLength(9));
       expect(find.text("lost+found"), findsNothing);
 
-      await tester.tap(find.byTooltip("Show hidden (3)"));
-      await tester.pumpAndSettle();
+      await more(tester, "Show hidden (3)");
       expect(entries(tester).take(3), [".cache", "companies", "lost+found"]);
-      expect(find.byTooltip("Hide hidden"), findsOneWidget);
 
-      await tester.tap(find.byTooltip("Hide hidden"));
-      await tester.pumpAndSettle();
+      await more(tester, "Hide hidden");
       expect(entries(tester), hasLength(9));
-      expect(find.byTooltip("Show hidden (3)"), findsOneWidget);
+      expect(find.text("lost+found"), findsNothing);
+    });
+
+    testWidgets("a phone's header holds New folder, Upload, and a menu that "
+        "refreshes, shows hidden entries and opens the Trash, after the "
+        "home's name, cut to fit", (tester) async {
+      final t = TestStore()..signIn();
+      t.apply(
+        HomesUpdate(
+          homes: [
+            _withFiles(
+              homes.first,
+              name: "Work laptop",
+              hasTrash: true,
+              entries: const [
+                FileEntryView(
+                  name: ".cache",
+                  kind: FileKind.dir,
+                  hidden: true,
+                  kept: false,
+                ),
+                FileEntryView(
+                  name: "data.csv",
+                  kind: FileKind.file,
+                  size: 1200,
+                  hidden: false,
+                  kept: false,
+                ),
+              ],
+            ),
+            homes[1],
+          ],
+        ),
+      );
+      await show(tester, t.store);
+      final tips = tester.widgetList<Tooltip>(
+        find.descendant(
+          of: find.byType(AppBar),
+          matching: find.byType(Tooltip),
+        ),
+      );
+      expect(tips.map((tip) => tip.message).toList(), [
+        "Close",
+        "Home",
+        "New folder",
+        "Upload",
+        "More",
+      ]);
+      final name = find.descendant(
+        of: find.byTooltip("Home"),
+        matching: find.text("Work laptop"),
+      );
+      expect(tester.getSize(name).width, greaterThanOrEqualTo(32));
+
+      // Its menu, in order.
+      await tester.tap(find.byTooltip("More"));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      final tops = [
+        for (final item in ["Refresh", "Show hidden (1)", "Trash"])
+          tester.getTopLeft(find.text(item).last).dy,
+      ];
+      expect(tops, [...tops]..sort());
+      expect(tops.toSet(), hasLength(3));
+
+      // Each does its work.
+      int lists() => t.dispatched.whereType<ListFilesIntent>().length;
+      final listed = lists();
+      await tester.tap(find.text("Refresh").last);
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      expect(lists(), listed + 1);
+
+      await more(tester, "Show hidden (1)");
+      expect(entries(tester), [".cache", "data.csv"]);
+
+      await more(tester, "Trash");
+      expect(t.dispatched.last, isA<ListTrashIntent>());
+      expect(find.text(trashNote()), findsOneWidget);
     });
 
     testWidgets("renames, but never over another", (tester) async {
@@ -515,30 +615,24 @@ void main() {
       expect(find.text("data.csv"), findsNothing);
     });
 
-    testWidgets("deletes once confirmed, a folder with all it holds", (
-      tester,
-    ) async {
+    testWidgets("a delete in a folder that trashes moves the entry to the "
+        "Trash unasked, and Undo puts it back", (tester) async {
       final store = await listed(tester);
       await menu(tester, "data.csv", "Delete");
-      expect(find.text("Delete data.csv?"), findsOneWidget);
-      expect(find.text("It can't be brought back."), findsOneWidget);
-      await tester.tap(find.text("Cancel"));
+      expect(find.byType(AlertDialog), findsNothing);
+      await untilListed(tester, store, (names) => !names.contains("data.csv"));
+      expect(find.text("data.csv"), findsNothing);
+      expect(find.text("Moved to Trash"), findsOneWidget);
+
+      // Only what went to the Trash comes back from it.
       await tester.pumpAndSettle();
+      await tester.tap(find.text("Undo"));
+      await tester.pump();
+      await untilListed(tester, store, (names) => names.contains("data.csv"));
       expect(find.text("data.csv"), findsOneWidget);
 
-      await menu(tester, "companies", "Delete");
-      expect(
-        find.text("Delete companies and everything in it?"),
-        findsOneWidget,
-      );
-      await tester.tap(find.widgetWithText(FilledButton, "Delete"));
-      await tester.pump();
-      await untilListed(tester, store, (names) => !names.contains("companies"));
-      expect(find.text("companies"), findsNothing);
-
       await menu(tester, "private", "Delete");
-      await tester.tap(find.widgetWithText(FilledButton, "Delete"));
-      await tester.pump();
+      expect(find.byType(AlertDialog), findsNothing);
       await untilShown(
         tester,
         find.text("The computer doesn't let lexe.bot change this folder."),
@@ -551,6 +645,57 @@ void main() {
       );
     });
 
+    testWidgets("the notice of a delete keeps clear of a phone's home bar", (
+      tester,
+    ) async {
+      tester.view.padding = const FakeViewPadding(bottom: 34);
+      tester.view.viewPadding = const FakeViewPadding(bottom: 34);
+      final store = await listed(tester);
+      tester.view.physicalSize = const Size(390, 844);
+      await tester.pump();
+      await menu(tester, "data.csv", "Delete");
+      await untilListed(tester, store, (names) => !names.contains("data.csv"));
+      // Past its way in.
+      await tester.pump(const Duration(seconds: 1));
+      final notice = find.ancestor(
+        of: find.text("Moved to Trash"),
+        matching: find.byType(Material),
+      );
+      expect(tester.getRect(notice.first).bottom, lessThanOrEqualTo(844 - 34));
+    });
+
+    testWidgets("a delete in a folder that doesn't trash asks first, and is "
+        "for good, a folder with all it holds", (tester) async {
+      final store = await start(tester, "sandbox_in_force");
+      await show(tester, store);
+      await pickHome(tester, "Work laptop");
+      await tester.pump();
+      await untilShown(tester, find.text("~/lexebot"));
+      await tapAndList(tester, "~/lexebot", "todo.md");
+      // A computer has no Trash, nor this folder hidden entries: Refresh is
+      // alone, a button, with no menu.
+      expect(find.byTooltip("New folder"), findsOneWidget);
+      expect(find.byTooltip("More"), findsNothing);
+      await tester.tap(find.byTooltip("Refresh"));
+      await tester.pump();
+      await untilShown(tester, find.text("todo.md"));
+
+      await menu(tester, "todo.md", "Delete");
+      expect(find.text("Delete todo.md?"), findsOneWidget);
+      expect(find.text("It can't be brought back."), findsOneWidget);
+      await tester.tap(find.text("Cancel"));
+      await tester.pumpAndSettle();
+      expect(find.text("todo.md"), findsOneWidget);
+
+      await menu(tester, "notes", "Delete");
+      expect(find.text("Delete notes and everything in it?"), findsOneWidget);
+      await tester.tap(find.widgetWithText(FilledButton, "Delete"));
+      await tester.pump();
+      await drawUntil(tester, () => find.text("notes").evaluate().isEmpty);
+      expect(find.text("todo.md"), findsOneWidget);
+      expect(find.text("Moved to Trash"), findsNothing);
+    });
+
     testWidgets("downloads a file, saved for Open", (tester) async {
       final saver = TestSaver();
       final store = await listed(tester, saver: saver);
@@ -561,6 +706,314 @@ void main() {
       );
       expect(find.text("Saved"), findsOneWidget);
       expect(find.text("Open"), findsOneWidget);
+    });
+  });
+
+  group("the Trash", () {
+    /// Opens "Cloud"'s Trash, once it lists what the fake starts it with.
+    Future<void> openTrash(WidgetTester tester) async {
+      await more(tester, "Trash");
+      await untilShown(tester, find.text("drafts-2025"));
+    }
+
+    /// Draws until "Cloud"'s Trash is `T`.
+    Future<void> untilTrash<T extends TrashState>(
+      WidgetTester tester,
+      ClientStore store,
+    ) => drawUntil(tester, () => cloud(store)?.files.trash is T, what: "$T");
+
+    testWidgets("offered by a home with one, while it can be asked", (
+      tester,
+    ) async {
+      final t = TestStore()..signIn();
+      void cloudWith({
+        bool hasTrash = true,
+        bool changes = true,
+        HomeState? state,
+      }) => t.apply(
+        HomesUpdate(
+          homes: [
+            _withFiles(
+              homes.first,
+              hasTrash: hasTrash,
+              changes: changes,
+              state: state,
+            ),
+          ],
+        ),
+      );
+      // Wide, its header has room for it, by its name, and for Refresh.
+      final trash = find.descendant(
+        of: find.byType(AppBar),
+        matching: find.text("Trash"),
+      );
+      cloudWith(hasTrash: false);
+      await show(tester, t.store, width: 1000);
+      expect(find.byTooltip("Upload"), findsOneWidget);
+      expect(find.byTooltip("Refresh"), findsOneWidget);
+      expect(trash, findsNothing);
+
+      cloudWith();
+      await tester.pump();
+      expect(trash, findsOneWidget);
+      expect(find.byTooltip("Refresh"), findsOneWidget);
+
+      cloudWith(state: const AsleepHomeState());
+      await tester.pump();
+      expect(trash, findsNothing);
+
+      cloudWith(changes: false);
+      await tester.pump();
+      expect(trash, findsNothing);
+    });
+
+    testWidgets("lists each entry's name, where it was and when, in the "
+        "home's order, and opens none", (tester) async {
+      final t = TestStore()..signIn();
+      int on(int month, int day) =>
+          DateTime(2025, month, day, 9, 14).millisecondsSinceEpoch;
+      const far = "archive/a folder with a name far too long for a row's line";
+      final trash = ListedTrashState(
+        entries: [
+          TrashEntryView(
+            id: "plan.md",
+            name: "plan.md",
+            from: "notes/daily",
+            deletedAt: on(12, 1),
+            folder: false,
+          ),
+          TrashEntryView(
+            id: "drafts",
+            name: "drafts",
+            from: "",
+            deletedAt: on(11, 30),
+            folder: true,
+          ),
+          TrashEntryView(
+            id: "old.md",
+            name: "old.md",
+            from: far,
+            deletedAt: on(11, 2),
+            folder: false,
+          ),
+        ],
+      );
+      t.apply(
+        HomesUpdate(
+          homes: [_withFiles(homes.first, hasTrash: true, trash: trash)],
+        ),
+      );
+      await show(tester, t.store, width: 1000);
+      await tester.tap(find.text("Trash"));
+      await tester.pump();
+      expect(t.dispatched.last, isA<ListTrashIntent>());
+
+      expect(find.text("Trash"), findsOneWidget);
+      expect(find.text(trashNote()), findsOneWidget);
+      expect(find.text("Back to Cloud"), findsOneWidget);
+      expect(entries(tester), ["plan.md", "drafts", "old.md"]);
+      Finder within(String id, Finder finder) =>
+          find.descendant(of: find.byKey(ValueKey(id)), matching: finder);
+      final from = within("plan.md", find.text("From Cloud › notes › daily"));
+      final when = within("plan.md", find.text("Deleted on Dec 1, 2025"));
+      expect(from, findsOne);
+      expect(when, findsOne);
+      // On one line while they fit.
+      expect(tester.getTopLeft(when).dy, tester.getTopLeft(from).dy);
+      expect(within("plan.md", find.byIcon(LxIcons.file)), findsOne);
+      // The home folder itself, by the home's name.
+      expect(within("drafts", find.text("From Cloud")), findsOne);
+      expect(within("drafts", find.text("Deleted on Nov 30, 2025")), findsOne);
+      expect(within("drafts", find.byIcon(LxIcons.folder)), findsOne);
+      // Else each on a line of its own, cut to it.
+      final farFrom = within(
+        "old.md",
+        find.text("From Cloud › archive › ${far.split("/").last}"),
+      );
+      final farWhen = within("old.md", find.text("Deleted on Nov 2, 2025"));
+      expect(
+        tester.getTopLeft(farWhen).dy,
+        greaterThan(tester.getTopLeft(farFrom).dy),
+      );
+      expect(tester.getSize(farFrom).height, tester.getSize(farWhen).height);
+      expect(
+        tester.renderObject<RenderParagraph>(farFrom).didExceedMaxLines,
+        isTrue,
+      );
+      // The same room above and below each row's text, however many its
+      // lines: a row of two is about as high as a list tile of two, and one
+      // of three grows by its third.
+      Rect row(String id) => tester.getRect(find.byKey(ValueKey(id)));
+      double above(String id) =>
+          tester.getTopLeft(within(id, find.text(id))).dy - row(id).top;
+      final room = above("plan.md");
+      expect(row("plan.md").bottom - tester.getBottomLeft(when).dy, room);
+      expect(above("old.md"), room);
+      expect(row("old.md").bottom - tester.getBottomLeft(farWhen).dy, room);
+      expect(row("plan.md").height, closeTo(72, 1));
+      expect(
+        row("old.md").height,
+        row("plan.md").height + tester.getSize(farWhen).height,
+      );
+
+      final drafts = tester.widget<ListTile>(
+        find.byKey(const ValueKey("drafts")),
+      );
+      expect(drafts.onTap, isNull);
+      // The folder's own changes aren't offered there, nor itself.
+      expect(find.byTooltip("New folder"), findsNothing);
+      expect(find.byTooltip("Upload"), findsNothing);
+      expect(
+        find.descendant(of: find.byType(AppBar), matching: find.text("Trash")),
+        findsNothing,
+      );
+      expect(find.byTooltip("Refresh"), findsOneWidget);
+    });
+
+    testWidgets("on a phone, refreshes by a button of its own, its header's "
+        "one control", (tester) async {
+      final t = TestStore()..signIn();
+      t.apply(HomesUpdate(homes: [_withFiles(homes.first, hasTrash: true)]));
+      await show(tester, t.store);
+      // In the folder, Refresh shares a menu with the Trash.
+      expect(find.byTooltip("Refresh"), findsNothing);
+      await more(tester, "Trash");
+      expect(find.text(trashNote()), findsOneWidget);
+
+      expect(find.byTooltip("More"), findsNothing);
+      final lists = t.dispatched.whereType<ListTrashIntent>().length;
+      await tester.tap(find.byTooltip("Refresh"));
+      await tester.pump();
+      expect(t.dispatched.whereType<ListTrashIntent>(), hasLength(lists + 1));
+    });
+
+    testWidgets("loads at first, keeps its rows while listed again, and says "
+        "why a listing failed", (tester) async {
+      final t = TestStore()..signIn();
+      void trash(TrashState? state) => t.apply(
+        HomesUpdate(
+          homes: [_withFiles(homes.first, hasTrash: true, trash: state)],
+        ),
+      );
+      final listed = ListedTrashState(
+        entries: [
+          TrashEntryView(
+            id: "plan.md",
+            name: "plan.md",
+            from: "",
+            deletedAt: DateTime.now().millisecondsSinceEpoch,
+            folder: false,
+          ),
+        ],
+      );
+      trash(null);
+      await show(tester, t.store);
+      await more(tester, "Trash");
+      expect(find.text("Loading"), findsOneWidget);
+      trash(const LoadingTrashState());
+      await tester.pump();
+      expect(find.text("Loading"), findsOneWidget);
+      trash(listed);
+      await tester.pump();
+      expect(find.text("plan.md"), findsOneWidget);
+
+      await tester.tap(find.byTooltip("Refresh"));
+      trash(const LoadingTrashState());
+      await tester.pump();
+      expect(find.text("plan.md"), findsOneWidget);
+      expect(find.text("Loading"), findsNothing);
+
+      trash(const FailedTrashState(why: "The home didn't answer."));
+      await tester.pump();
+      expect(find.text("The home didn't answer."), findsOneWidget);
+      expect(find.text("plan.md"), findsNothing);
+      await tester.tap(find.text("Try again"));
+      expect(t.dispatched.whereType<ListTrashIntent>(), hasLength(3));
+    });
+
+    testWidgets("Put back returns each entry where it was, renamed if its "
+        "name is taken there, and says where", (tester) async {
+      final store = await listed(tester);
+      // A folder in "notes" takes the name of the file trashed from there.
+      await tapAndList(tester, "notes", "summary.md");
+      await tester.tap(find.byTooltip("New folder"));
+      await tester.pumpAndSettle();
+      await name(tester, "ideas.md", "Make");
+      await untilShown(tester, find.text("ideas.md"));
+      await openTrash(tester);
+      expect(entries(tester), ["ideas.md", "drafts-2025"]);
+
+      await menu(tester, "drafts-2025", "Put back");
+      // The rows stay while the Trash lists again.
+      await untilTrash<LoadingTrashState>(tester, store);
+      expect(entries(tester), ["ideas.md", "drafts-2025"]);
+      expect(find.text("Loading"), findsNothing);
+      expect(find.text("Put back as Cloud › drafts-2025"), findsOneWidget);
+      await untilTrash<ListedTrashState>(tester, store);
+      expect(entries(tester), ["ideas.md"]);
+
+      await menu(tester, "ideas.md", "Put back");
+      await untilTrash<LoadingTrashState>(tester, store);
+      // The last notice leaves before the next shows.
+      await tester.pumpAndSettle();
+      expect(
+        find.text("Put back as Cloud › notes › ideas 2.md"),
+        findsOneWidget,
+      );
+      await untilShown(tester, find.text("The Trash is empty."));
+      expect(find.text("Empty Trash"), findsNothing);
+
+      await tester.tap(find.text("Back to notes"));
+      await tester.pump();
+      await untilShown(tester, find.text("ideas 2.md"));
+    });
+
+    testWidgets("Delete for good and Empty Trash ask first, and do nothing "
+        "when refused", (tester) async {
+      final store = await listed(tester);
+      await openTrash(tester);
+      await menu(tester, "ideas.md", "Delete for good");
+      expect(find.text("Delete ideas.md for good?"), findsOneWidget);
+      expect(find.text("It can't be brought back."), findsOneWidget);
+      await tester.tap(find.text("Cancel"));
+      await tester.pumpAndSettle();
+
+      await menu(tester, "drafts-2025", "Delete for good");
+      await tester.tap(find.widgetWithText(FilledButton, "Delete"));
+      await tester.pump();
+      await untilTrash<LoadingTrashState>(tester, store);
+      await untilTrash<ListedTrashState>(tester, store);
+      expect(entries(tester), ["ideas.md"]);
+
+      final empty = find.widgetWithText(OutlinedButton, "Empty Trash");
+      await tester.tap(empty);
+      await tester.pumpAndSettle();
+      expect(find.text("Empty the Trash?"), findsOneWidget);
+      expect(
+        find.text("Everything in it is deleted for good."),
+        findsOneWidget,
+      );
+      await tester.tap(find.text("Cancel"));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip("Refresh"));
+      await tester.pump();
+      await untilTrash<LoadingTrashState>(tester, store);
+      await untilTrash<ListedTrashState>(tester, store);
+      expect(entries(tester), ["ideas.md"]);
+
+      await tester.tap(empty);
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, "Empty Trash"));
+      await tester.pump();
+      await untilShown(tester, find.text("The Trash is empty."));
+      // Past the question's way out.
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.text("Empty Trash"), findsNothing);
+
+      // The system's back goes to the folder it showed in the place of.
+      await tester.binding.handlePopRoute();
+      await tester.pump();
+      await untilShown(tester, find.text("archive.zip"));
     });
   });
 
@@ -603,8 +1056,7 @@ void main() {
         await store.transfers.upload(cloud(store)!.id, "", [file], const []);
         await uploaded;
       });
-      await tester.tap(find.byTooltip("Refresh"));
-      await tester.pump();
+      await more(tester, "Refresh");
       await untilShown(tester, find.text(file.name));
     }
 
@@ -1106,13 +1558,18 @@ void main() {
   });
 }
 
-/// `home`, online, with "Cloud"'s top folder listed, of `data.csv` or else
-/// `entries`, and `data.csv` open as `file`, if given; changing files only if
-/// `changes`.
+/// `home`, online, named `name` if given, with "Cloud"'s top folder listed,
+/// of `data.csv` or else `entries`, and `data.csv` open as `file`, if given;
+/// changing files only if `changes`; and with a Trash if `hasTrash`, listed
+/// as `trash`; online unless in `state`.
 HomeView _withFiles(
   HomeView home, {
+  String? name,
   bool changes = true,
   FileState? file,
+  bool hasTrash = false,
+  TrashState? trash,
+  HomeState? state,
   List<FileEntryView> entries = const [
     FileEntryView(
       name: "data.csv",
@@ -1125,20 +1582,21 @@ HomeView _withFiles(
 }) => HomeView(
   id: home.id,
   kind: home.kind,
-  name: home.name,
+  name: name ?? home.name,
   selected: home.selected,
   connections: home.connections,
   connect: home.connect,
   memory: home.memory,
   secrets: home.secrets,
-  state: const OnlineHomeState(computer: ComputerView.ready),
+  state: state ?? const OnlineHomeState(computer: ComputerView.ready),
   files: HomeFilesView(
     changesFiles: changes,
-    hasTrash: false,
+    hasTrash: hasTrash,
+    trash: trash,
     folder: FolderView(
       path: "",
       state: ListedFolderState(entries: entries, more: false, readOnly: false),
-      trashes: false,
+      trashes: hasTrash,
     ),
     file: file == null
         ? null

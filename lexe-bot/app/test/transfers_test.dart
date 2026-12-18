@@ -13,7 +13,8 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         HomeView,
         ListFilesIntent,
         ListedFolderState,
-        OnlineHomeState;
+        OnlineHomeState,
+        TrashEntryView;
 import 'package:file_selector/file_selector.dart' show XFile;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/store.dart' show ClientStore;
@@ -365,4 +366,22 @@ class _Calls implements FileCalls {
     required String path,
     required bool recursive,
   }) => this.fake.removeFile(home: home, path: path, recursive: recursive);
+
+  @override
+  Future<TrashEntryView> trashFile({
+    required String home,
+    required String path,
+  }) => this.fake.trashFile(home: home, path: path);
+
+  @override
+  Future<String> restoreTrash({required String home, required String id}) =>
+      this.fake.restoreTrash(home: home, id: id);
+
+  @override
+  Future<void> deleteTrash({required String home, required String id}) =>
+      this.fake.deleteTrash(home: home, id: id);
+
+  @override
+  Future<void> emptyTrash({required String home}) =>
+      this.fake.emptyTrash(home: home);
 }

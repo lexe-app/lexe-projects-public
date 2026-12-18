@@ -1,12 +1,14 @@
 // Files: what is on a home's computer, read live from it while its session
-// is open, with uploads, downloads, new folders, renames and deletions.
+// is open, with uploads, downloads, new folders, renames and deletions, and a
+// cloud home's Trash.
 
 import 'dart:async' show StreamSubscription, unawaited;
 import 'dart:convert' show utf8;
-import 'dart:math' show min;
+import 'dart:math' show max, min;
 import 'dart:typed_data' show Uint8List;
 
-import 'package:app_rs_dart/ffi/app_rs.dart' show FailedCallException;
+import 'package:app_rs_dart/ffi/app_rs.dart'
+    show FailedCallException, trashNote;
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
         BinaryFileState,
@@ -14,6 +16,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         CopyView,
         FailedFileState,
         FailedFolderState,
+        FailedTrashState,
         FileEntryView,
         FileKind,
         FileState,
@@ -22,17 +25,22 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         HomeKind,
         HomeView,
         ListFilesIntent,
+        ListTrashIntent,
         ListedFolderState,
+        ListedTrashState,
         LoadingFileState,
         LoadingFolderState,
+        LoadingTrashState,
         MdBlock,
         Newer,
         ReadFileIntent,
         TextFileState,
         TooLargeFileState,
+        TrashEntryView,
         WakeIntent;
 import 'package:file_selector/file_selector.dart' as file_selector;
 import 'package:flutter/material.dart';
+import 'package:lexe_bot/date_format.dart' show formatWhenAgo;
 import 'package:lexe_bot/files.dart'
     show
         Crumb,
@@ -47,7 +55,8 @@ import 'package:lexe_bot/files.dart'
         isPdf,
         isPicture,
         parentPath,
-        textPieces;
+        textPieces,
+        trailText;
 import 'package:lexe_bot/route/credits.dart' show openCredits;
 import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/style.dart'
@@ -91,8 +100,11 @@ Future<void> openFilesPage(
 /// offers its wake or pairing, but the page itself wakes nothing, over what
 /// this device has of the folder or file, if it has it. A home
 /// that takes the calls that change files offers to upload, make a folder,
-/// and download, rename or delete each entry. As a page, not a dialog, the
-/// system's back goes up a folder, or closes the file, before it leaves.
+/// and download, rename or delete each entry. A home with a Trash offers it,
+/// in the list's place, and a delete where the folder trashes moves the
+/// entry there at once, with a way to undo it. As a page, not a dialog, the
+/// system's back goes up a folder, or closes the file or the Trash, before it
+/// leaves.
 class FilesPage extends StatefulWidget {
   const FilesPage({
     super.key,
@@ -126,6 +138,10 @@ typedef _OpenFile = ({String path, String name, int? size});
 /// bytes, or else its text in pieces to lay out.
 typedef _Read = ({FileState state, Uint8List? picture, List<String>? pieces});
 
+/// The Trash, shown in the list's place, with its entries as they were,
+/// shown while it's listed again.
+typedef _Trash = ({List<TrashEntryView>? kept});
+
 class _FilesPageState extends State<FilesPage> {
   /// The home picked here; else the one where new chats go.
   String? picked;
@@ -134,6 +150,8 @@ class _FilesPageState extends State<FilesPage> {
   String path = "";
 
   _OpenFile? open;
+
+  _Trash? trash;
 
   /// The open file as its home last gave it. An update that brings it again,
   /// equal but anew, keeps this one, so its picture isn't decoded again.
@@ -147,6 +165,9 @@ class _FilesPageState extends State<FilesPage> {
 
   /// Why the last change failed.
   String? problem;
+
+  /// Where a dialog's bars show.
+  final messenger = GlobalKey<ScaffoldMessengerState>();
 
   /// The home and folder last asked of the client.
   (String, String)? asked;
@@ -216,6 +237,7 @@ class _FilesPageState extends State<FilesPage> {
   void go(String path) {
     this.setState(() {
       this.closeFile();
+      this.trash = null;
       this.path = path;
       this.problem = null;
     });
@@ -230,10 +252,11 @@ class _FilesPageState extends State<FilesPage> {
     this.go("");
   }
 
-  /// Closes the file open, or goes up a folder: from a computer's shared
-  /// folder, to the list of them.
+  /// Closes the file open or the Trash, or goes up a folder: from a
+  /// computer's shared folder, to the list of them.
   void up() {
     if (this.open != null) return this.setState(this.closeFile);
+    if (this.trash != null) return this.closeTrash();
     final share = this.home?.files.folder?.share;
     final shown = this.shownPath;
     this.go(shown == share ? "" : parentPath(shown));
@@ -270,6 +293,44 @@ class _FilesPageState extends State<FilesPage> {
     if (home != null) this.store.dispatch(CloseFileIntent(home: home.id));
   }
 
+  /// Shows the Trash in the list's place, and lists it.
+  void openTrash() {
+    this.setState(() {
+      this.trash = (kept: null);
+      this.problem = null;
+    });
+    this.listTrash();
+  }
+
+  /// Lists the Trash again, showing it as it was meanwhile: as the home last
+  /// listed it, even before it showed here, so that it shows as loading
+  /// only until it's first listed.
+  void listTrash() {
+    final home = this.home;
+    if (home == null || !this.mounted || this.trash == null) return;
+    if (home.files.trash case ListedTrashState(:final entries)) {
+      this.setState(() => this.trash = (kept: entries));
+    }
+    this.store.dispatch(ListTrashIntent(home: home.id));
+  }
+
+  /// Shows the folder in the Trash's place again, listed anew, as an entry
+  /// put back may be in it.
+  void closeTrash() {
+    this.setState(() {
+      this.trash = null;
+      this.problem = null;
+    });
+    this.relist();
+  }
+
+  /// Asks anew for what shows: the file open, the Trash, or the folder.
+  void refresh() {
+    if (this.open != null) return this.readFile();
+    if (this.trash != null) return this.listTrash();
+    this.relist();
+  }
+
   /// Keeps the open file as its home gave it, unless it's equal to [read].
   void keepRead() {
     final state = this.home?.files.file?.state;
@@ -297,20 +358,48 @@ class _FilesPageState extends State<FilesPage> {
     };
   }
 
-  /// Asks the home's computer for a change with `call`, then lists the
-  /// folder again; a refusal shows.
+  /// Asks the computer of `home`, else of the home shown, for a change with
+  /// `call`, then lists again what shows, the folder or the Trash; a refusal
+  /// shows. With `home`, the page may be gone by then.
   Future<void> change(
-    Future<void> Function(FileCalls calls, String home) call,
-  ) async {
-    final home = this.home;
-    if (home == null) return;
-    this.setState(() => this.problem = null);
+    Future<void> Function(FileCalls calls, String home) call, {
+    String? home,
+  }) async {
+    final id = home ?? this.home?.id;
+    if (id == null) return;
+    if (this.mounted) this.setState(() => this.problem = null);
     try {
-      await call(this.store.fileCalls, home.id);
+      await call(this.store.fileCalls, id);
     } on FailedCallException catch (e) {
       if (this.mounted) this.setState(() => this.problem = e.error.message);
     }
+    if (this.trash != null) return this.listTrash();
     this.relist();
+  }
+
+  /// Says `text` in a bar at the foot of the screen, as the app says a thing
+  /// is done, with `action` if given.
+  void say(String text, {SnackBarAction? action}) {
+    if (!this.mounted) return;
+    const inset = LxRadius.r400 - LxRadius.r200;
+    (this.messenger.currentState ?? ScaffoldMessenger.maybeOf(this.context))
+      ?..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(text),
+          action: action,
+          // It goes in a while, as the app's others do, though it has an
+          // action; but stays for a screen reader's user to reach it.
+          persist:
+              action != null && MediaQuery.accessibleNavigationOf(this.context),
+          width: isDesktop ? 280 : null,
+          // In a dialog, its corners sit within the dialog's, which are
+          // rounder; a desktop's, narrower, sits clear of them.
+          margin: this.widget.inDialog && !isDesktop
+              ? const EdgeInsets.fromLTRB(inset, Space.s100, inset, inset)
+              : null,
+        ),
+      );
   }
 
   /// Picks files and uploads them into the folder shown, listed as
@@ -367,10 +456,28 @@ class _FilesPageState extends State<FilesPage> {
     );
   }
 
-  /// Deletes `entry`, once the user confirms.
+  /// Moves `entry` to the Trash where the folder trashes, and says so, with
+  /// Undo, which puts it back; elsewhere deletes it for good, once the user
+  /// confirms.
   Future<void> delete(FileEntryView entry) async {
     final recursive = entry.kind == FileKind.dir;
     final path = childPath(this.shownPath, entry.name);
+    if (this.home?.files.folder?.trashes ?? false) {
+      return this.change((calls, from) async {
+        final trashed = await calls.trashFile(home: from, path: path);
+        final undo = SnackBarAction(
+          label: "Undo",
+          // On the home it went from, though another may show by then.
+          onPressed: () => unawaited(
+            this.change(
+              (calls, home) => calls.restoreTrash(home: home, id: trashed.id),
+              home: from,
+            ),
+          ),
+        );
+        this.say("Moved to Trash", action: undo);
+      });
+    }
     final confirmed = await confirmForGood(
       this.context,
       title: recursive
@@ -386,6 +493,40 @@ class _FilesPageState extends State<FilesPage> {
     );
   }
 
+  /// Puts `entry` back from `home`'s Trash, and says where it went, as the
+  /// home renames it if its name is taken there.
+  Future<void> putBack(HomeView home, TrashEntryView entry) =>
+      this.change((calls, id) async {
+        final path = await calls.restoreTrash(home: id, id: entry.id);
+        this.say("Put back as ${trailText(home.name, path)}");
+      }, home: home.id);
+
+  /// Deletes `entry` from the Trash for good, once the user confirms.
+  Future<void> deleteForGood(TrashEntryView entry) async {
+    final confirmed = await confirmForGood(
+      this.context,
+      title: "Delete ${entry.name} for good?",
+      body: "It can't be brought back.",
+      action: "Delete",
+    );
+    if (!confirmed || !this.mounted) return;
+    await this.change(
+      (calls, home) => calls.deleteTrash(home: home, id: entry.id),
+    );
+  }
+
+  /// Deletes all that is in the Trash for good, once the user confirms.
+  Future<void> emptyTrash() async {
+    final confirmed = await confirmForGood(
+      this.context,
+      title: "Empty the Trash?",
+      body: "Everything in it is deleted for good.",
+      action: "Empty Trash",
+    );
+    if (!confirmed || !this.mounted) return;
+    await this.change((calls, home) => calls.emptyTrash(home: home));
+  }
+
   void download(String home, String path, int size, {Uint8List? data}) =>
       unawaited(this.store.transfers.download(home, path, size, data: data));
 
@@ -393,16 +534,20 @@ class _FilesPageState extends State<FilesPage> {
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
     final background = this.widget.inDialog ? p.surface : p.background;
-    return ListenableBuilder(
+    final page = ListenableBuilder(
       listenable: Listenable.merge([this.store.homes, this.store.credits]),
       builder: (context, _) {
         final home = this.home;
         final notice = home == null
             ? null
             : filesNotice(home, this.store.readCredit);
+        // The folder's listing shows, not a file or the Trash in its place.
+        final listShown = this.open == null && this.trash == null;
         // What shows as this device has it, while what the home has isn't
-        // known.
-        final copy = this.open == null
+        // known. The Trash has no copy.
+        final copy = this.trash != null
+            ? null
+            : this.open == null
             ? home?.files.folder?.copy
             : home?.files.file?.copy;
         final listing = switch (home?.files.folder?.state) {
@@ -415,12 +560,12 @@ class _FilesPageState extends State<FilesPage> {
             home != null &&
             home.files.changesFiles &&
             notice == null &&
-            this.open == null &&
+            listShown &&
             listing != null;
         // A computer may share the folder to read only.
         final changeable = callable && !listing.readOnly;
-        final atTop = this.open == null && folder.isEmpty;
-        final hiddenCount = this.open == null
+        final atTop = listShown && folder.isEmpty;
+        final hiddenCount = listShown
             ? listing?.entries.where((entry) => entry.hidden).length ?? 0
             : 0;
 
@@ -434,21 +579,15 @@ class _FilesPageState extends State<FilesPage> {
             backgroundColor: background,
             appBar: AppBar(
               backgroundColor: background,
-              title: Row(
-                children: [
-                  const Text("Files"),
-                  if (home != null && this.store.homes.value.length > 1) ...[
-                    const SizedBox(width: Space.s300),
-                    Flexible(
-                      child: _HomePicker(
+              title: home != null && this.store.homes.value.length > 1
+                  ? _Title(
+                      picker: _HomePicker(
                         homes: this.store.homes.value,
                         home: home,
                         onPick: this.pickHome,
                       ),
-                    ),
-                  ],
-                ],
-              ),
+                    )
+                  : const Text("Files"),
               automaticallyImplyLeading: false,
               leading: IconButton(
                 tooltip: "Close",
@@ -470,13 +609,18 @@ class _FilesPageState extends State<FilesPage> {
                     icon: const Icon(LxIcons.upload),
                   ),
                 ],
-                if (hiddenCount > 0) this.hiddenToggle(context, hiddenCount),
-                if (home != null && notice == null)
-                  IconButton(
-                    tooltip: "Refresh",
-                    onPressed: this.open == null ? this.relist : this.readFile,
-                    icon: const Icon(LxIcons.regenerate),
-                  ),
+                ...this.extras(
+                  context,
+                  refresh: home != null && notice == null,
+                  hidden: hiddenCount,
+                  // As the changes, only while the home can be asked.
+                  trash:
+                      listShown &&
+                      home != null &&
+                      home.files.changesFiles &&
+                      home.files.hasTrash &&
+                      notice == null,
+                ),
                 const SizedBox(width: Space.s100),
               ],
             ),
@@ -525,21 +669,69 @@ class _FilesPageState extends State<FilesPage> {
         );
       },
     );
+    // A dialog's bars show in it, not also on the window beneath it.
+    if (!this.widget.inDialog) return page;
+    return ScaffoldMessenger(key: this.messenger, child: page);
   }
 
-  /// Shows or hides the folder's `count` hidden entries. A phone's header
-  /// keeps its width for the title, so there its label is the tooltip.
-  Widget hiddenToggle(BuildContext context, int count) {
-    final label = this.showHidden ? "Hide hidden" : "Show hidden ($count)";
-    final icon = Icon(
-      this.showHidden ? LxIcons.visibilityOff : LxIcons.visibility,
-    );
+  /// The header's controls after the changes: Refresh, with `refresh`;
+  /// what shows or hides the folder's `hidden` entries, if any; and the
+  /// Trash, with `trash`. A phone's header keeps its width for the title, so
+  /// there two or more share a menu, and one alone is a button.
+  List<Widget> extras(
+    BuildContext context, {
+    required bool refresh,
+    required int hidden,
+    required bool trash,
+  }) {
+    final label = this.showHidden ? "Hide hidden" : "Show hidden ($hidden)";
+    final icon = this.showHidden ? LxIcons.visibilityOff : LxIcons.visibility;
     void toggle() => this.setState(() => this.showHidden = !this.showHidden);
 
     if (MediaQuery.sizeOf(context).width < LxBreakpoints.wide) {
-      return IconButton(tooltip: label, onPressed: toggle, icon: icon);
+      final items = [
+        if (refresh) _MenuItem(LxIcons.regenerate, "Refresh", this.refresh),
+        if (hidden > 0) _MenuItem(icon, label, toggle),
+        if (trash) _MenuItem(LxIcons.delete, "Trash", this.openTrash),
+      ];
+      return switch (items) {
+        [] => const [],
+        [final item] => [
+          IconButton(
+            tooltip: item.label,
+            onPressed: item.onSelected,
+            icon: Icon(item.icon),
+          ),
+        ],
+        _ => [_Menu(tooltip: "More", items: items)],
+      };
     }
-    return TextButton.icon(onPressed: toggle, icon: icon, label: Text(label));
+    // Closer than a button's usual, so a dialog's title keeps its room.
+    final labelled = TextButton.styleFrom(
+      padding: const EdgeInsets.symmetric(horizontal: Space.s200),
+    );
+    return [
+      if (hidden > 0)
+        TextButton.icon(
+          onPressed: toggle,
+          style: labelled,
+          icon: Icon(icon),
+          label: Text(label),
+        ),
+      if (trash)
+        TextButton.icon(
+          onPressed: this.openTrash,
+          style: labelled,
+          icon: const Icon(LxIcons.delete),
+          label: const Text("Trash"),
+        ),
+      if (refresh)
+        IconButton(
+          tooltip: "Refresh",
+          onPressed: this.refresh,
+          icon: const Icon(LxIcons.regenerate),
+        ),
+    ];
   }
 
   /// No such home, or none yet.
@@ -613,6 +805,8 @@ class _FilesPageState extends State<FilesPage> {
     final List<Widget> shown;
     if (notice != null && copy == null) {
       shown = [SliverToBoxAdapter(child: homeNote(notice))];
+    } else if (this.trash case final trash?) {
+      shown = this.trashSections(context, home, trash);
     } else if (open != null) {
       shown = [
         SliverList.list(
@@ -697,12 +891,19 @@ class _FilesPageState extends State<FilesPage> {
       ];
     }
 
+    final trail = _Trail(crumbs: parts, file: open?.name, onGo: this.go);
     return [
       // Not part of an open file's selection: only its text is.
       SliverList.list(
         children: [
           SelectionContainer.disabled(
-            child: _Trail(crumbs: parts, file: open?.name, onGo: this.go),
+            child: this.trash == null
+                ? trail
+                : _TrailBack(
+                    trail: trail,
+                    folder: parts.last.label,
+                    onBack: this.closeTrash,
+                  ),
           ),
           const SizedBox(height: Space.s300),
           SelectionContainer.disabled(
@@ -876,6 +1077,87 @@ class _FilesPageState extends State<FilesPage> {
       ),
     ];
   }
+
+  /// The Trash, in the list's place: its head, then each entry, with a menu
+  /// that puts it back or deletes it for good. While it's listed again, it
+  /// shows as it was.
+  List<Widget> trashSections(
+    BuildContext context,
+    HomeView home,
+    _Trash trash,
+  ) {
+    final p = LxPalette.of(context);
+    final note = Fonts.fontUI.copyWith(color: p.fgSecondary, height: 1.4);
+    final state = home.files.trash;
+    final entries = switch (state) {
+      ListedTrashState(:final entries) => entries,
+      LoadingTrashState() || null => trash.kept,
+      FailedTrashState() => null,
+    };
+    return [
+      SliverToBoxAdapter(
+        child: _TrashHead(
+          onEmpty: entries?.isNotEmpty ?? false
+              ? () => unawaited(this.emptyTrash())
+              : null,
+        ),
+      ),
+      const SliverToBoxAdapter(child: SizedBox(height: Space.s400)),
+      switch ((state, entries)) {
+        (FailedTrashState(:final why), _) => SliverToBoxAdapter(
+          child: _Failed(why: why, onRetry: this.listTrash),
+        ),
+        (_, null) => const SliverToBoxAdapter(child: _Loading()),
+        (_, []) => SliverToBoxAdapter(
+          child: Text("The Trash is empty.", style: note),
+        ),
+        (_, final entries?) => _TrashEntries(
+          home: home.name,
+          entries: entries,
+          onPutBack: (entry) => unawaited(this.putBack(home, entry)),
+          onDelete: (entry) => unawaited(this.deleteForGood(entry)),
+        ),
+      },
+    ];
+  }
+}
+
+/// The way back to the folder labelled `folder`, in the place of its
+/// `trail`, as a link of it: the trail keeps its room, unseen, so that
+/// nothing moves as the Trash opens.
+class _TrailBack extends StatelessWidget {
+  const _TrailBack({
+    required this.trail,
+    required this.folder,
+    required this.onBack,
+  });
+
+  final Widget trail;
+  final String folder;
+  final VoidCallback onBack;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    return Stack(
+      alignment: AlignmentDirectional.centerStart,
+      children: [
+        Visibility.maintain(visible: false, child: this.trail),
+        TextButton.icon(
+          onPressed: this.onBack,
+          style: TextButton.styleFrom(
+            foregroundColor: p.link,
+            minimumSize: Size.zero,
+            padding: EdgeInsets.zero,
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            textStyle: Fonts.fontUI.copyWith(fontSize: Fonts.size200),
+          ),
+          icon: const Icon(LxIcons.chevronLeft, size: 16),
+          label: Text("Back to ${this.folder}"),
+        ),
+      ],
+    );
+  }
 }
 
 /// A text file's `pieces`, shown as one box.
@@ -905,6 +1187,38 @@ List<Widget> _markdownPieces(List<MdBlock> blocks) {
         ),
       ),
   ];
+}
+
+/// The page's title, "Files", with the home `picker` after it, which keeps
+/// room for a few letters of the home's name: "Files" is cut first.
+class _Title extends StatelessWidget {
+  const _Title({required this.picker});
+
+  final Widget picker;
+
+  /// The least the picker takes: its padding and chevron, and a few letters.
+  static const least = 80.0;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) => Row(
+      children: [
+        ConstrainedBox(
+          constraints: BoxConstraints(
+            maxWidth: max(0.0, constraints.maxWidth - Space.s300 - least),
+          ),
+          child: const Text(
+            "Files",
+            maxLines: 1,
+            softWrap: false,
+            overflow: TextOverflow.ellipsis,
+          ),
+        ),
+        const SizedBox(width: Space.s300),
+        Flexible(child: this.picker),
+      ],
+    ),
+  );
 }
 
 /// The home whose files show, picked among `homes`.
@@ -1046,13 +1360,7 @@ class _Entries extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
-    final detail = Fonts.fontUI.copyWith(
-      color: p.fgSecondary,
-      fontSize: Fonts.size200,
-      fontFeatures: [Fonts.featTabularNumbers],
-    );
-    final side = BorderSide(color: p.border);
-    const radius = Radius.circular(LxRadius.r300);
+    final detail = _detail(context);
     return SliverSemantics(
       label: this.label,
       container: true,
@@ -1062,80 +1370,76 @@ class _Entries extends StatelessWidget {
           final entry = this.entries[i];
           final unkept =
               this.wake != null && !entry.kept && entry.kind != FileKind.other;
-          final first = i == 0;
-          final last = i == this.entries.length - 1;
-          // Each its part of one box: a line under it, and the box's
-          // corners at its ends.
-          return Container(
-            clipBehavior: Clip.antiAlias,
-            decoration: BoxDecoration(
-              color: p.surface,
-              borderRadius: BorderRadius.vertical(
-                top: first ? radius : Radius.zero,
-                bottom: last ? radius : Radius.zero,
+          return _RowBox(
+            first: i == 0,
+            last: i == this.entries.length - 1,
+            child: ListTile(
+              key: ValueKey(entry.name),
+              onTap: entry.kind == FileKind.other || unkept
+                  ? null
+                  : () => this.onOpen(entry),
+              contentPadding: _rowPadding,
+              leading: Icon(
+                entry.kind == FileKind.dir ? LxIcons.folder : LxIcons.file,
+                size: 20,
+                color: unkept ? p.fgTertiary : p.fgSecondary,
               ),
-              border: Border(
-                top: first ? side : BorderSide.none,
-                left: side,
-                right: side,
-                bottom: side,
-              ),
-            ),
-            child: Material(
-              type: MaterialType.transparency,
-              child: ListTile(
-                key: ValueKey(entry.name),
-                onTap: entry.kind == FileKind.other || unkept
-                    ? null
-                    : () => this.onOpen(entry),
-                contentPadding: const EdgeInsets.only(
-                  left: Space.s400,
-                  right: Space.s100,
-                ),
-                leading: Icon(
-                  entry.kind == FileKind.dir ? LxIcons.folder : LxIcons.file,
-                  size: 20,
-                  color: unkept ? p.fgTertiary : p.fgSecondary,
-                ),
-                title: Text(
-                  entry.name,
-                  semanticsLabel: unkept
-                      ? "${entry.name}. Wake ${this.wake} to open it."
-                      : null,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: switch (entry.kind) {
-                      _ when unkept => p.fgTertiary,
-                      FileKind.other => p.fgSecondary,
-                      _ => p.foreground,
-                    },
-                  ),
-                ),
-                subtitle: entry.kind == FileKind.other
-                    ? Text("Can't be opened here", style: detail)
+              title: Text(
+                entry.name,
+                semanticsLabel: unkept
+                    ? "${entry.name}. Wake ${this.wake} to open it."
                     : null,
-                trailing: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (entry.size case final size?)
-                      Text(
-                        formatBytes(size),
-                        style: unkept
-                            ? detail.copyWith(color: p.fgTertiary)
-                            : detail,
-                      ),
-                    if (this.callable &&
-                        (this.changeable || entry.kind == FileKind.file))
-                      _EntryMenu(
-                        entry: entry,
-                        changeable: this.changeable,
-                        onDownload: () => this.onDownload(entry),
-                        onRename: () => this.onRename(entry),
-                        onDelete: () => this.onDelete(entry),
-                      ),
-                  ],
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: switch (entry.kind) {
+                    _ when unkept => p.fgTertiary,
+                    FileKind.other => p.fgSecondary,
+                    _ => p.foreground,
+                  },
                 ),
+              ),
+              subtitle: entry.kind == FileKind.other
+                  ? Text("Can't be opened here", style: detail)
+                  : null,
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (entry.size case final size?)
+                    Text(
+                      formatBytes(size),
+                      style: unkept
+                          ? detail.copyWith(color: p.fgTertiary)
+                          : detail,
+                    ),
+                  if (this.callable &&
+                      (this.changeable || entry.kind == FileKind.file))
+                    _Menu(
+                      tooltip: "More for ${entry.name}",
+                      color: p.fgSecondary,
+                      items: [
+                        if (entry.kind == FileKind.file)
+                          _MenuItem(
+                            LxIcons.download,
+                            "Download",
+                            () => this.onDownload(entry),
+                          ),
+                        if (this.changeable) ...[
+                          _MenuItem(
+                            LxIcons.edit,
+                            "Rename",
+                            () => this.onRename(entry),
+                          ),
+                          _MenuItem(
+                            LxIcons.delete,
+                            "Delete",
+                            () => this.onDelete(entry),
+                            destructive: true,
+                          ),
+                        ],
+                      ],
+                    ),
+                ],
               ),
             ),
           );
@@ -1145,52 +1449,279 @@ class _Entries extends StatelessWidget {
   }
 }
 
-class _EntryMenu extends StatelessWidget {
-  const _EntryMenu({
-    required this.entry,
-    required this.changeable,
-    required this.onDownload,
-    required this.onRename,
+/// What is in the Trash of home `home`, as a sliver laid out as a folder's
+/// entries are: each with where it was and when it was deleted, and a menu
+/// that puts it back or deletes it for good. None opens.
+class _TrashEntries extends StatelessWidget {
+  const _TrashEntries({
+    required this.home,
+    required this.entries,
+    required this.onPutBack,
     required this.onDelete,
   });
 
-  final FileEntryView entry;
-
-  /// Whether it offers to rename and delete the entry.
-  final bool changeable;
-  final VoidCallback onDownload;
-  final VoidCallback onRename;
-  final VoidCallback onDelete;
+  /// The home's name, which names its home folder.
+  final String home;
+  final List<TrashEntryView> entries;
+  final ValueChanged<TrashEntryView> onPutBack;
+  final ValueChanged<TrashEntryView> onDelete;
 
   @override
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
-    PopupMenuItem<VoidCallback> item(
-      IconData icon,
-      String label,
-      VoidCallback onSelected, {
-      Color? color,
-    }) => PopupMenuItem(
-      value: onSelected,
-      child: Row(
+    final detail = _detail(context);
+    return SliverSemantics(
+      label: "In the Trash",
+      container: true,
+      sliver: SliverList.builder(
+        itemCount: this.entries.length,
+        itemBuilder: (context, i) {
+          final entry = this.entries[i];
+          return _RowBox(
+            first: i == 0,
+            last: i == this.entries.length - 1,
+            child: ListTile(
+              key: ValueKey(entry.id),
+              contentPadding: _rowPadding,
+              // Its text as high as it needs, the same room above and below.
+              minTileHeight: 0,
+              minVerticalPadding: _trashRowPadding,
+              leading: Icon(
+                entry.folder ? LxIcons.folder : LxIcons.file,
+                size: 20,
+                color: p.fgSecondary,
+              ),
+              title: Text(
+                entry.name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(color: p.foreground),
+              ),
+              subtitle: _FromWhen(
+                from: "From ${trailText(this.home, entry.from)}",
+                when: "Deleted ${formatWhenAgo(entry.deletedAt)}",
+                style: detail,
+              ),
+              trailing: _Menu(
+                tooltip: "More for ${entry.name}",
+                color: p.fgSecondary,
+                items: [
+                  _MenuItem(
+                    LxIcons.putBack,
+                    "Put back",
+                    () => this.onPutBack(entry),
+                  ),
+                  _MenuItem(
+                    LxIcons.delete,
+                    "Delete for good",
+                    () => this.onDelete(entry),
+                    destructive: true,
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+/// Where an entry in the Trash was, `from`, then when it was deleted,
+/// `when`: on one line, a dot between them, or else each on a line of its
+/// own, and each cut to its line.
+class _FromWhen extends StatelessWidget {
+  const _FromWhen({required this.from, required this.when, this.style});
+
+  final String from;
+  final String when;
+  final TextStyle? style;
+
+  /// About the width of " · " in running text.
+  static const gap = Space.s300;
+
+  @override
+  Widget build(BuildContext context) {
+    Text line(String text) => Text(
+      text,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: this.style,
+    );
+    // The dot hangs in the gap before the time, where the clip hides it
+    // once the time wraps to the start of a line.
+    return ClipRect(
+      child: Wrap(
+        spacing: gap,
         children: [
-          Icon(icon, size: 18, color: color ?? p.fgSecondary),
-          const SizedBox(width: Space.s300),
-          Text(label, style: TextStyle(color: color)),
+          line(this.from),
+          Stack(
+            clipBehavior: Clip.none,
+            children: [
+              line(this.when),
+              PositionedDirectional(
+                start: -gap,
+                top: 0,
+                bottom: 0,
+                width: gap,
+                child: ExcludeSemantics(
+                  child: Center(child: Text("·", style: this.style)),
+                ),
+              ),
+            ],
+          ),
         ],
       ),
     );
+  }
+}
+
+/// A Trash row's room above and below its text: what a list tile of two
+/// lines, 72 high, leaves around a name and a line of detail. So a row of
+/// two lines is as high as one, and a row of three grows by its third.
+const _trashRowPadding = 18.0;
+
+/// The style of what a list's row says of its entry beside its name.
+TextStyle _detail(BuildContext context) => Fonts.fontUI.copyWith(
+  color: LxPalette.of(context).fgSecondary,
+  fontSize: Fonts.size200,
+  fontFeatures: [Fonts.featTabularNumbers],
+);
+
+/// A list's row's padding, its menu's button at its end.
+const _rowPadding = EdgeInsets.only(left: Space.s400, right: Space.s100);
+
+/// A row of a list drawn as one box: a line under it, and the box's corners
+/// at its `first` and `last` rows.
+class _RowBox extends StatelessWidget {
+  const _RowBox({required this.first, required this.last, required this.child});
+
+  final bool first;
+  final bool last;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    final side = BorderSide(color: p.border);
+    const radius = Radius.circular(LxRadius.r300);
+    return Container(
+      clipBehavior: Clip.antiAlias,
+      decoration: BoxDecoration(
+        color: p.surface,
+        borderRadius: BorderRadius.vertical(
+          top: this.first ? radius : Radius.zero,
+          bottom: this.last ? radius : Radius.zero,
+        ),
+        border: Border(
+          top: this.first ? side : BorderSide.none,
+          left: side,
+          right: side,
+          bottom: side,
+        ),
+      ),
+      child: Material(type: MaterialType.transparency, child: this.child),
+    );
+  }
+}
+
+/// What a menu does: `label`, by `icon`, in the error color if it's
+/// `destructive`.
+class _MenuItem {
+  const _MenuItem(
+    this.icon,
+    this.label,
+    this.onSelected, {
+    this.destructive = false,
+  });
+
+  final IconData icon;
+  final String label;
+  final VoidCallback onSelected;
+  final bool destructive;
+}
+
+/// A menu of `items`, behind a button of the `color` given, else of the
+/// icons' around it.
+class _Menu extends StatelessWidget {
+  const _Menu({required this.tooltip, required this.items, this.color});
+
+  final String tooltip;
+  final List<_MenuItem> items;
+  final Color? color;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
     return PopupMenuButton<VoidCallback>(
-      tooltip: "More for ${this.entry.name}",
-      icon: Icon(LxIcons.more, color: p.fgSecondary),
+      tooltip: this.tooltip,
+      icon: Icon(LxIcons.more, color: this.color),
       position: PopupMenuPosition.under,
       onSelected: (selected) => selected(),
       itemBuilder: (context) => [
-        if (this.entry.kind == FileKind.file)
-          item(LxIcons.download, "Download", this.onDownload),
-        if (this.changeable) ...[
-          item(LxIcons.edit, "Rename", this.onRename),
-          item(LxIcons.delete, "Delete", this.onDelete, color: p.error),
+        for (final item in this.items)
+          PopupMenuItem(
+            value: item.onSelected,
+            child: Row(
+              children: [
+                Icon(
+                  item.icon,
+                  size: 18,
+                  color: item.destructive ? p.error : p.fgSecondary,
+                ),
+                const SizedBox(width: Space.s300),
+                Text(
+                  item.label,
+                  style: TextStyle(color: item.destructive ? p.error : null),
+                ),
+              ],
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+/// The Trash's head: its title, and how long it keeps what is in it, with
+/// Empty Trash, which `onEmpty` does, if given: only if there's anything to
+/// empty.
+class _TrashHead extends StatelessWidget {
+  const _TrashHead({required this.onEmpty});
+
+  final VoidCallback? onEmpty;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    return Row(
+      children: [
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                "Trash",
+                style: Fonts.fontUI.copyWith(
+                  color: p.foreground,
+                  fontSize: Fonts.size400,
+                  fontVariations: [Fonts.weightSemiBold],
+                ),
+              ),
+              const SizedBox(height: Space.s100),
+              Text(
+                trashNote(),
+                style: Fonts.fontUI.copyWith(color: p.fgSecondary, height: 1.4),
+              ),
+            ],
+          ),
+        ),
+        if (this.onEmpty case final onEmpty?) ...[
+          const SizedBox(width: Space.s300),
+          OutlinedButton(
+            onPressed: onEmpty,
+            style: smallOutlined(),
+            child: const Text("Empty Trash"),
+          ),
         ],
       ],
     );

@@ -13,7 +13,7 @@ import 'dart:typed_data' show BytesBuilder;
 import 'package:app_rs_dart/ffi/app_rs.dart'
     show AppClientInterface, FailedCallException, FileRange, FileWritten;
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
-    show FileEntryView, FileKind;
+    show FileEntryView, FileKind, TrashEntryView;
 import 'package:file_selector/file_selector.dart' show XFile, getSaveLocation;
 import 'package:flutter/foundation.dart';
 import 'package:lexe_bot/files.dart'
@@ -62,6 +62,19 @@ abstract interface class FileCalls {
     required String path,
     required bool recursive,
   });
+
+  /// Moves what is at `path` to the home's Trash, giving its entry there.
+  Future<TrashEntryView> trashFile({
+    required String home,
+    required String path,
+  });
+
+  /// Puts entry `id` of the home's Trash back, giving where it went.
+  Future<String> restoreTrash({required String home, required String id});
+
+  Future<void> deleteTrash({required String home, required String id});
+
+  Future<void> emptyTrash({required String home});
 }
 
 /// [FileCalls] made of `client`.
@@ -123,6 +136,24 @@ class ClientFileCalls implements FileCalls {
     required String path,
     required bool recursive,
   }) => this.client.removeFile(home: home, path: path, recursive: recursive);
+
+  @override
+  Future<TrashEntryView> trashFile({
+    required String home,
+    required String path,
+  }) async => (await this.client.trashFile(home: home, path: path)).entry;
+
+  @override
+  Future<String> restoreTrash({required String home, required String id}) =>
+      this.client.restoreTrash(home: home, id: id);
+
+  @override
+  Future<void> deleteTrash({required String home, required String id}) =>
+      this.client.deleteTrash(home: home, id: id);
+
+  @override
+  Future<void> emptyTrash({required String home}) =>
+      this.client.emptyTrash(home: home);
 }
 
 /// Where this device puts a file downloaded from a home.

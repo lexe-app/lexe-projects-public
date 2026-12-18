@@ -417,6 +417,7 @@ final class LxIcons {
   static const IconData pending = Symbols.schedule_rounded;
   static const IconData person = Symbols.person_rounded;
   static const IconData pointer = Symbols.arrow_selector_tool_rounded;
+  static const IconData putBack = Symbols.restore_from_trash_rounded;
   static const IconData reasoning = Symbols.lightbulb_rounded;
   static const IconData regenerate = Symbols.refresh_rounded;
   static const IconData report = Symbols.flag_rounded;
