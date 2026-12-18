@@ -19,6 +19,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         ToolTitle;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:lexe_bot/style.dart' show LxIcons;
 import 'package:lexe_bot/widget/blocks.dart' show ToolCallCard, foldRepeats;
 
 import 'block_list_test.dart' show atTop, landAt, markOf, pumpList, tops;
@@ -108,6 +109,10 @@ final run = [
 ];
 
 final stack = find.byKey(const ValueKey("a-stack"));
+
+/// The stack's line, by its count.
+Finder times(int count) =>
+    find.textContaining("$count times", findRichText: true);
 
 void main() {
   group("foldRepeats", () {
@@ -214,12 +219,22 @@ void main() {
   });
 
   group("a stack", () {
-    testWidgets("shows a run as one line, closed: how many, what they did "
-        "and what each did it to, once each", (tester) async {
+    testWidgets("shows a run as one line, closed: the call's icon, what "
+        "they did, what each did it to, once each, and how many times", (
+      tester,
+    ) async {
       await pumpList(tester, blocks: run);
-      expect(find.descendant(of: stack, matching: find.text("4")), findsOne);
+      for (final text in ["Added an event  Standup, Lunch", " · 4 times"]) {
+        expect(
+          find.descendant(
+            of: stack,
+            matching: find.text(text, findRichText: true),
+          ),
+          findsOne,
+        );
+      }
       expect(
-        find.text("Added an event  Standup, Lunch", findRichText: true),
+        find.descendant(of: stack, matching: find.byIcon(LxIcons.tool)),
         findsOne,
       );
       expect(find.byType(ToolCallCard), findsNothing);
@@ -245,7 +260,10 @@ void main() {
           asked("d", "Your size?"),
         ],
       );
-      expect(find.descendant(of: stack, matching: find.text("4")), findsOne);
+      expect(
+        find.descendant(of: stack, matching: find.text(" · 4 times")),
+        findsOne,
+      );
       expect(
         find.text(
           "Asking  Which size?, What size?, Your size?",
@@ -262,7 +280,7 @@ void main() {
       semantics.dispose();
 
       // Each card says why.
-      await tester.tap(find.text("4"));
+      await tester.tap(find.text(" · 4 times"));
       await tester.pumpAndSettle();
       expect(find.text("Failed"), findsNWidgets(5));
       expect(find.text("Give 2 to 6 options."), findsNWidgets(4));
@@ -317,7 +335,7 @@ void main() {
     testWidgets("opens to show each line as it shows outside a stack, the "
         "thought too, each opening as it does there", (tester) async {
       await pumpList(tester, blocks: run);
-      await tester.tap(find.text("4"));
+      await tester.tap(times(4));
       await tester.pumpAndSettle();
       expect(find.byType(ToolCallCard), findsNWidgets(4));
       expect(find.text("Reasoning"), findsOne);
@@ -332,7 +350,7 @@ void main() {
       tester,
     ) async {
       final t = await pumpList(tester, blocks: run);
-      await tester.tap(find.text("4"));
+      await tester.tap(times(4));
       await tester.pumpAndSettle();
 
       t.apply(
@@ -343,7 +361,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.descendant(of: stack, matching: find.text("5")), findsOne);
+      expect(find.descendant(of: stack, matching: times(5)), findsOne);
       expect(find.byType(ToolCallCard), findsNWidgets(5));
     });
 
@@ -359,7 +377,7 @@ void main() {
       final (top, _) = tops(tester, "a-stack");
       // It opens, then closes.
       for (var press = 0; press < 2; press++) {
-        await tester.tap(find.text("4"));
+        await tester.tap(times(4));
         for (var frame = 0; frame < 12; frame++) {
           await tester.pump(const Duration(milliseconds: 16));
           expect(tops(tester, "a-stack").$1, closeTo(top, 0.5));

@@ -603,10 +603,10 @@ void openRow(BuildContext context, PageStorageBucket storage, String key) =>
     storage.writeState(context, true, identifier: (_Disclosure, key));
 
 /// Calls in a row that did the same thing, closed until the user opens it:
-/// how many, what they did, what each did it to, once each, and if they
-/// failed, the status a failed call's card shows, in a call's box; then,
-/// opened, each line under it as it shows outside a stack, the thoughts
-/// between them too.
+/// the first call's icon, what they did, what each did it to, once each, how
+/// many times, and if they failed, the status a failed call's card shows, in
+/// a call's box; then, opened, each line under it as it shows outside a
+/// stack, the thoughts between them too.
 class StackView extends StatelessWidget {
   const StackView({
     super.key,
@@ -634,34 +634,48 @@ class StackView extends StatelessWidget {
         for (final line in this.lines)
           if (line.value.content case final ToolCallBlockContent call) call,
       ];
+      final p = LxPalette.of(context);
       final action = calls.first.title.action;
-      final detail = {for (final call in calls) ?call.title.detail};
+      final targets = {for (final call in calls) ?call.title.detail};
       // A stack's calls all failed, or none did.
       final failed = calls.first.status == ToolStatus.failed
           ? _failedLabel(calls)
           : null;
-      final times = "$action, ${calls.length} times";
+      final times = "${calls.length} times";
+      final heard = "$action, $times";
       final stack = _Disclosure(
         boxed: true,
-        label: failed == null ? times : "$times, ${failed.toLowerCase()}",
+        label: failed == null ? heard : "$heard, ${failed.toLowerCase()}",
         header: Row(
           children: [
-            _Count(count: calls.length),
+            SizedBox.square(
+              dimension: 18,
+              child: Center(child: ToolCallCard.kindIcon(calls.first.name, p)),
+            ),
             const SizedBox(width: Space.s200),
             Expanded(
-              child: _ToolTitleLine(
-                title: ToolTitle(
-                  action: action,
-                  detail: detail.isEmpty ? null : detail.join(", "),
-                ),
-                waits: false,
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.baseline,
+                textBaseline: TextBaseline.alphabetic,
+                children: [
+                  Flexible(
+                    child: _ToolTitleLine(
+                      title: ToolTitle(
+                        action: action,
+                        detail: targets.isEmpty ? null : targets.join(", "),
+                      ),
+                      waits: false,
+                    ),
+                  ),
+                  // Past what they did it to, which a narrow row clips.
+                  Text(
+                    "${targets.isEmpty ? "  " : " · "}$times",
+                    style: _ToolTitleLine.detailStyle(p),
+                  ),
+                ],
               ),
             ),
-            if (failed != null)
-              _CallStatus(
-                text: failed,
-                color: LxPalette.of(context).fgTertiary,
-              ),
+            if (failed != null) _CallStatus(text: failed, color: p.fgTertiary),
           ],
         ),
         child: _OpenedRows(
@@ -751,40 +765,6 @@ class _OpenedRows extends StatelessWidget {
       children: this.children,
     ),
   );
-}
-
-/// A stack's count, in a call's icon's place, on a filled square as wide for
-/// one or two digits, which grows for more.
-class _Count extends StatelessWidget {
-  const _Count({required this.count});
-
-  final int count;
-
-  @override
-  Widget build(BuildContext context) {
-    final p = LxPalette.of(context);
-    return Container(
-      height: Space.s450,
-      constraints: const BoxConstraints(minWidth: Space.s500),
-      padding: const EdgeInsets.symmetric(horizontal: Space.s100),
-      alignment: Alignment.center,
-      decoration: BoxDecoration(
-        color: p.fgSecondary,
-        borderRadius: BorderRadius.circular(LxRadius.r200),
-      ),
-      child: Text(
-        "${this.count}",
-        maxLines: 1,
-        style: Fonts.fontUI.copyWith(
-          color: p.background,
-          fontSize: Fonts.size100,
-          fontVariations: [Fonts.weightSemiBold],
-          fontFeatures: const [FontFeature.tabularFigures()],
-          height: 1.0,
-        ),
-      ),
-    );
-  }
 }
 
 // --- Messages --- //
@@ -2026,7 +2006,7 @@ class ToolCallCard extends StatelessWidget {
   final BlockActions actions;
 
   /// Each tool's icon, by the agent's tool names and the fake's, in the
-  /// order of the web client's `ICONS` in `ToolCall.svelte`.
+  /// order of the web client's `ICONS` in `tool.ts`.
   static const Map<String, IconData> _icons = {
     "shell": LxIcons.terminal,
     "read": LxIcons.file,
@@ -2058,6 +2038,10 @@ class ToolCallCard extends StatelessWidget {
     "upload_cloud_file": LxIcons.upload,
   };
 
+  /// The icon of a call of tool `name`.
+  static Icon kindIcon(String? name, LxPalette p) =>
+      Icon(_icons[name] ?? LxIcons.tool, size: 16, color: p.fgTertiary);
+
   @override
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
@@ -2068,11 +2052,7 @@ class ToolCallCard extends StatelessWidget {
     // failure is routine, as the agent tries another way, so it is said in
     // no color: "Failed", or the exit status of a command that ran.
     final code = call.exitCode;
-    final kind = Icon(
-      _icons[call.name] ?? LxIcons.tool,
-      size: 16,
-      color: p.fgTertiary,
-    );
+    final kind = kindIcon(call.name, p);
     Icon mark(IconData icon, Color color) =>
         Icon(icon, size: 18, color: color, fill: 1);
     final (lead, color, status) = switch (call.status) {
@@ -2338,6 +2318,10 @@ class _ToolTitleLine extends StatelessWidget {
   /// The call waits for the user.
   final bool waits;
 
+  /// The style of a title's detail.
+  static TextStyle detailStyle(LxPalette p) =>
+      Fonts.fontUI.copyWith(color: p.fgSecondary, fontSize: Fonts.size100);
+
   @override
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
@@ -2354,13 +2338,7 @@ class _ToolTitleLine extends StatelessWidget {
         ),
         children: [
           if (detail != null)
-            TextSpan(
-              text: "  $detail",
-              style: Fonts.fontUI.copyWith(
-                color: p.fgSecondary,
-                fontSize: Fonts.size100,
-              ),
-            ),
+            TextSpan(text: "  $detail", style: detailStyle(p)),
         ],
       ),
       maxLines: 1,
