@@ -6,9 +6,9 @@
 //! - An image over 2,048 pixels on its longest edge, over 2.0 MP or over 1 MiB
 //!   is scaled to fit and made a JPEG, its alpha laid over white. An image
 //!   whose header says it is over 32 MP isn't decoded.
-//! - A message shows at most 8, and a request at most 16, of at most 8 MiB in
-//!   all. Once an image doesn't fit, no older one is shown, so the newest are
-//!   kept.
+//! - A request shows at most 16, of at most 8 MiB in all, whichever messages
+//!   they are of. Once an image doesn't fit, no older one is shown, so the
+//!   newest are kept.
 //! - Sizes are of an image's bytes. A request sends them in base64, a third
 //!   larger, so 8 MiB of images is about 10.7 MiB in a request.
 //! - An image that isn't shown keeps its line, which says why in a few words,
@@ -53,8 +53,6 @@ const MAX_SENT: usize = 1 << 20;
 const MAX_FILE: u64 = 20 << 20;
 /// The most pixels decoded.
 pub const MAX_DECODE: u64 = 32_000_000;
-/// The most images a message shows.
-const PER_MESSAGE: usize = 8;
 /// The most images a request carries.
 const PER_REQUEST: usize = 16;
 /// The most bytes of the images a request carries, before base64, which
@@ -156,8 +154,6 @@ pub(super) enum NotShown {
     Damaged,
     /// Its JPEG is over [`MAX_SENT`] at every quality.
     TooDetailed,
-    /// Its message shows [`PER_MESSAGE`] before it.
-    PerMessage,
     /// A newer image didn't fit the request's bounds.
     Older,
 }
@@ -259,7 +255,6 @@ impl fmt::Display for NotShown {
             Self::TooManyPixels => "it is over 32 megapixels",
             Self::Damaged => "it couldn't be decoded",
             Self::TooDetailed => "it is over 1 MiB even made smaller",
-            Self::PerMessage => "a message shows at most 8 images",
             Self::Older => "only the chat's newest images are shown",
         })
     }
@@ -279,15 +274,12 @@ impl Store {
         let mut shown = BTreeMap::new();
         let mut budget = Budget::default();
         for (node, attachments) in history::attachments(items).rev() {
-            let mut in_message = 0;
             let images = attachments.iter().enumerate();
             let images = images.filter(|(_, blob)| helpers::is_image(blob));
             for (index, blob) in images {
                 let key = (node, index);
                 let outcome = if !sees {
                     Err(NotShown::Blind)
-                } else if in_message == PER_MESSAGE {
-                    Err(NotShown::PerMessage)
                 } else if budget.full {
                     Err(NotShown::Older)
                 } else {
@@ -297,7 +289,6 @@ impl Store {
                     let prepared = seen[&key].clone();
                     prepared.and_then(|prepared| budget.take(prepared))
                 };
-                in_message += usize::from(outcome.is_ok());
                 shown.insert(key, outcome);
             }
         }
@@ -483,7 +474,11 @@ mod test {
     use std::{ops::Range, sync::Arc};
 
     use image::{Rgba, RgbaImage, codecs::png::PngEncoder};
-    use lexe_bot_core::{ids::WriterId, log::Payload, session::ComputerState};
+    use lexe_bot_core::{
+        ids::WriterId,
+        log::{MAX_ATTACHMENTS, Payload},
+        session::ComputerState,
+    };
     use lexe_byte_array::ByteArray;
     use serde_json::Map;
 
@@ -724,8 +719,8 @@ mod test {
         assert_eq!(prepared.tokens(), 654);
     }
 
-    /// A request shows the newest images: at most 8 of a message, and 16
-    /// or 8 MiB in all, after which no older one is shown. A model that
+    /// A request shows the newest images, 16 or 8 MiB in all, whichever
+    /// messages they are of, after which no older one is shown. A model that
     /// doesn't see images reads no file.
     #[tokio::test]
     async fn the_newest_images_are_kept() {
@@ -733,8 +728,9 @@ mod test {
         let small = png(4, 2, false);
         let mut items = Vec::new();
         let mut first = 0;
-        // Messages of 2, 10 and 8 images, the oldest first.
-        for (byte, count) in [(1, 2), (2, 10), (3, 8)] {
+        // Messages of 2, 8 and as many images as a message carries, the
+        // oldest first.
+        for (byte, count) in [(1, 2), (2, 8), (3, MAX_ATTACHMENTS)] {
             let mut attachments = Vec::new();
             for _ in 0..count {
                 first += 1;
@@ -749,11 +745,12 @@ mod test {
         let shown = store.show(&computer, &items, true, &mut seen).await;
         let older = Some(NotShown::Older);
         assert_eq!(outcomes(&shown, &items[0]), [older; 2]);
-        let mut second = vec![None; 8];
-        second.extend([Some(NotShown::PerMessage); 2]);
+        // The middle message shows what the newest leaves of the request's.
+        let mut second = vec![None; PER_REQUEST - MAX_ATTACHMENTS];
+        second.resize(8, older);
         assert_eq!(outcomes(&shown, &items[1]), second);
-        assert_eq!(outcomes(&shown, &items[2]), [None; 8]);
-        assert_eq!(seen.len(), 16);
+        assert_eq!(outcomes(&shown, &items[2]), [None; MAX_ATTACHMENTS]);
+        assert_eq!(seen.len(), PER_REQUEST);
 
         // A turn keeps what it saw, though the file is gone since.
         let newest = &items[2];
@@ -763,15 +760,18 @@ mod test {
         let path = uploads::path(&attachments[0]);
         computer.remove(Path::new(&path), false).await.unwrap();
         let again = store.show(&computer, &items, true, &mut seen).await;
-        assert_eq!(outcomes(&again, newest), [None; 8]);
+        assert_eq!(outcomes(&again, newest), [None; MAX_ATTACHMENTS]);
         let fresh = store.show(&computer, &items, true, &mut Seen::new()).await;
         let mut now = vec![Some(NotShown::Gone)];
-        now.extend([None; 7]);
+        now.resize(MAX_ATTACHMENTS, None);
         assert_eq!(outcomes(&fresh, newest), now);
 
         let mut unseen = Seen::new();
         let blind = store.show(&computer, &items, false, &mut unseen).await;
-        assert_eq!(outcomes(&blind, newest), [Some(NotShown::Blind); 8]);
+        assert_eq!(
+            outcomes(&blind, newest),
+            [Some(NotShown::Blind); MAX_ATTACHMENTS]
+        );
         assert!(unseen.is_empty());
 
         // By bytes: as many as fit in 8 MiB.
