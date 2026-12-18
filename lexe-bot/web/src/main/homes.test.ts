@@ -110,6 +110,19 @@ describe("homeStatus", () => {
     expect(homeStatus(machine, creditsView("no_plan")).label).toBe("Offline");
   });
 
+  it("names the computer while it starts or failed to", () => {
+    const status = (computer: "ready" | "starting" | "failed") => {
+      const { label, tone } = homeStatus(
+        home("cloud", { kind: "online", computer }),
+        creditsView(null),
+      );
+      return [label, tone];
+    };
+    expect(status("ready")).toEqual(["Online", "ok"]);
+    expect(status("starting")).toEqual(["Starting", "warn"]);
+    expect(status("failed")).toEqual(["Computer failed", "bad"]);
+  });
+
   it("leads a retry or a new computer the credit would refuse to it", () => {
     const error = { kind: "other", message: "Took too long" } as const;
     const failed = home("cloud", { kind: "failed", error });

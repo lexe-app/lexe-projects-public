@@ -119,13 +119,13 @@ export function homeStatus(
       switch (state.computer) {
         case "starting":
           return {
-            label: "Online",
-            tone: "ok",
+            label: "Starting",
+            tone: "warn",
             detail: "Its computer is starting",
           };
         case "failed":
           return {
-            label: "Online",
+            label: "Computer failed",
             tone: "bad",
             detail: "Its computer failed to start",
           };
