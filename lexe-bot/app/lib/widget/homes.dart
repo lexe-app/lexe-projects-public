@@ -72,7 +72,7 @@ String homeStatus(HomeView home, CreditsView? credits) {
     UnpairedHomeState() => "Not paired with this device",
     OnlineHomeState(:final computer) => switch (computer) {
       ComputerView.absent || ComputerView.ready => "Online",
-      ComputerView.starting => "Online, computer starting",
+      ComputerView.starting => "Starting its computer",
       ComputerView.failed => "Online, computer failed",
     },
     HaltedHomeState(:final halt) => halt.title,
@@ -199,7 +199,8 @@ class HomeDot extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
     final color = switch (this.state) {
-      OnlineHomeState(computer: ComputerView.failed) => p.warning,
+      OnlineHomeState(computer: ComputerView.starting || ComputerView.failed) =>
+        p.warning,
       OnlineHomeState() => p.success,
       WakingHomeState() || ConnectingHomeState() => p.warning,
       FailedHomeState() ||

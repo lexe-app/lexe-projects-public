@@ -35,6 +35,7 @@ import 'package:lexe_bot/style.dart' show LxPalette, LxTheme;
 import 'package:lexe_bot/widget/chats.dart' show ChatsList;
 import 'package:lexe_bot/widget/homes.dart'
     show
+        HomeDot,
         HomeLine,
         HomeTile,
         confirmsName,
@@ -44,7 +45,7 @@ import 'package:lexe_bot/widget/homes.dart'
         removing;
 
 import 'fake.dart';
-import 'fixtures.dart' show TestStore;
+import 'fixtures.dart' show TestStore, cloudIn;
 import 'plan_screen_test.dart' show out;
 
 /// Home `name`'s line in the chats list.
@@ -115,6 +116,36 @@ void main() {
     expect(homeAsks(home(online, update: update), credits, p), (
       "Update ready",
       p.fgSecondary,
+    ));
+  });
+
+  testWidgets("a home whose computer is starting reads as on its way", (
+    tester,
+  ) async {
+    const p = LxPalette.light;
+    final credits = (TestStore()..signIn()).store.readCredit;
+    Future<(String, Color?)> shown(ComputerView computer) async {
+      final home = cloudIn(OnlineHomeState(computer: computer)).first;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: LxTheme.light(),
+          home: HomeDot(state: home.state),
+        ),
+      );
+      final dot = tester.widget<Container>(
+        find.descendant(
+          of: find.byType(HomeDot),
+          matching: find.byType(Container),
+        ),
+      );
+      final color = (dot.decoration! as BoxDecoration).color;
+      return (homeStatus(home, credits), color);
+    }
+
+    expect(await shown(ComputerView.ready), ("Online", p.success));
+    expect(await shown(ComputerView.starting), (
+      "Starting its computer",
+      p.warning,
     ));
   });
 
