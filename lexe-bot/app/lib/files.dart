@@ -1,7 +1,8 @@
-// How a home's files read on the Files page: their paths, the pictures it
-// shows, why none show, and when a copy of them is from.
+// How a home's files read on the Files page: their paths, a folder's pages,
+// the pictures it shows, why none show, and when a copy of them is from.
 
 import 'dart:convert' show jsonDecode, utf8;
+import 'dart:math' show max;
 
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
@@ -74,6 +75,40 @@ String parentPath(String path) {
 String baseName(String path) {
   final last = path.replaceFirst(RegExp(r"/+$"), "").split("/").last;
   return last.isEmpty ? path : last;
+}
+
+/// How many of a folder's entries a page of its list holds.
+const int perPage = 100;
+
+/// How many pages `count` entries fill: one, even for none.
+int pageCount(int count) => max(1, (count + perPage - 1) ~/ perPage);
+
+/// The entries on page `page`, from 1, of `entries`.
+List<T> pageEntries<T>(List<T> entries, int page) =>
+    entries.skip((page - 1) * perPage).take(perPage).toList();
+
+/// The numbers a pager shows on page `page` of `count`: each, of seven pages
+/// or fewer; else the first, the last, and the page with a neighbour each
+/// side, a null for each run left out between them, or for a run of one, its
+/// number.
+List<int?> pagerNumbers(int page, int count) {
+  if (count <= 7) return [for (var n = 1; n <= count; n++) n];
+  final kept = {
+    1,
+    page - 1,
+    page,
+    page + 1,
+    count,
+  }.where((n) => n >= 1 && n <= count);
+  final numbers = <int?>[];
+  var last = 0;
+  for (final n in kept) {
+    if (n - last == 2) numbers.add(n - 1);
+    if (n - last > 2) numbers.add(null);
+    numbers.add(n);
+    last = n;
+  }
+  return numbers;
 }
 
 /// The tools that write the file their `path` names: the agent's, and the

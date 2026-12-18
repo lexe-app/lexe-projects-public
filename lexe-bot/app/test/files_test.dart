@@ -44,13 +44,22 @@ import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter_svg/flutter_svg.dart' show SvgPicture;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/files.dart'
-    show copyNotice, filesNotice, safeFileName, safePdfName;
+    show
+        copyNotice,
+        filesNotice,
+        pageCount,
+        pageEntries,
+        pagerNumbers,
+        perPage,
+        safeFileName,
+        safePdfName;
 import 'package:lexe_bot/route/files.dart' show FilesPage, openFilesPage;
 import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/style.dart' show Fonts, LxIcons, LxTheme;
 import 'package:lexe_bot/transfers.dart' show SavedTransfer;
 import 'package:lexe_bot/widget/composer.dart' show PickFiles;
 import 'package:lexe_bot/widget/drop.dart' show DashedOutline, FileDrop;
+import 'package:lexe_bot/widget/pager.dart' show Pager;
 import 'package:url_launcher_platform_interface/url_launcher_platform_interface.dart'
     show UrlLauncherPlatform;
 
@@ -394,6 +403,295 @@ void main() {
       await tester.tap(find.text("See Cloud's files"));
       await tester.pumpAndSettle();
       expect(find.text("data.csv"), findsOneWidget);
+    });
+  });
+
+  group("pages", () {
+    test("a page holds 100 entries, and one page holds none", () {
+      expect(perPage, 100);
+      expect(pageCount(0), 1);
+      expect(pageCount(100), 1);
+      expect(pageCount(101), 2);
+      expect(pageCount(1000), 10);
+      expect(pageCount(1001), 11);
+    });
+
+    test("finds the entries on a page", () {
+      final entries = [for (var i = 1; i <= 250; i++) i];
+      expect(pageEntries(entries, 1), entries.sublist(0, 100));
+      expect(pageEntries(entries, 2).first, 101);
+      expect(pageEntries(entries, 3), entries.sublist(200));
+    });
+
+    // A run of numbers left out.
+    const int? out = null;
+
+    test("a pager shows the first, the last, and the page with its "
+        "neighbours", () {
+      expect(pagerNumbers(1, 13), [1, 2, out, 13]);
+      expect(pagerNumbers(2, 13), [1, 2, 3, out, 13]);
+      expect(pagerNumbers(7, 13), [1, out, 6, 7, 8, out, 13]);
+      expect(pagerNumbers(12, 13), [1, out, 11, 12, 13]);
+      expect(pagerNumbers(13, 13), [1, out, 12, 13]);
+    });
+
+    test("a pager shows a number in place of a run of one left out", () {
+      expect(pagerNumbers(3, 13), [1, 2, 3, 4, out, 13]);
+      expect(pagerNumbers(4, 13), [1, 2, 3, 4, 5, out, 13]);
+      expect(pagerNumbers(10, 13), [1, out, 9, 10, 11, 12, 13]);
+    });
+
+    test("a pager shows each of seven pages or fewer", () {
+      expect(pagerNumbers(1, 1), [1]);
+      expect(pagerNumbers(1, 2), [1, 2]);
+      expect(pagerNumbers(2, 2), [1, 2]);
+      expect(pagerNumbers(1, 7), [1, 2, 3, 4, 5, 6, 7]);
+      expect(pagerNumbers(4, 7), [1, 2, 3, 4, 5, 6, 7]);
+    });
+
+    test("a pager leaves runs out of eight pages", () {
+      expect(pagerNumbers(1, 8), [1, 2, out, 8]);
+      expect(pagerNumbers(4, 8), [1, 2, 3, 4, 5, out, 8]);
+      expect(pagerNumbers(5, 8), [1, out, 4, 5, 6, 7, 8]);
+      expect(pagerNumbers(8, 8), [1, out, 7, 8]);
+    });
+
+    /// Files `1.txt` to `count.txt`, each name after `prefix`, but the
+    /// `dir`th a folder, `inner`.
+    List<FileEntryView> numbered(int count, {String prefix = "", int? dir}) => [
+      for (var i = 1; i <= count; i++)
+        FileEntryView(
+          name: i == dir ? "inner" : "$prefix$i.txt",
+          kind: i == dir ? FileKind.dir : FileKind.file,
+          size: i == dir ? null : 10,
+          hidden: false,
+          kept: false,
+        ),
+    ];
+
+    /// Shows "Cloud"'s folder of `entries`, holding more if `more`.
+    Future<TestStore> folder(
+      WidgetTester tester,
+      List<FileEntryView> entries, {
+      bool more = false,
+    }) async {
+      final t = TestStore()..signIn();
+      final home = _withFiles(
+        homes.first,
+        hasTrash: true,
+        entries: entries,
+        more: more,
+      );
+      t.apply(HomesUpdate(homes: [home]));
+      await show(tester, t.store);
+      return t;
+    }
+
+    Finder scrollable() => find.byType(Scrollable).first;
+
+    /// Scrolls the list down to its pager, and waits for the stretch of
+    /// scrolling past its end to ease, else what's tapped next is drawn off
+    /// its place.
+    Future<void> toPager(WidgetTester tester) async {
+      await tester.scrollUntilVisible(
+        find.byType(Pager),
+        1000,
+        scrollable: scrollable(),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    /// Presses `label` in the pager: a number, or a step by its tooltip.
+    Future<void> press(WidgetTester tester, String label) async {
+      await toPager(tester);
+      final number = find.descendant(
+        of: find.byType(Pager),
+        matching: find.text(label),
+      );
+      await tester.tap(
+        number.evaluate().isEmpty ? find.byTooltip(label) : number,
+      );
+      await tester.pump();
+    }
+
+    /// The list's scroll, from its top.
+    double scrolled(WidgetTester tester) =>
+        tester.state<ScrollableState>(scrollable()).position.pixels;
+
+    testWidgets("a folder of more than 100 shows 100 and a pager, whose Next "
+        "and numbers turn the page, to the list's top", (tester) async {
+      final semantics = tester.ensureSemantics();
+      await folder(tester, numbered(250));
+      expect(find.text("1.txt"), findsOneWidget);
+      expect(find.byType(Pager), findsNothing);
+      await toPager(tester);
+      expect(find.text("100.txt"), findsOneWidget);
+      expect(find.text("101.txt"), findsNothing);
+
+      // One labelled group, each number saying its page, the page shown
+      // marked.
+      expect(
+        tester.getSemantics(find.bySemanticsLabel("Pages")),
+        isSemantics(label: "Pages"),
+      );
+      expect(
+        tester.getSemantics(find.bySemanticsLabel("Page 1")),
+        isSemantics(isSelected: true, isButton: false),
+      );
+      expect(
+        tester.getSemantics(find.bySemanticsLabel("Page 2")),
+        isSemantics(isSelected: false, isButton: true, isEnabled: true),
+      );
+      expect(
+        tester.getSemantics(find.bySemanticsLabel("Previous")),
+        isSemantics(isButton: true, isEnabled: false),
+      );
+      semantics.dispose();
+
+      await press(tester, "Next");
+      expect(scrolled(tester), 0);
+      expect(find.text("101.txt"), findsOneWidget);
+      expect(find.text("1.txt"), findsNothing);
+
+      await press(tester, "3");
+      expect(scrolled(tester), 0);
+      expect(find.text("201.txt"), findsOneWidget);
+      expect(find.text("101.txt"), findsNothing);
+      await toPager(tester);
+      expect(find.text("250.txt"), findsOneWidget);
+      final next = find.descendant(
+        of: find.byTooltip("Next"),
+        matching: find.byType(TextButton),
+      );
+      expect(tester.widget<TextButton>(next).onPressed, isNull);
+    });
+
+    testWidgets("a file opened from page 3 closes back to page 3, and the "
+        "Trash too", (tester) async {
+      final t = await folder(tester, numbered(250));
+      await press(tester, "3");
+      await tester.tap(find.text("201.txt"));
+      await tester.pump();
+      expect(t.dispatched.last, isA<ReadFileIntent>());
+      await tester.tap(find.text("Back to Cloud"));
+      await tester.pump();
+      expect(find.text("201.txt"), findsOneWidget);
+      expect(find.text("1.txt"), findsNothing);
+
+      await more(tester, "Trash");
+      expect(find.text(trashNote()), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pump();
+      expect(find.text("201.txt"), findsOneWidget);
+      expect(find.text("1.txt"), findsNothing);
+    });
+
+    testWidgets("a folder opened from page 3 shows its page 1, and going up "
+        "returns to page 3; a crumb goes to page 1", (tester) async {
+      final top = numbered(250, dir: 205);
+      final t = await folder(tester, top);
+      void listed(String folder, List<FileEntryView> entries) => t.apply(
+        HomesUpdate(
+          homes: [
+            _withFiles(
+              homes.first,
+              hasTrash: true,
+              folder: folder,
+              entries: entries,
+            ),
+          ],
+        ),
+      );
+      Future<void> open() async {
+        await tester.tap(find.text("inner"));
+        await tester.pump();
+        expect((t.dispatched.last as ListFilesIntent).path, "inner");
+        listed("inner", numbered(250, prefix: "in-"));
+        await tester.pump();
+        expect(find.text("in-1.txt"), findsOneWidget);
+      }
+
+      await press(tester, "3");
+      await open();
+      await press(tester, "2");
+      expect(find.text("in-101.txt"), findsOneWidget);
+
+      // The system's back goes up, to the page the folder was left at.
+      await tester.binding.handlePopRoute();
+      await tester.pump();
+      expect((t.dispatched.last as ListFilesIntent).path, "");
+      listed("", top);
+      await tester.pump();
+      expect(find.text("201.txt"), findsOneWidget);
+      expect(find.text("1.txt"), findsNothing);
+
+      await open();
+      await tester.tap(find.widgetWithText(TextButton, "Cloud"));
+      await tester.pump();
+      expect((t.dispatched.last as ListFilesIntent).path, "");
+      listed("", top);
+      await tester.pump();
+      expect(find.text("1.txt"), findsOneWidget);
+      expect(find.text("201.txt"), findsNothing);
+    });
+
+    testWidgets("a folder of 100 or fewer has no pager", (tester) async {
+      await folder(tester, numbered(100));
+      await tester.scrollUntilVisible(
+        find.text("100.txt"),
+        1000,
+        scrollable: scrollable(),
+      );
+      await tester.pump();
+      expect(find.byType(Pager), findsNothing);
+    });
+
+    testWidgets("a folder that holds more says so on its last page alone", (
+      tester,
+    ) async {
+      const words = "This folder holds more files than shown here.";
+      await folder(tester, numbered(250), more: true);
+      await toPager(tester);
+      expect(find.text(words), findsNothing);
+      await press(tester, "Next");
+      await toPager(tester);
+      expect(find.text(words), findsNothing);
+      await press(tester, "Next");
+      await toPager(tester);
+      expect(find.text(words), findsOneWidget);
+    });
+
+    testWidgets("hiding hidden entries on a page that then isn't there shows "
+        "the last, and showing them again, the page left", (tester) async {
+      await folder(tester, [
+        ...numbered(199),
+        for (var i = 1; i <= 9; i++)
+          FileEntryView(
+            name: ".hidden-$i",
+            kind: FileKind.file,
+            size: 10,
+            hidden: true,
+            kept: false,
+          ),
+      ]);
+      await more(tester, "Show hidden (9)");
+      await press(tester, "3");
+      expect(find.text(".hidden-2"), findsOneWidget);
+
+      await more(tester, "Hide hidden");
+      expect(find.text("101.txt"), findsOneWidget);
+      expect(find.text(".hidden-2"), findsNothing);
+      await toPager(tester);
+      expect(find.text("199.txt"), findsOneWidget);
+      final three = find.descendant(
+        of: find.byType(Pager),
+        matching: find.text("3"),
+      );
+      expect(three, findsNothing);
+
+      await more(tester, "Show hidden (9)");
+      expect(find.text(".hidden-9"), findsOneWidget);
+      expect(find.text("199.txt"), findsNothing);
     });
   });
 
@@ -1570,10 +1868,10 @@ void main() {
   });
 }
 
-/// `home`, online, named `name` if given, with "Cloud"'s top folder listed,
-/// of `data.csv` or else `entries`, and `data.csv` open as `file`, if given;
-/// changing files only if `changes`; and with a Trash if `hasTrash`, listed
-/// as `trash`; online unless in `state`.
+/// `home`, online, named `name` if given, with "Cloud"'s folder at `folder`
+/// listed, of `data.csv` or else `entries`, holding `more` if so, and
+/// `data.csv` open as `file`, if given; changing files only if `changes`; and
+/// with a Trash if `hasTrash`, listed as `trash`; online unless in `state`.
 HomeView _withFiles(
   HomeView home, {
   String? name,
@@ -1582,6 +1880,8 @@ HomeView _withFiles(
   bool hasTrash = false,
   TrashState? trash,
   HomeState? state,
+  String folder = "",
+  bool more = false,
   List<FileEntryView> entries = const [
     FileEntryView(
       name: "data.csv",
@@ -1606,8 +1906,8 @@ HomeView _withFiles(
     hasTrash: hasTrash,
     trash: trash,
     folder: FolderView(
-      path: "",
-      state: ListedFolderState(entries: entries, more: false, readOnly: false),
+      path: folder,
+      state: ListedFolderState(entries: entries, more: more, readOnly: false),
       trashes: hasTrash,
     ),
     file: file == null

@@ -54,6 +54,8 @@ import 'package:lexe_bot/files.dart'
         filesNotice,
         isPdf,
         isPicture,
+        pageCount,
+        pageEntries,
         parentPath,
         textPieces,
         trailText;
@@ -78,6 +80,7 @@ import 'package:lexe_bot/widget/drop.dart'
 import 'package:lexe_bot/widget/file_picture.dart' show FilePicture;
 import 'package:lexe_bot/widget/homes.dart' show showPairDialog;
 import 'package:lexe_bot/widget/markdown.dart' show Markdown;
+import 'package:lexe_bot/widget/pager.dart' show Pager;
 import 'package:lexe_bot/widget/transfers.dart' show TransferList;
 
 /// Opens the files of `home`, else of the home where new chats go: a page
@@ -148,6 +151,14 @@ class _FilesPageState extends State<FilesPage> {
 
   /// The folder asked for.
   String path = "";
+
+  /// The number of the folder's page that shows, from 1. A number past its
+  /// last page shows the last, and stays as it is.
+  int pageNumber = 1;
+
+  /// The page each folder showed when a folder in it was opened, which going
+  /// up shows again, once.
+  final Map<String, int> leftAt = {};
 
   _OpenFile? open;
 
@@ -233,12 +244,15 @@ class _FilesPageState extends State<FilesPage> {
     this.store.dispatch(ListFilesIntent(home: home.id, path: this.path));
   }
 
-  /// Shows the folder at `path`.
-  void go(String path) {
+  /// Shows page `page` of the folder at `path`, forgetting the page it was
+  /// left at.
+  void go(String path, {int page = 1}) {
+    this.leftAt.remove(path);
     this.setState(() {
       this.closeFile();
       this.trash = null;
       this.path = path;
+      this.pageNumber = page;
       this.problem = null;
     });
     this.list();
@@ -249,17 +263,26 @@ class _FilesPageState extends State<FilesPage> {
     this.closeFile();
     this.picked = id;
     this.asked = null;
+    this.leftAt.clear();
     this.go("");
   }
 
-  /// Closes the file open or the Trash, or goes up a folder: from a
-  /// computer's shared folder, to the list of them.
+  /// Closes the file open or the Trash, or goes up a folder, to the page it
+  /// was left at: from a computer's shared folder, to the list of them.
   void up() {
     if (this.open != null) return this.setState(this.closeFile);
     if (this.trash != null) return this.closeTrash();
     final share = this.home?.files.folder?.share;
     final shown = this.shownPath;
-    this.go(shown == share ? "" : parentPath(shown));
+    final to = shown == share ? "" : parentPath(shown);
+    this.go(to, page: this.leftAt[to] ?? 1);
+  }
+
+  /// Shows page `page` of the folder, from the top of the list that
+  /// `context` is in.
+  void turnTo(BuildContext context, int page) {
+    this.setState(() => this.pageNumber = page);
+    Scrollable.of(context).position.jumpTo(0);
   }
 
   /// Opens the file `entry`, at `path`, in the list's place.
@@ -831,6 +854,8 @@ class _FilesPageState extends State<FilesPage> {
         for (final entry in listing.entries)
           if (this.showHidden || !entry.hidden) entry,
       ];
+      final pages = pageCount(entries.length);
+      final page = min(this.pageNumber, pages);
       shown = [
         // Whether it does is known only while its session is open.
         if (!home.files.changesFiles && notice == null)
@@ -849,15 +874,16 @@ class _FilesPageState extends State<FilesPage> {
         else
           _Entries(
             label: "In ${parts.last.label}",
-            entries: entries,
+            entries: pageEntries(entries, page),
             // What has no copy opens only from the home.
             wake: notice != null && copy != null ? home.name : null,
             callable: callable,
             changeable: changeable,
             onOpen: (entry) {
               final path = childPath(folder, entry.name);
-              if (entry.kind == FileKind.dir) return this.go(path);
-              this.openFile(path, entry);
+              if (entry.kind != FileKind.dir) return this.openFile(path, entry);
+              this.leftAt[folder] = page;
+              this.go(path);
             },
             onDownload: (entry) => this.download(
               home.id,
@@ -867,7 +893,25 @@ class _FilesPageState extends State<FilesPage> {
             onRename: (entry) => unawaited(this.name(entry: entry)),
             onDelete: (entry) => unawaited(this.delete(entry)),
           ),
-        if (listing.more)
+        if (pages > 1)
+          SliverPadding(
+            padding: const EdgeInsets.only(top: Space.s300),
+            sliver: SliverToBoxAdapter(
+              child: Builder(
+                builder: (context) {
+                  final glyphs = _rowGlyphs(Theme.of(context));
+                  return Pager(
+                    page: page,
+                    count: pages,
+                    start: glyphs.start,
+                    end: glyphs.end,
+                    onPage: (to) => this.turnTo(context, to),
+                  );
+                },
+              ),
+            ),
+          ),
+        if (listing.more && page == pages)
           SliverPadding(
             padding: const EdgeInsets.only(top: Space.s300),
             sliver: SliverToBoxAdapter(
@@ -1591,6 +1635,22 @@ TextStyle _detail(BuildContext context) => Fonts.fontUI.copyWith(
 
 /// A list's row's padding, its menu's button at its end.
 const _rowPadding = EdgeInsets.only(left: Space.s400, right: Space.s100);
+
+/// How far in from a list's edges its rows' glyphs are drawn, for a pager to
+/// line up with. At the start, past the row's border and padding, a file's
+/// 20px icon, whose shape starts 3.8/24 of its size in. At the end, the
+/// menu's "…", whose shape ends 3.72/24 of its size from its end, in the
+/// middle of a button 40 wide, or 48 where the theme pads tap targets.
+({double start, double end}) _rowGlyphs(ThemeData theme) {
+  final icon = theme.iconTheme.size ?? 24;
+  final menu = theme.materialTapTargetSize == MaterialTapTargetSize.padded
+      ? kMinInteractiveDimension
+      : 40.0;
+  return (
+    start: 1 + _rowPadding.left + 20 * 3.8 / 24,
+    end: 1 + _rowPadding.right + (menu - icon) / 2 + icon * 3.72 / 24,
+  );
+}
 
 /// A row of a list drawn as one box: a line under it, and the box's corners
 /// at its `first` and `last` rows.
