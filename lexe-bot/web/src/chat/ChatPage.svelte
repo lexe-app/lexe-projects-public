@@ -1,7 +1,7 @@
 <script lang="ts">
 import { type Snippet, untrack } from "svelte";
 import { MediaQuery } from "svelte/reactivity";
-import type { HomeView, HostCheckView } from "../../wasm/lexe_bot_wasm.js";
+import type { HomeView } from "../../wasm/lexe_bot_wasm.js";
 import { needsPlan, standing } from "../credits/out";
 import PlanWelcome from "../credits/PlanWelcome.svelte";
 import { freeTimeLine } from "../credits/plan";
@@ -36,8 +36,8 @@ import {
   wakeLabel,
   wakeNote,
 } from "../main/homes";
-import VerifiedLine from "../settings/VerifiedLine.svelte";
-import { verifiedCheck } from "../settings/verification";
+import HostFailedLine from "../settings/HostFailedLine.svelte";
+import { hostFailed } from "../settings/verification";
 import Icon from "../ui/Icon.svelte";
 import Menu from "../ui/Menu.svelte";
 import Spinner from "../ui/Spinner.svelte";
@@ -89,14 +89,15 @@ interface Status {
 /**
  * A row of the list: a block, at its index in the blocks, calls in a row
  * that did the same thing, a finished turn's steps, what the agent is doing
- * after them, or the cloud home's verified line before them.
+ * after them, or the line that says Cloud's server failed a check, before
+ * them.
  */
 type Row =
   | Line
   | Stack
   | Steps
   | { key: "status"; status: Status }
-  | { key: "verified"; check: HostCheckView };
+  | { key: "host-failed" };
 
 const rowKey = (row: Row) => ("block" in row ? row.block.key : row.key);
 
@@ -141,8 +142,8 @@ const running = $derived(!!chat && chat.run !== "idle");
 const halt = $derived(
   home?.state.kind === "halted" ? home.state.halt : null,
 );
-/** The cloud home's last check, for the verified line of a chat on it. */
-const check = $derived(verifiedCheck(views.settings, home));
+/** Whether the chat's home is Cloud, whose host failed a check. */
+const failed = $derived(hostFailed(views.settings, home));
 /** The empty chat's lead, if its home's computer was deleted. */
 const deleted = $derived(home ? computerDeleted(home) : null);
 const account = $derived(
@@ -233,7 +234,7 @@ const blockRows = $derived(foldSteps(foldRepeats(blocks), running));
 
 const rows = $derived.by((): Row[] => {
   const rows: Row[] = [...blockRows];
-  if (check) rows.unshift({ key: "verified", check });
+  if (failed) rows.unshift({ key: "host-failed" });
   if (status) rows.push({ key: "status", status });
   return rows;
 });
@@ -503,8 +504,8 @@ $effect.pre(() => {
               <StackView stack={row} {line} />
             {:else if "rows" in row}
               <StepsView steps={row} {line} />
-            {:else if "check" in row}
-              <p class="verified-row"><VerifiedLine check={row.check} /></p>
+            {:else if row.key === "host-failed"}
+              <p class="host-failed-row"><HostFailedLine /></p>
             {:else}
               {@const { label, detail, note, stuck, action, since } =
                 row.status}
@@ -580,8 +581,8 @@ $effect.pre(() => {
             {newChatLead(home)}
           {/if}
         </p>
-        {#if check}
-          <p><VerifiedLine {check} /></p>
+        {#if failed}
+          <p><HostFailedLine /></p>
         {/if}
         {#if freeTime}
           <p>{freeTime}</p>
@@ -734,7 +735,7 @@ $effect.pre(() => {
     font-size: var(--fs-sm);
   }
 
-  .verified-row {
+  .host-failed-row {
     max-width: var(--w-chat);
     margin: 0 auto;
     padding: 0 var(--gutter) var(--space-4);

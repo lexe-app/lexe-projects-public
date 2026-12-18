@@ -38,19 +38,6 @@ export function waited(since: number, now: number): string | null {
   return min % 60 ? `${h} h ${min % 60} min` : `${h} h`;
 }
 
-/**
- * When `at` (unix ms) was, at `now`, as words after a verb: `just now` under
- * a minute, `5 min ago` under an hour, `at 9:14 AM` earlier the same day, else
- * `on Nov 12`, as en-US writes them. A time after `now` is `just now`.
- */
-export function whenAgo(at: number, now: number): string {
-  const min = Math.floor((now - at) / 60_000);
-  if (min < 1) return "just now";
-  if (min < 60) return `${min} min ago`;
-  const today = new Date(at).toDateString() === new Date(now).toDateString();
-  return today ? `at ${time(at)}` : `on ${day(at, { now })}`;
-}
-
 /** `at` (unix ms)'s time of day: `9:14 AM` in en-US, `09:14` in en-GB. */
 export function time(at: number): string {
   return formatter(TIME).format(at);

@@ -17,7 +17,7 @@ import type {
   VerificationView,
 } from "../../wasm/lexe_bot_wasm.js";
 import { pageUrl } from "../chat/markdown";
-import { dayAndTime, listed, sentence, whenAgo } from "../lib/format";
+import { dayAndTime, listed, sentence } from "../lib/format";
 
 export const INTRO =
   "Cloud runs on lexe.cloud inside a confidential VM, whose hardware keeps " +
@@ -69,46 +69,19 @@ export const CHECK_YOURSELF =
   "lexe.cloud publishes every release it runs, and how to rebuild each " +
   "release from source, so you can check what this app shows.";
 
-/** The verified line's words while the cloud home's host failed a check. */
-export const HOST_FAILED = "The host failed a check";
+/** What a home's row and its chats say while Cloud's host failed a check. */
+export const HOST_FAILED = "Cloud's server failed a check";
 
 /**
- * Whether the verified line shows for the cloud home's last `check`: not
- * before any check, nor after only a development build's pass, which proves
- * nothing. A failure after the last pass shows over it.
+ * Whether `home` is the cloud home and its host failed this device's last
+ * check, as `settings` have it. A pass is the common state, so nothing
+ * outside Settings says it.
  */
-export function verifiedShown(check: HostCheckView): boolean {
-  return !!check.failed || !!check.passed?.proof;
-}
-
-/**
- * The cloud home's last check, from `settings`, for the verified line of a
- * chat on `home` or of its row: none for a computer, or where the line says
- * nothing.
- */
-export function verifiedCheck(
+export function hostFailed(
   settings: SettingsView | null,
   home: HomeView | undefined,
-): HostCheckView | null {
-  const check = settings?.verification.cloud_home;
-  if (home?.kind !== "cloud" || !check) return null;
-  return verifiedShown(check) ? check : null;
-}
-
-/**
- * What the verified line says of `check`, which it shows: that the host
- * failed, or by whom, unless `short`, and when it was verified. Only a pass
- * reads the time, from `now`, so that a failure ticks no clock.
- */
-export function verifiedText(
-  check: HostCheckView,
-  now: () => number,
-  short = false,
-): string {
-  const { passed } = check;
-  if (check.failed || !passed) return HOST_FAILED;
-  const by = short ? "Verified" : "Verified by this device";
-  return `${by} ${whenAgo(passed.at, now())}`;
+): boolean {
+  return home?.kind === "cloud" && !!settings?.verification.cloud_home?.failed;
 }
 
 /** A host's last check, in the lines the page shows. */

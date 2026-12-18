@@ -10,9 +10,9 @@ import { openDesktopView } from "../desktop/open";
 import { deleteChat, signOut } from "../lib/actions";
 import { chatPath, followLink, navigate } from "../lib/router.svelte";
 import { dispatch, views } from "../lib/views.svelte";
+import HostFailedLine from "../settings/HostFailedLine.svelte";
 import { homeTitle } from "../settings/sections";
-import VerifiedLine from "../settings/VerifiedLine.svelte";
-import { verifiedCheck } from "../settings/verification";
+import { hostFailed } from "../settings/verification";
 import AccountNumber from "../ui/AccountNumber.svelte";
 import ClientBadge from "../ui/ClientBadge.svelte";
 import Ghost from "../ui/Ghost.svelte";
@@ -246,7 +246,7 @@ function wake(home: HomeView, button: HTMLElement) {
         </li>
       {:else}
         {@const status = homeStatus(home, views.credits)}
-        {@const check = verifiedCheck(views.settings, home)}
+        {@const failed = hostFailed(views.settings, home)}
         <li class={["home", home.selected && "selected"]}>
           <button
             type="button"
@@ -280,9 +280,9 @@ function wake(home: HomeView, button: HTMLElement) {
             </div>
           {/if}
           <!-- While the home wakes, its row says the wake's step instead. -->
-          {#if check && home.state.kind !== "waking"}
+          {#if failed && home.state.kind !== "waking"}
             <div class="under check">
-              <VerifiedLine {check} short {onnavigate} />
+              <HostFailedLine {onnavigate} />
             </div>
           {/if}
           {#if status.action || home.kind === "cloud"}

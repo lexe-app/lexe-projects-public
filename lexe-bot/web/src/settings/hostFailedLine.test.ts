@@ -1,5 +1,4 @@
 // @vitest-environment happy-dom
-import { flushSync } from "svelte";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   AccountView,
@@ -19,13 +18,8 @@ import { creditsView } from "../test/credits";
 import { sizeMessageList } from "../test/list";
 import { render } from "../test/mount.svelte";
 import { proof, UNCHECKED, verificationView } from "../test/verification";
-import VerifiedLine from "./VerifiedLine.svelte";
-import {
-  HOST_FAILED,
-  verifiedCheck,
-  verifiedShown,
-  verifiedText,
-} from "./verification";
+import HostFailedLine from "./HostFailedLine.svelte";
+import { HOST_FAILED, hostFailed } from "./verification";
 
 const now = new Date(2026, 11, 8, 12).getTime();
 const MIN = 60_000;
@@ -37,6 +31,12 @@ const passed = (at: number, p: ProofView | null = proof()): HostCheckView => ({
 });
 
 const failure = { at: now - MIN, error: "Timed out." };
+
+/** A check that failed at last, after a pass. */
+const failed = { ...passed(now - 5 * MIN), failed: failure };
+
+/** What the line says. */
+const LINE = "✗ Cloud's server failed a check. See why";
 
 const words = (e: Element | null | undefined) =>
   e?.textContent?.replace(/\s+/g, " ").trim();
@@ -90,55 +90,27 @@ afterEach(() => {
   views.blocks = NO_BLOCKS;
 });
 
-describe("the verified line's words", () => {
-  const text = (at: number, short = false) =>
-    verifiedText(passed(at), () => now, short);
-
-  it("says how long ago, then at what time, then on what day", () => {
-    expect(text(now)).toBe("Verified by this device just now");
-    expect(text(now - MIN + 1)).toBe("Verified by this device just now");
-    expect(text(now - MIN)).toBe("Verified by this device 1 min ago");
-    expect(text(now - 59 * MIN)).toBe("Verified by this device 59 min ago");
-    const morning = new Date(2026, 11, 8, 8, 44).getTime();
-    expect(text(morning)).toBe("Verified by this device at 8:44 AM");
-    const lastNight = new Date(2026, 11, 7, 23, 59).getTime();
-    expect(text(lastNight)).toBe("Verified by this device on Dec 7");
-    const lastYear = new Date(2025, 11, 9, 9).getTime();
-    expect(text(lastYear)).toBe("Verified by this device on Dec 9, 2025");
+describe("whether a home's host failed", () => {
+  it("is so only of the cloud home, after a failed check", () => {
+    const cloud = home("cloud", ONLINE);
+    expect(hostFailed(settings(failed), cloud)).toBe(true);
+    expect(hostFailed(settings({ passed: null, failed: failure }), cloud)).toBe(
+      true,
+    );
+    expect(hostFailed(settings(failed), home("machine", ONLINE))).toBe(false);
+    expect(hostFailed(null, cloud)).toBe(false);
   });
 
-  it("says only when, in its short form", () => {
-    expect(text(now - 5 * MIN, true)).toBe("Verified 5 min ago");
-  });
-
-  it("says just now of a time past the clock's", () => {
-    expect(text(now + 5 * MIN)).toBe("Verified by this device just now");
-  });
-
-  it("says nothing before a check, or without a proof", () => {
-    expect(verifiedShown(UNCHECKED)).toBe(false);
-    expect(verifiedShown(passed(now, null))).toBe(false);
-    expect(verifiedShown(passed(now))).toBe(true);
-  });
-
-  it("says a failure after a pass, and reads no clock for it", () => {
-    const clock = vi.fn(() => now);
-    for (const check of [
-      { ...passed(now - 5 * MIN), failed: failure },
-      { ...passed(now - 5 * MIN, null), failed: failure },
-      { passed: null, failed: failure },
-    ]) {
-      expect(verifiedShown(check)).toBe(true);
-      expect(verifiedText(check, clock)).toBe(HOST_FAILED);
+  it("isn't so after a pass, or before a check", () => {
+    const cloud = home("cloud", ONLINE);
+    for (const check of [passed(now), passed(now, null), UNCHECKED]) {
+      expect(hostFailed(settings(check), cloud)).toBe(false);
     }
-    expect(HOST_FAILED).toBe("The host failed a check");
-    expect(clock).not.toHaveBeenCalled();
   });
 });
 
-describe("the verified line", () => {
-  it("links to Settings' Verification, named without its mark", async () => {
-    vi.useFakeTimers({ now, toFake: ["Date"] });
+describe("the failed-check line", () => {
+  it("links to Settings' Verification", async () => {
     const section = document.createElement("section");
     section.scrollIntoView = vi.fn();
     const title = document.createElement("h2");
@@ -147,16 +119,11 @@ describe("the verified line", () => {
     const focus = vi.spyOn(title, "focus");
     section.append(title);
     const onnavigate = vi.fn();
-    const { target } = render(VerifiedLine, {
-      check: passed(now - 5 * MIN),
-      onnavigate,
-    });
+    const { target } = render(HostFailedLine, { onnavigate });
     document.body.append(section);
     const link = target.querySelector("a")!;
-    expect(words(link)).toBe("✓ Verified by this device 5 min ago");
-    expect(link.getAttribute("aria-label")).toBe(
-      "Verified by this device 5 min ago. See what was checked.",
-    );
+    expect(words(link)).toBe(LINE);
+    expect(HOST_FAILED).toBe("Cloud's server failed a check");
     expect(link.querySelector(".mark")?.getAttribute("aria-hidden")).toBe(
       "true",
     );
@@ -170,30 +137,9 @@ describe("the verified line", () => {
     expect(section.scrollIntoView).toHaveBeenCalledOnce();
     expect(focus).toHaveBeenCalledWith({ preventScroll: true });
   });
-
-  it("marks a failure as one", () => {
-    const { target } = render(VerifiedLine, {
-      check: { ...passed(now), failed: failure },
-    });
-    const link = target.querySelector("a")!;
-    expect(words(link)).toBe("✗ The host failed a check");
-    expect(link.classList).toContain("failed");
-    expect(link.getAttribute("aria-label")).toBe(
-      "The host failed a check. See what was checked.",
-    );
-  });
-
-  it("moves on as the shared clock ticks", () => {
-    vi.useFakeTimers({ now });
-    const { target } = render(VerifiedLine, { check: passed(now - 30_000) });
-    expect(words(target)).toBe("✓ Verified by this device just now");
-    vi.advanceTimersByTime(30_000);
-    flushSync();
-    expect(words(target)).toBe("✓ Verified by this device 1 min ago");
-  });
 });
 
-describe("the verified line in the homes list", () => {
+describe("the failed-check line in the homes list", () => {
   const account = {
     number: "1234 567 894",
     email: null,
@@ -202,7 +148,7 @@ describe("the verified line in the homes list", () => {
     model_consent: true,
   } as unknown as AccountView;
 
-  /** The sidebar with `homes`; each row's verified line, if it has one. */
+  /** The sidebar with `homes`; each row's failed-check line, if it has one. */
   function rows(homes: HomeView[], check: HostCheckView) {
     vi.useFakeTimers({ now });
     views.homes = homes;
@@ -215,40 +161,25 @@ describe("the verified line in the homes list", () => {
       onnavigate: () => {},
     });
     return [...target.querySelectorAll(".home")].map(
-      (row) => words(row.querySelector("a.verified")) ?? null,
+      (row) => words(row.querySelector("a.host-failed")) ?? null,
     );
   }
 
-  it("shows, short, on the cloud home's row and never a computer's", () => {
+  it("shows on the cloud home's row after a failed check, and only then", () => {
     const homes = [home("cloud", ASLEEP), home("machine", ONLINE)];
-    expect(rows(homes, passed(now - 5 * MIN))).toEqual([
-      "✓ Verified 5 min ago",
-      null,
-    ]);
-    const shown = settings(passed(now));
-    expect(verifiedCheck(shown, home("machine", ONLINE))).toBeNull();
-    expect(verifiedCheck(shown, home("cloud", ONLINE))).not.toBeNull();
-    expect(verifiedCheck(null, home("cloud", ONLINE))).toBeNull();
+    expect(rows(homes, failed)).toEqual([LINE, null]);
+    expect(rows(homes, passed(now - 5 * MIN))).toEqual([null, null]);
+    expect(rows(homes, passed(now, null))).toEqual([null, null]);
+    expect(rows(homes, UNCHECKED)).toEqual([null, null]);
   });
 
   it("gives way to a wake's step", () => {
     const waking: HomeState = { kind: "waking", step: "verifying" };
-    expect(rows([home("cloud", waking)], passed(now))).toEqual([null]);
-    expect(rows([home("cloud", ONLINE)], passed(now))).toEqual([
-      "✓ Verified just now",
-    ]);
-  });
-
-  it("shows nothing without a proof, and a failure after a pass", () => {
-    const cloud = [home("cloud", ASLEEP)];
-    expect(rows(cloud, passed(now, null))).toEqual([null]);
-    expect(rows(cloud, UNCHECKED)).toEqual([null]);
-    const failed = { ...passed(now - 5 * MIN), failed: failure };
-    expect(rows(cloud, failed)).toEqual(["✗ The host failed a check"]);
+    expect(rows([home("cloud", waking)], failed)).toEqual([null]);
   });
 });
 
-describe("the verified line on a chat's page", () => {
+describe("the failed-check line on a chat's page", () => {
   const chat: ChatView = {
     id: "c",
     home: "cloud",
@@ -277,11 +208,15 @@ describe("the verified line on a chat's page", () => {
   };
 
   /** The page of `chat` on `on`, or a new chat's; the list's rows. */
-  function page(on: HomeView, open: ChatView | null) {
+  function page(
+    on: HomeView,
+    open: ChatView | null,
+    check: HostCheckView = failed,
+  ) {
     vi.useFakeTimers({ now, toFake: ["Date"] });
     views.homes = [{ ...on, selected: true }];
     views.credits = creditsView(null);
-    views.settings = settings(passed(now - 5 * MIN));
+    views.settings = settings(check);
     views.chat = open && { ...open, home: on.id };
     views.blocks = open ? { chat: open.id, items: [hello] } : NO_BLOCKS;
     const shown = render(ChatPage, { routed: open?.id ?? null });
@@ -292,19 +227,23 @@ describe("the verified line on a chat's page", () => {
 
   it("heads a chat on the cloud home, before its first message", () => {
     const { rows } = page(home("cloud", ONLINE), chat);
-    expect(rows()).toEqual(["✓ Verified by this device 5 min ago", "Hello"]);
+    expect(rows()).toEqual([LINE, "Hello"]);
   });
 
-  it("isn't on a computer's chat", () => {
+  it("isn't there after a pass, nor on a computer's chat", () => {
+    const passes = page(home("cloud", ONLINE), chat, passed(now));
+    expect(passes.rows()).toEqual(["Hello"]);
     const { rows, target } = page(home("machine", ONLINE), chat);
     expect(rows()).toEqual(["Hello"]);
-    expect(target.querySelector("a.verified")).toBeNull();
+    expect(target.querySelector("a.host-failed")).toBeNull();
   });
 
   it("follows a new chat's lead on the cloud home", () => {
     const { lines } = page(home("cloud", ASLEEP), null);
     const all = lines();
-    const at = all.indexOf("✓ Verified by this device 5 min ago");
+    const at = all.indexOf(LINE);
     expect(all[at - 1]).toMatch(/^Ask about anything\. /);
+    const passes = page(home("cloud", ASLEEP), null, passed(now));
+    expect(passes.lines()).not.toContain(LINE);
   });
 });

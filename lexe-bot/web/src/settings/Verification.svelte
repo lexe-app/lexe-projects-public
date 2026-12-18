@@ -157,7 +157,7 @@ const models = $derived(modelsLines(verification, now));
   .facts li > :global(svg) {
     flex: none;
     margin-top: 0.15em;
-    color: var(--ok-text);
+    color: var(--text-muted);
   }
 
   .failed {
