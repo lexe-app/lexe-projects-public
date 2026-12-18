@@ -305,7 +305,7 @@ void main() {
         ),
       ),
     );
-    const chosen = "Default (DeepSeek V4.1 Flash)";
+    const chosen = "DeepSeek V4.1 Flash";
     // At the top, so the open menu has room for its caption above it.
     await tester.ensureVisible(find.text(chosen));
     await tester.pumpAndSettle();
@@ -315,12 +315,12 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
     expect(find.text(modelsCaption), findsOneWidget);
-    // The default's row and its model's each with its price.
-    expect(find.text("Cheapest"), findsNWidgets(2));
+    // Each model's row with its price.
+    expect(find.text("Cheapest"), findsOneWidget);
     expect(find.text("3.4x the price"), findsOneWidget);
     expect(find.text("Qwen 3.5 Coder"), findsNothing);
     // A price ends its row, or where the name leaves it no room, as the
-    // default's does in the tests' wide font, goes under the name.
+    // default model's does in the tests' wide font, goes under the name.
     final glm = tester.getRect(find.text("GLM 5.3").last);
     final glmPrice = tester.getRect(find.text("3.4x the price"));
     expect(glmPrice.center.dy, moreOrLessEquals(glm.center.dy));

@@ -888,7 +888,7 @@ void main() {
       );
       await tester.pumpAndSettle();
       // Settings goes on following the last pick.
-      final menu = find.byType(DropdownButton<String?>);
+      final menu = find.byType(DropdownButton<String>);
       expect(
         find.descendant(of: menu, matching: find.text("Last used")),
         findsOne,

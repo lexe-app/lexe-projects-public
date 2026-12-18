@@ -247,7 +247,7 @@ void main() {
       final model = store.models.value.firstWhere(
         (model) => model.id != before.model,
       );
-      await tester.tap(find.byType(DropdownButton<String?>));
+      await tester.tap(find.byType(DropdownButton<String>));
       await tester.pumpAndSettle();
       // The open menu's, over the closed one's.
       await tester.tap(find.text(model.name).last);

@@ -1325,51 +1325,43 @@ class _AgentSettings extends StatelessWidget {
         final away = depositLines(settings, wake: toWake?.label);
         final send = settings.send;
         final models = store.models.value;
-        final defaultModel = models
-            .where((model) => model.default_)
-            .firstOrNull;
-        // Each row's value, name and model: "Last used", then the default's,
-        // then the others. The closed menu shows the chosen one's name alone.
-        final choices = [
-          (_lastUsedValue, "Last used", null),
-          (
-            null,
-            defaultModel == null ? "Default" : "Default (${defaultModel.name})",
-            defaultModel,
-          ),
-          for (final model in modelChoices(models, settings.model))
-            (model.id, model.name, model),
-        ];
-        // "Last used" until the user fixes a model. A model the server no
-        // longer lists reads as the default, which new chats then run on.
-        final chosen = !settings.modelFixed
-            ? _lastUsedValue
-            : choices.any((choice) => choice.$1 == settings.model)
+        // The model new chats run on: the setting's while the server lists
+        // it, else the default. None before the models come.
+        final model = models.any((listed) => listed.id == settings.model)
             ? settings.model
-            : null;
+            : models.where((listed) => listed.default_).firstOrNull?.id;
+        // The rows under "Last used". The closed menu shows the chosen row's
+        // name alone.
+        final choices = modelChoices(models, model);
+        // "Last used" until the user fixes a model, then the model new chats
+        // run on, as on the web. With none, the closed menu is blank.
+        final chosen = settings.modelFixed ? model : _lastUsedValue;
+        // "Last used"'s row, and its name on the closed menu.
+        const lastUsed = Text("Last used");
         return Column(
           children: [
             // The menu under its label, where a model's long name fits.
             ListTile(
               title: const Text("Model for new chats"),
-              subtitle: DropdownButton<String?>(
+              subtitle: DropdownButton<String>(
                 value: chosen,
                 isExpanded: true,
                 // As tall as the caption needs.
                 itemHeight: null,
                 underline: const SizedBox.shrink(),
-                onChanged: (model) {
-                  if (model == _pricesValue) {
+                onChanged: (value) {
+                  if (value == _pricesValue) {
                     openModelPrices(context, models);
-                  } else if (model == _lastUsedValue) {
+                  } else if (value == _lastUsedValue) {
                     store.setSettings(modelFixed: false);
                   } else {
-                    store.setSettings(model: (id: model), modelFixed: true);
+                    store.setSettings(model: value, modelFixed: true);
                   }
                 },
                 selectedItemBuilder: (context) => [
                   const SizedBox.shrink(),
-                  for (final (_, name, _) in choices) Text(name),
+                  lastUsed,
+                  for (final choice in choices) Text(choice.name),
                   if (hasPrices(models)) const SizedBox.shrink(),
                 ],
                 items: [
@@ -1388,12 +1380,14 @@ class _AgentSettings extends StatelessWidget {
                       ],
                     ),
                   ),
-                  for (final (value, name, model) in choices)
+                  const DropdownMenuItem(
+                    value: _lastUsedValue,
+                    child: lastUsed,
+                  ),
+                  for (final choice in choices)
                     DropdownMenuItem(
-                      value: value,
-                      child: model == null
-                          ? Text(name)
-                          : ModelChoice(model: model, name: name),
+                      value: choice.id,
+                      child: ModelChoice(model: choice),
                     ),
                   if (hasPrices(models))
                     DropdownMenuItem(

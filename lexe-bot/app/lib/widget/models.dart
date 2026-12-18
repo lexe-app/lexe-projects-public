@@ -189,20 +189,16 @@ class _ModelPickerState extends State<ModelPicker> {
   }
 }
 
-/// `model` in a picker: its name, or `name` in its place, then at the row's
-/// end its price against the cheapest model's.
+/// `model` in a picker: its name, then at the row's end its price against
+/// the cheapest model's.
 class ModelChoice extends StatelessWidget {
-  const ModelChoice({super.key, required this.model, this.name});
+  const ModelChoice({super.key, required this.model});
 
   final ModelView model;
-  final String? name;
 
   @override
   Widget build(BuildContext context) {
-    final text = Text(
-      this.name ?? this.model.name,
-      overflow: TextOverflow.ellipsis,
-    );
+    final text = Text(this.model.name, overflow: TextOverflow.ellipsis);
     final relative = relativePrice(this.model);
     if (relative == null) return text;
     // Where the row has no room for both, as with a long name or at a large

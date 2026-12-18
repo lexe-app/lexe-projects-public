@@ -309,10 +309,10 @@ class ClientStore {
 
   /// Writes the given settings, and the rest as the store has them now,
   /// which another device may have changed while a confirmation was open.
-  /// `model` names the model for new chats by its id, or none for the
-  /// default. Writes nothing before the settings come.
+  /// `model` names the model for new chats by its id. Writes nothing before
+  /// the settings come.
   void setSettings({
-    ({String? id})? model,
+    String? model,
     bool? modelFixed,
     ApprovalMode? mode,
     SendMode? send,
@@ -322,7 +322,7 @@ class ClientStore {
     if (now == null) return;
     this.dispatch(
       SetSettingsIntent(
-        model: model == null ? now.model : model.id,
+        model: model ?? now.model,
         modelFixed: modelFixed ?? now.modelFixed,
         mode: mode ?? now.mode,
         send: send ?? now.send.mode,

@@ -1,7 +1,7 @@
-// Settings' model for new chats, at a small phone's width: its layout, and a
-// model the server no longer lists. On the fake: "Last used", the choice
-// until a model is chosen there, and whether a new chat's pick is written
-// as the setting.
+// Settings' model for new chats, at a small phone's width: its layout, and
+// the default model shown for a fixed setting with no model or one the
+// server no longer lists. On the fake: "Last used", the choice until a model
+// is chosen there, and whether a new chat's pick is written as the setting.
 
 import 'package:app_rs_dart/ffi/app_rs.dart' show AppClient;
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
@@ -28,8 +28,8 @@ import 'fake.dart' show until, waitFor;
 import 'fixtures.dart';
 
 /// The settings page at 360 wide, its model for new chats `model`, fixed,
-/// and `models` offered.
-Future<void> pumpSettings(
+/// and `models` offered, over the store it gives.
+Future<TestStore> pumpSettings(
   WidgetTester tester, {
   String? model,
   required List<ModelView> models,
@@ -68,6 +68,7 @@ Future<void> pumpSettings(
     200,
     scrollable: find.byType(Scrollable).first,
   );
+  return t;
 }
 
 const title = "Model for new chats";
@@ -130,11 +131,19 @@ Future<void> showNewChat(WidgetTester tester, ClientStore store) async {
   await tester.pump();
 }
 
-final menu = find.byType(DropdownButton<String?>);
+final menu = find.byType(DropdownButton<String>);
 
-/// The closed menu's name of its choice, `name`.
-Finder showing(String name) =>
-    find.descendant(of: menu, matching: find.text(name));
+/// The closed menu's name of its choice, `name`. The menu holds each row's
+/// name, and shows the chosen one's alone.
+Finder showing(String name) => find.descendant(
+  of: find.descendant(
+    of: menu,
+    matching: find.byWidgetPredicate(
+      (widget) => widget is Visibility && widget.visible,
+    ),
+  ),
+  matching: find.text(name),
+);
 
 /// Chooses `name` in Settings' menu.
 Future<void> choose(WidgetTester tester, String name) async {
@@ -196,11 +205,44 @@ void main() {
     );
     expect({for (final box in boxes) box.top}, hasLength(1));
 
-    final menu = find.text("Default (DeepSeek V4.1 Flash (1017))");
+    final menu = find.text("DeepSeek V4.1 Flash (1017)");
     expect(
       tester.getTopLeft(menu).dy,
       greaterThanOrEqualTo(tester.getBottomLeft(label).dy),
     );
+  });
+
+  testWidgets("a fixed setting with no model shows the default, and a model "
+      "chosen there is written fixed", (tester) async {
+    final t = await pumpSettings(
+      tester,
+      models: const [
+        ModelView(
+          id: "deepseek-v4-1-flash-1214",
+          name: "DeepSeek V4.1 Flash",
+          default_: true,
+          relativeCost: null,
+          seesImages: true,
+        ),
+        ModelView(
+          id: "glm-5-3",
+          name: "GLM 5.3",
+          default_: false,
+          relativeCost: null,
+          seesImages: false,
+        ),
+      ],
+    );
+    final before = t.store.settings.value!;
+    expect(tester.takeException(), isNull);
+    expect(showing("DeepSeek V4.1 Flash"), findsOne);
+
+    await tester.ensureVisible(menu);
+    await tester.pumpAndSettle();
+    await choose(tester, "GLM 5.3");
+    expect(t.dispatched.whereType<SetSettingsIntent>(), [
+      written(before, model: "glm-5-3", modelFixed: true),
+    ]);
   });
 
   testWidgets("a model the server no longer lists reads as the default", (
@@ -227,11 +269,11 @@ void main() {
       ],
     );
     expect(tester.takeException(), isNull);
-    expect(find.text("Default (DeepSeek V4.1 Flash)"), findsOne);
+    expect(showing("DeepSeek V4.1 Flash"), findsOne);
   });
 
   group("on the fake", () {
-    testWidgets("is Last used at first, the first choice, above the default", (
+    testWidgets("is Last used at first, the first choice, above the models", (
       tester,
     ) async {
       final (:store, sent: _) = await startOnFake(tester);
@@ -241,11 +283,11 @@ void main() {
       await tester.tap(menu);
       await tester.pumpAndSettle();
       final lastUsed = tester.getRect(find.text("Last used").last);
-      final byDefault = tester.getRect(
-        find.text("Default (DeepSeek V4.1 Flash)").last,
-      );
-      expect(lastUsed.bottom, lessThanOrEqualTo(byDefault.top));
-      expect(lastUsed.left, byDefault.left);
+      final first = tester.getRect(find.text("DeepSeek V4.1 Flash").last);
+      expect(lastUsed.bottom, lessThanOrEqualTo(first.top));
+      expect(lastUsed.left, first.left);
+      // No row for the default apart from its model's.
+      expect(find.textContaining(RegExp(r"^Default \(")), findsNothing);
     });
 
     testWidgets("is fixed by a model chosen there, which a new chat's pick "

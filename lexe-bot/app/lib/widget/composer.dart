@@ -285,7 +285,7 @@ class ComposerState extends State<Composer> {
       store.newChatModel.value = model;
       final settings = store.settings.value;
       if (settings != null && !settings.modelFixed && settings.model != model) {
-        store.setSettings(model: (id: model));
+        store.setSettings(model: model);
       }
     }
     if (isDesktop) this.focusNode.requestFocus();
