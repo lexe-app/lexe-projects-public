@@ -76,11 +76,12 @@ String offerTitle(Grant grant) => switch (grant) {
 String offerLine(Grant grant) => switch (grant) {
   Grant.mail =>
     "The agent can read your mail and write drafts, and always asks before "
-        "it sends one.",
-  Grant.calendar => "The agent can read your calendar and change its events.",
+        "it sends any mail.",
+  Grant.calendar =>
+    "The agent can read and change the events in your calendar.",
   Grant.files =>
-    "The agent can find and read your files, and add new ones. It never "
-        "changes or deletes one.",
+    "The agent can find and read your files, and add new files, but never "
+        "changes or deletes a file.",
 };
 
 /// The offer's button that shows the step before a sign-in at `provider`.
@@ -124,11 +125,11 @@ String grantsPrompt(ConnectStep step) =>
 /// What the step says of every connection. Only a cloud home connects, and
 /// its model is Tinfoil's, behind its host's checker.
 const List<String> disclosed = [
-  "The access goes to your cloud home, inside a confidential VM. Lexe's "
-      "servers keep it only sealed and can't use it.",
+  "The access goes to Cloud, inside a confidential VM. Lexe's servers keep "
+      "the access only sealed, so they can't use the access.",
   "To answer you, the agent passes what it reads to the AI model, which "
       "runs in a hardware enclave at Tinfoil. Neither Tinfoil nor Lexe can "
-      "read it.",
+      "read what the agent passes.",
   "Nothing you connect is used for ads or to train a model. You can "
       "disconnect in Settings at any time.",
 ];
@@ -176,9 +177,11 @@ bool startsAgain(ConnectFlowView? flow) => switch (flow?.state) {
 String? flowLine(ConnectionProvider provider, ConnectState state) =>
     switch (state) {
       StartingConnectState() ||
-      CompletingConnectState() => "Opening the sign-in",
-      OpenConnectState() => "Finish signing in at ${providerName(provider)}",
-      ExpiredConnectState() => "The sign-in expired",
+      CompletingConnectState() => "Opening the sign-in…",
+      OpenConnectState() => "Finish signing in at ${providerName(provider)}.",
+      ExpiredConnectState() =>
+        "The sign-in at ${providerName(provider)} took too long. Choose "
+            "${providerName(provider)} again to start over.",
       FailedConnectState(:final error) => sentence(error.message),
       RejectedConnectState(:final why) => sentence(
         why ?? "${providerName(provider)} refused the sign-in",
@@ -186,16 +189,16 @@ String? flowLine(ConnectionProvider provider, ConnectState state) =>
       ConnectedConnectState() => null,
     };
 
-/// The line of a home that has nothing connected, and is known to connect
-/// nothing.
-const String nothingToConnect =
-    "This home can't connect mail, calendar or files.";
+/// The line of the home named `home` when it has nothing connected, and is
+/// known to connect nothing.
+String nothingToConnect(String home) =>
+    "$home can't connect mail, calendar or files.";
 
 /// The line of a connection disconnected here, which its provider may still
 /// list: it leads to a `link` that removes it there, if there is one.
 String disconnectedHere(ConnectionProvider provider, {required bool link}) =>
-    "Disconnected here. ${providerName(provider)} may still list "
-    "lexe.bot${link ? ":" : "."}";
+    "lexe.bot no longer has access, but ${providerName(provider)} may still "
+    "list lexe.bot${link ? ":" : "."}";
 
 /// What disconnecting `address` at `provider` does, and to which of the
 /// user's other homes, `alsoOn`, connected to the same account.
@@ -205,19 +208,21 @@ List<String> disconnectLines(
   List<String> alsoOn,
 ) {
   final name = providerName(provider);
-  const lost = "and chats that used it can't any more.";
+  const lost =
+      "Chats and routines can't use the account until you connect the "
+      "account again.";
   // Microsoft has no way for an app to take its own access away.
   if (provider == ConnectionProvider.microsoft) {
     return [
-      "lexe.bot forgets its access to $address, $lost",
-      "$name lists lexe.bot until you remove it there.",
+      "lexe.bot loses access to $address. $lost",
+      "$name lists lexe.bot until you remove lexe.bot at $name.",
     ];
   }
   return [
-    "lexe.bot's access to $address is taken away at $name, $lost",
+    "lexe.bot loses access to $address at $name. $lost",
     if (alsoOn.isNotEmpty)
       "$name ends access for the whole account, so ${listed(alsoOn)} "
-          "${alsoOn.length == 1 ? "loses" : "lose"} it too.",
+          "${alsoOn.length == 1 ? "loses" : "lose"} access too.",
   ];
 }
 

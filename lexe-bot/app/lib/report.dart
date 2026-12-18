@@ -15,8 +15,8 @@ report = (
   action: "Report reply",
   title: "Report this reply",
   body:
-      "This sends the reply above to Lexe, with the model's name and "
-      "anything you write here. Lexe can't read your chats otherwise.",
+      "Lexe can't read your chats, so this report sends Lexe the reply "
+      "above, the model's name and anything you write here.",
   note: "What was wrong (optional)",
   send: "Send report",
   cancel: "Cancel",

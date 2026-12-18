@@ -66,7 +66,7 @@ import 'fake.dart' show startFake, until;
 import 'fixtures.dart' show RecordingLauncher, TestStore;
 
 /// What the options lead with, in a chooser.
-const lead = "Connect a Lightning wallet to let lexe.bot charge it.";
+const lead = "Connect a Lightning wallet to let lexe.bot charge the wallet.";
 
 /// What a wallet's options say where Lexe's connects read only.
 const readOnlyHint =
@@ -77,12 +77,13 @@ const readOnlyHint =
 const pasteHints = {
   "Zeus":
       "In Zeus, open Tools → Nostr Wallet Connect service, create a "
-      "connection and copy it.",
+      "connection and copy the connection string.",
   "Primal":
       "In Primal, open Settings → Wallet → Connected Apps, create a "
-      "connection and copy it.",
+      "connection and copy the connection string.",
   "Other wallet":
-      "Create a connection for lexe.bot in your wallet and paste it here.",
+      "Create a connection for lexe.bot in your wallet, and paste the "
+      "connection string here.",
 };
 
 /// What approving a flow lets lexe.bot do, with a Lexe wallet it can
@@ -91,7 +92,8 @@ const lexeGrants = [
   "lexe.bot can charge your Lexe wallet for your plan and any extra credits "
       "you buy",
   "You won't have to approve each payment",
-  "It can't charge more than the monthly budget you approve, fees included",
+  "lexe.bot can't charge more than the monthly budget you approve, fees "
+      "included",
   "Nothing is charged yet",
 ];
 
@@ -367,8 +369,8 @@ void main() {
       await tapText(tester, "Zeus");
       expect(
         find.text(
-          "A connection string lets lexe.bot spend from the wallet. It goes "
-          "to lexe.bot and is not kept on this device.",
+          "A connection string lets lexe.bot spend from the wallet. The "
+          "string goes to lexe.bot and is not kept on this device.",
         ),
         findsOneWidget,
       );
@@ -500,7 +502,7 @@ void main() {
       expect(
         find.text(
           "This connection's link isn't a plain web address, so this app "
-          "won't open it.",
+          "doesn't open the link.",
         ),
         findsOneWidget,
       );
@@ -552,8 +554,8 @@ void main() {
       // On staging, a Lexe wallet connects read only.
       await showOptions(tester, lexeOpen(lexeReadOnly: true));
       for (final line in [
-        "lexe.bot can see your Lexe wallet and its balance",
-        "It can't charge the wallet, as this is staging",
+        "lexe.bot can see your Lexe wallet and the wallet's balance",
+        "lexe.bot can't charge the wallet on staging",
       ]) {
         expect(find.text(line), findsOneWidget);
       }
@@ -853,7 +855,10 @@ void main() {
       };
       expect(
         asks["Alby Hub"]!.body,
-        startsWith("The plan renews with it, so the plan then ends on "),
+        startsWith(
+          "The plan renews with Alby Hub, so disconnecting ends the "
+          "plan on ",
+        ),
       );
       expect(asks["Coinos"]!.body, "Revoke the connection in your wallet too.");
 
@@ -1035,7 +1040,7 @@ void main() {
         credits,
       ).firstWhere((method) => method.wallet?.id == wallet.id);
       final (:title, :body) = disconnectConfirm(credits, method);
-      expect(body, contains("so the plan then ends "));
+      expect(body, contains("so disconnecting ends the plan "));
 
       await tap(tester, inRow(wallet.name, "Disconnect"));
       expect(find.text(title), findsOneWidget);

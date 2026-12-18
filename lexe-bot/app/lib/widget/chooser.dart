@@ -283,7 +283,9 @@ class ChooserState extends State<Chooser> {
               focusNode: this.flowNode,
               child: WalletConnect(
                 panel: flow,
-                lead: "Connect a Lightning wallet to let lexe.bot charge it.",
+                lead:
+                    "Connect a Lightning wallet to let lexe.bot charge the "
+                    "wallet.",
                 hint: connectHint(credits),
                 onConnect: (how) => places.connectWallet(place, how),
                 onPaste: (uri, wallet) => places.connectWallet(

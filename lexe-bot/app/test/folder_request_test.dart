@@ -24,7 +24,8 @@ import 'fixtures.dart';
 
 const String command = "lexebot folders add ~/'My Docs' --read-only";
 const String keys =
-    "This folder holds keys or logins: whoever reads them can act as you.";
+    "This folder holds keys or logins, so anyone who reads the folder can act "
+    "as you.";
 
 /// The card of a request for `~/My Docs`, to read, in `state`; the intents
 /// it sends.
@@ -80,7 +81,7 @@ void main() {
     tester,
   ) async {
     await pumpCard(tester);
-    expect(find.text("Share ~/My Docs, to read?"), findsOne);
+    expect(find.text("Share ~/My Docs for the agent to read?"), findsOne);
     expect(find.text("The agent says: “To read your notes”"), findsOne);
     expect(find.text("On Ada's Mac, run:"), findsOne);
     expect(find.text(command), findsOne);
@@ -116,7 +117,7 @@ void main() {
 
   testWidgets("answers with its buttons", (tester) async {
     final sent = await pumpCard(tester);
-    await tester.tap(find.text("I've shared it"));
+    await tester.tap(find.text("I've shared the folder"));
     await tester.tap(find.text("Not now"));
     expect(sent, [
       const rs.ApproveIntent(chat: "a", call: "n-call", allow: true),
@@ -130,7 +131,7 @@ void main() {
       state: const AnsweringFolderRequestState(allow: true),
     );
     expect(find.text("Checking"), findsOne);
-    expect(find.text("I've shared it"), findsNothing);
+    expect(find.text("I've shared the folder"), findsNothing);
     for (final (state, said) in const [
       (SharedFolderRequestState(), "Shared ~/My Docs"),
       (NotSharedFolderRequestState(), "Not shared yet"),

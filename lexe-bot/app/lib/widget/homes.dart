@@ -69,11 +69,11 @@ String homeStatus(HomeView home, CreditsView? credits) {
     ConnectingHomeState() => "Connecting",
     UnreachableHomeState() => "Can't reach",
     UnpairedHomeState(pairing: CheckingPairingState()) => "Pairing",
-    UnpairedHomeState() => "Not paired with this device",
+    UnpairedHomeState() => "Not paired",
     OnlineHomeState(:final computer) => switch (computer) {
       ComputerView.absent || ComputerView.ready => "Online",
-      ComputerView.starting => "Starting its computer",
-      ComputerView.failed => "Online, computer failed",
+      ComputerView.starting => "Starting",
+      ComputerView.failed => "Computer failed",
     },
     HaltedHomeState(:final halt) => halt.title,
     FailedHomeState(:final error) => error.message,
@@ -107,11 +107,12 @@ String? computerDeleted(HomeView home) {
   if (home.state case NoComputerHomeState(:final deletedAt, :final next)) {
     final on = date_format.formatDay(deletedAt * 1000);
     final comes = switch (next) {
-      NextComputer.withPlan => "A new one comes with the plan.",
-      NextComputer.whenUsed => "A new one starts when you next use it.",
+      NextComputer.withPlan => "A new computer comes with the plan.",
+      NextComputer.whenUsed =>
+        "A new computer starts when you next use ${home.name}.",
     };
-    return "This home's computer was deleted on $on. $comes Your chats are "
-        "kept; its files are not.";
+    return "${home.name}'s computer was deleted on $on. $comes Your chats "
+        "are kept, but the deleted computer's files are not.";
   }
   return null;
 }
@@ -121,7 +122,8 @@ String? newComputer(HomeView home) {
   final before = home.filesGoneBefore;
   if (before == null) return null;
   final on = date_format.formatDay(before * 1000);
-  return "This is a new computer. Files from before $on are gone.";
+  return "${home.name} has a new computer, so files from before $on are "
+      "gone.";
 }
 
 /// While the client can't reach `home`: why, in the core's words, and that
@@ -615,7 +617,7 @@ Future<void> restartToUpdate(
     final confirmed = await confirmForGood(
       context,
       title: "Restart to update?",
-      body: "A chat is running on this computer. Restarting stops it.",
+      body: "A chat is running on this computer. Restarting stops the chat.",
       action: "Restart",
     );
     if (!confirmed) return;
@@ -793,7 +795,7 @@ class _PairDialogState extends State<_PairDialog> {
           _ => null,
         };
         return AlertDialog(
-          title: Text("Pair with ${home?.name ?? "this machine"}"),
+          title: Text("Pair with ${home?.name ?? "this computer"}"),
           content: SizedBox(
             width: 380,
             child: Column(
@@ -801,7 +803,7 @@ class _PairDialogState extends State<_PairDialog> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Text(
-                  "On the machine, run lexebot pair and enter the 8-digit "
+                  "On the computer, run lexebot pair and enter the 8-digit "
                   "code it shows. The code works for 5 minutes.",
                   style: Fonts.fontUI.copyWith(
                     color: p.fgSecondary,

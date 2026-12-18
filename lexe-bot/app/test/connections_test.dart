@@ -229,8 +229,8 @@ void main() {
 
   test("a why gets a full stop, unless it ends in one", () {
     expect(
-      sentence("This home's connections don't open"),
-      "This home's connections don't open.",
+      sentence("Cloud couldn't open your connected accounts"),
+      "Cloud couldn't open your connected accounts.",
     );
     for (final said in ["Connect it again.", "Not again!", "Connect it?"]) {
       expect(sentence(said), said);
@@ -322,7 +322,7 @@ void main() {
       expect(
         find.text(
           "The agent can read your mail and write drafts, and always asks "
-          "before it sends one.",
+          "before it sends any mail.",
         ),
         findsOneWidget,
       );
@@ -359,7 +359,7 @@ void main() {
       await show(tester, grant: Grant.calendar);
       expect(find.text("Connect your calendar"), findsOneWidget);
       expect(
-        find.text("The agent can read your calendar and change its events."),
+        find.text("The agent can read and change the events in your calendar."),
         findsOneWidget,
       );
     });
@@ -382,8 +382,8 @@ void main() {
       expect(find.text("Connect your files"), findsOneWidget);
       expect(
         find.text(
-          "The agent can find and read your files, and add new ones. It "
-          "never changes or deletes one.",
+          "The agent can find and read your files, and add new files, but "
+          "never changes or deletes a file.",
         ),
         findsOneWidget,
       );
@@ -490,11 +490,14 @@ void main() {
         tester,
         connect: const HomeConnectView(
           can: UnavailableConnectableView(
-            why: "This home's connections don't open",
+            why: "Cloud couldn't open your connected accounts",
           ),
         ),
       );
-      expect(find.text("This home's connections don't open."), findsOneWidget);
+      expect(
+        find.text("Cloud couldn't open your connected accounts."),
+        findsOneWidget,
+      );
       expect(find.textContaining("Continue with"), findsNothing);
       expect(find.text("Not now"), findsOneWidget);
     });
@@ -503,7 +506,7 @@ void main() {
       tester,
     ) async {
       await show(tester, connect: flowIn(const StartingConnectState()));
-      expect(find.text("Opening the sign-in"), findsOneWidget);
+      expect(find.text("Opening the sign-in…"), findsOneWidget);
       expect(find.byType(OutlinedButton), findsNothing);
       expect(find.byType(FilledButton), findsNothing);
 
@@ -512,7 +515,7 @@ void main() {
         expiresAt: 0,
       );
       final t = await show(tester, connect: flowIn(open));
-      expect(find.text("Finish signing in at Google"), findsOneWidget);
+      expect(find.text("Finish signing in at Google."), findsOneWidget);
       expect(find.text("Not now"), findsNothing);
       await tap(tester, "Open the sign-in");
       expect(launcher.opened.length, 1);
@@ -524,7 +527,13 @@ void main() {
       tester,
     ) async {
       await show(tester, connect: flowIn(const ExpiredConnectState()));
-      expect(find.text("The sign-in expired"), findsOneWidget);
+      expect(
+        find.text(
+          "The sign-in at Google took too long. Choose Google "
+          "again to start over.",
+        ),
+        findsOneWidget,
+      );
       expect(find.text("Continue with Google"), findsOneWidget);
 
       const error = ErrorView(
@@ -604,7 +613,7 @@ void main() {
 
       await tester.tap(find.text("Agree and continue"));
       await waitFor(tester, () => flowIs<OpenConnectState>(store));
-      expect(find.text("Finish signing in at Google"), findsOneWidget);
+      expect(find.text("Finish signing in at Google."), findsOneWidget);
       expect(launcher.opened.length, 1);
     });
 
@@ -698,14 +707,17 @@ void main() {
     testWidgets("connection_flow_open: the open flow", (tester) async {
       final store = await startOn(tester, "connection_flow_open");
       await showOffer(tester, store);
-      expect(find.text("Finish signing in at Google"), findsOneWidget);
+      expect(find.text("Finish signing in at Google."), findsOneWidget);
       expect(find.text("Open the sign-in"), findsOneWidget);
     });
 
     testWidgets("connections_unavailable: why, and Not now", (tester) async {
       final store = await startOn(tester, "connections_unavailable");
       await showOffer(tester, store);
-      expect(find.text("This home's connections don't open."), findsOneWidget);
+      expect(
+        find.text("Cloud couldn't open your connected accounts."),
+        findsOneWidget,
+      );
       expect(find.textContaining("Continue with"), findsNothing);
       expect(find.text("Not now"), findsOneWidget);
     });
@@ -735,7 +747,13 @@ void main() {
       await tester.pump();
       await tester.tap(find.text("Agree and continue"));
       await waitFor(tester, () => flowIs<ExpiredConnectState>(store));
-      expect(find.text("The sign-in expired"), findsOneWidget);
+      expect(
+        find.text(
+          "The sign-in at Google took too long. Choose Google "
+          "again to start over.",
+        ),
+        findsOneWidget,
+      );
       expect(find.text("Continue with Google"), findsOneWidget);
     });
   });
@@ -822,15 +840,15 @@ void main() {
       expect(find.text("Disconnect user@example.com?"), findsOneWidget);
       expect(
         find.text(
-          "lexe.bot's access to user@example.com is taken away at Google, "
-          "and chats that used it can't any more.",
+          "lexe.bot loses access to user@example.com at Google. Chats and "
+          "routines can't use the account until you connect the account again.",
         ),
         findsOneWidget,
       );
       expect(
         find.text(
           "Google ends access for the whole account, so Work laptop loses "
-          "it too.",
+          "access too.",
         ),
         findsOneWidget,
       );
@@ -854,13 +872,16 @@ void main() {
       await tap(tester, "Disconnect");
       expect(
         find.text(
-          "lexe.bot forgets its access to user@example.com, and chats that "
-          "used it can't any more.",
+          "lexe.bot loses access to user@example.com. Chats and routines can't "
+          "use the account until you connect the account again.",
         ),
         findsOneWidget,
       );
       expect(
-        find.text("Microsoft lists lexe.bot until you remove it there."),
+        find.text(
+          "Microsoft lists lexe.bot until you remove lexe.bot at "
+          "Microsoft.",
+        ),
         findsOneWidget,
       );
     });
@@ -874,14 +895,19 @@ void main() {
         address: "user@outlook.com",
         grants: const [Grant.mail, Grant.calendar],
         state: const BrokenConnectionState(
-          why: "Microsoft refused the grant: connect the account again",
+          why:
+              "Microsoft no longer accepts lexe.bot's access to this account, "
+              "so connect the account again",
         ),
         alsoOn: const [],
       );
       final sent = await show(tester, cloud(ready, connections: [broken]));
       expect(find.text("Microsoft · Mail and calendar"), findsOneWidget);
       expect(
-        find.text("Microsoft refused the grant: connect the account again."),
+        find.text(
+          "Microsoft no longer accepts lexe.bot's access to this account, so "
+          "connect the account again.",
+        ),
         findsOneWidget,
       );
       expect(find.text("Disconnect"), findsOneWidget);
@@ -915,7 +941,9 @@ void main() {
       tester,
     ) async {
       final broken = mail(
-        const BrokenConnectionState(why: "Microsoft refused the grant"),
+        const BrokenConnectionState(
+          why: "Microsoft no longer accepts lexe.bot's access to this account",
+        ),
         provider: microsoft,
       );
       Future<void> showWith(HomeConnectView connect) =>
@@ -939,7 +967,7 @@ void main() {
       await showWith(
         const HomeConnectView(
           can: UnavailableConnectableView(
-            why: "This home's connections don't open",
+            why: "Cloud couldn't open your connected accounts",
           ),
         ),
       );
@@ -999,18 +1027,24 @@ void main() {
         revokeAt: live,
       );
       expect(
-        find.text("Disconnected here. Microsoft may still list lexe.bot:"),
+        find.text(
+          "lexe.bot no longer has access, but Microsoft may still list "
+          "lexe.bot:",
+        ),
         findsOneWidget,
       );
-      await tap(tester, "Remove it at Microsoft");
+      await tap(tester, "Remove lexe.bot at Microsoft");
       expect(launcher.opened, [live]);
 
       await showIn(const DisconnectedConnectionState(revoked: false));
       expect(
-        find.text("Disconnected here. Microsoft may still list lexe.bot."),
+        find.text(
+          "lexe.bot no longer has access, but Microsoft may still list "
+          "lexe.bot.",
+        ),
         findsOneWidget,
       );
-      expect(find.textContaining("Remove it at"), findsNothing);
+      expect(find.textContaining("Remove lexe.bot at"), findsNothing);
 
       await showIn(const UnknownConnectionState());
       expect(
@@ -1184,7 +1218,7 @@ void main() {
       tester,
     ) async {
       // While the core doesn't know, nothing.
-      const nothing = "This home can't connect mail, calendar or files.";
+      const nothing = "Cloud can't connect mail, calendar or files.";
       for (final machine in [false, true]) {
         await show(tester, cloud(const HomeConnectView(), machine: machine));
         expect(find.text(nothing), findsNothing);
@@ -1208,14 +1242,12 @@ void main() {
       // Unavailable: its why, and no steps.
       const unavailable = HomeConnectView(
         can: UnavailableConnectableView(
-          why: "Only lexe.bot's cloud home connects mail and calendar for now",
+          why: "Only Cloud connects mail and calendar for now",
         ),
       );
       await show(tester, cloud(unavailable, machine: true));
       expect(
-        find.text(
-          "Only lexe.bot's cloud home connects mail and calendar for now.",
-        ),
+        find.text("Only Cloud connects mail and calendar for now."),
         findsOneWidget,
       );
       expect(find.text(nothing), findsNothing);
@@ -1228,11 +1260,17 @@ void main() {
         expiresAt: 0,
       );
       await show(tester, cloud(flowIn(open)));
-      expect(find.text("Finish signing in at Google"), findsOneWidget);
+      expect(find.text("Finish signing in at Google."), findsOneWidget);
       expect(find.text(newAccount), findsNothing);
 
       await show(tester, cloud(flowIn(const ExpiredConnectState())));
-      expect(find.text("The sign-in expired"), findsOneWidget);
+      expect(
+        find.text(
+          "The sign-in at Google took too long. Choose Google "
+          "again to start over.",
+        ),
+        findsOneWidget,
+      );
       expect(connectAt(google), findsOneWidget);
     });
   });
@@ -1311,7 +1349,10 @@ void main() {
       expect(find.text("user@example.com"), findsOneWidget);
       expect(find.text("Google · Mail and calendar"), findsOneWidget);
       expect(
-        find.text("Google refused the grant: connect the account again."),
+        find.text(
+          "Google no longer accepts lexe.bot's access to this account, so "
+          "connect the account again.",
+        ),
         findsOneWidget,
       );
       expect(find.text("Connect again"), findsOneWidget);
@@ -1340,7 +1381,10 @@ void main() {
       );
       expect(connection(store)!.id, id);
       expect(
-        find.text("Google refused the grant: connect the account again."),
+        find.text(
+          "Google no longer accepts lexe.bot's access to this account, so "
+          "connect the account again.",
+        ),
         findsNothing,
       );
       expect(find.text("Connect again"), findsNothing);
@@ -1351,14 +1395,17 @@ void main() {
     testWidgets("connection_flow_open: the open flow", (tester) async {
       final store = await startOn(tester, "connection_flow_open");
       await show(tester, store);
-      expect(find.text("Finish signing in at Google"), findsOneWidget);
+      expect(find.text("Finish signing in at Google."), findsOneWidget);
       expect(launcher.opened.isEmpty, isTrue);
     });
 
     testWidgets("connections_unavailable: why, and no steps", (tester) async {
       final store = await startOn(tester, "connections_unavailable");
       await show(tester, store);
-      expect(find.text("This home's connections don't open."), findsOneWidget);
+      expect(
+        find.text("Cloud couldn't open your connected accounts."),
+        findsOneWidget,
+      );
       expect(find.text(newAccount), findsNothing);
     });
 
@@ -1370,7 +1417,11 @@ void main() {
           "connection_fails",
           "You said no at Google, so nothing was connected.",
         ),
-        ("connection_expires", "The sign-in expired"),
+        (
+          "connection_expires",
+          "The sign-in at Google took too long. Choose "
+              "Google again to start over.",
+        ),
       ]) {
         final store = await startOn(tester, scenario);
         await show(tester, store);

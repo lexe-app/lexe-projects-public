@@ -493,8 +493,8 @@ class _Terms extends StatelessWidget {
     (
       "Reads",
       "(input)",
-      "Text the model sees for the first time: your message, a file, a web "
-          "page.",
+      "Reads is text that the model sees for the first time, such as your "
+          "message, a file or a web page.",
     ),
     // Tinfoil keeps a chat cached for no fixed time: one not used again
     // typically goes within minutes, and at the tail within hours.
@@ -502,12 +502,18 @@ class _Terms extends StatelessWidget {
     (
       "Recent",
       "(cached input)",
-      "Recent chat history. A model doesn't have a memory, so the whole "
-          "chat is sent again each time it replies or uses a tool. After a "
-          "break of a few minutes to a few hours, it no longer counts as "
-          "Recent, and the next reply pays the Reads price for it once.",
+      "Recent is chat history that the model sees again. A model doesn't "
+          "have a memory, so the whole chat is sent again each time the "
+          "model replies or uses a tool. After a break of a few minutes to a "
+          "few hours, the chat no longer counts as Recent, so you pay the "
+          "Reads price for the chat once, at the next reply.",
     ),
-    ("Writes", "(output)", "The reply, and the model's thinking before it."),
+    (
+      "Writes",
+      "(output)",
+      "Writes is the model's reply, and the model's thinking before the "
+          "reply.",
+    ),
   ];
 
   @override

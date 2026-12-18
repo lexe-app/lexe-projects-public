@@ -217,11 +217,12 @@ String liveWaitWords(HomeView? home, CreditsView? credits) {
   return switch (home?.state) {
     AsleepHomeState() when wakeRefused(home!, credits) =>
       "$name is asleep. ${credits?.whyOutMessage ?? ""}".trim(),
-    AsleepHomeState() ||
-    WakingHomeState() => "$name is waking. Its browser shows once it's up.",
+    AsleepHomeState() || WakingHomeState() =>
+      "$name is waking. The browser shows once $name is awake.",
     ConnectingHomeState() => "Connecting to $name…",
     UnreachableHomeState() => unreachableWords(home)!,
-    OfflineHomeState() => "$name is offline. Its browser shows once it's back.",
+    OfflineHomeState() =>
+      "$name is offline. The browser shows once $name is back.",
     _ => "Opening the browser…",
   };
 }

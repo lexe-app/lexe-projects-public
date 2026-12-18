@@ -42,7 +42,8 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
 import 'package:flutter/material.dart';
 import 'package:flutter/semantics.dart' show FocusSemanticEvent;
 import 'package:lexe_bot/appearance.dart' show Appearance;
-import 'package:lexe_bot/connections.dart' show showsConnections;
+import 'package:lexe_bot/connections.dart'
+    show listed, sentence, showsConnections;
 import 'package:lexe_bot/date_format.dart' as date_format;
 import 'package:lexe_bot/models.dart' show hasPrices, modelChoices;
 import 'package:lexe_bot/route/add_computer.dart' show openAddComputer;
@@ -197,7 +198,7 @@ class _SettingsPageState extends State<SettingsPage> {
             lazy: false,
             body: [
               const _Heading("Sign-in", LxIcons.login),
-              const _PartHeading("Account ID", LxIcons.account),
+              const _PartHeading("Account number", LxIcons.account),
               ListTile(
                 title: const Text("Account number"),
                 subtitle: AccountNumber(account.number),
@@ -251,9 +252,10 @@ class _SettingsPageState extends State<SettingsPage> {
                   Space.s200,
                 ),
                 child: Text(
-                  "New chats run on the home that is checked. A machine home "
-                  "is the agent on your own computer: pair this device with "
-                  "it to use it.",
+                  "A home is where the agent runs: Cloud, or your own "
+                  "computer with lexebot. New chats go to the home you "
+                  "choose. To use your computer from this device, pair this "
+                  "device with the computer.",
                   style: Fonts.fontUI.copyWith(
                     color: p.fgSecondary,
                     fontSize: Fonts.size200,
@@ -368,7 +370,10 @@ class _SettingsPageState extends State<SettingsPage> {
               ListTile(
                 leading: const Icon(LxIcons.lock),
                 title: const Text("Lock"),
-                subtitle: const Text("Forget the keys until you unlock"),
+                subtitle: const Text(
+                  "Keeps the account on this device, locked until you enter "
+                  "your password",
+                ),
                 onTap: () {
                   Navigator.of(context).pop();
                   store.dispatch(const rs.LockIntent());
@@ -377,7 +382,7 @@ class _SettingsPageState extends State<SettingsPage> {
               ListTile(
                 leading: Icon(LxIcons.logout, color: p.error),
                 title: Text("Sign out", style: TextStyle(color: p.error)),
-                subtitle: const Text("Forget the account on this device"),
+                subtitle: const Text("Removes the account from this device"),
                 onTap: () => confirmSignOut(context, store),
               ),
               // Apple requires deleting the account to be findable in the
@@ -610,8 +615,8 @@ enum _Taken { yes, maybe }
 class _RecoveryCodeSettingState extends State<RecoveryCodeSetting> {
   static const String replacedNote = "New recovery code saved";
   static const String maybeNote =
-      "lexe.bot may have taken your new recovery code. Keep it, or make "
-      "another to be sure.";
+      "lexe.bot may have saved your new recovery code. Keep the new code, or "
+      "make another code to be sure.";
 
   /// Whether lexe.bot took a new code since this row last opened the
   /// replacement: maybe, once it was left after a send went unanswered.
@@ -638,7 +643,7 @@ class _RecoveryCodeSettingState extends State<RecoveryCodeSetting> {
     final warning = this.taken == _Taken.maybe
         ? maybeNote
         : first
-        ? "Your old recovery code no longer works. Make a new one."
+        ? "Your old recovery code no longer works. Make a new code."
         : null;
     final secondary = Fonts.fontUI.copyWith(
       color: p.fgSecondary,
@@ -662,7 +667,7 @@ class _RecoveryCodeSettingState extends State<RecoveryCodeSetting> {
           else
             Text(
               "If you lost your recovery code, or someone else may have seen "
-              "it, replace it. The old one then stops working.",
+              "the code, replace the code. The old code then stops working.",
               style: secondary,
             ),
           const SizedBox(height: Space.s300),
@@ -752,8 +757,9 @@ class _FileCacheSetting extends StatelessWidget {
         Padding(
           padding: const EdgeInsets.fromLTRB(Space.s400, 0, Space.s400, 0),
           child: Text(
-            "Files you open on your cloud computer stay on this device, so "
-            "they open while it sleeps. Those opened longest ago go first.",
+            "Files you open on Cloud stay on this device, so that they open "
+            "while Cloud sleeps. When the copies run out of room, the files "
+            "opened longest ago are removed first.",
             style: Fonts.fontUI.copyWith(
               color: p.fgSecondary,
               fontSize: Fonts.size200,
@@ -938,8 +944,8 @@ class _EmailSettingState extends State<EmailSetting> {
           Padding(
             padding: inset.copyWith(bottom: Space.s200),
             child: Text(
-              "Mail to this address isn't getting through. Change it, or "
-              "notices and a reset link won't reach you.",
+              "Mail to this address isn't getting through. Change the "
+              "address, or notices and a reset link won't reach you.",
               style: secondary.copyWith(color: p.warning),
             ),
           ),
@@ -947,8 +953,8 @@ class _EmailSettingState extends State<EmailSetting> {
           Padding(
             padding: inset,
             child: Text(
-              "You sign in with it. Each sign-in with it takes a code from "
-              "your inbox.",
+              "You sign in with this email. Each sign-in with the email "
+              "takes a code from your inbox.",
               style: secondary,
             ),
           ),
@@ -1015,7 +1021,7 @@ class _EmailSettingState extends State<EmailSetting> {
         const SizedBox(height: Space.s300),
         if (sent != null) ...[
           Text(
-            "Enter the code we sent to ${sent.email}. It works for 10 "
+            "Enter the code we sent to ${sent.email}. The code works for 10 "
             "minutes.",
             style: Fonts.fontUI.copyWith(
               color: LxPalette.of(this.context).foreground,
@@ -1105,7 +1111,13 @@ class _EmailSettingState extends State<EmailSetting> {
                   ),
                   child: busy
                       ? const Spinner(size: 16)
-                      : Text(codeStep ? "Confirm" : "Send code"),
+                      : Text(
+                          !codeStep
+                              ? "Send code"
+                              : this.widget.account.email == null
+                              ? "Add email"
+                              : "Change email",
+                        ),
                 );
               },
             ),
@@ -1220,7 +1232,8 @@ class _RemoveEmailDialogState extends State<_RemoveEmailDialog> {
                 children: [
                   Text(
                     "You'll sign in with your account number, $number, and "
-                    "your password. Make sure you have it saved.",
+                    "your password. Make sure you have the account number "
+                    "saved.",
                     style: Fonts.fontUI.copyWith(
                       color: p.fgSecondary,
                       height: 1.4,
@@ -1517,9 +1530,9 @@ class _AgentSettings extends StatelessWidget {
             SwitchListTile.adaptive(
               title: const Text("Remember across chats"),
               subtitle: Text(
-                "When this is off, new chats start without the memory and "
-                "your agent adds nothing to it. What is kept stays until you "
-                "clear it.",
+                "When this setting is off, new chats start without the "
+                "memory, and your agent adds nothing to the memory. The "
+                "memory stays until you clear it.",
                 style: TextStyle(color: p.fgSecondary),
               ),
               value: settings.memory,
@@ -1555,8 +1568,8 @@ List<String> depositLines(
   return [
     ?current,
     for (final copy in settings.earlierDeposits)
-      "An earlier copy stays with lexe.cloud until ${date(copy.expiresAt)}. "
-          "It can't be withdrawn.",
+      "An earlier copy of Cloud's key stays with lexe.cloud until "
+          "${date(copy.expiresAt)}. That copy can't be withdrawn.",
   ];
 }
 
@@ -1587,19 +1600,20 @@ String? _depositLine(
 ) => switch (deposit) {
   NoCloudHomeDepositView() || CheckingDepositView() => null,
   KeptDepositView(:final expiresAt) =>
-    "lexe.cloud holds your cloud home's key until ${date(expiresAt)}, and "
-        "can start it for a routine while your devices are away.",
-  WorkingDepositView() => "Leaving your cloud home's key with lexe.cloud…",
+    "lexe.cloud holds Cloud's key until ${date(expiresAt)}, and can start "
+        "Cloud for a routine while your devices are off.",
+  WorkingDepositView() => "Giving Cloud's key to lexe.cloud…",
   NotKeptDepositView(:final reason) => switch (reason) {
     NeverOpenedNotKeptReason() =>
-      "Routines can't start your cloud home yet. It needs to wake once from "
-          "this device: send it a message"
+      "Routines can't start Cloud until Cloud wakes once from this device. "
+          "To wake Cloud, send Cloud a message"
           "${wake == null ? "" : ", or press $wake"}.",
     FailedNotKeptReason(:final error) =>
-      "Couldn't leave the key with lexe.cloud: ${error.message}",
+      "Couldn't give Cloud's key to lexe.cloud. Reason: ${error.message}",
     WaitingNotKeptReason() =>
-      "The key is left with lexe.cloud the next time this device connects "
-          "to your cloud home.",
+      "So that routines can start Cloud while your devices are off, this "
+          "device gives Cloud's key to lexe.cloud, the service that runs "
+          "Cloud, the next time this device reaches Cloud.",
   },
 };
 
@@ -1612,35 +1626,27 @@ String? homeNote(HomeView home) =>
 /// agent's programs there; off, the tools that run programs ask every time,
 /// whatever the mode. None for the cloud home, or a machine home that hasn't
 /// said or says what this version doesn't know.
-String? sandboxLine(HomeView home) => switch (home.sandbox) {
-  InForceSandboxView() => "Programs the agent runs here are sandboxed.",
-  OffSandboxView(:final why, :final asks) when asks.isEmpty =>
-    "No sandbox here (${_bare(why)}).",
-  OffSandboxView(:final why, :final asks) =>
-    "No sandbox here (${_bare(why)}), so ${_listed(asks)} ${_ask(asks)} "
-        "every time.",
-  _ => null,
-};
+String? sandboxLine(HomeView home) {
+  final runs = "On ${home.name}, the agent runs programs";
+  return switch (home.sandbox) {
+    InForceSandboxView() => "$runs in a sandbox.",
+    OffSandboxView(:final why, :final asks) when asks.isEmpty =>
+      "$runs without a sandbox. Reason: ${sentence(why.trim())}",
+    OffSandboxView(:final why, :final asks) =>
+      "$runs without a sandbox, so it asks before each use of "
+          "${listed(asks)}. Reason: ${sentence(why.trim())}",
+    _ => null,
+  };
+}
 
 /// Under "Go ahead without asking", while it is chosen: a line for each
 /// machine home whose sandbox is off, where its tools still ask.
 List<String> stillAsking(List<HomeView> homes) => [
   for (final home in homes)
     if (home.sandbox case OffSandboxView(:final asks) when asks.isNotEmpty)
-      "On ${home.name}, ${_listed(asks)} still ${_ask(asks)}: it has no "
-          "sandbox.",
+      "On ${home.name}, the agent runs programs without a sandbox, so it "
+          "still asks before each use of ${listed(asks)}.",
 ];
-
-/// Tools as a person lists them: `shell`, `shell and search`, `a, b and c`.
-String _listed(List<String> tools) => tools.length < 2
-    ? tools.join()
-    : "${tools.take(tools.length - 1).join(", ")} and ${tools.last}";
-
-/// The verb for `tools`, one or more.
-String _ask(List<String> tools) => tools.length == 1 ? "asks" : "ask";
-
-/// `why` as it comes, trimmed, without a full stop of its own to end it.
-String _bare(String why) => why.trim().replaceFirst(RegExp(r"\.$"), "");
 
 /// Changes the password: "Change password" opens a form for the current
 /// one, a new one with the core's verdict, typed again, and how the change
@@ -1750,9 +1756,9 @@ class _ChangePasswordFormState extends State<ChangePasswordForm> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Text(
-            "Your password encrypts your account. Your recovery code stays "
-            "the same when you change it. Changing your password signs out "
-            "your other devices. Your agent keeps running.",
+            "Your password encrypts your account. Changing your password "
+            "signs out your other devices, but your recovery code stays the "
+            "same and your agent keeps running.",
             style: Fonts.fontUI.copyWith(
               color: p.fgSecondary,
               fontSize: Fonts.size200,

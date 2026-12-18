@@ -65,7 +65,7 @@ const codeSignIn = AwaitingCodeSessionView(
 
 /// The line that names where `codeSignUp`'s code went.
 const signUpSentTo =
-    "Enter the code we sent to new@example.com. It works for 10 minutes.";
+    "Enter the code we sent to new@example.com. The code works for 10 minutes.";
 const keptNote = "Mail to this address is kept here, not sent.";
 const dev = RemoteServer("http://127.0.0.1:3300");
 const staging = RemoteServer("https://staging.lexe.bot", staging: true);
@@ -167,21 +167,25 @@ void main() {
       expect(find.text("Create your account"), findsOneWidget);
       expect(
         find.text(
-          "Your password encrypts everything, so choose a strong one. "
-          "Nobody at lexe.bot can read it, or recover what it encrypts.",
+          "Your password encrypts everything, so choose a strong password. "
+          "Nobody at lexe.bot can read your password or recover what the "
+          "password encrypts.",
         ),
         findsOneWidget,
       );
       expect(
-        find.text("You sign in with it, and get your receipts there."),
+        find.text(
+          "You sign in with this address, and get your receipts there.",
+        ),
         findsOneWidget,
       );
       // What a reset by email keeps waits behind its question.
       const reset =
-          "Your recovery code, which you get next, lets you set a new one. "
-          "If you lose both, a link mailed to this address can reset your "
-          "account: you keep the number, plan and credits, and lose the "
-          "chats and files. Anyone who can read that mailbox can do the same.";
+          "Your recovery code, which you get next, lets you set a new "
+          "password. If you lose the password and the code, a link mailed to "
+          "this address can reset your account. You then keep the account "
+          "number, plan and credits, but lose the chats and files. Anyone who "
+          "can read that mailbox can reset your account too.";
       expect(find.text(reset), findsNothing);
       await tester.tap(find.text("What if I lose my password?"));
       await tester.pumpAndSettle();
@@ -196,8 +200,9 @@ void main() {
       expect(field("Email"), findsNothing);
       expect(
         find.text(
-          "No email or phone number needed. You'll sign in with an account "
-          "number we give you, and your password, which encrypts everything.",
+          "You don't need an email or phone number. You'll sign in with an "
+          "account number we give you, and your password, which encrypts "
+          "everything.",
         ),
         findsOneWidget,
       );
@@ -300,7 +305,7 @@ void main() {
           signUpUnfinished: false,
           error: ErrorView(
             kind: ErrorKind.email,
-            message: "That email signs in to another account",
+            message: "Another account already uses that email",
           ),
         ),
       );
@@ -309,7 +314,7 @@ void main() {
       expect(textOf(tester, "Password"), strong);
       expect(
         errorOf(tester, "Email"),
-        "That email signs in to another account",
+        "Another account already uses that email",
       );
     });
 
@@ -335,8 +340,8 @@ void main() {
     });
 
     const stagingHint =
-        "Staging only: this keeps people outside Lexe from making free "
-        "accounts. Get yours at staging.lexe.bot.";
+        "Staging only: the invite code keeps people outside Lexe from making "
+        "free accounts. Get your code at staging.lexe.bot.";
 
     testWidgets("asks staging's invite, and says why", (tester) async {
       await openSignUp(tester, server: staging);
@@ -404,8 +409,8 @@ void main() {
       final t = await pumpSession(tester, codeSignIn);
       expect(
         find.text(
-          "Enter the sign-in code we sent to user@example.com. It works for "
-          "10 minutes.",
+          "Enter the sign-in code we sent to user@example.com. The code works "
+          "for 10 minutes.",
         ),
         findsOneWidget,
       );
@@ -579,8 +584,8 @@ void main() {
         server: dev,
       );
       const sentTo =
-          "Enter the sign-in code we sent to user@example.com. It works for 10 "
-          "minutes.";
+          "Enter the sign-in code we sent to user@example.com. The code works "
+          "for 10 minutes.";
       expect(find.text(sentTo), findsOneWidget);
       expect(find.text(keptNote), findsNothing);
     });
@@ -599,7 +604,8 @@ void main() {
       tester,
     ) async {
       const notice =
-          "This account was reset on Nov 20. Sign in with its new password.";
+          "This account was reset on Nov 20. Sign in with the account's new "
+          "password.";
       await pumpSession(
         tester,
         const SignedOutSessionView(
@@ -712,7 +718,9 @@ void main() {
   });
 
   group("resetting by email", () {
-    const mailed = "If an account has this address, we've mailed it a link.";
+    const mailed =
+        "If an account has this address, we've mailed a link to the "
+        "address.";
     const browser =
         "Open the link in a browser to reset the account, then sign in here "
         "with the new password.";
@@ -802,7 +810,9 @@ void main() {
   group("the waiting list", () {
     const inviteOnly = "lexe.bot is invite-only for now.";
     const mailed = "Check your mail to confirm your place.";
-    const browser = "The link in it works for an hour, and opens in a browser.";
+    const browser =
+        "The link in the mail works for an hour, and opens in a "
+        "browser.";
     final join = find.widgetWithText(FilledButton, "Join");
 
     /// The join page, from a landing where signing up needs an invite.
@@ -940,9 +950,9 @@ void main() {
       final copied = await pumpPage(tester, "new@example.com");
       expect(
         find.text(
-          "If you forget your password, this code is the only way back to "
-          "your chats and files. Without it, an account with an email can "
-          "only be reset to empty. You won't see it again.",
+          "If you forget your password, this code is the only way back to your "
+          "chats and files. Without the code, an account with an email can "
+          "only be reset to empty. You won't see the code again.",
         ),
         findsOneWidget,
       );
@@ -966,14 +976,12 @@ void main() {
       await tester.tap(find.text("Copy both"));
       await tester.pump();
       expect(copied, [
-        "Account number: 1234567894\n"
-            "Recovery code:  $code\n"
-            "\n"
-            "You sign in with your account number and your password. The "
-            "recovery code lets you back in if you forget your password. "
-            "Anyone who has it can read your chats. Keep both somewhere "
-            "safe, such as a password manager. If you lose the code, or "
-            "someone else may have seen it, make a new one in Settings.\n",
+        "Account number: 1234567894\nRecovery code:  $code\n\nYou sign in with "
+            "your account number and your password. The recovery code lets you "
+            "back in if you forget your password. Anyone who has the code can "
+            "read your chats. Keep the number and the code somewhere safe, "
+            "such as a password manager. If you lose the code, or someone else "
+            "may have seen the code, make a new code in Settings.\n",
       ]);
     });
 
@@ -1087,7 +1095,10 @@ void main() {
         await tester.tap(find.byType(FilledButton));
         await untilShown(
           tester,
-          find.text("If an account has this address, we've mailed it a link."),
+          find.text(
+            "If an account has this address, we've mailed a link to "
+            "the address.",
+          ),
         );
         expect(errorOf(tester, "Email"), isNull);
       }
@@ -1122,7 +1133,7 @@ void main() {
       expect(textOf(tester, "Email"), "new@example.com");
       expect(
         errorOf(tester, "Email"),
-        "That email signs in to another account",
+        "Another account already uses that email",
       );
     });
   });

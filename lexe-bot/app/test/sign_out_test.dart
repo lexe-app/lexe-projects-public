@@ -140,8 +140,8 @@ void main() {
     final until = date_format.formatDay(expiresAt * 1000);
     expect(
       find.text(
-        "$withoutEmail Your routines keep running: lexe.cloud holds your "
-        "cloud home's key until $until. To stop them, turn your routines off "
+        "$withoutEmail lexe.cloud holds Cloud's key until $until, so your "
+        "routines keep running. To stop your routines, turn the routines off "
         "first.",
       ),
       findsOneWidget,

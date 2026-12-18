@@ -423,9 +423,9 @@ void main() {
   group("the credit page's first lines, by the account's state", () {
     final resets = secs(DateTime(2026, 11, 16, 9));
     const usedUp =
-        "This week's subscription credits are used up. Buy extra credits to go "
-        "on now, or wait for them to reset.";
-    const noPlan = "lexe.bot needs its plan to run. Start it to go on.";
+        "This week's credits are used up. Buy extra credits to go on now, or "
+        "wait for the weekly credits to reset.";
+    const noPlan = "lexe.bot needs a plan to run. Start the plan to go on.";
 
     /// The account's credit, with the core's sentence `why` while out of it.
     CreditsView said({
@@ -460,11 +460,14 @@ void main() {
         state: "a fresh week",
         why: null,
         spendable: "5,000 credits",
-        from: "5,000 of this week's 5,000 subscription credits, and 0 extra.",
+        from:
+            "5,000 of this week's 5,000 weekly credits are left, and 0 are "
+            "extra credits.",
         allowance: (left: "5,000", usedUp: false, over: null),
         top: [
-          "5,000 credits left",
-          "5,000 of this week's 5,000 subscription credits, and 0 extra.",
+          "You have 5,000 credits",
+          "5,000 of this week's 5,000 weekly credits are left, and 0 are extra "
+              "credits.",
         ],
         line: "5,000 of 5,000 credits left · resets ",
       ),
@@ -472,11 +475,14 @@ void main() {
         state: "a week part used",
         why: null,
         spendable: "3,515 credits",
-        from: "3,515 of this week's 5,000 subscription credits, and 0 extra.",
+        from:
+            "3,515 of this week's 5,000 weekly credits are left, and 0 are "
+            "extra credits.",
         allowance: (left: "3,515", usedUp: false, over: null),
         top: [
-          "3,515 credits left",
-          "3,515 of this week's 5,000 subscription credits, and 0 extra.",
+          "You have 3,515 credits",
+          "3,515 of this week's 5,000 weekly credits are left, and 0 are extra "
+              "credits.",
         ],
         line: "3,515 of 5,000 credits left · resets ",
       ),
@@ -486,7 +492,7 @@ void main() {
         spendable: "under 1 credit",
         from: null,
         allowance: (left: "0", usedUp: true, over: null),
-        top: ["under 1 credit left"],
+        top: ["You have under 1 credit"],
         line: "Used up · resets ",
       ),
       (
@@ -503,15 +509,15 @@ void main() {
         why: null,
         spendable: "7,999 credits",
         from:
-            "None of this week's 5,000 subscription credits, and 10,000 extra, less 2,001 owed.",
+            "None of this week's 5,000 weekly credits are left, and 10,000 are "
+            "extra credits, less the 2,001 you owe.",
         allowance: (left: "0", usedUp: true, over: "2,001 credits"),
         top: [
-          "7,999 credits left",
-          "None of this week's 5,000 subscription credits, and 10,000 extra, less 2,001 owed.",
+          "You have 7,999 credits",
+          "None of this week's 5,000 weekly credits are left, and 10,000 are "
+              "extra credits, less the 2,001 you owe.",
         ],
-        line:
-            "Over by 2,001 credits, paid first from next week's subscription "
-            "credits · ",
+        line: "Over by 2,001 credits, paid first from next week's credits · ",
       ),
       (
         state: "no plan",
@@ -624,7 +630,7 @@ void main() {
       );
       expect(
         lastPlanLine(broken, [gone], now: now),
-        "Your last plan ended on ${kept("Oct 1")}, and its computer was "
+        "Your last plan ended on ${kept("Oct 1")}, and Cloud's computer was "
         "deleted on ${kept("Nov 10")}. Your chats are kept.",
       );
       // Not deleted yet, or under the new chat's page's own words.
@@ -659,8 +665,8 @@ void main() {
         headline: "Your plan ended on ${kept("Nov 4")}",
         why: "You turned off renewal.",
         deleted:
-            "Your computer and its files will be deleted on or after "
-            "${kept("Dec 20")}. This can't be undone. Your chats won't be "
+            "Cloud's computer and files will be deleted on or after "
+            "${kept("Dec 20")}, which can't be undone. Your chats won't be "
             "deleted.",
       ));
     });
@@ -682,7 +688,7 @@ void main() {
       final on = noon(10, 4);
       expect(
         restartHint(comeback, offerView, on, now: now),
-        "This pays for the plan until ${kept("Dec 14")}.",
+        "\$25 pays for the plan until ${kept("Dec 14")}.",
       );
       final two = ComebackView(
         months: 2,
@@ -697,13 +703,13 @@ void main() {
       final free = offerWith(planFreeMonths: 1);
       expect(
         restartHint(comeback, free, on, now: now),
-        "This pays for the plan until ${kept("Dec 14")}. Your first two "
-        "months for the price of one.",
+        "\$25 pays for the plan until ${kept("Dec 14")}. You get your first "
+        "two months for the price of one.",
       );
       // Where the app takes no payment, no months free.
       expect(
         onIos(() => restartHint(comeback, free, on, now: now)),
-        "This pays for the plan until ${kept("Dec 14")}.",
+        "\$25 pays for the plan until ${kept("Dec 14")}.",
       );
     });
   });
@@ -772,16 +778,16 @@ void main() {
     test("says its terms, and a first payment's months free", () {
       expect(
         termsLine(offerView),
-        r"$25 a month, with 5,000 subscription credits each week.",
+        r"The plan is $25 a month, and includes 5,000 weekly credits.",
       );
       expect(
         termsLine(offerWith(planFreeMonths: 1)),
-        r"$25 a month, with 5,000 subscription credits each week. Your first "
-        "two months for the price of one.",
+        r"The plan is $25 a month, and includes 5,000 weekly credits. You get "
+        "your first two months for the price of one.",
       );
       expect(
         onIos(() => termsLine(offerWith(planFreeMonths: 1))),
-        r"$25 a month, with 5,000 subscription credits each week.",
+        r"The plan is $25 a month, and includes 5,000 weekly credits.",
       );
     });
   });
@@ -830,7 +836,7 @@ void main() {
         card.heading,
         r"Your $50 payment from Alby Hub didn't go through.",
       );
-      expect(card.said.last, "Tried just now.");
+      expect(card.said.last, "We tried just now.");
     });
 
     test("says nothing while its first payment is under way", () {
@@ -846,8 +852,8 @@ void main() {
       expect(
         card.after,
         "Your agent can't run until the plan is paid. Pay by "
-        "${kept("Dec 26")}, or your computer and its files will be deleted. "
-        "This can't be undone. Your chats won't be deleted.",
+        "${kept("Dec 26")}, or Cloud's computer and files will be deleted, "
+        "which can't be undone. Your chats won't be deleted.",
       );
     });
 
@@ -856,9 +862,9 @@ void main() {
       final card = onIos(() => dueCard(paused, tried: false, now: now))!;
       expect(
         card.after,
-        "Your agent can't run until the plan is paid. If it isn't paid by "
-        "${kept("Dec 26")}, your computer and its files will be deleted. "
-        "This can't be undone. Your chats won't be deleted.",
+        "Your agent can't run until the plan is paid. If the plan isn't paid "
+        "by ${kept("Dec 26")}, Cloud's computer and files will be deleted, "
+        "which can't be undone. Your chats won't be deleted.",
       );
       // What failed, and when it's tried again, are facts there too.
       final failed = dueOf(duePlan(nov14, failure: failure()));
@@ -899,14 +905,15 @@ void main() {
       final due = credits(duePlan(nov14, failure: failure()));
       expect(
         methodHint(due, now: now),
-        "This pays what is due now, and the months after.",
+        "The payment method you pick pays what is due now, and the months "
+        "after.",
       );
     });
 
     test("charges nothing now, and pays at the plan's end", () {
       expect(
         methodHint(credits(activePlan(dec4)), now: now),
-        "Nothing is charged now. The one you pick pays \$25 on "
+        "Nothing is charged now. The payment method you pick pays \$25 on "
         "${kept("Dec 4")}.",
       );
     });
@@ -922,7 +929,9 @@ void main() {
         // The first one picked turns it on.
         expect(
           methodHint(credits(off, planWith: null), now: now),
-          startsWith("Nothing is charged now. The one you pick pays"),
+          startsWith(
+            "Nothing is charged now. The payment method you pick pays",
+          ),
         );
       },
     );
@@ -931,7 +940,7 @@ void main() {
       final free = activePlan(dec4, renews: false, free: true);
       expect(
         methodHint(credits(free), now: now),
-        "Nothing is charged now. The one you pick pays \$25 on "
+        "Nothing is charged now. The payment method you pick pays \$25 on "
         "${kept("Dec 4")}.",
       );
     });
@@ -967,7 +976,7 @@ void main() {
       final off = activePlan(dec4, renews: false, breaksAt: noon(1, 18, 2027));
       expect(
         renewalLine(byAlby(off), now: now),
-        "The plan ends on ${kept("Dec 4")}. Your computer and its files are "
+        "The plan ends on ${kept("Dec 4")}. Cloud's computer and files are "
         "kept until ${kept("Jan 18, 2027")}. Your chats won't be deleted.",
       );
       // An older server doesn't say when the computer goes.
@@ -1015,8 +1024,12 @@ void main() {
         expect(renewalEnds(off, now: now), "Ends on ${kept("Dec 4")}");
         expect(
           renewalLine(off, now: now),
-          "Your computer and its files are kept until "
-          "${kept("Jan 18, 2027")}. Your chats won't be deleted.",
+          "Cloud's computer and files are kept until ${kept("Jan 18, 2027")}. "
+          "Your "
+          "chats "
+          "won't "
+          "be "
+          "deleted.",
         );
         final unsaid = byAlby(activePlan(dec4, renews: false));
         expect(renewalLine(unsaid, now: now), "Your chats won't be deleted.");
@@ -1037,7 +1050,7 @@ void main() {
     final free = activePlan(dec4, free: true, renews: false);
     final comped = creditsView(null, plan: free);
     const ends =
-        "Your free time ends Dec 4. Add a payment method to keep going.";
+        "Your free plan ends Dec 4. Add a payment method to keep the plan.";
 
     /// The account with `plan`, its Alby Hub picked for it, `pays` or not.
     CreditsView picked(PlanView plan, {bool pays = true}) => creditsView(
@@ -1053,7 +1066,7 @@ void main() {
       expect(freeTimeEnding(comped, now: at(12, 3)), ends);
       expect(
         freeTimeEnding(comped, now: at(12, 4)),
-        "Your free time ends today. Add a payment method to keep going.",
+        "Your free plan ends today. Add a payment method to keep the plan.",
       );
       // The plan is over.
       expect(freeTimeEnding(comped, now: at(12, 5)), isNull);
@@ -1066,7 +1079,8 @@ void main() {
       expect(freeTimeEnding(jan3, now: at(12, 26)), isNull);
       expect(
         freeTimeEnding(jan3, now: at(12, 27)),
-        "Your free time ends Jan 3, 2027. Add a payment method to keep going.",
+        "Your free plan ends Jan 3, 2027. Add a payment method to keep the "
+        "plan.",
       );
     });
 
@@ -1099,15 +1113,15 @@ void main() {
       onIos(() {
         expect(
           freeTimeEnding(comped, now: at(12, 3)),
-          "Your free time ends Dec 4.",
+          "Your free plan ends Dec 4.",
         );
         expect(
           freeTimeEnding(comped, now: at(12, 4)),
-          "Your free time ends today.",
+          "Your free plan ends today.",
         );
         expect(
           freeTimeLine(comped, 0, now: at(12, 3)),
-          "Your free time ends Dec 4.",
+          "Your free plan ends Dec 4.",
         );
       });
     });
@@ -1152,8 +1166,8 @@ void main() {
       );
       expect(
         allowanceLine(over, now: local),
-        "Over by 1,234 credits, paid first from next week's subscription "
-        "credits · Nov 20, 5:00\u202fPM",
+        "Over by 1,234 credits, paid first from next week's credits · Nov 20, "
+        "5:00\u202fPM",
       );
     });
   });
@@ -1261,15 +1275,18 @@ void main() {
       expect(none(duePlan(dec4)), "None yet.");
       expect(
         none(null),
-        "None yet. You can add one now, or when you start the plan.",
+        "None yet. You can add a payment method now, or when you start the "
+        "plan.",
       );
       expect(
         none(planView(BrokenPlanStanding(on_: dec4))),
-        "None yet. You can add one now, or when you start the plan.",
+        "None yet. You can add a payment method now, or when you start the "
+        "plan.",
       );
       expect(
         none(endedPlan(dec4)),
-        "None yet. You can add one now, or when you restart the plan.",
+        "None yet. You can add a payment method now, or when you restart the "
+        "plan.",
       );
       // Where the app takes no payment, only that there is none.
       onIos(() {
@@ -1284,9 +1301,9 @@ void main() {
       expect(disconnectConfirm(credits(), alby, now: now), (
         title: "Disconnect Alby Hub?",
         body:
-            "The plan renews with it, so the plan then ends on "
-            "${kept("Dec 4")} unless you choose another. Revoke the "
-            "connection in your wallet too.",
+            "The plan renews with Alby Hub, so disconnecting ends the plan on "
+            "${kept("Dec 4")} unless you choose another payment method. Revoke "
+            "the connection in your wallet too.",
       ));
       expect(disconnectConfirm(credits(), coinos, now: now), (
         title: "Disconnect Coinos?",
@@ -1295,7 +1312,8 @@ void main() {
       // Where the app takes no payment, it asks for no other.
       expect(
         onIos(() => disconnectConfirm(credits(), alby, now: now).body),
-        "The plan renews with it, so the plan then ends on ${kept("Dec 4")}. "
+        "The plan renews with Alby Hub, so disconnecting ends the plan on "
+        "${kept("Dec 4")}. "
         "Revoke the connection in your wallet too.",
       );
       // Its months are over, so the plan ends at once.
@@ -1303,7 +1321,8 @@ void main() {
       expect(
         disconnectConfirm(due, alby, now: now).body,
         startsWith(
-          "The plan renews with it, so the plan then ends at once unless",
+          "The plan renews with Alby Hub, so disconnecting ends the plan at "
+          "once unless",
         ),
       );
       // Renewal off: nothing ends that wouldn't.
@@ -1581,17 +1600,17 @@ void main() {
     test("say what they are, or that they're kept", () {
       expect(
         extraAbout(view(activePlan(dec4))),
-        "Used once this week's subscription credits run out. They never "
+        "Extra credits are used once this week's credits run out, and never "
         "expire.",
       );
       expect(
         extraAbout(view(duePlan(dec4, paused: true))),
-        "They're kept, and work again once the plan is paid.",
+        "Extra credits are kept, and work again once the plan is paid.",
       );
       for (final plan in [endedPlan(dec4), null]) {
         expect(
           extraAbout(view(plan, 1)),
-          "They're kept, and work again with a plan.",
+          "Extra credits are kept, and work again with a plan.",
         );
       }
     });
@@ -1621,12 +1640,12 @@ void main() {
 
     test("says a charge with no answer may have gone through", () {
       const line =
-          "lexe.bot didn't answer, so this charge may or may not have gone "
-          "through. Checking again never charges twice.";
+          "lexe.bot's server didn't respond, so this charge may or may not "
+          "have gone through. Checking again never charges twice.";
       expect(unconfirmedLines(cantCheck: false), [line]);
       expect(unconfirmedLines(cantCheck: true), [
         line,
-        "This stays until your credit can be read again.",
+        "This message stays until lexe.bot can check your credit again.",
       ]);
     });
 
@@ -1678,20 +1697,20 @@ void main() {
       );
       expect(paidWords(unsaid, now: now), "Paid.");
       final extra = payment(state: const PaidPaymentState());
-      expect(paidWords(extra, now: now), "Paid. 25,000 credits added.");
+      expect(paidWords(extra, now: now), "Paid. 25,000 credits were added.");
       final card = payment(
         purpose: PaymentPurpose.card,
         price: null,
         state: const PaidPaymentState(),
       );
-      expect(paidWords(card, now: now), "Payment method saved.");
+      expect(paidWords(card, now: now), "Your payment method is saved.");
       // A card saved for the plan, as an older core says it.
       final saved = payment(
         purpose: PaymentPurpose.plan,
         price: null,
         state: const PaidPaymentState(),
       );
-      expect(paidWords(saved, now: now), "Payment method saved.");
+      expect(paidWords(saved, now: now), "Your payment method is saved.");
     });
 
     test("says what didn't go through, by what, and why", () {
@@ -1916,10 +1935,11 @@ void main() {
       expect(nwcName(NwcWallet.coinos), "Coinos");
       expect(offeredWallets.map(pasteHint).nonNulls, [
         "In Zeus, open Tools → Nostr Wallet Connect service, create a "
-            "connection and copy it.",
+            "connection and copy the connection string.",
         "In Primal, open Settings → Wallet → Connected Apps, create a "
-            "connection and copy it.",
-        "Create a connection for lexe.bot in your wallet and paste it here.",
+            "connection and copy the connection string.",
+        "Create a connection for lexe.bot in your wallet, and paste the "
+            "connection string here.",
       ]);
     });
 
@@ -1955,7 +1975,7 @@ void main() {
       "lexe.bot can charge your Lexe wallet for your plan and any extra "
           "credits you buy",
       "You won't have to approve each payment",
-      "It can't charge more than the monthly budget you approve, fees "
+      "lexe.bot can't charge more than the monthly budget you approve, fees "
           "included",
       "Nothing is charged yet",
     ];
@@ -2001,8 +2021,8 @@ void main() {
       final readOnly = offerWith(lexeReadOnly: true);
       final lexe = open(const LexeConnectBy(), appLink, readOnly) as OpenFlow;
       expect(lexe.grants, [
-        "lexe.bot can see your Lexe wallet and its balance",
-        "It can't charge the wallet, as this is staging",
+        "lexe.bot can see your Lexe wallet and the wallet's balance",
+        "lexe.bot can't charge the wallet on staging",
       ]);
       const albyGo = NwcConnectBy(wallet: NwcWallet.albyGo);
       expect((open(albyGo, appLink, readOnly) as OpenFlow).grants, nwcCharges);
@@ -2090,7 +2110,7 @@ void main() {
     test("withholds a web address that isn't plain, for any wallet", () {
       const line =
           "This connection's link isn't a plain web address, so this app "
-          "won't open it.";
+          "doesn't open the link.";
       for (final link in const [
         "https://coin.example@evil.example/x",
         r"https://coin.example\@evil.example/x",
@@ -2185,7 +2205,7 @@ void main() {
 
     test("says when its connection ends", () {
       expect(walletLines(lexe(expiresAt: dec4), now: now), [
-        "Its connection ends Dec 4.",
+        "This connection ends on Dec 4.",
       ]);
     });
 
@@ -2195,7 +2215,7 @@ void main() {
         standing: RetryingWalletStanding(why: why, at: noon(11, 15)),
       );
       expect(walletLines(retrying, now: now), [
-        "Couldn't charge it for the plan. Trying again Nov 15, "
+        "Couldn't charge the wallet for the plan. Trying again Nov 15, "
             "12:00\u202fPM.",
         "Reason: $why",
       ]);
@@ -2208,8 +2228,8 @@ void main() {
     test("says a revoked connection needs connecting again", () {
       const why = "The connection was revoked in the wallet";
       const revoked =
-          "This connection was revoked, so lexe.bot can't charge it. Connect "
-          "the wallet again to pay with it.";
+          "This connection was revoked, so lexe.bot can't charge the wallet. "
+          "To pay with the wallet, connect the wallet again.";
       final said = lexe(standing: const RevokedWalletStanding(why: why));
       expect(walletLines(said, now: now), [revoked, "Reason: $why"]);
       final silent = lexe(standing: const RevokedWalletStanding(why: ""));
@@ -2242,12 +2262,13 @@ void main() {
           now: now,
         ),
         [
-          "This connection ended on Nov 2. Connect the wallet again to pay with "
-              "it.",
+          "This connection ended on Nov 2. To pay with the wallet, connect the "
+              "wallet again.",
         ],
       );
       expect(walletLines(lexe(standing: standing), now: now), [
-        "This connection has ended. Connect the wallet again to pay with it.",
+        "This connection has ended. To pay with the wallet, connect the wallet "
+            "again.",
       ]);
     });
 
@@ -2259,7 +2280,7 @@ void main() {
       );
       onIos(() {
         expect(walletLines(revoked, now: now), [
-          "This connection was revoked, so lexe.bot can't charge it.",
+          "This connection was revoked, so lexe.bot can't charge the wallet.",
         ]);
         expect(walletLines(ended, now: now), [
           "This connection ended on Nov 2.",
@@ -2270,10 +2291,10 @@ void main() {
 
   group("the history's words", () {
     test("the kinds of charge say what a web search costs, if known", () {
-      expect(kindsNote(null), endsWith("its web searches cost."));
+      expect(kindsNote(null), endsWith("your agent's web searches cost."));
       expect(
         kindsNote("75 credits"),
-        endsWith("its web searches cost, 75 credits each."),
+        endsWith("your agent's web searches cost, 75 credits each."),
       );
     });
 
@@ -2285,7 +2306,7 @@ void main() {
         CreditKind.payment: "Plan",
         CreditKind.topUp: "Extra credits",
         CreditKind.adjustment: "Adjustment",
-        CreditKind.compute: "Cloud computer",
+        CreditKind.compute: "Cloud's computer",
         CreditKind.models: "Models",
         CreditKind.webSearch: "Web search",
         CreditKind.other: "Other",
@@ -2374,13 +2395,10 @@ void main() {
     test("says where a day's charge came from", () {
       String? under(DrawnFrom? from) =>
           entryAmount(entry(CreditKind.compute, from: from)).under;
-      expect(
-        under(const AllowanceDrawnFrom()),
-        "from your subscription credits",
-      );
+      expect(under(const AllowanceDrawnFrom()), "from weekly credits");
       expect(
         under(const BothDrawnFrom(credits: "144 credits")),
-        "from your subscription credits, and 144 credits",
+        "from weekly credits, and 144 credits from extra credits",
       );
       expect(under(const CreditsDrawnFrom()), isNull);
       expect(under(null), isNull);
@@ -2436,8 +2454,9 @@ void main() {
       expect(
         (said.left, said.from),
         (
-          "15,345 credits left",
-          "3,000 of this week's 5,000 subscription credits, and 12,345 extra.",
+          "You have 15,345 credits",
+          "3,000 of this week's 5,000 weekly credits are left, and 12,345 are "
+              "extra credits.",
         ),
       );
     });
@@ -2489,13 +2508,16 @@ void main() {
         for (final e in entries(store))
           if (e.kind == CreditKind.compute) entryAmount(e).under,
       };
-      expect(unders, contains("from your subscription credits"));
+      expect(unders, contains("from weekly credits"));
       expect(unders, contains(null));
       expect(
         unders,
         contains(
           matches(
-            RegExp(r"^from your subscription credits, and [\d,]+ credits?$"),
+            RegExp(
+              r"^from weekly credits, and [\d,]+ credits? from extra "
+              r"credits$",
+            ),
           ),
         ),
       );
@@ -2535,12 +2557,9 @@ void main() {
     test("says why on the credit page and the credit line", () async {
       final cases = {
         "signed_in": (null, "15,345 credits"),
-        "plan_none": (r"^lexe\.bot needs its plan to run", "No plan"),
-        "plan_lapsed": (r"^The plan has lapsed", "Plan lapsed"),
-        "plan_used_up": (
-          r"^This week's subscription credits are used up",
-          "Out of credits",
-        ),
+        "plan_none": (r"^lexe\.bot needs a plan to run", "No plan"),
+        "plan_lapsed": (r"^Your plan has lapsed", "Plan lapsed"),
+        "plan_used_up": (r"^This week's credits are used up", "Out of credits"),
         "no_credit": (
           r"^Your balance is 420 credits below zero\. "
               r"Buy extra credits to go on\.$",
@@ -2576,8 +2595,8 @@ void main() {
   group("the plan on the fake", () {
     test("shows where each plan stands, and what renews it", () async {
       final ends =
-          "^The plan ends on $fakeKept\\. Your computer and its files are "
-          "kept until $fakeKept\\. Your chats won't be deleted\\.\$";
+          "^The plan ends on $fakeKept\\. Cloud's computer and files are kept "
+          "until $fakeKept\\. Your chats won't be deleted\\.\$";
       final cases = {
         "signed_in": (
           PlanKind.subscribed,
@@ -2652,7 +2671,7 @@ void main() {
         lastPlanLine(creditsOf(store), store.homes.value),
         matches(
           RegExp(
-            "^Your last plan ended on $fakeKept, and its computer was "
+            "^Your last plan ended on $fakeKept, and Cloud's computer was "
             "deleted on $fakeKept\\. Your chats are kept\\.\$",
           ),
         ),
@@ -2712,7 +2731,7 @@ void main() {
       expect(words.why, "You turned off renewal.");
       expect(
         restartHint(standing.comeback, ended.offer, standing.on_),
-        matches(RegExp("^This pays for the plan until $fakeKept\\.\$")),
+        matches(RegExp("^\\\$25 pays for the plan until $fakeKept\\.\$")),
       );
 
       final lapsed = creditsOf(await start("plan_lapsed"));
@@ -2752,8 +2771,7 @@ void main() {
       expect(
         allowanceLine(over),
         startsWith(
-          "Over by 1,234 credits, paid first from next week's subscription "
-          "credits · ",
+          "Over by 1,234 credits, paid first from next week's credits · ",
         ),
       );
       expect(of(await start("plan_lapsed")), isNull);
@@ -2773,7 +2791,7 @@ void main() {
       expect(extraActive(paused), isFalse);
       expect(
         extraAbout(paused),
-        "They're kept, and work again once the plan is paid.",
+        "Extra credits are kept, and work again once the plan is paid.",
       );
     });
   });
@@ -2798,7 +2816,7 @@ void main() {
         matches("^Nostr Wallet Connect · Connected $fakeDay\$"),
       );
       expect(walletLines(alby.wallet!), [
-        matches("^Its connection ends $fakeDay\\.\$"),
+        matches("^This connection ends on $fakeDay\\.\$"),
       ]);
       // The Coinos's connection doesn't end.
       expect(walletLines(coinos.wallet!), isEmpty);
@@ -2812,8 +2830,8 @@ void main() {
       expect(cantPay(coinos.wallet!), "The connection has ended");
       expect(walletLines(coinos.wallet!), [
         matches(
-          "^This connection ended on $fakeDay\\. Connect the wallet again "
-          "to pay with it\\.\$",
+          "^This connection ended on $fakeDay\\. To pay with the wallet, "
+          "connect the wallet again\\.\$",
         ),
       ]);
       final row = chooserRows(credits).firstWhere((r) => r.key == coinos.key);
@@ -2825,9 +2843,9 @@ void main() {
       final alby = methodsOf(credits).first;
       expect(cantPay(alby.wallet!), "The connection was revoked");
       expect(walletLines(alby.wallet!), [
-        matches("^Its connection ends $fakeDay\\.\$"),
-        "This connection was revoked, so lexe.bot can't charge it. Connect "
-            "the wallet again to pay with it.",
+        matches("^This connection ends on $fakeDay\\.\$"),
+        "This connection was revoked, so lexe.bot can't charge the wallet. To "
+            "pay with the wallet, connect the wallet again.",
         "Reason: The connection was revoked in the wallet",
       ]);
       // It stays the plan's pick, but nothing pays, and renewal is off.
@@ -2897,8 +2915,8 @@ void main() {
       expect(
         disconnectConfirm(creditsOf(store), alby).body,
         matches(
-          "^The plan renews with it, so the plan then ends on $fakeKept "
-          "unless you choose another\\.",
+          "^The plan renews with Alby Hub, so disconnecting ends the plan on "
+          "$fakeKept unless you choose another payment method\\.",
         ),
       );
       store.dispatch(RemoveWalletIntent(id: coinos.wallet!.id));
@@ -3051,7 +3069,7 @@ void main() {
         expect(ready.url, startsWith("https://checkout.invalid/pay/"));
         final credits = creditsOf(store);
         expect(credits.payment!.buys, topUpCreditWords(cents: 2500));
-        expect(paidWords(credits.payment!), "Paid. 25,000 credits added.");
+        expect(paidWords(credits.payment!), "Paid. 25,000 credits were added.");
         expect(credits.balanceMicro - before, 25000000);
       },
     );
@@ -3110,7 +3128,7 @@ void main() {
       final payment = creditsOf(store).payment!;
       expect(payment.purpose, PaymentPurpose.card);
       expect(stripeLink(payment), "Add the card on Stripe");
-      expect(paidWords(payment), "Payment method saved.");
+      expect(paidWords(payment), "Your payment method is saved.");
       expect(creditsOf(store).methods.card, isNotNull);
     });
 
@@ -3142,7 +3160,7 @@ void main() {
       store.dispatch(const DismissPaymentIntent());
       await until(() => creditsOf(store).payment == null);
       final card = dueCard(dueOf(creditsOf(store).plan!), tried: true)!;
-      expect(card.said.last, "Tried just now.");
+      expect(card.said.last, "We tried just now.");
     });
 
     test("opens Stripe's portal, and checks a payment", () async {
@@ -3228,7 +3246,7 @@ void main() {
         invoiceAmount(payment, invoice.sats),
         matches(RegExp(r"^[\d,]+ sats \(\$25\)$")),
       );
-      expect(paidWords(payment), "Paid. 25,000 credits added.");
+      expect(paidWords(payment), "Paid. 25,000 credits were added.");
 
       final (expired, shownExpired) = await pay("invoice_expires", buy);
       expect(shownExpired.whereType<InvoicePaymentState>(), hasLength(1));
@@ -3257,7 +3275,9 @@ void main() {
         expect(planPayer(credits), isNull, reason: scenario);
         expect(
           walletLines(wallet),
-          contains(endsWith("Connect the wallet again to pay with it.")),
+          contains(
+            endsWith("To pay with the wallet, connect the wallet again."),
+          ),
           reason: scenario,
         );
       }

@@ -199,7 +199,7 @@ class BlockActions {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                "It won't undo what lexe.bot did after this:",
+                "What the agent did after this point stays done:",
                 style: Fonts.fontUI.copyWith(color: p.fgSecondary, height: 1.4),
               ),
               const SizedBox(height: Space.s300),
@@ -788,12 +788,12 @@ class UserMessage extends StatelessWidget {
       onPressed: () => this.actions.onEdit(this.blockKey),
     ),
     MessageAction(
-      label: "Rewind to before this message",
+      label: "Go back to before this message",
       icon: LxIcons.rewind,
       onPressed: () => this.actions.pastEffects(
         context,
         this.blockKey,
-        verb: "Rewind",
+        verb: "Go back",
         act: () => this.actions.dispatch(
           rs.RewindIntent(chat: this.actions.chat, node: this.user.node),
         ),
@@ -1245,9 +1245,9 @@ class _EditMessageState extends State<EditMessage> {
               Padding(
                 padding: const EdgeInsets.only(bottom: Space.s200),
                 child: ErrorLine(
-                  "Too long: a message can carry "
+                  "This message is too long. A message can have at most "
                   "${NumberFormat.decimalPattern("en").format(maxMessage)} "
-                  "characters at most.",
+                  "characters.",
                 ),
               ),
             Row(
@@ -1314,12 +1314,12 @@ class AssistantMessage extends StatelessWidget {
       ),
     ),
     MessageAction(
-      label: "Fork chat from here",
+      label: "New chat from here",
       icon: LxIcons.fork,
       onPressed: () => this.actions.pastEffects(
         context,
         this.blockKey,
-        verb: "Fork",
+        verb: "Start a new chat",
         act: () => this.actions.dispatch(
           rs.ForkIntent(chat: this.actions.chat, node: this.reply.node),
         ),
@@ -2192,7 +2192,7 @@ class ToolCallCard extends StatelessWidget {
         if (memory)
           _CardLink(
             icon: LxIcons.memory,
-            label: "What it remembers",
+            label: "What your agent remembers",
             onPressed: this.actions.onMemory,
           ),
         if (about)
@@ -2659,17 +2659,9 @@ class ApprovalCard extends StatelessWidget {
     final detail = this.approval.title.detail;
 
     final footer = switch (state) {
-      AskedApprovalState(:final signed) => Row(
+      AskedApprovalState() => Row(
+        mainAxisAlignment: MainAxisAlignment.end,
         children: [
-          Expanded(
-            child: signed
-                ? _IconLabel(
-                    icon: LxIcons.key,
-                    label: "Your answer is signed with your account key",
-                    color: p.fgTertiary,
-                  )
-                : const SizedBox.shrink(),
-          ),
           OutlinedButton(
             onPressed: () => this.answer(false),
             style: smallButton,
@@ -3027,7 +3019,7 @@ class FolderRequestCard extends StatelessWidget {
           FilledButton(
             onPressed: () => this.answer(true),
             style: smallButton,
-            child: const Text("I've shared it"),
+            child: const Text("I've shared the folder"),
           ),
         ],
       ),
@@ -3049,7 +3041,7 @@ class FolderRequestCard extends StatelessWidget {
               const SizedBox(width: Space.s200),
               Expanded(
                 child: Text(
-                  "Share ${request.path}, to $access?",
+                  "Share ${request.path} for the agent to $access?",
                   style: Fonts.fontUI.copyWith(
                     fontSize: Fonts.size250,
                     fontVariations: [Fonts.weightSemiBold],
@@ -3342,7 +3334,7 @@ class _Effect extends StatelessWidget {
             ),
             const SizedBox(width: Space.s200),
             Text(
-              "Rewinding won't undo this",
+              "Going back won't undo this action",
               style: Fonts.fontUI.copyWith(
                 color: p.fgTertiary,
                 fontSize: Fonts.size100,

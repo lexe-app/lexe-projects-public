@@ -632,7 +632,7 @@ class _LiveViewPageState extends State<LiveViewPage> {
                       ? null
                       : () => this.take(!this.mine),
                   style: smallButton,
-                  child: Text(this.mine ? "Give back" : "Take control"),
+                  child: Text(this.mine ? "Give back control" : "Take control"),
                 ),
               ],
             ),
@@ -663,8 +663,8 @@ class _LiveViewPageState extends State<LiveViewPage> {
               if (this.mine && isDesktop)
                 line(
                   Text(
-                    "Your keys go to the page. $leaveKeys brings you back "
-                    "here.",
+                    "What you type goes to the page. Press $leaveKeys to "
+                    "come back here.",
                     style: small,
                   ),
                 ),
@@ -725,7 +725,7 @@ class _LiveViewPageState extends State<LiveViewPage> {
               onPressed: this.goOn,
               style: smallButton,
               icon: const Icon(LxIcons.run, size: 16),
-              label: const Text("Go on"),
+              label: const Text("Resume"),
             ),
           ],
         ),
@@ -813,7 +813,7 @@ class _LiveViewPageState extends State<LiveViewPage> {
                 child: Focus(
                   onKeyEvent: this.keyEvent,
                   child: Semantics(
-                    label: "Keys to the page",
+                    label: "Type to the page",
                     child: TextField(
                       controller: this.text,
                       focusNode: this.keys,

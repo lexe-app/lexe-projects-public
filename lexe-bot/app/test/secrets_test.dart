@@ -37,9 +37,9 @@ const String value = "not-a-real-secret-0000";
 
 /// The line under the use "Typed into a page".
 const String pageLine =
-    "lexe.bot types it into a field for your agent, only on the sites you "
-    "name. Your agent doesn't see it, but a command it runs could read it "
-    "from the browser afterwards.";
+    "lexe.bot types the secret into a field for your agent, only on the sites "
+    "you name. Your agent doesn't see the secret, but a command it runs could "
+    "read the secret from the browser afterwards.";
 
 /// Settings over the fake's `scenario`, `width` wide and tall enough to
 /// build all of it, once the cloud home's secrets are read. Each intent sent
@@ -186,7 +186,7 @@ void main() {
     expect(
       find.descendant(
         of: block("Work laptop"),
-        matching: find.text("Only lexe.bot's cloud home keeps secrets."),
+        matching: find.text("Only Cloud keeps secrets."),
       ),
       findsOne,
     );
@@ -211,8 +211,8 @@ void main() {
     expect(
       inCloud(
         find.text(
-          "The agent never sees it. lexe.bot makes the request and gives "
-          "the agent the answer.",
+          "The agent never sees the secret. lexe.bot makes the request and "
+          "passes the answer to the agent.",
         ),
       ),
       findsOne,
@@ -220,8 +220,9 @@ void main() {
     expect(
       inCloud(
         find.text(
-          "Kept out of the chat and the log. A program the agent writes "
-          "could still print it or send it.",
+          "lexe.bot keeps the secret out of the chat and the copy of your "
+          "chats. A program the agent writes could still print or send the "
+          "secret.",
         ),
       ),
       findsOne,
@@ -297,7 +298,7 @@ void main() {
     await untilShown(
       tester,
       inCloud(
-        find.text("This home keeps at most 50 secrets; delete one first"),
+        find.text("Cloud keeps at most 50 secrets, so delete a secret first"),
       ),
     );
 
@@ -366,7 +367,7 @@ void main() {
     await tick("Typed into a page");
     expect(
       help(),
-      "For a page, the exact site it is on, such as accounts.example.com.",
+      "For a page, enter the page's exact site, such as accounts.example.com.",
     );
 
     await type(tester, "Name", "bank-password");

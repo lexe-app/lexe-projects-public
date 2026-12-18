@@ -84,7 +84,7 @@ Future<void> pumpCall(
   );
 }
 
-const link = "What it remembers";
+const link = "What your agent remembers";
 
 const fileLink = "Open in Files";
 

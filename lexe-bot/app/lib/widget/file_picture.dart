@@ -113,7 +113,7 @@ class _FilePictureState extends State<FilePicture> {
     if (this.size > maxShown) {
       return Text(
         "This file is ${formatBytes(this.size)}, too large to show here. "
-        "Download it to open it.",
+        "Download the file, then open the downloaded copy.",
         style: note,
       );
     }
@@ -144,8 +144,10 @@ class _FilePictureState extends State<FilePicture> {
         ],
       );
     }
-    Widget cantShow(BuildContext _, Object _, StackTrace? _) =>
-        ErrorLine("$name can't be shown here. Download it to open it.");
+    Widget cantShow(BuildContext _, Object _, StackTrace? _) => ErrorLine(
+      "$name can't be shown here. Download the file, then open the "
+      "downloaded copy.",
+    );
     return Align(
       alignment: Alignment.centerLeft,
       child: ClipRRect(

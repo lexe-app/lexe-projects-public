@@ -184,7 +184,9 @@ void main() {
       t.apply(
         const SessionUpdate(
           session: UpdateRequiredSessionView(
-            message: "This version of lexe.bot is too old: update it to go on",
+            message:
+                "This version of lexe.bot is too old, so update lexe.bot to go "
+                "on",
           ),
         ),
       );

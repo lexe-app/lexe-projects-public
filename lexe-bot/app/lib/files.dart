@@ -241,19 +241,20 @@ FilesNotice? filesNotice(HomeView home, CreditsView? credits) {
   return switch (home.state) {
     OnlineHomeState() || HaltedHomeState() => null,
     AsleepHomeState() when refused => notice(
-      "$name is asleep. ${credits?.whyOutMessage ?? "Wake it to see its files."}",
+      "$name is asleep. "
+      "${credits?.whyOutMessage ?? "Wake $name to see the files."}",
       action: NoticeAction.credits,
     ),
     // The credit, once read, may yet refuse a wake.
     AsleepHomeState() when credits == null => notice(
-      "$name is asleep. Wake it to see its files.",
+      "$name is asleep. Wake $name to see the files.",
     ),
     AsleepHomeState() => wakes(
-      "$name is asleep. Wake it to see its files.",
+      "$name is asleep. Wake $name to see the files.",
       "Wake now",
     ),
     WakingHomeState() => notice(
-      "$name is waking. Its files show once it's up.",
+      "$name is waking. The files show once $name is awake.",
     ),
     ConnectingHomeState() => notice("Connecting to $name…"),
     UnreachableHomeState() => notice(
@@ -261,10 +262,10 @@ FilesNotice? filesNotice(HomeView home, CreditsView? credits) {
       title: "Can't reach $name",
     ),
     OfflineHomeState() => notice(
-      "$name is offline. Its files show once it's back.",
+      "$name is offline. The files show once $name is back online.",
     ),
     UnpairedHomeState() => notice(
-      "Pair this device with $name to see its files.",
+      "Pair this device with $name to see the files.",
       action: NoticeAction.pair,
     ),
     NoComputerHomeState(:final next) => switch (next) {
@@ -279,14 +280,14 @@ FilesNotice? filesNotice(HomeView home, CreditsView? credits) {
     },
     FailedHomeState(:final error) => switch (error.kind) {
       ErrorKind.noCredit => notice(
-        "$name didn't start: ${error.message}",
+        "$name didn't start. Reason: ${error.message}",
         action: NoticeAction.credits,
       ),
       _ when home.kind == HomeKind.cloud => wakes(
-        "$name didn't start: ${error.message}",
+        "$name didn't start. Reason: ${error.message}",
         "Try again",
       ),
-      _ => notice("$name didn't start: ${error.message}"),
+      _ => notice("$name didn't start. Reason: ${error.message}"),
     },
   };
 }

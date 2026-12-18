@@ -175,8 +175,9 @@ class _HomeSecretsState extends State<HomeSecrets> {
       this.context,
       title: "Delete ${secret.name}?",
       body:
-          "${this.widget.home.name} forgets its value, and your agent can no "
-          "longer use it. A request or a program that needs it then fails.",
+          "${this.widget.home.name} deletes the value of ${secret.name}, so "
+          "your agent can no longer use ${secret.name}. A request or a "
+          "program that needs ${secret.name} then fails.",
       action: "Delete",
     );
     if (!sure) return;
@@ -198,10 +199,7 @@ class _HomeSecretsState extends State<HomeSecrets> {
     if (home.kind != HomeKind.cloud) {
       return Padding(
         padding: padding,
-        child: Text(
-          "Only lexe.bot's cloud home keeps secrets.",
-          style: secondary,
-        ),
+        child: Text("Only Cloud keeps secrets.", style: secondary),
       );
     }
 
@@ -218,8 +216,8 @@ class _HomeSecretsState extends State<HomeSecrets> {
           const PartTitle("Secrets"),
           const SizedBox(height: Space.s200),
           Text(
-            "Keys and tokens your agent uses by name. Add one here, never in "
-            "a chat.",
+            "Secrets are keys and tokens that your agent uses by name. Add a "
+            "secret here, never in a chat.",
             style: secondary,
           ),
           if (home.secrets.kept.isEmpty)
@@ -399,8 +397,8 @@ class _HomeSecretsState extends State<HomeSecrets> {
               labelText: "Name",
               hintText: "stripe-key",
               helperText:
-                  "Lowercase letters, digits and hyphens. Your agent calls it "
-                  "by this name.",
+                  "Use lowercase letters, digits and hyphens. Your agent "
+                  "calls the secret by this name.",
               helperMaxLines: 2,
               errorText: error(SecretFieldView.name),
               errorMaxLines: 3,
@@ -420,7 +418,8 @@ class _HomeSecretsState extends State<HomeSecrets> {
               labelText: "Value",
               helperText: retype
                   ? "Type the value again."
-                  : "Never shown again, here or anywhere.",
+                  : "lexe.bot never shows the value again, here or "
+                        "anywhere.",
               errorText: error(SecretFieldView.value),
               errorMaxLines: 3,
             ),
@@ -428,7 +427,7 @@ class _HomeSecretsState extends State<HomeSecrets> {
           const SizedBox(height: Space.s300),
         ],
         Text(
-          "Where your agent may use it",
+          "Where your agent may use the secret",
           style: Fonts.fontUI.copyWith(
             fontSize: Fonts.size200,
             fontVariations: [Fonts.weightMedium],
@@ -463,7 +462,7 @@ class _HomeSecretsState extends State<HomeSecrets> {
                 labelText: "Sites, one per line",
                 hintText: "api.example.com",
                 helperText: this.used.contains(SecretUseView.page)
-                    ? "For a page, the exact site it is on, such as "
+                    ? "For a page, enter the page's exact site, such as "
                           "accounts.example.com."
                     : null,
                 helperMaxLines: 2,

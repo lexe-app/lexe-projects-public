@@ -30,7 +30,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
 const offerView = OfferView(
   planPrice: r"$25",
   allowance: "5,000 credits",
-  weekly: "5,000 subscription credits",
+  weekly: "5,000 weekly credits",
   topUpMinCents: 1000,
   topUpMin: r"$10",
   topUpDefaultCents: 2500,

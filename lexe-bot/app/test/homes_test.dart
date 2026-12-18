@@ -148,10 +148,7 @@ void main() {
     }
 
     expect(await shown(ComputerView.ready), ("Online", p.success));
-    expect(await shown(ComputerView.starting), (
-      "Starting its computer",
-      p.warning,
-    ));
+    expect(await shown(ComputerView.starting), ("Starting", p.warning));
   });
 
   testWidgets("offers each home's action by its state", (tester) async {
@@ -300,7 +297,7 @@ void main() {
   test("says why a removal failed, and tries again", () async {
     final store = await start("delete_fails");
     final shown = await remove(store, failed);
-    expect(shown, ["Removing", "Not paired with this device"]);
+    expect(shown, ["Removing", "Not paired"]);
     final state = laptop(store)!.deletion!.state! as FailedDeletionState;
     expect(state.error.message, isNotEmpty);
     expect(removing(laptop(store)!), isFalse);

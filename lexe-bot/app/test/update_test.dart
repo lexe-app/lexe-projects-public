@@ -222,7 +222,7 @@ void main() {
         final dialog = find.byType(AlertDialog);
         for (final text in [
           "Restart to update?",
-          "A chat is running on this computer. Restarting stops it.",
+          "A chat is running on this computer. Restarting stops the chat.",
         ]) {
           expect(
             find.descendant(of: dialog, matching: find.text(text)),

@@ -47,7 +47,7 @@ final List<Screen> screens = [
       signUpUnfinished: false,
       error: ErrorView(
         kind: ErrorKind.email,
-        message: "That email signs in to another account",
+        message: "Another account already uses that email",
       ),
     ),
     ["Create an account"],

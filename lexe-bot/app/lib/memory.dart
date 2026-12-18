@@ -4,16 +4,14 @@
 import 'dart:convert' show utf8;
 
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
-    show ChangeAuthor, ChangeView, HomeKind, HomeView;
+    show ChangeAuthor, ChangeView, HomeView;
 import 'package:intl/intl.dart' show NumberFormat;
 import 'package:lexe_bot/date_format.dart' as date_format;
 
 /// The line under the block's heading, in `home`'s words for itself.
-String memoryIntro(HomeView home) {
-  final where = home.kind == HomeKind.cloud ? "computer" : "machine";
-  return "Your agent keeps this from one chat to the next. Every new chat on "
-      "this $where starts with it.";
-}
+String memoryIntro(HomeView home) =>
+    "Your agent keeps this text from one chat to the next. Every new chat "
+    "on ${home.name} starts with this text.";
 
 /// How much of a memory of at most `max` bytes `text` takes, from 80% of it
 /// on: "7,412 of 8,000", or past it "8,123 of 8,000, 123 over"; else null.

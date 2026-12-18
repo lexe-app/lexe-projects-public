@@ -186,7 +186,7 @@ class _ReplaceRecoveryCodePageState extends State<ReplaceRecoveryCodePage> {
               text: first
                   ? "Enter your password to make a new code."
                   : "Enter your password to make a new code. Your old code "
-                        "works until you save the new one.",
+                        "works until you save the new code.",
             ),
             const SizedBox(height: Space.s600),
             PasswordField(

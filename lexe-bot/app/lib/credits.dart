@@ -133,7 +133,7 @@ sealed class Summary {
   static Summary of(CreditsView credits) {
     if (credits.whyOutMessage case final why?) return SummaryOut(why);
     return SummaryLeft(
-      left: "${credits.spendable} left",
+      left: "You have ${credits.spendable}",
       from: credits.spendableFrom,
     );
   }
@@ -158,8 +158,8 @@ final class SummaryLeft extends Summary {
 /// What a credit is worth, as the core counts it, and what spends them.
 String creditWorth() =>
     "${topUpCreditWords(cents: 100)} are worth ${dollarWords(cents: 100)}. "
-    "Your agent's models and web searches use them, as do its cloud "
-    "computer's time awake and the data it sends.";
+    "Credits pay for your agent's models and web searches, and for the time "
+    "Cloud's computer is awake and the data that it sends.";
 
 // --- The plan --- //
 
@@ -235,7 +235,7 @@ String? lastPlanLine(
         ?.state;
     if (full && cloud is NoComputerHomeState) {
       final deleted = _date(cloud.deletedAt, now);
-      return "$ended, and its computer was deleted on $deleted. Your chats "
+      return "$ended, and Cloud's computer was deleted on $deleted. Your chats "
           "are kept.";
     }
     return "$ended.";
@@ -254,8 +254,8 @@ EndedWords endedWords(EndedPlanStanding ended, {DateTime? now}) {
         : "Your plan ended on $on",
     why: ended.free ? null : "You turned off renewal.",
     deleted:
-        "Your computer and its files will be deleted on or after "
-        "${_date(ended.comeback.breaksAt, now)}. This can't be undone. Your "
+        "Cloud's computer and files will be deleted on or after "
+        "${_date(ended.comeback.breaksAt, now)}, which can't be undone. Your "
         "chats won't be deleted.",
   );
 }
@@ -269,7 +269,7 @@ String restartHint(
 }) {
   final until = _date(comeback.paidUntil, now);
   final pays = comeback.months == 1
-      ? "This pays for the plan until $until."
+      ? "${comeback.price} pays for the plan until $until."
       : "${comeback.price} pays for ${comeback.months} months, from "
             "${_date(on, now)} to $until.";
   return "$pays${_firstMonths(offer)}";
@@ -297,7 +297,7 @@ String headline(CreditsView credits, {DateTime? now}) {
 
 /// What the plan costs and gives, under where it stands.
 String termsLine(OfferView offer) =>
-    "${offer.planPrice} a month, with ${offer.weekly} each week."
+    "The plan is ${offer.planPrice} a month, and includes ${offer.weekly}."
     "${_firstMonths(offer)}";
 
 /// A plan's payment that is due, as its card says it: `bad` once paused,
@@ -321,16 +321,16 @@ DueCard? dueCard(DueView due, {required bool tried, DateTime? now}) {
     },
     said: [
       if (failure != null) ..._failureLines(failure, now),
-      if (tried) "Tried just now.",
+      if (tried) "We tried just now.",
     ],
     after: switch (due.paused) {
       true when takesPayment =>
         "Your agent can't run until the plan is paid. Pay by $breaks, or "
-            "your computer and its files will be deleted. This can't be "
+            "Cloud's computer and files will be deleted, which can't be "
             "undone. Your chats won't be deleted.",
       true =>
-        "Your agent can't run until the plan is paid. If it isn't paid by "
-            "$breaks, your computer and its files will be deleted. This "
+        "Your agent can't run until the plan is paid. If the plan isn't paid "
+            "by $breaks, Cloud's computer and files will be deleted, which "
             "can't be undone. Your chats won't be deleted.",
       false =>
         "Everything stays working until ${_dateTime(due.graceUntil, now)}.",
@@ -373,7 +373,8 @@ String retryWhen(int at, {DateTime? now}) {
 String methodHint(CreditsView credits, {DateTime? now}) {
   final standing = credits.plan?.standing;
   if (standing is DuePlanStanding) {
-    return "This pays what is due now, and the months after.";
+    return "The payment method you pick pays what is due now, and the "
+        "months after.";
   }
   // Renewal off stays so, unless the plan is free, which a pick renews.
   if (standing case ActivePlanStanding(
@@ -383,7 +384,7 @@ String methodHint(CreditsView credits, {DateTime? now}) {
     return "Nothing is charged now, and renewal stays off.";
   }
   final until = standing is ActivePlanStanding ? standing.until : 0;
-  return "Nothing is charged now. The one you pick pays "
+  return "Nothing is charged now. The payment method you pick pays "
       "${credits.offer.planPrice} on ${_date(until, now)}.";
 }
 
@@ -409,7 +410,7 @@ String? renewalLine(CreditsView credits, {DateTime? now}) {
       final kept = switch (breaksAt) {
         null => "",
         final at =>
-          " Your computer and its files are kept until ${_date(at, now)}.",
+          " Cloud's computer and files are kept until ${_date(at, now)}.",
       };
       final ends = takesPayment ? "The plan ends on $on." : "";
       return "$ends$kept Your chats won't be deleted.".trimLeft();
@@ -432,7 +433,9 @@ String? renewalEnds(CreditsView credits, {DateTime? now}) {
 /// Turning renewal off while due ends the plan at once, once confirmed.
 const endNow = (
   title: "End the plan now?",
-  body: "Its paid time is over, so turning off renewal ends the plan at once.",
+  body:
+      "The plan's paid time is over, so turning off renewal ends the plan "
+      "at once.",
   confirmLabel: "End the plan",
 );
 
@@ -441,7 +444,8 @@ const endNow = (
 String _firstMonths(OfferView offer) => switch (offer.planFreeMonths) {
   _ when !takesPayment => "",
   0 => "",
-  final free => " Your first ${_months(free)} months for the price of one.",
+  final free =>
+    " You get your first ${_months(free)} months for the price of one.",
 };
 
 /// How many months a first payment buys with `free` free ones, in words.
@@ -480,8 +484,8 @@ String? freeTimeEnding(CreditsView? credits, {DateTime? now}) {
     final left = _daysUntil(at, today);
     if (left < 0 || left > _freeTimeEndingDays) return null;
     final ends = left == 0 ? "today" : date_format.formatDay(at, now: today);
-    final ask = takesPayment ? " Add a payment method to keep going." : "";
-    return "Your free time ends $ends.$ask";
+    final ask = takesPayment ? " Add a payment method to keep the plan." : "";
+    return "Your free plan ends $ends.$ask";
   }
   return null;
 }
@@ -505,7 +509,7 @@ String allowanceLine(AllowanceView allowance, {DateTime? now}) {
     now: now,
   );
   if (allowance.over case final over?) {
-    return "Over by $over, paid first from next week's subscription credits "
+    return "Over by $over, paid first from next week's credits "
         "· $reset";
   }
   return allowance.usedUp
@@ -633,8 +637,10 @@ String noMethodsLine(CreditsView credits) => switch (credits.plan?.standing) {
   DuePlanStanding() ||
   UnknownPlanStanding() => "None yet.",
   EndedPlanStanding() =>
-    "None yet. You can add one now, or when you restart the plan.",
-  _ => "None yet. You can add one now, or when you start the plan.",
+    "None yet. You can add a payment method now, or when you restart the "
+        "plan.",
+  _ =>
+    "None yet. You can add a payment method now, or when you start the plan.",
 };
 
 /// The rows of a chooser: each method, then a card to add, if the offer
@@ -773,9 +779,12 @@ String extraLabel(Choice choice, String? price) => switch (choice) {
       "on ${date_format.formatDayOnOneLine(until * 1000, now: now)}",
     _ => "at once",
   };
-  final another = takesPayment ? " unless you choose another" : "";
+  final another = takesPayment
+      ? " unless you choose another payment method"
+      : "";
   final ends = renewsWith
-      ? "The plan renews with it, so the plan then ends $when$another. "
+      ? "The plan renews with ${method.name}, so disconnecting ends the "
+            "plan $when$another. "
       : "";
   return (
     title: "Disconnect ${method.name}?",
@@ -840,12 +849,12 @@ bool showsExtra(CreditsView credits) =>
 /// that they're kept.
 String extraAbout(CreditsView credits) {
   if (extraActive(credits)) {
-    return "Used once this week's subscription credits run out. They never "
+    return "Extra credits are used once this week's credits run out, and never "
         "expire.";
   }
   return credits.plan?.standing is DuePlanStanding
-      ? "They're kept, and work again once the plan is paid."
-      : "They're kept, and work again with a plan.";
+      ? "Extra credits are kept, and work again once the plan is paid."
+      : "Extra credits are kept, and work again with a plan.";
 }
 
 /// Out of credit for want of credits, as no plan or a lapsed one isn't.
@@ -869,10 +878,10 @@ bool opensStripe(Intent intent, CreditsView credits) => switch (intent) {
 /// or what was bought.
 String paidWords(PaymentView payment, {DateTime? now}) {
   if (payment.purpose == PaymentPurpose.topUp) {
-    return "Paid. ${payment.buys} added.";
+    return "Paid. ${payment.buys} were added.";
   }
   if (payment.purpose == PaymentPurpose.card || payment.price == null) {
-    return "Payment method saved.";
+    return "Your payment method is saved.";
   }
   return switch (payment.state) {
     PaidPaymentState(:final paidUntil?) =>
@@ -920,9 +929,10 @@ List<String> chargingLines(PaymentView payment) => [
 
 /// A charge with no answer: it may have gone through.
 List<String> unconfirmedLines({required bool cantCheck}) => [
-  "lexe.bot didn't answer, so this charge may or may not have gone through. "
-      "Checking again never charges twice.",
-  if (cantCheck) "This stays until your credit can be read again.",
+  "lexe.bot's server didn't respond, so this charge may or may not have "
+      "gone through. Checking again never charges twice.",
+  if (cantCheck)
+    "This message stays until lexe.bot can check your credit again.",
 ];
 
 /// What an invoice asks for: `2,500 sats ($25)`.
@@ -971,12 +981,13 @@ const offeredWallets = [
 String? pasteHint(NwcWallet wallet) => switch (wallet) {
   NwcWallet.zeus =>
     "In Zeus, open Tools → Nostr Wallet Connect service, create a "
-        "connection and copy it.",
+        "connection and copy the connection string.",
   NwcWallet.primal =>
     "In Primal, open Settings → Wallet → Connected Apps, create a "
-        "connection and copy it.",
+        "connection and copy the connection string.",
   NwcWallet.other =>
-    "Create a connection for lexe.bot in your wallet and paste it here.",
+    "Create a connection for lexe.bot in your wallet, and paste the "
+        "connection string here.",
   NwcWallet.alby || NwcWallet.albyGo || NwcWallet.coinos => null,
 };
 
@@ -1094,8 +1105,8 @@ FlowPanel _openFlow(ConnectBy by, String link, int expiresAt, OfferView offer) {
   final web = RegExp("^https?:", caseSensitive: false).hasMatch(link);
   if (web && pageLink(link) == null) {
     return const WithheldFlow(
-      "This connection's link isn't a plain web address, so this app won't "
-      "open it.",
+      "This connection's link isn't a plain web address, so this app doesn't "
+      "open the link.",
     );
   }
   final grants = by is LexeConnectBy
@@ -1142,14 +1153,14 @@ const List<String> _nwcGrants = [
 /// monthly budget and counts fees toward it.
 List<String> _lexeGrants({required bool readOnly}) => readOnly
     ? const [
-        "lexe.bot can see your Lexe wallet and its balance",
-        "It can't charge the wallet, as this is staging",
+        "lexe.bot can see your Lexe wallet and the wallet's balance",
+        "lexe.bot can't charge the wallet on staging",
       ]
     : const [
         "lexe.bot can charge your Lexe wallet for your plan and any extra "
             "credits you buy",
         "You won't have to approve each payment",
-        "It can't charge more than the monthly budget you approve, fees "
+        "lexe.bot can't charge more than the monthly budget you approve, fees "
             "included",
         "Nothing is charged yet",
       ];
@@ -1215,20 +1226,23 @@ List<String> reason(String? why) =>
 /// What the wallet's connection and its standing say, under its name.
 List<String> walletLines(WalletView wallet, {DateTime? now}) {
   String day(int at) => date_format.formatDay(at * 1000, now: now);
-  final again = takesPayment ? " Connect the wallet again to pay with it." : "";
+  final again = takesPayment
+      ? " To pay with the wallet, connect the wallet again."
+      : "";
   final standing = wallet.standing;
   return [
     if (wallet.expiresAt case final ends?
         when standing is! ExpiredWalletStanding)
-      "Its connection ends ${day(ends)}.",
+      "This connection ends on ${day(ends)}.",
     ...switch (standing) {
       RetryingWalletStanding(:final why, :final at) => [
-        "Couldn't charge it for the plan. Trying again "
+        "Couldn't charge the wallet for the plan. Trying again "
             "${date_format.formatDayAndTime(at * 1000, now: now)}.",
         ...reason(why),
       ],
       RevokedWalletStanding(:final why) => [
-        "This connection was revoked, so lexe.bot can't charge it.$again",
+        "This connection was revoked, so lexe.bot can't charge the "
+            "wallet.$again",
         ...reason(why),
       ],
       ExpiredWalletStanding() => [
@@ -1326,17 +1340,17 @@ enum HistoryShown {
 /// web search costs where the offer says.
 String kindsNote(String? searchPrice) {
   final each = searchPrice == null ? "" : ", $searchPrice each";
-  return "Cloud computer is the time your agent's computer is awake, and the "
-      "data it sends. Models is what the AI models charge for its replies, "
-      "and what its web searches cost$each.";
+  return "Cloud's computer is the time that the computer is awake, and the "
+      "data that it sends. Models is what the AI models charge for your "
+      "agent's replies, and what your agent's web searches cost$each.";
 }
 
-/// What an entry was: `Plan`, `Cloud computer`.
+/// What an entry was: `Plan`, `Cloud's computer`.
 String entryLabel(CreditEntryView entry) => switch (entry.kind) {
   CreditKind.payment => "Plan",
   CreditKind.topUp => "Extra credits",
   CreditKind.adjustment => "Adjustment",
-  CreditKind.compute => "Cloud computer",
+  CreditKind.compute => "Cloud's computer",
   CreditKind.models => "Models",
   CreditKind.webSearch => "Web search",
   CreditKind.other => "Other",
@@ -1389,8 +1403,8 @@ String? _owed(CreditEntryView entry) => switch (entry.owed) {
 
 /// Where a day's charge came from, unless it was all the credits.
 String? _drawnFrom(DrawnFrom? from) => switch (from) {
-  AllowanceDrawnFrom() => "from your subscription credits",
+  AllowanceDrawnFrom() => "from weekly credits",
   BothDrawnFrom(:final credits) =>
-    "from your subscription credits, and $credits",
+    "from weekly credits, and $credits from extra credits",
   CreditsDrawnFrom() || null => null,
 };

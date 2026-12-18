@@ -55,7 +55,7 @@ void main() {
   testWidgets("open elsewhere: use it here", (tester) async {
     final t = await pumpSession(tester, const OpenElsewhereSessionView());
     expect(find.byType(OpenElsewherePage), findsOneWidget);
-    await tester.tap(find.text("Use it here"));
+    await tester.tap(find.text("Use here"));
     expect(t.dispatched.last, const UseHereIntent());
   });
 
@@ -211,9 +211,9 @@ void main() {
         steps: [SessionStep.stretching, SessionStep.contacting],
       ),
     );
-    expect(find.text("Stretching your password"), findsOneWidget);
+    expect(find.text("Checking your password"), findsOneWidget);
     expect(find.text("Contacting lexe.bot"), findsOneWidget);
-    expect(find.text("Unlocking your keys"), findsNothing);
+    expect(find.text("Unlocking your account"), findsNothing);
   });
 
   testWidgets("names the keys' and the chats' steps as the web does", (
@@ -227,8 +227,8 @@ void main() {
         steps: [SessionStep.unlocking, SessionStep.syncing],
       ),
     );
-    expect(find.text("Unlocking your keys"), findsOneWidget);
-    expect(find.text("Syncing your chats"), findsOneWidget);
+    expect(find.text("Unlocking your account"), findsOneWidget);
+    expect(find.text("Loading your chats"), findsOneWidget);
   });
 
   testWidgets("a refused log is shown in the core's words", (tester) async {
@@ -247,7 +247,9 @@ void main() {
             state: RefusedSyncState(
               error: ErrorView(
                 kind: ErrorKind.other,
-                message: "The server's log is shorter than this device's.",
+                message:
+                    "lexe.bot's server has an older copy of your chats than "
+                    "this device has.",
               ),
             ),
             withheld: 0,
@@ -260,7 +262,10 @@ void main() {
     t.apply(const HomesUpdate(homes: homes));
     await tester.pump();
     expect(
-      find.textContaining("The server's log is shorter", findRichText: true),
+      find.textContaining(
+        "lexe.bot's server has an older copy",
+        findRichText: true,
+      ),
       findsOneWidget,
     );
   });

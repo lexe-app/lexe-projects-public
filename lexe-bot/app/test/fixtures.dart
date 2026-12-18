@@ -215,7 +215,7 @@ class TestStore {
             topUpMax: "\$1,000",
             lexeReadOnly: false,
             planFreeMonths: 0,
-            weekly: "5,000 subscription credits",
+            weekly: "5,000 weekly credits",
           ),
           methods: MethodsView(wallets: []),
         ),

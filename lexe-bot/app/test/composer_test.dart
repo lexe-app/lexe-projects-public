@@ -97,7 +97,7 @@ const notes = AttachmentView(
 );
 
 const imageLine =
-    "This model can't see images. It gets the file, not the picture.";
+    "This model can't see images, so it gets the file but not the picture.";
 
 /// What each of the models is charged.
 const price = ModelPriceView(
@@ -472,7 +472,7 @@ void main() {
     expect(find.text("report.zip is over 33 MB."), findsOne);
     expect(
       find.text(
-        "file11.txt isn't attached: a message can carry 10 files at most.",
+        "A message can have at most 10 files, so file11.txt isn't attached.",
       ),
       findsOne,
     );
@@ -494,14 +494,14 @@ void main() {
     await tester.pumpAndSettle();
 
     await dragFiles(tester, find.byType(ChatPane));
-    expect(find.text("Drop files to attach them"), findsOne);
+    expect(find.text("Drop files to attach to your message"), findsOne);
 
     await dropFiles(tester, ["${dir.path}/notes.txt", "${dir.path}/b"]);
     await untilShown(tester, find.byTooltip("Remove notes.txt"));
-    expect(find.text("Drop files to attach them"), findsNothing);
+    expect(find.text("Drop files to attach to your message"), findsNothing);
     await drawUntil(tester, () => t.attached.isNotEmpty, what: "the upload");
     expect(
-      find.text("b isn't attached: only files attach, not folders."),
+      find.text("Only files can be attached, so the folder b isn't attached."),
       findsOne,
     );
     expect(t.attached, ["notes.txt"]);
@@ -665,8 +665,8 @@ void main() {
       expect(field(tester), "Here:");
       expect(
         find.text(
-          "Pasted text.txt isn't attached: a message can carry 10 files at "
-          "most.",
+          "A message can have at most 10 files, so Pasted text.txt isn't "
+          "attached.",
         ),
         findsOne,
       );

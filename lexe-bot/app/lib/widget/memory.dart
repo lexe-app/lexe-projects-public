@@ -94,10 +94,11 @@ class _HomeMemoryState extends State<HomeMemory> {
       this.context,
       title: "Clear what your agent remembers on ${this.widget.home.name}?",
       body: this.widget.erases
-          ? "New chats there start without it. Its earlier versions are "
-                "erased from your devices and our servers. This can't be "
-                "undone. Chats you already have keep what they started with."
-          : "New chats there start without it.",
+          ? "New chats on ${this.widget.home.name} start without the memory. "
+                "The memory's earlier versions are erased from your devices "
+                "and our servers. Clearing can't be undone. Chats you already "
+                "have keep what they started with."
+          : "New chats on ${this.widget.home.name} start without the memory.",
       action: "Clear",
     );
     if (!sure) return;
@@ -142,7 +143,7 @@ class _HomeMemoryState extends State<HomeMemory> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          const PartTitle("What it remembers"),
+          const PartTitle("What your agent remembers"),
           const SizedBox(height: Space.s200),
           Text.rich(
             TextSpan(
@@ -172,9 +173,10 @@ class _HomeMemoryState extends State<HomeMemory> {
                   Expanded(
                     child: Text(
                       changedUnder == ChangeAuthor.agent
-                          ? "Your agent changed this while you were editing."
-                          : "This changed on another device while you were "
-                                "editing.",
+                          ? "Your agent changed the memory while you were "
+                                "editing."
+                          : "The memory changed on another device while you "
+                                "were editing.",
                       style: secondary.copyWith(color: p.foreground),
                     ),
                   ),
@@ -202,8 +204,8 @@ class _HomeMemoryState extends State<HomeMemory> {
             style: Fonts.fontUI.copyWith(fontSize: Fonts.size200, height: 1.4),
             decoration: const InputDecoration(
               hintText:
-                  "Nothing yet. Your agent adds to it as it learns what "
-                  "matters, and you can write here yourself.",
+                  "Nothing yet. Your agent adds to the memory as it learns "
+                  "what matters, and you can write here yourself.",
               hintMaxLines: 4,
             ),
           ),
@@ -259,8 +261,8 @@ class _HomeMemoryState extends State<HomeMemory> {
             ),
           const SizedBox(height: Space.s300),
           Text(
-            "A chat keeps the memory it started with: changes show in new "
-            "chats.",
+            "A chat keeps the memory it started with, so changes show only "
+            "in new chats.",
             style: quiet,
           ),
         ],

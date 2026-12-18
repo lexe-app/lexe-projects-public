@@ -38,7 +38,7 @@ Future<TestStore> pumpApp(WidgetTester tester) async {
 
 /// Opens the chat's menu, in its header.
 Future<void> chatMenu(WidgetTester tester) async {
-  await tester.tap(find.byTooltip("Chat"));
+  await tester.tap(find.byTooltip("Chat actions"));
   await tester.pumpAndSettle();
 }
 
@@ -73,11 +73,11 @@ void main() {
       "deleted chats", (tester) async {
     final t = await pumpApp(tester);
     const kept =
-        "“$title” disappears from your devices. What its agent did on the "
-        "computer stays.";
+        "“$title” is removed from all your devices. What the agent did "
+        "stays done.";
     const erased =
-        "“$title” is erased from your devices and our servers. This can't "
-        "be undone. What its agent did on the computer stays.";
+        "“$title” is erased from all your devices and from lexe.bot's "
+        "server, and can't be undone. What the agent did stays done.";
     for (final (erases, body) in [(false, kept), (true, erased)]) {
       t.apply(erasing(erases));
       await tester.pumpAndSettle();

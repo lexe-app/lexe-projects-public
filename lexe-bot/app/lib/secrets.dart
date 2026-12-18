@@ -32,23 +32,24 @@ const List<SecretUseChoice> secretUses = [
     use: SecretUseView.request,
     label: "In requests to sites I name",
     line:
-        "The agent never sees it. lexe.bot makes the request and gives the "
-        "agent the answer.",
+        "The agent never sees the secret. lexe.bot makes the request and "
+        "passes the answer to the agent.",
   ),
   (
     use: SecretUseView.program,
     label: "In programs on the computer",
     line:
-        "Kept out of the chat and the log. A program the agent writes could "
-        "still print it or send it.",
+        "lexe.bot keeps the secret out of the chat and the copy of your "
+        "chats. A program the agent writes could still print or send the "
+        "secret.",
   ),
   (
     use: SecretUseView.page,
     label: "Typed into a page",
     line:
-        "lexe.bot types it into a field for your agent, only on the sites you "
-        "name. Your agent doesn't see it, but a command it runs could read it "
-        "from the browser afterwards.",
+        "lexe.bot types the secret into a field for your agent, only on the "
+        "sites you name. Your agent doesn't see the secret, but a command it "
+        "runs could read the secret from the browser afterwards.",
   ),
 ];
 
@@ -78,19 +79,24 @@ String? fieldError(SecretChangeView? change, SecretFieldView? field) =>
 /// while the home is online, as the Files page shows its files.
 String? savingWait(HomeView home, CreditsView? credits) {
   final name = home.name;
+  final saves = "$name saves the change once it wakes.";
   return switch (home.state) {
     OnlineHomeState() || HaltedHomeState() => null,
     AsleepHomeState() when wakeRefused(home, credits) =>
-      "$name is asleep. ${credits?.whyOutMessage ?? "It saves the change once it wakes."}",
-    AsleepHomeState() => "$name is asleep. It saves the change once it wakes.",
-    WakingHomeState() => "$name is waking. It saves the change once it's up.",
+      "$name is asleep. ${credits?.whyOutMessage ?? saves}",
+    AsleepHomeState() => "$name is asleep. $saves",
+    WakingHomeState() =>
+      "$name is waking. $name saves the change once it's up.",
     ConnectingHomeState() => "Connecting to $name…",
     UnreachableHomeState() => unreachableWords(home),
     OfflineHomeState() =>
-      "$name is offline. It saves the change once it's back.",
-    UnpairedHomeState() => "Pair this device with $name to change its secrets.",
+      "$name is offline. $name saves the change once it's back.",
+    UnpairedHomeState() =>
+      "Pair this device with $name to change $name's secrets.",
     NoComputerHomeState() =>
-      "$name has no computer yet. It saves the change once it has one.",
-    FailedHomeState(:final error) => "$name didn't start: ${error.message}",
+      "$name has no computer yet. $name saves the change once it has a "
+          "computer.",
+    FailedHomeState(:final error) =>
+      "$name didn't start. Reason: ${error.message}",
   };
 }

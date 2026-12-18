@@ -30,8 +30,10 @@ import 'fake.dart';
 import 'fixtures.dart' show TestStore;
 
 void main() {
-  const deleted = r"^This home's computer was deleted on \w+ \d+(, \d{4})?\. ";
-  const kept = r" Your chats are kept; its files are not\.$";
+  const deleted = r"^Cloud's computer was deleted on \w+ \d+(, \d{4})?\. ";
+  const kept =
+      r" Your chats are kept, but the deleted computer's files are "
+      r"not\.$";
   const lead = "Ask about anything. Only you can read your chats and files.";
 
   bool isCloud(HomeView home) => home.kind == HomeKind.cloud;
@@ -153,7 +155,7 @@ void main() {
     final sentence = homeNote(home)!;
     expect(
       sentence,
-      matches("${deleted}A new one comes with the plan\\.$kept"),
+      matches("${deleted}A new computer comes with the plan\\.$kept"),
     );
     expect(find.text(sentence), findsOneWidget);
     await tester.tap(find.text("See your credit"));
@@ -170,7 +172,7 @@ void main() {
     // A chat, and a routine, wait for the new computer.
     expect(waiting(store), everyElement("Waiting for Cloud's new computer"));
     await routines(tester, store);
-    expect(find.text("Waits for the home's new computer."), findsOneWidget);
+    expect(find.text("Waiting for Cloud's new computer"), findsOneWidget);
   });
 
   testWidgets("a deleted computer starts when used", (tester) async {
@@ -190,7 +192,9 @@ void main() {
     final sentence = homeNote(home)!;
     expect(
       sentence,
-      matches("${deleted}A new one starts when you next use it\\.$kept"),
+      matches(
+        "${deleted}A new computer starts when you next use Cloud\\.$kept",
+      ),
     );
     expect(find.text(sentence), findsOneWidget);
 
@@ -200,7 +204,7 @@ void main() {
 
     expect(waiting(store), everyElement("Waiting for Cloud's new computer"));
     await routines(tester, store);
-    expect(find.text("Waits for the home's new computer."), findsOneWidget);
+    expect(find.text("Waiting for Cloud's new computer"), findsOneWidget);
 
     // "Start now" sends the wake, which makes the new computer.
     await row(tester, store);
@@ -222,8 +226,8 @@ void main() {
     expect(
       line,
       matches(
-        r"^This is a new computer\. Files from before \w+ \d+(, \d{4})? are "
-        r"gone\.$",
+        r"^Cloud has a new computer, so files from before \w+ \d+(, \d{4})? "
+        r"are gone\.$",
       ),
     );
     expect(find.text(line), findsOneWidget);

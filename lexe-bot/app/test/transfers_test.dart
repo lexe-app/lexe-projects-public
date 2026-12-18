@@ -179,7 +179,7 @@ void main() {
 
       await transfers.upload(home, "", [onDisk("notes", 10)], taken);
       final state = only(transfers).state as FailedTransfer;
-      expect(state.why, "notes is already there.");
+      expect(state.why, "notes is already in this folder.");
       transfers.cancel(only(transfers).id);
       expect(transfers.all, isEmpty);
     });
@@ -231,7 +231,7 @@ void main() {
       final state = only(transfers).state as FailedTransfer;
       expect(
         state.why,
-        "The computer doesn't let lexe.bot change this folder.",
+        "This computer doesn't give lexe.bot permission to change this folder.",
       );
     });
   });

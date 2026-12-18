@@ -204,7 +204,7 @@ class _AsksFirst extends StatelessWidget {
       Space.s100,
     ),
     child: Text(
-      "Approvals are on \"Ask me first\": a routine stops at its first "
+      "Approvals are on \"Ask me first\", so a routine stops at its first "
       "action and waits for you, unless you let it go ahead without asking.",
       style: Fonts.fontUI.copyWith(
         color: LxPalette.of(context).fgSecondary,
@@ -238,8 +238,8 @@ class _NoRoutines extends StatelessWidget {
           ),
           const SizedBox(height: Space.s200),
           Text(
-            "A routine runs a prompt on a schedule, such as a summary of "
-            "your notes each morning.",
+            "A routine runs a prompt on a schedule while you're away, such "
+            "as a morning summary of your notes or a weekly report.",
             textAlign: TextAlign.center,
             style: Fonts.fontUI.copyWith(color: p.fgSecondary, height: 1.4),
           ),
@@ -369,7 +369,8 @@ class _RoutineTile extends StatelessWidget {
           IconButton(
             tooltip: routine.enabled
                 ? "Run now"
-                : "This routine is off. Turn it on to run it now.",
+                : "This routine is off, so it can't run. Turn the routine "
+                      "on first.",
             onPressed: routine.enabled && !routine.running ? this.onRun : null,
             color: p.fgSecondary,
             icon: const Icon(LxIcons.run, size: 20),
@@ -455,20 +456,21 @@ enum RoutineState {
       switch (this) {
         RoutineState.running => "Running…",
         RoutineState.waits =>
-          "Waits for one of your devices: the cloud home can't start on its "
-              "own yet.",
-        RoutineState.newComputer => "Waits for the home's new computer.",
+          "Cloud can't start on its own yet, so the routine waits for one of "
+              "your devices.",
+        RoutineState.newComputer => "Waiting for $home's new computer",
         RoutineState.pending => "Waiting for $home",
         RoutineState.untilWake =>
-          "Saved. $home picks this up when it next wakes.",
+          "Saved. $home picks up the change when it next wakes.",
         RoutineState.untilOnline =>
-          "Saved. $home picks this up when it is next online.",
+          "Saved. $home picks up the change when it is next online.",
         RoutineState.waiting =>
           "Waiting for you since "
               "${date_format.formatWhen(routine.waiting!.since, now: now)}",
         RoutineState.missed => switch (routine.missed!) {
           WontRunMissedView(:final at) =>
-            "Missed ${date_format.formatWhen(at, now: now)}. It won't run.",
+            "Missed ${date_format.formatWhen(at, now: now)}. The routine won't "
+                "run.",
         },
         RoutineState.done =>
           "Ran ${date_format.formatDayAndTime(routine.lastRun!, now: now)}",
@@ -498,7 +500,7 @@ Future<void> _confirmDelete(
   final confirmed = await confirmForGood(
     context,
     title: "Delete this routine?",
-    body: "It stops running. Chats it posted to stay.",
+    body: "The routine stops running, but the chats it posted to stay.",
     action: "Delete",
   );
   if (confirmed) store.dispatch(DeleteRoutineIntent(id: routine.id));
@@ -958,7 +960,7 @@ class _RoutineEditorState extends State<_RoutineEditor> {
                 minLines: 2,
                 maxLines: 6,
                 decoration: const InputDecoration(
-                  labelText: "Prompt",
+                  labelText: "What should the agent do?",
                   hintText: "Summarize what changed in my notes",
                 ),
               ),
@@ -1116,7 +1118,8 @@ class _RoutineEditorState extends State<_RoutineEditor> {
               ),
               if (deleted)
                 Text(
-                  "Its chat was deleted. It will post to a new chat each time.",
+                  "The routine's chat was deleted, so each run posts to a new "
+                  "chat.",
                   style: label,
                 ),
               const SizedBox(height: Space.s300),
@@ -1124,8 +1127,8 @@ class _RoutineEditorState extends State<_RoutineEditor> {
                 contentPadding: EdgeInsets.zero,
                 title: const Text("May go ahead without asking"),
                 subtitle: Text(
-                  "Its runs don't wait for your approval. Payments over your "
-                  "wallet budget still do.",
+                  "The routine's runs don't wait for your approval, but "
+                  "payments over your wallet budget still do.",
                   style: TextStyle(color: p.fgSecondary),
                 ),
                 value: this.auto,

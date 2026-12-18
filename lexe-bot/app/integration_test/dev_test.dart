@@ -152,12 +152,15 @@ void main() {
     await other.until(find.text("lexe.bot is open elsewhere"), timeout: slow);
     await other.shoot("dev-11-open-elsewhere");
     // It tries for a while, but the first client holds the account.
-    await other.tap(find.text("Use it here"));
-    await other.until(t.text("still open elsewhere"), timeout: slow);
+    await other.tap(find.text("Use here"));
+    await other.until(
+      t.text("still open in another tab or window"),
+      timeout: slow,
+    );
     await other.shoot("dev-12-still-open");
     // Once the first lets go, the second opens the account, unlocked.
     h.store.close();
-    await other.tap(find.text("Use it here"));
+    await other.tap(find.text("Use here"));
     await other.untilThat(
       "the account",
       () => other.store.session.value is ReadySessionView,

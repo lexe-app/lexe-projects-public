@@ -48,16 +48,16 @@ final later = DateTime(2026, 12, 8, 10, 30).millisecondsSinceEpoch;
 const checked = "Checked by this device on Dec 8, 9:14\u202fAM.";
 
 const azure = [
-  "The host is a confidential VM: its hardware report is signed by Intel, "
-      "and its virtual TPM by Microsoft.",
-  "The connection ends inside that VM: its key is part of the hardware "
-      "report.",
-  "It runs lexe.cloud release 0.4.2 of 2026-12-01, built from public source "
-      "at 4f1c2a9e7b3d.",
-  "That release is in lexe.cloud's public release log, and lexe.cloud sent "
-      "no revocation of it.",
-  "Its measurements are that release's.",
-  "Intel lists its firmware as up to date.",
+  "Intel signed the host's hardware report, and Microsoft signed the host's "
+      "virtual TPM, so the host is a confidential VM.",
+  "The connection's key is part of the hardware report, so the connection ends "
+      "inside that VM.",
+  "The host runs lexe.cloud release 0.4.2 of 2026-12-01, built from public "
+      "source at 4f1c2a9e7b3d.",
+  "That release is in lexe.cloud's public release log, and lexe.cloud sent no "
+      "revocation of that release.",
+  "The host's measurements match that release.",
+  "Intel lists the host's firmware as up to date.",
 ];
 
 const release = ReleaseView(
@@ -68,8 +68,8 @@ const release = ReleaseView(
 );
 
 const roleLine =
-    "It is a key host and has run no cloud home since it started: its virtual "
-    "TPM records that, and the hardware report covers the record.";
+    "The host's virtual TPM records that the host is a key host and has run no "
+    "cloud home since it started, and the hardware report covers that record.";
 
 /// What an Azure host running a logged release proved.
 ProofView proof({
@@ -122,18 +122,19 @@ EnclaveReportView report({
 
 const repo = "tinfoilsh/confidential-model-router";
 
-const reported = "Reported by your cloud home on Dec 8, 9:14\u202fAM.";
+const reported = "Reported by Cloud on Dec 8, 9:14\u202fAM.";
 
 const verified = [
-  "Its checker (tinfoil-proxy 0.2.3) verified Tinfoil's enclave at "
+  "Cloud's checker (tinfoil-proxy 0.2.3) verified Tinfoil's enclave at "
       "router-0.tinfoil.sh, on Dec 8, 9:02\u202fAM.",
   "The enclave runs Tinfoil's published code: $repo, release v0.0.183.",
   "Requests are sealed to that enclave's key.",
 ];
 
 const modelsFailed =
-    "Your cloud home has no report from its checker. If the checker has "
-    "failed, turns fail until it recovers: nothing goes to a model unchecked.";
+    "Cloud has no report from its checker. Nothing goes to a model unchecked, "
+    "so if the checker has failed, the agent can't answer until the checker "
+    "recovers.";
 
 VerificationView verification({
   HostCheckView cloudHome = const HostCheckView(),
@@ -216,8 +217,8 @@ void main() {
     expect(text(cloudHomeUnchecked), findsOneWidget);
     expect(
       text(
-        "The host is a confidential VM: its hardware report is signed by "
-        "Intel.",
+        "Intel signed the host's hardware report, so the host is a "
+        "confidential VM.",
       ),
       findsOneWidget,
     );
@@ -242,8 +243,8 @@ void main() {
     await open(tester, verification(keyHost: passed(proof(tcb: tcb))));
     expect(
       text(
-        "Intel lists advisories for its firmware level, which lexe.cloud "
-        "accepts: INTEL-SA-00837 and INTEL-SA-01036.",
+        "Intel lists advisories for the host's firmware level, which "
+        "lexe.cloud accepts: INTEL-SA-00837 and INTEL-SA-01036.",
       ),
       findsOneWidget,
     );
@@ -257,8 +258,9 @@ void main() {
     final check = HostCheckView(passed: passed(proof()).passed, failed: failed);
     await open(tester, verification(cloudHome: check));
     const failure =
-        "The last check, on Dec 8, 10:30\u202fAM, failed: The relay proved no "
-        "release from the log. This device has given that host nothing since.";
+        "The last check, on Dec 8, 10:30\u202fAM, failed. Reason: The relay "
+        "proved no release from the log. This device has given that host "
+        "nothing since.";
     final above = tester.getTopLeft(text(failure)).dy;
     expect(above, lessThan(tester.getTopLeft(text(checked)).dy));
     expect(text(azure[2]), findsOneWidget);
@@ -269,8 +271,8 @@ void main() {
     await open(tester, verification(keyHost: HostCheckView(failed: failed)));
     expect(
       text(
-        "The last check, on Dec 8, 10:30\u202fAM, failed: Timed out. This "
-        "device has given that host nothing since.",
+        "The last check, on Dec 8, 10:30\u202fAM, failed. Reason: Timed out. "
+        "This device has given that host nothing since.",
       ),
       findsOneWidget,
     );
@@ -282,8 +284,8 @@ void main() {
     expect(text(checked), findsOneWidget);
     expect(
       text(
-        "This build trusts any host: it is a development build, and its "
-        "hosts' reports are fake.",
+        "This development build's hosts send fake reports, so the build trusts "
+        "any host.",
       ),
       findsOneWidget,
     );
@@ -292,10 +294,7 @@ void main() {
 
   testWidgets("says a build without a log trusts any release", (tester) async {
     await open(tester, verification(cloudHome: passed(proof(release: null))));
-    expect(
-      text("This build trusts any release: it is a development build."),
-      findsOneWidget,
-    );
+    expect(text("This development build trusts any release."), findsOneWidget);
     expect(text(azure[2]), findsNothing);
     expect(text(azure[4]), findsNothing);
     expect(text(azure[5]), findsOneWidget);
@@ -363,13 +362,13 @@ void main() {
     expect(text(models), findsOneWidget);
     expect(
       text(
-        "Your cloud home hasn't reported its checker to this device yet. It "
-        "does when this device connects to it, from lexe.cloud release 0.0.53 "
-        "on.",
+        "Cloud hasn't reported its checker to this device yet. From lexe.cloud "
+        "release 0.0.53 on, Cloud reports its checker when this device "
+        "connects to Cloud.",
       ),
       findsOneWidget,
     );
-    expect(unreported("0.0.60"), contains("release 0.0.60 on."));
+    expect(unreported("0.0.60"), contains("release 0.0.60 on,"));
     expect(text("Models"), findsNothing);
   });
 
@@ -425,7 +424,7 @@ void main() {
     expect(tester.getTopLeft(text("Web search")).dy, greaterThan(top));
     expect(
       text(
-        "Its checker (tinfoil-proxy 0.2.3) verified Tinfoil's enclave at "
+        "Cloud's checker (tinfoil-proxy 0.2.3) verified Tinfoil's enclave at "
         "$host, on Dec 8, 9:02\u202fAM.",
       ),
       findsOneWidget,
@@ -436,16 +435,16 @@ void main() {
     final states = <(EnclaveCheckView, String)>[
       (
         const CheckingEnclaveCheckView(),
-        "Its checker is verifying Tinfoil's enclave.",
+        "Cloud's checker is verifying Tinfoil's enclave.",
       ),
       (const FailedEnclaveCheckView(), modelsFailed),
       (
         const DirectEnclaveCheckView(),
-        "Your cloud home sends to its provider directly, with no checker.",
+        "Cloud sends to the provider directly, with no checker.",
       ),
       (
         const UnknownEnclaveCheckView(),
-        "Your cloud home reported something this app doesn't know yet. "
+        "Cloud reported a state that this version of the app can't show. "
             "Update the app.",
       ),
     ];
@@ -465,9 +464,9 @@ void main() {
     expect(text(modelsFailed), findsNothing);
     expect(
       text(
-        "Your cloud home has no report from its checker. If the checker has "
-        "failed, searches fail until it recovers: nothing goes to the search "
-        "server unchecked.",
+        "Cloud has no report from its checker. Nothing goes to the search "
+        "server unchecked, so if the checker has failed, searches fail until "
+        "the checker recovers.",
       ),
       findsOneWidget,
     );

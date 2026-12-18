@@ -47,7 +47,7 @@ Future<TestStore> pumpApp(WidgetTester tester, TestSaver saver) async {
 
 /// Opens the chat's menu, in its header.
 Future<void> chatMenu(WidgetTester tester) async {
-  await tester.tap(find.byTooltip("Chat"));
+  await tester.tap(find.byTooltip("Chat actions"));
   await tester.pumpAndSettle();
 }
 
@@ -130,10 +130,13 @@ void main() {
   testWidgets("a failure shows why", (tester) async {
     final saver = TestSaver();
     final t = await pumpApp(tester, saver);
-    const error = ErrorView(kind: ErrorKind.other, message: "No such chat");
+    const error = ErrorView(
+      kind: ErrorKind.other,
+      message: "That chat doesn't exist",
+    );
     t.answerExport = (_) async => throw const FailedCallException(error: error);
     await export(tester, rowMenu);
-    expect(find.widgetWithText(SnackBar, "No such chat"), findsOne);
+    expect(find.widgetWithText(SnackBar, "That chat doesn't exist"), findsOne);
     expect(saver.suggested, isEmpty);
   });
 

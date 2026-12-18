@@ -126,7 +126,8 @@ class ChatsList extends StatelessWidget {
                         const _Note("No chats match.")
                       else if (more)
                         const _Note(
-                          "More chats match: add a word to narrow them.",
+                          "More chats match than are shown, so add a word to "
+                          "narrow the search.",
                         ),
                   ],
                 ),
@@ -595,7 +596,7 @@ class ChatTile extends StatelessWidget {
               unread: chat.unread,
               marker: switch (marker) {
                 ChatMarker.pending => Tooltip(
-                  message: "Waits for its home",
+                  message: "Waiting for the chat's home",
                   child: Icon(LxIcons.pending, size: 16, color: p.fgTertiary),
                 ),
                 ChatMarker.you => Tooltip(
@@ -603,7 +604,7 @@ class ChatTile extends StatelessWidget {
                   child: _Dot(color: p.warning),
                 ),
                 ChatMarker.working => Tooltip(
-                  message: "lexe.bot is working",
+                  message: "Working",
                   child: Spinner(size: 13),
                 ),
                 null => null,
@@ -729,10 +730,10 @@ Future<void> deleteChat(
     context,
     title: "Delete chat?",
     body: erases
-        ? "“$title” is erased from your devices and our servers. This can't "
-              "be undone. What its agent did on the computer stays."
-        : "“$title” disappears from your devices. What its agent did on the "
-              "computer stays.",
+        ? "“$title” is erased from all your devices and from lexe.bot's "
+              "server, and can't be undone. What the agent did stays done."
+        : "“$title” is removed from all your devices. What the agent did "
+              "stays done.",
     action: "Delete",
   );
   if (confirmed) dispatch(rs.DeleteIntent(chat: chat));

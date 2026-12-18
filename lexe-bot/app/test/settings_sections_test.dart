@@ -162,7 +162,7 @@ void main() {
     await openMenu(tester);
     expect(names(tester), [
       "Sign-in",
-      "Account ID",
+      "Account number",
       "Password",
       "Recovery code",
       "Agent",
@@ -182,7 +182,7 @@ void main() {
     await openMenu(tester);
     expect(names(tester), [
       "Sign-in",
-      "Account ID",
+      "Account number",
       "Password",
       "Recovery code",
       "About you",
@@ -199,7 +199,12 @@ void main() {
     double indent(String name) => tester
         .getTopLeft(find.descendant(of: entries, matching: find.text(name)))
         .dx;
-    for (final under in ["Account ID", "Password", "Recovery code", "Cloud"]) {
+    for (final under in [
+      "Account number",
+      "Password",
+      "Recovery code",
+      "Cloud",
+    ]) {
       expect(indent(under), greaterThan(indent("Sign-in")), reason: under);
       expect(indent(under), indent("Work laptop"), reason: under);
     }
@@ -213,7 +218,7 @@ void main() {
     // in the same order.
     final headings = [
       "SIGN-IN",
-      "Account ID",
+      "Account number",
       "Password",
       "Recovery code",
       "ABOUT YOU",
@@ -223,7 +228,8 @@ void main() {
       "Appearance",
     ];
     final tops = [
-      for (final heading in headings) tester.getTopLeft(find.text(heading)).dy,
+      for (final heading in headings)
+        tester.getTopLeft(find.text(heading).first).dy,
     ];
     expect(tops, [...tops]..sort());
   });
@@ -234,8 +240,8 @@ void main() {
     double top(Finder finder) => tester.getTopLeft(finder).dy;
     final order = [
       find.text("SIGN-IN"),
-      find.text("Account ID"),
-      find.text("Account number"),
+      find.text("Account number").first,
+      find.text("Account number").last,
       find.text("Email"),
       find.text("Password"),
       find.widgetWithText(OutlinedButton, "Change password"),
@@ -268,7 +274,7 @@ void main() {
         await tester.sendKeyEvent(LogicalKeyboardKey.enter);
         await tester.pumpAndSettle();
         expect(entries, findsAtLeast(10));
-        // Sign-in, Account ID, Password, Recovery code, About you, Agent,
+        // Sign-in, Account number, Password, Recovery code, About you, Agent,
         // Homes, Cloud, Work laptop.
         for (var i = 0; i < 9; i++) {
           await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);

@@ -64,7 +64,10 @@ void main() {
     );
 
     // What the two words mean, before the steps.
-    expect(find.textContaining("Adding a computer links it"), findsOneWidget);
+    expect(
+      find.textContaining("Adding a computer links the computer"),
+      findsOneWidget,
+    );
     expect(find.textContaining("Pairing lets one of your"), findsOneWidget);
 
     // The fake's installer stands in as staging's.
@@ -95,8 +98,8 @@ void main() {
     await tester.pump();
     expect(
       find.text(
-        "Now look at the computer. It shows your account number, "
-        "1234 567 894. If it matches, type yes there.",
+        "Now look at the computer, which shows your account number, 1234 567 "
+        "894. If the number matches, type yes there.",
       ),
       findsOneWidget,
     );

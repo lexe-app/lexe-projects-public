@@ -17,15 +17,15 @@ String city(String zone) {
   return city.isEmpty ? zone : city.replaceAll("_", " ");
 }
 
-/// What the clock of `zone`, which goes by `name`, says at `now`: "Central
-/// Time. It's Wednesday, 1:04 PM there."; null if the zone database doesn't
+/// What the clock of `zone`, which goes by `name`, says at `now`: "It's
+/// Wednesday, 1:04 PM in Central Time."; null if the zone database doesn't
 /// know `zone`.
 String? zoneClock(String name, String zone, DateTime now) {
   final unixMs = now.millisecondsSinceEpoch;
   final offset = app_rs.timeZoneOffset(zone: zone, unixMs: unixMs);
   if (offset == null) return null;
   final time = date_format.formatWeekdayAndTime(unixMs, offset);
-  return "$name. It's $time there.";
+  return "It's $time in $name.";
 }
 
 /// `name` on one line, as the core keeps a name: each run of space one.

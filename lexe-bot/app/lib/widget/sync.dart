@@ -191,10 +191,9 @@ class SyncRefusedBanner extends StatelessWidget {
                     Text(state.error.message, style: text),
                     const SizedBox(height: Space.s100),
                     Text(
-                      "It keeps its copy of your chats, and sends and "
-                      "discards nothing. To use the server's copy instead, "
-                      "sign out and sign in again; what only this device has "
-                      "will be lost.",
+                      "This device keeps its own copy, and sends nothing. To "
+                      "use the server's copy, sign out and sign in again. "
+                      "Anything that only this device has is then lost.",
                       style: text.copyWith(
                         color: p.fgSecondary,
                         fontSize: Fonts.size100,

@@ -19,7 +19,7 @@ void main() {
     await tester.pumpAndSettle();
 
     // The chat's menu has no Rename of its own.
-    await tester.tap(find.byTooltip("Chat"));
+    await tester.tap(find.byTooltip("Chat actions"));
     await tester.pumpAndSettle();
     expect(find.text("Delete"), findsOne);
     expect(find.text("Rename"), findsNothing);

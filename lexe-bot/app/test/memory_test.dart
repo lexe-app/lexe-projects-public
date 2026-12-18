@@ -34,11 +34,12 @@ const String cloudText =
     "Likes food and walking.\nVisits Lisbon for three days in March.";
 
 const String placeholder =
-    "Nothing yet. Your agent adds to it as it learns what matters, and you "
-    "can write here yourself.";
+    "Nothing yet. Your agent adds to the memory as it learns what matters, and "
+    "you can write here yourself.";
 
 const String bottomLine =
-    "A chat keeps the memory it started with: changes show in new chats.";
+    "A chat keeps the memory it started with, so changes show only in new "
+    "chats.";
 
 /// Settings over the fake, `size` big (tall enough by default to build all
 /// of it), opened at the memory of the home named `openAt` if given, once
@@ -151,14 +152,14 @@ void main() {
   ) async {
     await pumpSettings(tester);
 
-    expect(inBlock("Cloud", find.text("What it remembers")), findsOne);
+    expect(inBlock("Cloud", find.text("What your agent remembers")), findsOne);
     expect(fieldText(tester, "Cloud"), cloudText);
     expect(
       inBlock(
         "Cloud",
         find.text(
-          "Your agent keeps this from one chat to the next. Every new chat on "
-          "this computer starts with it.",
+          "Your agent keeps this text from one chat to the next. Every new "
+          "chat on Cloud starts with this text.",
           findRichText: true,
         ),
       ),
@@ -177,7 +178,10 @@ void main() {
 
     // The machine's, never written: the placeholder, no changed line, and no
     // Clear.
-    expect(inBlock("Work laptop", find.text("What it remembers")), findsOne);
+    expect(
+      inBlock("Work laptop", find.text("What your agent remembers")),
+      findsOne,
+    );
     expect(fieldText(tester, "Work laptop"), "");
     expect(
       tester
@@ -190,8 +194,8 @@ void main() {
       inBlock(
         "Work laptop",
         find.text(
-          "Your agent keeps this from one chat to the next. Every new chat on "
-          "this machine starts with it.",
+          "Your agent keeps this text from one chat to the next. Every new "
+          "chat on Work laptop starts with this text.",
           findRichText: true,
         ),
       ),
@@ -282,7 +286,7 @@ void main() {
     expect(
       find.descendant(
         of: dialog,
-        matching: find.text("New chats there start without it."),
+        matching: find.text("New chats on Cloud start without the memory."),
       ),
       findsOne,
     );
@@ -335,11 +339,11 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    const plain = "New chats there start without it.";
+    const plain = "New chats on Cloud start without the memory.";
     const erased =
-        "New chats there start without it. Its earlier versions are erased "
-        "from your devices and our servers. This can't be undone. Chats you "
-        "already have keep what they started with.";
+        "New chats on Cloud start without the memory. The memory's earlier "
+        "versions are erased from your devices and our servers. Clearing can't "
+        "be undone. Chats you already have keep what they started with.";
     for (final (erases, body) in [(false, plain), (true, erased)]) {
       t.apply(erasing(erases));
       await tester.pumpAndSettle();
@@ -360,7 +364,7 @@ void main() {
       "line that offers the new text after asking; saved, the user's text "
       "wins", (tester) async {
     final (:store, sent: _) = await pumpSettings(tester);
-    const notice = "Your agent changed this while you were editing.";
+    const notice = "Your agent changed the memory while you were editing.";
     final mine = "$cloudText\nDrinks tea.";
     await type(tester, "Cloud", mine);
 
@@ -403,8 +407,9 @@ void main() {
       find.descendant(
         of: row,
         matching: find.text(
-          "When this is off, new chats start without the memory and your "
-          "agent adds nothing to it. What is kept stays until you clear it.",
+          "When this setting is off, new chats start without the memory, and "
+          "your agent adds nothing to the memory. The memory stays until you "
+          "clear it.",
         ),
       ),
       findsOne,

@@ -281,7 +281,9 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text("Delete this routine?"), findsOneWidget);
       expect(
-        find.text("It stops running. Chats it posted to stay."),
+        find.text(
+          "The routine stops running, but the chats it posted to stay.",
+        ),
         findsOneWidget,
       );
       await tester.tap(find.widgetWithText(FilledButton, "Delete"));
@@ -318,7 +320,10 @@ void main() {
         find.widgetWithIcon(IconButton, LxIcons.run),
       );
       expect(run.onPressed, isNull);
-      expect(run.tooltip, "This routine is off. Turn it on to run it now.");
+      expect(
+        run.tooltip,
+        "This routine is off, so it can't run. Turn the routine on first.",
+      );
     });
 
     testWidgets("is titled by its name, with its prompt under it", (
@@ -395,7 +400,7 @@ void main() {
       expect(find.text("Say what the agent should do."), findsOneWidget);
 
       await tester.enterText(
-        find.widgetWithText(TextField, "Prompt"),
+        find.widgetWithText(TextField, "What should the agent do?"),
         "Water the plants",
       );
       await tester.pump();
@@ -418,7 +423,7 @@ void main() {
         await tester.tap(find.byTooltip("New routine"));
         await tester.pumpAndSettle();
         await tester.enterText(
-          find.widgetWithText(TextField, "Prompt"),
+          find.widgetWithText(TextField, "What should the agent do?"),
           "Water the plants",
         );
         await tester.enterText(name, typed);
@@ -448,7 +453,7 @@ void main() {
       await tester.tap(find.byTooltip("New routine"));
       await tester.pumpAndSettle();
       await tester.enterText(
-        find.widgetWithText(TextField, "Prompt"),
+        find.widgetWithText(TextField, "What should the agent do?"),
         "Water the plants",
       );
       await tester.tap(find.byType(DropdownButton<Repeat>));
@@ -501,7 +506,10 @@ void main() {
     testWidgets("opens afresh after a save", (tester) async {
       final t = await open(tester, []);
       final repeat = find.byType(DropdownButton<Repeat>);
-      final prompt = find.widgetWithText(TextField, "Prompt");
+      final prompt = find.widgetWithText(
+        TextField,
+        "What should the agent do?",
+      );
       final cron = find.widgetWithText(TextField, "Cron expression");
       await tester.tap(find.byTooltip("New routine"));
       await tester.pumpAndSettle();
@@ -749,17 +757,17 @@ void main() {
           state.line(of ?? routine(), "Cloud", now: now);
       expect(
         line(RoutineState.waits),
-        "Waits for one of your devices: the cloud home can't start on its "
-        "own yet.",
+        "Cloud can't start on its own yet, so the routine waits for one of "
+        "your devices.",
       );
       expect(line(RoutineState.pending), "Waiting for Cloud");
       expect(
         line(RoutineState.untilWake),
-        "Saved. Cloud picks this up when it next wakes.",
+        "Saved. Cloud picks up the change when it next wakes.",
       );
       expect(
         RoutineState.untilOnline.line(routine(), "Work laptop"),
-        "Saved. Work laptop picks this up when it is next online.",
+        "Saved. Work laptop picks up the change when it is next online.",
       );
       expect(
         line(RoutineState.ran, routine(lastRun: earlier)),
@@ -784,7 +792,7 @@ void main() {
           RoutineState.missed,
           routine(missed: WontRunMissedView(at: earlier)),
         ),
-        "Missed Nov 6, 9:05\u202fAM. It won't run.",
+        "Missed Nov 6, 9:05\u202fAM. The routine won't run.",
       );
     });
   });
@@ -849,7 +857,7 @@ void main() {
       expect(switchedOn(tester), isFalse);
 
       await tester.enterText(
-        find.widgetWithText(TextField, "Prompt"),
+        find.widgetWithText(TextField, "What should the agent do?"),
         "Water the plants",
       );
       await toggleAndSave(tester);
@@ -883,7 +891,7 @@ void main() {
     ) async {
       const label = "Goes ahead without asking";
       const warning =
-          "Approvals are on \"Ask me first\": a routine stops at its first "
+          "Approvals are on \"Ask me first\", so a routine stops at its first "
           "action and waits for you, unless you let it go ahead without "
           "asking.";
       await open(tester, [routine()]);
@@ -944,7 +952,7 @@ void main() {
       await tester.pumpAndSettle();
       if (edit == null) {
         await tester.enterText(
-          find.widgetWithText(TextField, "Prompt"),
+          find.widgetWithText(TextField, "What should the agent do?"),
           "Water the plants",
         );
       }
@@ -1069,7 +1077,7 @@ void main() {
     });
 
     const deletedLine =
-        "Its chat was deleted. It will post to a new chat each time.";
+        "The routine's chat was deleted, so each run posts to a new chat.";
 
     testWidgets("a deleted chat reads as one, as on its row", (tester) async {
       final chats = [chat("a", "Look at my notes", DateTime.now())];
@@ -1202,7 +1210,10 @@ void main() {
       final (_, read) = await lines("routine_missed");
       // The one that's on runs once the cloud home wakes.
       expect(read["Water the plants"], isNot(startsWith("Missed")));
-      expect(read["Call Mom"], matches(r"^Missed .+\. It won't run\.$"));
+      expect(
+        read["Call Mom"],
+        matches(r"^Missed .+\. The routine won't run\.$"),
+      );
     });
   });
 
@@ -1258,7 +1269,9 @@ void main() {
       expect(switchLabel(routine()), "Off");
       store.dispatch(RunRoutineIntent(id: id));
       await until(() => errors.isNotEmpty);
-      expect(errors, ["This routine is off. Turn it on to run it now."]);
+      expect(errors, [
+        "This routine is off, so it can't run. Turn the routine on first.",
+      ]);
     });
 
     test("waits for a device while the key isn't left", () async {

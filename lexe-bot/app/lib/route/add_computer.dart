@@ -139,7 +139,8 @@ class _AddComputerPageState extends State<AddComputerPage> {
         _Command(commands.login),
         gap,
         const Text(
-          "3. Open the link it shows on this device, or paste it here:",
+          "3. On this device, open the link that the computer shows, or paste "
+          "the link here:",
         ),
         const SizedBox(height: Space.s200),
         Row(
@@ -176,7 +177,7 @@ class _AddComputerPageState extends State<AddComputerPage> {
         gap,
         Text(
           "A computer you add can read your chats and act as your agent. Add "
-          "only one you are setting up right now.",
+          "only a computer that you are setting up right now.",
           style: muted,
         ),
         gap,
@@ -196,15 +197,16 @@ class _AddComputerPageState extends State<AddComputerPage> {
       ],
       WaitingAttachState() => [
         Text(
-          "Now look at the computer. It shows your account number, "
-          "${account.number}. If it matches, type yes there.",
+          "Now look at the computer, which shows your account number, "
+          "${account.number}. If the number matches, type yes there.",
         ),
       ],
       AddingAttachState(:final name) => [_Busy("Adding $name")],
       final AttachState end => [
         Text(switch (end) {
           AddedAttachState(:final name) => "Added $name.",
-          DeclinedAttachState() => "The computer said no. Nothing was added.",
+          DeclinedAttachState() =>
+            "The answer on the computer wasn't yes, so nothing was added.",
           FailedAttachState(:final error) => error.message,
           _ =>
             "This link is invalid or has expired. Run ${commands.login} "
@@ -251,8 +253,8 @@ class _About extends StatelessWidget {
               TextSpan(text: "Adding", style: strong),
               TextSpan(
                 text:
-                    " a computer links it to your account, so that your agent "
-                    "can work on it. You add each computer once.",
+                    " a computer links the computer to your account, so that "
+                    "your agent can work there. You add each computer once.",
               ),
             ],
           ),
@@ -271,8 +273,8 @@ class _About extends StatelessWidget {
               TextSpan(text: "lexebot pair", style: Fonts.fontMono),
               const TextSpan(
                 text:
-                    " on the computer. It shows a code, which you enter in "
-                    "Settings on that device.",
+                    " on the computer. The computer then shows a code, which "
+                    "you enter in Settings on that device.",
               ),
             ],
           ),

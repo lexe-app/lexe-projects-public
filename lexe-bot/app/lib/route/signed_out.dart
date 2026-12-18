@@ -385,12 +385,12 @@ class _SignedOutFlowState extends State<SignedOutFlow> {
                 (true, _) => "Enter the password you signed up with to finish.",
                 (false, true) =>
                   "Your password encrypts everything, so choose a strong "
-                      "one. Nobody at lexe.bot can read it, or recover what "
-                      "it encrypts.",
+                      "password. Nobody at lexe.bot can read your password "
+                      "or recover what the password encrypts.",
                 (false, false) =>
-                  "No email or phone number needed. You'll sign in with an "
-                      "account number we give you, and your password, which "
-                      "encrypts everything.",
+                  "You don't need an email or phone number. You'll sign in "
+                      "with an account number we give you, and your "
+                      "password, which encrypts everything.",
               },
             ),
             const SizedBox(height: Space.s600),
@@ -408,7 +408,8 @@ class _SignedOutFlowState extends State<SignedOutFlow> {
                 decoration: InputDecoration(
                   labelText: "Email",
                   helperText:
-                      "You sign in with it, and get your receipts there.",
+                      "You sign in with this address, and get your receipts "
+                      "there.",
                   helperMaxLines: 3,
                   errorText: errorOf(ErrorKind.email),
                   errorMaxLines: 3,
@@ -427,8 +428,8 @@ class _SignedOutFlowState extends State<SignedOutFlow> {
                 decoration: InputDecoration(
                   labelText: "Invite code",
                   helperText: store.asksInvite
-                      ? "Staging only: this keeps people outside Lexe from "
-                            "making free accounts. Get yours at "
+                      ? "Staging only: the invite code keeps people outside "
+                            "Lexe from making free accounts. Get your code at "
                             "staging.lexe.bot."
                       : "lexe.bot is invite-only for now.",
                   helperMaxLines: 4,
@@ -655,9 +656,10 @@ class _CodePage extends StatelessWidget {
         const HeadingText(text: "Check your email"),
         SubheadingText(
           text: signUp
-              ? "Enter the code we sent to $email. It works for 10 minutes."
-              : "Enter the sign-in code we sent to $email. It works for 10 "
-                    "minutes.",
+              ? "Enter the code we sent to $email. The code works for 10 "
+                    "minutes."
+              : "Enter the sign-in code we sent to $email. The code works "
+                    "for 10 minutes.",
         ),
         const SizedBox(height: Space.s600),
         MailedCodeField(
@@ -754,7 +756,7 @@ class _ResetPage extends StatefulWidget {
 
 class _ResetPageState extends State<_ResetPage> {
   static const String mailedNote =
-      "If an account has this address, we've mailed it a link.";
+      "If an account has this address, we've mailed a link to the address.";
 
   final TextEditingController email = TextEditingController();
 
@@ -801,7 +803,8 @@ class _ResetPageState extends State<_ResetPage> {
         const SubheadingText(
           text:
               "We'll mail a link to your account's email. You keep the "
-              "number, plan and credits, and lose the chats and files.",
+              "account number, plan and credits, but lose the chats and "
+              "files.",
         ),
         const SizedBox(height: Space.s600),
         TextField(
@@ -954,7 +957,7 @@ class _WaitlistPageState extends State<_WaitlistPage> {
           const DoneNote(mailedNote),
           const SizedBox(height: Space.s200),
           Text(
-            "The link in it works for an hour, and opens in a browser.",
+            "The link in the mail works for an hour, and opens in a browser.",
             style: _secondaryStyle(context),
           ),
         ],
@@ -1065,7 +1068,7 @@ class _Landing extends StatelessWidget {
                   ],
                   const SizedBox(height: Space.s600),
                   Text(
-                    "An AI agent with a computer of its own.",
+                    "An AI agent with its own computer.",
                     style: Fonts.fontHeadline.copyWith(
                       color: p.foreground,
                       fontSize: Fonts.size800,
@@ -1074,9 +1077,9 @@ class _Landing extends StatelessWidget {
                   ),
                   const SizedBox(height: Space.s400),
                   Text(
-                    "It works while you're away, and only you can see what "
-                    "it does: your chats and its files are sealed under keys "
-                    "that only your devices hold.",
+                    "The agent works while you're away. Only your devices "
+                    "can decrypt your chats and the agent's files, so only "
+                    "you can see what the agent does.",
                     style: Fonts.fontUI.copyWith(
                       color: p.fgSecondary,
                       fontSize: Fonts.size300,
@@ -1158,8 +1161,8 @@ class _UnfinishedSignUp extends StatelessWidget {
           ),
           const SizedBox(height: Space.s200),
           Text(
-            "It may have reached lexe.bot. Finish it with the same password, "
-            "or discard it and start again.",
+            "The sign-up may have reached lexe.bot, so finish it with the "
+            "same password, or discard it and start again.",
             style: Fonts.fontUI.copyWith(
               color: p.fgSecondary,
               fontSize: Fonts.size200,
@@ -1297,8 +1300,9 @@ class WorkingPage extends StatelessWidget {
                   if (steps.contains(SessionStep.stretching)) ...[
                     const SizedBox(height: Space.s300),
                     Text(
-                      "Stretching takes a few seconds on purpose: it makes "
-                      "your password slow to guess.",
+                      "Checking your password takes a few seconds on "
+                      "purpose, so that guessing your password takes far "
+                      "longer.",
                       style: Fonts.fontUI.copyWith(
                         color: p.fgSecondary,
                         height: 1.45,
@@ -1321,9 +1325,9 @@ class WorkingPage extends StatelessWidget {
 /// What the client does at `step`.
 String stepLabel(SessionStep step) => switch (step) {
   SessionStep.contacting => "Contacting lexe.bot",
-  SessionStep.stretching => "Stretching your password",
-  SessionStep.unlocking => "Unlocking your keys",
-  SessionStep.syncing => "Syncing your chats",
+  SessionStep.stretching => "Checking your password",
+  SessionStep.unlocking => "Unlocking your account",
+  SessionStep.syncing => "Loading your chats",
   SessionStep.clearing => "Clearing this device",
 };
 
@@ -1439,9 +1443,10 @@ class _RecoveryCodePageState extends State<RecoveryCodePage> {
               "\n"
               "You sign in with your account number and your password. The "
               "recovery code lets you back in if you forget your password. "
-              "Anyone who has it can read your chats. Keep both somewhere "
-              "safe, such as a password manager. If you lose the code, or "
-              "someone else may have seen it, make a new one in Settings.\n"
+              "Anyone who has the code can read your chats. Keep the number "
+              "and the code somewhere safe, such as a password manager. If "
+              "you lose the code, or someone else may have seen the code, "
+              "make a new code in Settings.\n"
         : code;
     final codeGroups = Wrap(
       spacing: Space.s300,
@@ -1466,16 +1471,17 @@ class _RecoveryCodePageState extends State<RecoveryCodePage> {
           SubheadingText(
             text:
                 "If you forget your password, this code is the only way back "
-                "to your chats and files. Without it, an account with an "
-                "email can only be reset to empty. You won't see it again.",
+                "to your chats and files. Without the code, an account with "
+                "an email can only be reset to empty. You won't see the code "
+                "again.",
           ),
         ] else ...const [
           HeadingText(text: "Save your new recovery code"),
           SubheadingText(
             text:
-                "Once you continue, it replaces your old code, which then "
-                "stops working. If you forget your password, this code is the "
-                "only way back to your chats and files.",
+                "Once you continue, the new code replaces your old code, "
+                "which then stops working. If you forget your password, this "
+                "code is the only way back to your chats and files.",
           ),
         ],
         if (email == null) ...[
@@ -1797,9 +1803,9 @@ Future<void> confirmSignOut(BuildContext context, ClientStore store) async {
       : "To sign back in, you'll need your account number and password.";
   final kept = switch (store.settings.value) {
     SettingsView(deposit: KeptDepositView(:final expiresAt)) =>
-      " Your routines keep running: lexe.cloud holds your cloud home's key "
-          "until ${date_format.formatDay(expiresAt * 1000)}. To stop them, "
-          "turn your routines off first.",
+      " lexe.cloud holds Cloud's key until "
+          "${date_format.formatDay(expiresAt * 1000)}, so your routines keep "
+          "running. To stop your routines, turn the routines off first.",
     _ => "",
   };
   final confirmed = await showDialog<bool>(
@@ -1921,11 +1927,11 @@ class OpenElsewherePage extends StatelessWidget {
     icon: LxIcons.openElsewhere,
     title: "lexe.bot is open elsewhere",
     body:
-        "One window at a time can have your account. Use it here, and the "
-        "other window locks.",
+        "One window at a time can have your account. Use your account "
+        "here, and the other window stops using your account.",
     error: this.error,
     buttons: [
-      LxFilledButton(label: const Text("Use it here"), onTap: this.onUseHere),
+      LxFilledButton(label: const Text("Use here"), onTap: this.onUseHere),
     ],
   );
 }
@@ -1967,10 +1973,10 @@ class _FailedPageState extends State<FailedPage> {
       this.context,
       title: "Reset this device?",
       body:
-          "It forgets your account here and signs you out. Nothing in your "
-          "account is deleted. To sign in again you need your account number "
-          "and your password. Messages that hadn't been sent from here are "
-          "lost.",
+          "Resetting removes your account from this device and signs you "
+          "out. Nothing in your account is deleted. To sign in again you need "
+          "your account number and your password. Messages that hadn't been "
+          "sent from here are lost.",
       action: "Reset",
     );
     if (!confirmed || !this.mounted) return;
@@ -1988,12 +1994,13 @@ class _FailedPageState extends State<FailedPage> {
       title: "lexe.bot couldn't start",
       body: onReset != null
           ? "lexe.bot couldn't read what this device keeps for it. A newer "
-                "version may have written it, so update lexe.bot first. If "
-                "that doesn't help, you can reset this device."
+                "version of lexe.bot may have written the data, so update "
+                "lexe.bot first. If updating doesn't help, you can reset this "
+                "device."
           : onRestart == null
-          ? "It couldn't read what this device keeps. Quit it and open it "
-                "again."
-          : "It couldn't read what this device keeps.",
+          ? "lexe.bot couldn't read what this device keeps. Quit lexe.bot and "
+                "open lexe.bot again."
+          : "lexe.bot couldn't read what this device keeps.",
       error: error,
       errorTitle: "Error details",
       buttons: [
@@ -2077,7 +2084,7 @@ class UpdateRequiredPage extends StatelessWidget {
               label: "Downloading the update",
             ),
             UpToDate() => const SubheadingText(
-              text: "No newer version yet. Check again soon.",
+              text: "There's no newer version yet. Check again soon.",
             ),
             UpdateReady(:final version) => _UpdateProgress(
               done: true,
@@ -2128,7 +2135,7 @@ class UpdateReadyPage extends StatelessWidget {
   Widget build(BuildContext context) => _NoticePage(
     icon: LxIcons.update,
     title: "Update ready",
-    body: "Restart to finish. It takes a few seconds.",
+    body: "Restart to finish the update. Restarting takes a few seconds.",
     status: _UpdateProgress(done: true, label: "lexe.bot ${this.version}"),
     buttons: [
       LxFilledButton(
@@ -2195,10 +2202,11 @@ class _LosePassword extends StatelessWidget {
       collapsedShape: const Border(),
       children: [
         Text(
-          "Your recovery code, which you get next, lets you set a new one. If "
-          "you lose both, a link mailed to this address can reset your "
-          "account: you keep the number, plan and credits, and lose the chats "
-          "and files. Anyone who can read that mailbox can do the same.",
+          "Your recovery code, which you get next, lets you set a new "
+          "password. If you lose the password and the code, a link mailed to "
+          "this address can reset your account. You then keep the account "
+          "number, plan and credits, but lose the chats and files. Anyone "
+          "who can read that mailbox can reset your account too.",
           style: style,
         ),
       ],

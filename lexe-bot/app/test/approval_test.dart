@@ -31,15 +31,16 @@ import 'stack_test.dart' show call;
 /// The client's words for a call that asks because its computer has no
 /// sandbox.
 const String unsandboxed =
-    "Asks first because this computer runs commands outside a sandbox.";
+    "This computer runs commands outside a sandbox, so the agent asks first.";
 
 const String command = "curl -o invoice.pdf https://acme.example";
 
 /// What a move of an event will do, as its tool says.
 const List<String> moves = [
   "“Project sync”, Fri, Dec 18, 2026, 3:00 PM",
-  "Moves it to Mon, Dec 21, 2026, 3:00 – 3:30 PM; Invites dee@example.com",
-  "Emails its 3 guests: amy@example.com, bo@example.com, dee@example.com",
+  "Moves the event to Mon, Dec 21, 2026, 3:00 – 3:30 PM; Invites "
+      "dee@example.com",
+  "Emails the 3 guests: amy@example.com, bo@example.com, dee@example.com",
 ];
 
 /// The card of an approval of `shell` in `state`, with `why`, saying what the

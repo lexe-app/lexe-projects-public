@@ -128,12 +128,11 @@ Future<void> pickIn(
 }
 
 /// The line under the time zone's fields, of the zone `name`.
-Matcher clockOf(String name) => matches(
-  RegExp("^$name\\. It's [A-Z][a-z]+day, \\d+:\\d\\d\\s[AP]M there\\.\$"),
-);
+Matcher clockOf(String name) =>
+    matches(RegExp("^It's [A-Z][a-z]+day, \\d+:\\d\\d\\s[AP]M in $name\\.\$"));
 
 /// Whether the section shows a zone's clock.
-Finder get clockLine => inSection(find.textContaining(RegExp(r" there\.$")));
+Finder get clockLine => inSection(find.textContaining(RegExp(r"^It's ")));
 
 void main() {
   testWidgets("absent until the settings come, then with neither set", (
@@ -168,8 +167,8 @@ void main() {
     expect(find.text("ABOUT YOU"), findsOne);
     expect(
       find.text(
-        "Your agent goes by these in every chat. You can also tell it to "
-        "change them.",
+        "Your agent uses this name and time zone in every chat. You can also "
+        "tell your agent to change the name or time zone.",
       ),
       findsOne,
     );
@@ -182,7 +181,7 @@ void main() {
         ? "Same as my device"
         : "Same as my device (${city(device)} now)";
     expect(find.text(same), findsOne);
-    expect(find.text("One I choose"), findsOne);
+    expect(find.text("A time zone I choose"), findsOne);
     final group = tester.widget<RadioGroup<bool>>(
       inSection(find.byType(RadioGroup<bool>)),
     );
@@ -266,7 +265,7 @@ void main() {
     final (:store, :sent) = await pumpSettings(tester);
     final device = app_rs.localTimeZone()!;
 
-    await tester.tap(find.text("One I choose"));
+    await tester.tap(find.text("A time zone I choose"));
     await waitFor(tester, () => kept(store).tz == device);
     expect(saves(sent).last, SetAboutIntent(field: TzAboutField(tz: device)));
     expect(inSection(find.text("Time zone saved")), findsOne);

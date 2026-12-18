@@ -244,7 +244,8 @@ Future<String?> openPdf(Saver saver, String name, Uint8List data) async {
     if (await url_launcher.launchUrl(Uri.file(to))) return null;
     return "No app on this device opens PDFs.";
   } on FileSystemException catch (e) {
-    return "It couldn't be opened: ${e.osError?.message ?? e.message}";
+    return "$name couldn't be opened. Reason: "
+        "${e.osError?.message ?? e.message}";
   }
 }
 
@@ -408,7 +409,7 @@ class Transfers extends ChangeNotifier {
             (null, _) => const FailedTransfer(_Unreadable.why),
             (_, null) => const WaitingTransfer(),
             (_, FileKind.file) => const AskingTransfer(),
-            _ => FailedTransfer("$name is already there."),
+            _ => FailedTransfer("$name is already in this folder."),
           },
         ),
       );
@@ -587,8 +588,8 @@ class Transfers extends ChangeNotifier {
       FailedCallException(:final error) => error.message,
       _Unreadable() => _Unreadable.why,
       FileSystemException(:final osError, :final message) =>
-        "It couldn't be saved: ${osError?.message ?? message}",
-      _ => "It couldn't be moved: $e",
+        "$name couldn't be saved. Reason: ${osError?.message ?? message}",
+      _ => "$name couldn't be transferred. Reason: $e",
     });
     this._changed();
   }

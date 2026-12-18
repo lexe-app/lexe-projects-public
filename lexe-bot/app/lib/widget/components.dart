@@ -1017,8 +1017,8 @@ class _PasswordVerdictState extends State<PasswordVerdict> {
       (false, _) => (
         LxIcons.shield,
         p.fgTertiary,
-        "At least 10 characters, and hard to guess. It is the only lock on "
-            "your data.",
+        "Use at least 10 characters that are hard to guess. Only your "
+            "password protects your data.",
       ),
       (true, null) => (LxIcons.done, p.success, "Strong password"),
       (true, final String problem) => (LxIcons.warning, p.error, problem),

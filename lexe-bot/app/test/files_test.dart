@@ -227,7 +227,7 @@ void main() {
       await tapAndList(
         tester,
         "private",
-        "The computer doesn't let lexe.bot open this folder.",
+        "This computer doesn't give lexe.bot permission to open this folder.",
       );
       expect(find.text("Try again"), findsOneWidget);
       expect(find.byTooltip("Upload"), findsNothing);
@@ -238,7 +238,7 @@ void main() {
       await show(tester, store);
       await tester.pump();
       expect(
-        find.text("Cloud is asleep. Wake it to see its files."),
+        find.text("Cloud is asleep. Wake Cloud to see the files."),
         findsOneWidget,
       );
       // Nothing to refresh, nor any other of the header's.
@@ -261,7 +261,7 @@ void main() {
       await pickHome(tester, "Work laptop");
       await tester.pumpAndSettle();
       expect(
-        find.text("Pair this device with Work laptop to see its files."),
+        find.text("Pair this device with Work laptop to see the files."),
         findsOneWidget,
       );
       expect(find.text("Pair this device"), findsOneWidget);
@@ -277,8 +277,9 @@ void main() {
       await untilShown(tester, find.text("~/Documents"));
       expect(entries(tester), ["~/lexebot", "~/Documents"]);
       const words =
-          "The folders this computer shares with the agent. To share "
-          "another, run on it: lexebot folders add <folder>";
+          "Work laptop shares these folders with the agent. To share another "
+          "folder, run this command on Work laptop: lexebot folders add "
+          "<folder>";
       expect(find.text(words), findsOneWidget);
       expect(find.byTooltip("More for ~/Documents"), findsNothing);
 
@@ -339,9 +340,7 @@ void main() {
       await show(tester, t.store);
       expect(find.text("data.csv"), findsOneWidget);
       expect(
-        find.text(
-          "This computer needs an update before files can be changed there.",
-        ),
+        find.text("Cloud needs an update before its files can be changed."),
         findsOneWidget,
       );
       expect(find.byTooltip("Upload"), findsNothing);
@@ -374,7 +373,7 @@ void main() {
       expect(
         find.text(
           "This file is 3.0 MB, too large to show or download here. Ask "
-          "lexe.bot about it in a chat.",
+          "lexe.bot about the file in a chat.",
         ),
         findsOneWidget,
       );
@@ -642,12 +641,18 @@ void main() {
       expect(find.byType(AlertDialog), findsNothing);
       await untilShown(
         tester,
-        find.text("The computer doesn't let lexe.bot change this folder."),
+        find.text(
+          "This computer doesn't give lexe.bot permission to change this "
+          "file or folder.",
+        ),
       );
       await tester.tap(find.text("Dismiss"));
       await tester.pumpAndSettle();
       expect(
-        find.text("The computer doesn't let lexe.bot change this folder."),
+        find.text(
+          "This computer doesn't give lexe.bot permission to change this "
+          "file or folder.",
+        ),
         findsNothing,
       );
     });
@@ -689,7 +694,7 @@ void main() {
 
       await menu(tester, "todo.md", "Delete");
       expect(find.text("Delete todo.md?"), findsOneWidget);
-      expect(find.text("It can't be brought back."), findsOneWidget);
+      expect(find.text("Deleting can't be undone."), findsOneWidget);
       await tester.tap(find.text("Cancel"));
       await tester.pumpAndSettle();
       expect(find.text("todo.md"), findsOneWidget);
@@ -1149,8 +1154,8 @@ void main() {
         tester,
         "archive.zip",
         find.text(
-          "This file isn't text, so it can't be shown here. Download it to "
-          "open it.",
+          "This file isn't text, so it can't be shown here. Download the file, "
+          "then open the downloaded copy.",
         ),
       );
       expect(find.text("Download"), findsOneWidget);
@@ -1197,8 +1202,8 @@ void main() {
     testWidgets("a file larger than a message offers Download", (tester) async {
       await listed(tester);
       final note = find.text(
-        "This file is 2.4 MB, too large to show here. Download it to open "
-        "it.",
+        "This file is 2.4 MB, too large to show here. Download the file, then "
+        "open the downloaded copy.",
       );
       await open(tester, "server.log", note);
       expect(find.text("Download"), findsOneWidget);
@@ -1224,7 +1229,7 @@ void main() {
       await linked("~/notes/summary.md", find.text("To do: book flights"));
       expect(find.text("Back to notes"), findsOneWidget);
       await linked(".bash_history", find.textContaining("cat notes/summary"));
-      await linked("~/notes/gone.md", find.text("No such file."));
+      await linked("~/notes/gone.md", find.text("This file doesn't exist."));
       expect(find.text("Try again"), findsOneWidget);
     });
 
@@ -1241,7 +1246,7 @@ void main() {
         final store = await start(tester, "connections_none", saver: saver);
         await showFile(tester, store, pdf, find.text("Open PDF"));
         expect(
-          find.text("Open PDF shows it in your computer's own viewer."),
+          find.text("Open PDF shows the file in your computer's own viewer."),
           findsOneWidget,
         );
         expect(find.text("Download"), findsOneWidget);
@@ -1326,7 +1331,7 @@ void main() {
         expect(tile(name).onTap, isNull, reason: name);
         expect(
           tester.widget<Text>(find.text(name)).semanticsLabel,
-          "$name. Wake Cloud to open it.",
+          "$name. Wake Cloud to open the file.",
         );
       }
     });
@@ -1370,7 +1375,7 @@ void main() {
       );
       await untilShown(
         tester,
-        find.text("Cloud is asleep. Wake it to see its files."),
+        find.text("Cloud is asleep. Wake Cloud to see the files."),
       );
     });
 
@@ -1501,7 +1506,7 @@ void main() {
 
   test("an asleep home offers no wake until the credit is read", () {
     final asleep = filesNotice(homes.first, null)!;
-    expect(asleep.text, "Cloud is asleep. Wake it to see its files.");
+    expect(asleep.text, "Cloud is asleep. Wake Cloud to see the files.");
     expect(asleep.action, isNull);
   });
 

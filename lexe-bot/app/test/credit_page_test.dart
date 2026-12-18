@@ -331,7 +331,8 @@ void main() {
           null,
           spendable: "3,515 credits",
           spendableFrom:
-              "3,515 of this week's 5,000 subscription credits, and 0 extra.",
+              "3,515 of this week's 5,000 weekly credits are left, and 0 are "
+              "extra credits.",
           plan: activePlan(until, allowance: allowance),
           card: visa,
           planWith: const CardPayWith(),
@@ -370,11 +371,12 @@ void main() {
 
       // Top to bottom in this order.
       final said = [
-        "3,515 credits left",
-        "3,515 of this week's 5,000 subscription credits, and 0 extra.",
+        "You have 3,515 credits",
+        "3,515 of this week's 5,000 weekly credits are left, and 0 are extra "
+            "credits.",
         creditWorth(),
         "PLAN",
-        r"$25 a month, with 5,000 subscription credits each week.",
+        r"The plan is $25 a month, and includes 5,000 weekly credits.",
         allowanceLine(allowance),
         "Extra credits",
         "Payment method",
@@ -385,7 +387,7 @@ void main() {
         "Models are priced in credits.",
         "HISTORY",
         kindsNote(offerView.searchPrice),
-        "Cloud computer",
+        "Cloud's computer",
       ];
       final tops = [
         for (final text in said) tester.getTopLeft(find.text(text).first).dy,
@@ -400,7 +402,7 @@ void main() {
       );
       expect(find.text("Out: usedUp."), findsOneWidget);
       expect(find.text(creditWorth()), findsOneWidget);
-      expect(find.textContaining("credits left"), findsNothing);
+      expect(find.textContaining("You have "), findsNothing);
     });
 
     testWidgets("shows the history's first few entries, then the page read, "
@@ -416,7 +418,7 @@ void main() {
           ),
         ),
       );
-      final rows = find.text("Cloud computer");
+      final rows = find.text("Cloud's computer");
       final loadMore = find.text("Load more");
 
       read(6);
@@ -459,7 +461,7 @@ void main() {
         ),
       );
       await tester.pump();
-      expect(find.text("Cloud computer"), findsNWidgets(firstEntries));
+      expect(find.text("Cloud's computer"), findsNWidgets(firstEntries));
       expect(find.text("Load more"), findsNothing);
     });
   });
@@ -534,7 +536,7 @@ void main() {
       await pumpWide(tester, [chatSummary("a", "Look at my notes")], plan);
       final ends = date_format.formatDay(day(3) * 1000);
       final line = find.text(
-        "Your free time ends $ends. Add a payment method to keep going.",
+        "Your free plan ends $ends. Add a payment method to keep the plan.",
       );
       expect(line, findsOneWidget);
       await tester.tap(line);
@@ -546,7 +548,7 @@ void main() {
         "free", (tester) async {
       final t = await pumpWide(tester, const [], endsIn(8));
       final free = find.textContaining(RegExp(r"^lexe\.bot is free for you"));
-      final ending = find.textContaining(RegExp(r"^Your free time ends "));
+      final ending = find.textContaining(RegExp(r"^Your free plan ends "));
       expect(free, findsOneWidget);
       expect(ending, findsNothing);
 
@@ -666,7 +668,7 @@ void main() {
       await show(tester, t, subscribed(due, payment: paying(failed)));
       expect(t.dispatched.last, const DismissPaymentIntent());
       await show(tester, t, subscribed(due));
-      expect(find.text("Tried just now."), findsOneWidget);
+      expect(find.text("We tried just now."), findsOneWidget);
       expect(find.text("Retry now"), findsOneWidget);
     });
 
@@ -677,7 +679,10 @@ void main() {
       );
       await tap(tester, "Change");
       expect(
-        find.text("This pays what is due now, and the months after."),
+        find.text(
+          "The payment method you pick pays what is due now, and the "
+          "months after.",
+        ),
         findsOneWidget,
       );
       await pick(tester, "Visa ending in 4242");
@@ -718,7 +723,7 @@ void main() {
       expect(find.text(methodHint(credits)), findsOneWidget);
       expect(
         methodHint(credits),
-        "Nothing is charged now. The one you pick pays \$25 on "
+        "Nothing is charged now. The payment method you pick pays \$25 on "
         "${dayOf(until)}.",
       );
 
@@ -1137,7 +1142,10 @@ void main() {
         subscribed(duePlan(day(-3), paused: true), wallets: [walletView(1)]),
       );
       expect(
-        find.text("They're kept, and work again once the plan is paid."),
+        find.text(
+          "Extra credits are kept, and work again once the plan is "
+          "paid.",
+        ),
         findsOneWidget,
       );
       expect(find.text("Buy extra credits"), findsNothing);
@@ -1220,7 +1228,10 @@ void main() {
       expect(within(MethodsPanel, "None yet."), findsOneWidget);
       await openPage(tester, noPlan());
       expect(
-        find.text("None yet. You can add one now, or when you start the plan."),
+        find.text(
+          "None yet. You can add a payment method now, or when you "
+          "start the plan.",
+        ),
         findsOneWidget,
       );
     });
@@ -1235,9 +1246,9 @@ void main() {
       );
       expect(
         body,
-        "The plan renews with it, so the plan then ends on ${dayOf(until)} "
-        "unless you choose another. Revoke the connection in your wallet "
-        "too.",
+        "The plan renews with Alby Hub, so disconnecting ends the plan on "
+        "${dayOf(until)} unless you choose another payment method. Revoke the "
+        "connection in your wallet too.",
       );
       await tester.tap(find.text("Disconnect").first);
       await tester.pumpAndSettle();
@@ -1371,8 +1382,8 @@ void main() {
       final t = await openPage(tester, credits);
       expect(
         find.text(
-          "This connection was revoked, so lexe.bot can't charge it. Connect "
-          "the wallet again to pay with it.",
+          "This connection was revoked, so lexe.bot can't charge the wallet. "
+          "To pay with the wallet, connect the wallet again.",
         ),
         findsOneWidget,
       );
@@ -1453,7 +1464,10 @@ void main() {
         noPlan(payment: paying(const ChargingPaymentState())),
       );
       expect(find.text("Charging your wallet…"), findsOneWidget);
-      expect(find.text("This updates when the wallet answers."), findsOne);
+      expect(
+        find.text("This message updates when the wallet responds."),
+        findsOne,
+      );
       expect(find.textContaining("sats"), findsNothing);
       expect(find.text("Cancel"), findsNothing);
 
@@ -1469,9 +1483,11 @@ void main() {
     testWidgets("checks a charge with no answer again, or closes it, and "
         "says when it stays", (tester) async {
       const unsure =
-          "lexe.bot didn't answer, so this charge may or may not have gone "
-          "through. Checking again never charges twice.";
-      const stays = "This stays until your credit can be read again.";
+          "lexe.bot's server didn't respond, so this charge may or may not "
+          "have gone through. Checking again never charges twice.";
+      const stays =
+          "This message stays until lexe.bot can check your credit "
+          "again.";
       final t = await openPage(
         tester,
         noPlan(
@@ -1517,12 +1533,15 @@ void main() {
       );
       expect(find.byType(QrCode), findsOneWidget);
       expect(find.text(invoiceAmount(invoice, 41234)), findsOneWidget);
-      expect(find.text("Pay this from any Lightning wallet."), findsOneWidget);
+      expect(
+        find.text("Pay this invoice from any Lightning wallet."),
+        findsOneWidget,
+      );
       // Centered, as a code to scan, with its words and buttons.
       final middle = tester.getCenter(find.byType(QrCode)).dx;
       for (final finder in [
         find.text(invoiceAmount(invoice, 41234)),
-        find.text("Pay this from any Lightning wallet."),
+        find.text("Pay this invoice from any Lightning wallet."),
         find.textContaining("Expires in "),
         find.ancestor(
           of: find.text("Copy invoice"),

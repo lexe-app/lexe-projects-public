@@ -265,7 +265,7 @@ void statesEndedConnections(TargetPlatformVariant variant) {
         const RevokedWalletStanding(why: "Revoked in Zeus"),
         null,
         [
-          "This connection was revoked, so lexe.bot can't charge it.",
+          "This connection was revoked, so lexe.bot can't charge the wallet.",
           "Reason: Revoked in Zeus",
         ],
       ),
@@ -295,7 +295,7 @@ void statesEndedConnections(TargetPlatformVariant variant) {
         ),
       );
       says(lines);
-      final again = find.textContaining("Connect the wallet again");
+      final again = find.textContaining("connect the wallet again");
       expect(again, findsNothing, reason: "$standing");
       expect(find.text("Connect again"), findsNothing, reason: "$standing");
       final pays = buttons(tester).where((label) => label != onWeb);
@@ -332,8 +332,8 @@ void showsWhatIsUnderWay(TargetPlatformVariant variant) {
       (
         const UnconfirmedPaymentState(cantCheck: false),
         [
-          "lexe.bot didn't answer, so this charge may or may not have gone "
-              "through. Checking again never charges twice.",
+          "lexe.bot's server didn't respond, so this charge may or may not "
+              "have gone through. Checking again never charges twice.",
         ],
         ["Check again", "Close"],
       ),
@@ -509,11 +509,11 @@ void main() {
         "it for an app that takes no payment", (tester) async {
       inStore(tester, "USA");
       final cases = [
-        (noPlan(), "lexe.bot needs its plan to run."),
-        (due(paused: true), "The plan has lapsed."),
+        (noPlan(), "lexe.bot needs a plan to run."),
+        (due(paused: true), "Your plan has lapsed."),
         (
           out(WhyOut.usedUp),
-          "This week's subscription credits are used up until they reset.",
+          "This week's credits are used up until they reset.",
         ),
       ];
       for (final (credits, message) in cases) {
@@ -540,7 +540,7 @@ void main() {
       // As the plan's method, and in the methods' list.
       expect(find.text(visa.name), findsNWidgets(2));
       expect(find.text(planOnWeb), findsNothing);
-      expect(find.textContaining("Connect the wallet again"), findsNothing);
+      expect(find.textContaining("connect the wallet again"), findsNothing);
       // Nothing to buy, change, add, manage, or connect again.
       expect(buttons(tester), [onWeb, "Disconnect", "Disconnect"]);
       expect(chooser, findsNothing);
@@ -632,9 +632,9 @@ void main() {
       await openPage(tester, credits);
       says([
         headline(credits),
-        "Your agent can't run until the plan is paid. If it isn't paid by "
-            "${dayOf(day(42))}, your computer and its files will be deleted. "
-            "This can't be undone. Your chats won't be deleted.",
+        "Your agent can't run until the plan is paid. If the plan isn't paid "
+            "by ${dayOf(day(42))}, Cloud's computer and files will be deleted, "
+            "which can't be undone. Your chats won't be deleted.",
         planElsewhere,
         extraAbout(credits),
       ]);
@@ -708,7 +708,7 @@ void main() {
     );
     await pumpApp(tester, credits: free);
     final ends = date_format.formatDay(until * 1000);
-    expect(find.text("Your free time ends $ends."), findsOneWidget);
+    expect(find.text("Your free plan ends $ends."), findsOneWidget);
     expect(find.textContaining("Add a payment method"), findsNothing);
 
     await openPage(tester, free);
@@ -814,7 +814,7 @@ void main() {
       final asked = inStore(tester, "USA");
       final t = await openPage(tester, active());
       says([creditsElsewhere, ...walletLines(zeus)]);
-      expect(find.textContaining("Connect the wallet again"), findsNothing);
+      expect(find.textContaining("connect the wallet again"), findsNothing);
       expect(buttons(tester), ["Disconnect", "Disconnect"]);
       await tester.tap(toggle);
       await tester.pump();
@@ -835,7 +835,7 @@ void main() {
       );
       await pumpApp(tester, credits: free);
       final ends = date_format.formatDay(until * 1000);
-      expect(find.text("Your free time ends $ends."), findsOneWidget);
+      expect(find.text("Your free plan ends $ends."), findsOneWidget);
       expect(find.textContaining("Add a payment method"), findsNothing);
     }, variant: stores);
 
@@ -843,10 +843,7 @@ void main() {
         "by then", (tester) async {
       await openPage(tester, due(paused: true));
       expect(
-        find.textContaining(
-          "your computer and its files will be "
-          "deleted",
-        ),
+        find.textContaining("Cloud's computer and files will be deleted"),
         findsOneWidget,
       );
       expect(find.textContaining("Pay by"), findsNothing);

@@ -368,7 +368,7 @@ class ClientStore {
       } on FailedCallException catch (e) {
         state = FailedFile(e.error.message);
       } on Exception catch (e) {
-        state = FailedFile("It couldn't be attached: $e");
+        state = FailedFile("The file couldn't be attached. Reason: $e");
       }
       if (!shown()) return;
       files.value = [
@@ -410,7 +410,7 @@ class ClientStore {
           osError?.message ?? message,
         _ => "$e",
       };
-      final message = "It couldn't be saved: $why";
+      final message = "The chat couldn't be saved. Reason: $why";
       error = ErrorView(kind: ErrorKind.other, message: message);
     }
     if (!this.isClosed) this._errors.add(error);

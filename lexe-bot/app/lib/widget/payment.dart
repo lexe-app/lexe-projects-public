@@ -612,7 +612,7 @@ class PaymentPanel extends StatelessWidget {
       ChargingPaymentState() => [
         for (final (i, line) in chargingLines(payment!).indexed)
           i == 0 ? BusyLine(line) : Text(line, style: text),
-        Text("This updates when the wallet answers.", style: hint),
+        Text("This message updates when the wallet responds.", style: hint),
       ],
       UnconfirmedPaymentState(:final cantCheck) => [
         for (final line in unconfirmedLines(cantCheck: cantCheck))
@@ -628,7 +628,7 @@ class PaymentPanel extends StatelessWidget {
             children: [
               Balanced(
                 child: Text(
-                  "Pay this from any Lightning wallet.",
+                  "Pay this invoice from any Lightning wallet.",
                   textAlign: TextAlign.center,
                   style: text,
                 ),

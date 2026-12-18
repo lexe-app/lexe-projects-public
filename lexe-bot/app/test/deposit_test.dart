@@ -65,8 +65,8 @@ NotKeptDepositView notKept(NotKeptReason reason) =>
 /// The line for a cloud home that never opened on this device, up to where
 /// it names the wake offered, if any.
 const neverOpened =
-    "Routines can't start your cloud home yet. It needs to wake once from "
-    "this device: send it a message";
+    "Routines can't start Cloud until Cloud wakes once from this device. To "
+    "wake Cloud, send Cloud a message";
 
 void main() {
   group("depositLines", () {
@@ -79,11 +79,11 @@ void main() {
 
     test("says what the copy lets lexe.cloud do", () {
       expect(lines(settings(KeptDepositView(expiresAt: dec4))), [
-        "lexe.cloud holds your cloud home's key until Dec 4, and can start "
-            "it for a routine while your devices are away.",
+        "lexe.cloud holds Cloud's key until Dec 4, and can start Cloud for a "
+            "routine while your devices are off.",
       ]);
       expect(lines(settings(const WorkingDepositView())), [
-        "Leaving your cloud home's key with lexe.cloud…",
+        "Giving Cloud's key to lexe.cloud…",
       ]);
       // Until the first check knows whether it may leave the copy, and
       // with no cloud home.
@@ -98,18 +98,19 @@ void main() {
       );
       expect(
         lines(settings(notKept(const FailedNotKeptReason(error: error)))),
-        ["Couldn't leave the key with lexe.cloud: No key service"],
+        ["Couldn't give Cloud's key to lexe.cloud. Reason: No key service"],
       );
       expect(lines(settings(notKept(const WaitingNotKeptReason()))), [
-        "The key is left with lexe.cloud the next time this device connects "
-            "to your cloud home.",
+        "So that routines can start Cloud while your devices are off, this "
+            "device gives Cloud's key to lexe.cloud, the service that runs "
+            "Cloud, the next time this device reaches Cloud.",
       ]);
     });
 
     test("says each earlier copy", () {
       const earlier =
-          "An earlier copy stays with lexe.cloud until Dec 4. It can't be "
-          "withdrawn.";
+          "An earlier copy of Cloud's key stays with lexe.cloud until Dec 4. "
+          "That copy can't be withdrawn.";
       final checking = settings(const CheckingDepositView(), [dec4]);
       expect(lines(checking), [earlier]);
       final kept = lines(
@@ -269,8 +270,11 @@ void main() {
       return shown;
     }
 
-    final kept = startsWith("lexe.cloud holds your cloud home's key until ");
-    final earlier = startsWith("An earlier copy stays with lexe.cloud until ");
+    final kept = startsWith("lexe.cloud holds Cloud's key until ");
+    final earlier = startsWith(
+      "An earlier copy of Cloud's key stays with "
+      "lexe.cloud until ",
+    );
 
     test("says the key kept", () async {
       final shown = await start("deposit_kept");
@@ -285,15 +289,16 @@ void main() {
     test("says why the key isn't kept", () async {
       final shown = await start("deposit_failed");
       expect(shown.first, [
-        startsWith("Couldn't leave the key with lexe.cloud: "),
+        startsWith("Couldn't give Cloud's key to lexe.cloud. Reason: "),
       ]);
     });
 
     test("waits for this device to leave it", () async {
       final shown = await start("signed_in");
       expect(shown.first, [
-        "The key is left with lexe.cloud the next time this device connects "
-            "to your cloud home.",
+        "So that routines can start Cloud while your devices are off, this "
+            "device gives Cloud's key to lexe.cloud, the service that runs "
+            "Cloud, the next time this device reaches Cloud.",
       ]);
     });
   });

@@ -36,18 +36,18 @@ const refused = ErrorView(
   kind: ErrorKind.rateLimited,
   message:
       "Too many attempts. Try again in a minute. The old code works until "
-      "lexe.bot takes the new one.",
+      "lexe.bot saves the new code.",
 );
 const lost = ErrorView(
   kind: ErrorKind.network,
   message:
-      "Can't reach lexe.bot. Try again. lexe.bot may have taken the new code "
-      "already, so keep it.",
+      "Can't reach lexe.bot. Try again. lexe.bot may have saved the new code "
+      "already, so keep the new code.",
 );
 const replaced = "New recovery code saved";
 const maybeReplaced =
-    "lexe.bot may have taken your new recovery code. Keep it, or make "
-    "another to be sure.";
+    "lexe.bot may have saved your new recovery code. Keep the new code, or "
+    "make another code to be sure.";
 const newTitle = "Save your new recovery code";
 
 /// The account, its code changing as `change` says, and without one if
@@ -140,8 +140,8 @@ void main() {
     expect(find.text("Replace recovery code"), findsOneWidget);
     expect(
       find.text(
-        "If you lost your recovery code, or someone else may have seen it, "
-        "replace it. The old one then stops working.",
+        "If you lost your recovery code, or someone else may have seen the "
+        "code, replace the code. The old code then stops working.",
       ),
       findsOneWidget,
     );
@@ -149,7 +149,7 @@ void main() {
     await show(t, tester, account(noCode: true));
     expect(find.text("Make a recovery code"), findsOneWidget);
     final warning = find.text(
-      "Your old recovery code no longer works. Make a new one.",
+      "Your old recovery code no longer works. Make a new code.",
     );
     final p = LxPalette.of(tester.element(warning));
     expect(tester.widget<Text>(warning).style!.color, p.warning);
@@ -163,8 +163,8 @@ void main() {
     expect(find.text("Replace your recovery code"), findsOneWidget);
     expect(
       find.text(
-        "Enter your password to make a new code. Your old code works until "
-        "you save the new one.",
+        "Enter your password to make a new code. Your old code works until you "
+        "save the new code.",
       ),
       findsOneWidget,
     );

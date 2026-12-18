@@ -34,8 +34,8 @@ const String unreachable = "Can't reach lexe.bot. Trying again.";
 
 /// The server's words for a socket it refused, longer than a line.
 const String refused =
-    "At most 32 sockets open at a time: close the app on another device, or "
-    "wait for one of its sockets to close";
+    "An account may have at most 32 sockets open at a time: close the app on "
+    "another device, or wait for one of its sockets to close";
 
 /// The app in a window of `size`, signed in, with the sync `state`.
 Future<TestStore> pumpApp(

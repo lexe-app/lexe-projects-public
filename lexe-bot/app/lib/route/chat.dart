@@ -397,7 +397,7 @@ class _DropNote extends StatelessWidget {
                   Icon(LxIcons.attach, size: 28, color: p.foreground),
                   const SizedBox(height: Space.s200),
                   Text(
-                    "Drop files to attach them",
+                    "Drop files to attach to your message",
                     style: Fonts.fontUI.copyWith(
                       color: p.foreground,
                       fontVariations: [Fonts.weightMedium],
@@ -698,7 +698,7 @@ class _ChatMenu extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => PopupMenuButton<String>(
-    tooltip: "Chat",
+    tooltip: "Chat actions",
     icon: const Icon(LxIcons.more),
     position: PopupMenuPosition.under,
     onSelected: (choice) {

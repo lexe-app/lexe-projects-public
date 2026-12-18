@@ -376,14 +376,14 @@ void main() {
       final cloud = homes.first;
       expect(
         liveWaitWords(cloud, null),
-        "Cloud is waking. Its browser shows once it's up.",
+        "Cloud is waking. The browser shows once Cloud is awake.",
       );
       final waking = cloudIn(
         const WakingHomeState(step: WakeStep.starting),
       ).first;
       expect(
         liveWaitWords(waking, null),
-        "Cloud is waking. Its browser shows once it's up.",
+        "Cloud is waking. The browser shows once Cloud is awake.",
       );
       expect(liveWaitWords(homes.last, null), "Opening the browser…");
     });
@@ -395,7 +395,7 @@ void main() {
     ) async {
       final script = await pumpView(tester);
       expect(
-        find.text("Cloud is waking. Its browser shows once it's up."),
+        find.text("Cloud is waking. The browser shows once Cloud is awake."),
         findsOne,
       );
       expect(script.calls, isEmpty);
@@ -425,8 +425,11 @@ void main() {
         );
         await tester.pump();
         expect(doing(tester), "You have control");
-        expect(find.text("Give back"), findsOne);
-        expect(find.textContaining("Ctrl+Alt+Esc brings you back"), findsOne);
+        expect(find.text("Give back control"), findsOne);
+        expect(
+          find.textContaining("Press Ctrl+Alt+Esc to come back"),
+          findsOne,
+        );
 
         // The frame fills the box's width, half the page's.
         final box = frameBox(tester);
@@ -501,7 +504,7 @@ void main() {
         await tester.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
         await tester.sendKeyEvent(LogicalKeyboardKey.escape);
         final giveBack = tester.widget<FilledButton>(
-          find.widgetWithText(FilledButton, "Give back"),
+          find.widgetWithText(FilledButton, "Give back control"),
         );
         expect(giveBack.focusNode!.hasPrimaryFocus, isTrue);
         expect(
@@ -519,7 +522,7 @@ void main() {
         await tester.sendKeyUpEvent(LogicalKeyboardKey.altLeft);
         await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
 
-        await tester.tap(find.text("Give back"));
+        await tester.tap(find.text("Give back control"));
         await tell(tester, script, StateLiveViewEvent(view: tabState()));
         expect(script.calls, contains("give back"));
         expect(doing(tester), "Watching");
@@ -621,11 +624,11 @@ void main() {
             .enabled,
         isFalse,
       );
-      expect(Focus.of(tester.element(find.text("Go on"))).hasFocus, isTrue);
-      await tester.tap(find.text("Go on"));
+      expect(Focus.of(tester.element(find.text("Resume"))).hasFocus, isTrue);
+      await tester.tap(find.text("Resume"));
       await tester.pump();
       expect(script.calls, contains("go on"));
-      expect(find.text("Go on"), findsNothing);
+      expect(find.text("Resume"), findsNothing);
 
       await tell(
         tester,

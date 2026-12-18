@@ -60,7 +60,7 @@ void main() {
     expect(reply.actions.map((action) => action.label), [
       "Copy reply",
       "Regenerate reply",
-      "Fork chat from here",
+      "New chat from here",
       "Report reply",
     ]);
   });
@@ -71,8 +71,8 @@ void main() {
     expect(find.text(report.body), findsOne);
     expect(
       report.body,
-      "This sends the reply above to Lexe, with the model's name and "
-      "anything you write here. Lexe can't read your chats otherwise.",
+      "Lexe can't read your chats, so this report sends Lexe the reply "
+      "above, the model's name and anything you write here.",
     );
     expect(find.widgetWithText(TextField, report.note), findsOne);
     expect(find.widgetWithText(TextButton, "Cancel"), findsOne);

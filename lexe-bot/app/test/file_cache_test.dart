@@ -36,8 +36,9 @@ void main() {
     expect(find.text("Copies of files"), findsOneWidget);
     expect(
       find.text(
-        "Files you open on your cloud computer stay on this device, so they "
-        "open while it sleeps. Those opened longest ago go first.",
+        "Files you open on Cloud stay on this device, so that they open while "
+        "Cloud sleeps. When the copies run out of room, the files opened "
+        "longest ago are removed first.",
       ),
       findsOneWidget,
     );

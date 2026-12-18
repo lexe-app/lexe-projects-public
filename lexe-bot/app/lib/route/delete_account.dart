@@ -42,24 +42,26 @@ List<String> deletedLines(
       (home) =>
           home.kind == HomeKind.cloud && home.state is! NoComputerHomeState,
     ))
-      "Your cloud computer and every file on it.",
+      "Cloud's computer and every file on that computer.",
     if (homes.any((home) => home.kind == HomeKind.machine))
-      "lexe.bot on your own computers stops working. Their files stay.",
+      "lexe.bot on your own computers stops working. The files on those "
+          "computers stay.",
     if (credits != null && credits.balanceMicro > 0)
-      "Your balance of ${credits.balance}. It is not refunded.",
+      "Your balance of ${credits.balance}, which isn't refunded.",
     if (credits?.plan?.standing case ActivePlanStanding(:final until))
       "The rest of your plan, paid until "
-          "${date_format.formatDay(until * 1000, now: now)}. It is not "
+          "${date_format.formatDay(until * 1000, now: now)}, which isn't "
           "refunded.",
     if (credits != null && credits.methods.card != null)
       renews(credits) && planPayer(credits)?.key == "card"
           ? "Your saved payment method, and the plan's renewal."
           : "Your saved payment method.",
     if (wallets == 1)
-      "lexe.bot's connection to your wallet. Revoke it in your wallet too.",
+      "lexe.bot's connection to your wallet. Revoke the connection in your "
+          "wallet too.",
     if (wallets > 1)
-      "lexe.bot's connections to your wallets. Revoke them in your wallets "
-          "too.",
+      "lexe.bot's connections to your wallets. Revoke the connections in "
+          "your wallets too.",
   ];
 }
 
@@ -165,8 +167,8 @@ class _DeleteAccountDialogState extends State<_DeleteAccountDialog> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   Text(
-                    "This deletes your lexe.bot account now, for good. It "
-                    "can't be undone.",
+                    "Deleting your lexe.bot account happens now and can't be "
+                    "undone.",
                     style: body,
                   ),
                   const SizedBox(height: Space.s400),

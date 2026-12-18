@@ -34,12 +34,12 @@ import 'homes_test.dart' show homeLine, openHome;
 const unreachable = UnreachableHomeState(
   error: ErrorView(
     kind: ErrorKind.rateLimited,
-    message: "At most 32 sockets open at a time",
+    message: "lexe.bot's server is busy right now",
   ),
 );
 
 /// The core's words, and that the client tries again.
-const words = "At most 32 sockets open at a time. Trying again.";
+const words = "lexe.bot's server is busy right now. Trying again.";
 
 /// The app in a window of `size`, signed in, with the cloud home
 /// unreachable.
@@ -132,7 +132,7 @@ void main() {
         ),
       ).first,
     );
-    expect(said("At most 32 sockets open at a time"), words);
+    expect(said("lexe.bot's server is busy right now"), words);
     // With one full stop.
     expect(said("The session broke."), "The session broke. Trying again.");
   });

@@ -236,8 +236,8 @@ class _AboutYouState extends State<AboutYou> {
         Padding(
           padding: inset,
           child: Text(
-            "Your agent goes by these in every chat. You can also tell it to "
-            "change them.",
+            "Your agent uses this name and time zone in every chat. You can "
+            "also tell your agent to change the name or time zone.",
             style: Fonts.fontUI.copyWith(
               color: p.fgSecondary,
               fontSize: Fonts.size200,
@@ -297,7 +297,7 @@ class _AboutYouState extends State<AboutYou> {
               ),
               const RadioListTile.adaptive(
                 value: true,
-                title: Text("One I choose"),
+                title: Text("A time zone I choose"),
               ),
             ],
           ),

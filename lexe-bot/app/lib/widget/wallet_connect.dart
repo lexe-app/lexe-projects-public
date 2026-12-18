@@ -228,8 +228,8 @@ class _PasteState extends State<_Paste> {
             labelText: "Connection string",
             hintText: "nostr+walletconnect://…",
             helperText:
-                "A connection string lets lexe.bot spend from the wallet. It "
-                "goes to lexe.bot and is not kept on this device.",
+                "A connection string lets lexe.bot spend from the wallet. The "
+                "string goes to lexe.bot and is not kept on this device.",
             helperMaxLines: 4,
           ),
         ),

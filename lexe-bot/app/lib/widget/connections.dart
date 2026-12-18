@@ -604,7 +604,7 @@ class _HomeConnectionsState extends State<HomeConnections> {
           if (nothing)
             Padding(
               padding: const EdgeInsets.only(top: Space.s200),
-              child: Text(nothingToConnect, style: secondary),
+              child: Text(nothingToConnect(home.name), style: secondary),
             ),
         ],
       ),
@@ -680,7 +680,7 @@ class _Connection extends StatelessWidget {
                 padding: EdgeInsets.zero,
                 minimumSize: const Size(0, 36),
               ),
-              child: Text("Remove it at ${providerName(provider)}"),
+              child: Text("Remove lexe.bot at ${providerName(provider)}"),
             ),
         ],
       ),

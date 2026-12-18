@@ -53,8 +53,8 @@ const DiskView full = DiskView(
   warning: DiskWarningView(
     title: "This computer's disk is almost full",
     body:
-        "37 GB of 40 GB is used. Commands and saved files fail once it is "
-        "full. Ask the agent to delete files you don't need.",
+        "37 GB of 40 GB is used. Once the disk is full, commands fail and "
+        "files can't be saved. Ask the agent to delete files you don't need.",
   ),
 );
 
@@ -119,7 +119,7 @@ void main() {
     final row = top(find.byType(DiskRow));
     expect(row, greaterThan(top(find.text("Cloud"))));
     expect(find.text("Connections"), findsNothing);
-    expect(row, lessThan(top(find.text("What it remembers").first)));
+    expect(row, lessThan(top(find.text("What your agent remembers").first)));
   });
 
   testWidgets("with no disk, no row", (tester) async {

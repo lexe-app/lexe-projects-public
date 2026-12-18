@@ -89,7 +89,7 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await h.shoot("50-reset-refused");
     await t.type(t.field("Email"), "user@example.com");
     await t.press(find.widgetWithText(FilledButton, "Send the link"));
-    await h.until(t.text("we've mailed it a link"));
+    await h.until(t.text("we've mailed a link to the address"));
     await h.shoot("50-reset-mailed");
   },
   "signed_in": (t) async {
@@ -255,7 +255,7 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await h.until(find.text("Check your email"));
     await enterCode(t, "Create account");
     // Back at the form, the address under its field.
-    await h.until(find.text("That email signs in to another account"));
+    await h.until(find.text("Another account already uses that email"));
     await t.hideKeyboard();
     await h.shoot("39-email-taken");
   },
@@ -267,7 +267,7 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await sendEmailCode(t);
     await t.hideKeyboard();
     await h.shoot("41-email-code");
-    await confirmEmail(t);
+    await confirmEmail(t, "Add email");
     await h.shoot("41-email-added");
   },
   "email_adding": (t) async {
@@ -312,7 +312,7 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await h.shoot("41-email-undeliverable");
     await h.tap(find.widgetWithText(OutlinedButton, "Change"));
     await sendEmailCode(t);
-    await confirmEmail(t);
+    await confirmEmail(t, "Change email");
     await h.untilGone(find.textContaining("isn't getting through"));
     await h.shoot("41-email-undeliverable-changed");
   },
@@ -339,7 +339,7 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await ready(t);
     // A phone lists the homes on the chats page, not beside the new chat.
     await t.back();
-    await t.h.until(t.text("new host failed to start"));
+    await t.h.until(t.text("new server failed to start"));
     await t.h.shoot("60-cloud-start-failed");
     await ready(t);
     await sendNew(t);
@@ -485,7 +485,7 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await t.send("Please remember I like tea");
     await h.until(find.textContaining("Remembered:"));
     await h.shoot("108-memory-chat");
-    await h.tap(find.text("What it remembers"));
+    await h.tap(find.text("What your agent remembers"));
     await h.until(find.byType(HomeMemory));
     await h.shoot("108-memory-settings");
     await h.tap(within<SettingsPage>(t.button("Close")));
@@ -550,14 +550,14 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
   "deposit_failed": (t) async {
     final h = t.h;
     await whileAway(t);
-    await h.until(t.text("Couldn't leave the key"));
+    await h.until(t.text("Couldn't give Cloud's key"));
     await h.shoot("66-deposit-failed");
 
     // A routine on Cloud, whose key lexe.cloud doesn't keep, waits.
     await t.scrollSettingsTo(find.text("Your routines"));
     await h.tap(find.text("Your routines"));
     await addRoutine(t);
-    await h.until(t.text("Waits for one of your devices"));
+    await h.until(t.text("the routine waits for one of your devices"));
     await h.shoot("67-routine-waits");
   },
   "credits_fail": (t) async {
@@ -712,7 +712,7 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await h.until(find.text("Continue on Stripe"));
     expect(h.launcher.opened.last, startsWith("https://checkout.invalid/pay/"));
     await shootCreditsFrom(t, "Extra credits", "87-extra-ready");
-    await h.until(find.text("Paid. 40,000 credits added."));
+    await h.until(find.text("Paid. 40,000 credits were added."));
     await shootCreditsFrom(t, "Extra credits", "88-extra-paid");
   },
   "checkout_fails": (t) async {
@@ -747,7 +747,7 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     );
     await h.shoot("98-routine-missed-chats");
     await h.tap(t.button("Routines"));
-    await h.until(t.text("It won't run"));
+    await h.until(t.text("The routine won't run"));
     await h.shoot("98-routine-missed-routines");
   },
   "routine_replied": (t) async {
@@ -758,9 +758,9 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
   "computer_deleted": (t) =>
       shootComputer(t, "99-computer-deleted", "comes with the plan"),
   "computer_deleted_active": (t) =>
-      shootComputer(t, "99-computer-deleted-active", "when you next use it"),
+      shootComputer(t, "99-computer-deleted-active", "when you next use Cloud"),
   "computer_new": (t) =>
-      shootComputer(t, "99-computer-new", "This is a new computer"),
+      shootComputer(t, "99-computer-new", "Cloud has a new computer"),
   "wallet_connected": (t) async {
     final h = t.h;
     await shootWallet(t, "46-wallet-ready", "Disconnect");
@@ -790,7 +790,7 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await t.h.shoot("38-deleted-elsewhere");
   },
   "reset_elsewhere": (t) async {
-    await t.h.until(t.text("Sign in with its new password."));
+    await t.h.until(t.text("Sign in with the account's new password."));
     await t.h.shoot("38-reset-elsewhere");
   },
   "wallet_retrying": (t) =>
@@ -838,7 +838,7 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     final h = t.h;
     await payInvoice(t);
     await h.shoot("48-invoice", settle: Duration.zero);
-    await h.until(find.text("Paid. 25,000 credits added."));
+    await h.until(find.text("Paid. 25,000 credits were added."));
     await h.shoot("48-invoice-paid");
   },
   "invoice_expires": (t) async {
@@ -868,7 +868,7 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await pressCredits(t, "Buy extra credits");
     await shootCreditsFrom(t, "Extra credits", "111-methods-extra");
     await pressCredits(t, r"Pay $25 with Coinos");
-    await h.until(find.text("Paid. 25,000 credits added."));
+    await h.until(find.text("Paid. 25,000 credits were added."));
     await showCredits(t, find.text("37,345 credits"));
 
     // The plan's wallet disconnected: nothing renews the plan.
@@ -959,7 +959,7 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     final h = t.h;
     await openCredits(t);
     await pressCredits(t, "Retry now");
-    await h.until(find.text("Tried just now."));
+    await h.until(find.text("We tried just now."));
     await h.until(find.text("Retry now"));
     await shootCreditsFrom(t, "PLAN", "118-plan-retry-failed");
   },
@@ -1002,12 +1002,12 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await showCredits(t, find.text("Start the plan"));
   },
   "sandbox_in_force": (t) async {
-    await homesWith(t, "are sandboxed");
+    await homesWith(t, "runs programs in a sandbox");
     await t.h.shoot("69-sandbox-in-force");
   },
   "sandbox_off": (t) async {
     final h = t.h;
-    await homesWith(t, "No sandbox here");
+    await homesWith(t, "runs programs without a sandbox");
     await h.shoot("70-sandbox-off");
     await t.scrollSettingsTo(
       within<SettingsPage>(find.text("AGENT")),
@@ -1084,7 +1084,7 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     // Nothing opens before the user agrees.
     expect(h.launcher.opened.isEmpty, isTrue);
     await h.tap(find.text("Agree and continue"));
-    await h.until(find.text("Finish signing in at Google"));
+    await h.until(find.text("Finish signing in at Google."));
     await h.shoot("76-connections-none-open", settle: Duration.zero);
     // The sign-in opened itself, once: a fake's, which isn't printed.
     expect(h.launcher.opened.length, 1);
@@ -1129,7 +1129,7 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await ready(t);
     await shootConnections(t, "76-connection-flow-open-settings");
     await offer(t, "Find Acme's invoice in my mail", "Connect your mail");
-    await h.until(find.text("Finish signing in at Google"));
+    await h.until(find.text("Finish signing in at Google."));
     await h.shoot("76-connection-flow-open-card");
     // Started before the app, it waits for a tap.
     expect(h.launcher.opened.isEmpty, isTrue);
@@ -1167,7 +1167,7 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await t.back();
     await t.openChat("This week's notes");
     final why = find.text(
-      "Asks first because this computer runs commands outside a sandbox.",
+      "This computer runs commands outside a sandbox, so the agent asks first.",
     );
     await h.until(why);
     await t.reveal(why);
@@ -1192,7 +1192,12 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await offer(t, "Find Acme's invoice in my mail", "Connect your mail");
     await h.tap(find.text("Continue with Google"));
     await h.tap(find.text("Agree and continue"));
-    await h.until(find.text("The sign-in expired"));
+    await h.until(
+      find.text(
+        "The sign-in at Google took too long. Choose "
+        "Google again to start over.",
+      ),
+    );
     await h.shoot("76-connection-expires-card");
   },
 };
@@ -1264,8 +1269,8 @@ Future<void> exportChat(Tour t) async {
   await h.untilGone(export);
 
   await h.tap(row);
-  await h.until(find.byTooltip("Chat"));
-  await h.tap(find.byTooltip("Chat"));
+  await h.until(find.byTooltip("Chat actions"));
+  await h.tap(find.byTooltip("Chat actions"));
   await h.until(export);
   await h.shoot("51-export-chat-menu");
   await h.tap(export);
@@ -1557,7 +1562,12 @@ Finder within<T>(Finder finder) =>
 /// Adds a routine on the selected home, from the routines.
 Future<void> addRoutine(Tour t) async {
   await t.h.tap(find.text("New routine").last);
-  await t.type(find.widgetWithText(TextField, "Prompt"), "Water the plants");
+  await t.type(
+    find.widgetWithText(TextField, "What should the agent do?"),
+    "Water "
+    "the "
+    "plants",
+  );
   await t.hideKeyboard();
   await t.h.tap(find.widgetWithText(FilledButton, "Add routine"));
   await t.h.until(find.text("Water the plants"));
@@ -1589,16 +1599,18 @@ Future<void> sendEmailCode(Tour t) async {
   await t.press(find.widgetWithText(FilledButton, "Send code"));
   await t.h.until(
     find.text(
-      "Enter the code we sent to new@example.com. It works for 10 minutes.",
+      "Enter the code we sent to new@example.com. The code works for 10 "
+      "minutes.",
     ),
   );
 }
 
-/// Confirms the email's code with the password, back at the email.
-Future<void> confirmEmail(Tour t) async {
+/// Confirms the email's code with the password, pressing `button`, back at
+/// the email.
+Future<void> confirmEmail(Tour t, String button) async {
   await t.type(t.field("Code"), "1234-5678");
   await t.type(t.field("Password"), "correct horse");
-  await t.press(find.widgetWithText(FilledButton, "Confirm"));
+  await t.press(find.widgetWithText(FilledButton, button));
   await t.h.untilGone(t.field("Code"));
   await settingsEmail(t);
 }

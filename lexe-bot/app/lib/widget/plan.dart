@@ -676,7 +676,7 @@ class _Allowance extends StatelessWidget {
         children: [
           UsageBar(
             value: allowance.percentUsed / 100,
-            label: "This week's subscription credits",
+            label: "Weekly credits",
             warn: allowance.usedUp,
           ),
           Text(

@@ -290,7 +290,7 @@ class Tour {
 
     await this.press(find.text("Continue"));
     await h.until(find.text("Creating your account"));
-    await h.until(find.text("Stretching your password"));
+    await h.until(find.text("Checking your password"));
     await h.shoot("05-working");
     await h.until(find.text("Check your email"));
     await h.shoot("05-check-email");
@@ -346,7 +346,7 @@ class Tour {
     // Rewind to the long one: its text comes back to the composer.
     await this.messageAction(
       find.text("Write me a long report"),
-      "Rewind to before this message",
+      "Go back to before this message",
     );
     await h.until(
       find.descendant(
@@ -390,7 +390,7 @@ class Tour {
     await h.shoot("17-regenerated");
 
     // Fork from the reply: a new chat with the history so far.
-    await this.messageAction(this.text("Saved to"), "Fork chat from here");
+    await this.messageAction(this.text("Saved to"), "New chat from here");
     await h.settle(const Duration(seconds: 1));
     await h.shoot("18-forked");
     await this.back();
@@ -529,9 +529,9 @@ class Tour {
     await h.until(find.text("No routines yet"));
     await h.shoot("35-routines-empty");
     await h.tap(find.text("New routine").last);
-    await h.until(find.text("Prompt"));
+    await h.until(find.text("What should the agent do?"));
     await this.type(
-      find.widgetWithText(TextField, "Prompt"),
+      find.widgetWithText(TextField, "What should the agent do?"),
       "Summarize what changed in my notes",
     );
     await this.hideKeyboard();

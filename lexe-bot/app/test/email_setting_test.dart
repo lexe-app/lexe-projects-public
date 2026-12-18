@@ -35,11 +35,12 @@ import 'fake.dart';
 import 'fixtures.dart';
 
 const hint =
-    "You sign in with it. Each sign-in with it takes a code from your inbox.";
+    "You sign in with this email. Each sign-in with the email takes a code "
+    "from your inbox.";
 
 const undeliverable =
-    "Mail to this address isn't getting through. Change it, or notices and a "
-    "reset link won't reach you.";
+    "Mail to this address isn't getting through. Change the address, or "
+    "notices and a reset link won't reach you.";
 
 const typed = "hunter2 is long";
 
@@ -141,7 +142,7 @@ Future<void> confirmNew(
   await tester.enterText(field("Code"), "1234 5678");
   await tester.enterText(field("Password"), "correct horse");
   await tester.pump();
-  await tester.tap(find.widgetWithText(FilledButton, "Confirm"));
+  await tester.tap(find.widgetWithText(FilledButton, "$button email"));
   await tester.runAsync(() => until(() => now().email == "new@example.com"));
   await tester.pump();
   expect(find.text("new@example.com"), findsOneWidget);
@@ -231,7 +232,8 @@ void main() {
     expect(find.byType(Spinner), findsOneWidget);
 
     const sentTo =
-        "Enter the code we sent to new@example.com. It works for 10 minutes.";
+        "Enter the code we sent to new@example.com. The code works for 10 "
+        "minutes.";
     await show(
       t,
       tester,
@@ -253,8 +255,9 @@ void main() {
     await tester.enterText(field("Code"), "1234-5678");
     await tester.pump();
 
-    // Confirm waits for the password, hidden, as a password manager fills it.
-    final confirm = find.widgetWithText(FilledButton, "Confirm");
+    // Add email waits for the password, hidden, as a password manager
+    // fills it.
+    final confirm = find.widgetWithText(FilledButton, "Add email");
     expect(enabled(tester, confirm), isFalse);
     final password = tester.widget<TextField>(field("Password"));
     expect(password.obscureText, isTrue);
@@ -299,7 +302,8 @@ void main() {
     await pumpSettings(tester, t.store);
     expect(
       find.text(
-        "Enter the code we sent to new@example.com. It works for 10 minutes.",
+        "Enter the code we sent to new@example.com. The code works for 10 "
+        "minutes.",
       ),
       findsOneWidget,
     );
@@ -381,7 +385,7 @@ void main() {
     await tester.enterText(field("Code"), "1234-5678");
     await tester.enterText(field("Password"), typed);
     await tester.pump();
-    await tester.tap(find.widgetWithText(FilledButton, "Confirm"));
+    await tester.tap(find.widgetWithText(FilledButton, "Add email"));
     await tester.pump();
     expect(find.text(resentNote), findsNothing);
 
@@ -402,7 +406,7 @@ void main() {
     await tester.enterText(field("Code"), "1234-5678");
     await tester.enterText(field("Password"), "wrong password");
     await tester.pump();
-    await tester.tap(find.widgetWithText(FilledButton, "Confirm"));
+    await tester.tap(find.widgetWithText(FilledButton, "Add email"));
     await show(t, tester, account(change: const ConfirmingEmailChange()));
 
     await show(
@@ -437,7 +441,7 @@ void main() {
 
     const taken = ErrorView(
       kind: ErrorKind.email,
-      message: "That email signs in to another account",
+      message: "Another account already uses that email",
     );
     await show(
       t,
@@ -495,7 +499,7 @@ void main() {
       expect(
         find.text(
           "You'll sign in with your account number, 1234\u00a0567\u00a0894, "
-          "and your password. Make sure you have it saved.",
+          "and your password. Make sure you have the account number saved.",
         ),
         findsOneWidget,
       );

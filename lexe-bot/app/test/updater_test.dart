@@ -70,7 +70,7 @@ ChatsUpdate chatAt(RunView run) => ChatsUpdate(
 );
 
 const String mustUpdate =
-    "This version of lexe.bot is too old: update it to go on";
+    "This version of lexe.bot is too old, so update lexe.bot to go on";
 
 const String ready = "Update ready";
 
@@ -89,7 +89,10 @@ void main() {
 
       expect(find.text(ready), findsOneWidget);
       expect(
-        find.text("Restart to finish. It takes a few seconds."),
+        find.text(
+          "Restart to finish the update. Restarting takes a few "
+          "seconds.",
+        ),
         findsOneWidget,
       );
       expect(find.text("lexe.bot ${FakeUpdater.version}"), findsOneWidget);
@@ -242,7 +245,7 @@ void main() {
       final updater = FakeUpdater(const UpToDate());
       await pumpMustUpdate(tester, updater);
       expect(
-        find.text("No newer version yet. Check again soon."),
+        find.text("There's no newer version yet. Check again soon."),
         findsOneWidget,
       );
       expect(find.text("Check again"), findsOneWidget);

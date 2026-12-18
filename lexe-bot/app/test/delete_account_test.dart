@@ -58,15 +58,16 @@ final now = DateTime(2026, 11, 14, 12);
 final dec4 = DateTime(2026, 12, 4, 12).millisecondsSinceEpoch ~/ 1000;
 
 const always = "Your chats and routines, on every device.";
-const cloud = "Your cloud computer and every file on it.";
+const cloud = "Cloud's computer and every file on that computer.";
 const machine =
-    "lexe.bot on your own computers stops working. Their files stay.";
+    "lexe.bot on your own computers stops working. The files on those "
+    "computers stay.";
 const card = "Your saved payment method, and the plan's renewal.";
 const wallet =
-    "lexe.bot's connection to your wallet. Revoke it in your wallet too.";
+    "lexe.bot's connection to your wallet. Revoke the connection in your "
+    "wallet too.";
 
-const lead =
-    "This deletes your lexe.bot account now, for good. It can't be undone.";
+const lead = "Deleting your lexe.bot account happens now and can't be undone.";
 const keeps =
     "Lexe keeps the record of your payments, under your account number "
     "alone.";
@@ -154,7 +155,9 @@ void main() {
   group("what is deleted", () {
     List<String> lines(List<HomeView> homes, CreditsView? credits) =>
         deletedLines(homes, credits, now: now);
-    const rest = "The rest of your plan, paid until Dec 4. It is not refunded.";
+    const rest =
+        "The rest of your plan, paid until Dec 4, which isn't "
+        "refunded.";
 
     test("always the chats and routines", () {
       expect(lines(const [], null), [always]);
@@ -176,7 +179,7 @@ void main() {
     });
 
     test("the credit above zero, as the credit page says it", () {
-      const credit = "Your balance of 12,345 credits. It is not refunded.";
+      const credit = "Your balance of 12,345 credits, which isn't refunded.";
       expect(lines(const [], creditsView(null, balanceMicro: 1)), [
         always,
         credit,
@@ -242,8 +245,8 @@ void main() {
       );
       expect(lines(const [], two), [
         always,
-        "lexe.bot's connections to your wallets. Revoke them in your wallets "
-            "too.",
+        "lexe.bot's connections to your wallets. Revoke the connections in "
+            "your wallets too.",
       ]);
     });
 
@@ -256,7 +259,7 @@ void main() {
         always,
         cloud,
         machine,
-        "Your balance of 12,345 credits. It is not refunded.",
+        "Your balance of 12,345 credits, which isn't refunded.",
         rest,
         card,
         wallet,

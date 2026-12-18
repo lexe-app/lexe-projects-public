@@ -20,7 +20,8 @@ import 'package:lexe_bot/widget/blocks.dart'
 import 'fake.dart' show drawUntil, startFake, until, untilShown;
 import 'fixtures.dart';
 
-const tooLong = "Too long: a message can carry 100,000 characters at most.";
+const tooLong =
+    "This message is too long. A message can have at most 100,000 characters.";
 
 /// Chat `a`, its message "Hi" being edited.
 Future<TestStore> pumpEdit(WidgetTester tester) async {
@@ -89,7 +90,7 @@ void main() {
       for (final label in [
         "Copy reply",
         "Regenerate reply",
-        "Fork chat from here",
+        "New chat from here",
         "Report reply",
       ])
         tester.getTopLeft(find.byTooltip(label)).dx,
@@ -101,7 +102,7 @@ void main() {
     expect(menu(tester), [
       "Copy message",
       "Edit message",
-      "Rewind to before this message",
+      "Go back to before this message",
     ]);
   });
 
@@ -132,14 +133,14 @@ void main() {
         ),
       );
       expect(find.byTooltip("Regenerate reply"), findsOne);
-      expect(find.byTooltip("Fork chat from here"), findsOne);
+      expect(find.byTooltip("New chat from here"), findsOne);
       // The header's status may animate, which never settles.
       await tester.longPress(find.text("Hi"));
       await tester.pump(const Duration(seconds: 1));
       expect(menu(tester), [
         "Copy message",
         "Edit message",
-        "Rewind to before this message",
+        "Go back to before this message",
       ]);
     });
 
@@ -232,7 +233,7 @@ void main() {
     expect(menu(tester), [
       "Copy message",
       "Edit message",
-      "Rewind to before this message",
+      "Go back to before this message",
     ]);
 
     // Its edit opens with its text.
@@ -245,13 +246,13 @@ void main() {
     // Its rewind asks first, past what the agent did after it.
     await tester.longPress(find.text("Water the plants"));
     await tester.pumpAndSettle();
-    await tester.tap(find.text("Rewind to before this message"));
+    await tester.tap(find.text("Go back to before this message"));
     await tester.pumpAndSettle();
     final dialog = find.byType(AlertDialog);
-    expect(find.text("Rewind anyway?"), findsOne);
+    expect(find.text("Go back anyway?"), findsOne);
     expect(find.descendant(of: dialog, matching: find.text(emailed)), findsOne);
     expect(t.dispatched.whereType<RewindIntent>(), isEmpty);
-    await tester.tap(find.widgetWithText(FilledButton, "Rewind"));
+    await tester.tap(find.widgetWithText(FilledButton, "Go back"));
     await tester.pumpAndSettle();
     expect(t.dispatched.whereType<RewindIntent>(), [
       const RewindIntent(chat: "a", node: "node-1"),

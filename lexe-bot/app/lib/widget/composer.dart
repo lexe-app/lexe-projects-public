@@ -233,7 +233,7 @@ class ComposerState extends State<Composer> {
     final store = this.widget.store;
     final refused = [
       for (final folder in folders)
-        "$folder isn't attached: only files attach, not folders.",
+        "Only files can be attached, so the folder $folder isn't attached.",
     ];
     var count = this.files.length;
     for (final file in files) {
@@ -246,8 +246,8 @@ class ComposerState extends State<Composer> {
       }
       if (count >= _maxFiles) {
         refused.add(
-          "${file.name} isn't attached: a message can carry $_maxFiles "
-          "files at most.",
+          "A message can have at most $_maxFiles files, so ${file.name} "
+          "isn't attached.",
         );
       } else if (size > _maxBytes) {
         refused.add("${file.name} is over ${formatBytes(_maxBytes)}.");
@@ -412,7 +412,8 @@ class ComposerState extends State<Composer> {
         return Padding(
           padding: const EdgeInsets.only(top: Space.s200),
           child: Text(
-            "This model can't see images. It gets the file, not the picture.",
+            "This model can't see images, so it gets the file but not "
+            "the picture.",
             style: Fonts.fontUI.copyWith(
               color: p.fgSecondary,
               fontSize: Fonts.size100,

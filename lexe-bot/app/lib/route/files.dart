@@ -483,7 +483,7 @@ class _FilesPageState extends State<FilesPage> {
       title: recursive
           ? "Delete ${entry.name} and everything in it?"
           : "Delete ${entry.name}?",
-      body: "It can't be brought back.",
+      body: "Deleting can't be undone.",
       action: "Delete",
     );
     if (!confirmed || !this.mounted) return;
@@ -838,8 +838,8 @@ class _FilesPageState extends State<FilesPage> {
             padding: const EdgeInsets.only(bottom: Space.s300),
             sliver: SliverToBoxAdapter(
               child: Text(
-                "This computer needs an update before files can be changed "
-                "there.",
+                "${home.name} needs an update before its files can be "
+                "changed.",
                 style: note,
               ),
             ),
@@ -882,8 +882,9 @@ class _FilesPageState extends State<FilesPage> {
             padding: const EdgeInsets.only(top: Space.s300),
             sliver: SliverToBoxAdapter(
               child: Text(
-                "The folders this computer shares with the agent. To share "
-                "another, run on it: lexebot folders add <folder>",
+                "${home.name} shares these folders with the agent. To share "
+                "another folder, run this command on ${home.name}: lexebot "
+                "folders add <folder>",
                 style: note,
               ),
             ),
@@ -1018,27 +1019,27 @@ class _FilesPageState extends State<FilesPage> {
       ],
       _ when bytes != null => [picture(data: bytes)],
       _ when pdf != null => [
-        words("Open PDF shows it in your computer's own viewer."),
+        words("Open PDF shows the file in your computer's own viewer."),
       ],
       TextFileState(:final markdown?) => _markdownPieces(markdown),
       TextFileState() => _textPieces(read?.pieces ?? const []),
       BinaryFileState() => [
         words(
-          "This file isn't text, so it can't be shown here. Download it to "
-          "open it.",
+          "This file isn't text, so it can't be shown here. Download the "
+          "file, then open the downloaded copy.",
         ),
       ],
       TooLargeFileState(:final size) when !ranges => [
         words(
           "This file is ${formatBytes(size)}, too large to show or download "
-          "here. Ask lexe.bot about it in a chat.",
+          "here. Ask lexe.bot about the file in a chat.",
         ),
       ],
       TooLargeFileState() when isPicture(name) => [picture()],
       TooLargeFileState(:final size) => [
         words(
           "This file is ${formatBytes(size)}, too large to show here. "
-          "Download it to open it.",
+          "Download the file, then open the downloaded copy.",
         ),
       ],
     };
@@ -1387,7 +1388,7 @@ class _Entries extends StatelessWidget {
               title: Text(
                 entry.name,
                 semanticsLabel: unkept
-                    ? "${entry.name}. Wake ${this.wake} to open it."
+                    ? "${entry.name}. Wake ${this.wake} to open the file."
                     : null,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
