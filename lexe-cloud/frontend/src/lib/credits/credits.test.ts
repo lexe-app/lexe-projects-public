@@ -12,11 +12,12 @@ describe("money", () => {
     expect(sats(5000)).toBe("5,000 sats");
   });
 
-  it("lists the prices, data sent once it has one", () => {
+  it("lists a desktop's prices, data sent once it has one", () => {
     const prices = {
       awake_hour_cents: 10,
       disk_gb_month_cents: 20,
       data_gb_cents: 0,
+      service_only_awake_hour_cents: 2,
     };
     expect(priceList(prices)).toBe("10¢ an hour awake, 20¢ a GB-month of disk");
     expect(priceList({ ...prices, data_gb_cents: 9 })).toBe(

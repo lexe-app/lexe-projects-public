@@ -1243,7 +1243,8 @@ pub struct LedgerEntry {
 pub enum LedgerKind {
     /// A paid [`Topup`].
     Topup,
-    /// What a desktop used: awake time, disk or data sent.
+    /// What a desktop used: awake time, its own or its home's without it,
+    /// disk or data sent.
     Usage,
     /// Made by Lexe by hand, either way.
     Adjustment,
@@ -1259,6 +1260,8 @@ pub enum UsageKind {
     Disk,
     /// Data sent.
     Data,
+    /// Time its home was awake without it.
+    ServiceOnlyAwake,
 }
 
 /// What lexe.cloud charges, in USD cents.
@@ -1270,6 +1273,9 @@ pub struct Prices {
     pub disk_gb_month_cents: u32,
     /// Per GB, 10^9 bytes, a desktop sends, its screen included.
     pub data_gb_cents: u32,
+    /// Per hour a desktop's home is awake without it, which only a sponsor
+    /// wakes.
+    pub service_only_awake_hour_cents: u32,
 }
 
 /// Who a top-up pays.

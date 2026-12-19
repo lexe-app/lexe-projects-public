@@ -12,6 +12,8 @@ export interface Prices {
   disk_gb_month_cents: number;
   /** Per GB, 10^9 bytes, a desktop sends. */
   data_gb_cents: number;
+  /** Per hour a desktop's home is awake without it: a sponsor's price. */
+  service_only_awake_hour_cents: number;
 }
 
 /** An entry, or in `Credits` a day's sum of a kind of usage. */
