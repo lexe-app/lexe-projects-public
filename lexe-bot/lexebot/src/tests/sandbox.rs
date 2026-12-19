@@ -826,16 +826,16 @@ async fn commands_get_a_runtime_directory_of_their_own() {
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn nothing_comes_through_from_a_runtime_directory_a_command_made() {
-    // A stand-in for the user's, missing when `lexebot` starts.
-    let temp = tempfile::tempdir_in("/tmp").unwrap();
-    let run = temp.path().canonicalize().unwrap().join("run");
+    // A stand-in for the user's, missing when `lexebot` starts, in the
+    // temporary folder, where the command makes it.
     let world = World::in_force_on(|_, machine| Machine {
-        runtime: vec![run.clone()],
+        runtime: vec![machine.temp[0].join("run")],
         ..machine
     });
     let Some(world) = world.await else {
         return;
     };
+    let run = world.tmp.join("run");
     // Bubblewrap resolves a bind's source in its own root, so only a
     // relative link leads to the state directory.
     let up = "../".repeat(run.components().count());
@@ -1243,29 +1243,26 @@ async fn outside_the_roots_commands_change_only_temp_and_shares() {
     for dir in [&tmp, &change] {
         world.shell(&format!("echo x > {dir}/new")).await.unwrap();
     }
-    // Linux's sandbox doesn't yet keep commands from changing what is
-    // outside the roots, so only macOS's is checked here.
-    if cfg!(target_os = "macos") {
-        for dir in [&open, &read] {
-            world.refused(&format!("echo x > {dir}/new")).await;
-            world.refused(&format!("echo x >> {dir}/notes.txt")).await;
-            assert!(!Path::new(dir).join("new").exists(), "{dir}");
-            let notes = fs::read_to_string(Path::new(dir).join("notes.txt"));
-            assert_eq!(notes.unwrap(), "notes", "{dir}");
-        }
-        // Nor through a link to it from the temporary folder.
-        world
-            .refused(&format!("ln {open}/notes.txt {tmp}/hard"))
-            .await;
-        let soft = format!(
-            "ln -s {open}/notes.txt {tmp}/soft && echo x >> {tmp}/soft"
-        );
-        world.refused(&soft).await;
-        let notes = fs::read_to_string(Path::new(&open).join("notes.txt"));
-        assert_eq!(notes.unwrap(), "notes");
+    for dir in [&open, &read] {
+        world.refused(&format!("echo x > {dir}/new")).await;
+        world.refused(&format!("echo x >> {dir}/notes.txt")).await;
+        assert!(!Path::new(dir).join("new").exists(), "{dir}");
+        let notes = fs::read_to_string(Path::new(dir).join("notes.txt"));
+        assert_eq!(notes.unwrap(), "notes", "{dir}");
     }
+    // Nor through a link to it from the temporary folder. On Linux the hard
+    // link fails as the two are different mounts, and the write through the
+    // soft link as the folder is read-only.
+    world
+        .refused(&format!("ln {open}/notes.txt {tmp}/hard"))
+        .await;
+    let soft =
+        format!("ln -s {open}/notes.txt {tmp}/soft && echo x >> {tmp}/soft");
+    world.refused(&soft).await;
+    let notes = fs::read_to_string(Path::new(&open).join("notes.txt"));
+    assert_eq!(notes.unwrap(), "notes");
 
-    // The file tools, on each system.
+    // The file tools.
     let write = |dir: &str| {
         let write = json!({ "path": format!("{dir}/written"), "content": "x" });
         world.call("write", write)
@@ -1281,18 +1278,23 @@ async fn outside_the_roots_commands_change_only_temp_and_shares() {
 
 /// A command writes the devices it needs, though it changes nothing
 /// outside the folders it may: the null device, its own output, and a
-/// pseudo-terminal.
-#[cfg(target_os = "macos")]
+/// pseudo-terminal. On Linux it also makes a user namespace of its own, as
+/// a browser's sandbox does, which writes `/proc/self/uid_map`: so `/proc`
+/// stays writable.
 #[tokio::test]
 async fn commands_write_the_devices_they_need() {
     let Some(world) = World::in_force().await else {
         return;
     };
-    for command in [
-        "echo x > /dev/null",
-        "echo x > /dev/stdout",
-        "script -q /dev/null true",
-    ] {
+    // `script`, which opens a pseudo-terminal, takes its arguments
+    // differently on each system.
+    let script = match cfg!(target_os = "macos") {
+        true => "script -q /dev/null true",
+        false => "script -qc true /dev/null",
+    };
+    let devices = ["echo x > /dev/null", "echo x > /dev/stdout", script];
+    let userns = cfg!(target_os = "linux").then_some("unshare -Ur true");
+    for command in devices.into_iter().chain(userns) {
         let ran = world.shell(command).await;
         assert!(ran.is_ok(), "{command}: {ran:?}");
     }

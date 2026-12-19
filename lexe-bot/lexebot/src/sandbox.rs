@@ -6,8 +6,9 @@
 //! On macOS a command runs under Seatbelt (`sandbox-exec`), with a profile
 //! that allows everything but what it denies. On Linux it runs under
 //! bubblewrap, in a mount namespace where each folder the user governs is
-//! empty but for what the whitelist gives, the protected places are hidden
-//! or read-only, and in a user namespace of its own. At start a probe runs
+//! empty but for what the whitelist gives, the rest is read-only but what a
+//! place there opens to change, the protected places are hidden or
+//! read-only, and in a user namespace of its own. At start a probe runs
 //! a command inside, and the sandbox is in force only if that command
 //! can't see the state directory, directly or through another process's
 //! `/proc` entry. Otherwise it is off, for the reason the probe found, and
@@ -824,10 +825,30 @@ mod seatbelt {
 mod bubblewrap {
     use super::*;
 
+    /// The mounts each sandbox starts from, which those of the whitelist
+    /// then cover: all read-only, but the devices and `/proc`.
+    pub(super) const BASE: [[&str; 3]; 3] = [
+        // Everything read-only, each mount under `/` too, such as a `/nix`
+        // of its own, so that outside the roots a command changes only what
+        // a place opens, bound writable later. It makes the device nodes
+        // unusable.
+        ["--ro-bind", "/", "/"],
+        // The devices back, with `/dev/pts` writable, which a
+        // pseudo-terminal needs.
+        ["--dev-bind", "/dev", "/dev"],
+        // `/proc` as it is, to write: a process that makes a user namespace
+        // of its own, as a browser's sandbox does, writes its
+        // `/proc/<pid>/uid_map`. It leads nowhere new: the command's user
+        // namespace keeps other processes' entries from it, and its own
+        // processes' `/proc/<pid>/root` is the sandbox's root.
+        ["--bind", "/proc", "/proc"],
+    ];
+
     /// `bwrap` at `program` and its arguments, which run a command in a
     /// mount namespace where each root of `whitelist` that is there is empty
-    /// but for what its places give, `session` is replaced, and each
-    /// protected place is hidden or read-only. Unprivileged, it sets
+    /// but for what its places give, the rest is read-only but what a place
+    /// there opens to change, `session` is replaced, and each protected
+    /// place is hidden or read-only. Unprivileged, it sets
     /// no-new-privileges, so set-user-ID programs, `sudo` among them, don't
     /// gain their owner's rights.
     pub(super) fn args(
@@ -856,10 +877,8 @@ mod bubblewrap {
             // An IPC namespace of its own, without the System V shared
             // memory, semaphores and message queues of the user's programs.
             "--unshare-ipc".to_owned(),
-            "--dev-bind".to_owned(),
-            "/".to_owned(),
-            "/".to_owned(),
         ];
+        args.extend(BASE.as_flattened().iter().copied().map(str::to_owned));
         // Each root and place whose reach differs from its folder's, so
         // that a root is emptied unless shared whole, and each directory
         // pinned that commands reach, made a mount point, which can't be
@@ -2208,6 +2227,43 @@ mod test {
         assert!(at(rule("allow", &home.join("docs"))) > closed);
     }
 
+    /// Outside the roots, bubblewrap binds a temporary folder and a folder
+    /// shared to change writable over the read-only base, and leaves one
+    /// shared to read as the base has it.
+    #[test]
+    fn bubblewrap_binds_temp_and_shares_to_change_writable() {
+        let temp = tempfile::tempdir().unwrap();
+        let temp = temp.path().canonicalize().unwrap();
+        let [tmp, site, docs] = ["tmp", "site", "docs"].map(|p| temp.join(p));
+        for dir in [&tmp, &site, &docs] {
+            fs::create_dir(dir).unwrap();
+        }
+        let place = |path: &Path, kind| Place {
+            path: path.to_owned(),
+            kind,
+        };
+        let whitelist = Whitelist {
+            roots: Vec::new(),
+            places: vec![
+                place(&tmp, PlaceKind::Tool(Reach::Change)),
+                place(&site, PlaceKind::Shared(Reach::Change)),
+                place(&docs, PlaceKind::Shared(Reach::Read)),
+            ],
+        };
+
+        let program = Path::new("/usr/bin/bwrap");
+        let args = bubblewrap::args(
+            program,
+            &[],
+            &[],
+            &whitelist,
+            &Session::default(),
+        );
+        let [tmp, site] = [tmp, site].map(|dir| dir.display().to_string());
+        let expected = format!("--bind {site} {site} --bind {tmp} {tmp}");
+        assert_eq!(mounts(&args.unwrap()).join(" "), expected);
+    }
+
     /// The temporary folders are those that are folders, by their real
     /// paths, each once, but none that holds a root, as `/tmp` holds a home
     /// folder in it.
@@ -2291,16 +2347,24 @@ mod test {
             &Session::default(),
         );
         let at = |rel: &str| home.join(rel).display().to_string();
-        let mut expected = vec![
-            "/usr/bin/bwrap".to_owned(),
-            "--unshare-user".to_owned(),
-            "--unshare-ipc".to_owned(),
-            "--dev-bind".to_owned(),
-            "/".to_owned(),
-            "/".to_owned(),
-            "--tmpfs".to_owned(),
-            home.display().to_string(),
+        let head = [
+            "/usr/bin/bwrap",
+            "--unshare-user",
+            "--unshare-ipc",
+            "--ro-bind",
+            "/",
+            "/",
+            "--dev-bind",
+            "/dev",
+            "/dev",
+            "--bind",
+            "/proc",
+            "/proc",
+            "--tmpfs",
         ];
+        let mut expected =
+            head.into_iter().map(str::to_owned).collect::<Vec<_>>();
+        expected.push(home.display().to_string());
         let mounts = [
             ["--bind", ".cache", ".cache"],
             ["--symlink", "", ".gitconfig"],
@@ -2453,7 +2517,7 @@ mod test {
     }
 
     /// Bubblewrap gives commands an IPC namespace of their own, and empties
-    /// `/dev/shm` for each.
+    /// `/dev/shm` for each, once the base has given the devices back.
     #[test]
     fn bubblewrap_gives_commands_their_own_shared_memory() {
         let temp = tempfile::tempdir().unwrap();
@@ -2466,8 +2530,20 @@ mod test {
         let whitelist = Whitelist::default();
         let args = bubblewrap::args(program, &[], &[], &whitelist, &session);
         let args = args.unwrap();
-        let head = ["--unshare-user", "--unshare-ipc", "--dev-bind", "/", "/"];
-        assert_eq!(args[1..6], head);
+        let head = [
+            "--unshare-user",
+            "--unshare-ipc",
+            "--ro-bind",
+            "/",
+            "/",
+            "--dev-bind",
+            "/dev",
+            "/dev",
+            "--bind",
+            "/proc",
+            "/proc",
+        ];
+        assert_eq!(args[1..12], head);
         assert_eq!(
             mounts(&args).join(" "),
             format!("--tmpfs {}", shm.display())
@@ -2771,11 +2847,12 @@ mod test {
         assert_eq!(Machine::sealed(&runtime), [sealed]);
     }
 
-    /// The arguments that mount, between bubblewrap's own and the unsets.
+    /// The arguments that mount, between the base and the unsets.
     fn mounts(args: &[String]) -> &[String] {
-        let start = args.iter().position(|arg| arg == "--dev-bind").unwrap();
+        let base = bubblewrap::BASE.as_flattened();
+        let at = args.windows(base.len()).position(|w| w == base).unwrap();
         let end = args.iter().position(|arg| arg == "--unsetenv").unwrap();
-        &args[start + 3..end]
+        &args[at + base.len()..end]
     }
 
     /// The mounts built for `whitelist` once the guarded places it misses
