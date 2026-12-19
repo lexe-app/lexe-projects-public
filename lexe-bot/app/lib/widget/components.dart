@@ -16,6 +16,7 @@ import 'package:lexe_bot/cfg.dart' as cfg;
 import 'package:lexe_bot/date_format.dart' show formatWaited;
 import 'package:lexe_bot/style.dart'
     show Fonts, LxBreakpoints, LxColors, LxIcons, LxPalette, LxRadius, Space;
+import 'package:lexe_bot/widget/ghost.dart' show LxGhost;
 
 /// Desktop platforms: pointer, hover, keyboard shortcuts and a menu bar.
 bool get isDesktop => switch (defaultTargetPlatform) {
@@ -139,20 +140,32 @@ TextSpan spacedGroups(
   );
 }
 
-/// The wordmark: "lexe.bot".
+/// The wordmark: the ghost, then "lexe.bot".
 class LxLogo extends StatelessWidget {
   const LxLogo({super.key, this.size = Fonts.size500});
 
   final double size;
 
   @override
-  Widget build(BuildContext context) => Text(
-    "lexe.bot",
-    style: Fonts.fontLogo.copyWith(
-      fontSize: this.size,
-      color: LxPalette.of(context).foreground,
-    ),
-  );
+  Widget build(BuildContext context) {
+    final color = LxPalette.of(context).foreground;
+    return Text.rich(
+      TextSpan(
+        children: [
+          WidgetSpan(
+            alignment: PlaceholderAlignment.baseline,
+            baseline: TextBaseline.alphabetic,
+            child: LxGhost(fontSize: this.size, color: color),
+          ),
+          const TextSpan(text: "lexe.bot"),
+        ],
+      ),
+      style: Fonts.fontLogo.copyWith(fontSize: this.size, color: color),
+      // A widget in the text would split its semantics node, so the label
+      // keeps the one node the name alone has, without the ghost.
+      semanticsLabel: "lexe.bot",
+    );
+  }
 }
 
 /// Asks to be sure of an act that can't be undone: `body`, under `title` if
