@@ -62,6 +62,9 @@ mod live_output;
 mod picture;
 mod preview;
 mod remote;
+// TODO(ai): Remove once the desktop's screen reads it.
+#[allow(dead_code)]
+mod rfb;
 mod search;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod test_utils;

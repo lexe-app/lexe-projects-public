@@ -39,6 +39,7 @@ der = { workspace = true }
 fast_qr = { workspace = true }
 futures-channel = { workspace = true }
 futures-core = { workspace = true }
+miniz_oxide = { workspace = true }
 pulldown-cmark = { workspace = true }
 ring = { workspace = true }
 secrecy = { workspace = true }
@@ -48,6 +49,7 @@ thiserror = { workspace = true }
 tracing = { workspace = true }
 unicode-normalization = { workspace = true }
 x509-cert = { workspace = true }
+zune-jpeg = { workspace = true }
 
 # --- OPTIONAL --- #
 
@@ -111,6 +113,7 @@ lexe-bot-core = { path = "../core", features = ["test-utils"] }
 
 futures-channel = { workspace = true, features = ["sink"] }
 futures-util = { workspace = true }
+image = { workspace = true }
 jiff = { workspace = true }
 proptest = { workspace = true }
 rcgen = { workspace = true }

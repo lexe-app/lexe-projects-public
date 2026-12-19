@@ -124,6 +124,8 @@ jiff = { version = "0.2", default-features = false, features = [
 js-sys = "0.3"
 # Raw bindings to the platform's C library
 libc = "0.2"
+# zlib inflation in safe Rust, for the rects of a desktop's screen
+miniz_oxide = "0.9"
 # Encode/decode URLs with %-escaped characters
 percent-encoding = "2"
 # Property-based testing
@@ -232,6 +234,9 @@ webpki = { package = "rustls-webpki", version = "0.103", default-features = fals
 webpki-roots = "1"
 # X.509 certificates: the vTPM's attestation key's chain, and hosts' TLS
 x509-cert = { version = "0.3", default-features = false }
+# JPEG decoding, for the rects of a desktop's screen. Without the SIMD
+# features, x86 and neon, the crate forbids `unsafe`.
+zune-jpeg = { version = "0.5", default-features = false, features = ["std"] }
 # Password strength estimation, for a new account's password
 zxcvbn = "3"
 

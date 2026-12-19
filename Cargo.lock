@@ -2032,6 +2032,7 @@ dependencies = [
  "futures-channel",
  "futures-core",
  "futures-util",
+ "image",
  "jiff",
  "js-sys",
  "lexe-bot-core",
@@ -2043,6 +2044,7 @@ dependencies = [
  "lexe-serde",
  "lexe-sha256",
  "libc",
+ "miniz_oxide 0.9.1",
  "proptest",
  "pulldown-cmark",
  "rcgen",
@@ -2068,6 +2070,7 @@ dependencies = [
  "web-sys",
  "webpki-roots 1.0.12",
  "x509-cert",
+ "zune-jpeg",
 ]
 
 [[package]]
