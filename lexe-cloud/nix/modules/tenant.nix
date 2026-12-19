@@ -308,14 +308,21 @@ in
     RestoreOnStartup = 1;
     SearchSuggestEnabled = false;
   };
+  # Mandatory policies, which the user can't change.
+  #
   # Brave sends no usage ping and no product analytics (P3A), both on by
   # default and both reports of how Brave is used. Brave takes these only
-  # as mandatory policies, so the user can't turn them back on. What it
-  # still sends by itself fetches its updates, block lists, feature
-  # settings and spelling dictionary.
+  # as mandatory policies. What it still sends by itself fetches its
+  # updates, block lists, feature settings and spelling dictionary.
+  #
+  # Chromium otherwise sizes its caches by the disk's free space, so they
+  # would take room in a home that its person may need. DiskCacheSize
+  # holds the HTTP cache, and each code cache (JavaScript, WebAssembly),
+  # to 128 MiB.
   environment.etc."brave/policies/managed/lexe-cloud.json".text = builtins.toJSON {
     BraveP3AEnabled = false;
     BraveStatsPingEnabled = false;
+    DiskCacheSize = 128 * 1024 * 1024;
   };
 
   # Xfce takes two clicks as a double-click only within 400 ms, where macOS
