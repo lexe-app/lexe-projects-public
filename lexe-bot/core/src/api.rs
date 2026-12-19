@@ -2695,23 +2695,31 @@ pub struct BooksUsage {
 }
 
 /// Compute, inference and web searches charged, in USD micro-dollars: the
-/// whole; what of it the plan's allowance paid; what came out of the
-/// balance, and of that what was bought, the rest given. The rest of the
-/// whole went unpaid. A backend from before web searches sends none.
+/// whole; what of it the plan's allowance paid, and what the day's credits
+/// paid; what came out of the balance, and of that what was bought, the
+/// rest given. The rest of the whole went unpaid. A backend from before
+/// web searches sends none, and one from before the day's credits none of
+/// what they paid.
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Charged {
     pub compute_micro: i64,
     pub compute_allowance_micro: i64,
+    #[serde(default)]
+    pub compute_daily_micro: i64,
     pub compute_balance_micro: i64,
     pub compute_bought_micro: i64,
     pub inference_micro: i64,
     pub inference_allowance_micro: i64,
+    #[serde(default)]
+    pub inference_daily_micro: i64,
     pub inference_balance_micro: i64,
     pub inference_bought_micro: i64,
     #[serde(default)]
     pub web_search_micro: i64,
     #[serde(default)]
     pub web_search_allowance_micro: i64,
+    #[serde(default)]
+    pub web_search_daily_micro: i64,
     #[serde(default)]
     pub web_search_balance_micro: i64,
     #[serde(default)]
