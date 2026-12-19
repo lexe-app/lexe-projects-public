@@ -1786,6 +1786,7 @@ async fn account(
         balance_micro: 0,
         spendable_micro: 0,
         plan: None,
+        free: None,
         offer: Offer {
             plan_cents: 2_500,
             allowance_micro: 5_000_000,

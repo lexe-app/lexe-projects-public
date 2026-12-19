@@ -541,6 +541,9 @@ pub struct Account {
     /// As [`CreditsResponse::spendable_micro`].
     pub spendable_micro: i64,
     pub plan: Option<PlanStatus>,
+    /// As [`CreditsResponse::free`].
+    #[serde(default)]
+    pub free: Option<FreeStatus>,
     pub offer: Offer,
     pub homes: Vec<HomeStatus>,
     /// As [`CreditsResponse::wallet`].
@@ -808,13 +811,19 @@ pub struct CreditsResponse {
     /// draw on once the week's allowance is spent. Below zero only by Lexe's
     /// hand.
     pub balance_micro: i64,
-    /// USD micro-dollars: what the account may spend now. Nothing unless its
-    /// plan is active, else what is left of the week's allowance, and the
-    /// balance. Below zero by what was used as it ran out, which the next
-    /// week's allowance or a top-up covers.
+    /// USD micro-dollars: what the account may spend now on its cloud
+    /// computer. With its plan active, what is left of the week's
+    /// allowance, and the balance; without, the balance on the free tier
+    /// ([`Self::free`]), else nothing. Below zero by what was used as it ran
+    /// out, which the next week's allowance or a top-up covers.
     pub spendable_micro: i64,
     /// Its monthly plan, if it has one.
     pub plan: Option<PlanStatus>,
+    /// The free tier's day's credits, which its homes but the cloud
+    /// computer may spend, while the tier is on and its plan isn't active.
+    /// None from an older server.
+    #[serde(default)]
+    pub free: Option<FreeStatus>,
     pub offer: Offer,
     /// The wallet that a request naming none means, if it has one: the
     /// plan's pick if a wallet, else the top-ups' pick if a wallet, else
@@ -1039,8 +1048,9 @@ pub enum PlanState {
     /// Paid for, or a renewal is due and within its grace: the account may
     /// spend.
     Active,
-    /// Its months ended: the account may spend nothing until it pays for
-    /// each month since, up to and including the current one.
+    /// Its months ended: the account may spend nothing but, on the free
+    /// tier, its balance and the day's credits, until it pays for each
+    /// month since, up to and including the current one.
     Lapsed,
     /// Lapsed 45 days: the next payment starts a new chain, owing nothing
     /// for the gap.
@@ -1063,6 +1073,19 @@ pub enum FreePause {
     /// A reason this version doesn't know.
     #[serde(other)]
     Unknown,
+}
+
+/// An account's day's credits on the free tier.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct FreeStatus {
+    /// USD micro-dollars: the day's credits, whole.
+    pub daily_micro: i64,
+    /// USD micro-dollars: what charges took of them today, UTC.
+    pub used_micro: i64,
+    /// When they are whole again, the next 00:00 UTC, in unix seconds.
+    pub resets_at: u64,
+    /// Why the account gets none of them, if it doesn't.
+    pub paused: Option<FreePause>,
 }
 
 /// How a plan or a payment is paid.
@@ -4451,6 +4474,12 @@ mod test {
             "balance_micro": 5_000_000,
             "spendable_micro": 9_000_000,
             "plan": null,
+            "free": {
+                "daily_micro": 1_000_000,
+                "used_micro": 250_000,
+                "resets_at": NOW + 3_600,
+                "paused": "sign_in",
+            },
             "offer": offer_json(),
             "homes": [home_json.clone()],
             "wallet": null,
@@ -4466,6 +4495,12 @@ mod test {
                 balance_micro: 5_000_000,
                 spendable_micro: 9_000_000,
                 plan: None,
+                free: Some(FreeStatus {
+                    daily_micro: 1_000_000,
+                    used_micro: 250_000,
+                    resets_at: NOW + 3_600,
+                    paused: Some(FreePause::SignIn),
+                }),
                 offer: offer(),
                 homes: vec![home.clone()],
                 wallet: None,
@@ -4478,10 +4513,15 @@ mod test {
             account_json.clone(),
         );
         // An older server's account, without `email_refused`,
-        // `no_recovery_code`, `methods` or `connect`.
+        // `no_recovery_code`, `free`, `methods` or `connect`.
         let mut older = account_json;
-        let fields =
-            ["email_refused", "no_recovery_code", "methods", "connect"];
+        let fields = [
+            "email_refused",
+            "no_recovery_code",
+            "free",
+            "methods",
+            "connect",
+        ];
         for field in fields {
             older.as_object_mut().unwrap().remove(field);
         }
@@ -5671,6 +5711,7 @@ mod test {
                 }),
                 apple: None,
             }),
+            free: None,
             offer: offer(),
             wallet: Some(wallet.clone()),
             methods: PayMethods {
@@ -5749,6 +5790,7 @@ mod test {
                     },
                     "apple": null,
                 },
+                "free": null,
                 "offer": offer_json(),
                 "wallet": wallet_json.clone(),
                 "methods": {

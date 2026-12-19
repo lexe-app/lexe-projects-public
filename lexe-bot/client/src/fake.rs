@@ -3052,6 +3052,7 @@ impl Ctx {
                     balance_micro: credits.balance_micro,
                     spendable_micro: credits.spendable_micro,
                     plan: credits.plan,
+                    free: None,
                     offer: credits.offer,
                     wallet: credits.wallet,
                     methods: credits.methods,

@@ -2993,6 +2993,7 @@ pub(crate) mod test {
                 balance_micro,
                 spendable_micro: balance_micro,
                 plan: None,
+                free: None,
                 offer,
                 wallet: None,
                 methods: PayMethods::default(),
