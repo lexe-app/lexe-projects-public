@@ -87,6 +87,7 @@
 //!   [`AppleTransactionsResponse`].
 //! - `POST /v1/card`, account: [`SaveCardRequest`] → [`Payment`].
 //! - `POST /v1/topups`, account: [`TopUpRequest`] → [`Payment`].
+//! - `POST /v1/trial`, account: [`TrialRequest`] → [`TrialResponse`].
 //! - `GET /v1/payments/{id}`, account: → [`Payment`].
 //! - `POST /v1/wallets/lexe/start`, account: [`LexeStartRequest`] →
 //!   [`ConnectStarted`].
@@ -1086,6 +1087,67 @@ pub struct FreeStatus {
     pub resets_at: u64,
     /// Why the account gets none of them, if it doesn't.
     pub paused: Option<FreePause>,
+    /// Its trial; the default from an older server, which sent none.
+    #[serde(default)]
+    pub trial: TrialStatus,
+}
+
+/// An account's trial of the free tier: credit given once per account, per
+/// mailbox and per card, ever.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct TrialStatus {
+    /// Where its trial is, once it asked for one.
+    pub state: Option<TrialState>,
+    /// How it may ask for one now: no way once it asked, or while it may
+    /// have none, as an account that had a plan, or one whose address's
+    /// mailbox had a trial.
+    pub doors: Vec<TrialDoor>,
+    /// USD micro-dollars: the credit a trial gives.
+    pub micro: i64,
+}
+
+/// Where a trial is.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TrialState {
+    /// Its payment is open.
+    Pending,
+    /// In line, as the day's trials are all given: given on a later day,
+    /// oldest first.
+    Waiting,
+    /// Given: its credit is in the balance.
+    Granted,
+    /// A state this version doesn't know.
+    #[serde(other)]
+    Unknown,
+}
+
+/// A way to ask for a trial.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TrialDoor {
+    /// For a confirmed address at a provider that asks a phone number or
+    /// more of an account, without a payment.
+    Listed,
+    /// For $1, by card.
+    Card,
+    /// For $1, over Lightning.
+    Lightning,
+    /// A door this version doesn't know.
+    #[serde(other)]
+    Unknown,
+}
+
+/// `POST /v1/trial`: ask for the account's trial by `door`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct TrialRequest {
+    pub door: TrialDoor,
+}
+
+/// The answer to [`TrialRequest`].
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct TrialResponse {
+    pub trial: TrialStatus,
 }
 
 /// How a plan or a payment is paid.
@@ -3656,6 +3718,9 @@ pub enum BotErrorKind {
     /// Apple renews the plan, so a card or a wallet can't renew it, or pay
     /// for its months, until its renewal is turned off at Apple.
     AppleRenews = 132,
+    /// The account may have no trial of the free tier by the door it
+    /// asked at; its `TrialStatus` names those it may.
+    NoTrial = 133,
 }
 
 /// An empty body: `{}`.
@@ -3678,7 +3743,7 @@ impl ErrorResponse {
 }
 
 impl BotErrorKind {
-    const ALL: [Self; 43] = [
+    const ALL: [Self; 44] = [
         Self::UnknownReqwest,
         Self::Building,
         Self::Connect,
@@ -3722,6 +3787,7 @@ impl BotErrorKind {
         Self::LogMoved,
         Self::NotEnabled,
         Self::AppleRenews,
+        Self::NoTrial,
     ];
 
     pub const fn code(self) -> ErrorCode {
@@ -4484,6 +4550,11 @@ mod test {
                 "used_micro": 250_000,
                 "resets_at": NOW + 3_600,
                 "paused": "sign_in",
+                "trial": {
+                    "state": "waiting",
+                    "doors": [],
+                    "micro": 2_500_000,
+                },
             },
             "offer": offer_json(),
             "homes": [home_json.clone()],
@@ -4505,6 +4576,11 @@ mod test {
                     used_micro: 250_000,
                     resets_at: NOW + 3_600,
                     paused: Some(FreePause::SignIn),
+                    trial: TrialStatus {
+                        state: Some(TrialState::Waiting),
+                        doors: Vec::new(),
+                        micro: 2_500_000,
+                    },
                 }),
                 offer: offer(),
                 homes: vec![home.clone()],
@@ -6027,6 +6103,25 @@ mod test {
         assert_eq!(state.unwrap(), PlanState::Unknown);
         let method = serde_json::from_value::<PayMethod>(json!("cash"));
         assert_eq!(method.unwrap(), PayMethod::Unknown);
+        assert_round_trips(
+            &TrialRequest {
+                door: TrialDoor::Listed,
+            },
+            json!({ "door": "listed" }),
+        );
+        let door = serde_json::from_value::<TrialDoor>(json!("apple"));
+        assert_eq!(door.unwrap(), TrialDoor::Unknown);
+        let state = serde_json::from_value::<TrialState>(json!("refunded"));
+        assert_eq!(state.unwrap(), TrialState::Unknown);
+        // An older server's day's credits, without a trial.
+        let free = json!({
+            "daily_micro": 1_000_000,
+            "used_micro": 0,
+            "resets_at": NOW,
+            "paused": null,
+        });
+        let free = serde_json::from_value::<FreeStatus>(free).unwrap();
+        assert_eq!(free.trial, TrialStatus::default());
     }
 
     #[test]
@@ -6603,6 +6698,7 @@ mod test {
         assert_eq!(BotErrorKind::NotEnabled.code(), 130);
         assert_eq!(BotErrorKind::from_code(131), None);
         assert_eq!(BotErrorKind::AppleRenews.code(), 132);
+        assert_eq!(BotErrorKind::NoTrial.code(), 133);
         for kind in BotErrorKind::ALL {
             assert_eq!(BotErrorKind::from_code(kind.code()), Some(kind));
         }
