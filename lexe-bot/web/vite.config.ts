@@ -1,5 +1,7 @@
+import { copyFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
-import { loadEnv } from "vite";
+import { loadEnv, type Plugin } from "vite";
 import { defineConfig } from "vitest/config";
 
 // In a dev stack, lexe.bot's backend, whose API the page reaches at its own
@@ -25,12 +27,28 @@ function checkClient(env: Record<string, string>) {
   }
 }
 
-export default defineConfig(({ command, mode }) => {
-  if (command === "build") {
-    checkClient(loadEnv(mode, process.cwd(), "VITE_LEXE_BOT_"));
-  }
+/**
+ * A staging build's icons: public-staging/'s files over public/'s, so that a
+ * staging tab, and the icon a wallet shows for it, stand apart from prod's.
+ */
+function stagingIcons(client: string): Plugin {
   return {
-    plugins: [svelte()],
+    name: "staging-icons",
+    apply: "build",
+    writeBundle({ dir }) {
+      if (client !== "staging" || !dir) return;
+      for (const file of readdirSync("public-staging")) {
+        copyFileSync(join("public-staging", file), join(dir, file));
+      }
+    },
+  };
+}
+
+export default defineConfig(({ command, mode }) => {
+  const env = loadEnv(mode, process.cwd(), "VITE_LEXE_BOT_");
+  if (command === "build") checkClient(env);
+  return {
+    plugins: [svelte(), stagingIcons(env.VITE_LEXE_BOT_CLIENT)],
     build: {
       outDir: "out",
       // No asset becomes a `data:` URL, which the backend's content security
