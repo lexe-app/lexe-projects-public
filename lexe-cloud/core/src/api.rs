@@ -968,8 +968,14 @@ pub struct SponsoredDesktop {
     pub disk_gb: Option<u32>,
     /// Everything it has sent, in bytes.
     pub sent_bytes: u64,
-    /// When the sponsor held it asleep, in unix seconds, if it does.
+    /// When the sponsor held it asleep, its home with it, in unix seconds,
+    /// if it does.
     pub held_at: Option<u64>,
+    /// When the sponsor held the desktop alone asleep, in unix seconds, if
+    /// it does: its home still wakes without it. `None` from an older server
+    /// too.
+    #[serde(default)]
+    pub desktop_held_at: Option<u64>,
     pub policy: DesktopPolicy,
     /// Unix seconds.
     pub created_at: u64,
@@ -995,6 +1001,10 @@ pub struct SponsoredServiceOnly {
     pub wake_failure: Option<WakeFailure>,
     /// As in [`SponsoredDesktop::held_at`]: a hold refuses both wakes.
     pub held_at: Option<u64>,
+    /// As in [`SponsoredDesktop::desktop_held_at`]: refuses only the
+    /// desktop's wake.
+    #[serde(default)]
+    pub desktop_held_at: Option<u64>,
     /// As in [`SponsoredDesktop::policy`], which it shares.
     pub policy: DesktopPolicy,
 }
@@ -1012,7 +1022,9 @@ pub struct DesktopPolicy {
 
 /// `PUT /api/v1/sponsor/desktops/{user_pk}/hold`: holds the desktop asleep,
 /// putting it to sleep, or lets it wake again. While held, its wake is
-/// refused, its user's included.
+/// refused, its user's included, and so is its home's without it. As
+/// `PUT /api/v1/sponsor/desktops/{user_pk}/hold/desktop`, it holds the
+/// desktop alone, its home still waking without it.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
 pub struct HoldRequest {
     pub hold: bool,
@@ -1593,6 +1605,7 @@ mod test {
             sleeps_at: None,
             wake_failure: None,
             held_at: None,
+            desktop_held_at: Some(5),
             policy: DesktopPolicy {
                 idle_timeout_secs: Some(600),
             },
@@ -1603,6 +1616,7 @@ mod test {
             "placement": { "host_id": "01".repeat(16), "id": "02".repeat(16) },
             "since": 4,
             "held_at": null,
+            "desktop_held_at": 5,
             "policy": { "idle_timeout_secs": 600 },
         });
         assert_eq!(serde_json::to_value(&sponsored).unwrap(), json);
@@ -1739,8 +1753,8 @@ mod test {
         assert_eq!(req.verify(NOW).unwrap(), succession);
     }
 
-    /// A sponsored desktop from a server that predates its data disk's id
-    /// and its placement parses, without them.
+    /// A sponsored desktop from a server that predates its data disk's id,
+    /// its placement and the hold of the desktop alone parses, without them.
     #[test]
     fn sponsored_desktops_of_older_servers_parse() {
         let json = serde_json::json!({
@@ -1758,6 +1772,7 @@ mod test {
         assert_eq!(desktop.state, DesktopState::Awake);
         assert_eq!((desktop.data_disk_id, desktop.placement), (None, None));
         assert_eq!(desktop.wake_failure, None);
+        assert_eq!(desktop.desktop_held_at, None);
     }
 
     /// A wake failure goes by its snake_case name, and one a newer server
