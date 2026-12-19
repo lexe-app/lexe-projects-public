@@ -103,6 +103,11 @@ pub enum ToHome {
         // compat: Absent from builds before numbered releases.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         client: Option<Software>,
+        /// The client says how far it has read the log, in `seen`, in this
+        /// session. Absent when false.
+        // compat: Absent from a client older than the field.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        sends_seen: bool,
     },
     /// Stream this chat's run to me; `None` to stop.
     Watch { chat: Option<ChatId> },
@@ -303,6 +308,12 @@ pub enum ToHome {
     /// device repeats it while the person's input goes on. Unanswered. A
     /// machine home, and one older than the message, ignore it.
     DesktopControl { take: bool },
+    /// How far this device has read the log: `None` if it holds none of it
+    /// to vouch for, as a new device. A client whose `auth` says
+    /// `sends_seen` sends it to a cloud home as the session opens, and again
+    /// as its copy of the log grows. Unanswered. A machine home, and one
+    /// older than the message, ignore it.
+    Seen { read: Option<SeenMark> },
     /// A kind this version doesn't know, which the home ignores.
     #[serde(other)]
     Unknown,
@@ -842,6 +853,18 @@ pub struct TrashEntry {
     pub folder: bool,
 }
 
+/// How far a device has read the log: through record `seq` of `epoch`,
+/// whose chained hash ([`Mark::chain`]) is `hash`.
+///
+/// [`Mark::chain`]: crate::mark::Mark::chain
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SeenMark {
+    pub epoch: u32,
+    pub seq: u64,
+    #[serde(with = "hexstr_or_bytes")]
+    pub hash: [u8; 32],
+}
+
 /// A file that a client has a copy of, for the home to watch.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct WatchedFile {
@@ -1155,6 +1178,7 @@ enum ClientState {
         account_key: Box<ed25519::KeyPair>,
         device_key: Box<ed25519::KeyPair>,
         client: Software,
+        sends_seen: bool,
     },
     Open {
         channel: Channel,
@@ -1187,8 +1211,8 @@ pub enum ClientEvent {
 
 impl ClientSession {
     /// Starts a session with `home`: queues the first handshake message.
-    /// `device_key` is the install's own key pair, and `client` what the
-    /// client says it is.
+    /// `device_key` is the install's own key pair, `client` what the client
+    /// says it is, and `sends_seen` whether it sends [`ToHome::Seen`].
     pub fn new<R: Crng>(
         rng: &mut R,
         psk: &SessionPsk,
@@ -1196,6 +1220,7 @@ impl ClientSession {
         account_key: ed25519::KeyPair,
         device_key: ed25519::KeyPair,
         client: Software,
+        sends_seen: bool,
     ) -> Self {
         let mut handshake = noise::handshake(rng, psk, home, Role::Client);
         let mut message = vec![0u8; noise::HANDSHAKE_LEN];
@@ -1207,6 +1232,7 @@ impl ClientSession {
             account_key: Box::new(account_key),
             device_key: Box::new(device_key),
             client,
+            sends_seen,
         };
         Self {
             home: *home,
@@ -1259,8 +1285,8 @@ impl ClientSession {
             | ToHome::BrowserFrame { .. }
             | ToHome::BrowserControl { .. }
             | ToHome::BrowserInput { .. }
-            | ToHome::DesktopControl { .. } =>
-                channel.send(message, &mut self.outgoing),
+            | ToHome::DesktopControl { .. }
+            | ToHome::Seen { .. } => channel.send(message, &mut self.outgoing),
             ToHome::Auth { .. }
             | ToHome::PairStart { .. }
             | ToHome::PairConfirm { .. }
@@ -1310,6 +1336,7 @@ impl ClientSession {
                 account_key,
                 device_key,
                 client,
+                sends_seen,
             } => {
                 let mut payload = vec![0u8; message.len()];
                 handshake
@@ -1322,6 +1349,7 @@ impl ClientSession {
                     account_sig: account_key.sign_raw(&signed),
                     device_sig: device_key.sign_raw(&signed),
                     client: Some(client),
+                    sends_seen,
                 };
                 channel.send(&auth, out)?;
                 let state = ClientState::Open {
@@ -1453,6 +1481,8 @@ pub enum HomeEvent {
         admitted: bool,
         /// What the client says it is, if it does.
         client: Option<Software>,
+        /// The client says how far it has read the log, in `seen`.
+        sends_seen: bool,
     },
     Message(ToHome),
     /// The device wants to pair: call [`HomeSession::pair`].
@@ -1620,6 +1650,7 @@ impl HomeSession {
                     account_sig,
                     device_sig,
                     client,
+                    sends_seen,
                 } = message
                 else {
                     return Err(SessionError::NotAuthenticated);
@@ -1646,6 +1677,7 @@ impl HomeSession {
                     device_pk,
                     admitted,
                     client,
+                    sends_seen,
                 };
                 if admitted {
                     let state = HomeState::Admitted { channel, device_pk };
@@ -2155,7 +2187,29 @@ mod test {
             account_key(0),
             device_key(device),
             app(),
+            false,
         )
+    }
+
+    /// A client that says how far it has read the log.
+    fn seeing_client(rng: &mut FastRng, device: u8) -> ClientSession {
+        ClientSession::new(
+            rng,
+            &psk(0, &home_id()),
+            &home_id(),
+            account_key(0),
+            device_key(device),
+            app(),
+            true,
+        )
+    }
+
+    fn seen_mark() -> SeenMark {
+        SeenMark {
+            epoch: 1,
+            seq: 200,
+            hash: [4; 32],
+        }
     }
 
     /// Delivers what each end queued to the other until neither has more.
@@ -2250,6 +2304,7 @@ mod test {
                 account_sig: account.sign_raw(&signed),
                 device_sig: device.sign_raw(&signed),
                 client: None,
+                sends_seen: false,
             };
             self.send(&auth, home)
         }
@@ -2374,6 +2429,7 @@ mod test {
                 device_pk: *device_key(1).public_key(),
                 admitted: true,
                 client: Some(app()),
+                sends_seen: false,
             }]
         );
         assert_eq!(home.device_pk(), Some(device_key(1).public_key()));
@@ -2462,6 +2518,7 @@ mod test {
                 account_key(0),
                 device_key(1),
                 app(),
+                false,
             );
             let mut home = new_home(&mut rng, None);
             let first = client.outgoing().pop().unwrap();
@@ -2482,6 +2539,7 @@ mod test {
             account_key(1),
             device_key(1),
             app(),
+            false,
         );
         let mut home = new_home(&mut rng, None);
         assert_eq!(
@@ -2500,6 +2558,7 @@ mod test {
             account_sig: account_key(0).sign_raw(&signed),
             device_sig: device_key(2).sign_raw(&signed),
             client: None,
+            sends_seen: false,
         };
         assert_eq!(raw.send(&auth, &mut home), Err(SessionError::BadDeviceSig));
 
@@ -2516,6 +2575,7 @@ mod test {
             account_sig: account_key(0).sign_raw(&signed),
             device_sig: device_key(1).sign_raw(&signed),
             client: None,
+            sends_seen: false,
         };
         assert_eq!(
             raw.send(&auth, &mut home),
@@ -2572,6 +2632,66 @@ mod test {
         assert_eq!(client.recv(&pieces[0]), Err(SessionError::Decrypt));
     }
 
+    /// A `seen` sealed in one session doesn't open in another of the same
+    /// home and device, which it ends: whoever relays a session can't carry
+    /// a device's mark into a later one.
+    #[test]
+    fn a_seen_from_another_session_ends_the_session() {
+        let mut rng = FastRng::from_u64(1);
+        let (mut older, mut home) =
+            (seeing_client(&mut rng, 1), new_home(&mut rng, None));
+        pump(&mut older, &mut home).unwrap();
+        older
+            .send(&ToHome::Seen {
+                read: Some(seen_mark()),
+            })
+            .unwrap();
+        let seen = older.outgoing();
+
+        let (mut client, mut home) =
+            (seeing_client(&mut rng, 1), new_home(&mut rng, None));
+        pump(&mut client, &mut home).unwrap();
+        assert_eq!(home.recv(&seen[0]), Err(SessionError::Decrypt));
+        assert_eq!(home.recv(&seen[0]), Err(SessionError::Closed));
+    }
+
+    /// A session recorded whole, the client's handshake, its auth and a
+    /// `seen`, and played again to the home, doesn't authenticate: the
+    /// home's half of the handshake draws a new key, so the recorded auth
+    /// doesn't open.
+    #[test]
+    fn a_replayed_session_doesnt_authenticate() {
+        let mut rng = FastRng::from_u64(1);
+        let (mut client, mut home) =
+            (seeing_client(&mut rng, 1), new_home(&mut rng, None));
+        let mut recorded = Vec::new();
+        loop {
+            let to_home = client.outgoing();
+            let to_client = home.outgoing();
+            if to_home.is_empty() && to_client.is_empty() {
+                break;
+            }
+            for message in to_home {
+                home.recv(&message).unwrap();
+                recorded.push(message);
+            }
+            for message in to_client {
+                client.recv(&message).unwrap();
+            }
+        }
+        client
+            .send(&ToHome::Seen {
+                read: Some(seen_mark()),
+            })
+            .unwrap();
+        recorded.extend(client.outgoing());
+        assert_eq!(recorded.len(), 3);
+
+        let mut home = new_home(&mut rng, None);
+        assert_eq!(home.recv(&recorded[0]), Ok(None));
+        assert_eq!(home.recv(&recorded[1]), Err(SessionError::Decrypt));
+    }
+
     /// A machine home admits its paired devices, and lets any other device
     /// signed for only pair.
     #[test]
@@ -2586,6 +2706,7 @@ mod test {
                 device_pk: *device_key(1).public_key(),
                 admitted: true,
                 client: Some(app()),
+                sends_seen: false,
             }]
         );
 
@@ -2603,6 +2724,7 @@ mod test {
                 device_pk: *device_key(2).public_key(),
                 admitted: false,
                 client: Some(app()),
+                sends_seen: false,
             }]
         );
         assert_eq!(home.send(&status()), Err(SessionError::Unexpected));
@@ -3142,6 +3264,28 @@ mod test {
         assert_eq!(newer.unwrap().to_string(), "web/9.0.0 (web)");
     }
 
+    /// An auth from a client older than `sends_seen` says it sends no
+    /// `seen`. A home older than the field reads an auth that has it as it
+    /// reads any field it doesn't know
+    /// (`an_auth_names_its_client_if_the_client_says`).
+    #[test]
+    fn an_older_clients_auth_sends_no_seen() {
+        let older = json!({
+            "kind": "auth",
+            "device_pk": "01".repeat(32),
+            "account_sig": "02".repeat(64),
+            "device_sig": "03".repeat(64),
+        });
+        let auth = serde_json::from_value::<ToHome>(older).unwrap();
+        assert!(matches!(
+            auth,
+            ToHome::Auth {
+                sends_seen: false,
+                ..
+            }
+        ));
+    }
+
     /// Pins every message's JSON, which every client reads and writes.
     #[test]
     fn message_json_snapshots() {
@@ -3153,6 +3297,7 @@ mod test {
                     account_sig: ed25519::Signature::new([2; 64]),
                     device_sig: ed25519::Signature::new([3; 64]),
                     client: Some("app/0.1.0 (ios)".parse().unwrap()),
+                    sends_seen: false,
                 },
                 json!({
                     "kind": "auth",
@@ -3160,6 +3305,22 @@ mod test {
                     "account_sig": "02".repeat(64),
                     "device_sig": "03".repeat(64),
                     "client": "app/0.1.0 (ios)",
+                }),
+            ),
+            (
+                ToHome::Auth {
+                    device_pk: ed25519::PublicKey::new([1; 32]),
+                    account_sig: ed25519::Signature::new([2; 64]),
+                    device_sig: ed25519::Signature::new([3; 64]),
+                    client: None,
+                    sends_seen: true,
+                },
+                json!({
+                    "kind": "auth",
+                    "device_pk": "01".repeat(32),
+                    "account_sig": "02".repeat(64),
+                    "device_sig": "03".repeat(64),
+                    "sends_seen": true,
                 }),
             ),
             (
@@ -3554,6 +3715,19 @@ mod test {
             (
                 ToHome::DesktopControl { take: false },
                 json!({ "kind": "desktop_control", "take": false }),
+            ),
+            (
+                ToHome::Seen {
+                    read: Some(seen_mark()),
+                },
+                json!({
+                    "kind": "seen",
+                    "read": { "epoch": 1, "seq": 200, "hash": "04".repeat(32) },
+                }),
+            ),
+            (
+                ToHome::Seen { read: None },
+                json!({ "kind": "seen", "read": null }),
             ),
         ];
         for (message, json) in to_home {
@@ -4501,6 +4675,45 @@ mod test {
             assert_eq!(events, [HomeEvent::Message(control.clone())]);
 
             let json = serde_json::to_value(&control).unwrap();
+            let older = serde_json::from_value::<Older>(json).unwrap();
+            assert_eq!(older, Older::Unknown);
+        }
+    }
+
+    /// A client whose auth says it sends `seen` sends it through a session,
+    /// and a home older than the message reads it as a kind it doesn't
+    /// know, which its session skips: to it, the mark was never sent.
+    #[test]
+    fn an_older_home_skips_a_seen() {
+        #[derive(Debug, Eq, PartialEq, Deserialize)]
+        #[serde(tag = "kind", rename_all = "snake_case")]
+        enum Older {
+            Watch {
+                chat: Option<ChatId>,
+            },
+            #[serde(other)]
+            Unknown,
+        }
+        let mut rng = FastRng::from_u64(1);
+        let (mut client, mut home) =
+            (seeing_client(&mut rng, 1), new_home(&mut rng, None));
+        let (_, events) = pump(&mut client, &mut home).unwrap();
+        assert_eq!(
+            events,
+            [HomeEvent::Authenticated {
+                device_pk: *device_key(1).public_key(),
+                admitted: true,
+                client: Some(app()),
+                sends_seen: true,
+            }]
+        );
+        for read in [Some(seen_mark()), None] {
+            let seen = ToHome::Seen { read };
+            client.send(&seen).unwrap();
+            let (_, events) = pump(&mut client, &mut home).unwrap();
+            assert_eq!(events, [HomeEvent::Message(seen.clone())]);
+
+            let json = serde_json::to_value(&seen).unwrap();
             let older = serde_json::from_value::<Older>(json).unwrap();
             assert_eq!(older, Older::Unknown);
         }

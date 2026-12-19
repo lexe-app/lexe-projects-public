@@ -495,6 +495,7 @@ impl Home {
             ToHome::Auth { .. }
             | ToHome::PairStart { .. }
             | ToHome::PairConfirm { .. }
+            | ToHome::Seen { .. }
             | ToHome::Unknown => (),
         }
     }

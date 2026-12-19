@@ -54,6 +54,7 @@ impl RelayClient {
             world.account.account_key(),
             device_key,
             Software::this_build(Software::WEB, "web"),
+            false,
         );
         let mut client = Self { socket, session };
         client.flush().await;

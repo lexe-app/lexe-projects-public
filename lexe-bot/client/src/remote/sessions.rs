@@ -794,7 +794,9 @@ impl Ctx {
             let account = keys.seed.derive_account_key_pair();
             let software = self.config.software.clone();
             let rng = &mut SysRng::new();
-            ClientSession::new(rng, &psk, &home, account, device, software)
+            ClientSession::new(
+                rng, &psk, &home, account, device, software, false,
+            )
         })?;
         let send = |session: &mut ClientSession| {
             for message in session.outgoing() {
