@@ -166,6 +166,14 @@ let
         default = 256;
         description = "TasksMax of each of the service's units.";
       };
+      serviceOnly = mkOption {
+        type = types.bool;
+        default = false;
+        description = ''
+          Whether a home awake without its desktop may run the service
+          alone, in one of the host's service-only slots.
+        '';
+      };
     };
   };
 
@@ -173,6 +181,11 @@ let
   # The dynamic user, and group, of service `name`'s instance in `slot`.
   # Service names have no `_`, so no two instances share one.
   serviceUser = name: slot: "lexe-${name}_${slot}";
+  # Every slot a service's instance runs in: the containers' and the
+  # service-only ones.
+  serviceSlots = lib.attrNames cfg.tenantSlots ++ cfg.serviceOnlySlotNames;
+  # Runs a service's command in Landlock's scopes (hostd/src/bin).
+  scope = lib.getExe' lexePkgs.lexe-cloud-hostd "lexe-cloud-scope";
 
 in
 {
@@ -197,8 +210,27 @@ in
         asks for one. A service reads its secret and its client's config
         from `$CREDENTIALS_DIRECTORY/secret` and `config`, and finds its
         container in `LEXE_CLOUD_SLOT`, `LEXE_CLOUD_TENANT_ID` and
-        `LEXE_CLOUD_TENANT_ADDR`.
+        `LEXE_CLOUD_TENANT_ADDR`. A home awake without its desktop runs
+        one alone, in a service-only slot, where it has no
+        `LEXE_CLOUD_TENANT_ADDR`, and `LEXE_CLOUD_TENANT_ID` is the home's.
       '';
+    };
+    serviceOnlySlots = mkOption {
+      type = types.ints.unsigned;
+      default = 0;
+      description = ''
+        How many homes awake without their desktop the host runs at
+        once: each its container service alone, with no container, in a
+        slot of its own, `service1` to `serviceN`. A slot costs nothing
+        until hostd starts a service in it.
+      '';
+    };
+    serviceOnlySlotNames = mkOption {
+      type = types.listOf types.str;
+      internal = true;
+      readOnly = true;
+      default = map (n: "service${toString n}") (lib.range 1 cfg.serviceOnlySlots);
+      description = "The service-only slots' names, `service1` to `serviceN`.";
     };
     tenantModule = mkOption {
       type = types.deferredModule;
@@ -240,8 +272,8 @@ in
       ++ lib.concatLists (
         lib.mapAttrsToList (
           name: _:
-          lib.mapAttrsToList (
-            slot: _:
+          map (
+            slot:
             let
               user = serviceUser name slot;
             in
@@ -250,13 +282,23 @@ in
               assertion = builtins.match "[a-zA-Z_][a-zA-Z0-9_-]{0,30}" user != null;
               message = "lexe-cloud.tenantServices.${name}: its user in slot ${slot}, ${user}, is not a user name of at most 31 of a-z, A-Z, 0-9, _ and -";
             }
-          ) cfg.tenantSlots
+          ) serviceSlots
         ) cfg.tenantServices
       )
       ++ [
         {
           assertion = cfg.tenantServices == { } || config.services.nscd.enable;
           message = "lexe-cloud.tenantServices resolve names through nscd, which must be enabled";
+        }
+        {
+          assertion = lib.allUnique serviceSlots;
+          message = "lexe-cloud.tenantSlots may not take a service-only slot's name, service1 to service${toString cfg.serviceOnlySlots}";
+        }
+        {
+          # `lexe-cloud-scope` refuses to run a service unscoped.
+          assertion =
+            cfg.tenantServices == { } || lib.versionAtLeast config.boot.kernelPackages.kernel.version "6.12";
+          message = "lexe-cloud.tenantServices run in Landlock's scopes, which need Linux 6.12 or later";
         }
       ];
 
@@ -368,7 +410,8 @@ in
       # Each container service's template unit, whose instance is a slot. hostd
       # writes the service's files to `<slot>/<name>/` in `servicesDir`,
       # starts the unit for the slot's container, and stops it before the
-      # container.
+      # container. A service-only slot's instance is a home awake without
+      # its desktop, with no container.
       // lib.mapAttrs' (
         name: service:
         lib.nameValuePair "${serviceUnit name}@" {
@@ -380,7 +423,8 @@ in
           environment.LEXE_CLOUD_SLOT = "%i";
           serviceConfig = {
             Type = "exec";
-            ExecStart = service.command;
+            # The command execs in place of `scope`, as the main process.
+            ExecStart = "${scope} ${service.command}";
             # LEXE_CLOUD_TENANT_ID
             EnvironmentFile = "${servicesDir}/%i/${name}/env";
             LoadCredential = [
@@ -403,11 +447,14 @@ in
             # namespace of its own, it sees no process but its own. As their
             # PID 1, it gets only the signals it handles, and SIGKILL, so a
             # service that doesn't handle SIGTERM stops only at the SIGKILL
-            # after `TimeoutStopSec`.
+            # after `TimeoutStopSec`. Its System V IPC and POSIX message
+            # queues are its own, and so is its cgroup tree, read-only,
+            # which shows no other unit's counters.
             DynamicUser = true;
             User = serviceUser name "%i";
             Group = serviceUser name "%i";
             PrivatePIDs = true;
+            PrivateIPC = true;
             CapabilityBoundingSet = "";
             LockPersonality = true;
             NoNewPrivileges = true;
@@ -415,7 +462,7 @@ in
             PrivateTmp = true;
             ProcSubset = "pid";
             ProtectClock = true;
-            ProtectControlGroups = true;
+            ProtectControlGroups = "strict";
             ProtectHome = true;
             ProtectHostname = true;
             ProtectKernelLogs = true;
@@ -442,16 +489,19 @@ in
             # service's own module may bind another, as `lexebot.nix` does
             # systemd's notify socket.
             # Abstract sockets belong to the network namespace, which it
-            # shares with the host to reach the internet, so the host's stay
-            # reachable. On the image the only one is systemd-udevd's, which
-            # ignores any sender but its own workers. A network namespace of
-            # the service's own, with a veth and the containers' egress policy,
-            # would close this.
+            # shares with the host to reach the internet: `scope` keeps it
+            # from connecting to any other process's, and from signalling
+            # any process but its own.
             TemporaryFileSystem = [
               "/run"
               "/nix/var"
             ];
             BindReadOnlyPaths = [ "/run/nscd/socket" ];
+
+            # It binds no IP port, port 0 included, where the host's other
+            # services and other slots' instances could reach it. A TCP socket
+            # that listens unbound still gets a port of the kernel's choosing.
+            SocketBindDeny = "any";
 
             # The internet, and none of what containers may not reach: not the
             # host, the VNet, link-local addresses or other containers. Its

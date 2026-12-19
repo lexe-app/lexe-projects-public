@@ -32,6 +32,8 @@ axum-server = { workspace = true }
 base64 = { workspace = true }
 clap = { workspace = true }
 der = { workspace = true, features = ["pem"] }
+# Landlock's system calls, in `lexe-cloud-scope`.
+libc = { workspace = true }
 rcgen = { workspace = true }
 # IMDS is plain HTTP on a link-local address, so no TLS.
 reqwest = { workspace = true, features = ["json"] }

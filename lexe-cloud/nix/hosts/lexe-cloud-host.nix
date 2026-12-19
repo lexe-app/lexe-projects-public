@@ -18,6 +18,9 @@
       slot3.uidBase = 262144;
       slot4.uidBase = 327680;
     };
+    # Homes awake without their desktop, `lexebot` alone in each: as many as
+    # fit an idle host's free memory at its 512M cap.
+    serviceOnlySlots = 13;
   };
 
   # hostd labels each container service's secret with the service's name, so

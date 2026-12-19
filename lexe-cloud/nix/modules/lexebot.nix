@@ -86,7 +86,11 @@ let
     };
 in
 {
-  lexe-cloud.tenantServices.lexe-bot.command = "${lexebot} run";
+  lexe-cloud.tenantServices.lexe-bot = {
+    command = "${lexebot} run";
+    # A home awake without its desktop runs it alone.
+    serviceOnly = true;
+  };
 
   # Its instances reach the proxies, on the host's loopback, besides what
   # every container service reaches. The address is all a cgroup's filter

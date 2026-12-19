@@ -120,6 +120,10 @@ in
           ]
           ++ map (slot: "--slot ${slot}") (lib.attrNames cfg.tenantSlots)
           ++ map (name: "--service ${name}") (lib.attrNames cfg.tenantServices)
+          ++ map (slot: "--service-only-slot ${slot}") cfg.serviceOnlySlotNames
+          ++ map (name: "--service-only-service ${name}") (
+            lib.attrNames (lib.filterAttrs (_: service: service.serviceOnly) cfg.tenantServices)
+          )
           ++ lib.optional (tokenFile != null) "--control-token-file ${tokenFile}"
           ++ lib.optionals keyService [
             "--key-service /etc/${keyServiceFile}"

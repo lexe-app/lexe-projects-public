@@ -11,6 +11,8 @@
 # hostd runs as on a host, with no vTPM to serve evidence from. An empty
 # slot's container address is refused at once, and to a container, as a running
 # container's. And a home's restart reset reaches systemd from inside its unit.
+# A home awake without its desktop, `lexe-bot` in a service-only slot, reaches
+# what a container slot's does, but no container.
 { hostModules }:
 { lib, pkgs, ... }:
 let
@@ -121,6 +123,8 @@ in
         ("168.63.129.16", 32526),
         ("10.4.0.4", 22022),
     ]
+    # A site on the internet, in `outside`.
+    internet = ("192.0.2.2", 80)
     connect = "${connect}"
     tenants = {"slot1": "10.231.2", "slot2": "10.231.3"}
 
@@ -220,13 +224,10 @@ in
 
     own, other = f"{tenants['slot1']}.2", f"{tenants['slot2']}.2"
     gateway = (f"{tenants['slot1']}.1", 53)
-    lexe_bot = probe(
-        "lexe-bot",
-        "slot1",
-        [(own, tools), (other, tools), proxy, search, hostd, stub, gateway, *cloud],
-        [hostd_health, search_page],
-    )
+    targets = [(own, tools), (other, tools), proxy, search, hostd, stub, gateway, internet, *cloud]
+    lexe_bot = probe("lexe-bot", "slot1", targets, [hostd_health, search_page])
     sample = probe("sample", "slot1", [(own, tools), proxy, search, hostd])
+    alone = probe("lexe-bot", "service1", targets, [hostd_health, search_page])
 
     with subtest("what listens on the host is hostd, the proxies and DNS"):
         # The host's network namespace; containers' are their own. Who
@@ -255,9 +256,10 @@ in
     with subtest("nor the internet"):
         assert not reaches("outside", own, tools)
 
-    with subtest("the lexe-bot service reaches the proxies"):
+    with subtest("the lexe-bot service reaches the proxies, and the internet"):
         assert lexe_bot["127.0.0.1:7445"] == "yes", lexe_bot
         assert lexe_bot["127.0.0.1:7446"] == "yes", lexe_bot
+        assert lexe_bot["192.0.2.2:80"] == "yes", lexe_bot
 
     with subtest("and no DNS listener, at the loopback or a gateway"):
         assert lexe_bot["127.0.0.53:53"] == "no", lexe_bot
@@ -287,6 +289,15 @@ in
         assert sample["127.0.0.1:7446"] == "no", sample
         assert sample["127.0.0.1:7443"] == "no", sample
         assert sample[f"{own}:{tools}"] == "yes", sample
+
+    with subtest("a home without its desktop reaches what a container's does"):
+        # But no container: slot1's, which slot1's reaches, it doesn't.
+        for target in targets:
+            key = "{}:{}".format(*target)
+            expected = "no" if target == (own, tools) else lexe_bot[key]
+            assert alone[key] == expected, (key, alone)
+        assert alone[hostd_health] == "no", alone
+        assert alone[search_page] == "yes", alone
 
     with subtest("nor does a container, which reaches no host port"):
         assert not reaches("slot1", gateway[0], 7445)

@@ -225,8 +225,10 @@
         lexe-cloud-host = lexe-cloud-host.config.system.build.toplevel;
         # A host with a sample container service: its template unit is confined,
         # each slot's instance reaches its own container and runs as a user of
-        # its own, and hostd learns of it. Its units are built, and two slots'
-        # instances run on a VM (`nix/tests/tenant-service.nix`).
+        # its own, a service-only slot's reaches none, and hostd learns of
+        # them. Its units are built, and two container slots' and two
+        # service-only slots' instances run on a VM
+        # (`nix/tests/tenant-service.nix`).
         tenant-service =
           let
             host = lib.nixosSystem {
@@ -250,8 +252,19 @@
             refused = lib.any (
               a: !a.assertion && lib.hasInfix "is not a user name" a.message
             ) tooLong.config.assertions;
+            # A container slot with a service-only slot's name.
+            clash = lib.nixosSystem {
+              modules = hostModules "staging" ++ [
+                self.nixosModules.base-disk
+                { lexe-cloud.tenantSlots.service1.uidBase = 393216; }
+              ];
+            };
+            clashRefused = lib.any (
+              a: !a.assertion && lib.hasInfix "a service-only slot's name" a.message
+            ) clash.config.assertions;
           in
           assert lib.assertMsg refused "host.nix accepts too long a service user name";
+          assert lib.assertMsg clashRefused "host.nix accepts a container slot named service1";
           pkgs.runCommand "lexe-cloud-tenant-service-check" { } ''
             template=${units}/lexe-cloud-service-sample@.service
             for line in DynamicUser=true ProtectSystem=strict ProtectHome=true \
@@ -266,10 +279,13 @@
               'EnvironmentFile=/run/lexe-cloud/services/%i/sample/env' \
               'BindsTo=lexe-cloud-hostd.service' 'After=lexe-cloud-hostd.service' \
               'TemporaryFileSystem=/run' 'TemporaryFileSystem=/nix/var' \
-              'BindReadOnlyPaths=/run/nscd/socket'; do
+              'BindReadOnlyPaths=/run/nscd/socket' PrivateIPC=true \
+              ProtectControlGroups=strict SocketBindDeny=any; do
               grep -qxF "$line" "$template" || { echo "Not in the template: $line"; exit 1; }
             done
             grep -qF 'LEXE_CLOUD_SLOT=%i' "$template"
+            # Its command runs in Landlock's scopes.
+            grep -qE '^ExecStart=/nix/store/[a-z0-9]+-lexe-cloud-hostd-[^/]+/bin/lexe-cloud-scope /nix/store/[a-z0-9]+-coreutils-[^/]+/bin/sleep infinity$' "$template"
             # The only host socket it sees is nscd's.
             test "$(grep -c '^BindReadOnlyPaths=' "$template")" = 1
             ! grep -q '^BindPaths=' "$template"
@@ -280,8 +296,17 @@
             # A drop-in, which the template's instance reads, not a unit in
             # its place.
             test ! -e ${units}/lexe-cloud-service-sample@slot1.service
+            # A service-only slot's instance is the template's alone.
+            test ! -e ${units}/lexe-cloud-service-sample@service1.service.d
 
-            grep -qF -- '--service sample' ${units}/lexe-cloud-hostd.service
+            hostd=${units}/lexe-cloud-hostd.service
+            grep -qF -- '--service sample' "$hostd"
+            # The host config's service-only slots, which only lexe-bot's
+            # homes take.
+            grep -qF -- '--service-only-slot service13' "$hostd"
+            ! grep -qF -- '--service-only-slot service14' "$hostd"
+            grep -qF -- '--service-only-service lexe-bot' "$hostd"
+            ! grep -qF -- '--service-only-service sample' "$hostd"
             test -e ${running}
             touch $out
           '';
@@ -313,7 +338,7 @@
                 { echo "In $1's $2=: $3"; exit 1; }
             }
             service=${units}/lexe-cloud-service-lexe-bot@.service
-            grep -qE '^ExecStart=/nix/store/[a-z0-9]+-lexebot-[^/]+/bin/lexebot run$' "$service"
+            grep -qE '^ExecStart=/nix/store/[a-z0-9]+-lexe-cloud-hostd-[^/]+/bin/lexe-cloud-scope /nix/store/[a-z0-9]+-lexebot-[^/]+/bin/lexebot run$' "$service"
             has "$service" IPAddressAllow=127.0.0.1/32
             has "$service" IPAddressDeny=localhost
             has "$service" IPAddressDeny=10.0.0.0/8
@@ -329,6 +354,7 @@
             unlisted "$service" Wants lexe-bot-search-proxy.service
             unlisted "$service" After lexe-bot-search-proxy.service
             grep -qF -- '--service lexe-bot' ${units}/lexe-cloud-hostd.service
+            grep -qF -- '--service-only-service lexe-bot' ${units}/lexe-cloud-hostd.service
 
             proxy=${units}/lexe-bot-provider-proxy.service
             grep -qF -- '--bind 127.0.0.1 --port 7445' "$proxy"
