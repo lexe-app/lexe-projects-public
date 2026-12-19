@@ -11,7 +11,7 @@ import 'dart:typed_data' show Uint8List;
 
 import 'package:app_rs_dart/ffi/app_rs.dart' show AppClient;
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
-    show HomeKind, HomeView, ListedFolderState, OnlineHomeState;
+    show HomeKind, HomeView, ListedFolderState, OnlineHomeState, Pays;
 import 'package:file_selector/file_selector.dart' show XFile;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show MethodCall, StandardMethodCodec;
@@ -36,7 +36,7 @@ void main() {
     testWidgets("Cloud's files, ${themeMode.name}", (tester) async {
       sizeWindow(tester);
       final store = ClientStore.client(
-        AppClient.fake(scenario: "connections_none", takesPayment: true),
+        AppClient.fake(scenario: "connections_none", pays: Pays.here),
       );
       final h = Harness(tester, themeMode: themeMode, store: store);
       await h.start();

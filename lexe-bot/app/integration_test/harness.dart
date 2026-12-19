@@ -5,6 +5,7 @@ import 'dart:io' show Directory, File, Platform;
 import 'dart:ui' as ui;
 
 import 'package:app_rs_dart/ffi/app_rs.dart' show AppClient;
+import 'package:app_rs_dart/ffi/lexe_bot_client.dart' show Pays;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -60,7 +61,7 @@ class Harness {
   }) : store =
            store ??
            ClientStore.client(
-             AppClient.fake(scenario: "signed_out", takesPayment: true),
+             AppClient.fake(scenario: "signed_out", pays: Pays.here),
            );
 
   final WidgetTester tester;

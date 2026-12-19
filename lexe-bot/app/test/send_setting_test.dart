@@ -5,7 +5,7 @@
 
 import 'package:app_rs_dart/ffi/app_rs.dart' show AppClient;
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
-    show ApprovalMode, Intent, SendMode, SendView, SetSettingsIntent;
+    show ApprovalMode, Intent, Pays, SendMode, SendView, SetSettingsIntent;
 import 'package:flutter/material.dart' hide Intent;
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_test/flutter_test.dart';
@@ -30,7 +30,7 @@ Future<({ClientStore store, List<Intent> sent})> pumpOn(
   addTearDown(tester.view.resetPhysicalSize);
   final sent = <Intent>[];
   final store = await tester.runAsync(() async {
-    final client = AppClient.fake(scenario: scenario, takesPayment: true);
+    final client = AppClient.fake(scenario: scenario, pays: Pays.here);
     final store = ClientStore(
       dispatch: (intent) {
         sent.add(intent);

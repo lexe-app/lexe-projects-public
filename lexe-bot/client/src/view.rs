@@ -20,8 +20,8 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::{
-    copies::FileCache, credit, files::HomeFilesView, intent::Secret,
-    markdown::MdBlock, picture::Kind, secrets::HomeSecretsView,
+    config::Pays, copies::FileCache, credit, files::HomeFilesView,
+    intent::Secret, markdown::MdBlock, picture::Kind, secrets::HomeSecretsView,
     verification::VerificationView,
 };
 
@@ -941,14 +941,14 @@ impl ErrorView {
 
     /// The account, whose credit is `balance_micro`, can spend nothing, for
     /// `why` if known, so its homes neither start nor answer. As
-    /// [`WhyOut::message`] says it, by whether the client `takes_payment`.
+    /// [`WhyOut::message`] says it, by where the user `pays`.
     pub(crate) fn no_credit(
         why: Option<WhyOut>,
         balance_micro: i64,
-        takes_payment: bool,
+        pays: Pays,
     ) -> Self {
         let why = why.unwrap_or(WhyOut::Unknown);
-        let message = why.message(balance_micro, takes_payment);
+        let message = why.message(balance_micro, pays);
         Self::new(ErrorKind::NoCredit, message)
     }
 
@@ -2620,14 +2620,17 @@ pub enum WhyOut {
 
 impl WhyOut {
     /// What a refusal for want of credit says of it, to an account whose
-    /// credit is `balance_micro`: why, and what to do about it if the
-    /// client `takes_payment`, else why alone.
-    pub(crate) fn message(
-        self,
-        balance_micro: i64,
-        takes_payment: bool,
-    ) -> String {
-        let message = match (self, takes_payment) {
+    /// credit is `balance_micro`: why, and what to do about it where the user
+    /// `pays` for that here, else why alone. Apple's charge starts a new
+    /// month, so a client that sells through Apple asks for no months owed.
+    pub(crate) fn message(self, balance_micro: i64, pays: Pays) -> String {
+        let asks = match (self, pays) {
+            (_, Pays::Here) => true,
+            (Self::Lapsed, Pays::ThroughApple) => false,
+            (_, Pays::ThroughApple) => true,
+            (_, Pays::Elsewhere) => false,
+        };
+        let message = match (self, asks) {
             (Self::NoPlan | Self::Broken, true) =>
                 "lexe.bot needs a plan to run. Start the plan to go on.",
             (Self::NoPlan | Self::Broken, false) =>
@@ -2644,7 +2647,7 @@ impl WhyOut {
                 "This week's credits are used up until they reset.",
             (Self::BelowZero, _) => {
                 let below = credit::below_zero_words(balance_micro);
-                let ask = if takes_payment {
+                let ask = if asks {
                     " Buy extra credits to go on."
                 } else {
                     ""

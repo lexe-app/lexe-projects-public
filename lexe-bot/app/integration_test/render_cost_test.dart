@@ -83,7 +83,7 @@ void main() {
       final texts = named.isEmpty ? allTexts : named.split(",");
 
       final store = ClientStore.client(
-        AppClient.fake(scenario: "signed_in", takesPayment: true),
+        AppClient.fake(scenario: "signed_in", pays: rs.Pays.here),
       );
       addTearDown(store.close);
       await tester.pumpWidget(LexeBotApp(store: store));

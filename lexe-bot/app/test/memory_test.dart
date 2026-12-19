@@ -14,6 +14,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         HomesUpdate,
         Intent,
         MemoryView,
+        Pays,
         SendIntent,
         SetMemoryIntent,
         SetSettingsIntent;
@@ -53,7 +54,7 @@ Future<({ClientStore store, List<Intent> sent})> pumpSettings(
   addTearDown(tester.view.resetPhysicalSize);
   final sent = <Intent>[];
   final store = await tester.runAsync(() async {
-    final client = AppClient.fake(scenario: "signed_in", takesPayment: true);
+    final client = AppClient.fake(scenario: "signed_in", pays: Pays.here);
     final store = ClientStore(
       dispatch: (intent) {
         sent.add(intent);

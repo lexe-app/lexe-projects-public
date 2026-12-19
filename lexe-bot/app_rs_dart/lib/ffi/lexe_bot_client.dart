@@ -9066,6 +9066,44 @@ class FfiConverterZoneView {
   }
 }
 
+enum Pays { here, throughApple, elsewhere }
+
+class FfiConverterPays {
+  static LiftRetVal<Pays> read(Uint8List buf) {
+    final index = buf.buffer.asByteData(buf.offsetInBytes).getInt32(0);
+    switch (index) {
+      case 1:
+        return LiftRetVal(Pays.here, 4);
+      case 2:
+        return LiftRetVal(Pays.throughApple, 4);
+      case 3:
+        return LiftRetVal(Pays.elsewhere, 4);
+      default:
+        throw UniffiInternalError(
+          UniffiInternalError.unexpectedEnumCase,
+          "Unable to determine enum variant",
+        );
+    }
+  }
+
+  static Pays lift(RustBuffer buffer) {
+    return FfiConverterPays.read(buffer.asUint8List()).value;
+  }
+
+  static RustBuffer lower(Pays input) {
+    return toRustBuffer(createUint8ListFromInt(input.index + 1));
+  }
+
+  static int allocationSize(Pays _value) {
+    return 4;
+  }
+
+  static int write(Pays value, Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, value.index + 1);
+    return 4;
+  }
+}
+
 enum FileCache { off, mb100, mb500, gb1 }
 
 class FfiConverterFileCache {

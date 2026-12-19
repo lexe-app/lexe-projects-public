@@ -45,7 +45,7 @@ use futures_util::{FutureExt, StreamExt};
 use jiff::{Timestamp, tz::TimeZone};
 use lexe_bot_client::{
     client::{Client, Updates},
-    config::Config,
+    config::{Config, Pays},
     desktop_screen::{DesktopScreen, DesktopScreenEvent},
     fake::Scenario,
     files::{self, FileRangeView, FileWrittenView, TrashEntryView},
@@ -152,8 +152,8 @@ pub struct DesktopViewNext {
 }
 
 /// The clients' core, as the app holds it: send it the user's intents, and
-/// take its updates a batch at a time. Each constructor's `takes_payment`
-/// says whether the app takes payment, as [`Config::takes_payment`].
+/// take its updates a batch at a time. Each constructor's `pays` says where
+/// the app's user pays, as [`Config::pays`].
 #[derive(uniffi::Object)]
 pub struct AppClient {
     client: Client,
@@ -180,10 +180,10 @@ impl AppClient {
         device_name: String,
         data_dir: String,
         cache_dir: String,
-        takes_payment: bool,
+        pays: Pays,
     ) -> Result<Arc<Self>, OpenError> {
         let config = Config {
-            takes_payment,
+            pays,
             ..Config::dev(backend_url, cloud_url, device_name, app())
         };
         Self::open(config, "dev", &data_dir, &cache_dir, false)
@@ -199,10 +199,10 @@ impl AppClient {
         data_dir: String,
         cache_dir: String,
         mac_keychain: bool,
-        takes_payment: bool,
+        pays: Pays,
     ) -> Result<Arc<Self>, OpenError> {
         let config = Config {
-            takes_payment,
+            pays,
             ..Config::deployed(Deployment::Staging, device_name, app())
         };
         Self::open(config, "staging", &data_dir, &cache_dir, mac_keychain)
@@ -217,10 +217,10 @@ impl AppClient {
         device_name: String,
         data_dir: String,
         cache_dir: String,
-        takes_payment: bool,
+        pays: Pays,
     ) -> Result<Arc<Self>, OpenError> {
         let config = Config {
-            takes_payment,
+            pays,
             ..Config::deployed(Deployment::Prod, device_name, app())
         };
         Self::open(config, "prod", &data_dir, &cache_dir, true)
@@ -231,13 +231,10 @@ impl AppClient {
     /// `signed_out`; an error if there is no such scenario. See
     /// `lexe_bot_client::fake::Scenario`.
     #[uniffi::constructor]
-    pub fn fake(
-        scenario: String,
-        takes_payment: bool,
-    ) -> Result<Arc<Self>, OpenError> {
+    pub fn fake(scenario: String, pays: Pays) -> Result<Arc<Self>, OpenError> {
         let scenario = scenario.parse::<Scenario>().map_err(failed)?;
         let platform = NativePlatform::new(RUNTIME.handle().clone());
-        let client = Client::fake(Arc::new(platform), scenario, takes_payment);
+        let client = Client::fake(Arc::new(platform), scenario, pays);
         info!(?scenario, "Started the fake");
         Ok(Self::with_client(client, None))
     }
@@ -779,7 +776,8 @@ mod test {
     #[tokio::test]
     async fn close_ends_updates_and_frees_the_client() {
         let platform = NativePlatform::new(RUNTIME.handle().clone());
-        let client = Client::fake(Arc::new(platform), Scenario::SignedIn, true);
+        let client =
+            Client::fake(Arc::new(platform), Scenario::SignedIn, Pays::Here);
         let mut watcher = client.subscribe();
         let app = AppClient::with_client(client, None);
 

@@ -590,11 +590,11 @@ device_name: string,
  */
 software: string, 
 /**
- * Whether this client takes payment, as all but the iOS app and Google
- * Play's do. Where it takes none, a refusal for want of credit asks for
- * none.
+ * Where this client's user pays for the plan and extra credits. A
+ * refusal for want of credit asks for a payment only where the client
+ * takes one.
  */
-takes_payment: boolean, 
+pays: Pays, 
 /**
  * The most that this device's copy of the log may take, in bytes,
  * past which the log is refused: [`Self::MAX_REPLICA_BYTES`] unless a
@@ -1950,6 +1950,11 @@ sats: number | null, state: PaymentState,
  * The wallet it charges, by name, if known.
  */
 wallet: string | null, };
+
+/**
+ * Where a client's user pays for the plan and extra credits.
+ */
+export type Pays = "here" | "through_apple" | "elsewhere";
 
 /**
  * Months of the plan, in unix seconds.

@@ -359,7 +359,7 @@ void main() {
         if (scene == null) fail("No scene $name");
         sizeWindow(tester);
         final store = ClientStore.client(
-          AppClient.fake(scenario: "connections_none", takesPayment: true),
+          AppClient.fake(scenario: "connections_none", pays: rs.Pays.here),
         );
         addTearDown(store.close);
         await tester.pumpWidget(LexeBotApp(store: store));

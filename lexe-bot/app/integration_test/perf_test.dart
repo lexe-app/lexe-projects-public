@@ -112,7 +112,7 @@ void main() {
     addTearDown(tester.view.resetPhysicalSize);
 
     final store = ClientStore.client(
-      AppClient.fake(scenario: "signed_in", takesPayment: true),
+      AppClient.fake(scenario: "signed_in", pays: rs.Pays.here),
     );
     addTearDown(store.close);
     await tester.pumpWidget(LexeBotApp(store: store));

@@ -9,7 +9,7 @@ import 'package:lexe_bot/logger.dart' as logger;
 import 'package:lexe_bot/store.dart' show ClientStore, RemoteServer;
 import 'package:lexe_bot/updater.dart'
     show CarriedDrafts, FakeUpdater, SparkleUpdater, UpdateReady, Updater;
-import 'package:lexe_bot/widget/components.dart' show takesPayment;
+import 'package:lexe_bot/widget/components.dart' show pays;
 
 /// The app's flavor, as `--flavor <flavor>` builds it, which picks the client
 /// it runs. Each flavor installs apart, under an id and a name of its own.
@@ -102,7 +102,7 @@ ClientStore openStore(
   try {
     return switch (flavor) {
       "design" => ClientStore.client(
-        AppClient.fake(scenario: fakeScenario, takesPayment: takesPayment),
+        AppClient.fake(scenario: fakeScenario, pays: pays),
         carried: carried,
       ),
       "dev" => ClientStore.client(
@@ -112,7 +112,7 @@ ClientStore openStore(
           deviceName: deviceName,
           dataDir: dataDir,
           cacheDir: cacheDir,
-          takesPayment: takesPayment,
+          pays: pays,
         ),
         server: const RemoteServer(devBackend),
         carried: carried,
@@ -123,7 +123,7 @@ ClientStore openStore(
           dataDir: dataDir,
           cacheDir: cacheDir,
           macKeychain: macKeychain,
-          takesPayment: takesPayment,
+          pays: pays,
         ),
         staging: true,
         carried: carried,
@@ -133,7 +133,7 @@ ClientStore openStore(
           deviceName: deviceName,
           dataDir: dataDir,
           cacheDir: cacheDir,
-          takesPayment: takesPayment,
+          pays: pays,
         ),
         carried: carried,
       ),

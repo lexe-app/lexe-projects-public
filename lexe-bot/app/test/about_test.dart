@@ -12,6 +12,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         CheckingDepositView,
         Intent,
         NameAboutField,
+        Pays,
         SendIntent,
         SetAboutIntent,
         SettingsUpdate,
@@ -58,7 +59,7 @@ Future<({ClientStore store, List<Intent> sent})> pumpSettings(
   final store = await tester.runAsync(() async {
     final client = app_rs.AppClient.fake(
       scenario: "signed_in",
-      takesPayment: true,
+      pays: Pays.here,
     );
     final store = ClientStore(
       dispatch: (intent) {

@@ -11,6 +11,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         Intent,
         ModelView,
         ModelsUpdate,
+        Pays,
         SetSettingsIntent,
         SettingsUpdate,
         SettingsView;
@@ -85,7 +86,7 @@ Future<({ClientStore store, List<Intent> sent})> startOnFake(
   // The fake starts outside the test's fake clock, which would hold its
   // replies.
   final store = await tester.runAsync(() async {
-    final client = AppClient.fake(scenario: "signed_in", takesPayment: true);
+    final client = AppClient.fake(scenario: "signed_in", pays: Pays.here);
     final store = ClientStore(
       dispatch: (intent) {
         sent.add(intent);

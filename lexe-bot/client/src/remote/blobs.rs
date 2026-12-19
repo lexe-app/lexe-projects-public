@@ -12,6 +12,7 @@ use lexe_crypto::rng::SysRng;
 use super::{Ctx, TaskError};
 use crate::{
     client::{Answer, File},
+    config::Pays,
     view::{AttachmentView, ErrorKind, ErrorView},
 };
 
@@ -36,7 +37,7 @@ impl Ctx {
 
     /// What to tell the user of an upload that failed. An account's storage
     /// for files is small until its first plan, so a full one offers the
-    /// plan where this client takes payment.
+    /// plan where the user pays for it here or through Apple.
     fn upload_view(&self, error: TaskError) -> ErrorView {
         let full = matches!(&error, TaskError::Api(e)
             if e.bot_kind() == Some(BotErrorKind::QuotaExceeded));
@@ -45,8 +46,10 @@ impl Ctx {
         }
         let plan_helps = self.read_account(|account| {
             let state = &account.state;
-            let credits = state.credits.as_ref();
-            state.takes_payment && credits.is_some_and(|c| c.plan.is_none())
+            state.credits.as_ref().is_some_and(|credits| {
+                credits.plan.is_none()
+                    && state.pays.given(&credits.offer) != Pays::Elsewhere
+            })
         });
         ErrorView::storage_full(plan_helps.unwrap_or(false))
     }

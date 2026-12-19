@@ -36,6 +36,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         HomeKind,
         HomeView,
         OnlineHomeState,
+        Pays,
         ReadySessionView,
         RunView,
         SendMode,
@@ -1218,7 +1219,7 @@ void main() {
         sizeWindow(tester);
         // The test's saver, in place of a save dialog or the share sheet.
         final store = ClientStore.client(
-          AppClient.fake(scenario: scenario, takesPayment: true),
+          AppClient.fake(scenario: scenario, pays: Pays.here),
           saver: TestSaver(),
         );
         final h = Harness(tester, themeMode: themeMode, store: store);

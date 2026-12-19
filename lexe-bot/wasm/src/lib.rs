@@ -119,13 +119,13 @@ impl Client {
     ) -> Result<Client, JsError> {
         use std::sync::Arc;
 
-        use lexe_bot_client::fake::Scenario;
+        use lexe_bot_client::{config::Pays, fake::Scenario};
         let scenario =
             scenario.parse::<Scenario>().map_err(|e| JsError::new(&e))?;
         // `Client` takes an `Arc` on every target.
         #[allow(clippy::arc_with_non_send_sync)]
         let platform = Arc::new(platform);
-        Ok(Self(client::Client::fake(platform, scenario, true)))
+        Ok(Self(client::Client::fake(platform, scenario, Pays::Here)))
     }
 
     #[cfg(target_arch = "wasm32")]

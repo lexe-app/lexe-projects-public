@@ -1,7 +1,7 @@
 //! What a client is built for: everything that differs by deployment and
 //! that no server may choose for it.
 
-use lexe_bot_core::{deploy::Deployment, version::Software};
+use lexe_bot_core::{api::Offer, deploy::Deployment, version::Software};
 use lexe_cloud_core::log::LogPolicy;
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "ts")]
@@ -31,10 +31,10 @@ pub struct Config {
     /// `app/0.1.0 (ios)`.
     #[cfg_attr(feature = "ts", ts(type = "string"))]
     pub software: Software,
-    /// Whether this client takes payment, as all but the iOS app and Google
-    /// Play's do. Where it takes none, a refusal for want of credit asks for
-    /// none.
-    pub takes_payment: bool,
+    /// Where this client's user pays for the plan and extra credits. A
+    /// refusal for want of credit asks for a payment only where the client
+    /// takes one.
+    pub pays: Pays,
     /// The most that this device's copy of the log may take, in bytes,
     /// past which the log is refused: [`Self::MAX_REPLICA_BYTES`] unless a
     /// test sets it.
@@ -51,6 +51,22 @@ pub enum Environment {
     Dev,
     Staging,
     Prod,
+}
+
+/// Where a client's user pays for the plan and extra credits.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(rename_all = "snake_case")]
+pub enum Pays {
+    /// Here, by card and by wallet: on the web, and in the apps outside the
+    /// stores.
+    Here,
+    /// Through Apple's In-App Purchase, where the server's offer sells
+    /// through Apple: the iOS app.
+    ThroughApple,
+    /// Elsewhere, on the web: the stores' builds that sell nothing.
+    Elsewhere,
 }
 
 impl Config {
@@ -75,7 +91,7 @@ impl Config {
             release_log: None,
             device_name,
             software,
-            takes_payment: true,
+            pays: Pays::Here,
             max_replica_bytes: Self::MAX_REPLICA_BYTES,
         }
     }
@@ -112,8 +128,19 @@ impl Config {
             ),
             device_name,
             software,
-            takes_payment: true,
+            pays: Pays::Here,
             max_replica_bytes: Self::MAX_REPLICA_BYTES,
+        }
+    }
+}
+
+impl Pays {
+    /// Where the user pays, given the server's `offer`: through Apple only
+    /// while the offer sells through Apple, and otherwise elsewhere.
+    pub(crate) fn given(self, offer: &Offer) -> Self {
+        match self {
+            Self::ThroughApple if offer.apple.is_none() => Self::Elsewhere,
+            pays => pays,
         }
     }
 }

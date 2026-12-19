@@ -1074,7 +1074,7 @@ impl Ctx {
         let model = Model::awaiting_epoch(account_pk);
         let mut state = AccountState::new(device.writer, model);
         state.device_name = Some(self.config.device_name.clone());
-        state.takes_payment = self.config.takes_payment;
+        state.pays = self.config.pays;
         state.verification = Verification::new(&self.config);
         Ok(Box::new(Account {
             number: account.number,

@@ -49,6 +49,7 @@ use serde_json::Map;
 
 use crate::{
     client::Effect,
+    config::Pays,
     connections::ConnectFlow,
     copies::Copies,
     credit,
@@ -184,9 +185,9 @@ pub(crate) struct AccountState {
     pub device: WriterId,
     /// This device's name, for the user, if the client knows it.
     pub device_name: Option<String>,
-    /// Whether this client takes payment, as
-    /// [`Config::takes_payment`](crate::config::Config::takes_payment).
-    pub takes_payment: bool,
+    /// Where this client's user pays, as
+    /// [`Config::pays`](crate::config::Config::pays).
+    pub pays: Pays,
     pub model: Model,
     /// This device's records the log doesn't have yet, in order of `n`.
     pub outbox: Vec<Outgoing>,
@@ -764,7 +765,7 @@ impl AccountState {
         Self {
             device,
             device_name: None,
-            takes_payment: true,
+            pays: Pays::Here,
             model,
             outbox: Vec::new(),
             recent: VecDeque::new(),
@@ -2988,7 +2989,9 @@ impl AccountState {
         let credits = self.shown_credits();
         let why = credits.and_then(Credits::why_out);
         let balance_micro = credits.map_or(0, |credits| credits.balance_micro);
-        ErrorView::no_credit(why, balance_micro, self.takes_payment)
+        let pays = credits
+            .map_or(self.pays, |credits| self.pays.given(&credits.offer));
+        ErrorView::no_credit(why, balance_micro, pays)
     }
 
     /// The account's credit and plan, once read or as kept, with the
@@ -3001,7 +3004,7 @@ impl AccountState {
             portal: self.portal.clone(),
             connect: self.connecting.as_ref().map(Connecting::view),
             changing: self.changing,
-            ..credits.view(self.takes_payment)
+            ..credits.view(self.pays)
         })
     }
 
@@ -4070,12 +4073,13 @@ impl Credits {
         wallet.map(|wallet| wallet.name.clone())
     }
 
-    /// The credit's view, whose refusal words ask for a payment only if
-    /// the client `takes_payment`.
-    fn view(&self, takes_payment: bool) -> CreditsView {
+    /// The credit's view, whose refusal words ask for a payment only where
+    /// the user `pays` for it.
+    fn view(&self, pays: Pays) -> CreditsView {
         let why_out = self.why_out();
+        let pays = pays.given(&self.offer);
         let why_out_message =
-            why_out.map(|why| why.message(self.balance_micro, takes_payment));
+            why_out.map(|why| why.message(self.balance_micro, pays));
         CreditsView {
             balance_micro: self.balance_micro,
             balance: credit::words(self.balance_micro),
@@ -4926,7 +4930,7 @@ mod test {
             (lapsed, 0, -420, Some(WhyOut::Ended)),
         ];
         for (state, left, balance, why_out) in cases {
-            let view = account(state, left, balance).view(true);
+            let view = account(state, left, balance).view(Pays::Here);
             assert_eq!(view.why_out, why_out, "{state:?} {left} {balance}");
         }
 
@@ -4934,21 +4938,21 @@ mod test {
         let mut paused = account(lapsed, 0, -420);
         let plan = paused.plan.as_mut().unwrap();
         plan.due = Some(due(plan.paid_until, None));
-        let view = paused.view(true);
+        let view = paused.view(Pays::Here);
         assert_eq!(view.why_out, Some(WhyOut::Lapsed));
         let message = "Your plan has lapsed. Pay what you owe to go on.";
         assert_eq!(view.why_out_message.as_deref(), Some(message));
-        let view = account(lapsed, 0, -420).view(true);
+        let view = account(lapsed, 0, -420).view(Pays::Here);
         let message = "Your plan has lapsed. Restart the plan to go on.";
         assert_eq!(view.why_out_message.as_deref(), Some(message));
-        let view = account(active, 0, 0).view(true);
+        let view = account(active, 0, 0).view(Pays::Here);
         let message = "This week's credits are used up. Buy extra credits to \
                        go on now, or wait for the weekly credits to reset.";
         assert_eq!(view.why_out_message.as_deref(), Some(message));
 
         // 15,000 below zero, and after the least top-up, 10,000.
         for (balance, below) in [(-15_000, "15,000"), (-5_000, "5,000")] {
-            let view = account(active, 3_000, balance).view(true);
+            let view = account(active, 3_000, balance).view(Pays::Here);
             let said = format!("Your balance is {below} credits below zero.");
             let message = format!("{said} Buy extra credits to go on.");
             assert_eq!(view.why_out_message, Some(message));
@@ -5008,10 +5012,12 @@ mod test {
         assert_eq!(shown(&log), both("kimi-k3", "glm-5.3"));
     }
 
-    /// Where the app takes no payment, the credit's view and a refusal for
-    /// want of credit say why the account is out, and ask for nothing.
+    /// The credit's view and a refusal for want of credit say why the
+    /// account is out, and ask for a payment where the user pays here, or
+    /// through Apple while the offer sells through Apple. Apple sells no
+    /// months owed, so a plan due asks for nothing there.
     #[test]
-    fn asks_for_no_payment_where_the_app_takes_none() {
+    fn asks_for_a_payment_where_the_user_pays() {
         const CREDIT: i64 = credit::CREDIT_MICRO;
         let account = Keys::from_seed_bytes([1; 32]).account;
         let device = WriterId::from_array([2; 16]);
@@ -5023,8 +5029,8 @@ mod test {
         let broken = Some(api::PlanState::Broken);
         let unknown = Some(api::PlanState::Unknown);
         let cases = [
-            // (plan, allowance used, balance, the words where the client
-            // takes payment, and where it takes none)
+            // (plan, allowance used, balance, the words where the user pays
+            // here, and where elsewhere)
             (
                 None,
                 0,
@@ -5070,17 +5076,38 @@ mod test {
                 "Your account is out of credit.",
             ),
         ];
+        let says = |state: &mut AccountState, pays, said: &str| {
+            state.pays = pays;
+            let view = state.credits_view().unwrap();
+            let why = view.why_out_message.as_deref();
+            assert_eq!(why, Some(said), "{pays:?}");
+            assert_eq!(state.no_credit().message, said, "{pays:?}");
+        };
         for (plan, used, balance, asking, stating) in cases {
-            state.credits =
-                Some(planned(plan, used * CREDIT, balance * CREDIT));
-            for (takes_payment, said) in [(true, asking), (false, stating)] {
-                state.takes_payment = takes_payment;
-                let view = state.credits_view().unwrap();
-                let why = view.why_out_message.as_deref();
-                assert_eq!(why, Some(said), "{plan:?} {balance}");
-                assert_eq!(state.no_credit().message, said, "{plan:?}");
+            let mut credits = planned(plan, used * CREDIT, balance * CREDIT);
+            for (apple, through_apple) in
+                [(None, stating), (Some(apple_offer()), asking)]
+            {
+                credits.offer.apple = apple;
+                state.credits = Some(credits.clone());
+                says(&mut state, Pays::Here, asking);
+                says(&mut state, Pays::ThroughApple, through_apple);
+                says(&mut state, Pays::Elsewhere, stating);
             }
         }
+
+        let mut owing = planned(lapsed, 0, 0);
+        owing.plan.as_mut().unwrap().due = Some(due(1_794_614_400, None));
+        owing.offer.apple = Some(apple_offer());
+        state.credits = Some(owing);
+        let stating = "Your plan has lapsed.";
+        says(
+            &mut state,
+            Pays::Here,
+            "Your plan has lapsed. Pay what you owe to go on.",
+        );
+        says(&mut state, Pays::ThroughApple, stating);
+        says(&mut state, Pays::Elsewhere, stating);
     }
 
     /// Each way to pay shows as its own, and one this version doesn't know
@@ -5290,7 +5317,7 @@ mod test {
             (lapsed, 0, 0, "0 credits", None, None),
         ];
         for (state, used, balance, spendable, from, allowance) in cases {
-            let view = planned(state, used, balance).view(true);
+            let view = planned(state, used, balance).view(Pays::Here);
             let case = format!("{state:?} {used} {balance}");
             assert_eq!(view.spendable, spendable, "{case}");
             assert_eq!(view.spendable_from.as_deref(), from, "{case}");
@@ -5320,7 +5347,7 @@ mod test {
         let cases = used.iter().flat_map(|&u| balances.map(|b| (u, b)));
         for (used, balance) in cases {
             let credits = planned(active, used, balance);
-            let Some(from) = credits.view(true).spendable_from else {
+            let Some(from) = credits.view(Pays::Here).spendable_from else {
                 let under_one = credits.spendable_micro < credit::CREDIT_MICRO;
                 assert!(under_one, "{used} {balance}");
                 continue;
@@ -5559,7 +5586,7 @@ mod test {
             },
             ..credits(0)
         };
-        let view = credits.view(true).methods;
+        let view = credits.view(Pays::Here).methods;
         let name = view.card.map(|card| card.name);
         assert_eq!(name.as_deref(), Some("Visa ending in 4242"));
         let pays = view.wallets.iter().map(|wallet| (wallet.id, wallet.pays));
@@ -5571,7 +5598,7 @@ mod test {
         // Picks this version doesn't know show as none.
         credits.methods.plan = pick(api::PayMethod::Wallet, None);
         credits.methods.topup = pick(api::PayMethod::Unknown, None);
-        let view = credits.view(true).methods;
+        let view = credits.view(Pays::Here).methods;
         assert_eq!((view.plan, view.top_up), (None, None));
 
         // (plan's methods, top-up's methods, card saved, add card, invoice)
@@ -5587,7 +5614,7 @@ mod test {
             credits.offer.plan_methods = plan_methods;
             credits.offer.topup_methods = topup_methods;
             credits.methods.card = saved.then(|| card.clone());
-            let can = credits.view(true).can;
+            let can = credits.view(Pays::Here).can;
             assert_eq!((can.add_card, can.invoice), (add_card, invoice));
         }
     }
@@ -5595,7 +5622,7 @@ mod test {
     /// The offer's weekly credits, in words.
     #[test]
     fn says_the_weekly_credits() {
-        let view = credits(0).view(true);
+        let view = credits(0).view(Pays::Here);
         assert_eq!(view.offer.weekly, "5,000 weekly credits");
     }
 
@@ -5753,6 +5780,18 @@ mod test {
             spendable_micro,
             plan,
             ..credits(0)
+        }
+    }
+
+    /// What the iPhone app sells through Apple.
+    fn apple_offer() -> api::AppleOffer {
+        api::AppleOffer {
+            account_token: "5b6f3f0e-0c1f-4d5e-9a5f-3c1d2e4f6a7b".to_owned(),
+            plan_product: "bot.lexe.plan.monthly".to_owned(),
+            packs: vec![api::ApplePack {
+                product: "bot.lexe.credit.10k".to_owned(),
+                credit_micro: 10_000_000,
+            }],
         }
     }
 

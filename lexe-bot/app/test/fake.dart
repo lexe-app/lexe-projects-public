@@ -4,6 +4,7 @@
 import 'dart:io' show Directory;
 
 import 'package:app_rs_dart/ffi/app_rs.dart' show AppClient;
+import 'package:app_rs_dart/ffi/lexe_bot_client.dart' show Pays;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/files.dart' show safePdfName;
 import 'package:lexe_bot/store.dart' show ClientStore;
@@ -18,7 +19,7 @@ ClientStore startFake(
   FileCalls Function(FileCalls fake)? fileCalls,
   Saver saver = const PlatformSaver(),
 }) {
-  final client = AppClient.fake(scenario: scenario, takesPayment: true);
+  final client = AppClient.fake(scenario: scenario, pays: Pays.here);
   final calls = ClientFileCalls(client);
   final store = ClientStore.client(
     client,

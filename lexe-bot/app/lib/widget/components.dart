@@ -5,6 +5,7 @@ import 'dart:math' show max, min;
 import 'dart:ui' as ui show Gradient;
 
 import 'package:app_rs_dart/ffi/app_rs.dart' as rs;
+import 'package:app_rs_dart/ffi/lexe_bot_client.dart' show Pays;
 import 'package:flutter/cupertino.dart' show CupertinoScrollBehavior;
 import 'package:flutter/foundation.dart'
     show defaultTargetPlatform, visibleForTesting;
@@ -32,12 +33,18 @@ bool get isApple => switch (defaultTargetPlatform) {
   _ => false,
 };
 
-/// Whether the app may take a payment here. Not where a store lets an app
-/// sell what it unlocks by the store's own billing alone, which this app
-/// doesn't offer, so people pay on the web there: on iOS, and in the builds
-/// for Google Play and the Mac App Store ([forStore]).
-bool get takesPayment =>
-    defaultTargetPlatform != TargetPlatform.iOS && !forStore;
+/// Where the app's user pays for the plan and extra credits. A store lets an
+/// app sell what it unlocks by the store's own billing alone, so on iOS that
+/// is Apple's In-App Purchase, and in the builds for Google Play and the Mac
+/// App Store ([forStore]), which sell nothing, the web.
+Pays get pays => switch (defaultTargetPlatform) {
+  TargetPlatform.iOS => Pays.throughApple,
+  _ when forStore => Pays.elsewhere,
+  _ => Pays.here,
+};
+
+/// Whether the app takes a payment here, by card or wallet.
+bool get takesPayment => pays == Pays.here;
 
 /// Whether this is a store's build, Google Play's or the Mac App Store's,
 /// as [cfg.googlePlay] and [cfg.macAppStore] say; tests set it.

@@ -17,6 +17,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         HomeView,
         Intent,
         OpenChatIntent,
+        Pays,
         PutSecretIntent,
         SecretUseView,
         SetSecretUsesIntent,
@@ -54,7 +55,7 @@ Future<({ClientStore store, List<Intent> sent})> pumpSettings(
   addTearDown(tester.view.resetPhysicalSize);
   final sent = <Intent>[];
   final store = await tester.runAsync(() async {
-    final client = AppClient.fake(scenario: scenario, takesPayment: true);
+    final client = AppClient.fake(scenario: scenario, pays: Pays.here);
     final store = ClientStore(
       dispatch: (intent) {
         sent.add(intent);
