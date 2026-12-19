@@ -50,7 +50,7 @@ use serde_json::Map;
 use crate::{
     backend::{self, Backend, BackendError, Gone},
     folders::Folders,
-    log::HomeLog,
+    log::{Gate, HomeLog, Reader},
     start::{self, Limits, MachineConfig, MachineFiles},
     time,
     vault::{self, Changed, Kept, Vault, VaultKind},
@@ -945,7 +945,7 @@ mod helpers {
             log_key,
             config.account_pk,
             Arc::new(backend),
-            None,
+            Reader::Cloud(Gate::Disk),
             Limits::default(),
         )
     }

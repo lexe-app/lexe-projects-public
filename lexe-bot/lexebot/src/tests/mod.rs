@@ -37,6 +37,7 @@ mod rollback;
 mod routines;
 mod sandbox;
 mod secrets;
+mod seen;
 mod sessions;
 mod skills;
 mod tabs;

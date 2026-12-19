@@ -22,6 +22,7 @@ use lexe_crypto::rng::SysRng;
 
 use super::*;
 use crate::{
+    log::{Gate, Reader},
     start::Limits,
     test_utils::{Account, backend::FakeBackend},
 };
@@ -224,7 +225,7 @@ impl World {
             account.log_key(),
             *account.account_key().public_key(),
             backend.clone(),
-            None,
+            Reader::Cloud(Gate::Disk),
             Limits::default(),
         );
         let keeper = Keeper::new(log, backend);

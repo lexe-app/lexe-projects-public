@@ -467,6 +467,7 @@ impl Home {
                 browser::input(self, client, chat, events),
             ToHome::DesktopControl { take } =>
                 browser::desktop_control(self, client, take),
+            ToHome::Seen { read } => self.log.vouch(read),
             // Nothing to make ready that a turn wouldn't start itself.
             ToHome::Focus { .. } => (),
             ToHome::PutSecret {
@@ -495,7 +496,6 @@ impl Home {
             ToHome::Auth { .. }
             | ToHome::PairStart { .. }
             | ToHome::PairConfirm { .. }
-            | ToHome::Seen { .. }
             | ToHome::Unknown => (),
         }
     }

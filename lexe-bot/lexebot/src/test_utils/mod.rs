@@ -45,7 +45,9 @@ use lexe_bot_core::{
         Body, Home, HomeKind, Prompt, Record, RecordRef, Usage, erase,
         model::Model,
     },
+    mark::Mark,
     seal::LogKey,
+    session::SeenMark,
 };
 use lexe_byte_array::ByteArray;
 use lexe_crypto::{ed25519, rng::SysRng};
@@ -489,6 +491,29 @@ pub fn model(backend: &FakeBackend, account: &Account) -> Model {
 /// The records of the fake's log that the model accepted, in order.
 pub fn records(backend: &FakeBackend, account: &Account) -> Vec<Record> {
     read(backend, account).1
+}
+
+/// How far a device that read the fake's log through record `seq` read it,
+/// as it tells a cloud home.
+pub fn seen(backend: &FakeBackend, account: &Account, seq: u64) -> SeenMark {
+    let key = account.log_key();
+    let account_pk = *account.account_key().public_key();
+    let log = backend.log();
+    let hash = log[..seq as usize]
+        .iter()
+        .fold(Mark::START, |chain, entry| {
+            let sealed = &entry.data.0;
+            let opened = key.open_record(sealed).ok();
+            let entry = erase::entry_hash(
+                &account_pk,
+                entry.seq,
+                sealed,
+                opened.as_ref(),
+            );
+            Mark::chain(&chain, &entry)
+        });
+    let epoch = backend.epochs().read;
+    SeenMark { epoch, seq, hash }
 }
 
 /// The fake's log read into a model, and the records it accepted.

@@ -808,9 +808,12 @@ impl TurnSink for ChatSink {
         if let Some(run) = run {
             self.home.hub.set_run(self.chat, run, None);
         }
-        // A cloud home's tool runs once the mark on its computer has its
-        // call, as a machine home's runs once its replica has it.
+        // A tool runs once the home read as far as each device's mark, and
+        // at a cloud home once the mark on its computer has its call, as a
+        // machine home's runs once its replica has it.
         if runs_a_tool {
+            let vouched = self.home.log.vouched();
+            helpers::unless_stopped(&self.stopped, vouched).await?;
             self.home.write_mark(Marks::AT_TOOL).await;
         }
         Ok(at)
@@ -845,14 +848,7 @@ impl ChatSink {
     /// Waits until the log is checked. Fails if the home halts or stops, or
     /// the user stops the turn, first.
     async fn checked(&mut self) -> Result<(), SinkError> {
-        let mut stopped = self.stopped.clone();
-        tokio::select! {
-            biased;
-            checked = self.home.log.checked() =>
-                checked.map_err(helpers::unstored),
-            _ = stopped.wait_for(|stopped| *stopped) =>
-                Err(SinkError("The turn was stopped".to_owned())),
-        }
+        helpers::unless_stopped(&self.stopped, self.home.log.checked()).await
     }
 
     /// Waits for the log to take the turn's preparation or refuse it, if
@@ -945,6 +941,21 @@ mod helpers {
     /// Why the sink stores nothing: `error`, in the harness's terms.
     pub(super) fn unstored(error: impl ToString) -> SinkError {
         SinkError(error.to_string())
+    }
+
+    /// Waits for `wait`, failing as it does, or if the user stops the turn
+    /// first, as `stopped` says.
+    pub(super) async fn unless_stopped(
+        stopped: &watch::Receiver<bool>,
+        wait: impl Future<Output = Result<(), AppendError>>,
+    ) -> Result<(), SinkError> {
+        let mut stopped = stopped.clone();
+        tokio::select! {
+            biased;
+            waited = wait => waited.map_err(unstored),
+            _ = stopped.wait_for(|stopped| *stopped) =>
+                Err(SinkError("The turn was stopped".to_owned())),
+        }
     }
 
     /// Whether the harness runs a tool once `payload` is stored.

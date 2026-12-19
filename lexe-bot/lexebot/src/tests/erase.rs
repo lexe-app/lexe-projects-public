@@ -28,7 +28,7 @@ use super::{
 };
 use crate::{
     backend::Backend,
-    log::HomeLog,
+    log::{Gate, HomeLog, Reader},
     start::{Limits, MachineFiles},
     test_utils::{Device, Erasure},
     time,
@@ -255,7 +255,7 @@ async fn a_record_erased_before_it_was_read_back_landed() {
         account.log_key(),
         *account.account_key().public_key(),
         Arc::new(backend),
-        None,
+        Reader::Cloud(Gate::Disk),
         Limits::default(),
     );
     log.catch_up().await.unwrap();

@@ -53,7 +53,7 @@ use crate::{
     in_use::InUse,
     lanes,
     local::{self, LocalReply},
-    log::{HomeLog, Replica},
+    log::{Gate, HomeLog, Reader, Replica},
     login::{self, Locked},
     mark::Marks,
     pairing::Pairing,
@@ -613,7 +613,7 @@ impl Running {
         // machine from the account.
         let removable = matches!(place, Place::Machine { .. }) && !on_agent_key;
 
-        let (replica, pairing) = match &place {
+        let (reader, pairing) = match &place {
             Place::Machine { state_dir, .. } => {
                 start::create_state_dir(state_dir)?;
                 let path = state_dir.join(MachineFiles::REPLICA);
@@ -623,9 +623,9 @@ impl Running {
                 let pairing =
                     Pairing::open(&state_dir.join(MachineFiles::PAIRED))
                         .context("Failed to read the paired devices")?;
-                (Some(replica), Some(Mutex::new(pairing)))
+                (Reader::Machine(replica), Some(Mutex::new(pairing)))
             }
-            Place::Cloud { .. } => (None, None),
+            Place::Cloud { .. } => (Reader::Cloud(Gate::Disk), None),
         };
         // A machine home's socket, bound before it signs in, so that it says
         // why while the home waits to start.
@@ -698,7 +698,7 @@ impl Running {
             log_key,
             config.account_pk,
             backend.clone(),
-            replica,
+            reader,
             limits,
         );
         // A read that fails for now reads on from the last record read.

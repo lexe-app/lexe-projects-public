@@ -13,13 +13,20 @@
 //! read, or another record where the home read one, could reopen what the
 //! home finished, so the home halts: it runs nothing more, and keeps its
 //! replica. A machine home's replica holds what it read before it last
-//! stopped. A cloud home's mark, on its computer, holds how far it read,
-//! and the chained hash through there (`mark`): the home keeps that hash
-//! for each record it reads until it checks the mark. Before the check, it
+//! stopped. A cloud home's mark holds how far it read, and the chained
+//! hash through there (`mark`): the home keeps that hash for each record
+//! it reads, and its [`Gate`] says whose mark vouches for the log, the one
+//! on its computer or, with no computer, a device's. Until one does, it
 //! writes nothing and runs no tool. It may only ask its model for a turn's
 //! first response, built from the log as read, and stream the words. A
 //! client can start a halted home over, which forgets its replica or its
 //! mark and reads the log anew.
+//!
+//! The account's devices tell a cloud home how far they read, by the same
+//! chained hash ([`HomeLog::vouch`]). A device's mark that differs from
+//! what the home read halts the home, as does a log that the backend says
+//! ends before a mark. Until the home reads as far as every mark, it runs
+//! no tool, which acts outside the log, where no halt can take it back.
 //!
 //! A device may erase records, each in place by its husk, which a home
 //! reads as the record it stands for and hashes as that record
@@ -50,6 +57,7 @@ use lexe_bot_core::{
     },
     mark::Mark,
     seal::{LogKey, OpenError, SealedBlob, TooLong},
+    session::SeenMark,
 };
 use lexe_byte_array::ByteArray;
 use lexe_crypto::{ed25519, rng::SysRng};
@@ -96,8 +104,8 @@ pub struct HomeLog {
     max_replica_bytes: u64,
     /// Why the home halted, once it has.
     halted: watch::Sender<Option<String>>,
-    /// Set once the log is checked against the home's mark, as a machine
-    /// home's is from the start.
+    /// Set once a mark vouches for the log ([`Gate`]), as a machine home's
+    /// replica does from the start.
     checked: watch::Sender<bool>,
     /// Set once the home stops, which ends every wait for the log.
     closed: watch::Sender<bool>,
@@ -168,13 +176,38 @@ struct Seen {
     unauthentic: Unauthentic,
 }
 
-/// The chained hashes of what a cloud home read ([`Mark::chain`]).
+/// What a cloud home read, as chained hashes ([`Mark::chain`]), and the
+/// devices' marks past it.
 struct Chain {
-    /// Through the last record read.
-    last: [u8; 32],
-    /// Through each record read, from the first, until the log is checked
-    /// against the home's mark.
-    unchecked: Option<Vec<[u8; 32]>>,
+    gate: Gate,
+    /// Through each record read, from the first, for as long as the home
+    /// runs, to check each mark against: 32 bytes a record, for the whole
+    /// run.
+    read: Vec<[u8; 32]>,
+    /// The devices' marks past what was read: the chained hash through each
+    /// record named, to check once that record is read.
+    waiting: BTreeMap<u64, [u8; 32]>,
+}
+
+/// Whose mark vouches for a cloud home's log, which the home writes to only
+/// once one does.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum Gate {
+    /// The mark on the home's computer ([`HomeLog::check`]).
+    Disk,
+    /// With no computer, any device's that matches what the home read
+    /// ([`HomeLog::vouch`]).
+    Devices,
+}
+
+/// How a home tells that the backend's log still holds what it read
+/// before.
+pub enum Reader {
+    /// A machine home's replica, which holds what it read.
+    Machine(Replica),
+    /// A cloud home's mark: on its computer, or from its devices, as the
+    /// gate says.
+    Cloud(Gate),
 }
 
 /// The records read that no writer signed, or that don't open.
@@ -207,18 +240,6 @@ impl Seen {
         }
     }
 
-    /// Notes that the record at `seq`, whose entry's hash is `hash`, is the
-    /// last read.
-    fn note_read(&mut self, seq: u64, hash: [u8; 32]) {
-        self.last = Some((seq, hash));
-        if let Some(chain) = &mut self.chain {
-            chain.last = Mark::chain(&chain.last, &hash);
-            if let Some(unchecked) = &mut chain.unchecked {
-                unchecked.push(chain.last);
-            }
-        }
-    }
-
     /// Whether the record at `seq`, whose entry's hash is `hash`, is the
     /// model's next. A record read again must be the last one read, or
     /// the mark, or the backend changed it, which is the error.
@@ -228,6 +249,52 @@ impl Seen {
             return Err(());
         }
         Ok(seq == self.model.seq() + 1)
+    }
+}
+
+impl Chain {
+    fn new(gate: Gate) -> Self {
+        Self {
+            gate,
+            read: Vec::new(),
+            waiting: BTreeMap::new(),
+        }
+    }
+
+    /// The chained hash through record `seq`, if it was read.
+    fn through(&self, seq: u64) -> Option<[u8; 32]> {
+        match seq {
+            0 => Some(Mark::START),
+            _ => self.read.get(seq as usize - 1).copied(),
+        }
+    }
+
+    /// The chained hash through the last record read.
+    fn last(&self) -> [u8; 32] {
+        self.read.last().copied().unwrap_or(Mark::START)
+    }
+
+    /// Whether a device's mark, the chained hash `hash` through record
+    /// `seq`, matches what was read, or `None` if it is past that, when it
+    /// waits for the record. Two marks that differ at one record can't both
+    /// match it, so a mark that differs from one waiting there doesn't.
+    fn vouch(&mut self, seq: u64, hash: [u8; 32]) -> Option<bool> {
+        if let Some(read) = self.through(seq) {
+            return Some(read == hash);
+        }
+        match self.waiting.insert(seq, hash) {
+            Some(waiting) if waiting != hash => Some(false),
+            _ => None,
+        }
+    }
+
+    /// Notes the next record read, by its entry's hash, and returns whether
+    /// the device's mark waiting for it matches, if one waits.
+    fn push(&mut self, entry: &[u8; 32]) -> Option<bool> {
+        let through = Mark::chain(&self.last(), entry);
+        self.read.push(through);
+        let seq = self.read.len() as u64;
+        self.waiting.remove(&seq).map(|hash| hash == through)
     }
 }
 
@@ -299,9 +366,26 @@ impl HomeLog {
     pub const CHANGED_LOG: &str = "lexe.bot's server sent a copy of your \
                                    chats that doesn't match the copy it sent \
                                    before";
+    /// Why a home halts on a device's mark. A device that signs out drops
+    /// its copy, and signed in again takes the server's, so a start after
+    /// that runs on the server's copy.
+    pub const SHORTER_THAN_A_DEVICE: &str = "lexe.bot's server sent an older \
+                                             copy of your chats than one of \
+                                             your devices has. To go on with \
+                                             the server's copy, first sign out \
+                                             of lexe.bot on each of your \
+                                             devices and sign in again";
+    pub const DIFFERS_FROM_A_DEVICE: &str = "lexe.bot's server sent a copy of \
+                                             your chats that doesn't match the \
+                                             copy one of your devices has. To \
+                                             go on with the server's copy, \
+                                             first sign out of lexe.bot on \
+                                             each of your devices and sign in \
+                                             again";
 
-    /// The log as the replica, if any, has it, as writer `me`, which signs
-    /// with `signer`. [`Self::catch_up`] reads on from the backend. A home
+    /// The log as `reader` has it, as writer `me`, which signs with
+    /// `signer`: as far as a machine's replica holds it, and from the start
+    /// on a cloud home. [`Self::catch_up`] reads on from the backend. A home
     /// with a replica halts once it read more than `limits.max_unauthentic`
     /// records that no writer signed, or that don't open, or a log that
     /// would make its replica pass `limits.max_replica_bytes`.
@@ -311,7 +395,7 @@ impl HomeLog {
         key: LogKey,
         account_pk: ed25519::PublicKey,
         backend: Arc<Backend>,
-        replica: Option<Replica>,
+        reader: Reader,
         limits: Limits,
     ) -> Arc<Self> {
         let Limits {
@@ -319,10 +403,10 @@ impl HomeLog {
             max_replica_bytes,
         } = limits;
         let (writes, writer) = mpsc::channel(Self::WRITES);
-        let chain = replica.is_none().then(|| Chain {
-            last: Mark::START,
-            unchecked: Some(Vec::new()),
-        });
+        let (replica, chain) = match reader {
+            Reader::Machine(replica) => (Some(replica), None),
+            Reader::Cloud(gate) => (None, Some(Chain::new(gate))),
+        };
         let (epoch, mark) = replica
             .as_ref()
             .map_or((None, None), |replica| (replica.epoch, replica.mark));
@@ -423,29 +507,34 @@ impl HomeLog {
         self.halted.borrow().clone()
     }
 
-    /// Checks the log against a cloud home's `mark`, from its computer: the
-    /// log must reach the mark, and hash to it there, or the home halts.
-    /// With no mark, the home reads the log anew. Either way the hashes
-    /// kept for the check go, and the home runs.
+    /// Checks the log against the `mark` on a cloud home's computer, under
+    /// [`Gate::Disk`]: the log must reach the mark, and hash to it there,
+    /// or the home halts. With no mark, the home reads the log anew. Either
+    /// way the home runs. Only the first call counts.
     pub fn check(&self, mark: Option<Mark>) {
-        let mut seen = self.seen.write().unwrap();
-        let chain = seen.chain.as_mut();
-        let Some(read) = chain.and_then(|chain| chain.unchecked.take()) else {
+        let seen = self.seen.read().unwrap();
+        let disk = seen.chain.as_ref().filter(|chain| chain.gate == Gate::Disk);
+        let Some(chain) = disk else { return };
+        if self.is_checked() {
             return;
-        };
-        drop(seen);
+        }
         if let Some(Mark { seq, hash }) = mark
             && self.halted().is_none()
         {
-            let read_to = read.len() as u64;
-            if read_to < seq {
-                let detail =
-                    format!("it reads to {read_to}, but the mark is at {seq}");
-                self.halt(Self::SHORTER_LOG, &detail);
-            } else if seq > 0 && read[seq as usize - 1] != hash {
-                let detail =
-                    format!("its records to {seq} don't hash to the mark");
-                self.halt(Self::CHANGED_LOG, &detail);
+            let read_to = chain.read.len();
+            match chain.through(seq) {
+                None => {
+                    let detail = format!(
+                        "it reads to {read_to}, but the mark is at {seq}"
+                    );
+                    self.halt(Self::SHORTER_LOG, &detail);
+                }
+                Some(read) if read != hash => {
+                    let detail =
+                        format!("its records to {seq} don't hash to the mark");
+                    self.halt(Self::CHANGED_LOG, &detail);
+                }
+                Some(_) => (),
             }
         }
         self.checked.send_replace(true);
@@ -467,6 +556,85 @@ impl HomeLog {
         *self.checked.borrow()
     }
 
+    /// Takes a device's mark of how far it read the log, or `None` from a
+    /// device that holds none of it, which matches any log. A mark that
+    /// differs from what the home read halts the home, and one past it
+    /// waits until the home reads that far, holding its tools
+    /// ([`Self::vouched`]). Under [`Gate::Devices`], one that matches lets
+    /// the home write. A machine home ignores it, as any home does a mark of
+    /// another epoch.
+    pub fn vouch(self: &Arc<Self>, read: Option<SeenMark>) {
+        let mut seen = self.seen.write().unwrap();
+        let epoch = seen.model.epoch();
+        let Some(chain) = &mut seen.chain else { return };
+        let (seq, hash) = match read {
+            Some(SeenMark { epoch: theirs, .. }) if Some(theirs) != epoch => {
+                tracing::debug!("Ignored a device's mark of epoch {theirs}");
+                return;
+            }
+            Some(SeenMark { seq, hash, .. }) => (seq, hash),
+            None => (0, Mark::START),
+        };
+        let behind = !chain.waiting.is_empty();
+        match chain.vouch(seq, hash) {
+            Some(matches) => self.settle(chain.gate, seq, matches),
+            // The first mark to wait starts the reads that reach it.
+            None if !behind => {
+                tokio::spawn(self.clone().reach());
+            }
+            None => (),
+        }
+    }
+
+    /// Halts the home if a device's mark through record `seq` doesn't match
+    /// what it read, or lets it write under [`Gate::Devices`] if it does.
+    /// The caller holds `seen`'s lock, so that a mark that doesn't match
+    /// halts the home before [`Self::vouched`] sees that none waits.
+    fn settle(&self, gate: Gate, seq: u64, matches: bool) {
+        if !matches {
+            let detail =
+                format!("its records to {seq} don't hash to a device's mark");
+            self.halt(Self::DIFFERS_FROM_A_DEVICE, &detail);
+        } else if gate == Gate::Devices {
+            self.checked.send_replace(true);
+        }
+    }
+
+    /// Resolves once no device's mark waits past what the home read, or
+    /// fails once the home stops or halts.
+    pub async fn vouched(&self) -> Result<(), AppendError> {
+        let mut applied = self.subscribe();
+        while self.is_behind() {
+            tokio::select! {
+                error = self.ended() => return Err(error),
+                changed = applied.changed() =>
+                    changed.expect("The log holds the sender"),
+            }
+        }
+        // A mark that doesn't match halts the home before it stops waiting.
+        match self.halted() {
+            Some(why) => Err(AppendError::Halted(why)),
+            None => Ok(()),
+        }
+    }
+
+    /// Whether a device's mark waits past what the home read.
+    fn is_behind(&self) -> bool {
+        let seen = self.seen.read().unwrap();
+        seen.chain
+            .as_ref()
+            .is_some_and(|chain| !chain.waiting.is_empty())
+    }
+
+    /// The furthest record that a device's mark waits for, or 0.
+    fn furthest_mark(&self) -> u64 {
+        let seen = self.seen.read().unwrap();
+        let waiting = seen.chain.as_ref().map(|chain| &chain.waiting);
+        waiting
+            .and_then(BTreeMap::last_key_value)
+            .map_or(0, |(seq, _)| *seq)
+    }
+
     /// How far a cloud home read the log, to mark on its computer: `None`
     /// on a machine, before the check, once halted, or before any record.
     pub fn mark(&self) -> Option<Mark> {
@@ -475,7 +643,7 @@ impl HomeLog {
         }
         let seen = self.seen.read().unwrap();
         let (seq, _) = seen.last?;
-        let hash = seen.chain.as_ref()?.last;
+        let hash = seen.chain.as_ref()?.last();
         Some(Mark { seq, hash })
     }
 
@@ -490,7 +658,7 @@ impl HomeLog {
         let patience = Self::PATIENCE;
         broken.or_else(|| {
             (stuck > 0).then(|| {
-                format!("{stuck} appends wait over {patience:?} for the log")
+                format!("{stuck} waits for the log ran over {patience:?}")
             })
         })
     }
@@ -781,28 +949,51 @@ impl HomeLog {
             .collect()
     }
 
-    /// What became of this home's records `ns`, once the model has them,
-    /// however long that takes, unless the home stops or halts first. It
-    /// reads the log itself with backoff, so as not to depend on the live
-    /// log alone, and past [`Self::PATIENCE`] counts as stuck.
+    /// What became of this home's records `ns`, once the model has them, as
+    /// [`Self::read_until`] waits.
     async fn outcomes(
         &self,
         awaited: &Awaited,
         ns: Range<u64>,
     ) -> Result<Vec<Applied>, AppendError> {
+        let taken = || {
+            let mut outcomes = awaited.0.lock().unwrap();
+            if !ns.clone().all(|n| outcomes.contains_key(&n)) {
+                return None;
+            }
+            let outcomes =
+                ns.clone().map(|n| outcomes.remove(&n).expect("Has"));
+            Some(outcomes.collect::<Vec<_>>())
+        };
+        let stuck = || tracing::warn!("Records {ns:?} wait for the log");
+        self.read_until(taken, stuck).await
+    }
+
+    /// Reads the log until the home has read as far as every device's mark,
+    /// as [`Self::read_until`] does.
+    async fn reach(self: Arc<Self>) {
+        let reached = || (!self.is_behind()).then_some(());
+        let stuck = || tracing::warn!("A device's mark waits for the log");
+        let _ = self.read_until(reached, stuck).await;
+    }
+
+    /// What `done` returns once it returns something, however long that
+    /// takes, unless the home stops or halts first. It reads the log itself
+    /// with backoff, so as not to depend on the live log alone, and past
+    /// [`Self::PATIENCE`] counts as stuck, which `stuck` says.
+    async fn read_until<T>(
+        &self,
+        mut done: impl FnMut() -> Option<T>,
+        stuck: impl Fn(),
+    ) -> Result<T, AppendError> {
         let mut applied = self.subscribe();
         let start = tokio::time::Instant::now();
-        let mut stuck = None;
+        let mut counted = None;
         let mut wait = Duration::from_millis(250);
         let mut read_at = start + wait;
         loop {
-            {
-                let mut outcomes = awaited.0.lock().unwrap();
-                if ns.clone().all(|n| outcomes.contains_key(&n)) {
-                    let outcomes =
-                        ns.map(|n| outcomes.remove(&n).expect("Has"));
-                    return Ok(outcomes.collect());
-                }
+            if let Some(done) = done() {
+                return Ok(done);
             }
             tokio::select! {
                 error = self.ended() => return Err(error),
@@ -816,10 +1007,10 @@ impl HomeLog {
                     read_at = tokio::time::Instant::now() + wait;
                 }
                 () = tokio::time::sleep_until(start + Self::PATIENCE),
-                    if stuck.is_none() =>
+                    if counted.is_none() =>
                 {
-                    tracing::warn!("Records {ns:?} wait for the log");
-                    stuck = Some(Stuck::new(&self.unavailable));
+                    stuck();
+                    counted = Some(Stuck::new(&self.unavailable));
                 }
             }
         }
@@ -972,12 +1163,17 @@ impl HomeLog {
     /// starts again at the last record read, which anchors it: the backend
     /// must still have that record, and go on from it with no gap, to a
     /// `latest` no lower than the page's last, and each page must advance.
-    /// A backend that does otherwise is broken.
+    /// A backend that does otherwise is broken. One whose `latest` is below
+    /// what the home read, or below a device's mark given before the read,
+    /// halts the home.
     pub async fn catch_up(&self) -> Result<(), BackendError> {
         let mut limit = Self::READ_LIMIT;
         loop {
             let after = self.seq();
             let from = after.saturating_sub(1);
+            // The device read that far before it gave its mark, so an honest
+            // backend's answer to a later request reaches it.
+            let furthest = self.furthest_mark();
             // A body too long to take is asked for again with fewer records,
             // down to the anchor and one more.
             let read = match self.backend.read(from, limit).await {
@@ -993,6 +1189,14 @@ impl HomeLog {
                 let detail =
                     format!("its last is {latest}, but the home read {after}");
                 self.halt(Self::SHORTER_LOG, &detail);
+                return Ok(());
+            }
+            if read.latest < furthest {
+                let latest = read.latest;
+                let detail = format!(
+                    "its last is {latest}, but a device's mark is at {furthest}"
+                );
+                self.halt(Self::SHORTER_THAN_A_DEVICE, &detail);
                 return Ok(());
             }
             let seqs = read.records.iter().map(|entry| entry.seq);
@@ -1200,7 +1404,7 @@ impl HomeLog {
                 false
             }
         };
-        seen.note_read(seq, hash);
+        self.note_read(&mut seen, seq, hash);
         if keep && let Some(replica) = &self.replica {
             let kept = match authentic {
                 true => Kept::Record(data.to_vec()),
@@ -1236,10 +1440,21 @@ impl HomeLog {
             return;
         }
         let _ = seen.model.apply_unreadable(seq);
-        seen.note_read(seq, hash);
+        self.note_read(&mut seen, seq, hash);
         seen.unauthentic.note(seq);
         drop(seen);
         self.after_apply(seq);
+    }
+
+    /// Notes that the record at `seq`, whose entry's hash is `hash`, is the
+    /// last read, and settles the device's mark waiting for it, if one
+    /// waits.
+    fn note_read(&self, seen: &mut Seen, seq: u64, hash: [u8; 32]) {
+        seen.last = Some((seq, hash));
+        let Some(chain) = &mut seen.chain else { return };
+        if let Some(matches) = chain.push(&hash) {
+            self.settle(chain.gate, seq, matches);
+        }
     }
 
     /// Hands authentic `record`, at `seq`, to the model, and notes what it
@@ -1327,14 +1542,15 @@ impl HomeLog {
 /// Why the log is unavailable.
 #[derive(Clone, Debug, Default)]
 pub struct Unavailable {
-    /// How many appends wait past [`HomeLog::PATIENCE`] for the log to show
-    /// their records.
+    /// How many appends, and devices' marks, wait past
+    /// [`HomeLog::PATIENCE`] for the log to reach them.
     stuck: usize,
     /// Why the backend's last read didn't read as a log, if it didn't.
     broken: Option<String>,
 }
 
-/// An append that waits past [`HomeLog::PATIENCE`], counted while it does.
+/// An append, or a device's mark, that waits past [`HomeLog::PATIENCE`],
+/// counted while it does.
 struct Stuck<'a>(&'a watch::Sender<Unavailable>);
 
 impl<'a> Stuck<'a> {
@@ -1743,10 +1959,13 @@ mod helpers {
 mod test {
     use std::{fs, slice};
 
-    use lexe_bot_core::log::samples::Sample;
+    use futures_util::FutureExt;
+    use lexe_bot_core::{api::BotErrorKind, log::samples::Sample};
+    use proptest::{prelude::*, sample::Index};
+    use reqwest::StatusCode;
 
     use super::*;
-    use crate::test_utils::{Account, backend::FakeBackend};
+    use crate::test_utils::{self, Account, Device, backend::FakeBackend};
 
     /// The replica at `path`, of a log of the test account's.
     fn open(path: &Path) -> Replica {
@@ -1778,7 +1997,7 @@ mod test {
                     sample.log_key(),
                     sample.account_pk(),
                     Arc::new(backend),
-                    Some(
+                    Reader::Machine(
                         Replica::open(
                             &path,
                             &sample.log_key(),
@@ -1980,5 +2199,256 @@ mod test {
         let mut replica = open(&path);
         assert_eq!(replica.epoch, Some(3));
         assert_eq!(replica.take_entries(), [one]);
+    }
+
+    // --- Devices' marks --- //
+
+    /// The hash of an entry: the `n`th record of the writer tagged `tag`.
+    fn entry(tag: u8, n: usize) -> [u8; 32] {
+        let mut entry = [tag; 32];
+        entry[..8].copy_from_slice(&(n as u64).to_be_bytes());
+        entry
+    }
+
+    /// The chained hash through `entries`.
+    fn chained(entries: &[[u8; 32]]) -> [u8; 32] {
+        let chain = |chain, entry| Mark::chain(&chain, entry);
+        entries.iter().fold(Mark::START, chain)
+    }
+
+    proptest! {
+        /// Devices' marks, each given at any point of a home's read, decide
+        /// as the devices' copies compare with the log the home reads. Each
+        /// copy is a prefix of the log, or goes on from one with records of
+        /// the device's own. The home halts once a device read another
+        /// record than the log has, or two devices read other records past
+        /// its end, and otherwise each mark past its end waits.
+        #[test]
+        fn vouching_decides_as_the_logs_compare(
+            len in 0..12usize,
+            copies in prop::collection::vec(
+                (any::<Index>(), prop::option::of(1..4usize), any::<Index>()),
+                0..4,
+            ),
+        ) {
+            let log = (0..len).map(|n| entry(0, n)).collect::<Vec<_>>();
+            // Each device's copy, and how much of the log the home read
+            // before the device gave its mark.
+            let copies = copies
+                .into_iter()
+                .enumerate()
+                .map(|(device, (cut, own, given))| {
+                    let cut = cut.index(len + 1);
+                    let tag = device as u8 + 1;
+                    let own = own.unwrap_or(0);
+                    let own = (cut..cut + own).map(|n| entry(tag, n));
+                    let copy = log[..cut].iter().copied().chain(own);
+                    (copy.collect::<Vec<_>>(), given.index(len + 1))
+                })
+                .collect::<Vec<_>>();
+            let differs = copies.iter().any(|(copy, _)| {
+                copy.len() <= len && copy[..] != log[..copy.len()]
+            });
+            let past = copies
+                .iter()
+                .map(|(copy, _)| copy.len())
+                .filter(|end| *end > len)
+                .collect::<Vec<_>>();
+            let ends = past.iter().copied().collect::<BTreeSet<_>>();
+            let halts = differs || ends.len() < past.len();
+
+            let mut chain = Chain::new(Gate::Devices);
+            let mut matched = Vec::new();
+            for read in 0..=len {
+                let given = copies.iter().filter(|(_, given)| *given == read);
+                for (copy, _) in given {
+                    let seq = copy.len() as u64;
+                    matched.extend(chain.vouch(seq, chained(copy)));
+                }
+                if let Some(entry) = log.get(read) {
+                    matched.extend(chain.push(entry));
+                }
+            }
+            prop_assert_eq!(matched.contains(&false), halts);
+            if !halts {
+                let waiting = chain.waiting.keys().map(|seq| *seq as usize);
+                prop_assert_eq!(waiting.collect::<BTreeSet<_>>(), ends);
+            }
+        }
+    }
+
+    /// The log of `account`'s cloud home on `fake`, behind `gate`, read to
+    /// the end.
+    async fn cloud_log(
+        fake: &FakeBackend,
+        account: &Account,
+        gate: Gate,
+    ) -> Arc<HomeLog> {
+        let agent = account.agent_secret().derive_agent_key_pair();
+        let backend = Backend::new(&fake.url, agent);
+        let log = HomeLog::new(
+            WriterId::from_array([0x99; 16]),
+            HomeKey::from_rng(&mut SysRng::new()),
+            account.log_key(),
+            *account.account_key().public_key(),
+            Arc::new(backend),
+            Reader::Cloud(gate),
+            Limits::default(),
+        );
+        log.catch_up().await.unwrap();
+        log
+    }
+
+    /// Writes `records` records to `fake`'s log, as `device`.
+    fn write(fake: &FakeBackend, device: &mut Device, records: usize) {
+        for _ in 0..records {
+            let chat = ChatId::from_rng(&mut SysRng::new());
+            device.write(fake, Body::Delete { chat });
+        }
+    }
+
+    /// Under [`Gate::Devices`], a device's mark that matches what the home
+    /// read lets the home write, as does a device that holds none of the
+    /// log, and a mark of another epoch doesn't. Under [`Gate::Disk`], no
+    /// device's mark does.
+    #[tokio::test]
+    async fn a_device_opens_only_the_devices_gate() {
+        let fake = FakeBackend::start().await;
+        let account = Account::new();
+        write(&fake, &mut Device::new(&account), 3);
+        let mark = test_utils::seen(&fake, &account, 3);
+        let early = test_utils::seen(&fake, &account, 1);
+        let other_epoch = SeenMark { epoch: 1, ..mark };
+        let cases = [
+            (Gate::Devices, Some(mark), true),
+            (Gate::Devices, Some(early), true),
+            (Gate::Devices, None, true),
+            (Gate::Devices, Some(other_epoch), false),
+            (Gate::Disk, Some(mark), false),
+            (Gate::Disk, None, false),
+        ];
+        for (gate, read, opens) in cases {
+            let log = cloud_log(&fake, &account, gate).await;
+            log.vouch(read);
+            assert_eq!(log.is_checked(), opens, "{gate:?}, {read:?}");
+            assert_eq!(log.halted(), None);
+        }
+    }
+
+    /// A device's mark that differs from what the home read halts the home
+    /// under either gate, however long after the home read that far: here
+    /// the backend changed the first record the device read.
+    #[tokio::test]
+    async fn a_mark_that_differs_halts_the_home() {
+        for gate in [Gate::Disk, Gate::Devices] {
+            let fake = FakeBackend::start().await;
+            let account = Account::new();
+            let mut device = Device::new(&account);
+            write(&fake, &mut device, 3);
+            let mark = test_utils::seen(&fake, &account, 1);
+            let chat = ChatId::from_rng(&mut SysRng::new());
+            let (_, changed) = device.seal(Body::Delete { chat });
+            fake.replace(1, changed);
+
+            let log = cloud_log(&fake, &account, gate).await;
+            match gate {
+                Gate::Disk => log.check(None),
+                Gate::Devices => log.vouch(None),
+            }
+            write(&fake, &mut device, 3);
+            log.catch_up().await.unwrap();
+            assert_eq!(log.halted(), None);
+            log.vouch(Some(mark));
+            let halted = log.halted();
+            assert_eq!(halted.as_deref(), Some(HomeLog::DIFFERS_FROM_A_DEVICE));
+        }
+    }
+
+    /// A device's mark past what the home read waits for the home to read
+    /// that far, and holds its tools meanwhile. A log that can't be read for
+    /// now counts as unavailable, and halts nothing. Once the home reads
+    /// that far, the mark matches, and lets the home write.
+    #[tokio::test]
+    async fn a_mark_ahead_waits_for_the_log() {
+        let fake = FakeBackend::start().await;
+        let account = Account::new();
+        let mut device = Device::new(&account);
+        write(&fake, &mut device, 2);
+        let log = cloud_log(&fake, &account, Gate::Devices).await;
+        write(&fake, &mut device, 3);
+        let failing = StatusCode::SERVICE_UNAVAILABLE;
+        fake.refuse_reads(0, failing, BotErrorKind::Server);
+
+        log.vouch(Some(test_utils::seen(&fake, &account, 5)));
+        tokio::time::sleep(HomeLog::PATIENCE * 2).await;
+        assert!(log.unavailable().is_some());
+        assert!(log.vouched().now_or_never().is_none());
+        assert!(!log.is_checked());
+        assert_eq!(log.halted(), None);
+
+        fake.let_reads_through();
+        let vouched = log.vouched();
+        tokio::time::timeout(Duration::from_secs(10), vouched)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(log.is_checked());
+    }
+
+    /// A device's mark past what the home read, whose hash differs from
+    /// the log's, waits as a matching one does, and halts the home once the
+    /// home reads that far.
+    #[tokio::test]
+    async fn a_mark_that_waits_and_differs_halts_the_home() {
+        let fake = FakeBackend::start().await;
+        let account = Account::new();
+        let mut device = Device::new(&account);
+        write(&fake, &mut device, 2);
+        let log = cloud_log(&fake, &account, Gate::Devices).await;
+        write(&fake, &mut device, 3);
+        let failing = StatusCode::SERVICE_UNAVAILABLE;
+        fake.refuse_reads(0, failing, BotErrorKind::Server);
+
+        let read = test_utils::seen(&fake, &account, 5);
+        log.vouch(Some(SeenMark {
+            hash: [7; 32],
+            ..read
+        }));
+        tokio::time::sleep(HomeLog::PATIENCE / 2).await;
+        assert!(log.vouched().now_or_never().is_none());
+        assert_eq!(log.halted(), None);
+
+        fake.let_reads_through();
+        let vouched = log.vouched();
+        tokio::time::timeout(Duration::from_secs(10), vouched)
+            .await
+            .unwrap()
+            .unwrap_err();
+        let halted = log.halted();
+        assert_eq!(halted.as_deref(), Some(HomeLog::DIFFERS_FROM_A_DEVICE));
+        assert!(!log.is_checked());
+    }
+
+    /// A device's mark past the end of the log, as the backend says it is
+    /// once the device gave the mark, halts the home: here the backend
+    /// dropped the records the device read last.
+    #[tokio::test]
+    async fn a_mark_past_the_logs_end_halts_the_home() {
+        let fake = FakeBackend::start().await;
+        let account = Account::new();
+        write(&fake, &mut Device::new(&account), 4);
+        let mark = test_utils::seen(&fake, &account, 4);
+        fake.truncate(2);
+        let log = cloud_log(&fake, &account, Gate::Devices).await;
+
+        log.vouch(Some(mark));
+        let vouched = log.vouched();
+        tokio::time::timeout(Duration::from_secs(10), vouched)
+            .await
+            .unwrap()
+            .unwrap_err();
+        let halted = log.halted();
+        assert_eq!(halted.as_deref(), Some(HomeLog::SHORTER_THAN_A_DEVICE));
+        assert!(!log.is_checked());
     }
 }
