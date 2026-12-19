@@ -3,21 +3,28 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
+    future::{self, Ready},
+    io,
+    net::{IpAddr, SocketAddr},
     path::Path,
     sync::Arc,
     time::Duration,
 };
 
 use anyhow::{Context, bail, ensure};
+use axum::Router;
 use axum_server::{
-    accept::NoDelayAcceptor,
+    Handle,
+    accept::Accept,
     tls_rustls::{RustlsAcceptor, RustlsConfig},
 };
 use lexe_cloud_core::{hostd_api::ControlToken, kms::TargetPolicy};
 use lexe_sha256::sha256;
 use lexe_tokio::{notify_once::NotifyOnce, task::LxTask};
+use rustls::ServerConfig;
 use secrecy::ExposeSecret;
 use serde::de::DeserializeOwned;
+use tokio::net::TcpStream;
 
 use crate::{
     api::{self, Release, RouterState},
@@ -175,7 +182,7 @@ pub async fn run(args: Args, mut shutdown: NotifyOnce) -> anyhow::Result<()> {
     };
 
     const SHUTDOWN_GRACE_PERIOD: Duration = Duration::from_secs(3);
-    let handle = axum_server::Handle::new();
+    let handle = Handle::new();
     LxTask::spawn("graceful shutdown", {
         let handle = handle.clone();
         async move {
@@ -186,22 +193,82 @@ pub async fn run(args: Args, mut shutdown: NotifyOnce) -> anyhow::Result<()> {
     })
     .detach();
 
-    // Disable Nagle's algorithm, which would hold the desktop's small
-    // messages, such as a sound packet or a key's echo, for a delayed ACK.
-    let tls = RustlsAcceptor::new(RustlsConfig::from_config(tls_config))
-        .acceptor(NoDelayAcceptor::new());
+    // A real host drops loopback peers. `--platform none` listens on the
+    // loopback, for development.
+    let acceptor = TcpAcceptor {
+        drop_loopback: matches!(args.platform, PlatformArg::AzureCvm),
+    };
     let listen = args.listen;
     tracing::info!("Listening on https://{listen}");
-    let served = axum_server::bind(listen)
-        .acceptor(tls)
-        .handle(handle)
-        .serve(api::router(state).into_make_service())
-        .await
-        .context("Server error");
+    let served =
+        serve(listen, acceptor, tls_config, handle, api::router(state))
+            .await
+            .context("Server error");
 
     // Containers live only as long as hostd.
     containers.sleep_all().await;
     served
+}
+
+/// Serves `router` at `listen`, over TLS from `tls_config`, until `handle`
+/// shuts it down.
+async fn serve(
+    listen: SocketAddr,
+    acceptor: TcpAcceptor,
+    tls_config: Arc<ServerConfig>,
+    handle: Handle<SocketAddr>,
+    router: Router,
+) -> io::Result<()> {
+    let tls = RustlsAcceptor::new(RustlsConfig::from_config(tls_config))
+        .acceptor(acceptor);
+    axum_server::bind(listen)
+        .acceptor(tls)
+        .handle(handle)
+        .serve(router.into_make_service())
+        .await
+}
+
+/// Takes hostd's TCP connections, before TLS, with Nagle's algorithm off: it
+/// would hold the desktop's small messages, such as a sound packet or a key's
+/// echo, for a delayed ACK.
+#[derive(Clone, Copy)]
+struct TcpAcceptor {
+    /// Whether it drops connections from loopback peers, unanswered. On a
+    /// real host, hostd's clients reach it over the VNet, and the loopback
+    /// is open to `lexe-bot` instances, for the proxies on it.
+    drop_loopback: bool,
+}
+
+impl<S> Accept<TcpStream, S> for TcpAcceptor {
+    type Stream = TcpStream;
+    type Service = S;
+    type Future = Ready<io::Result<(TcpStream, S)>>;
+
+    fn accept(&self, stream: TcpStream, service: S) -> Self::Future {
+        future::ready(self.take(stream).map(|stream| (stream, service)))
+    }
+}
+
+impl TcpAcceptor {
+    /// `stream`, ready to serve, or an error, which drops it.
+    fn take(self, stream: TcpStream) -> io::Result<TcpStream> {
+        if self.drop_loopback {
+            let peer = stream.peer_addr()?;
+            if is_loopback(peer.ip()) {
+                // At debug, so that a home can't fill the journal.
+                tracing::debug!("Dropped a connection from loopback {peer}");
+                return Err(io::ErrorKind::ConnectionRefused.into());
+            }
+        }
+        stream.set_nodelay(true)?;
+        Ok(stream)
+    }
+}
+
+/// Whether `ip` is a loopback address: 127.0.0.0/8, IPv4-mapped too, or
+/// `::1`.
+fn is_loopback(ip: IpAddr) -> bool {
+    ip.to_canonical().is_loopback()
 }
 
 mod helpers {
@@ -215,5 +282,83 @@ mod helpers {
             .with_context(|| format!("Failed to read {display}"))?;
         serde_json::from_slice(&json)
             .with_context(|| format!("Failed to parse {display}"))
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use std::net::Ipv4Addr;
+
+    use rustls::{ClientConnection, RootCertStore};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    use super::*;
+
+    /// Loopback peers are 127.0.0.0/8 and `::1`, IPv4-mapped too; the VNet's
+    /// and the internet's addresses are not.
+    #[test]
+    fn loopback_peers() {
+        for ip in ["127.0.0.1", "127.1.2.3", "::1", "::ffff:127.0.0.1"] {
+            assert!(is_loopback(ip.parse().unwrap()), "{ip}");
+        }
+        let others = [
+            "10.0.0.4",
+            "0.0.0.0",
+            "8.8.8.8",
+            "::ffff:10.0.0.4",
+            "2001:db8::1",
+        ];
+        for ip in others {
+            assert!(!is_loopback(ip.parse().unwrap()), "{ip}");
+        }
+    }
+
+    /// Served as a real host serves it, hostd gives a loopback peer no answer,
+    /// not even TLS's, and under `--platform none` it answers. A build has
+    /// only the loopback, so `lexebot-network.nix` checks that a peer at
+    /// another address gets an answer from a real host.
+    #[tokio::test]
+    async fn drops_loopback_peers_on_a_real_host() {
+        // A real host's acceptor, then `--platform none`'s.
+        for (drop_loopback, answered) in [(true, false), (false, true)] {
+            let acceptor = TcpAcceptor { drop_loopback };
+            assert_eq!(answers(acceptor).await, answered, "{drop_loopback}");
+        }
+    }
+
+    /// Whether hostd, served on the loopback with `acceptor`, answers a TLS
+    /// ClientHello.
+    async fn answers(acceptor: TcpAcceptor) -> bool {
+        let (tls_config, _, _) = tls::generate().unwrap();
+        let handle = Handle::new();
+        let listen = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+        let served =
+            serve(listen, acceptor, tls_config, handle.clone(), Router::new());
+        let server = LxTask::spawn("hostd", served);
+        let addr = handle.listening().await.unwrap();
+
+        // The hello of a client that trusts no certificate, as only whether
+        // the server answers it matters.
+        let config = lexe_tls_core::client_config_builder()
+            .with_root_certificates(RootCertStore::empty())
+            .with_no_client_auth();
+        let name = "lexe-cloud-hostd".try_into().unwrap();
+        let mut client = ClientConnection::new(Arc::new(config), name).unwrap();
+        let mut hello = Vec::new();
+        client.write_tls(&mut hello).unwrap();
+
+        // A dropped connection fails the write or the read, or reads nothing.
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        let exchange = async {
+            stream.write_all(&hello).await?;
+            stream.read(&mut [0; 1]).await
+        };
+        let read = tokio::time::timeout(Duration::from_secs(10), exchange)
+            .await
+            .expect("Neither answered nor dropped");
+
+        handle.shutdown();
+        server.await.unwrap().unwrap();
+        matches!(read, Ok(1))
     }
 }

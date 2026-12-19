@@ -177,6 +177,8 @@ in
       IOSchedulingClass = "idle";
       StandardOutput = "journal+console";
     };
+    # It starts once hostd listens: hostd accepts the connection and drops
+    # it, as it does every loopback peer's.
     script = ''
       until (exec 3<>/dev/tcp/127.0.0.1/7443) 2>/dev/null; do sleep 1; done
       start=$SECONDS

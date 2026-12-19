@@ -90,8 +90,8 @@ in
 
   # Its instances reach the proxies, on the host's loopback, besides what
   # every container service reaches. The address is all a cgroup's filter
-  # names, so the loopback's other listeners (hostd's API, on every address)
-  # are in reach too.
+  # names, so they connect to the loopback's other listeners too: hostd's
+  # API, on every address, which drops every loopback peer unanswered.
   systemd.services."lexe-cloud-service-lexe-bot@".serviceConfig.IPAddressAllow = [
     "${proxyAddress}/32"
   ];

@@ -287,9 +287,9 @@
           '';
         # lexe.bot's home (`nix/modules/lexebot.nix`): the image's units as
         # built, and on a VM (`nix/tests/lexebot-network.nix`) what listens
-        # on a host and who reaches it and a container's tool server, that a
-        # home starts once the provider proxy listens, and that its restart
-        # reset reaches systemd.
+        # on a host and who reaches it and a container's tool server, that
+        # hostd answers no loopback peer, that a home starts once the
+        # provider proxy listens, and that its restart reset reaches systemd.
         lexebot =
           let
             units = image.nixos.config.environment.etc."systemd/system".source;

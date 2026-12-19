@@ -3,25 +3,37 @@
 # namespace behind its slot's veth, as the host names them (`ve-<slot>`), so
 # the host's rules apply to it as to a container; a third namespace,
 # `outside`, is the internet. Each serves port 3300, as `lexebot computer`
-# does. The `lexe-bot` service's unit runs a probe in place of `lexebot run`
-# (in slot2, a stand-in for its restart reset), and hostd's and the proxies'
-# units a listener on their own addresses, as hostd needs a vTPM and the
-# proxies their enclaves: the units' confinement is unchanged. An empty
+# does. `outside` also holds the cloud's endpoints and a VNet neighbour, as
+# `tenant-egress.nix`'s outside machine does. The `lexe-bot` service's unit
+# runs a probe in place of `lexebot run` (in slot2, a stand-in for its
+# restart reset), and the proxies' units a listener on their own addresses,
+# as the proxies need their enclaves: the units' confinement is unchanged.
+# hostd runs as on a host, with no vTPM to serve evidence from. An empty
 # slot's container address is refused at once, and to a container, as a running
 # container's. And a home's restart reset reaches systemd from inside its unit.
 { hostModules }:
 { lib, pkgs, ... }:
 let
-  # Tries to connect to each `<address> <port>` of its config, from inside
-  # its unit, and reports `<address>:<port> yes|no`.
+  # Tries to connect to each `<address> <port>` of its config's `targets`,
+  # from inside its unit, and reports `<address>:<port> yes|no`; then GETs
+  # each URL of its `answers`, and reports `<url> yes|no`.
   probe = pkgs.writeShellScript "lexe-cloud-probe" ''
-    ${pkgs.jq}/bin/jq -r '.targets[]' "$CREDENTIALS_DIRECTORY/config" |
+    config=$CREDENTIALS_DIRECTORY/config
+    ${pkgs.jq}/bin/jq -r '.targets[]' "$config" |
       while read -r address port; do
         if ${pkgs.coreutils}/bin/timeout 3 ${pkgs.bash}/bin/bash \
           -c "exec 3<>/dev/tcp/$address/$port" 2>/dev/null; then
           echo "$address:$port yes"
         else
           echo "$address:$port no"
+        fi
+      done
+    ${pkgs.jq}/bin/jq -r '.answers[]?' "$config" |
+      while read -r url; do
+        if ${pkgs.curl}/bin/curl -sk -m 3 -o /dev/null "$url"; then
+          echo "$url yes"
+        else
+          echo "$url no"
         fi
       done
     echo probed
@@ -78,12 +90,16 @@ in
       ""
       "${resetter}"
     ];
-    systemd.services.lexe-cloud-hostd.serviceConfig.ExecStart = lib.mkForce (listener "0.0.0.0" 7443);
+    # On Azure, hostd reads its control token from the VM's user data.
+    lexe-cloud.hostd.controlTokenFile = "/var/lib/lexe-cloud/control-token";
     systemd.services.lexe-bot-provider-proxy.serviceConfig.ExecStart = lib.mkForce "${slowProxy}";
     systemd.services.lexe-bot-search-proxy.serviceConfig.ExecStart = lib.mkForce (
       listener "127.0.0.1" 7446
     );
-    environment.systemPackages = [ pkgs.python3 ];
+    environment.systemPackages = [
+      pkgs.curl
+      pkgs.python3
+    ];
   };
 
   testScript = ''
@@ -92,9 +108,19 @@ in
 
     tools = 3300
     hostd = ("127.0.0.1", 7443)
+    hostd_health = "https://127.0.0.1:7443/health"
     proxy = ("127.0.0.1", 7445)
     search = ("127.0.0.1", 7446)
+    search_page = "http://127.0.0.1:7446/"
     stub = ("127.0.0.53", 53)
+    # The metadata service, the wire server and a VNet neighbour, held by
+    # `outside`, with the ports `egress-probes.sh` probes them on.
+    cloud = [
+        ("169.254.169.254", 80),
+        ("168.63.129.16", 80),
+        ("168.63.129.16", 32526),
+        ("10.4.0.4", 22022),
+    ]
     connect = "${connect}"
     tenants = {"slot1": "10.231.2", "slot2": "10.231.3"}
 
@@ -146,9 +172,11 @@ in
         return unit
 
 
-    # Starts the instance, and returns what it reached.
-    def probe(service, slot, targets):
-        unit = start(service, slot, {"targets": [f"{a} {p}" for a, p in targets]})
+    # Starts the instance, and returns what it reached, and which URLs of
+    # `answers` answered it.
+    def probe(service, slot, targets, answers=()):
+        config = {"targets": [f"{a} {p}" for a, p in targets], "answers": answers}
+        unit = start(service, slot, config)
         invocation = host.succeed(
             f"systemctl show -p InvocationID --value {unit}"
         ).strip()
@@ -177,13 +205,26 @@ in
     for slot, net in tenants.items():
         netns(slot, (f"{net}.1", f"ve-{slot}"), f"{net}.2", "default")
     netns("outside", ("192.0.2.1", "ext0"), "192.0.2.2", "10.231.0.0/16")
+    for address in {address for address, _ in cloud}:
+        host.succeed(
+            f"ip -n outside addr add {address}/32 dev lo",
+            f"ip route add {address} via 192.0.2.2 dev ext0",
+        )
+    for port in {port for _, port in cloud}:
+        host.execute(
+            f"ip netns exec outside python3 -m http.server {port} --bind 0.0.0.0"
+            " >/dev/null 2>&1 &"
+        )
+    for address, port in cloud:
+        host.wait_until_succeeds(f"bash -c 'exec 3<>/dev/tcp/{address}/{port}'")
 
     own, other = f"{tenants['slot1']}.2", f"{tenants['slot2']}.2"
     gateway = (f"{tenants['slot1']}.1", 53)
     lexe_bot = probe(
         "lexe-bot",
         "slot1",
-        [(own, tools), (other, tools), proxy, search, hostd, stub, gateway],
+        [(own, tools), (other, tools), proxy, search, hostd, stub, gateway, *cloud],
+        [hostd_health, search_page],
     )
     sample = probe("sample", "slot1", [(own, tools), proxy, search, hostd])
 
@@ -214,14 +255,32 @@ in
     with subtest("nor the internet"):
         assert not reaches("outside", own, tools)
 
-    with subtest("the lexe-bot service reaches the proxies, and hostd's API"):
+    with subtest("the lexe-bot service reaches the proxies"):
         assert lexe_bot["127.0.0.1:7445"] == "yes", lexe_bot
         assert lexe_bot["127.0.0.1:7446"] == "yes", lexe_bot
-        assert lexe_bot["127.0.0.1:7443"] == "yes", lexe_bot
 
     with subtest("and no DNS listener, at the loopback or a gateway"):
         assert lexe_bot["127.0.0.53:53"] == "no", lexe_bot
         assert lexe_bot[f"{gateway[0]}:53"] == "no", lexe_bot
+
+    with subtest("nor the cloud's endpoints, nor a VNet neighbour, which the host reaches"):
+        for address, port in cloud:
+            assert lexe_bot[f"{address}:{port}"] == "no", lexe_bot
+
+    with subtest("it connects to hostd's port, and hostd drops it unanswered"):
+        # Its filter names addresses, not ports, and hostd drops every
+        # loopback peer as it accepts it, before TLS.
+        assert lexe_bot["127.0.0.1:7443"] == "yes", lexe_bot
+        assert lexe_bot[hostd_health] == "no", lexe_bot
+        # The search proxy's stand-in answers the same probe.
+        assert lexe_bot[search_page] == "yes", lexe_bot
+
+    with subtest("as it does the host's own, and answers the host's other addresses"):
+        health = "curl -sfk -m 5 https://{}:7443/health"
+        host.fail(health.format("127.0.0.1"))
+        host.succeed(health.format("192.0.2.1"))
+        # And the internet's.
+        host.succeed("ip netns exec outside " + health.format("192.0.2.1"))
 
     with subtest("another container service reaches no loopback listener"):
         assert sample["127.0.0.1:7445"] == "no", sample
