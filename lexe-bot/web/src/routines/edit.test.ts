@@ -456,13 +456,13 @@ describe("running a routine now", () => {
     expect(text()).not.toContain("Running…");
   });
 
-  it("can't for a routine that is off, and says why", () => {
+  it("asks the same for a routine that is off", () => {
     views.routines = [routine({ enabled: false })];
     const { target } = render(RoutinesPage, {});
-    expect(button(target).disabled).toBe(true);
-    expect(button(target).title).toBe(
-      "This routine is off, so it can't run. Turn the routine on first.",
-    );
+    expect(button(target).disabled).toBe(false);
+    expect(button(target).title).toBe("Run now");
+    button(target).click();
+    expect(sent).toEqual([{ kind: "run_routine", id: "r" }]);
   });
 });
 

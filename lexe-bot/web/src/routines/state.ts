@@ -91,13 +91,6 @@ export function routineState(
   return { kind: "never" };
 }
 
-/** The "Run now" control's hint: a routine that is off can't run. */
-export function runHint(routine: RoutineView): string {
-  return routine.enabled
-    ? "Run now"
-    : "This routine is off, so it can't run. Turn the routine on first.";
-}
-
 /** A state's line, in words, for a routine on the home `homeName`. */
 export function stateLine(
   state: RoutineState,

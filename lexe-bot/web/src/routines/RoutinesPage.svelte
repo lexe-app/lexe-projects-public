@@ -22,13 +22,7 @@ import {
   WEEKDAYS,
   weekOrder,
 } from "./schedule";
-import {
-  asksFirst,
-  routineState,
-  runHint,
-  stateLine,
-  switchLabel,
-} from "./state";
+import { asksFirst, routineState, stateLine, switchLabel } from "./state";
 
 /**
  * The routines: prompts a home runs on a schedule, with nobody present. Each
@@ -360,8 +354,8 @@ function run(routine: RoutineView) {
                 type="button"
                 class="ghost icon sm"
                 aria-label="Run routine now"
-                title={runHint(routine)}
-                disabled={!routine.enabled || routine.running}
+                title="Run now"
+                disabled={routine.running}
                 onclick={() => run(routine)}
               >
                 <Icon name="play" size={16} />
