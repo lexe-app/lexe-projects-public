@@ -75,6 +75,7 @@ fn status(sets_secret_uses: bool) -> ToClient {
         watches_files: false,
         has_trash: false,
         sets_secret_uses,
+        no_computer: false,
         enclaves: None,
     }
 }

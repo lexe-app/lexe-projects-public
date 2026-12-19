@@ -27,6 +27,7 @@ fn status(disk: Option<DiskUse>, halted: Option<&str>) -> ToClient {
         watches_files: false,
         has_trash: false,
         sets_secret_uses: false,
+        no_computer: false,
         enclaves: None,
     }
 }
@@ -99,6 +100,7 @@ async fn shows_no_disk_for_a_machine_home() {
         watches_files: false,
         has_trash: false,
         sets_secret_uses: false,
+        no_computer: false,
         enclaves: None,
     });
     let sandboxed = |w: &Watch| {

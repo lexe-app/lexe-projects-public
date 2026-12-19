@@ -680,12 +680,12 @@ impl Wiring for EndpointWiring {
         &self,
         _: Arc<Tap>,
         tools: Vec<Arc<dyn Tool>>,
-        _: &Site,
+        site: &Site,
     ) -> Arc<dyn Agent> {
         let provider = Arc::new(OpenAi::new(&self.url, None));
         let tools = agent::with_builtin(tools).collect();
         let models = agent::models(&[], &[]);
-        Arc::new(AgentHarness::new(provider, tools, models))
+        site.harness(AgentHarness::new(provider, tools, models))
     }
 
     fn computer(&self, _: &Site) -> (Arc<dyn Computer>, Option<Watch>) {
@@ -758,11 +758,11 @@ impl Wiring for TapWiring {
         &self,
         tap: Arc<Tap>,
         tools: Vec<Arc<dyn Tool>>,
-        _: &Site,
+        site: &Site,
     ) -> Arc<dyn Agent> {
         let tools = agent::with_builtin(tools).collect();
         let models = agent::models(tap.models(), tap.sees_images());
-        Arc::new(AgentHarness::new(tap, tools, models))
+        site.harness(AgentHarness::new(tap, tools, models))
     }
 
     fn computer(&self, _: &Site) -> (Arc<dyn Computer>, Option<Watch>) {

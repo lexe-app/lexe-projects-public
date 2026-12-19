@@ -23,8 +23,19 @@ use crate::{
 };
 
 /// Puts each of `attachments` at its path on the home's computer; or says
-/// why one couldn't be, in the user's words, naming it.
+/// why one couldn't be, in the user's words, naming it. A home without a
+/// computer refuses the first.
 pub async fn place(home: &Home, attachments: &[BlobRef]) -> Result<(), String> {
+    if let Some(first) = attachments.first()
+        && !home.place.has_computer()
+    {
+        let name = uploads::name(first.name.as_deref());
+        return Err(format!(
+            "Couldn't open {name}: without a computer, lexe.bot can't open \
+             attachments. Send your message without it, or add credit or \
+             start the plan to give your agent a computer."
+        ));
+    }
     for attachment in attachments {
         place_one(home, attachment).await.map_err(|why| {
             let name = uploads::name(attachment.name.as_deref());

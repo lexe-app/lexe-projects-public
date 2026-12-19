@@ -1420,6 +1420,10 @@ impl Tool for SaveAttachment {
         helpers::changes(mode)
     }
 
+    fn needs_computer(&self) -> bool {
+        true
+    }
+
     async fn ready(&self) {
         self.0.source.ready().await
     }

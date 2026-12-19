@@ -784,6 +784,7 @@ pub(super) async fn serving(
         watches_files: takes_calls,
         has_trash: takes_calls && !disk.lock().unwrap().no_trash,
         sets_secret_uses: false,
+        no_computer: false,
         enclaves: None,
     };
     lexebot_greets(platform, client, cloud, vec![status]);

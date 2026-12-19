@@ -357,6 +357,10 @@ impl Tool for ShowPictures {
         None
     }
 
+    fn needs_computer(&self) -> bool {
+        true
+    }
+
     fn runs_programs(&self) -> bool {
         true
     }

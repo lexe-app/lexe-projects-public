@@ -4,7 +4,8 @@
 //! - A lexe.cloud tenant service (a *cloud home*): hostd puts the agent secret
 //!   `A` and the config in `$CREDENTIALS_DIRECTORY`, and the address of the
 //!   tenant's container, where the tool server runs, in
-//!   `LEXE_CLOUD_TENANT_ADDR`. Its host's image names its provider in
+//!   `LEXE_CLOUD_TENANT_ADDR`, unless it starts the home without one, as on a
+//!   plan with no computer. Its host's image names its provider in
 //!   `LEXE_BOT_PROVIDER_URL`, and its search server, if any, in
 //!   `LEXE_BOT_SEARCH_URL`. Its keys derive from `A`.
 //! - The user's own machine (a *machine home*): the state directory that
@@ -48,8 +49,9 @@ pub const TOOL_SERVER_PORT: u16 = 3300;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Place {
     /// A lexe.cloud tenant service. Its computer is the tenant's container,
-    /// reached through the tool server at this address.
-    Cloud { computer: SocketAddr },
+    /// reached through the tool server at this address; with `None`, its
+    /// host started it without one, as on a plan with none.
+    Cloud { computer: Option<SocketAddr> },
     /// The user's own machine, with its state directory and the kind of
     /// vault that keeps its secrets.
     Machine {
@@ -171,6 +173,12 @@ impl Default for Limits {
 }
 
 impl Place {
+    /// Whether the agent has a computer: on a machine always, and on a cloud
+    /// home when its host gave it one.
+    pub fn has_computer(&self) -> bool {
+        !matches!(self, Self::Cloud { computer: None })
+    }
+
     /// What a machine's lexebot says while the backend refuses it as too
     /// old, unless it updates itself.
     pub const MACHINE_TOO_OLD: &str =
@@ -205,7 +213,8 @@ impl Start {
         let mut start = match env::var_os("CREDENTIALS_DIRECTORY") {
             Some(credentials) => {
                 let tenant_addr = env::var("LEXE_CLOUD_TENANT_ADDR")
-                    .context("A tenant service needs LEXE_CLOUD_TENANT_ADDR")?;
+                    .ok()
+                    .filter(|addr| !addr.trim().is_empty());
                 let provider_url = env::var("LEXE_BOT_PROVIDER_URL")
                     .context("A tenant service needs LEXE_BOT_PROVIDER_URL")?;
                 let search_url = env::var("LEXE_BOT_SEARCH_URL")
@@ -216,7 +225,7 @@ impl Start {
                 let credentials = Path::new(&credentials);
                 Self::cloud(
                     credentials,
-                    &tenant_addr,
+                    tenant_addr.as_deref(),
                     port,
                     provider_url,
                     search_url,
@@ -248,12 +257,12 @@ impl Start {
     }
 
     /// A tenant service's start: `secret` and `config` in `credentials`, its
-    /// container at `tenant_addr`, with the tool server on `tool_port`, and
-    /// the provider and the search server its host's image names, at
-    /// `provider_url` and `search_url`, whatever its config names.
+    /// container at `tenant_addr` if it has one, with the tool server on
+    /// `tool_port`, and the provider and the search server its host's image
+    /// names, at `provider_url` and `search_url`, whatever its config names.
     pub fn cloud(
         credentials: &Path,
-        tenant_addr: &str,
+        tenant_addr: Option<&str>,
         tool_port: u16,
         provider_url: String,
         search_url: Option<String>,
@@ -261,9 +270,13 @@ impl Start {
         let secret =
             vault::read_hex::<AgentSecret>(&credentials.join("secret"))?;
         let (config, _) = helpers::read_config(&credentials.join("config"))?;
-        let ip = IpAddr::from_str(tenant_addr.trim())
-            .context("LEXE_CLOUD_TENANT_ADDR is not an IP address")?;
-        let computer = SocketAddr::new(ip, tool_port);
+        let computer = tenant_addr
+            .map(|addr| {
+                let ip = IpAddr::from_str(addr.trim())
+                    .context("LEXE_CLOUD_TENANT_ADDR is not an IP address")?;
+                anyhow::Ok(SocketAddr::new(ip, tool_port))
+            })
+            .transpose()?;
         let place = Place::Cloud { computer };
         Ok(Self {
             credentials: Credentials::Cloud(secret),
@@ -689,13 +702,13 @@ mod test {
         );
         write(dir.path(), "config", &config_json, 0o400);
 
-        let cloud = |dir: &Path, addr: &str, port: u16| {
+        let cloud = |dir: &Path, addr: Option<&str>, port: u16| {
             let search = Some(SEARCH.to_owned());
             Start::cloud(dir, addr, port, PROXY.to_owned(), search)
         };
 
         // Its provider is the image's, though its config names another.
-        let start = cloud(dir.path(), "10.231.2.2", 3300).unwrap();
+        let start = cloud(dir.path(), Some("10.231.2.2"), 3300).unwrap();
         assert_eq!(start.config, config());
         assert_eq!(start.provider_url, PROXY);
         assert_eq!(start.tinfoil_proxy, None);
@@ -710,16 +723,23 @@ mod test {
         let home_key = start.credentials.home_key(&home);
         assert_eq!(home_key.public_key(), derived.public_key());
         let computer = SocketAddr::from(([10, 231, 2, 2], TOOL_SERVER_PORT));
+        let computer = Some(computer);
         assert_eq!(start.place, Place::Cloud { computer });
+        assert!(start.place.has_computer());
 
-        assert!(cloud(dir.path(), "not an address", 3300).is_err());
+        assert!(cloud(dir.path(), Some("not an address"), 3300).is_err());
         let missing = dir.path().join("missing");
-        assert!(cloud(&missing, "10.0.0.1", 3300).is_err());
+        assert!(cloud(&missing, Some("10.0.0.1"), 3300).is_err());
 
         // Elsewhere than the default port.
-        let start = cloud(dir.path(), "127.0.0.1", 3302).unwrap();
-        let computer = SocketAddr::from(([127, 0, 0, 1], 3302));
+        let start = cloud(dir.path(), Some("127.0.0.1"), 3302).unwrap();
+        let computer = Some(SocketAddr::from(([127, 0, 0, 1], 3302)));
         assert_eq!(start.place, Place::Cloud { computer });
+
+        // Without a computer.
+        let start = cloud(dir.path(), None, 3300).unwrap();
+        assert_eq!(start.place, Place::Cloud { computer: None });
+        assert!(!start.place.has_computer());
 
         // A config that names none.
         let unnamed = HomeConfig {
@@ -729,7 +749,7 @@ mod test {
         let unnamed_json = serde_json::to_string(&unnamed).unwrap();
         fs::remove_file(dir.path().join("config")).unwrap();
         write(dir.path(), "config", &unnamed_json, 0o400);
-        let start = cloud(dir.path(), "10.231.2.2", 3300).unwrap();
+        let start = cloud(dir.path(), Some("10.231.2.2"), 3300).unwrap();
         assert_eq!(start.config, unnamed);
         assert_eq!(start.provider_url, PROXY);
     }

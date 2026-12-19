@@ -4578,6 +4578,7 @@ pub(crate) mod test {
             watches_files: false,
             has_trash: false,
             sets_secret_uses: false,
+            no_computer: false,
             enclaves: None,
         };
         log.delta(id(3), DeltaField::Text, "Cut");

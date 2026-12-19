@@ -379,6 +379,12 @@ pub enum ToClient {
         // it.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         sets_secret_uses: bool,
+        /// The home started without its computer, as on a plan with none:
+        /// `computer` stays `absent`, and it takes no file, Trash or desktop
+        /// message. Absent when false.
+        // compat: Absent from a home older than the field.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        no_computer: bool,
         /// What the home's checkers last verified of the enclaves it calls.
         /// `None` if it isn't [`Enclaves`], so that the status still reads.
         // compat: Absent from a home older than the field.
@@ -2332,6 +2338,7 @@ mod test {
             watches_files: true,
             has_trash: true,
             sets_secret_uses: true,
+            no_computer: false,
             enclaves: Some(Enclaves {
                 models: EnclaveCheck::Checking,
                 search: Some(EnclaveCheck::Failed),
@@ -3076,6 +3083,7 @@ mod test {
                     watches_files: false,
                     has_trash: false,
                     sets_secret_uses: false,
+                    no_computer: false,
                     enclaves: None,
                 }),
                 ClientEvent::Message(ToClient::Delta {
@@ -3145,6 +3153,7 @@ mod test {
             watches_files: false,
             has_trash: false,
             sets_secret_uses: false,
+            no_computer: false,
             enclaves: None,
         };
         assert_eq!(serde_json::from_value::<ToClient>(older).unwrap(), status);
@@ -3779,6 +3788,7 @@ mod test {
                     watches_files: false,
                     has_trash: false,
                     sets_secret_uses: false,
+                    no_computer: false,
                     enclaves: None,
                 },
                 json!({
@@ -3805,6 +3815,7 @@ mod test {
                     watches_files: false,
                     has_trash: false,
                     sets_secret_uses: false,
+                    no_computer: false,
                     enclaves: None,
                 },
                 json!({

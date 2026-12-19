@@ -289,7 +289,7 @@ mod test {
 
     use super::*;
     use crate::{
-        hub::{ClientId, Outbound},
+        hub::{ClientId, HubKind, Outbound},
         vault::VaultKind,
     };
 
@@ -444,7 +444,7 @@ mod test {
             ComputerState::Ready,
             checkers.enclaves(),
             None,
-            false,
+            HubKind::Machine,
         ));
         let (tx, mut rx) = mpsc::channel(Hub::CLIENT_QUEUE);
         hub.connect(tx);
@@ -506,7 +506,7 @@ mod test {
             ComputerState::Ready,
             checkers.enclaves(),
             None,
-            false,
+            HubKind::Machine,
         ));
         let (tx, mut rx) = mpsc::channel(Hub::CLIENT_QUEUE);
         hub.connect(tx);
@@ -561,7 +561,7 @@ mod test {
         assert!(matches!(checkers.models, Checker::Direct));
 
         let cloud = Place::Cloud {
-            computer: "127.0.0.1:9".parse().unwrap(),
+            computer: Some("127.0.0.1:9".parse().unwrap()),
         };
         let at = |checker: Option<Checker>| match checker {
             Some(Checker::Host(address)) => Some(address.to_string()),

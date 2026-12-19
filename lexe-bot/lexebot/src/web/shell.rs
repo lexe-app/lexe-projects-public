@@ -102,6 +102,10 @@ impl Tool for GuardedShell {
         self.shell.gate(mode, input)
     }
 
+    fn needs_computer(&self) -> bool {
+        self.shell.needs_computer()
+    }
+
     fn gate_reason(&self, mode: Mode, input: &Value) -> Option<GateReason> {
         self.shell.gate_reason(mode, input)
     }

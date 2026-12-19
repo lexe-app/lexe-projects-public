@@ -487,6 +487,10 @@ impl Tool for SaveFile {
         helpers::changes(mode)
     }
 
+    fn needs_computer(&self) -> bool {
+        true
+    }
+
     async fn ready(&self) {
         self.0.source.ready().await
     }
@@ -692,6 +696,10 @@ impl Tool for UploadFile {
     /// approval is bound to the file's size and SHA-256.
     fn gate(&self, mode: Mode, _: &Value) -> Option<Gate> {
         helpers::changes(mode)
+    }
+
+    fn needs_computer(&self) -> bool {
+        true
     }
 
     async fn ready(&self) {

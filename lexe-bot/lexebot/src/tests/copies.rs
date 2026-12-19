@@ -127,7 +127,7 @@ async fn routines_keep_what_a_later_device_wrote() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 
-    let tools = schedule::tools(running.home.log.clone(), home);
+    let tools = schedule::tools(running.home.log.clone(), home, false);
     let delete = tools.iter().find(|t| t.name() == "delete_routine");
     let mut sink = RecordingSink::default();
     let item = NodeId::from_rng(&mut SysRng::new());

@@ -51,6 +51,9 @@ const READY_WAIT: Duration = if cfg!(test) {
     Duration::from_secs(30)
 };
 
+/// Why a home without a computer refuses a file message.
+pub(crate) const NO_FILES: &str = "Cloud has no computer, so it has no files.";
+
 /// What a request that panicked fails with, in place of the panic's
 /// message, which the panic hook logged.
 pub(crate) const PANICKED: &str =
@@ -884,9 +887,11 @@ impl Act {
 mod helpers {
     use super::*;
 
-    /// A machine home's shared folders; `None` on the cloud home.
+    /// A machine home's shared folders; `None` on the cloud home, which
+    /// fails without a computer.
     pub(super) fn shares(home: &Home) -> Result<Option<&Arc<Folders>>, String> {
         match (&home.place, &home.folders) {
+            (Place::Cloud { computer: None }, _) => Err(NO_FILES.to_owned()),
             (Place::Cloud { .. }, _) => Ok(None),
             (Place::Machine { .. }, Some(folders)) => Ok(Some(folders)),
             // A test's machine home, whose agent reaches all but the
@@ -961,8 +966,12 @@ mod helpers {
         format!("{shown} is not in a folder this computer shares.")
     }
 
-    /// Waits for the computer to be ready, for up to [`READY_WAIT`].
+    /// Waits for the computer to be ready, for up to [`READY_WAIT`]; or
+    /// fails at once without one.
     pub(super) async fn wait(home: &Home) -> Result<(), String> {
+        if !home.place.has_computer() {
+            return Err(NO_FILES.to_owned());
+        }
         let ready = tokio::time::timeout(READY_WAIT, home.computer.ready());
         let why = match ready.await {
             Ok(Ok(())) => return Ok(()),

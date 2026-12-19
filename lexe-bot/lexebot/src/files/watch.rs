@@ -86,7 +86,7 @@ pub(crate) fn watch(
     client: ClientId,
     mut files: Vec<WatchedFile>,
 ) {
-    if !matches!(home.place, Place::Cloud { .. }) {
+    if !matches!(home.place, Place::Cloud { computer: Some(_) }) {
         return;
     }
     files.truncate(MAX_WATCHED_FILES);

@@ -46,6 +46,7 @@ async fn a_chat_goes_from_the_wake_to_its_run() {
         watches_files: false,
         has_trash: false,
         sets_secret_uses: false,
+        no_computer: false,
         enclaves: None,
     };
     lexebot_greets(&platform, &client, home, vec![status]);

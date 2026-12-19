@@ -49,7 +49,7 @@ use crate::{
     connections::{self, ConnectionSource, Connections},
     files::{InFlight, Uploads, trash, watch::Watches},
     home::Home,
-    hub::Hub,
+    hub::{Hub, HubKind},
     in_use::InUse,
     lanes,
     local::{self, LocalReply},
@@ -625,7 +625,12 @@ impl Running {
                         .context("Failed to read the paired devices")?;
                 (Reader::Machine(replica), Some(Mutex::new(pairing)))
             }
-            Place::Cloud { .. } => (Reader::Cloud(Gate::Disk), None),
+            Place::Cloud { computer: Some(_) } =>
+                (Reader::Cloud(Gate::Disk), None),
+            // Without a computer, the home keeps no mark of its own, so its
+            // devices' marks let it write.
+            Place::Cloud { computer: None } =>
+                (Reader::Cloud(Gate::Devices), None),
         };
         // A machine home's socket, bound before it signs in, so that it says
         // why while the home waits to start.
@@ -829,7 +834,8 @@ impl Running {
         // Only a cloud home's computer has a browser for the agent, and only
         // a cloud home keeps the user's secrets.
         let cloud = matches!(place, Place::Cloud { .. });
-        let browser = cloud.then(Browser::from_env);
+        let browser = matches!(place, Place::Cloud { computer: Some(_) })
+            .then(Browser::from_env);
         let kept = connections.clone() as Arc<dyn SecretSource>;
         let browsing = browser
             .as_ref()
@@ -846,10 +852,10 @@ impl Running {
         let keeper = Keeper::new(log.clone(), backend.clone());
         let tools = connections::tools::tools(source)
             .into_iter()
-            .chain(schedule::tools(log.clone(), id))
+            .chain(schedule::tools(log.clone(), id, !place.has_computer()))
             .chain(agent_memory::tools(log.clone(), id))
             .chain(about::tools(log.clone(), id))
-            .chain(web::tools(search, cloud, shell))
+            .chain(web::tools(search, browser.is_some(), shell))
             .chain([pictures::tool(keeper.clone())])
             .chain(cards::tools(keeper))
             .chain(browsing.unwrap_or_default())
@@ -875,15 +881,19 @@ impl Running {
             ),
             Site::Cloud(_) => (None, None, None),
         };
-        let marks = credentials.cloud_secret().map(|secret| {
-            Marks::new(MarkKey::derive(secret, &id), computer.clone())
-        });
-        let hub = Hub::new(
-            helpers::computer_shown(&log, &*computer),
-            checkers.enclaves(),
-            sandbox,
-            matches!(place, Place::Cloud { .. }),
-        );
+        // A cloud home keeps its mark on its computer, if it has one.
+        let marks = credentials
+            .cloud_secret()
+            .filter(|_| place.has_computer())
+            .map(|secret| {
+                Marks::new(MarkKey::derive(secret, &id), computer.clone())
+            });
+        let shown = match place.has_computer() {
+            true => helpers::computer_shown(&log, &*computer),
+            false => ComputerState::Absent,
+        };
+        let hub =
+            Hub::new(shown, checkers.enclaves(), sandbox, HubKind::of(&place));
         let home = Arc::new(Home {
             psk: session_psk,
             config,
@@ -921,9 +931,16 @@ impl Running {
             tasks.spawn(home.log.clone().follow()),
             tasks.spawn(home.log.clone().write()),
             tasks.spawn(home.log.clone().take_husks()),
-            tasks.spawn(helpers::check_mark(home.clone(), began)),
-            tasks.spawn(uploads::remove_erased(home.clone())),
         ];
+        // A home without a computer has no mark, uploads or computer to
+        // tend, and its devices' marks end its check.
+        if home.place.has_computer() {
+            serving.push(tasks.spawn(helpers::check_mark(home.clone(), began)));
+            serving.push(tasks.spawn(uploads::remove_erased(home.clone())));
+            serving.push(tasks.spawn(helpers::watch_computer(home.clone())));
+        } else {
+            serving.push(tasks.spawn(helpers::time_vouched(home.clone())));
+        }
         // Only a cloud home has a browser, whose tabs a deleted chat leaves.
         if home.browser.is_some() {
             serving.push(tasks.spawn(browser::forget_deleted(home.clone())));
@@ -936,15 +953,15 @@ impl Running {
         }));
         serving.extend(watching);
         serving.push(tasks.spawn(relay::run(home.clone())));
-        serving.push(tasks.spawn(helpers::watch_computer(home.clone())));
         serving.push(tasks.spawn(helpers::watch_log(home.clone())));
         serving.push(tasks.spawn(helpers::watch_halt(home.clone())));
         serving.push(tasks.spawn(helpers::watch_requests(home.clone())));
         serving.push(tasks.spawn(helpers::report_busy(home.clone())));
         serving.push(tasks.spawn(helpers::watch_connections(home.clone())));
         // A machine home's disk is its user's own, as is its log, which
-        // says how its start went, and only a cloud home has a Trash.
-        if matches!(home.place, Place::Cloud { .. }) {
+        // says how its start went, and only a cloud home's computer has a
+        // Trash.
+        if matches!(home.place, Place::Cloud { computer: Some(_) }) {
             serving.push(tasks.spawn(helpers::measure_disk(home.clone())));
             serving.push(tasks.spawn(trash::sweep(home.clone())));
         }
@@ -1674,6 +1691,14 @@ mod helpers {
             .set_computer(computer_shown(&home.log, &*home.computer));
     }
 
+    /// Times the check of a start without a computer, which ends once a
+    /// device's mark lets the home write. The home keeps no mark to find.
+    pub(super) async fn time_vouched(home: Arc<Home>) {
+        if home.log.checked().await.is_ok() {
+            home.clock.reached(Step::Checked { mark_found: false });
+        }
+    }
+
     /// Measures a cloud computer's disk once the computer first answers,
     /// then as runs end, at most once per [`Running::DISK_EVERY`]. Each
     /// measure is a call of its own, which no tool call waits behind.
@@ -1880,7 +1905,7 @@ mod test {
             vault: VaultKind::Files,
         };
         let cloud = Place::Cloud {
-            computer: SocketAddr::from(([127, 0, 0, 1], 3300)),
+            computer: Some(SocketAddr::from(([127, 0, 0, 1], 3300))),
         };
         let places = [
             (

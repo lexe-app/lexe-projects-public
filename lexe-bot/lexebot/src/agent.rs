@@ -18,7 +18,7 @@ use lexe_bot_agent::{
     agent::{AgentHarness, ModelConfig, Models},
     computer::{
         Computer, ComputerError, Connection, DirEntry, Disk, Exec, ExecEvent,
-        ExecStream, FileRead, FileStat,
+        ExecStream, FileRead, FileStat, NoComputer,
         local::{Access, Bounds, LocalComputer, reach},
         remote::RemoteComputer,
         server,
@@ -103,8 +103,9 @@ pub type Watch = BoxFuture<'static, ()>;
 pub enum Site {
     /// This machine, within its walls.
     Machine(Walls),
-    /// A tenant's container, through the tool server at this address.
-    Cloud(SocketAddr),
+    /// A tenant's container, through the tool server at this address;
+    /// `None` on a home started without one.
+    Cloud(Option<SocketAddr>),
 }
 
 impl Site {
@@ -140,13 +141,27 @@ impl Site {
         )
     }
 
+    /// Whether the agent has a computer here.
+    pub fn has_computer(&self) -> bool {
+        !matches!(self, Self::Cloud(None))
+    }
+
+    /// `harness` as the agent runs here: without a computer, it leaves out
+    /// the tools that work on one, and tells the model it has none.
+    pub fn harness(&self, harness: AgentHarness) -> Arc<dyn Agent> {
+        Arc::new(match self.has_computer() {
+            true => harness,
+            false => harness.without_computer(),
+        })
+    }
+
     /// What a new chat on a home at this site starts from: `harness`'s
     /// prompt, with a `skills` section, then a `computer` section on a
-    /// cloud home.
+    /// cloud home with its computer.
     pub fn prompt(&self, harness: &dyn Agent) -> Prompt {
         let mut prompt = harness.prompt();
         AgentHarness::add_section(&mut prompt, "skills", &skills::section());
-        if let Self::Cloud(_) = self {
+        if let Self::Cloud(Some(_)) = self {
             let computer =
                 [Self::NOT_THEIRS, Self::SLEEP, &Self::trash()].join("\n\n");
             AgentHarness::add_section(&mut prompt, "computer", &computer);
@@ -221,15 +236,16 @@ impl Wiring for RealWiring {
             Site::Machine(walls) => machine_tools(&self.home, walls, tools),
             Site::Cloud(_) => tools.collect(),
         };
-        Arc::new(AgentHarness::new(tap, tools, models))
+        site.harness(AgentHarness::new(tap, tools, models))
     }
 
     fn computer(&self, site: &Site) -> (Arc<dyn Computer>, Option<Watch>) {
         match site {
-            Site::Cloud(computer) => {
+            Site::Cloud(Some(computer)) => {
                 let (computer, watch) = helpers::remote(*computer);
                 (computer, Some(watch))
             }
+            Site::Cloud(None) => (Arc::new(NoComputer), None),
             Site::Machine(walls) => {
                 let fence = walls.fence();
                 let local = LocalComputer::fenced(self.home.clone(), fence);
@@ -455,6 +471,10 @@ impl Tool for AlwaysAsk {
         self.0.gate(mode, input).or(Some(Gate::Approval))
     }
 
+    fn needs_computer(&self) -> bool {
+        self.0.needs_computer()
+    }
+
     fn gate_reason(&self, mode: Mode, input: &Value) -> Option<GateReason> {
         match self.0.gate(mode, input) {
             Some(_) => self.0.gate_reason(mode, input),
@@ -585,6 +605,10 @@ impl Tool for GuardedSearch {
 
     fn gate(&self, mode: Mode, input: &Value) -> Option<Gate> {
         self.search.gate(mode, input)
+    }
+
+    fn needs_computer(&self) -> bool {
+        self.search.needs_computer()
     }
 
     fn gate_reason(&self, mode: Mode, input: &Value) -> Option<GateReason> {

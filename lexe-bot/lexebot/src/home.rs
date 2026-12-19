@@ -58,7 +58,8 @@ pub struct Home {
     pub hub: Hub,
     pub harness: Arc<dyn Agent>,
     pub computer: Arc<dyn Computer>,
-    /// A cloud home's browser for the agent; `None` on a machine.
+    /// A cloud home's browser for the agent; `None` on a machine, and on a
+    /// cloud home without a computer.
     pub browser: Option<Browser>,
     /// A cloud home's mark on its computer; `None` on a machine.
     pub marks: Option<Marks>,

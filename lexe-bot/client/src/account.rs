@@ -1250,6 +1250,7 @@ impl AccountState {
                 watches_files,
                 has_trash,
                 sets_secret_uses,
+                no_computer: _,
                 // The session keeps a cloud home's, for Settings.
                 enclaves: _,
             } => {

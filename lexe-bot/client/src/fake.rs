@@ -6844,6 +6844,7 @@ impl FakeHome {
             watches_files: self.kind == HomeKind::Cloud,
             has_trash: self.kind == HomeKind::Cloud,
             sets_secret_uses: self.kind == HomeKind::Cloud,
+            no_computer: false,
             enclaves: None,
         }
     }

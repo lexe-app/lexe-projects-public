@@ -578,6 +578,7 @@ impl FakeLexebot {
             watches_files: false,
             has_trash: false,
             sets_secret_uses: false,
+            no_computer: false,
             enclaves: None,
         }]
     }

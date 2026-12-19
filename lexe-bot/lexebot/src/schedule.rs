@@ -258,9 +258,19 @@ impl Alarm {
 
 // --- Tools --- //
 
-/// The routine tools: create, list and delete the home's routines.
-pub fn tools(log: Arc<HomeLog>, home: HomeId) -> Vec<Arc<dyn Tool>> {
-    let routines = Arc::new(Routines { log, home });
+/// The routine tools: create, list and delete the home's routines, which
+/// run only while the user has lexe.bot open if `attended`, as on a home
+/// without a computer.
+pub fn tools(
+    log: Arc<HomeLog>,
+    home: HomeId,
+    attended: bool,
+) -> Vec<Arc<dyn Tool>> {
+    let routines = Arc::new(Routines {
+        log,
+        home,
+        attended,
+    });
     vec![
         Arc::new(CreateRoutine(routines.clone())),
         Arc::new(ListRoutines(routines.clone())),
@@ -272,11 +282,27 @@ pub fn tools(log: Arc<HomeLog>, home: HomeId) -> Vec<Arc<dyn Tool>> {
 struct Routines {
     log: Arc<HomeLog>,
     home: HomeId,
+    /// Routines run only while the user has lexe.bot open.
+    attended: bool,
 }
 
 struct CreateRoutine(Arc<Routines>);
 struct ListRoutines(Arc<Routines>);
 struct DeleteRoutine(Arc<Routines>);
+
+impl CreateRoutine {
+    /// Its description where routines run whether or not anyone is here.
+    const UNATTENDED: &str = "Schedule a prompt to run later, once or \
+    repeatedly, even when nobody is here. Give either `cron` or `at`, in \
+    `tz`, which is the user's time zone if left out. Each run posts the \
+    prompt to `chat`, or to a new chat if none is given.";
+    /// Its description where routines run only while lexe.bot is open.
+    const ATTENDED: &str = "Schedule a prompt to run later, once or \
+    repeatedly, while the user has lexe.bot open; a run that comes due while \
+    it is closed runs when they next open it. Give either `cron` or `at`, in \
+    `tz`, which is the user's time zone if left out. Each run posts the \
+    prompt to `chat`, or to a new chat if none is given.";
+}
 
 #[derive(Deserialize)]
 struct CreateInput {
@@ -383,10 +409,10 @@ impl Tool for CreateRoutine {
     }
 
     fn description(&self) -> &str {
-        "Schedule a prompt to run later, once or repeatedly, even when nobody \
-         is here. Give either `cron` or `at`, in `tz`, which is the user's \
-         time zone if left out. Each run posts the prompt to `chat`, or to a \
-         new chat if none is given."
+        match self.0.attended {
+            true => Self::ATTENDED,
+            false => Self::UNATTENDED,
+        }
     }
 
     fn schema(&self) -> Value {

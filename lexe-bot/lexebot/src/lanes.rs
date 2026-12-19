@@ -875,11 +875,15 @@ impl ChatSink {
         if matches!(payload, Payload::ToolResult { .. }) {
             return Some(RunState::Thinking);
         }
-        helpers::runs_a_tool(payload).then(|| {
-            match self.home.computer.state() {
-                ComputerState::Ready => RunState::Tool,
-                _ => RunState::Waking,
-            }
+        if !helpers::runs_a_tool(payload) {
+            return None;
+        }
+        // Without a computer, a tool runs as on one that is ready.
+        let ready = !self.home.place.has_computer()
+            || self.home.computer.state() == ComputerState::Ready;
+        Some(match ready {
+            true => RunState::Tool,
+            false => RunState::Waking,
         })
     }
 }

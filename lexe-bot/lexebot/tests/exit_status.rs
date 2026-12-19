@@ -34,7 +34,9 @@ fn run_with_no_home_exits_cleanly() {
 }
 
 /// A tenant service without `LEXE_BOT_PROVIDER_URL`, which its host's image
-/// sets, doesn't start, though its config names a provider.
+/// sets, doesn't start, though its config names a provider. So it is too
+/// without `LEXE_CLOUD_TENANT_ADDR`, or with it empty, as when its host
+/// gives it no container.
 #[test]
 fn a_tenant_service_needs_its_provider() {
     let temp = tempfile::tempdir_in("/tmp").unwrap();
@@ -44,15 +46,18 @@ fn a_tenant_service_needs_its_provider() {
     let config = config(Some("http://127.0.0.1:8080/v1"));
     fs::write(credentials.join("config"), config).unwrap();
 
-    let ran = command(temp.path(), &temp.path().join("state"), "run")
-        .env("CREDENTIALS_DIRECTORY", &credentials)
-        .env("LEXE_CLOUD_TENANT_ADDR", "127.0.0.1")
-        .output()
-        .unwrap();
-    let stderr = String::from_utf8_lossy(&ran.stderr);
-    assert_eq!(ran.status.code(), Some(1), "{stderr}");
-    let said = "A tenant service needs LEXE_BOT_PROVIDER_URL";
-    assert!(stderr.contains(said), "{stderr}");
+    for addr in [Some("127.0.0.1"), Some(""), None] {
+        let mut run = command(temp.path(), &temp.path().join("state"), "run");
+        run.env("CREDENTIALS_DIRECTORY", &credentials);
+        if let Some(addr) = addr {
+            run.env("LEXE_CLOUD_TENANT_ADDR", addr);
+        }
+        let ran = run.output().unwrap();
+        let stderr = String::from_utf8_lossy(&ran.stderr);
+        assert_eq!(ran.status.code(), Some(1), "{addr:?}: {stderr}");
+        let said = "A tenant service needs LEXE_BOT_PROVIDER_URL";
+        assert!(stderr.contains(said), "{addr:?}: {stderr}");
+    }
 }
 
 /// A machine home doesn't read `LEXE_BOT_PROVIDER_URL`: without a provider in
@@ -148,6 +153,7 @@ fn command(home: &Path, state_dir: &Path, command: &str) -> Command {
         .env("HOME", home)
         .env_remove("XDG_CONFIG_HOME")
         .env_remove("CREDENTIALS_DIRECTORY")
+        .env_remove("LEXE_CLOUD_TENANT_ADDR")
         .env_remove("LEXE_BOT_PROVIDER_URL");
     lexebot
 }

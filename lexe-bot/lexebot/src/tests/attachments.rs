@@ -204,6 +204,34 @@ async fn an_unplaced_attachment_ends_its_turn() {
     running.stop().await;
 }
 
+/// A home without a computer refuses a message's attachment with words
+/// that say what would open it, and the model isn't called on it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_attachment_without_a_computer_is_refused_with_words() {
+    let mut world = World::without_computer().await;
+    let (running, _) = world.start(vec![vec![say("Never")]]).await;
+    chat_only::vouch(&running, None);
+    let notes = helpers::attach(&world, "notes.txt", b"notes");
+    let chat = chat_id();
+    let new = world.request(
+        None,
+        Request::NewChat {
+            chat,
+            text: "Read this".to_owned(),
+            attachments: vec![notes],
+            model: None,
+            tz: None,
+        },
+    );
+    world.answered(new).await;
+    let why = "Couldn't open notes.txt: without a computer, lexe.bot can't \
+               open attachments. Send your message without it, or add \
+               credit or start the plan to give your agent a computer.";
+    assert_eq!(helpers::failure(&world, new).as_deref(), Some(why));
+    world.path_is(chat, &["user: Read this"]).await;
+    running.stop().await;
+}
+
 /// A message sent while a turn runs whose attachment can't be put on the
 /// computer stays on the path, and the turn ends after it with why.
 #[tokio::test(flavor = "multi_thread")]

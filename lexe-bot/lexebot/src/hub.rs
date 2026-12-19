@@ -32,7 +32,7 @@ use lexe_bot_core::{
 };
 use tokio::sync::{Notify, mpsc, watch};
 
-use crate::{backend::Backend, proxy::Serves};
+use crate::{backend::Backend, proxy::Serves, start::Place};
 
 /// A connected client, on the relay or the local socket.
 pub type ClientId = u64;
@@ -60,6 +60,30 @@ pub struct Hub {
     connects: watch::Sender<()>,
 }
 
+/// The kind of home a hub serves, by which its status says what the home
+/// takes.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum HubKind {
+    /// A machine home, which serves the files of its shared folders and
+    /// keeps no secrets.
+    Machine,
+    /// A cloud home with its computer, which alone watches its files for
+    /// its clients and keeps a Trash.
+    Cloud,
+    /// A cloud home started without a computer, which serves no files.
+    ChatOnly,
+}
+
+impl HubKind {
+    pub fn of(place: &Place) -> Self {
+        match place {
+            Place::Machine { .. } => Self::Machine,
+            Place::Cloud { computer: Some(_) } => Self::Cloud,
+            Place::Cloud { computer: None } => Self::ChatOnly,
+        }
+    }
+}
+
 struct HubState {
     clients: BTreeMap<ClientId, Client>,
     /// Each running chat's run.
@@ -70,9 +94,7 @@ struct HubState {
     /// The computer's disk, as last measured.
     disk: Option<DiskUse>,
     sandbox: Option<SandboxState>,
-    /// The home is a cloud home, which alone watches files for its clients,
-    /// keeps a Trash and keeps secrets.
-    cloud: bool,
+    kind: HubKind,
     /// What the home's checkers last verified.
     enclaves: Enclaves,
     /// Why the log is unavailable now, which every run's error says.
@@ -141,7 +163,7 @@ impl Hub {
         computer: ComputerState,
         enclaves: Enclaves,
         sandbox: Option<SandboxState>,
-        cloud: bool,
+        kind: HubKind,
     ) -> Self {
         let state = HubState {
             clients: BTreeMap::new(),
@@ -150,7 +172,7 @@ impl Hub {
             computer,
             disk: None,
             sandbox,
-            cloud,
+            kind,
             enclaves,
             log: None,
             halted: None,
@@ -498,10 +520,11 @@ impl HubState {
             update: self.update.clone(),
             halted: self.halted.clone(),
             disk: self.disk,
-            changes_files: true,
-            watches_files: self.cloud,
-            has_trash: self.cloud,
-            sets_secret_uses: self.cloud,
+            changes_files: self.kind != HubKind::ChatOnly,
+            watches_files: self.kind == HubKind::Cloud,
+            has_trash: self.kind == HubKind::Cloud,
+            sets_secret_uses: self.kind != HubKind::Machine,
+            no_computer: self.kind == HubKind::ChatOnly,
             enclaves: Some(self.enclaves.clone()),
         }
     }
@@ -599,7 +622,8 @@ mod test {
     #[test]
     fn a_late_watcher_catches_up() {
         let sandbox = Some(SandboxState::InForce);
-        let hub = Hub::new(ComputerState::Ready, DIRECT, sandbox, false);
+        let hub =
+            Hub::new(ComputerState::Ready, DIRECT, sandbox, HubKind::Machine);
         let chat = ChatId::from_array([1; 16]);
         let item = NodeId::from_array([2; 16]);
         hub.set_run(chat, RunState::Thinking, None);
@@ -638,6 +662,7 @@ mod test {
             watches_files: false,
             has_trash: false,
             sets_secret_uses: false,
+            no_computer: false,
             enclaves: Some(DIRECT),
         };
         let connections = ToClient::Connections {
@@ -661,7 +686,8 @@ mod test {
     /// so far.
     #[test]
     fn a_late_watcher_learns_a_calls_name() {
-        let hub = Hub::new(ComputerState::Ready, DIRECT, None, false);
+        let hub =
+            Hub::new(ComputerState::Ready, DIRECT, None, HubKind::Machine);
         let chat = ChatId::from_array([1; 16]);
         let item = NodeId::from_array([2; 16]);
         hub.set_run(chat, RunState::Thinking, None);
@@ -694,7 +720,8 @@ mod test {
     #[test]
     fn a_disk_measure_says_only_what_matters() {
         const GIB: u64 = 1 << 30;
-        let hub = Hub::new(ComputerState::Ready, DIRECT, None, false);
+        let hub =
+            Hub::new(ComputerState::Ready, DIRECT, None, HubKind::Machine);
         let (tx, mut rx) = mpsc::channel(Hub::CLIENT_QUEUE);
         hub.connect(tx);
         recv_all(&mut rx);
@@ -730,7 +757,8 @@ mod test {
     /// looked.
     #[test]
     fn a_connect_is_kept_until_seen() {
-        let hub = Hub::new(ComputerState::Ready, DIRECT, None, false);
+        let hub =
+            Hub::new(ComputerState::Ready, DIRECT, None, HubKind::Machine);
         let connects = hub.connects();
         assert!(!connects.has_changed().unwrap());
         let (tx, _rx) = mpsc::channel(Hub::CLIENT_QUEUE);
@@ -741,7 +769,8 @@ mod test {
     /// A late watcher gets the tail of a long item, marked as cut.
     #[test]
     fn a_long_item_is_cut() {
-        let hub = Hub::new(ComputerState::Ready, DIRECT, None, false);
+        let hub =
+            Hub::new(ComputerState::Ready, DIRECT, None, HubKind::Machine);
         let chat = ChatId::from_array([1; 16]);
         let item = NodeId::from_array([2; 16]);
         hub.set_run(chat, RunState::Thinking, None);
@@ -768,7 +797,8 @@ mod test {
     /// no turn will finish, so a late watcher isn't sent it.
     #[test]
     fn a_run_waiting_for_approval_drops_what_was_left_open() {
-        let hub = Hub::new(ComputerState::Ready, DIRECT, None, false);
+        let hub =
+            Hub::new(ComputerState::Ready, DIRECT, None, HubKind::Machine);
         let chat = ChatId::from_array([1; 16]);
         let item = NodeId::from_array([2; 16]);
         hub.set_run(chat, RunState::Thinking, None);
@@ -793,7 +823,8 @@ mod test {
     /// item's text whole.
     #[test]
     fn a_client_that_falls_behind_gets_the_text_whole() {
-        let hub = Hub::new(ComputerState::Ready, DIRECT, None, false);
+        let hub =
+            Hub::new(ComputerState::Ready, DIRECT, None, HubKind::Machine);
         let chat = ChatId::from_array([1; 16]);
         let item = NodeId::from_array([2; 16]);
         hub.set_run(chat, RunState::Thinking, None);

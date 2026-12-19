@@ -7,6 +7,7 @@ mod attach;
 mod attachments;
 mod blips;
 mod catch_up;
+mod chat_only;
 mod chats;
 mod connections;
 mod copies;
@@ -57,7 +58,7 @@ use std::{
 };
 
 use lexe_bot_agent::{
-    computer::{Computer, Exec, ExitStatus},
+    computer::{Computer, Exec, ExitStatus, NoComputer},
     harness::{Harness, HarnessError, Turn, TurnControl, TurnEnd, TurnSink},
     provider::Request as ProviderRequest,
     test_utils::{
@@ -102,6 +103,9 @@ struct World {
     home: HomeId,
     kind: HomeKind,
     computer: Arc<MemoryComputer>,
+    /// Whether the home starts with the world's computer, or with none as
+    /// on lexe.bot's free plan.
+    has_computer: bool,
     /// A machine home's state directory, or a cloud home's credentials.
     dir: TempDir,
     /// How long [`Self::until`] waits.
@@ -111,6 +115,14 @@ struct World {
 impl World {
     async fn new(kind: HomeKind) -> Self {
         Self::of_epoch(kind, 0).await
+    }
+
+    /// A cloud home's world, whose home starts without a computer.
+    async fn without_computer() -> Self {
+        Self {
+            has_computer: false,
+            ..Self::new(HomeKind::Cloud).await
+        }
     }
 
     /// A world whose log is of `epoch`, as a reset leaves it.
@@ -142,6 +154,7 @@ impl World {
             home,
             kind,
             computer,
+            has_computer: true,
             dir,
             patience: PATIENCE,
         }
@@ -154,8 +167,8 @@ impl World {
             _ => {
                 let provider_url = self.account.provider_url.clone();
                 let (dir, port) = (self.dir.path(), TOOL_SERVER_PORT);
-                Start::cloud(dir, "127.0.0.1", port, provider_url, None)
-                    .unwrap()
+                let addr = self.has_computer.then_some("127.0.0.1");
+                Start::cloud(dir, addr, port, provider_url, None).unwrap()
             }
         }
     }
@@ -200,7 +213,7 @@ impl World {
     async fn start_agent(&self, endpoint: &ScriptedEndpoint) -> Running {
         let wiring = EndpointWiring {
             url: endpoint.url().to_owned(),
-            computer: self.computer.clone(),
+            computer: self.computer(),
         };
         Running::start(self.start_config().await, &wiring)
             .await
@@ -223,7 +236,7 @@ impl World {
         endpoint.set_aside(test_utils::is_title);
         self.account.provider_url = endpoint.url().to_owned();
         let wiring = TapWiring {
-            computer: self.computer.clone(),
+            computer: self.computer(),
             sites,
         };
         Running::start(self.start_config().await, &wiring)
@@ -231,11 +244,19 @@ impl World {
             .unwrap()
     }
 
+    /// The computer the home is given: the world's, unless it has none.
+    fn computer(&self) -> Arc<dyn Computer> {
+        match self.has_computer {
+            true => self.computer.clone(),
+            false => Arc::new(NoComputer),
+        }
+    }
+
     /// Gives the home `harness`, and the world's computer.
     fn wiring(&self, harness: Arc<dyn Agent>) -> TestWiring {
         TestWiring {
             harness,
-            computer: self.computer.clone(),
+            computer: self.computer(),
         }
     }
 
