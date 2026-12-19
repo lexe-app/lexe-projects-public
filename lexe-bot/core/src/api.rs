@@ -1337,6 +1337,8 @@ pub enum CreditKind {
     Models,
     /// A day's web searches.
     WebSearch,
+    /// Credit given by a trial of the free tier.
+    Trial,
     /// A kind this version doesn't know.
     #[serde(other)]
     Unknown,
@@ -2907,6 +2909,9 @@ pub struct BooksSummary {
     pub reversal_debit_micro: i64,
     #[serde(default)]
     pub reversal_bought_micro: i64,
+    /// Credit that trials of the free tier gave, in USD micro-dollars.
+    #[serde(default)]
+    pub trial_micro: i64,
     /// What the month's [`Books::reversals`] moved on our Stripe balance,
     /// in USD cents, negative as money went back, and Stripe's fees on
     /// them. Takings net of them are the gross less both. Stripe also keeps
@@ -5996,9 +6001,10 @@ mod test {
             json!({ "url": "https://billing.stripe.com/p/session/test" }),
         );
         let kinds = (PaymentPurpose::TopUp, CreditKind::TopUp);
+        let credits = (CreditKind::WebSearch, CreditKind::Trial);
         assert_eq!(
-            serde_json::to_value((kinds, CreditKind::WebSearch)).unwrap(),
-            json!([["top_up", "top_up"], "web_search"])
+            serde_json::to_value((kinds, credits)).unwrap(),
+            json!([["top_up", "top_up"], ["web_search", "trial"]])
         );
         let lapsed = Comeback {
             periods: 2,

@@ -4547,7 +4547,8 @@ mod helpers {
             CreditEntryKind::Compute => CreditKind::Compute,
             CreditEntryKind::Models => CreditKind::Models,
             CreditEntryKind::WebSearch => CreditKind::WebSearch,
-            CreditEntryKind::Unknown => CreditKind::Other,
+            CreditEntryKind::Trial | CreditEntryKind::Unknown =>
+                CreditKind::Other,
         };
         let day = matches!(
             kind,
@@ -5100,7 +5101,8 @@ mod test {
     }
 
     /// Each kind of entry shows as its own, a day's use of each kind as a
-    /// day's, and a kind this version doesn't know as another.
+    /// day's, and a trial's credit, which has no view of its own yet, and a
+    /// kind this version doesn't know as another.
     #[test]
     fn each_kind_shows_as_its_own() {
         let cases = [
@@ -5110,6 +5112,7 @@ mod test {
             (CreditEntryKind::Compute, CreditKind::Compute, true),
             (CreditEntryKind::Models, CreditKind::Models, true),
             (CreditEntryKind::WebSearch, CreditKind::WebSearch, true),
+            (CreditEntryKind::Trial, CreditKind::Other, false),
             (CreditEntryKind::Unknown, CreditKind::Other, false),
         ];
         for (kind, shown, day) in cases {
