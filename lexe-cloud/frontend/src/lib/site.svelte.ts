@@ -27,6 +27,26 @@ export async function loadSite(): Promise<void> {
   } catch {
     // Left unknown.
   }
+  if (site.deployEnv === "staging") showStagingIcons();
+}
+
+/**
+ * The logo kit's staging icons, in `public/`, for the production ones
+ * `index.html` names. One build serves every environment, so the server
+ * sends the same files everywhere and the app swaps them at run time.
+ */
+const STAGING_ICONS: Record<string, string> = {
+  "/favicon.ico": "/favicon-staging.ico",
+  "/favicon.svg": "/favicon-staging.svg",
+};
+
+/** Shows the staging icons in the browser's tab. */
+function showStagingIcons(): void {
+  const links = document.querySelectorAll<HTMLLinkElement>('link[rel="icon"]');
+  for (const link of links) {
+    const staging = STAGING_ICONS[link.getAttribute("href") ?? ""];
+    if (staging) link.href = staging;
+  }
 }
 
 /** What the banner says in each environment. */

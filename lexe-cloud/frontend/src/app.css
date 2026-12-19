@@ -156,6 +156,12 @@ code,
   height: 16px;
 }
 
+/* On staging, the lockup drawn with its tag, which hangs below its box. */
+svg.logo {
+  width: auto;
+  overflow: visible;
+}
+
 .nav-link {
   color: var(--lx-fg-secondary);
   font-weight: 500;

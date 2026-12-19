@@ -20,6 +20,9 @@ const banner = $derived(bannerText(site.deployEnv, router.path));
 
 /** The header's and footer's logo: the logo kit's lockup, from `public/`. */
 const LOCKUP = "/lockup.svg";
+
+/** The kit's tag under the header's lockup on staging, from `public/`. */
+const STAGING_TAG = "/staging-tag.svg";
 </script>
 
 <a class="skip-link" href="#main">Skip to content</a>
@@ -42,9 +45,35 @@ const LOCKUP = "/lockup.svg";
 
 <header class="site-header">
   <div class="wrap">
-    <Link href="/" class="home" aria-label="lexe.cloud home"
-      ><img class="logo" src={LOCKUP} alt="lexe.cloud" /></Link
-    >
+    <Link href="/" class="home" aria-label="lexe.cloud home">
+      {#if site.deployEnv === "staging"}
+        <!-- The lockup and its tag drawn as one, so they scale together, in
+             lockup.svg's units, which are staging-tag.svg's too. The tag
+             hangs below the lockup's box, from the l's foot (x 73), a bar's
+             height (8) under the baseline (y 33.25), as in the kit's
+             preview. -->
+        <svg
+          class="logo"
+          width="279.07"
+          height="36.5"
+          viewBox="0 0 279.07 36.5"
+          preserveAspectRatio="xMinYMid meet"
+          role="img"
+          aria-label="lexe.cloud staging"
+        >
+          <image href={LOCKUP} width="279.07" height="36.5" />
+          <image
+            href={STAGING_TAG}
+            x="73"
+            y="41.25"
+            width="92.31"
+            height="12.34"
+          />
+        </svg>
+      {:else}
+        <img class="logo" src={LOCKUP} alt="lexe.cloud" />
+      {/if}
+    </Link>
     <nav aria-label="Main">
       {#if session.account?.admin}
         <Link href="/admin" class="nav-link" aria-current={current("/admin")}
