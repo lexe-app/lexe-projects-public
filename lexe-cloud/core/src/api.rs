@@ -802,11 +802,22 @@ pub struct Sponsor {
 }
 
 /// `POST /api/v1/sponsor/desktops`: creates the desktop of the user who
-/// signed `grant`, and their account if they have none.
+/// signed `grant`, and their account if they have none. Repeated for a
+/// desktop the caller already sponsors, it returns that desktop unchanged,
+/// whatever `disk_gb` it names.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct SponsoredDesktopRequest {
     /// A [`SignedPayload::SponsorGrant`] that names the caller.
     pub grant: SignedRequest,
+    /// The size of its data disk in GB, from [`Self::MIN_DISK_GB`] to the
+    /// fleet's own size, which it takes if `None`. Its first wake makes
+    /// the disk, as does its first wake after the disk expires.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_gb: Option<u32>,
+}
+
+impl SponsoredDesktopRequest {
+    pub const MIN_DISK_GB: u32 = 8;
 }
 
 /// `POST /api/v1/sponsor/rotate` and
