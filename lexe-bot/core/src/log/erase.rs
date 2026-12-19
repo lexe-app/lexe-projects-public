@@ -14,9 +14,10 @@
 //! - H2. It names the sequence number it stands at.
 //! - H3. It stands for a `chat`, `node`, `request`, `ack` or `memory`.
 //! - H4. Emptying what it stands for changes nothing. This release checks a
-//!   husk of any list against the one it writes, list 2 ([`HUSK_VERSION`]). A
-//!   husk of list 1 or 2 must also hold nothing it doesn't know, as a record it
-//!   erases must; one of a later list may, as a later release's.
+//!   husk of any list against the one it writes, list 3 ([`HUSK_VERSION`]). A
+//!   husk of that list or an earlier one must also hold nothing it doesn't
+//!   know, as a record it erases must; one of a later list may, as a later
+//!   release's.
 //!
 //! It drops any other, as it drops a record with a bad signature. A husk
 //! that holds is read as the record it stands for: it counts for that
@@ -55,9 +56,10 @@ use crate::{
 };
 
 /// The list of content fields that [`Body::blanked`] empties, which a husk
-/// names as its `v`: list 2, which empties what list 1 does, and a tool
-/// call's `preview`.
-pub const HUSK_VERSION: u8 = 2;
+/// names as its `v`: list 3. List 2 empties what list 1 does and a tool
+/// call's `preview`, and list 3 the same: it began with a request's `trial`,
+/// which a husk keeps, as the reducer reads it.
+pub const HUSK_VERSION: u8 = 3;
 
 /// What a device owes to erase ([`Model::owed`]): records, by sequence
 /// number, and the files that only they refer to.
@@ -453,7 +455,7 @@ mod test {
 
     use super::*;
     use crate::{
-        ids::{ChatId, HomeId, ModelId, NodeId, WriterId},
+        ids::{ChatId, HomeId, ModelId, NodeId, RoutineId, WriterId},
         log::{Gate, GateReason, Memory, RecordRef, Usage},
     };
 
@@ -486,6 +488,7 @@ mod test {
             chat: None,
             request,
             run: None,
+            trial: None,
         }
     }
 
@@ -807,13 +810,13 @@ mod test {
                 },
             })
         };
-        // A husk of list 2, as this release writes.
+        // A husk of list 3, as this release writes.
         let record = memory("Likes tea");
         let mut emptied = memory("");
         let was = emptied["body"].take();
         emptied["body"] = json!({
             "kind": "purged",
-            "v": 2,
+            "v": 3,
             "seq": 7,
             "hash": "ab".repeat(32),
             "was": was,
@@ -864,8 +867,8 @@ mod test {
 
     /// A husk fetched for a number takes the place of the record held there
     /// only if it is that record's: emptied as this release's list empties
-    /// it, as an older device's of list 1 is too, or, of a later list, of
-    /// its kind.
+    /// it, as an older device's of list 1 or 2 is too, or, of a later list,
+    /// of its kind.
     #[test]
     fn a_husk_replaces_only_its_record() {
         let account = ed25519::KeyPair::from_seed(&[1; 32]);
@@ -900,9 +903,11 @@ mod test {
         };
         let later = HUSK_VERSION + 1;
 
-        // One of list 1, as an older device wrote it.
-        let older = sign(of_list(1, chat(2, "", Some("glm-5.3"))));
-        assert!(replaces(&pk, 7, &older, &held, held_hash));
+        // One of list 1 or 2, as an older device wrote it.
+        for v in [1, 2] {
+            let older = sign(of_list(v, chat(2, "", Some("glm-5.3"))));
+            assert!(replaces(&pk, 7, &older, &held, held_hash), "{v}");
+        }
 
         let other_key = ed25519::KeyPair::from_seed(&[2; 32]);
         let cases = [
@@ -1004,8 +1009,8 @@ mod test {
     }
 
     /// A husk of a call's node empties its preview, which list 1 doesn't
-    /// name: one of list 1 or of this release's list that keeps it doesn't
-    /// hold, nor take the node's place.
+    /// name: one of list 1, of list 2 or of this release's list that keeps
+    /// it doesn't hold, nor take the node's place.
     #[test]
     fn a_husk_of_a_call_empties_its_preview() {
         let account = ed25519::KeyPair::from_seed(&[1; 32]);
@@ -1038,7 +1043,7 @@ mod test {
         assert_eq!(**was, call("", None));
         assert!(replaces(&pk, 7, &sign(good.clone()), &held, held_hash));
 
-        for v in [1, HUSK_VERSION] {
+        for v in [1, 2, HUSK_VERSION] {
             let kept = sign(Record {
                 body: Body::Purged {
                     v,
@@ -1051,6 +1056,46 @@ mod test {
             assert_eq!(kept.husk_hash(&pk, 7), None, "{v}");
             assert!(!replaces(&pk, 7, &kept, &held, held_hash), "{v}");
         }
+    }
+
+    /// A husk of a try's request keeps the routine the try names, which
+    /// the reducer reads and isn't content: the husk, of list 3, holds, and
+    /// takes the request's place.
+    #[test]
+    fn a_husk_of_a_try_keeps_its_routine() {
+        let account = ed25519::KeyPair::from_seed(&[1; 32]);
+        let pk = *account.public_key();
+        let sign = |record: Record| SignedRecord::sign(&account, record);
+        let tried = |text: &str| Body::Request {
+            home: HomeId::from_array([3; 16]),
+            chat: None,
+            request: Request::NewChat {
+                chat: ChatId::from_array([2; 16]),
+                text: text.to_owned(),
+                attachments: vec![],
+                model: None,
+                tz: None,
+            },
+            run: None,
+            trial: Some(RoutineId::from_array([8; 16])),
+        };
+        let held = sign(Record {
+            v: Record::VERSION,
+            epoch: 0,
+            writer: WriterId::from_array([3; 16]),
+            n: 4,
+            at: 5,
+            body: tried("Summarize my mail"),
+        });
+        let held_hash = [0xab; 32];
+        let good = husk(&held, 7, held_hash).unwrap();
+        let Body::Purged { v, was, .. } = &good.body else {
+            panic!("Not a husk");
+        };
+        assert_eq!((*v, &**was), (3, &tried("")));
+        let good = sign(good);
+        assert_eq!(good.husk_hash(&pk, 7), Some(held_hash));
+        assert!(replaces(&pk, 7, &good, &held, held_hash));
     }
 
     #[test]

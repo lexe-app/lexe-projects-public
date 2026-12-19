@@ -2189,6 +2189,7 @@ impl Account {
             chat,
             request,
             run: None,
+            trial: None,
         };
         let record = state.write(now, body, &self.keys)?;
         // A new chat or fork opens the chat it creates.

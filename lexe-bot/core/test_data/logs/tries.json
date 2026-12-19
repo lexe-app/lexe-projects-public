@@ -1,0 +1,133 @@
+{
+  "epoch": 0,
+  "seq": 21,
+  "homes": [
+    {
+      "home": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "home_kind": "cloud",
+      "name": "Cloud",
+      "pk": "a69defda28d07e3f62272b1591ffd80483ff67e4f65006f958ba7e5483b2e8a5",
+      "retired": false
+    }
+  ],
+  "settings": null,
+  "deposits": [],
+  "prompts": [],
+  "chats": [],
+  "pending": [
+    {
+      "seq": 7,
+      "re": {
+        "writer": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+        "n": 2
+      },
+      "home": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "chat": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+      "request": {
+        "kind": "new_chat",
+        "chat": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "text": "Summarize my mail",
+        "attachments": [],
+        "model": null
+      },
+      "run": null,
+      "trial": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+      "auto": true,
+      "user_node": null
+    },
+    {
+      "seq": 10,
+      "re": {
+        "writer": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+        "n": 4
+      },
+      "home": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "chat": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2",
+      "request": {
+        "kind": "new_chat",
+        "chat": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2",
+        "text": "Pay my bills",
+        "attachments": [],
+        "model": null
+      },
+      "run": null,
+      "trial": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2",
+      "auto": false,
+      "user_node": null
+    },
+    {
+      "seq": 12,
+      "re": {
+        "writer": "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
+        "n": 5
+      },
+      "home": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "chat": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3",
+      "request": {
+        "kind": "new_chat",
+        "chat": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3",
+        "text": "Hi",
+        "attachments": [],
+        "model": null
+      },
+      "run": null,
+      "auto": false,
+      "user_node": null
+    }
+  ],
+  "routines": [
+    {
+      "routine": {
+        "id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "home": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+        "schedule": {
+          "kind": "cron",
+          "expr": "0 9 * * *",
+          "tz": "Europe/Berlin"
+        },
+        "prompt": "Summarize my mail",
+        "chat": null,
+        "enabled": false,
+        "auto": true,
+        "deleted": false
+      },
+      "last_run": null
+    },
+    {
+      "routine": {
+        "id": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2",
+        "home": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+        "schedule": {
+          "kind": "cron",
+          "expr": "0 9 * * *",
+          "tz": "Europe/Berlin"
+        },
+        "prompt": "Pay my bills",
+        "chat": null,
+        "enabled": false,
+        "auto": false,
+        "deleted": false
+      },
+      "last_run": null
+    }
+  ],
+  "connections": [],
+  "writers": [
+    {
+      "writer": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "next_n": 12
+    },
+    {
+      "writer": "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
+      "next_n": 9
+    }
+  ],
+  "skips": [],
+  "rejected": [],
+  "dropped": {
+    "count": 0,
+    "last": []
+  },
+  "stray_answers": [],
+  "unread": []
+}

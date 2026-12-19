@@ -3443,6 +3443,7 @@ impl Writer {
             chat: None,
             request,
             run,
+            trial: None,
         };
         let re = self.write(servers, home.into(), body);
         let title = "Today's date".to_owned();
@@ -7857,6 +7858,7 @@ async fn an_answered_chat(
         chat: None,
         request,
         run: None,
+        trial: None,
     };
     let path = {
         let mut servers = platform.servers();
@@ -12511,6 +12513,7 @@ async fn reads_on_from_what_the_model_read() {
         chat: None,
         request,
         run: None,
+        trial: None,
     };
     let late = {
         let mut servers = platform.servers();

@@ -20,7 +20,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::{
-    ids::{ChatId, HomeId, ModelId, NodeId, WriterId},
+    ids::{ChatId, HomeId, ModelId, NodeId, RoutineId, WriterId},
     keys::BotSeed,
     log::{
         Body, RecordRef, RoutineRun,
@@ -144,6 +144,10 @@ struct PendingSummary {
     chat: Option<ChatId>,
     request: Value,
     run: Option<RoutineRun>,
+    /// The routine a try by hand is of. Absent for any other request, as in
+    /// the samples from before tries.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    trial: Option<RoutineId>,
     auto: bool,
     user_node: Option<NodeId>,
 }
@@ -288,6 +292,7 @@ impl Sample {
                 chat: pending.chat,
                 request: helpers::json(&pending.request),
                 run: pending.run,
+                trial: pending.trial,
                 auto: pending.auto,
                 user_node: pending.user_node,
             })

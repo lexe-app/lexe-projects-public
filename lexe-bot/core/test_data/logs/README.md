@@ -76,6 +76,12 @@ The keys are test keys, for these logs alone.
   and the first read's number, where reads start. A read of a number not
   below its own, and a home's, rejected; and reads of a chat not created,
   or deleted, keeping nothing.
+- `tries`: routines that are off, tried by hand: a home's request that
+  names the routine it tries, pending as the routine's run would be,
+  unasked or asking as the routine's `auto` says, and moving no last run.
+  A device's request that names one, pending as an ordinary request. A
+  try's chat deleted and erased with husks of list 3, which keep the
+  routine the try names.
 
 ## Adding samples
 

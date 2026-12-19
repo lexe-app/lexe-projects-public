@@ -2122,6 +2122,7 @@ impl Ctx {
                     chat: None,
                     request: Request::Disconnect { connection },
                     run: None,
+                    trial: None,
                 };
                 // One that can't be written goes unanswered, and is named.
                 let _ = state.write(now, body, &account.keys);

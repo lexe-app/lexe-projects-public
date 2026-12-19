@@ -298,6 +298,39 @@ fn a_husk_reads_as_its_record() {
     assert_eq!(read.next_n(&home().into()), 4);
 }
 
+/// A try's request is erased with its deleted chat, as any request: its
+/// husk, of this release's list, keeps the routine the try names, and a
+/// reader of the log erased reads it as the reader who read along.
+#[test]
+fn a_husk_of_a_try_reads_as_its_request() {
+    let mut log = Log::new();
+    let routine = routine_of(home());
+    let id = routine.id;
+    log.ok(home(), Body::Routine { routine, re: None });
+    let c = chat(1);
+    let (tried, asked, result) = log.write(home(), with_trial(new_chat(c), id));
+    result.unwrap();
+    log.ok(home(), chat_body(c, "Mail", None));
+    log.ok(home(), user(1, c, None, Some(asked)));
+    log.ok(home(), ack(asked));
+    log.ok(device(), Body::Delete { chat: c });
+    let owed = log.model.owed();
+    assert!(owed.seqs().contains(&tried));
+
+    let (mut records, _) = husked(&log, &owed);
+    let husk = records[tried as usize - 1].as_ref().unwrap();
+    let Body::Purged { v, was, .. } = &husk.record.body else {
+        panic!("Not a husk");
+    };
+    assert_eq!(*v, HUSK_VERSION);
+    assert!(matches!(**was, Body::Request { trial, .. } if trial == Some(id)));
+    log.ok(device(), owed.purge());
+    records.push(log.records.last().unwrap().clone());
+    let read = read(&records);
+    assert_eq!(format!("{read:?}"), format!("{:?}", log.model));
+    assert_eq!(read.dropped().count, 0);
+}
+
 /// A husk that doesn't hold, by H1 to H4, is dropped as a record with a
 /// bad signature is: it counts for nobody, and its entry hashes as its
 /// bytes do. One that holds hashes as what it replaced.
@@ -513,7 +546,7 @@ fn a_husk_of_a_known_list_is_wholly_known() {
         SignedRecord::parse(sig, json).unwrap()
     };
     for (why, body, at_path, field, value) in cases {
-        for v in [1, HUSK_VERSION] {
+        for v in [1, 2, HUSK_VERSION] {
             let mut json = husk_of(&log, body.clone());
             json["body"]["v"] = json!(v);
             json.pointer_mut(at_path).unwrap()[field] = value.clone();
@@ -529,16 +562,18 @@ fn a_husk_of_a_known_list_is_wholly_known() {
         }
     }
 
-    // Of list 1, as an older device wrote it, holding all it knows.
-    let mut json = husk_of(&log, said.clone());
-    json["body"]["v"] = json!(1);
-    let n = log.model.next_n(&home().into());
-    let at = log.records.len() as u64 + 1;
-    let signed = sign(&json);
-    log.records.push(Some(signed.clone()));
-    let result = log.model.apply(at, signed);
-    assert_ne!(result, Err(NotApplied::Dropped));
-    assert_eq!(log.model.next_n(&home().into()), n + 1);
+    // Of list 1 or 2, as an older device wrote it, holding all it knows.
+    for v in [1, 2] {
+        let mut json = husk_of(&log, said.clone());
+        json["body"]["v"] = json!(v);
+        let n = log.model.next_n(&home().into());
+        let at = log.records.len() as u64 + 1;
+        let signed = sign(&json);
+        log.records.push(Some(signed.clone()));
+        let result = log.model.apply(at, signed);
+        assert_ne!(result, Err(NotApplied::Dropped), "{v}");
+        assert_eq!(log.model.next_n(&home().into()), n + 1, "{v}");
+    }
 
     // Of a later list, with a payload this release doesn't know.
     let mut json = husk_of(&log, said);

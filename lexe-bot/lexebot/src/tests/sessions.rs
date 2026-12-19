@@ -568,6 +568,7 @@ async fn the_cli_asks_only_about_its_homes_chats() {
             tz: None,
         },
         run: None,
+        trial: None,
     };
     world.device.write(&world.backend, new_chat);
     let (running, _) = world.start(Vec::new()).await;

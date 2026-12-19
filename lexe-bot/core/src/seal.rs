@@ -334,6 +334,7 @@ mod test {
                     title: "a".repeat(title_len),
                 },
                 run: None,
+                trial: None,
             },
         }
     }

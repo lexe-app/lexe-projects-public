@@ -129,9 +129,9 @@ pub enum Body {
     /// From a device: the account's preferences. The latest wins.
     Settings(Settings),
     /// From a device; or from a home, of itself only, for its local CLI or
-    /// to run one of its routines: something for `home` to do. Readers
-    /// route, cancel and answer it by `home` and `chat` alone, so they
-    /// handle a kind they don't know as any other.
+    /// to run or try one of its routines: something for `home` to do.
+    /// Readers route, cancel and answer it by `home` and `chat` alone, so
+    /// they handle a kind they don't know as any other.
     Request {
         /// The home that must answer it.
         home: HomeId,
@@ -141,6 +141,13 @@ pub enum Body {
         request: Request,
         /// Set by a home that runs one of its routines: which occurrence.
         run: Option<RoutineRun>,
+        /// Set by a home that tries one of its routines by hand: the
+        /// routine. A try goes as a run of the routine does and is none:
+        /// the routine needn't be enabled, and its last run stays. Read only
+        /// in a home's request without `run`.
+        // compat: Requests from before tries lack it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        trial: Option<RoutineId>,
     },
     /// From a device: a chat's tombstone. It hides the chat and cancels its
     /// pending requests.
@@ -1460,6 +1467,7 @@ mod test {
                         title: "Cats".to_owned(),
                     },
                     run: None,
+                    trial: None,
                 },
                 json!({
                     "kind": "request",
@@ -1482,6 +1490,7 @@ mod test {
                         routine: RoutineId::from_array([8; 16]),
                         at: 1_700_000_000_000,
                     }),
+                    trial: None,
                 },
                 json!({
                     "kind": "request",
@@ -1496,6 +1505,31 @@ mod test {
                         "routine": "08".repeat(16),
                         "at": 1_700_000_000_000_u64,
                     },
+                }),
+            ),
+            (
+                Body::Request {
+                    home: home(),
+                    chat: Some(chat()),
+                    request: Request::Send {
+                        text: "Summarize my inbox".to_owned(),
+                        attachments: vec![],
+                        tz: None,
+                    },
+                    run: None,
+                    trial: Some(RoutineId::from_array([8; 16])),
+                },
+                json!({
+                    "kind": "request",
+                    "home": "03".repeat(16),
+                    "chat": "02".repeat(16),
+                    "request": {
+                        "kind": "send",
+                        "text": "Summarize my inbox",
+                        "attachments": [],
+                    },
+                    "run": null,
+                    "trial": "08".repeat(16),
                 }),
             ),
             (
@@ -2518,6 +2552,51 @@ mod test {
         passes(user(zone.clone()), user(None), older);
     }
 
+    /// A try's routine passes both ways between readers from before it and
+    /// after: a reader from before reads a try as an ordinary request, and
+    /// one after reads a request without it as no try, which both write
+    /// alike.
+    #[test]
+    fn tries_pass_between_older_and_newer_readers() {
+        /// A request's body as it was before tries.
+        #[derive(Debug, PartialEq, Serialize, Deserialize)]
+        #[serde(tag = "kind", rename_all = "snake_case")]
+        enum Older {
+            Request {
+                home: HomeId,
+                chat: Option<ChatId>,
+                request: Request,
+                run: Option<RoutineRun>,
+            },
+        }
+        let send = Request::Send {
+            text: "Summarize my inbox".to_owned(),
+            attachments: vec![],
+            tz: None,
+        };
+        let newer = |trial| Body::Request {
+            home: home(),
+            chat: Some(chat()),
+            request: send.clone(),
+            run: None,
+            trial,
+        };
+        let older = Older::Request {
+            home: home(),
+            chat: Some(chat()),
+            request: send.clone(),
+            run: None,
+        };
+
+        let tried = newer(Some(RoutineId::from_array([8; 16])));
+        let json = serde_json::to_value(&tried).unwrap();
+        assert_eq!(serde_json::from_value::<Older>(json).unwrap(), older);
+
+        let json = serde_json::to_value(&older).unwrap();
+        assert_eq!(json, serde_json::to_value(newer(None)).unwrap());
+        assert_eq!(serde_json::from_value::<Body>(json).unwrap(), newer(None));
+    }
+
     /// Pins every request.
     #[test]
     fn request_json_snapshots() {
@@ -2699,6 +2778,7 @@ mod test {
             chat: Some(chat()),
             request: Request::Unknown,
             run: None,
+            trial: None,
         };
         assert_eq!(body, expected);
     }

@@ -356,6 +356,7 @@ impl World {
             chat,
             request,
             run: None,
+            trial: None,
         }
     }
 

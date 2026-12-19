@@ -66,6 +66,11 @@
 //!   ([`Model::last_run`]). So each occurrence runs once. The run goes ahead
 //!   without asking if the routine has `auto` set as the run is written
 //!   ([`PendingRequest::auto`]), whatever the routine says later.
+//! - A request's `trial` says something only in a home's request without `run`,
+//!   and rejects nothing. Such a request is a try of the routine it names,
+//!   whatever the log says of the routine ([`PendingRequest::trial`]), and
+//!   moves no last run. The try goes ahead without asking if the routine is
+//!   that home's, not deleted, and has `auto` set as the try is written.
 //! - A record whose `re` names a request pending at the writer, of a kind that
 //!   answers it (see [`log`](crate::log)), and about the record's chat if it
 //!   has one, answers it. Any other `re` answers nothing, but the record still
@@ -270,8 +275,10 @@ pub struct PendingRequest {
     pub request: Request,
     /// For a routine's run, the routine and the time it runs for.
     pub run: Option<RoutineRun>,
-    /// For a routine's run, whether the routine had `auto` set as the run
-    /// was written, so that its turn goes ahead without asking.
+    /// For a try of a routine by hand, the routine.
+    pub trial: Option<RoutineId>,
+    /// For a routine's run or try, whether the routine had `auto` set as
+    /// the request was written, so that its turn goes ahead without asking.
     pub auto: bool,
     /// For a turn's request, the user node that names it in `from`, once
     /// written. A `regenerate` has none.
@@ -663,9 +670,11 @@ impl Model {
                 chat,
                 request,
                 run,
+                trial,
             } => {
-                let at = record.at;
-                self.apply_request(seq, name, at, home, chat, request, run)?;
+                self.apply_request(
+                    seq, name, record.at, home, chat, request, run, trial,
+                )?;
                 None
             }
             Body::Delete { chat } => {
@@ -856,16 +865,22 @@ impl Model {
         chat: Option<ChatId>,
         request: Request,
         run: Option<RoutineRun>,
+        trial: Option<RoutineId>,
     ) -> Result<(), Rejection> {
         // A home asks only of itself, and runs only its own routines.
         let writer = self.home_of(name.writer);
         if writer.is_some_and(|writer| writer != home) {
             return Err(Rejection::NotItsHome);
         }
-        let auto = match &run {
-            Some(run) =>
+        // A try is a home's and no run: any other `trial` says nothing.
+        let trial = trial.filter(|_| writer.is_some() && run.is_none());
+        let auto = match (&run, trial) {
+            (Some(run), _) =>
                 self.check_run(writer.ok_or(Rejection::NotHome)?, run)?.auto,
-            None => false,
+            (None, Some(routine)) => self
+                .routine(&routine)
+                .is_some_and(|routine| routine.home == home && routine.auto),
+            (None, None) => false,
         };
         match self.homes.get(&home) {
             None => return Err(Rejection::UnknownHome),
@@ -920,6 +935,7 @@ impl Model {
             chat: chat.or(creates),
             request,
             run,
+            trial,
             auto,
             user_node: self.user_nodes.get(&name).copied(),
         };
@@ -1578,6 +1594,14 @@ impl Model {
     }
 }
 
+impl PendingRequest {
+    /// The routine whose run or try by hand it is, if either: its turn goes
+    /// as that routine's runs do.
+    pub fn routine(&self) -> Option<RoutineId> {
+        self.run.map(|run| run.routine).or(self.trial)
+    }
+}
+
 impl AboutEntry {
     /// The entry once `about`, written by `writer` at `at`, follows
     /// `before`: of each field, the change is its, if it changes the value,
@@ -1719,6 +1743,7 @@ mod test {
             chat,
             request,
             run: None,
+            trial: None,
         }
     }
 
@@ -1874,6 +1899,7 @@ mod test {
             home,
             chat,
             request,
+            trial,
             ..
         } = body
         else {
@@ -1884,6 +1910,29 @@ mod test {
             chat,
             request,
             run: Some(run),
+            trial,
+        }
+    }
+
+    /// Request `body`, marked as a try of `routine`, as a home writes it to
+    /// try the routine by hand.
+    fn with_trial(body: Body, routine: RoutineId) -> Body {
+        let Body::Request {
+            home,
+            chat,
+            request,
+            run,
+            ..
+        } = body
+        else {
+            panic!("Not a request: {body:?}");
+        };
+        Body::Request {
+            home,
+            chat,
+            request,
+            run,
+            trial: Some(routine),
         }
     }
 
@@ -3065,6 +3114,166 @@ mod test {
         assert_eq!(auto.collect::<Vec<_>>(), [true, false, false]);
     }
 
+    /// A home tries its routine by hand though the routine is off: the try
+    /// is pending as one of the routine, and goes ahead without asking if
+    /// the routine had `auto` set as the try was written, whatever the
+    /// routine says later.
+    #[test]
+    fn a_try_of_an_off_routine_is_auto_as_the_routine_was() {
+        let mut log = Log::new();
+        let routine = Routine {
+            enabled: false,
+            auto: true,
+            ..routine_of(home())
+        };
+        let id = routine.id;
+        let routine_body = |auto| Body::Routine {
+            routine: Routine {
+                auto,
+                ..routine.clone()
+            },
+            re: None,
+        };
+        let try_in = |c| with_trial(new_chat(chat(c)), id);
+
+        log.ok(home(), routine_body(true));
+        log.ok(home(), try_in(1));
+        log.ok(home(), routine_body(false));
+        log.ok(home(), try_in(2));
+        log.ok(home(), routine_body(true));
+        let home = home();
+        let pending = log
+            .model
+            .pending(&home)
+            .map(|pending| (pending.run, pending.trial, pending.auto))
+            .collect::<Vec<_>>();
+        assert_eq!(pending, [(None, Some(id), true), (None, Some(id), false)]);
+        for pending in log.model.pending(&home) {
+            assert_eq!(pending.routine(), Some(id));
+        }
+    }
+
+    /// A try counts as no run: the routine's last run stays as it was, and
+    /// a later run takes any occurrence after the last.
+    #[test]
+    fn a_try_moves_no_last_run() {
+        let mut log = Log::new();
+        let routine = routine_of(home());
+        let id = routine.id;
+        let routine_body = |enabled| Body::Routine {
+            routine: Routine {
+                enabled,
+                ..routine.clone()
+            },
+            re: None,
+        };
+        let run = |c, at| {
+            let run = RoutineRun { routine: id, at };
+            with_run(new_chat(chat(c)), run)
+        };
+        let try_in = |c| with_trial(new_chat(chat(c)), id);
+
+        log.ok(home(), routine_body(false));
+        log.ok(home(), try_in(1));
+        assert_eq!(log.model.last_run(&id), None);
+        log.ok(home(), routine_body(true));
+        log.ok(home(), run(2, 100));
+        log.ok(home(), try_in(3));
+        assert_eq!(log.model.last_run(&id), Some(100));
+        log.ok(home(), routine_body(false));
+        log.ok(home(), try_in(4));
+        assert_eq!(log.model.last_run(&id), Some(100));
+        log.ok(home(), routine_body(true));
+        log.ok(home(), run(5, 101));
+        assert_eq!(log.model.last_run(&id), Some(101));
+    }
+
+    /// A `trial` says nothing in a device's request, which is pending as any
+    /// other, nor beside a `run`, whose rules decide.
+    #[test]
+    fn a_trial_counts_only_in_a_homes_request_without_a_run() {
+        let mut log = Log::new();
+        let routine = Routine {
+            auto: true,
+            ..routine_of(home())
+        };
+        let id = routine.id;
+        let routine_body = |enabled| Body::Routine {
+            routine: Routine {
+                enabled,
+                ..routine.clone()
+            },
+            re: None,
+        };
+        let run_at = |c, at| {
+            let run = RoutineRun { routine: id, at };
+            with_trial(with_run(new_chat(chat(c)), run), id)
+        };
+
+        log.ok(home(), routine_body(true));
+        let asked = log.request(with_trial(new_chat(chat(1)), id));
+        let ran = log.ok(home(), run_at(2, 100));
+        assert_eq!(log.model.last_run(&id), Some(100));
+        log.ok(home(), routine_body(false));
+        let rejection = log.rejects(home(), run_at(3, 200));
+        assert_eq!(rejection, Rejection::RoutineDisabled);
+
+        let home = home();
+        let pending = log
+            .model
+            .pending(&home)
+            .map(|pending| {
+                (pending.re, pending.run, pending.trial, pending.auto)
+            })
+            .collect::<Vec<_>>();
+        let run = Some(RoutineRun {
+            routine: id,
+            at: 100,
+        });
+        assert_eq!(
+            pending,
+            [(asked, None, None, false), (ran, run, None, true)]
+        );
+    }
+
+    /// A home's try of a routine the log doesn't show as its own, as one
+    /// unknown, deleted, or another home's, is still pending as a try, and
+    /// asks.
+    #[test]
+    fn a_try_of_a_routine_not_the_homes_asks() {
+        let mut log = Log::new();
+        let laptop = other_home();
+        log.ok(device(), home_body(laptop, false));
+        let auto = |home, byte| Routine {
+            id: RoutineId::from_array([byte; 16]),
+            auto: true,
+            ..routine_of(home)
+        };
+        let routine_body = |routine| Body::Routine { routine, re: None };
+        let (deleted, laptops) = (auto(home(), 2), auto(laptop, 3));
+        log.ok(home(), routine_body(deleted.clone()));
+        log.ok(
+            home(),
+            routine_body(Routine {
+                deleted: true,
+                ..deleted.clone()
+            }),
+        );
+        log.ok(laptop, routine_body(laptops.clone()));
+
+        let ids = [RoutineId::from_array([9; 16]), deleted.id, laptops.id];
+        for (c, id) in (1..).zip(ids) {
+            log.ok(home(), with_trial(new_chat(chat(c)), id));
+        }
+        let home = home();
+        let pending = log
+            .model
+            .pending(&home)
+            .map(|pending| (pending.trial, pending.auto))
+            .collect::<Vec<_>>();
+        assert_eq!(pending, ids.map(|id| (Some(id), false)));
+    }
+
     /// A `new_chat` that its home refuses requests its chat no longer: a
     /// later request for the chat is for an unknown chat.
     #[test]
@@ -4008,11 +4217,11 @@ mod test {
     /// write holds a marker of its own ([`Honest::mark`]).
     #[derive(Default)]
     struct Honest {
-        /// The requests the device wrote, and the home's runs of its
-        /// routine, that the home hasn't answered, with their user nodes
+        /// The requests the device wrote, and the home's runs and tries of
+        /// its routine, that the home hasn't answered, with their user nodes
         /// once written.
         open: BTreeMap<RecordRef, Option<NodeId>>,
-        /// Every request the device wrote, and every run.
+        /// Every request the device wrote, and every run and try.
         written: BTreeSet<RecordRef>,
         /// The regenerations whose step back the home has written.
         stepped_back: BTreeSet<RecordRef>,
@@ -4186,7 +4395,8 @@ mod test {
                     log.ok(device(), memory_body(home(), ""));
                     return;
                 }
-                // The home runs its routine, in the chat or a new one.
+                // The home runs its routine, or tries it by hand, in the
+                // chat or a new one.
                 11 if creatable || exists => {
                     let (text, attachments, tz) = self.message(b);
                     let request = match exists {
@@ -4209,12 +4419,16 @@ mod test {
                             request_to(home(), None, new_chat)
                         }
                     };
-                    self.last_run += 1;
-                    let run = RoutineRun {
-                        routine: routine_of(home()).id,
-                        at: self.last_run,
+                    let routine = routine_of(home()).id;
+                    let request = match b.is_multiple_of(2) {
+                        true => {
+                            self.last_run += 1;
+                            let at = self.last_run;
+                            with_run(request, RoutineRun { routine, at })
+                        }
+                        false => with_trial(request, routine),
                     };
-                    let re = log.ok(home(), with_run(request, run));
+                    let re = log.ok(home(), request);
                     self.written.insert(re);
                     self.open.insert(re, None);
                     return;

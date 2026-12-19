@@ -388,6 +388,7 @@ fn routine_run(world: &World, auto: bool) -> PendingRequest {
             tz: None,
         },
         run: None,
+        trial: None,
         auto,
         user_node: None,
     }

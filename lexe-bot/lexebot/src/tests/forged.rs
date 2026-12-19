@@ -60,6 +60,7 @@ async fn a_cloud_host_cannot_make_a_machine_home_act() {
         chat,
         request,
         run: None,
+        trial: None,
     };
     let forgeries = [
         request(

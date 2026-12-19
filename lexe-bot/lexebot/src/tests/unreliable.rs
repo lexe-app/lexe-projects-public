@@ -108,6 +108,7 @@ async fn withheld_and_reordered_records() {
             tz: None,
         },
         run: None,
+        trial: None,
     };
 
     // Withheld: the device's next record never reaches the log.

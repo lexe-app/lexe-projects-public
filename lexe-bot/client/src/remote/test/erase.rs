@@ -216,6 +216,7 @@ fn new_chat(home: HomeId) -> Body {
         chat: None,
         request,
         run: None,
+        trial: None,
     }
 }
 
@@ -802,6 +803,7 @@ async fn a_record_that_cant_be_husked_is_set_aside() {
             chat: None,
             request,
             run: None,
+            trial: None,
         };
         write(Writer::device(), asked, true);
         write(home.into(), chat(held, ""), false);

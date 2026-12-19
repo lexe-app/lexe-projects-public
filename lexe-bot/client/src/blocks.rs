@@ -1313,6 +1313,7 @@ pub(crate) mod test {
             chat,
             request,
             run: None,
+            trial: None,
         }
     }
 
@@ -1623,6 +1624,7 @@ pub(crate) mod test {
             chat: None,
             request,
             run,
+            trial: None,
         };
         let re = log.write(home().into(), body);
         log.write(
@@ -4046,6 +4048,7 @@ pub(crate) mod test {
                 tz: None,
             },
             run: None,
+            trial: None,
         };
         let new_unsent = Update::Unsent {
             chat: None,

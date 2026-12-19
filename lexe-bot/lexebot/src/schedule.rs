@@ -737,6 +737,7 @@ mod helpers {
                 routine: routine.id,
                 at,
             }),
+            trial: None,
         };
         let mut answered = Vec::new();
         let written = home

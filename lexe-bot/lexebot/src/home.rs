@@ -142,6 +142,7 @@ impl Home {
             chat,
             request,
             run: None,
+            trial: None,
         };
         Ok(self.log.append(vec![body]).await?[0])
     }

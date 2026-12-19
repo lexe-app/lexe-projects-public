@@ -60,6 +60,7 @@ pub(super) fn logs() -> Vec<Log> {
         about(),
         previews(),
         reads(),
+        tries(),
     ]
 }
 
@@ -2623,6 +2624,121 @@ fn reads() -> Log {
     log
 }
 
+fn tries() -> Log {
+    let mut log = Log::new(
+        "tries",
+        "Routines that are off, tried by hand: a home's request that names \
+         the routine it tries, which goes as the routine's run would, unasked \
+         as the routine's auto says, and counts as no run. A device's request \
+         that names one is an ordinary request. A try's chat deleted and \
+         erased with husks of list 3, which keep the routine the try names.",
+        0x0f,
+    );
+    let cloud = log.cloud(cloud_home());
+    let [a, b, c, d] = std::array::from_fn(|i| chat_id(0xa1 + i as u8));
+    let [u1, a1] = std::array::from_fn(|i| node_id(0xa1 + i as u8));
+    let (mail, bills) = (routine_id(0xa1), routine_id(0xa2));
+    let cron = Schedule::Cron {
+        expr: "0 9 * * *".to_owned(),
+        tz: "Europe/Berlin".to_owned(),
+    };
+    let (mail_prompt, bills_prompt) = ("Summarize my mail", "Pay my bills");
+    let unasked =
+        routine(mail, cloud_home(), cron.clone(), mail_prompt, None, false);
+    let asked = Routine {
+        auto: false,
+        ..routine(bills, cloud_home(), cron, bills_prompt, None, false)
+    };
+
+    let body = home(cloud_home(), HomeKind::Cloud, "Cloud", cloud, false);
+    log.write(d1(), body, "A device adds the cloud home.");
+    for (routine, note) in [
+        (
+            unasked,
+            "A routine that is off, whose runs go ahead unasked.",
+        ),
+        (asked, "One that is off, whose runs ask."),
+    ] {
+        let re = log.write(
+            d1(),
+            request(cloud_home(), None, Request::Routine(routine.clone())),
+            note,
+        );
+        let body = Body::Routine {
+            routine,
+            re: Some(re),
+        };
+        log.write(cloud_home(), body, "The home's routine record answers it.");
+    }
+
+    // The user runs a routine that is off now: its home tries it, and acks
+    // the request with the try.
+    let try_now =
+        |log: &mut Log, routine, body: Body, note: &str, note_try: &str| {
+            let run_now = Request::RunRoutine { routine };
+            let asked =
+                log.write(d1(), request(cloud_home(), None, run_now), note);
+            let tried = log.write(cloud_home(), body, note_try);
+            log.write(
+                cloud_home(),
+                ack(asked, Outcome::Done),
+                "With it, the request's ack; the routine's record stays as it \
+                 was, and its last run none.",
+            );
+            tried
+        };
+    try_now(
+        &mut log,
+        mail,
+        trial(cloud_home(), None, new_chat(a, mail_prompt), mail),
+        "The user runs the first routine now, though it is off.",
+        "The home tries it: a request that names the routine, pending as its \
+         run would be, unasked as the routine has auto set, and no run.",
+    );
+    try_now(
+        &mut log,
+        bills,
+        trial(cloud_home(), None, new_chat(b, bills_prompt), bills),
+        "The user runs the second routine now, though it is off.",
+        "The home tries it: a try that asks, as the routine's runs do.",
+    );
+    log.write(
+        d1(),
+        trial(cloud_home(), None, new_chat(c, "Hi"), mail),
+        "A device's request that names a routine to try is an ordinary \
+         request: pending as any other, asking as the account's mode says.",
+    );
+
+    // A try's turn, then its chat deleted and erased.
+    let tried = try_now(
+        &mut log,
+        bills,
+        trial(cloud_home(), None, new_chat(d, bills_prompt), bills),
+        "The user runs the second routine now again.",
+        "The home tries it again, in another new chat.",
+    );
+    log.write(
+        cloud_home(),
+        chat(d, cloud_home(), "Bills", None, None),
+        "The home creates the try's chat.",
+    );
+    let message = user(bills_prompt, vec![], cloud_home().into(), Some(tried));
+    let body = log.node(u1, d, None, message);
+    log.write(cloud_home(), body, "The try's message, the home's.");
+    let body = log.node(a1, d, Some(u1), assistant("No bills are due."));
+    log.write(cloud_home(), body, "The model's answer.");
+    log.write(cloud_home(), ack(tried, Outcome::Done), "The turn ends.");
+    log.write(d1(), Body::Delete { chat: d }, "The user deletes the chat.");
+    let owed = log.model.owed();
+    log.erase(
+        &owed,
+        3,
+        "A device erases the chat's records with husks of list 3: the try's \
+         keeps the routine it names, which isn't content.",
+    );
+    log
+}
+
 fn d1() -> WriterId {
     device(0xd1)
 }
@@ -2747,6 +2863,7 @@ fn request(home: HomeId, chat: Option<ChatId>, request: Request) -> Body {
         chat,
         request,
         run: None,
+        trial: None,
     }
 }
 
@@ -2763,6 +2880,23 @@ fn run(
         chat,
         request,
         run: Some(RoutineRun { routine, at }),
+        trial: None,
+    }
+}
+
+/// A home's request, to try `routine` by hand.
+fn trial(
+    home: HomeId,
+    chat: Option<ChatId>,
+    request: Request,
+    routine: RoutineId,
+) -> Body {
+    Body::Request {
+        home,
+        chat,
+        request,
+        run: None,
+        trial: Some(routine),
     }
 }
 

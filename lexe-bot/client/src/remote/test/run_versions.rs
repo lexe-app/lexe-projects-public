@@ -132,6 +132,7 @@ fn answered_run(
         chat: None,
         request,
         run,
+        trial: None,
     };
     writer.write(servers, home.into(), body);
     writer.answer(servers, home);

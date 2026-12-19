@@ -2512,6 +2512,7 @@ impl Ctx {
                 chat: None,
                 request,
                 run: Some(RoutineRun { routine, at }),
+                trial: None,
             };
             self.write_locked(world, home.into(), body);
         }
@@ -3708,6 +3709,7 @@ impl Ctx {
                 chat: Some(chat),
                 request,
                 run: None,
+                trial: None,
             };
             self.write_locked(&mut world, home.into(), body);
         }
@@ -3857,6 +3859,7 @@ impl Ctx {
                     chat: None,
                     request,
                     run: Some(RoutineRun { routine, at }),
+                    trial: None,
                 });
                 Outcome::Done
             }
@@ -6909,6 +6912,7 @@ impl<'a> Seeder<'a> {
             chat,
             request,
             run: None,
+            trial: None,
         };
         self.write(writer, body)
     }
@@ -6944,6 +6948,7 @@ impl<'a> Seeder<'a> {
                 routine: routine.id,
                 at,
             }),
+            trial: None,
         };
         self.write(home, Body::Routine { routine, re: None });
         let re = self.write(home, body);

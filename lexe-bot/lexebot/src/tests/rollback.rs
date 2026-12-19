@@ -144,6 +144,7 @@ async fn unauthentic_records_fill_nothing() {
             chat: Some(chat_id()),
             request: big,
             run: None,
+            trial: None,
         },
     );
     world.backend.append(vec![SealedRecord(vec![0; 100_000])]);
