@@ -308,6 +308,15 @@ in
     RestoreOnStartup = 1;
     SearchSuggestEnabled = false;
   };
+  # Brave sends no usage ping and no product analytics (P3A), both on by
+  # default and both reports of how Brave is used. Brave takes these only
+  # as mandatory policies, so the user can't turn them back on. What it
+  # still sends by itself fetches its updates, block lists, feature
+  # settings and spelling dictionary.
+  environment.etc."brave/policies/managed/lexe-cloud.json".text = builtins.toJSON {
+    BraveP3AEnabled = false;
+    BraveStatsPingEnabled = false;
+  };
 
   # Xfce takes two clicks as a double-click only within 400 ms, where macOS
   # and Windows allow 500 ms: a double-click that opens an icon on the
