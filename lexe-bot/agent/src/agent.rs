@@ -85,6 +85,9 @@ pub struct AgentHarness {
     tools: Vec<Arc<dyn Tool>>,
     models: Models,
     images: Store,
+    /// Whether the agent has a computer, as it does unless
+    /// [`Self::without_computer`].
+    has_computer: bool,
 }
 
 /// How the harness uses each model it may be asked to run.
@@ -114,6 +117,29 @@ impl AgentHarness {
     of your own. You work with the user's mail and calendar once they \
     connect them, read web pages, keep and work on files on your computer, \
     run programs there, and run routines on a schedule.";
+    /// [`Self::PREAMBLE`] for a start without a computer. A start with one
+    /// knows a chat pinned on it by these words ([`Self::pinned`]), so they
+    /// must not change.
+    const PREAMBLE_WITHOUT_COMPUTER: &str = "You are lexe.bot, an assistant. \
+    You search the web and read pages, work with the user's mail, calendar \
+    and cloud files once they connect them, remember what they ask you to, \
+    and run routines while they have lexe.bot open.";
+    /// What every request of a start without a computer says of it, in a
+    /// `plan` section, so that a chat begun with the computer hears it too.
+    const PLAN: &str = "The user is on lexe.bot's free plan with no credit \
+    for a computer, so in this chat you have none. You can't keep or open \
+    files, run programs, use a web browser, show pictures, save mail \
+    attachments or cloud files, or open what the user attaches. A routine \
+    runs only while the user has lexe.bot open on a device, and one that \
+    comes due while it is closed runs when they next open it.\n\n\
+    The paid plan, or credit the user adds, gives you a computer in the \
+    cloud for all of this. When a request needs it, say plainly what you \
+    can't do, do what you can without it, and add that the plan or added \
+    credit would give you a computer. Say this at most once in a chat, and \
+    not again once the user has answered it or let it pass. Don't bring it \
+    up for a request you can do without the computer.\n\n\
+    If this chat's tools include ones that work on the computer, such as \
+    shell, read or browser_open, don't call them.";
     /// The most responses of the model a turn takes since the user's last
     /// message. It keeps a model that loops, or one that a page, a mail or a
     /// file talks into looping, from spending the account's allowance in one
@@ -134,23 +160,13 @@ impl AgentHarness {
         "When asked what you are, say you are lexe.bot and what you can do \
          for the user. Name the model that runs you only when asked which \
          model it is.",
-        "`~` is the home directory; a relative path is from where commands \
-         start. Write a path in the home directory from `~`, such as \
-         ~/notes/trip.md. Never guess its absolute path: `echo ~` prints it \
-         if a program needs it.",
+        Self::HOME_RULE,
         "Each of the user's messages ends with a note of when they sent it, \
          in their time zone when it is known. Say times, and set schedules, \
          in that zone unless they name another. When it isn't known, ask, \
          or say which zone you used. Don't run a command to find the time.",
-        "Files the user attaches are saved on your computer under uploads/, \
-         at the path each message gives. Read them with the computer's \
-         programs. A cloud computer has pdftotext for a PDF; pandoc for \
-         docx, odt, epub, rtf and html; and python3 with the modules pypdf, \
-         openpyxl, docx and pptx. If pdftotext prints nothing, the PDF is a \
-         scan, so render its pages with `pdftoppm -r 300 -png` and read each \
-         with tesseract",
-        "Call a file the user attached by its name. Give its path only when \
-         they ask where it is.",
+        Self::UPLOADS_RULE,
+        Self::ATTACHED_RULE,
         Self::IMAGE_RULE,
         "When you use what you read in a file, a mail or a web page, say \
          where it is from: the link of a page, the name and page of a file.",
@@ -177,8 +193,30 @@ impl AgentHarness {
         "Say nothing of your own tools, skills, connections or limits unless \
          the user asks, or must act on it.",
         "Be concise in your responses",
-        "Show file paths clearly when working with files",
+        Self::PATHS_RULE,
     ];
+    /// The rules that a start without a computer leaves out.
+    const COMPUTER_RULES: [&str; 5] = [
+        Self::HOME_RULE,
+        Self::UPLOADS_RULE,
+        Self::ATTACHED_RULE,
+        Self::IMAGE_RULE,
+        Self::PATHS_RULE,
+    ];
+    const HOME_RULE: &str = "`~` is the home directory; a relative path is \
+    from where commands start. Write a path in the home directory from `~`, \
+    such as ~/notes/trip.md. Never guess its absolute path: `echo ~` prints \
+    it if a program needs it.";
+    const UPLOADS_RULE: &str = "Files the user attaches are saved on your \
+    computer under uploads/, at the path each message gives. Read them with \
+    the computer's programs. A cloud computer has pdftotext for a PDF; \
+    pandoc for docx, odt, epub, rtf and html; and python3 with the modules \
+    pypdf, openpyxl, docx and pptx. If pdftotext prints nothing, the PDF is \
+    a scan, so render its pages with `pdftoppm -r 300 -png` and read each \
+    with tesseract";
+    const ATTACHED_RULE: &str = "Call a file the user attached by its name. \
+    Give its path only when they ask where it is.";
+    const PATHS_RULE: &str = "Show file paths clearly when working with files";
     /// What the agent is told of the images a message attaches.
     const IMAGE_RULE: &str = "You see the images a message attaches, unless \
     an image's line says it wasn't shown to you. Then you can't see it: when \
@@ -201,7 +239,16 @@ impl AgentHarness {
             tools,
             models,
             images: Store::default(),
+            has_computer: true,
         }
+    }
+
+    /// The harness for a start without a computer: it leaves out the tools
+    /// that work on one, and tells the model it has none.
+    pub fn without_computer(mut self) -> Self {
+        self.tools.retain(|tool| !tool.needs_computer());
+        self.has_computer = false;
+        self
     }
 
     /// What a new chat starts from: the tools' declarations, and a system
@@ -218,7 +265,10 @@ impl AgentHarness {
             .collect::<Vec<_>>();
         let mut rules = Vec::<&str>::new();
         let all = self.tools.iter().flat_map(|tool| tool.guidelines());
-        for rule in all.copied().chain(Self::RULES) {
+        let kept = |rule: &&str| {
+            self.has_computer || !Self::COMPUTER_RULES.contains(rule)
+        };
+        for rule in all.copied().chain(Self::RULES).filter(kept) {
             if !rules.contains(&rule) {
                 rules.push(rule);
             }
@@ -229,7 +279,10 @@ impl AgentHarness {
             .collect::<Vec<_>>();
 
         let (tools, rules) = (listed.join("\n"), rules.join("\n"));
-        let preamble = Self::PREAMBLE;
+        let preamble = match self.has_computer {
+            true => Self::PREAMBLE,
+            false => Self::PREAMBLE_WITHOUT_COMPUTER,
+        };
         let system = format!(
             "{preamble}\n\n<tools>\n{tools}\n</tools>\n\n\
              <rules>\n{rules}\n</rules>"
@@ -262,7 +315,7 @@ impl AgentHarness {
         computer: &dyn Computer,
     ) -> Result<Request, HarnessError> {
         let items = history::items(&turn.path)?;
-        let prompt = history::prompt(&items).unwrap_or(&turn.prompt);
+        let prompt = self.pinned(&items).unwrap_or(&turn.prompt);
         let config = self.models.get(&turn.model);
         let sees = config.sees_images;
         let mut seen = Seen::new();
@@ -270,12 +323,52 @@ impl AgentHarness {
         Ok(helpers::request(
             &items,
             prompt,
-            &turn.sections,
+            &self.sections(turn.sections.clone()),
             &turn.model,
             helpers::chat(&turn.path).map(|chat| chat.to_string()),
             config,
             &shown,
         ))
+    }
+
+    /// The prompt the chat pinned, if it did, unless the chat began without
+    /// a computer and this harness has one: such a chat runs on the turn's
+    /// own prompt, which then pins it, so that the agent uses the computer.
+    fn pinned<'a>(&self, items: &'a [Item]) -> Option<&'a Prompt> {
+        let opening = Self::PREAMBLE_WITHOUT_COMPUTER;
+        history::prompt(items).filter(|pinned| {
+            !self.has_computer || !pinned.system.starts_with(opening)
+        })
+    }
+
+    /// A turn's `sections`, with `plan` after them without a computer.
+    fn sections(
+        &self,
+        mut sections: Vec<(String, String)>,
+    ) -> Vec<(String, String)> {
+        if !self.has_computer {
+            sections.push(("plan".to_owned(), Self::PLAN.to_owned()));
+        }
+        sections
+    }
+
+    /// Why a call of `name`, a tool this harness lacks, fails: without a
+    /// computer, one that `prompt` declares works on the computer.
+    fn missing(&self, prompt: &Prompt, name: &str) -> String {
+        let declared = prompt
+            .tools
+            .iter()
+            .any(|tool| tool["function"]["name"] == name);
+        if self.has_computer || !declared {
+            return format!("Tool {name} not found");
+        }
+        format!(
+            "{name} works on your computer, and on the free plan you have \
+             none. Don't call it, or another tool that needs the computer, \
+             again in this chat. Tell the user what you couldn't do, and do \
+             what you can without it. If you haven't yet in this chat, say \
+             once that the plan or added credit would let you."
+        )
     }
 
     /// The tool the model calls `name`, if this harness has it.
@@ -335,7 +428,7 @@ impl Harness for AgentHarness {
         ctl: &mut TurnControl,
     ) -> Result<TurnEnd, HarnessError> {
         let items = history::items(&turn.path)?;
-        let prompt = history::prompt(&items).cloned();
+        let prompt = self.pinned(&items).cloned();
         let run = Run {
             harness: self,
             config: self.models.get(&turn.model),
@@ -344,7 +437,7 @@ impl Harness for AgentHarness {
             unattended: turn.unattended,
             pin_prompt: prompt.is_none(),
             prompt: prompt.unwrap_or(turn.prompt),
-            sections: turn.sections,
+            sections: self.sections(turn.sections),
             chat: helpers::chat(&turn.path),
             items,
             time_zone_set: None,
@@ -646,7 +739,8 @@ impl Run<'_> {
     fn tool(&self, call: &Call) -> Result<(Arc<dyn Tool>, Value), String> {
         let name = &call.name;
         let tool = self.harness.tool(name);
-        let tool = tool.ok_or_else(|| format!("Tool {name} not found"))?;
+        let missing = || self.harness.missing(&self.prompt, name);
+        let tool = tool.ok_or_else(missing)?;
         Ok((tool.clone(), call.arguments.input()?))
     }
 

@@ -108,6 +108,87 @@ pub trait Computer: Send + Sync {
     async fn connect(&self, port: u16) -> Result<Connection, ComputerError>;
 }
 
+/// The computer of a home started without one. It stays absent for the
+/// run: every call fails at once with [`Self::WHY`], which the model reads.
+pub struct NoComputer;
+
+impl NoComputer {
+    pub const WHY: &str = "There is no computer on the free plan, so no file \
+                           can be read from it or saved to it.";
+
+    fn error<T>() -> Result<T, ComputerError> {
+        Err(ComputerError::Other(Self::WHY.to_owned()))
+    }
+}
+
+#[async_trait]
+impl Computer for NoComputer {
+    fn state(&self) -> ComputerState {
+        ComputerState::Absent
+    }
+
+    async fn ready(&self) -> Result<(), ComputerError> {
+        Self::error()
+    }
+
+    async fn exec(&self, _: Exec) -> Result<ExecStream, ComputerError> {
+        Self::error()
+    }
+
+    fn expand_home(&self, path: &Path) -> PathBuf {
+        path.to_owned()
+    }
+
+    async fn read(
+        &self,
+        _: &Path,
+        _: Option<Range<u64>>,
+    ) -> Result<FileRead, ComputerError> {
+        Self::error()
+    }
+
+    async fn stat(&self, _: &Path) -> Result<FileStat, ComputerError> {
+        Self::error()
+    }
+
+    async fn write(&self, _: &Path, _: &[u8]) -> Result<(), ComputerError> {
+        Self::error()
+    }
+
+    async fn append(&self, _: &Path, _: &[u8]) -> Result<(), ComputerError> {
+        Self::error()
+    }
+
+    async fn list(&self, _: &Path) -> Result<Vec<DirEntry>, ComputerError> {
+        Self::error()
+    }
+
+    async fn create_dir(&self, _: &Path) -> Result<(), ComputerError> {
+        Self::error()
+    }
+
+    async fn rename(
+        &self,
+        _: &Path,
+        _: &Path,
+        _: bool,
+    ) -> Result<(), ComputerError> {
+        Self::error()
+    }
+
+    async fn remove(&self, _: &Path, _: bool) -> Result<(), ComputerError> {
+        Self::error()
+    }
+
+    async fn disk(&self) -> Result<Disk, ComputerError> {
+        Self::error()
+    }
+
+    async fn connect(&self, _: u16) -> Result<Connection, ComputerError> {
+        Self::error()
+    }
+}
+
 /// The rest of `path` after a leading `~`, the home directory, if it has
 /// one.
 pub fn in_home(path: &Path) -> Option<&Path> {

@@ -48,6 +48,10 @@ impl Tool for WriteTool {
         changes(mode)
     }
 
+    fn needs_computer(&self) -> bool {
+        true
+    }
+
     fn snippet(&self) -> Option<&str> {
         Some("Create or overwrite files")
     }

@@ -69,6 +69,14 @@ pub trait Tool: Send + Sync {
         false
     }
 
+    /// Whether it works on the computer, so that a harness
+    /// [`without_computer`] leaves it out.
+    ///
+    /// [`without_computer`]: crate::agent::AgentHarness::without_computer
+    fn needs_computer(&self) -> bool {
+        false
+    }
+
     /// Whether a call that runs to its end ends the turn, as a question to
     /// the user does: once the response's other calls have run, the model
     /// isn't called again until the user sends a message.

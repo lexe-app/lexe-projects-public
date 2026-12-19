@@ -26,7 +26,7 @@ use serde_json::json;
 
 use super::*;
 use crate::{
-    computer::ExitStatus,
+    computer::{ExitStatus, NoComputer},
     harness::{Approval, Ask, SinkError, Steer, TurnHandle},
     provider::{Image, ResponseStream, openai::OpenAi},
     test_utils::{
@@ -1889,6 +1889,107 @@ fn a_chat_pinned_before_images_gets_the_new_rule() {
     let other = "<rules>\n- Be brief\n</rules>".to_owned();
     let text = other.clone();
     assert_eq!(system(other), Message::System { text });
+}
+
+/// A harness without a computer leaves out the tools that work on one and
+/// the rules for it, and opens its prompt with its own words.
+#[test]
+fn a_start_without_a_computer_offers_no_computer_tool() {
+    let provider = Arc::new(OpenAi::new("http://127.0.0.1:1", None));
+    let harness = AgentHarness::new(provider, tools::builtin(), models(None));
+    let prompt = harness.without_computer().prompt(&[]);
+    let declared = prompt
+        .tools
+        .iter()
+        .map(|tool| tool["function"]["name"].clone())
+        .collect::<Vec<_>>();
+    assert_eq!(declared, [json!(AskTool.name())]);
+    let opening = AgentHarness::PREAMBLE_WITHOUT_COMPUTER;
+    assert!(prompt.system.starts_with(opening));
+    for rule in AgentHarness::COMPUTER_RULES {
+        assert!(!prompt.system.contains(rule), "{rule}");
+    }
+    assert!(prompt.system.contains(AgentHarness::RULES[0]));
+}
+
+/// Without a computer, each request says so in its `plan` section, and a
+/// call of a tool that works on the computer, which the chat's prompt
+/// declares from a start with one, fails with words that say what the plan
+/// adds. A tool that the prompt doesn't declare is still not found.
+#[tokio::test]
+async fn a_pinned_computer_tool_says_what_the_plan_adds() {
+    let ls = shell("ls");
+    let calls = [("c1", "shell", ls.as_str()), ("c2", "fly", "{}")];
+    let replies = [
+        Reply::text("Hello"),
+        Reply::calls("", &calls),
+        Reply::text("I can't"),
+    ];
+    let endpoint = ScriptedEndpoint::start(replies).await;
+    let with = harness(&endpoint);
+    let pinned = with.prompt(&[]);
+    let path = asked("Hi");
+    let first = turn(&with, path.clone(), Mode::Ask);
+    let sink = RecordingSink::default();
+    let (end, sink, _) = run(&with, first, &computer(), sink, nothing).await;
+    assert_eq!(end.unwrap(), TurnEnd::Done);
+
+    let without = harness(&endpoint).without_computer();
+    let path = asked_after(&sink.path(&path), 0xb0, "List my files");
+    let next = turn(&without, path, Mode::Ask);
+    let sink = RecordingSink::after(&sink);
+    let (end, sink, _) = run(&without, next, &NoComputer, sink, nothing).await;
+    assert_eq!(end.unwrap(), TurnEnd::Done);
+    let plan = AgentHarness::PLAN;
+    let system = format!("{}\n\n<plan>\n{plan}\n</plan>", pinned.system);
+    for request in &endpoint.requests()[1..] {
+        assert_eq!(request["messages"][0]["content"], system);
+        assert_eq!(request["tools"], json!(pinned.tools));
+    }
+    let refused = without.missing(&pinned, "shell");
+    assert!(refused.starts_with("shell works on your computer"));
+    let stored = payloads(&sink);
+    assert!(stored.contains(&result("c1", &refused, true)));
+    assert!(stored.contains(&result("c2", "Tool fly not found", true)));
+}
+
+/// A chat begun without a computer runs, on a start with one, on that
+/// start's prompt, which declares the computer's tools, and then pins it.
+#[tokio::test]
+async fn a_chat_begun_without_runs_on_the_computers_prompt() {
+    let replies = ["Hello", "Now I can", "Still"].map(Reply::text);
+    let endpoint = ScriptedEndpoint::start(replies).await;
+    let without = harness(&endpoint).without_computer();
+    let path = asked("Hi");
+    let first = turn(&without, path.clone(), Mode::Ask);
+    let sink = RecordingSink::default();
+    let (end, sink, _) = run(&without, first, &NoComputer, sink, nothing).await;
+    assert_eq!(end.unwrap(), TurnEnd::Done);
+
+    let with = harness(&endpoint);
+    let prompt = with.prompt(&[]);
+    let path = asked_after(&sink.path(&path), 0xb0, "Now?");
+    let next = turn(&with, path.clone(), Mode::Ask);
+    let sink = RecordingSink::after(&sink);
+    let (end, sink, _) = run(&with, next, &computer(), sink, nothing).await;
+    assert_eq!(end.unwrap(), TurnEnd::Done);
+    let request = &endpoint.requests()[1];
+    assert_eq!(request["messages"][0]["content"], prompt.system);
+    assert_eq!(request["tools"], json!(prompt.tools));
+
+    // The chat goes on with the prompt it pinned then, though the start's
+    // has changed since.
+    let path = asked_after(&sink.path(&path), 0xc0, "Again?");
+    let mut again = turn(&with, path, Mode::Ask);
+    again.prompt = Prompt {
+        system: "Changed".to_owned(),
+        tools: Vec::new(),
+    };
+    let sink = RecordingSink::after(&sink);
+    let (end, _, _) = run(&with, again, &computer(), sink, nothing).await;
+    assert_eq!(end.unwrap(), TurnEnd::Done);
+    let request = &endpoint.requests()[2];
+    assert_eq!(request["messages"][0]["content"], prompt.system);
 }
 
 /// A tool whose calls wait for a signed approval if `signed`, and can't

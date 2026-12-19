@@ -55,6 +55,10 @@ impl Tool for ListTool {
         None
     }
 
+    fn needs_computer(&self) -> bool {
+        true
+    }
+
     fn snippet(&self) -> Option<&str> {
         Some("List directory contents")
     }

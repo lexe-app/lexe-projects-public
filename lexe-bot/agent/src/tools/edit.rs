@@ -89,6 +89,10 @@ impl Tool for EditTool {
         changes(mode)
     }
 
+    fn needs_computer(&self) -> bool {
+        true
+    }
+
     fn snippet(&self) -> Option<&str> {
         Some(
             "Make precise file edits with exact text replacement, including \

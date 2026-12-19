@@ -75,6 +75,10 @@ impl Tool for ShellTool {
         changes(mode)
     }
 
+    fn needs_computer(&self) -> bool {
+        true
+    }
+
     fn runs_programs(&self) -> bool {
         true
     }
