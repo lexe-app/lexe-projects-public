@@ -836,6 +836,22 @@ pub struct SponsoredWakeRequest {
     /// with nobody present.
     #[serde(default)]
     pub unattended: bool,
+    /// Paid by default.
+    #[serde(default)]
+    pub class: WakeClass,
+}
+
+/// Whether a wake may make a host as the fleet nears its most hosts. Either
+/// takes a free slot on a host that has one.
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WakeClass {
+    /// May make a host up to the fleet's most.
+    #[default]
+    Paid,
+    /// May make a host only short of the hosts the fleet keeps for paid
+    /// wakes; refused beyond with 503 `FreeHostsBusy`.
+    Free,
 }
 
 /// A desktop as its sponsor sees it: `GET /api/v1/sponsor/desktops/{user_pk}`,
