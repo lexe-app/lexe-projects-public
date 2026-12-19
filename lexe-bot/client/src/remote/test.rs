@@ -4363,6 +4363,7 @@ static OFFER: LazyLock<Offer> = LazyLock::new(|| Offer {
     lexe_read_only: false,
     plan_free_months: 0,
     search_micro: None,
+    apple: None,
 });
 
 /// Signs up, and says the recovery code is saved; returns it.
@@ -7284,6 +7285,7 @@ fn active_plan(card_saved: bool) -> PlanStatus {
         comeback: None,
         breaks_at: None,
         due: None,
+        apple: None,
     }
 }
 
@@ -10213,6 +10215,7 @@ async fn wakes_once_the_plan_is_paid() {
             comeback: None,
             breaks_at: None,
             due: None,
+            apple: None,
         };
         {
             let mut servers = platform.servers();

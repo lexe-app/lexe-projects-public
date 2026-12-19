@@ -1894,7 +1894,7 @@ proof: ProofView | null, };
 /**
  * How a plan or a payment is paid.
  */
-export type PayMethod = "card" | "comp" | "dev" | "invoice" | "wallet" | "other";
+export type PayMethod = "apple" | "card" | "comp" | "dev" | "invoice" | "wallet" | "other";
 
 /**
  * What an account pays with, tagged by its `kind`: the card that Stripe

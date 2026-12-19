@@ -1797,6 +1797,7 @@ async fn account(
             lexe_read_only: false,
             plan_free_months: 0,
             search_micro: None,
+            apple: None,
         },
         homes: Vec::new(),
         wallet: None,

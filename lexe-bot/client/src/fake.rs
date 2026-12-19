@@ -192,6 +192,7 @@ static OFFER: LazyLock<Offer> = LazyLock::new(|| Offer {
     lexe_read_only: false,
     plan_free_months: 0,
     search_micro: Some(75_000),
+    apple: None,
 });
 
 /// The password that the fake treats as wrong.
@@ -5258,6 +5259,7 @@ impl World {
                 comeback: None,
                 breaks_at: None,
                 due: None,
+                apple: None,
             }),
             methods: PayMethods::default(),
             wallet_ids: 0,
@@ -6568,6 +6570,7 @@ impl World {
             comeback: None,
             breaks_at: None,
             due: None,
+            apple: None,
         });
         self.failure = None;
         if kept {

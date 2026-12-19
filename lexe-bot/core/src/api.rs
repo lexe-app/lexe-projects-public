@@ -83,6 +83,8 @@
 //! - `PUT /v1/plan/renewal`, account: [`RenewalRequest`] → [`Renewal`].
 //! - `PUT /v1/plan/method`, account: [`PlanMethodRequest`] → [`PayMethods`].
 //! - `POST /v1/plan/retry`, account: → [`Payment`].
+//! - `POST /v1/apple/transactions`, account: [`AppleTransactionsRequest`] →
+//!   [`AppleTransactionsResponse`].
 //! - `POST /v1/card`, account: [`SaveCardRequest`] → [`Payment`].
 //! - `POST /v1/topups`, account: [`TopUpRequest`] → [`Payment`].
 //! - `GET /v1/payments/{id}`, account: → [`Payment`].
@@ -104,6 +106,7 @@
 //!   `/v1/wallets/...` routes, for clients before several wallets, on the
 //!   wallet that a request naming none means ([`CreditsResponse::wallet`]).
 //! - `POST /v1/stripe/webhook`, signed by Stripe: an event → nothing.
+//! - `POST /v1/apple/notifications`, signed by Apple: a notification → nothing.
 //! - `POST /v1/postmark/webhook`, Postmark's, by HTTP Basic auth: a notice →
 //!   nothing.
 //! - `GET /v1/cloud/sponsor`, public: → [`CloudSponsorResponse`].
@@ -844,7 +847,8 @@ pub struct PlanStatus {
     pub renews: bool,
     /// What pays for the next month while it renews, the plan's pick:
     /// `card`, by the subscription lexe.bot makes as the last month paid
-    /// for starts, or `wallet`, which lexe.bot charges at `paid_until`.
+    /// for starts, or `wallet`, which lexe.bot charges at `paid_until`; or
+    /// `apple`, which charges itself ([`Self::apple`]).
     pub renews_by: Option<PayMethod>,
     pub state: PlanState,
     /// How the last month was paid for.
@@ -865,6 +869,34 @@ pub struct PlanStatus {
     /// last try to pay it went. `None` from an older server.
     #[serde(default)]
     pub due: Option<PlanDue>,
+    /// Where Apple's subscription for the plan stands, while it has one that
+    /// Apple hasn't ended. While it renews or retries, `renews` is on,
+    /// `renews_by` is `apple`, and `due` and `comeback` are `None`, as
+    /// lexe.bot charges nothing. While it ends, Apple doesn't renew it, and
+    /// `renews` says whether a card or a wallet will. `None` from an older
+    /// server.
+    #[serde(default)]
+    pub apple: Option<AppleRenewal>,
+}
+
+/// Where Apple's subscription for a plan stands, as Apple last said. Apple
+/// charges for it, and its user turns its renewal on and off at Apple.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AppleRenewal {
+    /// Apple charges for the next month at `paid_until`.
+    Renews,
+    /// Its renewal is off at Apple, which charges nothing more unless its
+    /// user turns it back on there. Then Apple renews the plan, and a card's
+    /// or a wallet's renewal goes off.
+    Ends,
+    /// Apple's charge at `paid_until` failed, and Apple tries again for up to
+    /// 60 days. The plan is lapsed meanwhile, and a charge that succeeds buys
+    /// a month from its own day.
+    Retrying,
+    /// A state this version doesn't know.
+    #[serde(other)]
+    Unknown,
 }
 
 /// What a plan whose renewal is on owes once its months end, until it is
@@ -970,6 +1002,34 @@ pub struct Offer {
     // compat: Servers before prices send none.
     #[serde(default)]
     pub search_micro: Option<u64>,
+    /// What the iPhone app sells through Apple, where this server takes
+    /// Apple's payments.
+    // compat: Servers before Apple send none.
+    #[serde(default)]
+    pub apple: Option<AppleOffer>,
+}
+
+/// What the iPhone app sells through Apple's In-App Purchase, as the ids of
+/// its products at Apple, whose prices StoreKit gives.
+#[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+pub struct AppleOffer {
+    /// The UUID that ties a purchase to the account: the app starts each
+    /// purchase with it, as StoreKit's `appAccountToken`, which Apple signs
+    /// into the purchase and its renewals. Only the account's own
+    /// `GET /v1/credits` says it.
+    pub account_token: String,
+    /// The plan, as a subscription that renews monthly.
+    pub plan_product: String,
+    /// Packs of credit, smallest first.
+    pub packs: Vec<ApplePack>,
+}
+
+/// A pack of credit that Apple sells.
+#[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+pub struct ApplePack {
+    pub product: String,
+    /// The credit it adds, in USD micro-dollars.
+    pub credit_micro: i64,
 }
 
 /// Where an account's plan stands.
@@ -994,6 +1054,9 @@ pub enum PlanState {
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PayMethod {
+    /// Through Apple's In-App Purchase, in the iPhone app: the plan, as a
+    /// subscription Apple renews, and packs of credit.
+    Apple,
     /// By card, through Stripe.
     Card,
     /// Given by Lexe's hand.
@@ -1276,6 +1339,57 @@ pub struct MethodPick {
     pub method: PayMethod,
     /// For `wallet`: which, by [`WalletStatus::id`].
     pub wallet: Option<i64>,
+}
+
+// --- Apple --- //
+
+/// `POST /v1/apple/transactions`: the purchases StoreKit gave the iPhone
+/// app, which the server checks and applies, each once, however else it
+/// reaches the server. The app finishes a transaction at Apple once it has
+/// an outcome, whichever, and sends it again after a failed call.
+///
+/// 401 without a session, 400 for a body that isn't this, and 413
+/// `TooLong` for more than [`Self::MAX`] transactions.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct AppleTransactionsRequest {
+    /// Each a transaction as Apple signed it, a JWS, as StoreKit gives it.
+    pub transactions: Vec<String>,
+}
+
+impl AppleTransactionsRequest {
+    /// The most transactions a request may carry.
+    pub const MAX: usize = 25;
+}
+
+/// What became of each transaction of an [`AppleTransactionsRequest`], in
+/// its order.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct AppleTransactionsResponse {
+    pub outcomes: Vec<AppleOutcome>,
+}
+
+/// What became of a transaction the iPhone app sent.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AppleOutcome {
+    /// Applied to this account now.
+    Credited,
+    /// Applied already: the app sent it before, Apple did, or the server
+    /// read it from Apple.
+    Already,
+    /// It belongs to another lexe.bot account, and was applied to that one.
+    OtherAccount,
+    /// Bought in Apple's sandbox, as a TestFlight build buys, which this
+    /// server takes only for the accounts it names: nothing was charged,
+    /// and nothing was added.
+    Sandbox,
+    /// It failed a check: it isn't Apple's, or it is for another app or a
+    /// product lexe.bot doesn't sell, or Apple refunded it. Nothing was
+    /// added.
+    Refused,
+    /// An outcome this version doesn't know.
+    #[serde(other)]
+    Unknown,
 }
 
 // --- Wallet --- //
@@ -3495,8 +3609,10 @@ pub enum BotErrorKind {
     /// The deployment doesn't erase deleted chats yet, so it has no
     /// `POST /v1/log/purge`.
     NotEnabled = 130,
-    // 131 is retired. Older clients read it as `UnknownHomeKey`, so a new
-    // kind takes 132.
+    // 131 is retired, as older clients read it as `UnknownHomeKey`.
+    /// Apple renews the plan, so a card or a wallet can't renew it, or pay
+    /// for its months, until its renewal is turned off at Apple.
+    AppleRenews = 132,
 }
 
 /// An empty body: `{}`.
@@ -3519,7 +3635,7 @@ impl ErrorResponse {
 }
 
 impl BotErrorKind {
-    const ALL: [Self; 42] = [
+    const ALL: [Self; 43] = [
         Self::UnknownReqwest,
         Self::Building,
         Self::Connect,
@@ -3562,6 +3678,7 @@ impl BotErrorKind {
         Self::NoHostCapacity,
         Self::LogMoved,
         Self::NotEnabled,
+        Self::AppleRenews,
     ];
 
     pub const fn code(self) -> ErrorCode {
@@ -3846,6 +3963,7 @@ mod test {
             lexe_read_only: false,
             plan_free_months: 1,
             search_micro: Some(75_000),
+            apple: None,
         }
     }
 
@@ -3861,7 +3979,37 @@ mod test {
             "lexe_read_only": false,
             "plan_free_months": 1,
             "search_micro": 75_000,
+            "apple": null,
         })
+    }
+
+    /// A plan paid for at Apple, lapsed while Apple retries its charge.
+    fn apple_plan() -> PlanStatus {
+        PlanStatus {
+            name: "lexe.bot".to_owned(),
+            paid_until: NOW,
+            renews: true,
+            renews_by: Some(PayMethod::Apple),
+            state: PlanState::Lapsed,
+            method: PayMethod::Apple,
+            card_saved: false,
+            allowance: None,
+            comeback: None,
+            breaks_at: Some(NOW + 3_888_000),
+            due: None,
+            apple: Some(AppleRenewal::Retrying),
+        }
+    }
+
+    fn apple_offer() -> AppleOffer {
+        AppleOffer {
+            account_token: "5b6f3f0e-0c1f-4d5e-9a5f-3c1d2e4f6a7b".to_owned(),
+            plan_product: "bot.lexe.plan.monthly".to_owned(),
+            packs: vec![ApplePack {
+                product: "bot.lexe.credit.10k".to_owned(),
+                credit_micro: 10_000_000,
+            }],
+        }
     }
 
     fn mailed_code() -> MailedCode {
@@ -4581,6 +4729,133 @@ mod test {
             ..offer()
         };
         assert_eq!(older, none);
+    }
+
+    /// A plan Apple pays for, Apple's offer, and the app's transactions.
+    #[test]
+    fn apple_json_snapshots() {
+        let plan = apple_plan();
+        assert_round_trips(
+            &plan,
+            json!({
+                "name": "lexe.bot",
+                "paid_until": NOW,
+                "renews": true,
+                "renews_by": "apple",
+                "state": "lapsed",
+                "method": "apple",
+                "card_saved": false,
+                "allowance": null,
+                "comeback": null,
+                "breaks_at": NOW + 3_888_000,
+                "due": null,
+                "apple": "retrying",
+            }),
+        );
+        for (renewal, json) in [
+            (AppleRenewal::Renews, json!("renews")),
+            (AppleRenewal::Ends, json!("ends")),
+        ] {
+            assert_round_trips(&renewal, json);
+        }
+        let renewal = serde_json::from_value::<AppleRenewal>(json!("paused"));
+        assert_eq!(renewal.unwrap(), AppleRenewal::Unknown);
+
+        let offer = Offer {
+            apple: Some(apple_offer()),
+            ..offer()
+        };
+        let mut json = offer_json();
+        json["apple"] = json!({
+            "account_token": "5b6f3f0e-0c1f-4d5e-9a5f-3c1d2e4f6a7b",
+            "plan_product": "bot.lexe.plan.monthly",
+            "packs": [
+                { "product": "bot.lexe.credit.10k", "credit_micro": 10_000_000 },
+            ],
+        });
+        assert_round_trips(&offer, json);
+
+        let request = AppleTransactionsRequest {
+            transactions: vec!["eyJh.eyJi.c2ln".to_owned()],
+        };
+        let json = json!({ "transactions": ["eyJh.eyJi.c2ln"] });
+        assert_round_trips(&request, json);
+        let response = AppleTransactionsResponse {
+            outcomes: vec![
+                AppleOutcome::Credited,
+                AppleOutcome::Already,
+                AppleOutcome::OtherAccount,
+                AppleOutcome::Sandbox,
+                AppleOutcome::Refused,
+            ],
+        };
+        let outcomes =
+            ["credited", "already", "other_account", "sandbox", "refused"];
+        assert_round_trips(&response, json!({ "outcomes": outcomes }));
+        let outcome = serde_json::from_value::<AppleOutcome>(json!("held"));
+        assert_eq!(outcome.unwrap(), AppleOutcome::Unknown);
+    }
+
+    /// Clients before Apple read a plan Apple pays for, and an offer that
+    /// sells through Apple, with `apple` as a way to pay they don't know;
+    /// and clients now read nothing of Apple's from a server before it.
+    #[test]
+    fn apple_meets_older_software() {
+        /// [`PayMethod`] as clients before Apple read it.
+        #[derive(Debug, Eq, PartialEq, Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        enum PayMethodBefore {
+            Card,
+            Comp,
+            Dev,
+            Invoice,
+            Wallet,
+            #[serde(other)]
+            Unknown,
+        }
+        /// [`PlanStatus`] as clients before Apple read it, in part.
+        #[derive(Deserialize)]
+        struct PlanBefore {
+            renews: bool,
+            renews_by: Option<PayMethodBefore>,
+            state: PlanState,
+            method: PayMethodBefore,
+            comeback: Option<Comeback>,
+            due: Option<PlanDue>,
+        }
+        /// [`Offer`] as clients before Apple read it, in part.
+        #[derive(Deserialize)]
+        struct OfferBefore {
+            plan_cents: i64,
+            plan_methods: Vec<PayMethodBefore>,
+        }
+
+        let plan = apple_plan();
+        let json = serde_json::to_value(&plan).unwrap();
+        let before = serde_json::from_value::<PlanBefore>(json).unwrap();
+        assert!(before.renews);
+        assert_eq!(before.renews_by, Some(PayMethodBefore::Unknown));
+        assert_eq!(before.state, PlanState::Lapsed);
+        assert_eq!(before.method, PayMethodBefore::Unknown);
+        assert_eq!((before.comeback, before.due), (None, None));
+        let offer = Offer {
+            apple: Some(apple_offer()),
+            ..offer()
+        };
+        let json = serde_json::to_value(&offer).unwrap();
+        let before = serde_json::from_value::<OfferBefore>(json).unwrap();
+        assert_eq!(before.plan_cents, offer.plan_cents);
+        let methods = [PayMethodBefore::Card, PayMethodBefore::Wallet];
+        assert_eq!(before.plan_methods, methods);
+
+        let mut older = serde_json::to_value(&plan).unwrap();
+        older.as_object_mut().unwrap().remove("apple");
+        let older = serde_json::from_value::<PlanStatus>(older).unwrap();
+        assert_eq!(older.apple, None);
+        let mut older = offer_json();
+        older.as_object_mut().unwrap().remove("apple");
+        let older = serde_json::from_value::<Offer>(older).unwrap();
+        assert_eq!(older.apple, None);
     }
 
     #[test]
@@ -5379,6 +5654,7 @@ mod test {
                         next_attempt_at: Some(NOW + 3_600),
                     }),
                 }),
+                apple: None,
             }),
             offer: offer(),
             wallet: Some(wallet.clone()),
@@ -5456,6 +5732,7 @@ mod test {
                             "next_attempt_at": NOW + 3_600,
                         },
                     },
+                    "apple": null,
                 },
                 "offer": offer_json(),
                 "wallet": wallet_json.clone(),
@@ -5924,6 +6201,7 @@ mod test {
                     comeback: None,
                     breaks_at: Some(NOW + 6_480_000),
                     due: None,
+                    apple: None,
                 },
                 chain_start: NOW - 86_400,
                 price_cents: 2_500,
@@ -6070,6 +6348,7 @@ mod test {
                         "comeback": null,
                         "breaks_at": NOW + 6_480_000,
                         "due": null,
+                        "apple": null,
                     },
                     "chain_start": NOW - 86_400,
                     "price_cents": 2_500,
@@ -6260,6 +6539,7 @@ mod test {
         assert_eq!(BotErrorKind::LogMoved.code(), 129);
         assert_eq!(BotErrorKind::NotEnabled.code(), 130);
         assert_eq!(BotErrorKind::from_code(131), None);
+        assert_eq!(BotErrorKind::AppleRenews.code(), 132);
         for kind in BotErrorKind::ALL {
             assert_eq!(BotErrorKind::from_code(kind.code()), Some(kind));
         }

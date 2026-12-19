@@ -2987,6 +2987,7 @@ pub(crate) mod test {
                 lexe_read_only: false,
                 plan_free_months: 0,
                 search_micro: None,
+                apple: None,
             };
             Ok(CreditsResponse {
                 balance_micro,

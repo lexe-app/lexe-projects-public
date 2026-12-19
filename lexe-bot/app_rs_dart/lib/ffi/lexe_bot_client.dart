@@ -25337,23 +25337,25 @@ class CheckingPairingState extends PairingState {
   get hashCode => 0;
 }
 
-enum PayMethod { card, comp, dev, invoice, wallet, other }
+enum PayMethod { apple, card, comp, dev, invoice, wallet, other }
 
 class FfiConverterPayMethod {
   static LiftRetVal<PayMethod> read(Uint8List buf) {
     final index = buf.buffer.asByteData(buf.offsetInBytes).getInt32(0);
     switch (index) {
       case 1:
-        return LiftRetVal(PayMethod.card, 4);
+        return LiftRetVal(PayMethod.apple, 4);
       case 2:
-        return LiftRetVal(PayMethod.comp, 4);
+        return LiftRetVal(PayMethod.card, 4);
       case 3:
-        return LiftRetVal(PayMethod.dev, 4);
+        return LiftRetVal(PayMethod.comp, 4);
       case 4:
-        return LiftRetVal(PayMethod.invoice, 4);
+        return LiftRetVal(PayMethod.dev, 4);
       case 5:
-        return LiftRetVal(PayMethod.wallet, 4);
+        return LiftRetVal(PayMethod.invoice, 4);
       case 6:
+        return LiftRetVal(PayMethod.wallet, 4);
+      case 7:
         return LiftRetVal(PayMethod.other, 4);
       default:
         throw UniffiInternalError(

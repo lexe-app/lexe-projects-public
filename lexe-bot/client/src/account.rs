@@ -4379,6 +4379,7 @@ mod helpers {
     /// `method`, as the views say it.
     pub(super) fn pay_method(method: api::PayMethod) -> PayMethod {
         match method {
+            api::PayMethod::Apple => PayMethod::Apple,
             api::PayMethod::Card => PayMethod::Card,
             api::PayMethod::Comp => PayMethod::Comp,
             api::PayMethod::Dev => PayMethod::Dev,
@@ -5084,6 +5085,7 @@ mod test {
     #[test]
     fn names_each_way_to_pay() {
         let cases = [
+            (api::PayMethod::Apple, PayMethod::Apple),
             (api::PayMethod::Card, PayMethod::Card),
             (api::PayMethod::Comp, PayMethod::Comp),
             (api::PayMethod::Dev, PayMethod::Dev),
@@ -5419,6 +5421,7 @@ mod test {
             comeback,
             breaks_at: Some(PAID_UNTIL + 45 * 86_400),
             due,
+            apple: None,
         };
         let (active, lapsed) = (api::PlanState::Active, api::PlanState::Lapsed);
         let (card, comp) = (api::PayMethod::Card, api::PayMethod::Comp);
@@ -5734,6 +5737,7 @@ mod test {
             comeback: None,
             breaks_at: None,
             due: None,
+            apple: None,
         });
         let spendable_micro = match active {
             true => ALLOWANCE_MICRO - used_micro + balance_micro,
@@ -5776,6 +5780,7 @@ mod test {
                 lexe_read_only: false,
                 plan_free_months: 0,
                 search_micro: None,
+                apple: None,
             },
             wallet: None,
             methods: PayMethods::default(),

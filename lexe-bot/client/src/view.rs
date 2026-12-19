@@ -2749,6 +2749,8 @@ pub struct PlanFailureView {
 #[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "snake_case")]
 pub enum PayMethod {
+    /// Through Apple's In-App Purchase, in the iPhone app.
+    Apple,
     /// Through Stripe, by card or by Link.
     Card,
     /// Given by Lexe.
