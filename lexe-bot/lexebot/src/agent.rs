@@ -89,7 +89,8 @@ pub trait Wiring: Send + Sync {
         connections::providers(config, clients)
     }
 
-    /// Where `secret_request` reaches the sites.
+    /// Where `secret_request`, and the fetches of a home without a
+    /// computer, reach the sites.
     fn sites(&self) -> Reach {
         Reach::Public
     }

@@ -130,20 +130,15 @@ impl ShowProducts {
     }
 
     /// Shows `pictures`, each a product's place and its picture's address,
-    /// as [`Keeper::show_all`] does on `computer` once it is ready. An
-    /// unavailable computer would fail the turn, so instead it shows none,
-    /// and each product shows without its picture.
+    /// as [`Keeper::show_all`] does. An unavailable computer would fail the
+    /// turn, so instead it shows none, and each product shows without its
+    /// picture.
     async fn show<'a>(
         &self,
         computer: impl Future<Output = Result<&'a dyn Computer, ToolError>>,
         pictures: &[(usize, &str)],
     ) -> Result<(Shown, Vec<BlobRef>), ToolError> {
-        let shown = async {
-            let computer = computer.await?;
-            self.keeper
-                .show_all(computer, pictures.iter().copied())
-                .await
-        };
+        let shown = self.keeper.show_all(computer, pictures.iter().copied());
         match shown.await {
             Err(ToolError::Computer(ComputerError::Unavailable)) => {
                 let why = Unshown::Unavailable.to_string();
@@ -256,11 +251,11 @@ impl Tool for ShowProducts {
     }
 
     fn needs_computer(&self) -> bool {
-        true
+        self.keeper.on_computer()
     }
 
     fn runs_programs(&self) -> bool {
-        true
+        self.keeper.on_computer()
     }
 
     async fn run(

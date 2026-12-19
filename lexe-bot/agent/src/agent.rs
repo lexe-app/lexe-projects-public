@@ -128,10 +128,10 @@ impl AgentHarness {
     /// `plan` section, so that a chat begun with the computer hears it too.
     const PLAN: &str = "The user is on lexe.bot's free plan with no credit \
     for a computer, so in this chat you have none. You can't keep or open \
-    files, run programs, use a web browser, show pictures, save mail \
-    attachments or cloud files, or open what the user attaches. A routine \
-    runs only while the user has lexe.bot open on a device, and one that \
-    comes due while it is closed runs when they next open it.\n\n\
+    files, run programs, use a web browser, save mail attachments or cloud \
+    files, or open what the user attaches. A routine runs only while the \
+    user has lexe.bot open on a device, and one that comes due while it is \
+    closed runs when they next open it.\n\n\
     The paid plan, or credit the user adds, gives you a computer in the \
     cloud for all of this. When a request needs it, say plainly what you \
     can't do, do what you can without it, and add that the plan or added \

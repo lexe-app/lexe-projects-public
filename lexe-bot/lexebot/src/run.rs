@@ -70,7 +70,8 @@ use crate::{
     user_secrets::{self, SecretSource},
     vault::{Kept, Vault},
     web::{
-        self,
+        self, Fetcher,
+        host::HostFetcher,
         search::{Server, WebSearch},
     },
 };
@@ -849,13 +850,19 @@ impl Running {
             }
             false => (None, Arc::new(ShellTool) as Arc<dyn Tool>),
         };
-        let keeper = Keeper::new(log.clone(), backend.clone());
+        // A home without a computer fetches pages and pictures from the
+        // host.
+        let fetcher = match place.has_computer() {
+            true => Fetcher::Computer,
+            false => Fetcher::Host(HostFetcher::new(wiring.sites())),
+        };
+        let keeper = Keeper::new(log.clone(), backend.clone(), fetcher.clone());
         let tools = connections::tools::tools(source)
             .into_iter()
             .chain(schedule::tools(log.clone(), id, !place.has_computer()))
             .chain(agent_memory::tools(log.clone(), id))
             .chain(about::tools(log.clone(), id))
-            .chain(web::tools(search, browser.is_some(), shell))
+            .chain(web::tools(search, browser.is_some(), fetcher, shell))
             .chain([pictures::tool(keeper.clone())])
             .chain(cards::tools(keeper))
             .chain(browsing.unwrap_or_default())

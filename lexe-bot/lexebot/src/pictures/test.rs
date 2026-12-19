@@ -3,6 +3,7 @@
 
 use std::io::Cursor;
 
+use axum::{Router, http::header, routing::get};
 use image::{
     Delay, Frame, ImageFormat, Rgba, RgbaImage, codecs::gif::GifEncoder,
 };
@@ -19,12 +20,15 @@ use lexe_bot_core::{
 };
 use lexe_byte_array::ByteArray;
 use lexe_crypto::rng::SysRng;
+use tokio::net::TcpListener;
 
 use super::*;
 use crate::{
     log::{Gate, Reader},
     start::Limits,
     test_utils::{Account, backend::FakeBackend},
+    user_secrets::Reach,
+    web::host::HostFetcher,
 };
 
 const JPEG: &[u8] = b"\xff\xd8\xff";
@@ -215,6 +219,11 @@ pub(crate) struct World {
 
 impl World {
     pub(crate) async fn new() -> Self {
+        Self::fetching(Fetcher::Computer).await
+    }
+
+    /// A world whose pictures `fetcher` fetches.
+    async fn fetching(fetcher: Fetcher) -> Self {
         let fake = FakeBackend::start().await;
         let account = Account::new();
         let agent = account.agent_secret().derive_agent_key_pair();
@@ -228,7 +237,7 @@ impl World {
             Reader::Cloud(Gate::Disk),
             Limits::default(),
         );
-        let keeper = Keeper::new(log, backend);
+        let keeper = Keeper::new(log, backend, fetcher);
         Self {
             fake,
             keeper: keeper.clone(),
@@ -396,13 +405,14 @@ async fn every_picture_is_shown() {
     let execs = computer.execs();
     let argv = execs[0].argv.iter().map(String::as_str).collect::<Vec<_>>();
     let pairs = argv.windows(2).collect::<Vec<_>>();
+    let accept = format!("Accept: {}", Keeper::ACCEPT);
     for pair in [
         ["--proto", "=http,https"],
         ["--proto-redir", "=http,https"],
         ["--max-redirs", "10"],
         ["--max-time", "20"],
         ["--max-filesize", "8388608"],
-        ["--header", Keeper::ACCEPT],
+        ["--header", accept.as_str()],
     ] {
         assert!(pairs.contains(&&pair[..]), "{pair:?}");
     }
@@ -463,6 +473,40 @@ async fn a_picture_that_fails_is_left_out() {
         names.collect::<Vec<_>>(),
         ["picture-1.jpg", "picture-6.jpg"]
     );
+}
+
+/// On a home without a computer, the host fetches the pictures, and leaves
+/// out one at an address off the public internet. The tool needs no
+/// computer and runs no program.
+#[tokio::test]
+async fn the_host_fetches_pictures_without_a_computer() {
+    crate::install_crypto();
+    let png = file(&picture(16, 16, false, [9, 9, 9, 255]), ImageFormat::Png);
+    let served =
+        move || async move { ([(header::CONTENT_TYPE, "image/png")], png) };
+    let site = Router::new().route("/a.png", get(served));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, site).await.unwrap() });
+    let host = HostFetcher::new(Reach::Local(addr));
+    let world = World::fetching(Fetcher::Host(host)).await;
+    assert!(!world.tool.needs_computer() && !world.tool.runs_programs());
+
+    let computer = MemoryComputer::new(ComputerState::Absent);
+    let urls = ["http://shop.example/a.png", "http://127.0.0.1/b.png"];
+    let (result, given) = world.show(&computer, input(&urls)).await;
+    let shown = serde_json::from_str::<Shown>(&result.unwrap()).unwrap();
+    let why = "it couldn't be fetched: 127.0.0.1 isn't on the public internet";
+    let expected = Shown {
+        shown: vec![1],
+        not_shown: vec![NotShown {
+            picture: 2,
+            why: why.to_owned(),
+        }],
+    };
+    assert_eq!(shown, expected);
+    assert!(world.open(&given[0]).starts_with(JPEG));
+    assert!(computer.execs().is_empty());
 }
 
 /// A call that shows no picture fails, saying why each wasn't, and gives

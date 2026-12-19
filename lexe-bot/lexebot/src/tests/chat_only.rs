@@ -3,7 +3,7 @@
 //! all it read, offers the model no tool that needs a computer, and
 //! refuses what only a computer serves.
 
-use lexe_bot_agent::test_utils::endpoint::ScriptedEndpoint;
+use lexe_bot_agent::test_utils::endpoint::{Reply, ScriptedEndpoint};
 use lexe_bot_core::{
     log::Body,
     session::{FilesOutcome, SeenMark, ToHome},
@@ -14,7 +14,11 @@ use super::{
     sessions::{RelayClient, device_key},
     *,
 };
-use crate::{files::NO_FILES, log::HomeLog, test_utils};
+use crate::{
+    files::NO_FILES,
+    log::HomeLog,
+    test_utils::{self, site::FakeSite},
+};
 
 /// Tells the home how far a device read the log, as its `seen` does.
 pub(super) fn vouch(running: &Running, read: Option<SeenMark>) {
@@ -209,9 +213,6 @@ async fn a_start_without_a_computer_offers_no_computer_tool() {
         "write",
         "search",
         "list",
-        "read_page",
-        "show_pictures",
-        "show_products",
         "save_attachment",
         "save_cloud_file",
         "upload_cloud_file",
@@ -220,7 +221,16 @@ async fn a_start_without_a_computer_offers_no_computer_tool() {
     for name in needs_computer {
         assert_eq!(declared(name), None, "{name}");
     }
-    for name in ["ask_user", "show_order", "search_mail", "remember"] {
+    let offered = [
+        "ask_user",
+        "read_page",
+        "show_pictures",
+        "show_products",
+        "show_order",
+        "search_mail",
+        "remember",
+    ];
+    for name in offered {
         assert!(declared(name).is_some(), "{name}");
     }
     let routine = declared("create_routine").unwrap();
@@ -231,5 +241,32 @@ async fn a_start_without_a_computer_offers_no_computer_tool() {
     let opening = "You are lexe.bot, an assistant. You search the web";
     assert!(prompt.system.starts_with(opening), "{}", prompt.system);
     assert!(!prompt.system.contains("<computer>"));
+    running.stop().await;
+}
+
+/// A home without a computer reads a page from the host. The test's site
+/// stands in for every site.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_home_without_a_computer_reads_pages_from_the_host() {
+    let mut world = World::without_computer().await;
+    let site = FakeSite::start().await;
+    let read = ("p1", "read_page", r#"{"url": "http://example.com/"}"#);
+    let replies = [Reply::calls("", &[read]), Reply::text("Read")];
+    let endpoint = ScriptedEndpoint::start(replies).await;
+    let reach = Reach::Local(site.addr);
+    let running = world.start_reaching(&endpoint, reach).await;
+    vouch(&running, None);
+    let chat = chat_id();
+    world.new_chat(chat, "Read it");
+    let shown = world
+        .until("the answer", |model| {
+            let shown = path(model, &chat);
+            (shown.last()? == "assistant: Read").then_some(shown)
+        })
+        .await;
+    let result = shown.iter().find(|node| node.starts_with("result p1: "));
+    let result = result.expect("A result");
+    assert!(result.contains("You sent"), "{result}");
+    assert_eq!(site.got().len(), 1);
     running.stop().await;
 }

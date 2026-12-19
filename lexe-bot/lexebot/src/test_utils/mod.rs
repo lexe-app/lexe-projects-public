@@ -740,7 +740,8 @@ impl Wiring for MachineWiring {
 /// computer of the test's.
 pub struct TapWiring {
     pub computer: Arc<dyn Computer>,
-    /// Where `secret_request` reaches the sites.
+    /// Where `secret_request`, and the fetches of a home without a
+    /// computer, reach the sites.
     pub sites: Reach,
 }
 

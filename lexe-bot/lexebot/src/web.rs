@@ -1,10 +1,11 @@
 //! The agent's web tools: `web_search` asks Tinfoil's search server
-//! ([`search`]), and `read_page` fetches a page with curl on the computer
-//! and reads it as text. Both only read, so neither asks for approval. A
-//! home whose models aren't Tinfoil's has no search, so its prompt doesn't
-//! promise one. What the web says reaches the model only framed
-//! ([`untrusted`]). A shell command can fetch pages too, so `shell` comes
-//! here, held to the limits of `read_page` ([`shell`]).
+//! ([`search`]), and `read_page` fetches a page, with curl on the computer
+//! or, on a home without one, from the host ([`host`]), and reads it as
+//! text. Both only read, so neither asks for approval. A home whose models
+//! aren't Tinfoil's has no search, so its prompt doesn't promise one. What
+//! the web says reaches the model only framed ([`untrusted`]). A shell
+//! command can fetch pages too, so `shell` comes here, held to the limits
+//! of `read_page` ([`shell`]).
 
 use std::{
     collections::HashMap,
@@ -15,7 +16,9 @@ use std::{
 use async_trait::async_trait;
 use jiff::Timestamp;
 use lexe_bot_agent::{
-    computer::{ComputerError, Exec, ExecEvent, ExecStream, ExitStatus},
+    computer::{
+        Computer, ComputerError, Exec, ExecEvent, ExecStream, ExitStatus,
+    },
     tools::{Tool, ToolContext, ToolError, truncate},
 };
 use lexe_bot_core::log::{Gate, Mode};
@@ -24,9 +27,10 @@ use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use tokio::time::Instant;
 
-use self::shell::GuardedShell;
+use self::{host::HostFetcher, shell::GuardedShell};
 use crate::{html, untrusted};
 
+pub(crate) mod host;
 pub mod search;
 mod shell;
 #[cfg(test)]
@@ -34,13 +38,15 @@ mod test;
 
 /// The web tools, `web_search` among them if given `search`, and `shell` as
 /// [`shell::GuardedShell`] guards it. `browser` says whether the home has
-/// the browser's tools, which `read_page` points to.
+/// the browser's tools, which `read_page` points to, and `fetcher` fetches
+/// its pages.
 pub fn tools(
     search: Option<search::WebSearch>,
     browser: bool,
+    fetcher: Fetcher,
     shell: Arc<dyn Tool>,
 ) -> Vec<Arc<dyn Tool>> {
-    let read_page = ReadPage::new(browser);
+    let read_page = ReadPage::new(browser, fetcher);
     let shell = GuardedShell::new(shell, read_page.refusals.clone());
     let search = search.map(|search| Arc::new(search) as Arc<dyn Tool>);
     let read_page = Arc::new(read_page) as Arc<dyn Tool>;
@@ -57,12 +63,13 @@ const GUIDELINES: &[&str] = &[untrusted::GUIDELINE];
 /// again, so a few reads should take little of it.
 pub(crate) const MAX_READ_BYTES: usize = 24 << 10;
 
-/// Reads a web page, which curl fetches on the computer, as text.
+/// Reads a web page, which its [`Fetcher`] fetches, as text.
 #[derive(Default)]
 pub(crate) struct ReadPage {
     /// Whether the home has `browser_open`, which runs the JavaScript that
     /// `read_page` doesn't.
     browser: bool,
+    fetcher: Fetcher,
     refusals: Arc<Refusals>,
 }
 
@@ -105,8 +112,8 @@ impl ReadPage {
     const USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X \
                               10_15_7) AppleWebKit/537.36 (KHTML, like \
                               Gecko) Chrome/142.0.0.0 Safari/537.36";
-    const ACCEPT: &str = "Accept: text/html,application/xhtml+xml,\
-                          text/plain;q=0.9,*/*;q=0.8";
+    const ACCEPT: &str = "text/html,application/xhtml+xml,text/plain;q=0.9,\
+                          */*;q=0.8";
     /// What curl writes on its standard error once the fetch ends, after
     /// any error of its own: a line that starts the fetch's facts, then one
     /// line for each.
@@ -120,15 +127,20 @@ impl ReadPage {
     const NO_TEXT_BROWSER: &str = "The page shows no text without \
                                    JavaScript, which read_page doesn't run \
                                    but browser_open does.";
-    /// What a file that isn't a page says.
+    /// What a file that isn't a page says, on a home with a computer,
+    /// whose shell can download it, and on one without.
     const UNREAD: &str = "read_page reads only web pages and text. The shell \
                           can download this, with `curl -LO <url>`, for a \
                           program there to read.";
+    const UNREAD_NO_COMPUTER: &str = "read_page reads only web pages and \
+                                      text.";
 
-    /// A tool for a home that has the browser's tools if `browser`.
-    pub(crate) fn new(browser: bool) -> Self {
+    /// A tool for a home that has the browser's tools if `browser`, whose
+    /// pages `fetcher` fetches.
+    pub(crate) fn new(browser: bool, fetcher: Fetcher) -> Self {
         Self {
             browser,
+            fetcher,
             ..Self::default()
         }
     }
@@ -154,14 +166,14 @@ impl ReadPage {
             return Err(ToolError::Failed(why));
         }
 
-        let computer = cx.computer().await?;
-        let curl = Curl {
+        let fetching = self.fetcher.ready(cx.computer()).await?;
+        let fetch = Fetch {
             accept: Self::ACCEPT,
             max_bytes: Self::MAX_PAGE,
             max_secs: Self::MAX_SECS,
         };
-        let stream = match computer.exec(curl.exec(&url)).await {
-            Ok(stream) => stream,
+        let fetched = match fetching.get(&url, &fetch).await {
+            Ok(fetched) => fetched,
             Err(ComputerError::Unavailable) =>
                 return Err(ComputerError::Unavailable.into()),
             Err(e) =>
@@ -171,24 +183,18 @@ impl ReadPage {
                      user can install it."
                 ))),
         };
-        let fetched = Fetched::read(stream, Self::MAX_PAGE)
-            .await
-            .map_err(ToolError::Failed)?;
         // A host that answers 429 Too Many Requests is left for a while, as
         // is the host asked for, if a redirect led from it.
-        if let Err(Unanswered::Refused(429)) = fetched.answered() {
-            let answered = fetched.facts.as_ref().map(|facts| &facts.url);
-            let answered = answered.and_then(|url| Url::parse(url).ok());
+        if let Ok(facts) = &fetched.got
+            && facts.code == 429
+        {
+            let answered = Url::parse(&facts.url).ok();
             let answered = answered.as_ref().and_then(Url::host_str);
             let hosts = [Some(host), answered].into_iter().flatten();
             self.refusals.refuse(hosts);
         }
-        let no_text = match self.browser {
-            true => Self::NO_TEXT_BROWSER,
-            false => Self::NO_TEXT,
-        };
         fetched
-            .page(&url, input.from, no_text)
+            .page(&url, input.from, self)
             .map_err(ToolError::Failed)
     }
 
@@ -201,6 +207,38 @@ impl ReadPage {
             "Not read: {host} answered Too Many Requests at {at}, so \
              read_page leaves it for {minutes} minutes. Use another site."
         ))
+    }
+
+    /// What a page that shows no text says.
+    fn no_text(&self) -> &'static str {
+        match self.browser {
+            true => Self::NO_TEXT_BROWSER,
+            false => Self::NO_TEXT,
+        }
+    }
+
+    /// What a file that isn't a page says.
+    fn unread(&self) -> &'static str {
+        match self.fetcher.on_computer() {
+            true => Self::UNREAD,
+            false => Self::UNREAD_NO_COMPUTER,
+        }
+    }
+
+    /// Why a page over [`Self::MAX_PAGE`] isn't read, and, on a home with a
+    /// computer, how the shell can download the page.
+    fn too_large(&self) -> String {
+        let max_mib = Self::MAX_PAGE >> 20;
+        let larger = format!(
+            "The page is larger than {max_mib} MiB, more than read_page \
+             reads."
+        );
+        match self.fetcher.on_computer() {
+            true => format!(
+                "{larger} The shell can download it, with `curl -LO <url>`."
+            ),
+            false => larger,
+        }
     }
 }
 
@@ -293,10 +331,26 @@ impl Proxies {
     }
 }
 
-/// How curl fetches an address on the computer, for `read_page` and for a
+/// Who fetches the pages and pictures of a home's tools.
+#[derive(Clone, Default)]
+pub(crate) enum Fetcher {
+    /// curl, on the computer.
+    #[default]
+    Computer,
+    /// This process, on the host, for a home without a computer.
+    Host(HostFetcher),
+}
+
+/// Who fetches for one call: curl on a computer that is ready, or the host.
+pub(crate) enum Fetching<'a> {
+    Curl(&'a dyn Computer),
+    Host(&'a HostFetcher),
+}
+
+/// The `Accept` header and bounds of a fetch, for `read_page` and for a
 /// picture alike.
-pub(crate) struct Curl {
-    /// The `Accept` header, whole.
+pub(crate) struct Fetch {
+    /// The `Accept` header's value.
     pub accept: &'static str,
     /// The most bytes of the answer read.
     pub max_bytes: usize,
@@ -304,15 +358,54 @@ pub(crate) struct Curl {
     pub max_secs: u64,
 }
 
-impl Curl {
-    /// The command that fetches `url`: curl, following at most
-    /// [`ReadPage::MAX_REDIRECTS`] redirects, each to an http or https
+impl Fetcher {
+    /// Whether curl fetches on the computer, so that a call needs the
+    /// computer and runs a program there.
+    pub(crate) fn on_computer(&self) -> bool {
+        matches!(self, Self::Computer)
+    }
+
+    /// Who fetches for one call: curl once `computer` is ready, or the
+    /// host, without waiting for `computer`.
+    pub(crate) async fn ready<'a, 'c: 'a>(
+        &'a self,
+        computer: impl Future<Output = Result<&'c dyn Computer, ToolError>>,
+    ) -> Result<Fetching<'a>, ToolError> {
+        Ok(match self {
+            Self::Computer => Fetching::Curl(computer.await?),
+            Self::Host(host) => Fetching::Host(host),
+        })
+    }
+}
+
+impl Fetching<'_> {
+    /// Fetches `url` with `fetch`'s header and bounds. Fails only if curl
+    /// can't run on the computer.
+    pub(crate) async fn get(
+        &self,
+        url: &Url,
+        fetch: &Fetch,
+    ) -> Result<Fetched, ComputerError> {
+        match self {
+            Self::Curl(computer) => {
+                let stream = computer.exec(fetch.curl(url)).await?;
+                Ok(Fetched::read(stream, fetch.max_bytes).await)
+            }
+            Self::Host(host) => Ok(host.get(url, fetch).await),
+        }
+    }
+}
+
+impl Fetch {
+    /// The command that fetches `url` on the computer: curl, following at
+    /// most [`ReadPage::MAX_REDIRECTS`] redirects, each to an http or https
     /// address, and stopping at `max_bytes` or `max_secs`. `--disable`,
     /// first, skips the user's `.curlrc`.
-    pub(crate) fn exec(&self, url: &Url) -> Exec {
+    fn curl(&self, url: &Url) -> Exec {
         let redirects = ReadPage::MAX_REDIRECTS.to_string();
         let secs = self.max_secs.to_string();
         let max_bytes = self.max_bytes.to_string();
+        let accept = format!("Accept: {}", self.accept);
         let argv = [
             "curl",
             "--disable",
@@ -333,7 +426,7 @@ impl Curl {
             "--user-agent",
             ReadPage::USER_AGENT,
             "--header",
-            self.accept,
+            &accept,
             "--write-out",
             ReadPage::WRITE_OUT,
             "--url",
@@ -395,11 +488,11 @@ impl Tool for ReadPage {
     }
 
     fn needs_computer(&self) -> bool {
-        true
+        self.fetcher.on_computer()
     }
 
     fn runs_programs(&self) -> bool {
-        true
+        self.fetcher.on_computer()
     }
 
     fn pages_read(&self, _: &Value) -> usize {
@@ -415,25 +508,23 @@ impl Tool for ReadPage {
     }
 }
 
-/// What curl fetched.
+/// What a fetch got.
 pub(crate) struct Fetched {
     /// The answer, up to the most read of it.
     pub body: Vec<u8>,
-    /// Whether the answer was longer.
-    pub too_long: bool,
-    status: ExitStatus,
-    /// curl's error, if any.
-    error: String,
-    /// What curl wrote of the fetch, if it got that far.
-    facts: Option<Facts>,
+    /// Whether the answer was longer than the most read.
+    pub cut: bool,
+    /// The last answer's facts, whatever its status, or why there is no
+    /// answer.
+    got: Result<Facts, Unanswered>,
 }
 
 /// Why a fetch has no answer to read.
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum Unanswered {
     /// Over its time.
     TimedOut,
-    /// curl failed, as its error says, or with its exit code.
+    /// The fetch failed, as its error says, or as curl's exit code does.
     Failed(String),
     /// curl didn't say what it fetched.
     NoFacts,
@@ -441,7 +532,8 @@ pub(crate) enum Unanswered {
     Refused(u16),
 }
 
-/// What curl wrote of a fetch ([`ReadPage::WRITE_OUT`]).
+/// The facts of a fetch's last answer, as curl writes them
+/// ([`ReadPage::WRITE_OUT`]) or the host reads them.
 pub(crate) struct Facts {
     /// The status of the last answer, 0 without one.
     code: u16,
@@ -462,17 +554,16 @@ enum Kind {
 }
 
 impl Fetched {
-    /// curl's exit code for a file over `--max-filesize`.
+    /// curl's exit codes for a file over `--max-filesize`, and for its
+    /// timeout.
     const TOO_LONG: ExitStatus = ExitStatus::Code(63);
+    const TIMED_OUT: ExitStatus = ExitStatus::Code(28);
 
-    /// Reads `stream` to its end. Past `max` bytes, which a curl too old to
-    /// stop at `--max-filesize` without a length may send, the answer is
-    /// dropped. Past [`ReadPage::MAX_STDERR`] bytes of standard error, the
-    /// facts at its end are lost, so the fetch fails.
-    pub(crate) async fn read(
-        mut stream: ExecStream,
-        max: usize,
-    ) -> Result<Self, String> {
+    /// Reads curl's `stream` to its end. Past `max` bytes, which a curl
+    /// too old to stop at `--max-filesize` without a length may send, the
+    /// answer is dropped. Past [`ReadPage::MAX_STDERR`] bytes of standard
+    /// error, the facts at its end are lost, so the fetch fails.
+    async fn read(mut stream: ExecStream, max: usize) -> Self {
         let (mut body, mut stderr) = (Vec::new(), Vec::new());
         let (mut too_long, mut stderr_too_long) = (false, false);
         let status = loop {
@@ -491,15 +582,18 @@ impl Fetched {
                     }
                 }
                 Some(ExecEvent::Exit(status)) => break status,
-                None => return Err(ExecStream::NO_EXIT.to_owned()),
+                None => {
+                    let why = ExecStream::NO_EXIT.to_owned();
+                    return Self::failed(Unanswered::Failed(why));
+                }
             }
         };
         if stderr_too_long {
             let kib = ReadPage::MAX_STDERR >> 10;
-            return Err(format!(
+            return Self::failed(Unanswered::Failed(format!(
                 "curl wrote over {kib} KiB about the fetch, more than \
                  read_page reads"
-            ));
+            )));
         }
 
         let stderr = String::from_utf8_lossy(&stderr);
@@ -507,50 +601,51 @@ impl Fetched {
             Some((error, facts)) => (error, Facts::parse(facts)),
             None => (stderr.as_ref(), None),
         };
-        Ok(Self {
-            body,
-            too_long,
-            status,
-            error: error.trim().to_owned(),
-            facts,
-        })
-    }
-
-    /// What curl wrote of the fetch, if it ended with an answer under 400,
-    /// whole or cut at the most read; else why not.
-    pub(crate) fn answered(&self) -> Result<&Facts, Unanswered> {
-        // curl's exit code for its timeout.
-        const TIMED_OUT: ExitStatus = ExitStatus::Code(28);
-        match self.status {
-            ExitStatus::Code(0) | Self::TOO_LONG => (),
-            TIMED_OUT | ExitStatus::Killed => return Err(Unanswered::TimedOut),
+        let got = match status {
+            ExitStatus::Code(0) | Self::TOO_LONG =>
+                facts.ok_or(Unanswered::NoFacts),
+            Self::TIMED_OUT | ExitStatus::Killed => Err(Unanswered::TimedOut),
             ExitStatus::Code(code) => {
-                let error = match self.error.as_str() {
+                let error = match error.trim() {
                     "" => format!("curl exited {code}"),
                     error => error.to_owned(),
                 };
-                return Err(Unanswered::Failed(error));
+                Err(Unanswered::Failed(error))
             }
+        };
+        Self {
+            body,
+            cut: too_long || status == Self::TOO_LONG,
+            got,
         }
-        let facts = self.facts.as_ref().ok_or(Unanswered::NoFacts)?;
+    }
+
+    /// A fetch that got no answer, for the reason `why`.
+    fn failed(why: Unanswered) -> Self {
+        Self {
+            body: Vec::new(),
+            cut: false,
+            got: Err(why),
+        }
+    }
+
+    /// The facts of the fetch's last answer, if its status is under 400,
+    /// whole or cut at the most read; else why not.
+    pub(crate) fn answered(&self) -> Result<&Facts, Unanswered> {
+        let facts = self.got.as_ref().map_err(Unanswered::clone)?;
         match facts.code {
             400.. => Err(Unanswered::Refused(facts.code)),
             _ => Ok(facts),
         }
     }
 
-    /// Whether the answer was longer than the most read.
-    pub(crate) fn cut(&self) -> bool {
-        self.too_long || self.status == Self::TOO_LONG
-    }
-
     /// The page at `url` as the model reads it, from its line `from` on, or
-    /// why it can't be read: `no_text` if it shows none.
+    /// why it can't be read, in `tool`'s words.
     fn page(
         self,
         url: &Url,
         from: Option<f64>,
-        no_text: &str,
+        tool: &ReadPage,
     ) -> Result<String, String> {
         let max_secs = ReadPage::MAX_SECS;
         let facts =
@@ -577,15 +672,11 @@ impl Fetched {
                 content_type => content_type,
             };
             read["type"] = untrusted::short(kind);
-            read["unread"] = json!(ReadPage::UNREAD);
+            read["unread"] = json!(tool.unread());
             return Ok(read.to_string());
         }
-        if self.cut() {
-            let max_mib = ReadPage::MAX_PAGE >> 20;
-            return Err(format!(
-                "The page is larger than {max_mib} MiB, more than read_page \
-                 reads. The shell can download it, with `curl -LO <url>`."
-            ));
+        if self.cut {
+            return Err(tool.too_large());
         }
 
         let text = String::from_utf8_lossy(&self.body);
@@ -604,7 +695,7 @@ impl Fetched {
             read["picture"] = json!({ "untrusted": picture });
         }
         if page.text.trim().is_empty() {
-            read["empty"] = json!(no_text);
+            read["empty"] = json!(tool.no_text());
             return Ok(read.to_string());
         }
         helpers::add_lines(&mut read, &page.text, from)?;

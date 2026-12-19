@@ -38,7 +38,8 @@ pub struct Kept {
     pub value: SecretValue,
 }
 
-/// Where `secret_request` reaches a site.
+/// Where `secret_request`, and the fetches of a home without a computer,
+/// reach a site.
 #[derive(Clone, Debug)]
 pub enum Reach {
     /// The site, on the public internet alone.

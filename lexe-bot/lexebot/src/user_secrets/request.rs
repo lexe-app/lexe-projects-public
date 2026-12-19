@@ -475,10 +475,11 @@ impl PublicOnly {
 
     /// Whether `ip` is on the public internet. An IPv4 address is unless it
     /// is unspecified, loopback, private, link-local (the cloud's metadata
-    /// address is), carrier-grade NAT, multicast, reserved, or set aside for
-    /// protocols, documentation or benchmarks. An IPv6 address is only by
-    /// [`Self::admits_v6`], or by the IPv4 address mapped into it.
-    pub(super) fn admits(ip: IpAddr) -> bool {
+    /// address is), carrier-grade NAT, multicast, reserved, set aside for
+    /// protocols, documentation or benchmarks, or Azure's platform address.
+    /// An IPv6 address is only by [`Self::admits_v6`], or by the IPv4
+    /// address mapped into it.
+    pub(crate) fn admits(ip: IpAddr) -> bool {
         match ip {
             IpAddr::V4(ip) => Self::admits_v4(ip),
             IpAddr::V6(ip) => match ip.to_ipv4_mapped() {
@@ -496,6 +497,8 @@ impl PublicOnly {
         let benchmarks = a == 198 && (18..20).contains(&b);
         // 240.0.0.0/4, the broadcast address among them.
         let reserved = a >= 240;
+        // Azure's wire server, which serves the VM that reaches it.
+        let platform = ip == Ipv4Addr::new(168, 63, 129, 16);
         !(this_network
             || ip.is_loopback()
             || ip.is_private()
@@ -505,7 +508,8 @@ impl PublicOnly {
             || ip.is_documentation()
             || benchmarks
             || ip.is_multicast()
-            || reserved)
+            || reserved
+            || platform)
     }
 
     /// Admits global unicast, `2000::/3`, less the ranges set aside within

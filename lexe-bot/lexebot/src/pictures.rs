@@ -1,9 +1,9 @@
 //! The pictures the agent shows the user, by `show_pictures` and with the
-//! products of `show_products`: a [`Keeper`] fetches each with curl on the
-//! computer, as `read_page` fetches a page, cleans it in this process, and
-//! keeps it as a blob of the log, which the user's devices download and
-//! open. So a device loads nothing from the site, and nothing of a file as
-//! fetched reaches one: a picture is decoded and made anew, at most
+//! products of `show_products`: a [`Keeper`] fetches each as `read_page`
+//! fetches a page ([`Fetcher`]), cleans it in this process, and keeps it as
+//! a blob of the log, which the user's devices download and open. So a
+//! device loads nothing from the site, and nothing of a file as fetched
+//! reaches one: a picture is decoded and made anew, at most
 //! [`Cleaned::MAX_EDGE`] pixels on its longest edge and
 //! [`Cleaned::MAX_BYTES`], a JPEG, or a PNG if it has transparency.
 //!
@@ -46,7 +46,7 @@ use tokio::{sync::Semaphore, time::Instant};
 use crate::{
     backend::{Backend, BackendError},
     log::HomeLog,
-    web::{Curl, Fetched, Unanswered},
+    web::{Fetch, Fetcher, Fetching, Unanswered},
 };
 
 #[cfg(test)]
@@ -70,6 +70,7 @@ pub(crate) struct ShowPictures {
 pub struct Keeper {
     log: Arc<HomeLog>,
     backend: Arc<Backend>,
+    fetcher: Fetcher,
     /// Held while a picture is cleaned, so that one is at a time: a decode
     /// may take over 100 MB.
     cleaning: Arc<Semaphore>,
@@ -149,30 +150,45 @@ impl Keeper {
     const UPLOAD_SECS: u64 = 10;
     /// How many kept pictures it remembers.
     const MAX_KEPT: usize = 64;
-    const ACCEPT: &str = "Accept: image/jpeg,image/png,image/webp,image/gif,\
+    const ACCEPT: &str = "image/jpeg,image/png,image/webp,image/gif,\
                           image/*;q=0.8,*/*;q=0.5";
 
-    /// A keeper of pictures as blobs of `log`, uploaded to `backend`.
-    pub fn new(log: Arc<HomeLog>, backend: Arc<Backend>) -> Arc<Self> {
+    /// A keeper of pictures that `fetcher` fetches, as blobs of `log`,
+    /// uploaded to `backend`.
+    pub fn new(
+        log: Arc<HomeLog>,
+        backend: Arc<Backend>,
+        fetcher: Fetcher,
+    ) -> Arc<Self> {
         Arc::new(Self {
             log,
             backend,
+            fetcher,
             cleaning: Arc::new(Semaphore::new(1)),
             memo: Mutex::default(),
         })
     }
 
+    /// Whether curl fetches on the computer, so that a call that shows a
+    /// picture needs the computer and runs a program there.
+    pub(crate) fn on_computer(&self) -> bool {
+        self.fetcher.on_computer()
+    }
+
     /// Shows `pictures`, each a place in its call, from 1, and an address,
     /// side by side: what the model reads of them, with a blob for each
-    /// shown, in order. Fails if the computer is unavailable to any fetch.
-    pub(crate) async fn show_all<'a>(
+    /// shown, in order. A keeper that fetches on the computer waits for
+    /// `computer` first, and fails if the computer is unavailable to any
+    /// fetch.
+    pub(crate) async fn show_all<'a, 'c>(
         &self,
-        computer: &dyn Computer,
+        computer: impl Future<Output = Result<&'c dyn Computer, ToolError>>,
         pictures: impl IntoIterator<Item = (usize, &'a str)>,
     ) -> Result<(Shown, Vec<BlobRef>), ToolError> {
+        let fetching = &self.fetcher.ready(computer).await?;
         let deadline = Instant::now() + Duration::from_secs(Self::FETCH_SECS);
         let shown = pictures.into_iter().map(|(n, url)| async move {
-            (n, self.show(computer, url, n, deadline).await)
+            (n, self.show(fetching, url, n, deadline).await)
         });
         let shown = future::join_all(shown).await;
         if shown
@@ -203,14 +219,14 @@ impl Keeper {
     /// cleans and keeps it: its blob.
     async fn show(
         &self,
-        computer: &dyn Computer,
+        fetching: &Fetching<'_>,
         url: &str,
         n: usize,
         deadline: Instant,
     ) -> Result<BlobRef, Unshown> {
         let url =
             Url::parse(url).map_err(|e| Unshown::Unfetched(e.to_string()))?;
-        let fetch = helpers::fetch(computer, &url);
+        let fetch = helpers::fetch(fetching, &url);
         let data = tokio::time::timeout_at(deadline, fetch)
             .await
             .unwrap_or(Err(Unshown::FetchTimedOut))?;
@@ -358,11 +374,11 @@ impl Tool for ShowPictures {
     }
 
     fn needs_computer(&self) -> bool {
-        true
+        self.keeper.on_computer()
     }
 
     fn runs_programs(&self) -> bool {
-        true
+        self.keeper.on_computer()
     }
 
     async fn run(
@@ -372,10 +388,10 @@ impl Tool for ShowPictures {
     ) -> Result<String, ToolError> {
         let pictures =
             Pictures::from_value(input).map_err(ToolError::Failed)?;
-        let computer = cx.computer().await?;
         let pictures = pictures.0.iter().zip(1..);
         let pictures = pictures.map(|(picture, n)| (n, picture.url.as_str()));
-        let (shown, blobs) = self.keeper.show_all(computer, pictures).await?;
+        let (shown, blobs) =
+            self.keeper.show_all(cx.computer(), pictures).await?;
         let said = serde_json::to_string(&shown).expect("Serializes");
         if blobs.is_empty() {
             return Err(ToolError::Failed(said));
@@ -487,26 +503,23 @@ impl Unshown {
 mod helpers {
     use super::*;
 
-    /// The picture at `url`, fetched by curl on `computer`, of at most
+    /// The picture at `url`, fetched as `fetching` does, of at most
     /// [`MAX_FETCH`] bytes, whatever its type; or why it isn't.
     pub(super) async fn fetch(
-        computer: &dyn Computer,
+        fetching: &Fetching<'_>,
         url: &Url,
     ) -> Result<Vec<u8>, Unshown> {
-        let curl = Curl {
+        let fetch = Fetch {
             accept: Keeper::ACCEPT,
             max_bytes: MAX_FETCH,
             max_secs: Keeper::FETCH_SECS,
         };
-        let stream = match computer.exec(curl.exec(url)).await {
-            Ok(stream) => stream,
+        let fetched = match fetching.get(url, &fetch).await {
+            Ok(fetched) => fetched,
             Err(ComputerError::Unavailable) =>
                 return Err(Unshown::Unavailable),
             Err(e) => return Err(Unshown::NoCurl(e.to_string())),
         };
-        let fetched = Fetched::read(stream, MAX_FETCH)
-            .await
-            .map_err(Unshown::Unfetched)?;
         fetched.answered().map_err(|why| match why {
             Unanswered::TimedOut => Unshown::FetchTimedOut,
             Unanswered::Failed(error) => Unshown::Unfetched(error),
@@ -514,7 +527,7 @@ mod helpers {
                 Unshown::Unfetched("curl didn't say what it fetched".to_owned()),
             Unanswered::Refused(code) => Unshown::Refused(code),
         })?;
-        if fetched.cut() {
+        if fetched.cut {
             return Err(Unshown::TooLarge);
         }
         Ok(fetched.body)

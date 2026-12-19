@@ -38,7 +38,7 @@ const KEY: &str = "tinfoil-key";
 const URL: &str = "https://example.com/quokkas";
 
 /// A page with a title, links, and what a reader doesn't see.
-const PAGE: &str = "<!doctype html><html><head>\
+pub(super) const PAGE: &str = "<!doctype html><html><head>\
     <title>Quokkas &amp; friends</title><style>p { color: red }</style>\
     <script>document.write('<p>Written</p>')</script></head>\
     <body><nav><a href=\"/\">Home</a></nav><h1>Quokkas</h1>\
@@ -47,7 +47,7 @@ const PAGE: &str = "<!doctype html><html><head>\
 
 /// Runs `tool` with `input` on `computer`: its result's JSON, or why it
 /// failed.
-async fn run(
+pub(super) async fn run(
     tool: &dyn Tool,
     computer: &dyn Computer,
     input: Value,
@@ -75,7 +75,7 @@ async fn run_text(
 /// The web tools of a home without search or the browser: `read_page`, and
 /// the agent crate's `shell`, guarded.
 fn web_tools() -> [Arc<dyn Tool>; 2] {
-    let tools = tools(None, false, Arc::new(ShellTool));
+    let tools = tools(None, false, Fetcher::Computer, Arc::new(ShellTool));
     <[_; 2]>::try_from(tools).ok().unwrap()
 }
 
@@ -104,7 +104,7 @@ fn search_at(server: Server, key: Key) -> WebSearch {
 }
 
 /// Asserts that nothing has connected to `listener`, which doesn't block.
-fn assert_unheard(listener: &std::net::TcpListener) {
+pub(super) fn assert_unheard(listener: &std::net::TcpListener) {
     let accepted = listener.accept().map(|_| ());
     let error = accepted.expect_err("Something connected");
     assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
@@ -434,7 +434,8 @@ async fn a_page_reads_as_text_with_its_title_and_links() {
     // A home with the browser points to it.
     let computer = Answer::page("text/html", app).computer();
     let input = json!({ "url": URL });
-    let read = run(&ReadPage::new(true), &computer, input).await;
+    let tool = ReadPage::new(true, Fetcher::Computer);
+    let read = run(&tool, &computer, input).await;
     assert_eq!(read.unwrap()["empty"], ReadPage::NO_TEXT_BROWSER);
 }
 
@@ -852,7 +853,8 @@ async fn a_fetch_whose_runner_failed_says_so() {
     computer.lose_exits(true);
     let read =
         run(&ReadPage::default(), &computer, json!({ "url": URL })).await;
-    let failed = "The command's runner failed; its exit status is unknown.";
+    let failed = "Couldn't fetch the page: The command's runner failed; its \
+                  exit status is unknown.";
     assert_eq!(read.unwrap_err(), failed);
 }
 
@@ -866,8 +868,8 @@ async fn a_fetch_with_too_long_facts_fails() {
         ..Answer::page("text/html", "<p>Found</p>")
     };
     let read = answer.read(json!({ "url": URL })).await;
-    let why = "curl wrote over 32 KiB about the fetch, more than read_page \
-               reads";
+    let why = "Couldn't fetch the page: curl wrote over 32 KiB about the \
+               fetch, more than read_page reads";
     assert_eq!(read.unwrap_err(), why);
 }
 

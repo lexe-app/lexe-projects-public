@@ -529,6 +529,9 @@ fn only_public_addresses_are_admitted() {
         // Reserved, and broadcast.
         "240.0.0.1",
         "255.255.255.255",
+        // Azure's wire server, as itself and mapped into IPv6.
+        "168.63.129.16",
+        "::ffff:168.63.129.16",
         // Set aside for protocols, documentation and benchmarks.
         "192.0.0.8",
         "192.0.2.1",
