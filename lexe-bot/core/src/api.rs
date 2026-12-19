@@ -1794,7 +1794,8 @@ pub enum AlarmOutcome {
     /// lexe.cloud released the cloud home's key as often as an hour allows;
     /// the wake is tried again at `at`, in unix seconds.
     ReleaseLimit { at: u64 },
-    /// The account has no credit.
+    /// The account has no credit, or no active plan on the free tier, whose
+    /// routines never wake the cloud home.
     NoCredit,
     /// The wake failed, saying why.
     Failed { message: String },
