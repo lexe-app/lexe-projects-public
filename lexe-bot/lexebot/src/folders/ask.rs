@@ -135,8 +135,10 @@ fn share(
         Ok(named) => named,
         Err(why) => return Ok(Err(why)),
     };
-    // What `Folders::share` would refuse, refused before asking more.
-    if let Some(why) = folders.refusal(&named.real) {
+    // What `Folders::share` would refuse whatever the access, refused before
+    // asking more: a folder that can't be shared to change can't be to read
+    // either.
+    if let Some(why) = folders.refusal(&named.real, Access::Change) {
         return Ok(Err(why));
     }
     if !named.confirmed(asker)? {

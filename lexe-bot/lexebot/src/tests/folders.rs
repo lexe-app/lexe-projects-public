@@ -103,7 +103,8 @@ fn asked<'a>(rest: &[&'a str]) -> Vec<&'a str> {
 }
 
 /// The local socket lists, shares and stops sharing folders, and refuses
-/// what `Folders` refuses.
+/// what `Folders` refuses: outside the home folder, a folder that holds it,
+/// and one to read only, though that one shares to change.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_local_socket_changes_the_list() {
     let world = World::new(HomeKind::Machine).await;
@@ -121,18 +122,34 @@ async fn the_local_socket_changes_the_list() {
     let listed = machine.folders(share).await;
     assert_eq!(listed, Ok(vec![own.clone(), docs.clone()]));
 
-    let share = LocalRequest::Share {
-        path: machine.outside.clone(),
-        access: Access::Read,
+    let outside = machine.outside.clone();
+    let beside = outside.join("beside");
+    fs::create_dir(&beside).unwrap();
+    let share = |path: &PathBuf, access| LocalRequest::Share {
+        path: path.clone(),
+        access,
     };
-    let outside = machine.outside.display();
-    let open = format!("{outside} is already open to the agent");
-    assert_eq!(machine.folders(share).await, Err(open));
+    let (shown, home) = (outside.display(), machine.home.display());
+    let holds = format!("{shown} holds {home}, so it is never shared whole");
+    for access in [Access::Read, Access::Change] {
+        let refused = machine.folders(share(&outside, access)).await;
+        assert_eq!(refused, Err(holds.clone()));
+    }
+    let shown = beside.display();
+    let open = format!("{shown} is already open to the agent to read");
+    let refused = machine.folders(share(&beside, Access::Read)).await;
+    assert_eq!(refused, Err(open));
+    let changed = Share {
+        path: beside.clone(),
+        access: Access::Change,
+    };
+    let listed = machine.folders(share(&beside, Access::Change)).await;
+    assert_eq!(listed, Ok(vec![own.clone(), docs.clone(), changed.clone()]));
 
     let unshare = || LocalRequest::Unshare {
         path: docs.path.clone(),
     };
-    assert_eq!(machine.folders(unshare()).await, Ok(vec![own]));
+    assert_eq!(machine.folders(unshare()).await, Ok(vec![own, changed]));
     let unshared = format!("{} isn't shared", docs.path.display());
     assert_eq!(machine.folders(unshare()).await, Err(unshared));
     machine.running.stop().await;

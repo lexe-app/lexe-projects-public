@@ -1,10 +1,11 @@
 //! A machine home's shared folders: those the user shares with its agent,
 //! as `folders.json` in the state directory keeps them, and `~/lexebot`,
 //! the agent's own, always. With the places that hold keys or logins, which
-//! are guarded, and those programs need, they make the whitelist that bounds
-//! the agent in the folders the user governs: the home folder, and those
-//! other drives mount in. Only the local socket changes the list, so only
-//! the machine's user can.
+//! are guarded, those programs need, and the temporary folders, they make
+//! the whitelist that bounds the agent in the folders the user governs, the
+//! home folder and those other drives mount in, and in what it changes
+//! outside them. Only the local socket changes the list, so only the
+//! machine's user can.
 
 use std::{
     fs, io,
@@ -44,6 +45,8 @@ pub struct Folders {
     home: PathBuf,
     /// The machine's other roots, where drives mount.
     drives: Vec<PathBuf>,
+    /// The machine's temporary folders, by their real paths.
+    temp: Vec<PathBuf>,
     /// `folders.json`.
     file: PathBuf,
     /// `lexebot`'s own places, which no share opens.
@@ -94,6 +97,7 @@ impl Folders {
         let bounds = helpers::bounds(
             &machine.drives,
             &home,
+            &machine.temp,
             &protected,
             sandbox.as_ref(),
             &shared,
@@ -102,6 +106,7 @@ impl Folders {
         Ok(Self {
             home,
             drives: machine.drives.clone(),
+            temp: machine.temp.clone(),
             file: machine.state_dir.join(MachineFiles::FOLDERS),
             protected,
             sandbox,
@@ -154,7 +159,7 @@ impl Folders {
     /// The whitelist for `shared` on `machine`.
     pub fn whitelist_for(machine: &Machine, shared: &[Share]) -> Whitelist {
         let home = helpers::real(&machine.home);
-        helpers::whitelist(&machine.drives, &home, shared)
+        helpers::whitelist(&machine.drives, &home, &machine.temp, shared)
     }
 
     /// Whether the real path `real` is, or is in, a place that holds keys
@@ -307,7 +312,7 @@ impl Folders {
     /// words, what [`Self::refusal`] says.
     pub fn share(&self, path: &Path, access: Access) -> Result<Share, String> {
         let real = helpers::real(path);
-        if let Some(why) = self.refusal(&real) {
+        if let Some(why) = self.refusal(&real, access) {
             return Err(why);
         }
         let share = Share { path: real, access };
@@ -337,11 +342,13 @@ impl Folders {
         })
     }
 
-    /// Why the folder at the real path `real` can't be shared, if it can't:
-    /// it isn't an existing folder, it is or is inside a place of
-    /// `lexebot`'s own, or no root holds it, so it is open already. A place
-    /// of `lexebot`'s own that it holds stays closed.
-    pub fn refusal(&self, real: &Path) -> Option<String> {
+    /// Why the folder at the real path `real` can't be shared to `access`,
+    /// if it can't: it isn't an existing folder, it is or is inside a place
+    /// of `lexebot`'s own, or it is `~/lexebot`. Of those no root holds, one
+    /// that holds a root can't be, as it would open what is beside the
+    /// root, nor can one to read only, which the agent reads already. A
+    /// place of `lexebot`'s own that it holds stays closed.
+    pub fn refusal(&self, real: &Path, access: Access) -> Option<String> {
         let shown = helpers::escaped(real);
         if !real.is_absolute() || !real.is_dir() {
             return Some(format!("{shown} isn't an existing folder"));
@@ -356,8 +363,20 @@ impl Folders {
         {
             return Some(format!("{shown} is lexebot's own, never shared"));
         }
-        if !self.whitelist().governs(real) {
-            return Some(format!("{shown} is already open to the agent"));
+        let whitelist = self.whitelist();
+        if !whitelist.governs(real) {
+            let held = whitelist.roots.iter().find(|r| r.starts_with(real));
+            if let Some(root) = held {
+                let root = helpers::escaped(root);
+                return Some(format!(
+                    "{shown} holds {root}, so it is never shared whole"
+                ));
+            }
+            if access == Access::Read {
+                return Some(format!(
+                    "{shown} is already open to the agent to read"
+                ));
+            }
         }
         if real == helpers::own(&self.home) {
             return Some(format!("{shown} is the agent's own, always shared"));
@@ -378,6 +397,7 @@ impl Folders {
         let bounds = helpers::bounds(
             &self.drives,
             &self.home,
+            &self.temp,
             &self.protected,
             sandbox,
             &changed,
@@ -521,16 +541,22 @@ mod helpers {
     /// What `~/lexebot` is for.
     pub(super) const OWN_USE: &str = "Keep your own files here.";
 
-    /// What the `<folders>` section says of the rest.
+    /// What the `<folders>` section says of the rest, in the home folder
+    /// and other drives, and outside them.
     pub(super) const CLOSED: &str = "The rest of the user's home folder, \
         and other drives, are closed to you: a file tool refuses them and a \
         command finds them missing or forbidden. If the task needs a folder \
         that is not shared, call request_folder: the user decides, on the \
-        computer itself. Look for no other way in.";
+        computer itself. Look for no other way in.\n\
+        Outside the home folder and other drives you can read, but change \
+        only the temporary folders, such as `/tmp`. To change a folder \
+        there, call request_folder for it.";
 
     /// What the `<folders>` section says of installing.
     pub(super) const INSTALL: &str = "This is the user's own computer: ask \
-        before you install anything on it.";
+        before you install anything on it. A command that installs outside \
+        the folders shared with you, such as `brew install`, is refused: \
+        give the user the command to run themselves.";
 
     /// What the `<folders>` section says while commands run in the
     /// sandbox.
@@ -559,17 +585,18 @@ mod helpers {
         themselves.";
 
     /// The bounds of the agent of a home whose user's home folder is at the
-    /// real path `home`, for `shared`, its commands run in `sandbox`'s
-    /// sandbox if any: they start in `~/lexebot` if the agent can't read
-    /// the home folder.
+    /// real path `home`, its temporary folders at `temp`, for `shared`, its
+    /// commands run in `sandbox`'s sandbox if any: they start in
+    /// `~/lexebot` if the agent can't read the home folder.
     pub(super) fn bounds(
         drives: &[PathBuf],
         home: &Path,
+        temp: &[PathBuf],
         protected: &[Protected],
         sandbox: Option<&Machine>,
         shared: &[Share],
     ) -> Result<Bounds, String> {
-        let whitelist = Arc::new(whitelist(drives, home, shared));
+        let whitelist = Arc::new(whitelist(drives, home, temp, shared));
         let sandbox = match sandbox {
             Some(machine) => {
                 let wrapper =
@@ -587,12 +614,14 @@ mod helpers {
     }
 
     /// The whitelist for `shared` and `~/lexebot`, with the guarded and
-    /// tool places there are, the user's home folder at the real path
-    /// `home` and the other roots at `drives`. A guarded place is guarded
-    /// though missing, so that a command that makes it can't then use it.
+    /// tool places there are, and the temporary folders at `temp`, open to
+    /// change, the user's home folder at the real path `home` and the other
+    /// roots at `drives`. A guarded place is guarded though missing, so that
+    /// a command that makes it can't then use it.
     pub(super) fn whitelist(
         drives: &[PathBuf],
         home: &Path,
+        temp: &[PathBuf],
         shared: &[Share],
     ) -> Whitelist {
         let roots = [home.to_owned()].into_iter().chain(roots(drives));
@@ -620,9 +649,13 @@ mod helpers {
                 kind: PlaceKind::Tool(*reach),
             })
         });
+        let temp = temp.iter().map(|path| Place {
+            path: path.clone(),
+            kind: PlaceKind::Tool(Reach::Change),
+        });
         Whitelist {
             roots,
-            places: shared.chain(guarded).chain(tools).collect(),
+            places: shared.chain(guarded).chain(tools).chain(temp).collect(),
         }
     }
 
@@ -745,7 +778,10 @@ mod helpers {
 
 #[cfg(test)]
 mod test {
-    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::{
+        os::unix::fs::{PermissionsExt, symlink},
+        slice,
+    };
 
     use lexe_bot_agent::computer::{
         Computer, ComputerError,
@@ -824,6 +860,25 @@ mod test {
         assert_eq!(whitelist.reach(&drive.join("notes.txt")), Reach::None);
     }
 
+    /// Outside the roots, the whitelist opens each temporary folder to
+    /// change, and leaves the rest to read.
+    #[test]
+    fn outside_the_roots_only_temporary_folders_change() {
+        let temp = tempfile::tempdir().unwrap();
+        let outer = temp.path().canonicalize().unwrap();
+        let tmp = outer.join("tmp");
+        fs::create_dir(&tmp).unwrap();
+        let machine = Machine {
+            temp: vec![tmp.clone()],
+            ..machine(temp.path())
+        };
+        let whitelist = folders(&machine, Vec::new()).whitelist();
+
+        assert_eq!(whitelist.reach(&tmp.join("a")), Reach::Change);
+        assert_eq!(whitelist.reach(&outer.join("a")), Reach::Read);
+        assert_eq!(whitelist.reach(&machine.home.join("a")), Reach::None);
+    }
+
     /// A home from before the list gets one that keeps its reach, written
     /// for its owner alone, and a second start changes nothing.
     #[test]
@@ -883,9 +938,11 @@ mod test {
     }
 
     /// Sharing refuses what isn't an existing folder, `lexebot`'s own
-    /// places, what is open already and `~/lexebot`; a link is shared by
-    /// its real path, sharing again changes the access, and a share is
-    /// removed by its exact path.
+    /// places and `~/lexebot`, and outside the roots, a folder that holds
+    /// one, and one to read only, which the agent reads already, though
+    /// that one shares to change; a link is shared by its real path,
+    /// sharing again changes the access, and a share is removed by its
+    /// exact path.
     #[test]
     fn sharing_refuses_what_cant_be_shared() {
         let temp = tempfile::tempdir().unwrap();
@@ -906,12 +963,21 @@ mod test {
             (home.join("plain"), "isn't an existing folder"),
             (state_dir.clone(), "lexebot's own"),
             (state_dir.join("sub"), "lexebot's own"),
-            (outside, "already open"),
+            (outside.clone(), "is already open to the agent to read"),
             (home.join(OWN), "the agent's own"),
         ];
         for (path, why) in refusals {
             let refusal = refused(&path).unwrap();
             assert!(refusal.contains(why), "{path:?}: {refusal}");
+        }
+        let above = home.parent().unwrap();
+        let holds = format!(
+            "{} holds {}, so it is never shared whole",
+            above.display(),
+            home.display()
+        );
+        for access in [Access::Read, Access::Change] {
+            assert_eq!(folders.share(above, access), Err(holds.clone()));
         }
 
         let shared = folders.share(&home.join("to-docs"), Access::Read);
@@ -927,7 +993,11 @@ mod test {
         let unshared = folders.unshare(&home.join(OWN)).unwrap_err();
         assert!(unshared.contains("the agent's own"), "{unshared}");
         folders.unshare(&docs).unwrap();
-        assert_eq!(folders.list(), [own]);
+        assert_eq!(folders.list(), slice::from_ref(&own));
+
+        let shared = folders.share(&outside, Access::Change).unwrap();
+        assert_eq!(shared, share(&outside, Access::Change));
+        assert_eq!(folders.list(), [own, shared]);
     }
 
     /// The `<folders>` section lists the shares, `~/lexebot` first, names
@@ -948,7 +1018,18 @@ mod test {
         ];
         let folders = folders(&machine, shared);
         let start = helpers::SHARED;
-        let rest = [helpers::CLOSED, helpers::INSTALL].join("\n");
+        let rest = "The rest of the user's home folder, and other drives, \
+            are closed to you: a file tool refuses them and a command finds \
+            them missing or forbidden. If the task needs a folder that is not \
+            shared, call request_folder: the user decides, on the computer \
+            itself. Look for no other way in.\n\
+            Outside the home folder and other drives you can read, but change \
+            only the temporary folders, such as `/tmp`. To change a folder \
+            there, call request_folder for it.\n\
+            This is the user's own computer: ask before you install anything \
+            on it. A command that installs outside the folders shared with \
+            you, such as `brew install`, is refused: give the user the \
+            command to run themselves.";
         let own = "- ~/lexebot: yours, to read and change. Keep your own \
             files here.";
         let shares = "- ~/dev/site: to read and change.\n\

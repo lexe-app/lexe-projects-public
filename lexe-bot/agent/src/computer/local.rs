@@ -1417,8 +1417,8 @@ mod test {
 
     /// With a whitelist, file calls reach a share as it is shared and
     /// nothing else in the governed root, however the path gets there,
-    /// though what they ask for is missing. Outside the root they go
-    /// through.
+    /// though what they ask for is missing. Outside the root they read, and
+    /// change only a temporary folder and a share to change.
     #[tokio::test]
     async fn a_whitelist_lets_file_calls_reach_only_shares() {
         let temp = tempfile::tempdir().unwrap();
@@ -1426,7 +1426,8 @@ mod test {
         let home = outer.join("home");
         let (site, docs) = (home.join("dev/site"), home.join("docs"));
         let closed = home.join("closed");
-        for dir in [&site, &docs, &closed] {
+        let (tmp, work) = (outer.join("tmp"), outer.join("work"));
+        for dir in [&site, &docs, &closed, &tmp, &work] {
             fs::create_dir_all(dir).unwrap();
         }
         fs::write(site.join("f"), "f").unwrap();
@@ -1438,6 +1439,8 @@ mod test {
         let places = vec![
             place(&site, PlaceKind::Shared(Reach::Change)),
             place(&docs, PlaceKind::Shared(Reach::Read)),
+            place(&tmp, PlaceKind::Tool(Reach::Change)),
+            place(&work, PlaceKind::Shared(Reach::Change)),
         ];
         let (fence, _tx) = whitelisted(&home, places);
         let computer = LocalComputer::fenced(home.clone(), fence);
@@ -1460,8 +1463,8 @@ mod test {
         let doc = docs.join("a");
         let doc = doc.display();
         let words = format!(
-            "{doc} is shared with you to read only. If the task needs to \
-             change it, call request_folder with access \"change\"."
+            "{doc} is open to you to read only. If the task needs to change \
+             it, call request_folder with access \"change\"."
         );
         assert_eq!(refused.unwrap_err().to_string(), words);
         assert_eq!(computer.list(path("docs")).await.unwrap().len(), 1);
@@ -1499,8 +1502,20 @@ mod test {
         for made in made {
             assert!(!made.exists(), "{made:?}");
         }
-        let read = computer.read(&outer.join("out"), None).await.unwrap();
-        assert_eq!(read.data, b"out");
+
+        let out = outer.join("out");
+        assert_eq!(computer.read(&out, None).await.unwrap().data, b"out");
+        assert_eq!(computer.list(&outer).await.unwrap().len(), 4);
+        assert!(read_only(computer.write(&out, b"x").await));
+        let new = outer.join("new/a");
+        assert!(read_only(computer.write(&new, b"x").await));
+        assert!(read_only(computer.remove(&out, false).await));
+        for dir in [&tmp, &work] {
+            computer.write(&dir.join("new/a"), b"x").await.unwrap();
+            assert_eq!(fs::read(dir.join("new/a")).unwrap(), b"x");
+        }
+        assert_eq!(fs::read(&out).unwrap(), b"out");
+        assert!(!outer.join("new").exists());
     }
 
     /// In a share, what holds a place that may not be changed can't be

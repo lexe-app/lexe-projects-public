@@ -154,7 +154,7 @@ impl Asked {
         if real.is_file()
             && let Some(folder) = real.parent()
         {
-            return Err(folders.refusal(folder).unwrap_or_else(|| {
+            return Err(folders.refusal(folder, access).unwrap_or_else(|| {
                 let folder = super::helpers::escaped(folder);
                 format!(
                     "{path} is a file: ask for the folder it is in, {folder}."
@@ -167,7 +167,7 @@ impl Asked {
                 "{path} is a link to {real}: ask for that folder itself."
             ));
         }
-        if let Some(why) = folders.refusal(&real) {
+        if let Some(why) = folders.refusal(&real, access) {
             return Err(why);
         }
         Ok(Self { path, real, access })
@@ -288,12 +288,17 @@ mod test {
     }
 
     /// A call asks only for a plain path to a folder that can be shared and
-    /// isn't to that access yet, and refuses the rest before asking.
+    /// isn't to that access yet, and refuses the rest before asking: outside
+    /// the home folder, one that holds it, and one to read only, which the
+    /// agent reads already.
     #[tokio::test]
     async fn a_call_asks_only_for_what_can_be_shared() {
         let temp = tempfile::tempdir().unwrap();
         let machine = folders::machine(temp.path());
         let home = &machine.home;
+        let outside = temp.path().canonicalize().unwrap();
+        let beside = outside.join("beside");
+        fs::create_dir(&beside).unwrap();
         fs::create_dir_all(home.join("docs/old")).unwrap();
         fs::create_dir(home.join(".ssh")).unwrap();
         symlink(home.join("docs"), home.join("papers")).unwrap();
@@ -314,9 +319,10 @@ mod test {
         assert_eq!(gated(&input(&absolute, "change")), asks);
         let guarded = (Some(Gate::Approval), Some(GateReason::ShareGuarded));
         assert_eq!(gated(&input("~/.ssh", "read")), guarded);
+        let beside = beside.display().to_string();
+        assert_eq!(gated(&input(&beside, "change")), asks);
 
         // The rest neither asks nor runs.
-        let outside = temp.path().canonicalize().unwrap();
         let outside = outside.display().to_string();
         let state_dir = machine.state_dir.display().to_string();
         let plain = helpers::NOT_PLAIN.to_owned();
@@ -324,7 +330,11 @@ mod test {
             "~/papers is a link to {absolute}: ask for that folder itself."
         );
         let own = format!("{state_dir} is lexebot's own, never shared");
-        let open = format!("{outside} is already open to the agent");
+        let holds = format!(
+            "{outside} holds {}, so it is never shared whole",
+            home.display()
+        );
+        let open = format!("{beside} is already open to the agent to read");
         let already = "The user shares ~/docs/old with you already.";
         let refused = [
             ("~/docs/../.ssh", plain.clone()),
@@ -335,7 +345,8 @@ mod test {
             ("~/nowhere", "~/nowhere isn't an existing folder".to_owned()),
             ("~/papers", link),
             (&state_dir, own),
-            (&outside, open),
+            (&outside, holds),
+            (&beside, open),
             ("~/docs/old", already.to_owned()),
         ];
         for (path, why) in refused {
@@ -396,9 +407,13 @@ mod test {
 
         // A file in a folder that can't be shared says why.
         let (state_dir, outside) = (state_dir.display(), outside.display());
+        let holds = format!(
+            "{outside} holds {}, so it is never shared whole",
+            home.display()
+        );
         let refused = [
             (own, format!("{state_dir} is lexebot's own, never shared")),
-            (open, format!("{outside} is already open to the agent")),
+            (open, holds),
         ];
         for (file, why) in refused {
             let call = input(&file.display().to_string(), "read");

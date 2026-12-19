@@ -70,6 +70,9 @@ pub struct Machine {
     pub tmux: Vec<PathBuf>,
     /// The `TMUX_TMPDIR` of commands, where their own tmux servers listen.
     pub own_tmux: PathBuf,
+    /// The temporary folders, by their real paths, which the agent changes
+    /// outside the folders shared.
+    pub temp: Vec<PathBuf>,
     /// `$SSH_AUTH_SOCK`, where the user's ssh agent listens.
     pub ssh_agent: Option<PathBuf>,
     /// Bubblewrap's real path, or why there is none the user can't
@@ -219,9 +222,11 @@ impl Machine {
         emacs.dedup();
         #[cfg(target_os = "linux")]
         let runtime = Self::runtime(env::var_os("XDG_RUNTIME_DIR"), uid);
+        let drives = Self::DRIVES.map(PathBuf::from).to_vec();
         Self {
             tmux,
             own_tmux: env::temp_dir().join(format!("lexe-bot-tmux-{uid}")),
+            temp: Self::temp(&home, &drives),
             ssh_agent: env::var_os("SSH_AUTH_SOCK")
                 .filter(|path| !path.is_empty())
                 .map(PathBuf::from),
@@ -246,10 +251,33 @@ impl Machine {
             #[cfg(target_os = "linux")]
             bus: env::var("DBUS_SESSION_BUS_ADDRESS").ok(),
             home,
-            drives: Self::DRIVES.map(PathBuf::from).into(),
+            drives,
             state_dir: state_dir.to_owned(),
             programs,
         }
+    }
+
+    /// The temporary folders of the user whose home directory is `home`,
+    /// the other roots at `drives`: the system's, the user's own, and
+    /// `$TMPDIR`, which commands inherit, as [`helpers::temp`] keeps them.
+    fn temp(home: &Path, drives: &[PathBuf]) -> Vec<PathBuf> {
+        // On macOS, `/tmp`, and the user's temporary and cache folders,
+        // where compilers keep their module caches.
+        #[cfg(target_os = "macos")]
+        let system = [
+            Some(PathBuf::from("/private/tmp")),
+            helpers::darwin_dir(libc::_CS_DARWIN_USER_TEMP_DIR),
+            helpers::darwin_dir(libc::_CS_DARWIN_USER_CACHE_DIR),
+        ];
+        #[cfg(not(target_os = "macos"))]
+        let system = ["/tmp", "/var/tmp"].map(|dir| Some(PathBuf::from(dir)));
+        let dirs = system.into_iter().flatten().chain([env::temp_dir()]);
+        let roots = [home]
+            .into_iter()
+            .chain(drives.iter().map(PathBuf::as_path));
+        let roots =
+            roots.map(|dir| dir.canonicalize().unwrap_or_else(|_| dir.into()));
+        helpers::temp(dirs, &roots.collect::<Vec<_>>())
     }
 
     /// The real path of the first bubblewrap on `path` that the user can't
@@ -543,15 +571,38 @@ impl Wrapper for LiveWrapper {
 mod seatbelt {
     use super::*;
 
-    /// The profile that allows a command everything but what it denies,
-    /// and in the roots of `whitelist` only what its places give.
+    /// The profile that allows a command everything but what it denies:
+    /// in the roots of `whitelist` only what its places give, and outside
+    /// them reading, and changing only what a place there opens.
     pub(super) fn profile(
         protected: &[Protected],
         pinned: &[PathBuf],
         whitelist: &Whitelist,
     ) -> Result<String, String> {
-        let mut rules =
-            vec!["(version 1)".to_owned(), "(allow default)".to_owned()];
+        let mut rules = [
+            "(version 1)",
+            "(allow default)",
+            // Changes anywhere, which the places then allow where they
+            // open to change, such as the temporary folders. Outside the
+            // folders the user shares, a command would otherwise leave a
+            // program where the user later runs it, as in `/opt/homebrew`.
+            "(deny file-write* (subpath \"/\"))",
+            // The devices that commands write: `/dev/null`, which shells
+            // redirect to and git and ssh open to read and write;
+            // `/dev/zero`, alike; `/dev/tty`, which bash and zsh open at
+            // start; `/dev/dtracehelper`, which dyld opens in each process;
+            // `/dev/ptmx` and a terminal it gives, `/dev/ttysN`, for a
+            // pseudo-terminal, as `script` opens, which needs both; and
+            // `/dev/fd/N`, as `> /dev/stdout` opens. `/dev/ttysN` names the
+            // user's own terminals too, which Seatbelt can't tell apart.
+            "(allow file-write* \
+             (literal \"/dev/null\") (literal \"/dev/zero\") \
+             (literal \"/dev/tty\") (literal \"/dev/dtracehelper\") \
+             (literal \"/dev/ptmx\") \
+             (regex #\"^/dev/fd/[0-9]+$\") (regex #\"^/dev/ttys[0-9]+$\"))",
+        ]
+        .map(str::to_owned)
+        .to_vec();
         rules.extend(whitelisted(whitelist)?);
         for place in protected {
             // A socket holds nothing, so its rules name it alone.
@@ -691,18 +742,22 @@ mod seatbelt {
         Ok(rules.join("\n"))
     }
 
-    /// The rules that give commands `whitelist`'s reach in its roots, as
-    /// the last rule that matches decides: each root closed, then each
-    /// place's reach, shallow to deep. A reach covers the sockets there,
-    /// such as gpg-agent's, which signs as the user. Then each folder above
-    /// a place that gives some reach shows its metadata, so that a path to
-    /// the place can be walked.
+    /// The rules that give commands `whitelist`'s reach, as the last rule
+    /// that matches decides: each place's reach outside the roots, shallow
+    /// to deep, then each root closed, then each place's reach in them,
+    /// shallow to deep, so that a place outside that holds a root reaches
+    /// nothing in it. A reach covers the sockets there, such as
+    /// gpg-agent's, which signs as the user. Then each folder above a place
+    /// in a root that gives some reach shows its metadata, so that a path
+    /// to the place can be walked.
     fn whitelisted(whitelist: &Whitelist) -> Result<Vec<String>, String> {
-        let roots = whitelist.roots.iter().map(|root| (root, Reach::None));
         let places = helpers::ordered(whitelist).into_iter();
         let places = places.map(|place| (&place.path, place.kind.reach()));
+        let (inside, outside) =
+            places.partition::<Vec<_>, _>(|(path, _)| whitelist.governs(path));
+        let roots = whitelist.roots.iter().map(|root| (root, Reach::None));
         let mut rules = Vec::new();
-        for (path, reach) in roots.chain(places) {
+        for (path, reach) in outside.into_iter().chain(roots).chain(inside) {
             let path = helpers::quoted(path)?;
             let files = format!("(subpath {path})");
             let sockets = format!(
@@ -1390,18 +1445,10 @@ mod helpers {
         pinned
     }
 
-    /// The places of `whitelist` that a sandbox enforces, shallow to deep,
-    /// and of those equally deep, the kind that decides last: those in a
-    /// root, and each guarded place, as a link in a root may lead out.
+    /// The places of `whitelist`, shallow to deep, and of those equally
+    /// deep, the kind that decides last.
     pub(super) fn ordered(whitelist: &Whitelist) -> Vec<&Place> {
-        let mut places = whitelist
-            .places
-            .iter()
-            .filter(|place| {
-                whitelist.governs(&place.path)
-                    || place.kind == PlaceKind::Guarded
-            })
-            .collect::<Vec<_>>();
+        let mut places = whitelist.places.iter().collect::<Vec<_>>();
         places
             .sort_by_key(|place| (place.path.components().count(), place.kind));
         places
@@ -1461,6 +1508,58 @@ mod helpers {
                 Vec::new()
             }
         }
+    }
+
+    /// The temporary folders among `dirs`, by their real paths, each once:
+    /// those that are folders, but none that holds one of `roots`, which
+    /// would open all beside it, as a `$TMPDIR` of `/` would the disk.
+    pub(super) fn temp(
+        dirs: impl IntoIterator<Item = PathBuf>,
+        roots: &[PathBuf],
+    ) -> Vec<PathBuf> {
+        let mut temp = Vec::new();
+        for dir in dirs {
+            let Ok(real) = dir.canonicalize() else {
+                continue;
+            };
+            if !real.is_dir() || temp.contains(&real) {
+                continue;
+            }
+            if let Some(root) =
+                roots.iter().find(|root| root.starts_with(&real))
+            {
+                let (real, root) = (real.display(), root.display());
+                tracing::warn!(
+                    "Commands don't change {real} as a temporary folder, as \
+                     it holds {root}"
+                );
+                continue;
+            }
+            temp.push(real);
+        }
+        temp
+    }
+
+    /// The per-user folder of macOS that `confstr` names `name`, if any.
+    #[cfg(target_os = "macos")]
+    pub(super) fn darwin_dir(name: libc::c_int) -> Option<PathBuf> {
+        use std::{ffi::OsString, os::unix::ffi::OsStringExt, ptr};
+
+        // SAFETY: Given no buffer, the call only returns the size of the
+        // value, its NUL included.
+        let len = unsafe { libc::confstr(name, ptr::null_mut(), 0) };
+        if len == 0 {
+            return None;
+        }
+        let mut value = vec![0_u8; len];
+        // SAFETY: The buffer is `len` bytes long.
+        let size =
+            unsafe { libc::confstr(name, value.as_mut_ptr().cast(), len) };
+        if size == 0 || size > len {
+            return None;
+        }
+        value.truncate(size - 1);
+        Some(PathBuf::from(OsString::from_vec(value)))
     }
 
     /// This process's user id.
@@ -1603,8 +1702,9 @@ mod test {
     }
 
     /// Bubblewrap mounts a directory pinned above a root, as where the user
-    /// can write the folder of one above the home folder, before it empties
-    /// the root, which the directory's mount would otherwise cover.
+    /// can write the folder of one above the home folder, read-only as
+    /// outside the roots, before it empties the root, which the directory's
+    /// mount would otherwise cover.
     #[test]
     fn bubblewrap_pins_above_a_root_before_emptying_it() {
         let temp = tempfile::tempdir().unwrap();
@@ -1635,15 +1735,14 @@ mod test {
         let [temp, machine, home, state_dir] =
             [temp, machine, home, state_dir].map(|p| p.display().to_string());
         let expected = format!(
-            "--bind {temp} {temp} --bind {machine} {machine} --tmpfs {home} \
-             --tmpfs {state_dir} --remount-ro {home}"
+            "--ro-bind {temp} {temp} --ro-bind {machine} {machine} \
+             --tmpfs {home} --tmpfs {state_dir} --remount-ro {home}"
         );
         assert_eq!(mounts(&args.unwrap()).join(" "), expected);
     }
 
-    /// Bubblewrap leaves a root shared whole to change as it is, with no
-    /// mount of its own: emptied, its remount would make the share
-    /// read-only.
+    /// Bubblewrap leaves a root shared whole to change open, bound as it
+    /// is: emptied, its remount would make the share read-only.
     #[test]
     fn bubblewrap_leaves_a_root_shared_whole_open() {
         let temp = tempfile::tempdir().unwrap();
@@ -1671,8 +1770,11 @@ mod test {
         );
         let [ssh, docs] =
             [".ssh", "docs"].map(|rel| home.join(rel).display().to_string());
-        let expected =
-            format!("--tmpfs {ssh} --ro-bind {docs} {docs} --remount-ro {ssh}");
+        let home = home.display();
+        let expected = format!(
+            "--bind {home} {home} --tmpfs {ssh} --ro-bind {docs} {docs} \
+             --remount-ro {ssh}"
+        );
         assert_eq!(mounts(&args.unwrap()).join(" "), expected);
     }
 
@@ -1709,7 +1811,10 @@ mod test {
         assert_eq!(built(&dev), expected);
         assert!(!ssh.exists());
 
-        let expected = format!("--tmpfs {shown_ssh} --remount-ro {shown_ssh}");
+        let expected = format!(
+            "--bind {shown_home} {shown_home} --tmpfs {shown_ssh} \
+             --remount-ro {shown_ssh}"
+        );
         assert_eq!(built(&home), expected);
         let mode = fs::metadata(&ssh).unwrap().mode();
         assert_eq!(mode & 0o777, 0o700);
@@ -1748,18 +1853,21 @@ mod test {
                 places: shared.chain(guarded).collect(),
             })
         };
-        let [shown_media, shown_local, shown_keyrings] =
-            [&media, &local, &keyrings].map(|path| path.display().to_string());
+        let [shown_home, shown_media, shown_local, shown_keyrings] =
+            [&home, &media, &local, &keyrings]
+                .map(|path| path.display().to_string());
+        let shared = format!("--bind {shown_home} {shown_home}");
 
-        let expected =
-            format!("--tmpfs {shown_media} --remount-ro {shown_media}");
+        let expected = format!(
+            "{shared} --tmpfs {shown_media} --remount-ro {shown_media}"
+        );
         assert_eq!(built(&[]), expected);
         assert!(!local.join("share").exists());
 
         let expected = format!(
-            "--tmpfs {shown_media} --bind {shown_local} {shown_local} \
-             --tmpfs {shown_keyrings} --remount-ro {shown_media} \
-             --remount-ro {shown_keyrings}"
+            "{shared} --tmpfs {shown_media} \
+             --bind {shown_local} {shown_local} --tmpfs {shown_keyrings} \
+             --remount-ro {shown_media} --remount-ro {shown_keyrings}"
         );
         assert_eq!(built(&[&local]), expected);
         let mode = fs::metadata(&keyrings).unwrap().mode();
@@ -1933,7 +2041,7 @@ mod test {
         .map(|rel| shown(&h(rel)));
         let [x, keys] = ["x", "x/keys"].map(|rel| shown(&m(rel)));
         let expected = format!(
-            "--bind {temp} {temp} --bind {home} {home} --tmpfs {media} \
+            "--ro-bind {temp} {temp} --bind {home} {home} --tmpfs {media} \
              --bind {config} {config} --ro-bind {local} {local} \
              --bind {x} {x} --tmpfs {chrome} --bind {systemd} {systemd} \
              --ro-bind {share} {share} --tmpfs {keys} --tmpfs {keyrings} \
@@ -2045,6 +2153,93 @@ mod test {
             "(deny hid-control)",
         ] {
             assert!(profile.lines().any(|line| line == rule), "{rule}");
+        }
+    }
+
+    /// Seatbelt refuses every change but to the devices commands write and
+    /// where a place opens it: first those outside the roots, as a share to
+    /// change or a temporary folder, then the roots closed, though a place
+    /// outside holds one, then the places in them.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn seatbelt_refuses_changes_but_where_a_place_opens_them() {
+        let temp = tempfile::tempdir().unwrap();
+        let temp = temp.path().canonicalize().unwrap();
+        let [home, tmp, site] = ["home", "tmp", "site"].map(|p| temp.join(p));
+        let place = |path: &Path, kind| Place {
+            path: path.to_owned(),
+            kind,
+        };
+        let whitelist = Whitelist {
+            roots: vec![home.clone()],
+            places: vec![
+                place(&home.join("docs"), PlaceKind::Shared(Reach::Change)),
+                place(&site, PlaceKind::Shared(Reach::Change)),
+                place(&tmp, PlaceKind::Tool(Reach::Change)),
+                // A temporary folder that holds the root.
+                place(&temp, PlaceKind::Tool(Reach::Change)),
+            ],
+        };
+        let profile = seatbelt::profile(&[], &[], &whitelist).unwrap();
+        let lines = profile.lines().collect::<Vec<_>>();
+
+        let head = [
+            "(version 1)",
+            "(allow default)",
+            "(deny file-write* (subpath \"/\"))",
+            "(allow file-write* (literal \"/dev/null\") \
+             (literal \"/dev/zero\") (literal \"/dev/tty\") \
+             (literal \"/dev/dtracehelper\") (literal \"/dev/ptmx\") \
+             (regex #\"^/dev/fd/[0-9]+$\") (regex #\"^/dev/ttys[0-9]+$\"))",
+        ];
+        assert_eq!(lines[..4], head);
+        let at = |rule: String| {
+            let found = lines.iter().position(|line| *line == rule);
+            found.unwrap_or_else(|| panic!("{rule}: {profile}"))
+        };
+        let rule = |verb: &str, path: &Path| {
+            let path = helpers::quoted(path).unwrap();
+            format!("({verb} file-read* file-write* (subpath {path}))")
+        };
+        let closed = at(rule("deny", &home));
+        for outside in [&temp, &tmp, &site] {
+            assert!(at(rule("allow", outside)) < closed, "{outside:?}");
+        }
+        assert!(at(rule("allow", &home.join("docs"))) > closed);
+    }
+
+    /// The temporary folders are those that are folders, by their real
+    /// paths, each once, but none that holds a root, as `/tmp` holds a home
+    /// folder in it.
+    #[test]
+    fn temporary_folders_hold_no_root() {
+        let temp = tempfile::tempdir().unwrap();
+        let temp = temp.path().canonicalize().unwrap();
+        let [home, tmp, link, file] =
+            ["home", "tmp", "link", "file"].map(|p| temp.join(p));
+        for dir in [&home, &tmp] {
+            fs::create_dir(dir).unwrap();
+        }
+        fs::write(&file, "").unwrap();
+        symlink(&tmp, &link).unwrap();
+        let dirs = [&tmp, &link, &file, &temp.join("gone"), &temp, &home];
+        let dirs = dirs.map(|dir| dir.to_owned());
+        assert_eq!(helpers::temp(dirs, &[home]), [tmp]);
+
+        // The system's, for a home folder in `/tmp`.
+        let temp = tempfile::tempdir_in("/tmp").unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let machine = Machine::of(&home, &home.join("state"));
+        let tmp = Path::new("/tmp").canonicalize().unwrap();
+        assert!(!machine.temp.contains(&tmp), "{:?}", machine.temp);
+        #[cfg(target_os = "macos")]
+        for name in [
+            libc::_CS_DARWIN_USER_TEMP_DIR,
+            libc::_CS_DARWIN_USER_CACHE_DIR,
+        ] {
+            let dir = helpers::darwin_dir(name).unwrap();
+            let dir = dir.canonicalize().unwrap();
+            assert!(machine.temp.contains(&dir), "{dir:?}: {:?}", machine.temp);
         }
     }
 
@@ -2281,8 +2476,8 @@ mod test {
 
     /// Bubblewrap replaces the X servers' and the session manager's
     /// directories with commands' own, each if it is there and commands
-    /// reach it, and bubblewrap pins commands' own directories, from where
-    /// commands reach them too.
+    /// reach it, and bubblewrap pins commands' own directories, in a
+    /// temporary folder as they are, from where commands reach them too.
     #[test]
     fn bubblewrap_replaces_the_x_session_directories() {
         let temp = tempfile::tempdir().unwrap();
@@ -2301,18 +2496,25 @@ mod test {
             own_ice,
             ..Session::default()
         };
-        let whitelist = Whitelist::default();
+        let whitelist = Whitelist {
+            roots: Vec::new(),
+            places: vec![Place {
+                path: temp.clone(),
+                kind: PlaceKind::Tool(Reach::Change),
+            }],
+        };
         let pinned = helpers::pinned(&[], &whitelist, &session.own());
         let pinned = pinned.into_iter().filter(|dir| dir.starts_with(&own));
         let pinned = pinned.collect::<Vec<_>>();
         let program = Path::new("/usr/bin/bwrap");
         let args =
             bubblewrap::args(program, &[], &pinned, &whitelist, &session);
-        let [x11, ice, own] =
-            [&x11, &ice, &own].map(|dir| dir.display().to_string());
+        let [temp, x11, ice, own] =
+            [&temp, &x11, &ice, &own].map(|dir| dir.display().to_string());
 
         let expected = format!(
-            "--bind {own} {own} --bind {own}/ICE-unix {own}/ICE-unix \
+            "--bind {temp} {temp} --bind {own} {own} \
+             --bind {own}/ICE-unix {own}/ICE-unix \
              --bind {own}/X11-unix {own}/X11-unix \
              --bind {own}/runtime {own}/runtime \
              --bind {own}/X11-unix {x11} --bind {own}/ICE-unix {ice}"

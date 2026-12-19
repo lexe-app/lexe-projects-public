@@ -1,7 +1,8 @@
 //! What a machine home's agent reaches in the folders the user governs: the
 //! user's home folder and those other drives mount in. The user shares some
 //! of them, places that hold keys or logins are guarded, and what programs
-//! need to run is the agent's.
+//! need to run is the agent's. Outside those folders the agent reads, and
+//! changes only the temporary folders and what the user shares there.
 
 use std::path::{Path, PathBuf};
 
@@ -16,12 +17,12 @@ pub enum Reach {
     Change,
 }
 
-/// The places that decide the agent's reach in the governed roots.
+/// The places that decide the agent's reach.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Whitelist {
-    /// The governed roots, by their real paths. Outside them the agent
-    /// reaches all but the protected places, and inside them only what a
-    /// place gives it.
+    /// The governed roots, by their real paths. Inside them the agent
+    /// reaches only what a place in them gives it. Outside them it reads,
+    /// and changes only what a place there opens to change.
     pub roots: Vec<PathBuf>,
     pub places: Vec<Place>,
 }
@@ -41,8 +42,8 @@ pub struct Place {
 /// later kind decides.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub enum PlaceKind {
-    /// What programs need to run, which they read, or a cache, which they
-    /// change.
+    /// What programs need to run, which they read, or a cache or a
+    /// temporary folder, which they change.
     Tool(Reach),
     /// A place that holds keys or logins, closed unless shared by name.
     Guarded,
@@ -51,17 +52,14 @@ pub enum PlaceKind {
 }
 
 impl Whitelist {
-    /// The agent's reach at the real path `real`. Inside the roots, it is
-    /// what the place that decides gives, none if no place holds it.
-    /// Outside them, it is all of it, but in a guarded place that a link
-    /// in a root leads to.
+    /// The agent's reach at the real path `real`: what the place that
+    /// decides gives, whatever its kind. Without one, none inside the
+    /// roots, and outside them reading only.
     pub fn reach(&self, real: &Path) -> Reach {
-        let kind = self.decider(real).map(|place| place.kind);
-        match (self.governs(real), kind) {
-            (true, kind) => kind.map_or(Reach::None, PlaceKind::reach),
-            (false, Some(PlaceKind::Guarded)) => Reach::None,
-            (false, _) => Reach::Change,
-        }
+        let governed = self.governs(real);
+        let unplaced = if governed { Reach::None } else { Reach::Read };
+        let decider = self.decider(real, governed);
+        decider.map_or(unplaced, |place| place.kind.reach())
     }
 
     /// Whether a root holds `real`.
@@ -70,11 +68,15 @@ impl Whitelist {
     }
 
     /// The place that decides `real`'s reach: the deepest of those that
-    /// hold it, the later kind of those equally deep.
-    fn decider(&self, real: &Path) -> Option<&Place> {
+    /// hold it, the later kind of those equally deep. If a root holds it
+    /// (`governed`), only a place in the roots decides, so that one outside
+    /// them that holds a root, such as a temporary folder above a home
+    /// folder, reaches nothing in it.
+    fn decider(&self, real: &Path, governed: bool) -> Option<&Place> {
         self.places
             .iter()
             .filter(|place| real.starts_with(&place.path))
+            .filter(|place| !governed || self.governs(&place.path))
             .max_by_key(|place| (place.path.components().count(), place.kind))
     }
 }
@@ -107,22 +109,47 @@ mod test {
         }
     }
 
-    /// Outside the roots all is open but a guarded place; inside, what no
-    /// place holds is closed.
+    /// Outside the roots a path is read only, unless a place holds it, and
+    /// then the deepest decides, whatever its kind; inside, what no place
+    /// holds is closed.
     #[test]
-    fn only_the_roots_are_governed() {
+    fn outside_the_roots_a_path_is_read_only_unless_a_place_decides() {
         let whitelist = whitelist(vec![
             place("/opt/keys", PlaceKind::Guarded),
             place("/opt/cache", PlaceKind::Tool(Reach::Read)),
+            place("/tmp", PlaceKind::Tool(Reach::Change)),
+            place("/tmp/docs", PlaceKind::Shared(Reach::Read)),
+            place("/srv/site", PlaceKind::Shared(Reach::Change)),
         ]);
-        assert_eq!(whitelist.reach(Path::new("/etc/hosts")), Reach::Change);
-        assert_eq!(whitelist.reach(Path::new("/opt/keys/id")), Reach::None);
-        assert_eq!(whitelist.reach(Path::new("/opt/cache/a")), Reach::Change);
+        let reach = |path: &str| whitelist.reach(Path::new(path));
+        assert_eq!(reach("/etc/hosts"), Reach::Read);
+        assert_eq!(reach("/opt/keys/id"), Reach::None);
+        assert_eq!(reach("/opt/cache/a"), Reach::Read);
+        assert_eq!(reach("/tmp/a"), Reach::Change);
+        assert_eq!(reach("/tmp/docs/a"), Reach::Read);
+        assert_eq!(reach("/srv/site/a"), Reach::Change);
         // By component, not by text.
-        assert_eq!(whitelist.reach(Path::new("/home/user")), Reach::Change);
-        assert_eq!(whitelist.reach(Path::new("/home/u")), Reach::None);
-        assert_eq!(whitelist.reach(Path::new("/home/u/a")), Reach::None);
-        assert_eq!(whitelist.reach(Path::new("/mnt/disk/a")), Reach::None);
+        assert_eq!(reach("/home/user"), Reach::Read);
+        assert_eq!(reach("/home/u"), Reach::None);
+        assert_eq!(reach("/home/u/a"), Reach::None);
+        assert_eq!(reach("/mnt/disk/a"), Reach::None);
+    }
+
+    /// A place outside the roots that holds one, as a temporary folder may
+    /// hold a home folder, or a share of `/` both, decides nothing in it.
+    #[test]
+    fn a_place_outside_the_roots_reaches_nothing_in_them() {
+        let whitelist = whitelist(vec![
+            place("/", PlaceKind::Shared(Reach::Change)),
+            place("/home", PlaceKind::Tool(Reach::Change)),
+            place("/home/u/docs", PlaceKind::Shared(Reach::Read)),
+        ]);
+        let reach = |path: &str| whitelist.reach(Path::new(path));
+        assert_eq!(reach("/etc/hosts"), Reach::Change);
+        assert_eq!(reach("/home/v/a"), Reach::Change);
+        assert_eq!(reach("/home/u/a"), Reach::None);
+        assert_eq!(reach("/home/u/docs/a"), Reach::Read);
+        assert_eq!(reach("/mnt/disk/a"), Reach::None);
     }
 
     /// The deepest place decides: a guarded place in a share stays closed,

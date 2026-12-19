@@ -40,6 +40,9 @@ use crate::{
 struct World {
     _temp: TempDir,
     home: PathBuf,
+    /// The machine's one temporary folder, beside the home directory.
+    tmp: PathBuf,
+    _tmp: TempDir,
     state_dir: PathBuf,
     walls: Walls,
     tools: Vec<Arc<dyn Tool>>,
@@ -73,10 +76,15 @@ impl World {
             "shared": [{ "path": home, "access": "change" }],
         });
         fs::write(state_dir.join("folders.json"), shared.to_string()).unwrap();
-        // The user's places that a test touches, in this home instead.
+        let tmp_dir = tempfile::tempdir_in("/tmp").unwrap();
+        let tmp = tmp_dir.path().canonicalize().unwrap();
+        // The user's places that a test touches, in this home instead, and
+        // a temporary folder of its own, so that what is beside the home is
+        // outside the temporary folders too.
         let machine = Machine {
             tmux: vec![home.join("tmux")],
             own_tmux: home.join("own-tmux"),
+            temp: vec![tmp.clone()],
             #[cfg(target_os = "linux")]
             config: home.join(".config"),
             #[cfg(target_os = "linux")]
@@ -98,6 +106,8 @@ impl World {
         Self {
             _temp: temp,
             home,
+            tmp,
+            _tmp: tmp_dir,
             state_dir,
             walls,
             tools,
@@ -190,7 +200,9 @@ impl World {
 
 /// A machine whose home folder lies deep in a folder the user can write,
 /// beside its state directory, so that the directories above it are pinned:
-/// the sandbox of its walls, which must be in force.
+/// the sandbox of its walls, which must be in force. That folder is the
+/// machine's temporary folder, which holds the home folder, and so opens
+/// to change what is beside it, but nothing in it.
 struct DeepHome {
     _temp: TempDir,
     home: PathBuf,
@@ -230,7 +242,8 @@ impl DeepHome {
         }
         // In `/tmp`, which every user can write.
         let temp = tempfile::tempdir_in("/tmp").unwrap();
-        let dir = temp.path().canonicalize().unwrap().join("machine");
+        let tmp = temp.path().canonicalize().unwrap();
+        let dir = tmp.join("machine");
         let (home, state_dir) = (dir.join("home"), dir.join("state"));
         for dir in [&home, &state_dir] {
             fs::create_dir_all(dir).unwrap();
@@ -270,6 +283,7 @@ impl DeepHome {
             ice: dir.join("ice"),
             ssh_agent: None,
             drives: [media].into_iter().chain(machine.drives).collect(),
+            temp: vec![tmp],
             ..machine
         };
         match Walls::build(&machine, true).await.unwrap().sandbox {
@@ -1067,7 +1081,9 @@ async fn descendants_fare_alike_in_and_out() {
         let world = World::new(sandbox).await;
         let in_force = matches!(world.walls.sandbox, Sandbox::InForce(_));
         assert!(in_force == sandbox || cfg!(target_os = "linux"));
-        let home = tempfile::tempdir().unwrap();
+        // Outside the roots, where the computer changes only what a
+        // temporary folder holds.
+        let home = tempfile::tempdir_in(&world.tmp).unwrap();
         let computer =
             LocalComputer::fenced(home.path().to_owned(), world.walls.fence());
         checks::check_computer(&computer, home.path()).await;
@@ -1180,6 +1196,106 @@ async fn commands_reach_only_what_is_shared() {
     // The home folder closed, a command starts in `~/lexebot`.
     let own = home.join(folders::OWN).display().to_string();
     assert_eq!(world.shell("pwd -P").await.unwrap(), own);
+}
+
+/// Outside the roots a command reads, and changes the temporary folder and
+/// a folder shared to change, but not a folder beside the home folder, as
+/// `/opt/homebrew` is, even through a link, nor one shared to read only, as
+/// a list written by hand may hold. The file tools refuse alike.
+#[tokio::test]
+async fn outside_the_roots_commands_change_only_temp_and_shares() {
+    // Beside the home folder: a folder no place holds, one shared to read
+    // only, and one to share to change.
+    let temp = tempfile::tempdir_in("/tmp").unwrap();
+    let beside = temp.path().canonicalize().unwrap();
+    let [open, read, change] =
+        ["open", "read", "change"].map(|dir| beside.join(dir));
+    for dir in [&open, &read, &change] {
+        fs::create_dir(dir).unwrap();
+        fs::write(dir.join("notes.txt"), "notes").unwrap();
+    }
+    let world = World::in_force_on(|home, machine| {
+        let shared = json!({
+            "version": 1,
+            "shared": [
+                { "path": home, "access": "change" },
+                { "path": read, "access": "read" },
+            ],
+        });
+        let list = home.join(".lexe-bot/folders.json");
+        fs::write(list, shared.to_string()).unwrap();
+        machine
+    });
+    let Some(world) = world.await else {
+        return;
+    };
+    world
+        .folders()
+        .share(&change, folders::Access::Change)
+        .unwrap();
+    let [open, read, change, tmp] = [&open, &read, &change, &world.tmp]
+        .map(|dir| dir.display().to_string());
+
+    for dir in [&open, &read, &change] {
+        let notes = world.shell(&format!("cat {dir}/notes.txt")).await;
+        assert_eq!(notes.unwrap(), "notes", "{dir}");
+    }
+    for dir in [&tmp, &change] {
+        world.shell(&format!("echo x > {dir}/new")).await.unwrap();
+    }
+    // Linux's sandbox doesn't yet keep commands from changing what is
+    // outside the roots, so only macOS's is checked here.
+    if cfg!(target_os = "macos") {
+        for dir in [&open, &read] {
+            world.refused(&format!("echo x > {dir}/new")).await;
+            world.refused(&format!("echo x >> {dir}/notes.txt")).await;
+            assert!(!Path::new(dir).join("new").exists(), "{dir}");
+            let notes = fs::read_to_string(Path::new(dir).join("notes.txt"));
+            assert_eq!(notes.unwrap(), "notes", "{dir}");
+        }
+        // Nor through a link to it from the temporary folder.
+        world
+            .refused(&format!("ln {open}/notes.txt {tmp}/hard"))
+            .await;
+        let soft = format!(
+            "ln -s {open}/notes.txt {tmp}/soft && echo x >> {tmp}/soft"
+        );
+        world.refused(&soft).await;
+        let notes = fs::read_to_string(Path::new(&open).join("notes.txt"));
+        assert_eq!(notes.unwrap(), "notes");
+    }
+
+    // The file tools, on each system.
+    let write = |dir: &str| {
+        let write = json!({ "path": format!("{dir}/written"), "content": "x" });
+        world.call("write", write)
+    };
+    for dir in [&open, &read] {
+        let refused = write(dir).await.unwrap_err();
+        assert!(refused.contains("is open to you to read only"), "{refused}");
+    }
+    for dir in [&tmp, &change] {
+        write(dir).await.unwrap();
+    }
+}
+
+/// A command writes the devices it needs, though it changes nothing
+/// outside the folders it may: the null device, its own output, and a
+/// pseudo-terminal.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn commands_write_the_devices_they_need() {
+    let Some(world) = World::in_force().await else {
+        return;
+    };
+    for command in [
+        "echo x > /dev/null",
+        "echo x > /dev/stdout",
+        "script -q /dev/null true",
+    ] {
+        let ran = world.shell(command).await;
+        assert!(ran.is_ok(), "{command}: {ran:?}");
+    }
 }
 
 /// With only `~/docs` shared, so that commands start in `~/lexebot`, the

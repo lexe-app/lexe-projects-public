@@ -227,10 +227,11 @@ pub enum ComputerError {
          it, call request_folder."
     )]
     Unshared(PathBuf),
-    /// A machine home's whitelist lets the agent only read the real path.
+    /// A machine home's whitelist lets the agent only read the real path:
+    /// a share to read holds it, or nothing does outside the roots.
     #[error(
-        "{0} is shared with you to read only. If the task needs to change \
-         it, call request_folder with access \"change\"."
+        "{0} is open to you to read only. If the task needs to change it, \
+         call request_folder with access \"change\"."
     )]
     ReadOnly(PathBuf),
     #[error("{0}")]
