@@ -134,6 +134,8 @@
 //! - `POST /v1/admin/waitlist/remove`, account (an admin's):
 //!   [`WaitlistRemoveRequest`] → nothing (204).
 //! - `GET /v1/admin/feeds`, account (an admin's): → [`FeedsResponse`].
+//! - `GET /v1/admin/free?days=<n>` ([`FreeQuery`]), account (an admin's): →
+//!   [`FreeReport`].
 //! - `GET /v1/admin/status`, account (an admin's): → [`StatusResponse`].
 //! - `GET /v1/relay/home?home=<id>` ([`HomeQuery`]), agent or home: a WebSocket
 //!   of [`TokenMessage`], then [`RelayMessage`]s.
@@ -2784,6 +2786,77 @@ pub struct FeedStatus {
     /// What its entries the plan includes, lexe.cloud's disk, charged
     /// lexe.bot: USD micro-dollars.
     pub plan_micro: i64,
+}
+
+/// `GET /v1/admin/free?days=<n>`: the free tier's last UTC days. 400
+/// unless `days` is from 1 to [`Self::MAX_DAYS`].
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct FreeQuery {
+    /// How many UTC days, today's included: [`Self::DEFAULT_DAYS`] if not
+    /// given.
+    pub days: Option<u32>,
+}
+
+impl FreeQuery {
+    pub const DEFAULT_DAYS: u32 = 7;
+    /// A year.
+    pub const MAX_DAYS: u32 = 366;
+}
+
+/// The free tier as Lexe watches it: its last UTC days, newest first, and
+/// what holds now. Money is in USD micro-dollars.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct FreeReport {
+    /// Whether the tier is on.
+    pub on: bool,
+    pub days: Vec<FreeDay>,
+    /// The day's credits, whole.
+    pub daily_micro: i64,
+    /// The trials granted in a UTC day at most, and of them, at the
+    /// Lightning door.
+    pub trials_per_day: u32,
+    pub lightning_trials_per_day: u32,
+    /// The least a day's cost to Lexe pages, in USD cents.
+    pub page_cents: u32,
+    /// The trials waiting for a day's caps.
+    pub waiting: i64,
+    /// The log quota of an account that never had a plan, in bytes, and
+    /// how many such accounts store at least 90% of it.
+    pub never_paid_log_bytes: i64,
+    pub near_log_quota: i64,
+    /// How many accounts ever used all of a day's credits, and of them,
+    /// how many paid for the plan on or after the first such day.
+    pub used_all_ever: i64,
+    pub then_paid: i64,
+}
+
+/// A UTC day of the free tier.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct FreeDay {
+    /// Its start, in unix seconds.
+    pub day_start: u64,
+    /// The trials granted, by door.
+    pub listed: i64,
+    pub card: i64,
+    pub lightning: i64,
+    /// What the day's credits paid, and what given credit paid, of the
+    /// charges of accounts without an active plan.
+    pub daily_micro: i64,
+    pub given_micro: i64,
+    /// What the day's usage by accounts without an active plan cost Lexe,
+    /// less the share bought credit paid: the day's credits', given
+    /// credit's and the unpaid part's share of each charge's cost, and all
+    /// of `hosting_cost_micro`.
+    pub cost_micro: i64,
+    /// Of `cost_micro`, the usage the plan includes, which is charged to no
+    /// one: disks, and time awake without a desktop.
+    pub hosting_cost_micro: i64,
+    /// What the seven days before cost Lexe, summed.
+    pub week_cost_micro: i64,
+    /// Whether its cost passed the page's threshold.
+    pub paged: bool,
+    /// How many accounts used all of its credits.
+    pub used_all: i64,
 }
 
 /// `GET /v1/admin/status`: what is wrong right now, as the backend sees it.
@@ -6317,6 +6390,59 @@ mod test {
                     "unowned_micro": 1_070,
                     "plan_micro": 0,
                 }],
+            }),
+        );
+        let day = FreeDay {
+            day_start: 1_800_057_600,
+            listed: 3,
+            card: 1,
+            lightning: 0,
+            daily_micro: 5_000_000,
+            given_micro: 250_000,
+            cost_micro: 2_600_000,
+            hosting_cost_micro: 400_000,
+            week_cost_micro: 7_000_000,
+            paged: true,
+            used_all: 2,
+        };
+        assert_round_trips(
+            &FreeReport {
+                on: true,
+                days: vec![day],
+                daily_micro: 1_000_000,
+                trials_per_day: 100,
+                lightning_trials_per_day: 25,
+                page_cents: 2_000,
+                waiting: 4,
+                never_paid_log_bytes: 16_777_216,
+                near_log_quota: 1,
+                used_all_ever: 9,
+                then_paid: 2,
+            },
+            json!({
+                "on": true,
+                "days": [{
+                    "day_start": 1_800_057_600,
+                    "listed": 3,
+                    "card": 1,
+                    "lightning": 0,
+                    "daily_micro": 5_000_000,
+                    "given_micro": 250_000,
+                    "cost_micro": 2_600_000,
+                    "hosting_cost_micro": 400_000,
+                    "week_cost_micro": 7_000_000,
+                    "paged": true,
+                    "used_all": 2,
+                }],
+                "daily_micro": 1_000_000,
+                "trials_per_day": 100,
+                "lightning_trials_per_day": 25,
+                "page_cents": 2_000,
+                "waiting": 4,
+                "never_paid_log_bytes": 16_777_216,
+                "near_log_quota": 1,
+                "used_all_ever": 9,
+                "then_paid": 2,
             }),
         );
     }
