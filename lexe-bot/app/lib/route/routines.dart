@@ -367,11 +367,8 @@ class _RoutineTile extends StatelessWidget {
           ],
           // Disabled while a run waits, so it isn't asked for twice.
           IconButton(
-            tooltip: routine.enabled
-                ? "Run now"
-                : "This routine is off, so it can't run. Turn the routine "
-                      "on first.",
-            onPressed: routine.enabled && !routine.running ? this.onRun : null,
+            tooltip: "Run now",
+            onPressed: routine.running ? null : this.onRun,
             color: p.fgSecondary,
             icon: const Icon(LxIcons.run, size: 20),
           ),

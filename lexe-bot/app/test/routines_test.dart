@@ -315,16 +315,15 @@ void main() {
       expect(find.text("Running…"), findsNothing);
     });
 
-    testWidgets("can't run one that is off, and says why", (tester) async {
-      await show(tester, routine(enabled: false));
+    testWidgets("runs one that is off too", (tester) async {
+      final t = await show(tester, routine(enabled: false));
       final run = tester.widget<IconButton>(
         find.widgetWithIcon(IconButton, LxIcons.run),
       );
-      expect(run.onPressed, isNull);
-      expect(
-        run.tooltip,
-        "This routine is off, so it can't run. Turn the routine on first.",
-      );
+      expect(run.onPressed, isNotNull);
+      expect(run.tooltip, "Run now");
+      await tester.tap(find.byTooltip("Run now"));
+      expect(t.dispatched, [const RunRoutineIntent(id: "r")]);
     });
 
     testWidgets("is titled by its name, with its prompt under it", (
