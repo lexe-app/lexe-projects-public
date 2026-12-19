@@ -3,7 +3,9 @@
 # a LUKS2 file here, made, opened and mounted as hostd does
 # (`hostd/src/storage.rs`), then its unit, which boots as far
 # as it does without its home; then its home, another, brought into the
-# running container by a unit sandboxed as hostd is. Checks that the
+# running container by a unit sandboxed as hostd is, once another such
+# unit has grown its ext4 to fill its file, which grows between the first
+# two boots as a data disk grows while detached. Checks that the
 # machine is `desktop` in every slot, that nothing needing the home runs
 # before it arrives, that the start leaves the slot's routing in place and
 # what the container serves listening, VNC's port by one rule, again once
@@ -96,6 +98,25 @@ let
       "/run/lexe-cloud/homes/$slot" "$tunnel"
     step mount
     touch "$tunnel.ready"
+  '';
+
+  # Grows the ext4 on slot `$1`'s home, open and mounted, to fill its
+  # mapping if it is smaller, as hostd's `open_home` does, and prints the
+  # old and new sizes, or the size it fills.
+  growHome = pkgs.writeShellScript "lexe-cloud-grow-home" ''
+    set -euo pipefail
+    device=/dev/mapper/lexe-cloud-$1-home
+    field() { dumpe2fs -h "$device" 2>/dev/null | sed -n "s/^$1: *//p"; }
+    blocks=$(field "Block count")
+    block_size=$(field "Block size")
+    mapped=$(blockdev --getsize64 "$device")
+    if ((mapped / block_size > blocks)); then
+      resize2fs "$device"
+      grown=$(field "Block count")
+      echo "grew from $((blocks * block_size >> 20)) to $((grown * block_size >> 20)) MiB"
+    else
+      echo "fills $((blocks * block_size >> 20)) MiB"
+    fi
   '';
 
   # A program that ignores SIGTERM, and a way to start it as the agent in
@@ -239,13 +260,11 @@ in
 
   nodes.host =
     { config, ... }:
-    {
-      imports = hostModules;
-      # hostd needs a vTPM, and the proxies their enclaves.
-      systemd.services.lexe-cloud-hostd.serviceConfig.ExecStart =
-        lib.mkForce "${pkgs.coreutils}/bin/sleep infinity";
-      # Brings slot `%i`'s home in, sandboxed and with the tools hostd has.
-      systemd.services."lexe-cloud-bring-in@" =
+    let
+      # Runs `script` with slot `%i`, sandboxed and with the tools hostd
+      # has, its output in `/run/<name>-%i`.
+      asHostd =
+        name: script:
         let
           hostd = config.systemd.services.lexe-cloud-hostd;
         in
@@ -262,10 +281,20 @@ in
             ]
             // {
               Type = "oneshot";
-              ExecStart = "${bringIn} %i";
-              StandardOutput = "truncate:/run/lexe-cloud-bring-in-%i";
+              ExecStart = "${script} %i";
+              StandardOutput = "truncate:/run/${name}-%i";
+              StandardError = "journal";
             };
         };
+    in
+    {
+      imports = hostModules;
+      # hostd needs a vTPM, and the proxies their enclaves.
+      systemd.services.lexe-cloud-hostd.serviceConfig.ExecStart =
+        lib.mkForce "${pkgs.coreutils}/bin/sleep infinity";
+      # Grows slot `%i`'s home, and brings it in.
+      systemd.services."lexe-cloud-grow-home@" = asHostd "lexe-cloud-grow-home" growHome;
+      systemd.services."lexe-cloud-bring-in@" = asHostd "lexe-cloud-bring-in" bringIn;
       systemd.services.lexe-bot-provider-proxy.serviceConfig.ExecStart =
         lib.mkForce "${pkgs.coreutils}/bin/sleep infinity";
       systemd.services.lexe-bot-search-proxy.serviceConfig.ExecStart =
@@ -426,6 +455,9 @@ in
         assert vnc_rules(slot) == 0
 
         slot.open(n, "home")
+        host.succeed(f"systemctl start lexe-cloud-grow-home@{slot.name}")
+        grown = host.succeed(f"cat /run/lexe-cloud-grow-home-{slot.name}").strip()
+        print(f"boot {n}: home: {grown}")
         home = slot.home
         host.succeed(f"chown 1000:1000 {home}", f"chmod 700 {home}")
         if brave_elsewhere:
@@ -780,8 +812,14 @@ in
     with subtest("it stops with its xfconfd stopped first"):
         sleep(1, slot1, xfconfd_stopped=True)
 
-    with subtest("it boots again on the same volumes, Brave's lock naming another machine, the secret kept"):
+    with subtest("it boots again on the same volumes, its home grown, Brave's lock naming another machine, the secret kept"):
+        # The home's file grows while closed, as a data disk grows while
+        # detached, and LUKS2's data segment, dynamic, ends at its new end.
+        host.succeed("truncate -s 12G /var/lib/test/home.img")
+        dump = host.succeed("cryptsetup luksDump /var/lib/test/home.img")
+        assert "length: (whole device)" in dump, dump
         boot(2, slot1, brave_elsewhere=True)
+        host.succeed("grep -qx 'grew from 8176 to 12272 MiB' /run/lexe-cloud-grow-home-slot1")
         brave_quit(slot1)
         brave_restored(slot1)
         secret_kept(slot1)
@@ -789,6 +827,7 @@ in
 
     with subtest("and in a slot with another uid base, with programs that ignore SIGTERM"):
         boot(3, slot2)
+        host.succeed("grep -qx 'fills 12272 MiB' /run/lexe-cloud-grow-home-slot2")
         brave_quit(slot2)
         start_stubborn(slot2)
         sleep(3, slot2, stubborn=True)

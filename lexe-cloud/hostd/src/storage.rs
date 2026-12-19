@@ -9,11 +9,12 @@
 //!   start that first needs it ([`NewVolume`]).
 //!
 //! Both hold ext4. Their keys reach `cryptsetup` on its stdin, so only
-//! ciphertext is ever written to a disk.
+//! ciphertext is ever written to a disk. A home whose disk grew while
+//! detached has its ext4 grown as it opens, if it can be ([`open_home`]).
 
 use std::{
     fs::{self, DirBuilder, File, Permissions},
-    io::ErrorKind,
+    io::{ErrorKind, Seek, SeekFrom},
     os::unix::fs::{self as unix_fs, DirBuilderExt, PermissionsExt},
     path::{Path, PathBuf},
     time::Duration,
@@ -205,7 +206,8 @@ pub async fn test_key(disk: &Path, key: &DiskKey) -> Result<(), OpenError> {
 }
 
 /// Opens the data disk as the home of the container in `slot`, formatting it
-/// first if it is blank, and mounts it.
+/// first if it is blank, and mounts it, its ext4 grown to fill the disk. A
+/// home whose ext4 fails to grow opens at its old size, with a warning.
 pub async fn open_home(
     slot: &str,
     disk: &DataDisk,
@@ -226,6 +228,11 @@ pub async fn open_home(
     }
 
     home.mount(&["-o", "nosuid,nodev"]).await?;
+    if let DataDisk::Labelled(_) = disk
+        && let Err(e) = grow_home(&home, id).await
+    {
+        tracing::warn!("Failed to grow data disk {id}'s file system: {e:#}");
+    }
     // It is brought into the container idmapped, so uid 1000 on disk is the
     // container's `agent` whichever slot it runs in.
     let mountpoint = &home.mountpoint;
@@ -234,6 +241,55 @@ pub async fn open_home(
     fs::set_permissions(mountpoint, Permissions::from_mode(0o700))
         .context("Failed to chmod the home")?;
     Ok(())
+}
+
+/// Grows the ext4 on `home`, data disk `id`'s, mounted, to fill its mapping
+/// if it is smaller, as it is once the disk has grown while detached.
+/// LUKS2's data segment is dynamic, ending where the disk ends, so the
+/// mapping, opened since, has the disk's new size already.
+async fn grow_home(home: &Volume, id: &DataDiskId) -> anyhow::Result<()> {
+    let device = home.mapping.device();
+    let (blocks, block_size) = ext4_size(&device).await?;
+    let mapped = File::open(&device)
+        .and_then(|mut file| file.seek(SeekFrom::End(0)))
+        .context("Failed to read the home's size")?;
+    if mapped / block_size <= blocks {
+        return Ok(());
+    }
+
+    // Online, as it is mounted.
+    let mut cmd = Command::new("resize2fs");
+    cmd.arg(&device);
+    command::run(cmd, None, TIMEOUT).await?;
+    let (grown, _) = ext4_size(&device).await?;
+    let mib = |blocks: u64| (blocks * block_size) >> 20;
+    let (from, to) = (mib(blocks), mib(grown));
+    tracing::info!("Grew data disk {id}'s file system from {from} to {to} MiB");
+    Ok(())
+}
+
+/// The block count and block size of the ext4 on `device`, as its superblock
+/// has them.
+async fn ext4_size(device: &Path) -> anyhow::Result<(u64, u64)> {
+    let mut cmd = Command::new("dumpe2fs");
+    cmd.arg("-h").arg(device);
+    let header = command::run(cmd, None, TIMEOUT).await?;
+    parse_ext4_size(&String::from_utf8_lossy(&header))
+}
+
+/// Parses `dumpe2fs -h`: `Name: value` lines.
+fn parse_ext4_size(header: &str) -> anyhow::Result<(u64, u64)> {
+    let field = |name: &str| {
+        let value = header.lines().find_map(|line| {
+            line.strip_prefix(name)?
+                .strip_prefix(':')?
+                .trim()
+                .parse()
+                .ok()
+        });
+        value.with_context(|| format!("dumpe2fs gave no {name}"))
+    };
+    Ok((field("Block count")?, field("Block size")?))
 }
 
 /// Makes instance volume `id` for container `container_id`, keyed with `key`,
@@ -608,6 +664,19 @@ mod test {
         assert_eq!(Signature::parse(gpt), Signature::Other);
         let ext4 = "DEVNAME=/dev/sdc\nUUID=1234\nTYPE=ext4\n";
         assert_eq!(Signature::parse(ext4), Signature::Other);
+    }
+
+    #[test]
+    fn parses_dumpe2fs_header() {
+        let header = "Filesystem volume name:   <none>\n\
+                      Inode count:              524288\n\
+                      Block count:              2093056\n\
+                      Reserved block count:     104652\n\
+                      Free blocks:              2026123\n\
+                      Block size:               4096\n\
+                      Fragment size:            4096\n";
+        assert_eq!(parse_ext4_size(header).unwrap(), (2093056, 4096));
+        parse_ext4_size("Block size: 4096\n").unwrap_err();
     }
 
     #[test]
