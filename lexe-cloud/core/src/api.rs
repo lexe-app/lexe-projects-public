@@ -820,6 +820,17 @@ impl SponsoredDesktopRequest {
     pub const MIN_DISK_GB: u32 = 8;
 }
 
+/// `PUT /api/v1/sponsor/desktops/{user_pk}/disk`: grows the desktop's data
+/// disk to `disk_gb`, from its size now up to the fleet's own, and has a
+/// disk made later, as after this one expires, made at that size. The
+/// fleet grows the disk while it is detached: at once if asleep, else once
+/// it sleeps, and a wake while it grows waits for it. Its size now changes
+/// nothing.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+pub struct SponsoredDiskRequest {
+    pub disk_gb: u32,
+}
+
 /// `POST /api/v1/sponsor/rotate` and
 /// `POST /api/v1/admin/accounts/{pk}/sponsor/rotate`: moves the sponsor to
 /// the key that signed `successor`. Both return the new [`Sponsor`].
@@ -878,7 +889,8 @@ pub struct SponsoredDesktop {
     /// As in [`Desktop::sleeps_at`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sleeps_at: Option<u64>,
-    /// Its data disk's size, once its first wake has made it.
+    /// Its data disk's size, once its first wake has made it, and its new
+    /// size once a grow ([`SponsoredDiskRequest`]) is done.
     pub disk_gb: Option<u32>,
     /// Everything it has sent, in bytes.
     pub sent_bytes: u64,
