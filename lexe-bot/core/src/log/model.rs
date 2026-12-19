@@ -872,8 +872,7 @@ impl Model {
         if writer.is_some_and(|writer| writer != home) {
             return Err(Rejection::NotItsHome);
         }
-        // A try is a home's and no run: any other `trial` says nothing.
-        let trial = trial.filter(|_| writer.is_some() && run.is_none());
+        let trial = Self::tried(writer.is_some(), run, trial);
         let auto = match (&run, trial) {
             (Some(run), _) =>
                 self.check_run(writer.ok_or(Rejection::NotHome)?, run)?.auto,
@@ -974,6 +973,17 @@ impl Model {
             self.pending.insert(seq, pending);
         }
         Ok(())
+    }
+
+    /// The routine that a request with `run` and `trial` is a try of, if it
+    /// is one, written by a home if `by_home`.
+    fn tried(
+        by_home: bool,
+        run: Option<RoutineRun>,
+        trial: Option<RoutineId>,
+    ) -> Option<RoutineId> {
+        // A try is a home's and no run: any other `trial` says nothing.
+        trial.filter(|_| by_home && run.is_none())
     }
 
     /// Creates `chat`, or changes its title and model.
@@ -1487,6 +1497,18 @@ impl Model {
         home: &HomeId,
     ) -> impl Iterator<Item = &PendingRequest> {
         self.pending.values().filter(move |p| p.home == *home)
+    }
+
+    /// The routine whose run or try by hand `record` is, if it is a request
+    /// that is either: what [`PendingRequest::routine`] says of it while it
+    /// waits. For a record that this model accepted.
+    pub fn routine_of(&self, record: &Record) -> Option<RoutineId> {
+        let Body::Request { run, trial, .. } = record.body else {
+            return None;
+        };
+        let by_home = self.home_of(record.writer).is_some();
+        let tried = Self::tried(by_home, run, trial);
+        run.map(|run| run.routine).or(tried)
     }
 
     /// The `n` of `writer`'s next record.
@@ -3234,6 +3256,33 @@ mod test {
             pending,
             [(asked, None, None, false), (ran, run, None, true)]
         );
+    }
+
+    /// A request's routine, by the rule a pending one's is: a run's, or a
+    /// home's try's, and none for a device's `trial` or an ordinary request.
+    #[test]
+    fn a_request_is_of_the_routine_it_runs_or_its_home_tries() {
+        let mut log = Log::new();
+        let routine = routine_of(home());
+        let id = routine.id;
+        log.ok(home(), Body::Routine { routine, re: None });
+        let mut routine_in = |writer: WriterId, body| {
+            let (seq, _, result) = log.write(writer, body);
+            let accepted = result.unwrap_or_else(|e| panic!("seq {seq}: {e}"));
+            log.model.routine_of(&accepted.record)
+        };
+
+        let run = RoutineRun {
+            routine: id,
+            at: 100,
+        };
+        let ran = routine_in(home().into(), with_run(new_chat(chat(1)), run));
+        assert_eq!(ran, Some(id));
+        let tried = with_trial(new_chat(chat(2)), id);
+        assert_eq!(routine_in(home().into(), tried), Some(id));
+        let asked = with_trial(new_chat(chat(3)), id);
+        assert_eq!(routine_in(device(), asked), None);
+        assert_eq!(routine_in(device(), new_chat(chat(4))), None);
     }
 
     /// A home's try of a routine the log doesn't show as its own, as one

@@ -2047,12 +2047,6 @@ impl Account {
             }
             Intent::RunRoutine { id } => {
                 let routine = state.routine(&id)?;
-                // The log takes no run of a routine that is off.
-                if !routine.enabled {
-                    let error = "This routine is off, so it can't run. \
-                                 Turn the routine on first.";
-                    return Err(ErrorView::new(ErrorKind::Other, error));
-                }
                 let request = Request::RunRoutine {
                     routine: routine.id,
                 };

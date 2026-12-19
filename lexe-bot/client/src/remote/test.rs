@@ -3411,6 +3411,17 @@ impl Writer {
         servers: &mut Servers,
         home: HomeId,
     ) -> (ChatId, NodeId) {
+        self.routine_waits_as(servers, home, false)
+    }
+
+    /// As [`Self::routine_waits`], but if `tried`, the routine is off and
+    /// the home tries it by hand, at the time it was due.
+    fn routine_waits_as(
+        &self,
+        servers: &mut Servers,
+        home: HomeId,
+        tried: bool,
+    ) -> (ChatId, NodeId) {
         let at = 1_700_000_000_000;
         let routine = Routine {
             id: RoutineId::from_array([1; 16]),
@@ -3419,17 +3430,21 @@ impl Writer {
             prompt: "What's the date today?".to_owned(),
             name: None,
             chat: None,
-            enabled: true,
+            enabled: !tried,
             auto: false,
             deleted: false,
             rest: Map::new(),
         };
         let chat = ChatId::from_rng(&mut SysRng::new());
         let text = routine.prompt.clone();
-        let run = Some(RoutineRun {
+        let run = RoutineRun {
             routine: routine.id,
             at,
-        });
+        };
+        let (run, trial) = match tried {
+            false => (Some(run), None),
+            true => (None, Some(routine.id)),
+        };
         self.write(servers, home.into(), Body::Routine { routine, re: None });
         let request = Request::NewChat {
             chat,
@@ -3443,7 +3458,7 @@ impl Writer {
             chat: None,
             request,
             run,
-            trial: None,
+            trial,
         };
         let re = self.write(servers, home.into(), body);
         let title = "Today's date".to_owned();
@@ -7612,41 +7627,44 @@ async fn deposits_once_while_the_log_lacks_the_record() {
     watch.until("kept", kept).await;
 }
 
-/// A routine's run that stopped for an approval while its home sleeps shows
-/// waiting for the user, in its chat and its routine, not working, until
-/// this device answers; then the answer is on its way.
+/// A routine's run, or a try of it, that stopped for an approval while its
+/// home sleeps shows waiting for the user, in its chat and its routine, not
+/// working, until this device answers; then the answer is on its way.
 #[tokio::test]
 async fn shows_a_chat_waiting_for_you() {
-    let (client, platform, mut watch) = signed_up().await;
-    let home = *platform.servers().homes.keys().next().unwrap();
-    let writer = Writer::of(&client);
-    let (chat, call) = writer.routine_waits(&mut platform.servers(), home);
-    let run = |w: &Watch| {
-        let summary = w.chats.iter().find(|c| c.id == chat.to_string());
-        summary.map(|c| c.run)
-    };
-    let waiting =
-        |w: &Watch| w.routines.first().and_then(|r| r.waiting.clone());
-    watch
-        .until("waiting", |w| run(w) == Some(RunView::WaitingApproval))
-        .await;
-    let in_its_chat = Some(WaitingView {
-        chat: chat.to_string(),
-        since: 1_700_000_060_000,
-    });
-    watch
-        .until("in its chat, since its call", |w| waiting(w) == in_its_chat)
-        .await;
+    for tried in [false, true] {
+        let (client, platform, mut watch) = signed_up().await;
+        let home = *platform.servers().homes.keys().next().unwrap();
+        let writer = Writer::of(&client);
+        let (chat, call) =
+            writer.routine_waits_as(&mut platform.servers(), home, tried);
+        let run = |w: &Watch| {
+            let summary = w.chats.iter().find(|c| c.id == chat.to_string());
+            summary.map(|c| c.run)
+        };
+        let waiting =
+            |w: &Watch| w.routines.first().and_then(|r| r.waiting.clone());
+        watch
+            .until("waiting", |w| run(w) == Some(RunView::WaitingApproval))
+            .await;
+        let in_its_chat = Some(WaitingView {
+            chat: chat.to_string(),
+            since: 1_700_000_060_000,
+        });
+        watch
+            .until("in its chat, since its call", |w| waiting(w) == in_its_chat)
+            .await;
 
-    client.dispatch(Intent::Approve {
-        chat: chat.to_string(),
-        call: call.to_string(),
-        allow: true,
-    });
-    watch
-        .until("answering", |w| run(w) == Some(RunView::Queued))
-        .await;
-    watch.until("answered", |w| waiting(w).is_none()).await;
+        client.dispatch(Intent::Approve {
+            chat: chat.to_string(),
+            call: call.to_string(),
+            allow: true,
+        });
+        watch
+            .until("answering", |w| run(w) == Some(RunView::Queued))
+            .await;
+        watch.until("answered", |w| waiting(w).is_none()).await;
+    }
 }
 
 /// A routine that was to run once and never did says, if it is off, that
@@ -7715,9 +7733,8 @@ async fn saving_a_routine_wakes_its_home() {
 }
 
 /// A run by hand asks the routine's home for it and wakes the home, as a
-/// message does; its row reads `running` until the home answers. A run of a
-/// routine that is off is refused unsent, and one that fails or stops says
-/// so.
+/// message does, whether the routine is on or off; its row reads `running`
+/// until the home answers. One that fails or stops says so.
 #[tokio::test]
 async fn running_a_routine_by_hand_wakes_its_home() {
     let (client, platform, mut watch) = signed_up().await;
@@ -7746,42 +7763,40 @@ async fn running_a_routine_by_hand_wakes_its_home() {
     }
     watch.until("the routines", |w| w.routines.len() == 2).await;
 
-    client.dispatch(Intent::RunRoutine {
-        id: off.id.to_string(),
-    });
-    watch.until("the refusal", |w| !w.errors.is_empty()).await;
-    let off_words =
-        "This routine is off, so it can't run. Turn the routine on first.";
-    assert_eq!(watch.errors[0].message, off_words);
-    assert_eq!(platform.servers().wakes, 0);
-
     // In the order of their ids.
     let running =
         |w: &Watch| w.routines.iter().map(|r| r.running).collect::<Vec<_>>();
-    client.dispatch(Intent::RunRoutine {
-        id: on.id.to_string(),
-    });
-    servers_hold(&platform, "a wake", |s| s.wakes == 1).await;
-    watch
-        .until("running", |w| running(w) == [true, false])
-        .await;
-    let pending = writer
-        .read(&platform.servers())
-        .pending(&home)
-        .cloned()
-        .collect::<Vec<_>>();
-    let [asked] = &pending[..] else {
-        panic!("{pending:?}");
-    };
-    let run_on = Request::RunRoutine { routine: on.id };
-    assert_eq!((asked.chat, &asked.request), (None, &run_on));
+    // Off or on, the routine's ask is written and wakes its home: the first
+    // from asleep.
+    for (routine, flags) in [(&off, [false, true]), (&on, [true, false])] {
+        client.dispatch(Intent::RunRoutine {
+            id: routine.id.to_string(),
+        });
+        servers_hold(&platform, "a wake", |s| s.wakes > 0).await;
+        watch.until("running", |w| running(w) == flags).await;
+        let asked = |s: &Servers| writer.read(s).pending(&home).count() == 1;
+        servers_hold(&platform, "the ask", asked).await;
+        let pending = writer
+            .read(&platform.servers())
+            .pending(&home)
+            .cloned()
+            .collect::<Vec<_>>();
+        let [asked] = &pending[..] else {
+            panic!("{pending:?}");
+        };
+        let run = Request::RunRoutine {
+            routine: routine.id,
+        };
+        assert_eq!((asked.chat, &asked.request), (None, &run));
 
-    let ack = Body::Ack {
-        re: asked.re,
-        outcome: Outcome::Done,
-    };
-    writer.write(&mut platform.servers(), home.into(), ack);
-    watch.until("run", |w| running(w) == [false, false]).await;
+        let ack = Body::Ack {
+            re: asked.re,
+            outcome: Outcome::Done,
+        };
+        writer.write(&mut platform.servers(), home.into(), ack);
+        watch.until("run", |w| running(w) == [false, false]).await;
+    }
+    assert!(watch.errors.is_empty(), "{:?}", watch.errors);
 
     let too_old = "This lexebot is too old for lexe.bot until it updates";
     let failed = Outcome::Failed {

@@ -1240,14 +1240,16 @@ void main() {
       return store;
     }
 
-    test("runs by hand, but not once it is off", () async {
+    test("runs by hand, and once it is off, tries it", () async {
       final store = await start("signed_in");
       RoutineView routine() => store.routines.value.single;
       expect(switchLabel(routine()), "On");
       final id = routine().id;
+      final chats = store.chats.value.length;
       store.dispatch(RunRoutineIntent(id: id));
       await until(() => routine().lastRun != null);
       expect(RoutineState.of(routine()), RoutineState.ran);
+      await until(() => store.chats.value.length == chats + 1);
 
       final errors = <String>[];
       final listening = store.errors.listen((e) => errors.add(e.message));
@@ -1265,11 +1267,13 @@ void main() {
       );
       await until(() => !routine().enabled);
       expect(switchLabel(routine()), "Off");
+      // A try runs in a new chat, as a run does, but counts as no run.
+      final lastRun = routine().lastRun;
       store.dispatch(RunRoutineIntent(id: id));
-      await until(() => errors.isNotEmpty);
-      expect(errors, [
-        "This routine is off, so it can't run. Turn the routine on first.",
-      ]);
+      await until(() => store.chats.value.length == chats + 2);
+      await until(() => !routine().running);
+      expect(routine().lastRun, lastRun);
+      expect(errors, isEmpty);
     });
 
     test("waits for a device while the key isn't left", () async {

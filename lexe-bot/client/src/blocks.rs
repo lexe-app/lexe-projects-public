@@ -1585,12 +1585,12 @@ pub(crate) mod test {
         assert!(!format!("{blocks:?}").contains("Lisbon"));
     }
 
-    /// A message that a routine's run sent names the routine, by the name
-    /// it has now, if any, as it does once a reload reads the log again.
-    /// The person's own message names none.
+    /// A message that a routine's run, or its home's try of it, sent names
+    /// the routine, by the name it has now, if any, as it does once a reload
+    /// reads the log again. The person's own message names none, even if a
+    /// device's request that carries a `trial` sent it.
     #[test]
     fn a_runs_message_names_its_routine() {
-        let mut log = Log::new();
         let plants = RoutineId::from_array([7; 16]);
         let routine = |name: Option<&str>| Body::Routine {
             routine: Routine {
@@ -1607,37 +1607,39 @@ pub(crate) mod test {
             },
             re: None,
         };
-        log.write(home().into(), routine(Some("Plants")));
-        let request = Request::NewChat {
-            chat: chat(),
-            text: "Water the plants".to_owned(),
-            attachments: Vec::new(),
-            model: None,
-            tz: None,
-        };
-        let run = Some(RoutineRun {
-            routine: plants,
-            at: 5,
-        });
-        let body = Body::Request {
-            home: home(),
-            chat: None,
-            request,
-            run,
-            trial: None,
-        };
-        let re = log.write(home().into(), body);
-        log.write(
-            home().into(),
-            Body::Chat {
+        // The chat that `writer`'s request with `run` and `trial` creates,
+        // with the message it sends.
+        let sent = |writer: WriterId, run, trial| {
+            let mut log = Log::new();
+            log.write(home().into(), routine(Some("Plants")));
+            let request = Request::NewChat {
                 chat: chat(),
-                home: home(),
-                title: "Plants".to_owned(),
+                text: "Water the plants".to_owned(),
+                attachments: Vec::new(),
                 model: None,
-                re: None,
-            },
-        );
-        log.user(id(1), "Water the plants", re);
+                tz: None,
+            };
+            let body = Body::Request {
+                home: home(),
+                chat: None,
+                request,
+                run,
+                trial,
+            };
+            let re = log.write(writer, body);
+            log.write(
+                home().into(),
+                Body::Chat {
+                    chat: chat(),
+                    home: home(),
+                    title: "Plants".to_owned(),
+                    model: None,
+                    re: None,
+                },
+            );
+            log.user(id(1), "Water the plants", re);
+            log
+        };
 
         let shown = |blocks: Vec<Block>| {
             blocks.into_iter().find_map(|block| match block.content {
@@ -1651,11 +1653,20 @@ pub(crate) mod test {
                 name: name.map(str::to_owned),
             }))
         };
+        let run = Some(RoutineRun {
+            routine: plants,
+            at: 5,
+        });
+        let mut log = sent(home().into(), run, None);
         assert_eq!(shown(log.blocks()), by(Some("Plants")));
         assert_eq!(shown(log.reload().blocks(chat(), 0)), by(Some("Plants")));
         log.write(home().into(), routine(None));
         assert_eq!(shown(log.blocks()), by(None));
 
+        let tried = sent(home().into(), None, Some(plants)).blocks();
+        assert_eq!(shown(tried), by(Some("Plants")));
+        let asked = sent(other_device(), None, Some(plants)).blocks();
+        assert_eq!(shown(asked), Some(None));
         assert_eq!(shown(started().blocks()), Some(None));
     }
 

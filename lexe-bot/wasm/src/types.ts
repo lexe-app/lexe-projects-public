@@ -219,7 +219,8 @@ node: string, text: string, attachments: Array<AttachmentView>,
  */
 mine: boolean, 
 /**
- * Sent by a routine's run, not by the person: that routine.
+ * Sent by a routine's run or a try of it, not by the person: that
+ * routine.
  */
 routine: RoutineRef | null, branches: Branches | null, } | { "kind": "pending_send", text: string, attachments: Array<AttachmentView>, } | { "kind": "assistant", node: string, markdown: Array<MdBlock>, 
 /**
@@ -2180,7 +2181,7 @@ renews: boolean,
 paid_until: number | null, };
 
 /**
- * A routine, as a message its run sent names it.
+ * A routine, as a message that its run or a try of it sent names it.
  */
 export type RoutineRef = { id: string, 
 /**
@@ -2227,7 +2228,8 @@ running: boolean,
  */
 last_run: number | null, 
 /**
- * Its run, while it waits for the user to answer an approval.
+ * Its run or a try of it, while it waits for the user to answer an
+ * approval.
  */
 waiting: WaitingView | null, 
 /**
@@ -2656,7 +2658,8 @@ verify_url: string,
 log_url: string, };
 
 /**
- * A routine's run that waits for the user to answer an approval.
+ * A routine's run, or a try of it, that waits for the user to answer an
+ * approval.
  */
 export type WaitingView = { 
 /**

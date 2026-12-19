@@ -199,8 +199,8 @@ pub(crate) struct AccountState {
     /// The `n`s of this device's requests that the log took: a user node is
     /// this device's only if it names one of them.
     my_requests: BTreeSet<u64>,
-    /// The routine of each run's request that the log took: a user node is
-    /// a run's if it names one of them.
+    /// The routine of each request the log took that is a run or a try: a
+    /// user node is a routine's if it names one of them.
     run_requests: BTreeMap<RecordRef, RoutineId>,
     /// The approval nodes that answered this device's `approve` requests,
     /// as the model says, whatever the node itself names.
@@ -944,8 +944,10 @@ impl AccountState {
             Body::Request { .. } if record.writer == self.device => {
                 self.my_requests.insert(record.n);
             }
-            Body::Request { run: Some(run), .. } => {
-                self.run_requests.insert(record.as_ref(), run.routine);
+            Body::Request { .. } => {
+                if let Some(routine) = self.model.routine_of(&record) {
+                    self.run_requests.insert(record.as_ref(), routine);
+                }
             }
             Body::Node(node)
                 if matches!(node.payload, Payload::Approval { .. })
@@ -1871,7 +1873,7 @@ impl AccountState {
         from.writer == self.device && self.my_requests.contains(&from.n)
     }
 
-    /// The routine whose run sent `node`, if it is a message one did.
+    /// The routine whose run or try sent `node`, if it is a message one did.
     pub fn run_of(&self, node: &Node) -> Option<RoutineRef> {
         let Payload::User {
             from: Some(from), ..
@@ -2112,11 +2114,11 @@ impl AccountState {
             .collect()
     }
 
-    /// `routine`'s run, while it waits for the user at a gated call.
+    /// `routine`'s run or try, while it waits for the user at a gated call.
     fn waiting(&self, routine: &Routine) -> Option<WaitingView> {
         let mut pending = self.model.pending(&routine.home);
         let chat = pending.find_map(|asked| {
-            asked.run.filter(|run| run.routine == routine.id)?;
+            asked.routine().filter(|id| *id == routine.id)?;
             asked.chat
         })?;
         // Its row links to the chat, so never to one the list hides.
@@ -2917,14 +2919,15 @@ impl AccountState {
         focused.or(clouds.first().copied())
     }
 
-    /// The cloud homes whose answer a request of the user's waits on.
+    /// The cloud homes whose answer a request of the user's waits on. A
+    /// routine's run or try is its home's own request, so it waits on none.
     pub fn awaited_homes(&self) -> Vec<HomeId> {
         let logged = self
             .model
             .homes()
             .flat_map(|home| self.model.pending(&home.home))
             .filter(|pending| {
-                pending.run.is_none() && awaits_answer(&pending.request)
+                pending.routine().is_none() && awaits_answer(&pending.request)
             })
             .map(|pending| pending.home);
         let outbox = self.outbox.iter().filter_map(|mine| {

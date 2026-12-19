@@ -450,7 +450,8 @@ pub enum Intent {
         id: String,
     },
     /// Asks its home to run routine `id` at once, which wakes the home as a
-    /// message does. One that is off is refused.
+    /// message does. One that is off runs as a try, which counts as no run;
+    /// a home from before tries refuses it.
     RunRoutine {
         id: String,
     },

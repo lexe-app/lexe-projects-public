@@ -39,26 +39,31 @@ describe("a routine of the cloud home, on the fake", () => {
     expect(routineState(views.routines[0])).toEqual({ kind: "waits" });
   });
 
-  it("runs by hand, but not once it is off", { timeout: 30_000 }, async () => {
+  it("runs by hand, and once it is off, tries it", {
+    timeout: 30_000,
+  }, async () => {
     const { views, dispatch } = await start("signed_in");
     expect(switchLabel(views.routines[0])).toBe("On");
     const routine = views.routines[0];
+    const chats = views.chats.length;
     dispatch({ kind: "run_routine", id: routine.id });
     await until(() => expect(views.routines[0].last_run).not.toBeNull());
     expect(stateLine(routineState(views.routines[0]), "Cloud")).toMatch(
       /^Last ran /,
     );
+    await until(() => expect(views.chats).toHaveLength(chats + 1));
 
     dispatch({ kind: "save_routine", ...routine, enabled: false });
     await until(() => expect(views.routines[0].enabled).toBe(false));
     expect(switchLabel(views.routines[0])).toBe("Off");
+    // A try runs in a new chat, as a run does, but counts as no run.
+    const { last_run } = views.routines[0];
     const { toasts } = await import("../ui/toast.svelte");
     dispatch({ kind: "run_routine", id: routine.id });
-    await until(() =>
-      expect(toasts.map((toast) => toast.message)).toContain(
-        "This routine is off, so it can't run. Turn the routine on first.",
-      ),
-    );
+    await until(() => expect(views.chats).toHaveLength(chats + 2));
+    await until(() => expect(views.routines[0].running).toBe(false));
+    expect(views.routines[0].last_run).toBe(last_run);
+    expect(toasts.map((toast) => toast.message)).toEqual([]);
   });
 });
 

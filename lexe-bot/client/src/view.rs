@@ -623,7 +623,7 @@ pub enum SendMode {
     /// They wait, in every mode.
     Ask,
     /// They go ahead without asking where the rest does: in `auto` mode,
-    /// and in the run of a routine with `auto`.
+    /// and in a run or a try of a routine with `auto`.
     Auto,
 }
 
@@ -693,7 +693,8 @@ pub struct RoutineView {
     pub running: bool,
     /// When it last ran, in unix milliseconds.
     pub last_run: Option<u64>,
-    /// Its run, while it waits for the user to answer an approval.
+    /// Its run or a try of it, while it waits for the user to answer an
+    /// approval.
     pub waiting: Option<WaitingView>,
     /// For a routine that runs once, what becomes of it if its time passed
     /// and it never ran.
@@ -704,7 +705,8 @@ pub struct RoutineView {
     pub waits_for_device: bool,
 }
 
-/// A routine's run that waits for the user to answer an approval.
+/// A routine's run, or a try of it, that waits for the user to answer an
+/// approval.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[cfg_attr(feature = "ts", derive(TS))]
@@ -1340,7 +1342,8 @@ pub enum BlockContent {
         attachments: Vec<AttachmentView>,
         /// Sent from this device.
         mine: bool,
-        /// Sent by a routine's run, not by the person: that routine.
+        /// Sent by a routine's run or a try of it, not by the person: that
+        /// routine.
         routine: Option<RoutineRef>,
         branches: Option<Branches>,
     },
@@ -1716,7 +1719,7 @@ impl From<Stage> for OrderStage {
     }
 }
 
-/// A routine, as a message its run sent names it.
+/// A routine, as a message that its run or a try of it sent names it.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[cfg_attr(feature = "ts", derive(TS))]

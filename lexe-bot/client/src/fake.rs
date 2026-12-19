@@ -3839,13 +3839,14 @@ impl Ctx {
     }
 
     /// Runs `routine` now, as `home` does when asked by request `re`: in a
-    /// new chat, as the fake runs every routine, written with its ack.
+    /// new chat, as the fake runs every routine, written with its ack. One
+    /// that is off runs as a try, which counts as no run.
     fn run_routine(&self, home: HomeId, re: RecordRef, routine: RoutineId) {
         let mut world = self.lock();
         let found = world.home(home).model.routine(&routine).cloned();
         let mut bodies = Vec::new();
         let outcome = match found {
-            Some(found) if found.home == home && found.enabled => {
+            Some(found) if found.home == home => {
                 let request = Request::NewChat {
                     chat: world.next_id(),
                     text: found.prompt,
@@ -3854,20 +3855,19 @@ impl Ctx {
                     tz: None,
                 };
                 let at = self.platform.now_ms();
+                let (run, trial) = match found.enabled {
+                    true => (Some(RoutineRun { routine, at }), None),
+                    false => (None, Some(routine)),
+                };
                 bodies.push(Body::Request {
                     home,
                     chat: None,
                     request,
-                    run: Some(RoutineRun { routine, at }),
-                    trial: None,
+                    run,
+                    trial,
                 });
                 Outcome::Done
             }
-            Some(found) if found.home == home => Outcome::Failed {
-                message: "This routine is off, so it can't run. Turn the \
-                          routine on first."
-                    .to_owned(),
-            },
             _ => Outcome::Failed {
                 message: "That routine isn't on this home".to_owned(),
             },
@@ -11820,6 +11820,60 @@ mod test {
         assert!(Instant::now() > saved, "Answered beside the save");
         let routine = &ui.mirror.routines[0];
         assert!(routine.last_run.is_some(), "{:?}", ui.errors);
+        assert!(ui.errors.is_empty(), "{:?}", ui.errors);
+    }
+
+    /// A routine that is off, run by hand, runs as a try: in a new chat,
+    /// whose message names the routine, with no last run.
+    #[tokio::test(start_paused = true)]
+    async fn tries_a_routine_that_is_off() {
+        use crate::view::HomeKind;
+
+        let client = client(Scenario::SignedIn);
+        let mut ui = Ui::new(&client);
+        ui.until("ready", ready).await;
+        let cloud = ui.mirror.homes.iter().find(|h| h.kind == HomeKind::Cloud);
+        client.dispatch(Intent::SaveRoutine {
+            id: None,
+            home: cloud.unwrap().id.clone(),
+            schedule: ScheduleView::At {
+                at: 4_000_000_000_000,
+            },
+            // A quick reply, which ends the turn without a call.
+            prompt: "Say hello, quick".to_owned(),
+            name: None,
+            chat: None,
+            enabled: false,
+            auto: false,
+        });
+        ui.until("saved", |m| !m.routines.is_empty()).await;
+        let id = ui.mirror.routines[0].id.clone();
+        let chats = |m: &Mirror| {
+            m.chats
+                .iter()
+                .map(|chat| chat.id.clone())
+                .collect::<Vec<_>>()
+        };
+        let before = chats(&ui.mirror);
+        client.dispatch(Intent::RunRoutine { id: id.clone() });
+        let new = |m: &Mirror| {
+            chats(m).into_iter().find(|chat| !before.contains(chat))
+        };
+        ui.until("the try's chat", |m| new(m).is_some()).await;
+
+        let chat = new(&ui.mirror);
+        client.dispatch(Intent::OpenChat { chat });
+        let sent_by = |m: &Mirror| {
+            m.blocks.iter().find_map(|block| match &block.content {
+                BlockContent::User { routine, .. } => Some(routine.clone()),
+                _ => None,
+            })
+        };
+        ui.until("its message", |m| sent_by(m).is_some()).await;
+        let named = sent_by(&ui.mirror).flatten().map(|routine| routine.id);
+        assert_eq!(named, Some(id));
+        ui.until("answered", |m| !m.routines[0].running).await;
+        assert_eq!(ui.mirror.routines[0].last_run, None);
         assert!(ui.errors.is_empty(), "{:?}", ui.errors);
     }
 
