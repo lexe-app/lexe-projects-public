@@ -24,6 +24,12 @@ pub struct InstanceId(#[serde(with = "hexstr_or_bytes")] [u8; 16]);
 #[derive(Serialize, Deserialize)]
 pub struct ContainerId(#[serde(with = "hexstr_or_bytes")] [u8; 16]);
 
+/// A home awake without its desktop: its container service alone, in a
+/// host's service-only slot. New at every wake, as a [`ContainerId`] is.
+#[derive(Copy, Clone, Eq, PartialEq, Hash, Ord, PartialOrd)]
+#[derive(Serialize, Deserialize)]
+pub struct ServiceOnlyId(#[serde(with = "hexstr_or_bytes")] [u8; 16]);
+
 /// A user's data disk. Outlives instances; names the HKDF label its key
 /// derives from, so it must never change for the life of the disk.
 #[derive(Copy, Clone, Eq, PartialEq, Hash, Ord, PartialOrd)]
@@ -44,16 +50,19 @@ lexe_byte_array::impl_byte_array!(HostId, 16);
 lexe_byte_array::impl_byte_array!(InstanceId, 16);
 lexe_byte_array::impl_byte_array!(ContainerId, 16);
 lexe_byte_array::impl_byte_array!(DataDiskId, 16);
+lexe_byte_array::impl_byte_array!(ServiceOnlyId, 16);
 
 lexe_byte_array::impl_fromstr_fromhex!(HostId, 16);
 lexe_byte_array::impl_fromstr_fromhex!(InstanceId, 16);
 lexe_byte_array::impl_fromstr_fromhex!(ContainerId, 16);
 lexe_byte_array::impl_fromstr_fromhex!(DataDiskId, 16);
+lexe_byte_array::impl_fromstr_fromhex!(ServiceOnlyId, 16);
 
 lexe_byte_array::impl_debug_display_as_hex!(HostId);
 lexe_byte_array::impl_debug_display_as_hex!(InstanceId);
 lexe_byte_array::impl_debug_display_as_hex!(ContainerId);
 lexe_byte_array::impl_debug_display_as_hex!(DataDiskId);
+lexe_byte_array::impl_debug_display_as_hex!(ServiceOnlyId);
 
 #[cfg(test)]
 mod test {

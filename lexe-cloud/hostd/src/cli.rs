@@ -26,6 +26,10 @@ pub struct Args {
     /// each.
     #[arg(long = "slot")]
     pub slots: Vec<String>,
+    /// A slot for a home awake without its desktop, which is its container
+    /// service alone. Repeated for each.
+    #[arg(long = "service-only-slot")]
+    pub service_only_slots: Vec<String>,
     /// The directory of attached data disks, one entry per disk.
     #[arg(long, default_value = "/dev/disk/azure/scsi1")]
     pub data_disks: PathBuf,
@@ -52,6 +56,10 @@ pub struct Args {
     /// command with `sh -c` as the service.
     #[arg(long = "service", value_parser = parse_service)]
     pub services: Vec<(String, Option<String>)>,
+    /// A container service, one of `--service`'s, that a home awake without
+    /// its desktop may run in a `--service-only-slot`. Repeated for each.
+    #[arg(long = "service-only-service")]
+    pub service_only_services: Vec<String>,
     /// A `TargetPolicy` as JSON, which the image's Nix module writes. With
     /// it, the host runs the KMS, which releases cached keys only to
     /// hosts that pass the policy. `{"kind": "fake"}` is for

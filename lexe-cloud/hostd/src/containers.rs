@@ -10,7 +10,7 @@ use std::{
     collections::VecDeque,
     pin::pin,
     sync::{
-        Mutex,
+        Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -35,7 +35,7 @@ use tokio::{
 
 use crate::{
     runner::{self, Runner},
-    services::ServiceStart,
+    services::{ServiceHome, ServiceStart},
     storage::{DataDisk, NewVolume},
 };
 
@@ -51,12 +51,12 @@ pub const DATA_DISK_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const DATA_DISK_EARLY: Duration = Duration::from_secs(30);
 const DATA_DISK_POLL_EARLY: Duration = Duration::from_millis(100);
 const DATA_DISK_POLL: Duration = Duration::from_secs(1);
-/// How many slept containers hostd remembers, to refuse: far more than a host
-/// has wakes in flight.
+/// How many slept containers hostd remembers, to refuse, and as many homes
+/// awake without their desktop: far more than a host has wakes in flight.
 const MAX_SLEPT: usize = 1024;
 
 pub struct Containers {
-    runner: Runner,
+    runner: Arc<Runner>,
     /// Every slot, with its container.
     slots: Mutex<Vec<Slot>>,
     /// Serializes what starts and stops what is in the slots.
@@ -66,10 +66,9 @@ pub struct Containers {
     /// Numbers the claims, so that a provisioning task knows whether the
     /// container in its slot is still the one it claimed.
     claims: AtomicU64,
-    /// The latest [`MAX_SLEPT`] containers slept. A container's id is new at
-    /// every wake, so a request for one of these comes from a wake that is
-    /// over, and is refused.
-    slept: Mutex<VecDeque<ContainerId>>,
+    /// A container's id is new at every wake, so a request for one of these
+    /// comes from a wake that is over, and is refused.
+    slept: Slept<ContainerId>,
     /// Set as hostd shuts down, under the `slots` lock, after which nothing
     /// is claimed.
     shutting_down: AtomicBool,
@@ -104,6 +103,9 @@ struct Slot {
     name: String,
     container: Option<Container>,
 }
+
+/// The latest [`MAX_SLEPT`] ids slept.
+pub(crate) struct Slept<I>(Mutex<VecDeque<I>>);
 
 /// A container in its slot.
 struct Container {
@@ -145,7 +147,7 @@ enum Claim {
 }
 
 impl Containers {
-    pub fn new(slots: Vec<String>, runner: Runner) -> Self {
+    pub fn new(slots: Vec<String>, runner: Arc<Runner>) -> Self {
         let slots = slots
             .into_iter()
             .map(|name| Slot {
@@ -159,7 +161,7 @@ impl Containers {
             ops: tokio::sync::Mutex::new(()),
             changed: watch::Sender::new(()),
             claims: AtomicU64::new(0),
-            slept: Mutex::new(VecDeque::new()),
+            slept: Slept::default(),
             shutting_down: AtomicBool::new(false),
         }
     }
@@ -269,9 +271,9 @@ impl Containers {
         let secret = req.host_secret.derive_service_secret(service.name());
         let start = ServiceStart {
             slot,
-            container_id,
+            home: ServiceHome::Container(container_id),
             service,
-            secret,
+            secret: &secret,
         };
         self.runner.start_service(start).await?;
         self.set_service_running(slot, true);
@@ -493,7 +495,7 @@ impl Containers {
             .find(container_id, |container| container.status.slot.clone())
             .ok_or(ContainerError::NotFound(*container_id))?;
 
-        self.remember_slept(container_id);
+        self.slept.remember(*container_id);
         if let Err(e) = self.runner.stop(&slot).await {
             let message = format!("Failed to sleep: {e:#}");
             self.set_state(&slot, ContainerState::Failed { message });
@@ -534,7 +536,7 @@ impl Containers {
     /// The fake host's runner, whose disks a test attaches.
     #[cfg(test)]
     pub(crate) fn fake_runner(&self) -> &runner::FakeRunner {
-        match &self.runner {
+        match self.runner.as_ref() {
             Runner::Fake(fake) => fake,
             Runner::Systemd(_) => unreachable!("Tests run fake hosts"),
         }
@@ -696,19 +698,10 @@ impl Containers {
         if self.shutting_down.load(Ordering::Relaxed) {
             return Err(ContainerError::ShuttingDown);
         }
-        if self.slept.lock().unwrap().contains(container_id) {
+        if self.slept.contains(container_id) {
             return Err(ContainerError::Slept(*container_id));
         }
         Ok(())
-    }
-
-    /// Adds `container_id` to the containers [`Self::check_live`] refuses.
-    fn remember_slept(&self, container_id: &ContainerId) {
-        let mut slept = self.slept.lock().unwrap();
-        if slept.len() == MAX_SLEPT {
-            slept.pop_front();
-        }
-        slept.push_back(*container_id);
     }
 
     /// The status of the container `claim` put in `slot`, unless it has slept.
@@ -852,7 +845,28 @@ fn find_slot(
         .ok_or(ContainerError::NoFreeSlot)
 }
 
-fn now_ms() -> u64 {
+impl<I: PartialEq> Slept<I> {
+    pub fn contains(&self, id: &I) -> bool {
+        self.0.lock().unwrap().contains(id)
+    }
+
+    /// Adds `id`, in place of the earliest if it holds [`MAX_SLEPT`].
+    pub fn remember(&self, id: I) {
+        let mut slept = self.0.lock().unwrap();
+        if slept.len() == MAX_SLEPT {
+            slept.pop_front();
+        }
+        slept.push_back(id);
+    }
+}
+
+impl<I> Default for Slept<I> {
+    fn default() -> Self {
+        Self(Mutex::new(VecDeque::new()))
+    }
+}
+
+pub(crate) fn now_ms() -> u64 {
     let since_epoch = SystemTime::now().duration_since(UNIX_EPOCH);
     since_epoch.map_or(0, |d| d.as_millis() as u64)
 }
@@ -901,7 +915,7 @@ mod test {
 
     fn containers(slots: &[&str]) -> Containers {
         let slots = slots.iter().map(|s| s.to_string()).collect();
-        Containers::new(slots, Runner::Fake(FakeRunner::default()))
+        Containers::new(slots, Arc::new(Runner::Fake(FakeRunner::default())))
     }
 
     /// A host with one slot and one service, `probe`, which writes what it
@@ -911,7 +925,7 @@ mod test {
             [("probe".to_owned(), services::test::probe(out, false))];
         let localhost = Ipv4Addr::LOCALHOST.into();
         let services = ChildServices::new(commands.into(), localhost).unwrap();
-        let runner = Runner::Fake(FakeRunner::new(services).unwrap());
+        let runner = Arc::new(Runner::Fake(FakeRunner::new(services).unwrap()));
         Containers::new(vec!["slot1".to_owned()], runner)
     }
 
@@ -936,7 +950,7 @@ mod test {
 
     /// What stopped in the fake host's slots, in order.
     fn stopped(containers: &Containers) -> Vec<String> {
-        let Runner::Fake(fake) = &containers.runner else {
+        let Runner::Fake(fake) = containers.runner.as_ref() else {
             unreachable!("A fake host");
         };
         std::mem::take(&mut fake.stopped.lock().unwrap())
@@ -1527,7 +1541,7 @@ mod test {
         let commands = [("crash".to_owned(), "exit 3".to_owned())];
         let localhost = Ipv4Addr::LOCALHOST.into();
         let services = ChildServices::new(commands.into(), localhost).unwrap();
-        let runner = Runner::Fake(FakeRunner::new(services).unwrap());
+        let runner = Arc::new(Runner::Fake(FakeRunner::new(services).unwrap()));
         let containers = Containers::new(vec!["slot1".to_owned()], runner);
         let req = with_service(request(1, 1), "crash");
         provision(&containers, &req).await.unwrap();

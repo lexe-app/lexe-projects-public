@@ -112,6 +112,18 @@ impl Runner {
         }
     }
 
+    /// Stops whatever service a previous hostd left in `slots`, which hold
+    /// services alone ([`service_only`](crate::service_only)). A slot that
+    /// fails to stop is logged and passed over; a start stops it again first.
+    pub async fn reset_services(&self, slots: &[String]) {
+        let Self::Systemd(_) = self else { return };
+        for slot in slots {
+            if let Err(e) = self.stop_service(slot).await {
+                tracing::error!("Failed to clear {slot}: {e:#}");
+            }
+        }
+    }
+
     /// Whether the host has container service `name`.
     pub fn has_service(&self, name: &str) -> bool {
         match self {
@@ -304,13 +316,7 @@ impl Runner {
     /// volumes, as far as they run and are open. The service goes first,
     /// as it may be using the container.
     pub async fn stop(&self, slot: &str) -> anyhow::Result<()> {
-        match self {
-            Self::Systemd(systemd) => systemd.services.stop(slot).await?,
-            Self::Fake(fake) => fake.services.stop(slot).await?,
-        }
-        #[cfg(test)]
-        self.record_stop("service", slot);
-
+        self.stop_service(slot).await?;
         match self {
             Self::Systemd(_) => {
                 systemctl("stop", &[container_unit(slot)]).await?;
@@ -322,6 +328,17 @@ impl Runner {
         }
         #[cfg(test)]
         self.record_stop("container", slot);
+        Ok(())
+    }
+
+    /// Stops the service in `slot`, if one runs, and removes its files.
+    pub async fn stop_service(&self, slot: &str) -> anyhow::Result<()> {
+        match self {
+            Self::Systemd(systemd) => systemd.services.stop(slot).await?,
+            Self::Fake(fake) => fake.services.stop(slot).await?,
+        }
+        #[cfg(test)]
+        self.record_stop("service", slot);
         Ok(())
     }
 

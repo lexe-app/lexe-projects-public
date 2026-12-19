@@ -15,9 +15,9 @@ use lexe_cloud_core::{
     attest::{self, AttestationDoc, Nonce},
     hostd_api::{
         ContainerStatus, DataDiskLun, Empty, ErrorResponse, HostdErrorKind,
-        LoadReport, ProvisionRequest, ProvisionWait,
+        LoadReport, ProvisionRequest, ProvisionWait, ServiceOnlyStatus,
     },
-    ids::{ContainerId, DataDiskId},
+    ids::{ContainerId, DataDiskId, ServiceOnlyId},
     measure::Sha256Digest,
     role::Role,
 };
@@ -38,6 +38,7 @@ use crate::{
     provision::{self, ProvisionKeyError, ProvisionKeys},
     role::{HostRole, RoleError, WrongRole},
     runner::MAX_LUNS,
+    service_only::{ServiceOnlyError, ServiceOnlyHomes},
     session::{self, Sessions},
 };
 
@@ -61,6 +62,12 @@ const PROVISION_CONCURRENCY: usize = 4;
 /// How many requests to each of the KMS's routes may wait while
 /// another is handled.
 const KMS_QUEUE: usize = 4;
+/// How many requests to each of the `/service-only/provision` routes may wait
+/// beyond the one in progress: as many as a host has service-only slots
+/// (`lexe-cloud.serviceOnlySlots`), and then some, so that every home a new
+/// host takes can provision at once. A start holds the homes' lock only as
+/// long as its unit takes to start.
+const SERVICE_ONLY_QUEUE: usize = 16;
 
 /// `/etc/lexe-cloud/release.json`, which the image's Nix module writes.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -78,6 +85,8 @@ pub struct RouterState {
     /// SHA-256 of this endpoint's DER certificate.
     pub tls_cert: Sha256Digest,
     pub containers: Arc<Containers>,
+    /// Homes awake without their desktop.
+    pub service_only: Arc<ServiceOnlyHomes>,
     /// SHA-256 of the control plane's bearer token, which listing and
     /// sleeping containers take. Without one, nothing may.
     pub control_token: Option<sha256::Hash>,
@@ -128,6 +137,24 @@ pub fn router(state: RouterState) -> Router {
             shed_load(get(container), 1, CONTAINER_QUEUE),
         )
         .route("/tenants/{tenant_id}/sleep", post(sleep))
+        .route("/service-only", get(service_only_homes))
+        .route(
+            "/service-only/provision/key",
+            shed_load(post(provision::service_only_key), 1, SERVICE_ONLY_QUEUE),
+        )
+        .route(
+            "/service-only/provision/sealed",
+            shed_load(
+                post(provision::service_only_sealed),
+                1,
+                SERVICE_ONLY_QUEUE,
+            ),
+        )
+        .route(
+            "/service-only/{id}",
+            shed_load(get(service_only_home), 1, CONTAINER_QUEUE),
+        )
+        .route("/service-only/{id}/sleep", post(sleep_service_only))
         .route("/load", get(load))
         .route("/data-disks/{data_disk_id}/lun", post(data_disk_lun))
         .route("/session", post(session::session))
@@ -284,6 +311,35 @@ async fn sleep(
     Ok(LxJson(Empty {}))
 }
 
+/// `GET /service-only`, with the control plane's token: every home awake
+/// without its desktop.
+async fn service_only_homes(
+    _: ControlPlane,
+    State(state): State<RouterState>,
+) -> LxJson<Vec<ServiceOnlyStatus>> {
+    LxJson(state.service_only.list().await)
+}
+
+/// `GET /service-only/{id}`: one home's status, for anyone who knows its id,
+/// which is new at every wake.
+async fn service_only_home(
+    State(state): State<RouterState>,
+    LxPath(id): LxPath<ServiceOnlyId>,
+) -> Result<LxJson<ServiceOnlyStatus>, HostdApiError> {
+    let status = state.service_only.status(&id).await;
+    Ok(LxJson(status.ok_or(ServiceOnlyError::NotFound(id))?))
+}
+
+/// `POST /service-only/{id}/sleep`, with the control plane's token.
+async fn sleep_service_only(
+    _: ControlPlane,
+    State(state): State<RouterState>,
+    LxPath(id): LxPath<ServiceOnlyId>,
+) -> Result<LxJson<Empty>, HostdApiError> {
+    state.service_only.sleep(&id).await?;
+    Ok(LxJson(Empty {}))
+}
+
 async fn load(
     State(state): State<RouterState>,
     headers: HeaderMap,
@@ -350,6 +406,7 @@ pub(crate) enum HostdApiError {
     /// hostd has no control token, so nothing may list or sleep containers.
     ControlDisabled,
     Container(ContainerError),
+    ServiceOnly(ServiceOnlyError),
     /// The platform could not produce evidence. Logged in full; the client
     /// sees only the outermost context.
     Unavailable(anyhow::Error),
@@ -370,6 +427,12 @@ pub(crate) enum HostdApiError {
 impl From<ContainerError> for HostdApiError {
     fn from(e: ContainerError) -> Self {
         Self::Container(e)
+    }
+}
+
+impl From<ServiceOnlyError> for HostdApiError {
+    fn from(e: ServiceOnlyError) -> Self {
+        Self::ServiceOnly(e)
     }
 }
 
@@ -422,6 +485,23 @@ impl IntoResponse for HostdApiError {
                 };
                 (kind, format!("{err:#}"))
             }
+            Self::ServiceOnly(err) => {
+                let kind = match &err {
+                    ServiceOnlyError::NotFound(_) =>
+                        HostdErrorKind::ContainerNotFound,
+                    ServiceOnlyError::Conflict(_) => HostdErrorKind::Conflict,
+                    ServiceOnlyError::NoFreeSlot => HostdErrorKind::NoFreeSlot,
+                    ServiceOnlyError::UnknownService(_) =>
+                        HostdErrorKind::UnknownService,
+                    ServiceOnlyError::Slept(_) =>
+                        HostdErrorKind::ContainerSlept,
+                    ServiceOnlyError::ShuttingDown =>
+                        HostdErrorKind::ShuttingDown,
+                    ServiceOnlyError::Failed(_) =>
+                        HostdErrorKind::ContainerFailed,
+                };
+                (kind, format!("{err:#}"))
+            }
             Self::Unavailable(err) => {
                 tracing::error!("No evidence: {err:#}");
                 (HostdErrorKind::NoEvidence, err.to_string())
@@ -439,7 +519,8 @@ impl IntoResponse for HostdApiError {
             Self::ProvisionKey(err) => {
                 let kind = match &err {
                     ProvisionKeyError::TooMany => HostdErrorKind::AtCapacity,
-                    ProvisionKeyError::NoKey(_) =>
+                    ProvisionKeyError::NoKey(_)
+                    | ProvisionKeyError::NoServiceOnlyKey(_) =>
                         HostdErrorKind::NoProvisionKey,
                     ProvisionKeyError::Open(_) => HostdErrorKind::Rejection,
                 };
@@ -521,8 +602,12 @@ mod test {
     use lexe_byte_array::ByteArray;
     use lexe_cloud_core::{
         attest::Evidence,
+        hostd_api::{ContainerService, ServiceOnlyRequest},
         ids::{DataDiskId, InstanceId},
-        provision::{DataDiskState, ProvisionKeyRequest, ProvisionKeyResponse},
+        provision::{
+            DataDiskState, ProvisionKeyRequest, ProvisionKeyResponse,
+            ServiceOnlyKeyRequest, ServiceOnlyKeyResponse,
+        },
         session::{SessionPk, SessionRequest},
     };
     use lexe_crypto::rng::SysRng;
@@ -534,13 +619,15 @@ mod test {
         load,
         platform::FAKE_EVIDENCE,
         runner::{FakeRunner, Runner},
+        services::ChildServices,
         tls::HostKey,
     };
 
     const CONTROL_TOKEN: &str = "control-token";
 
-    /// A fake host with one slot. Listing and sleeping containers take
-    /// [`CONTROL_TOKEN`] if `control_enabled`.
+    /// A fake host with one slot, and one for a home awake without its
+    /// desktop, which may run service `lexe-bot`. Listing and sleeping
+    /// containers and homes take [`CONTROL_TOKEN`] if `control_enabled`.
     fn fake_router(control_enabled: bool) -> Router {
         router(fake_state(control_enabled, session::test::host_key()))
     }
@@ -549,9 +636,16 @@ mod test {
         control_enabled: bool,
         host_key: Arc<HostKey>,
     ) -> RouterState {
-        let containers = Containers::new(
-            vec!["slot1".to_owned()],
-            Runner::Fake(FakeRunner::default()),
+        let commands = [("lexe-bot".to_owned(), "exec sleep 60".to_owned())];
+        let localhost = std::net::Ipv4Addr::LOCALHOST.into();
+        let services = ChildServices::new(commands.into(), localhost).unwrap();
+        let runner = Arc::new(Runner::Fake(FakeRunner::new(services).unwrap()));
+        let containers =
+            Containers::new(vec!["slot1".to_owned()], runner.clone());
+        let service_only = ServiceOnlyHomes::new(
+            vec!["service1".to_owned()],
+            ["lexe-bot".to_owned()].into(),
+            runner,
         );
         RouterState {
             platform: Arc::new(Platform::Fake),
@@ -561,6 +655,7 @@ mod test {
             }),
             tls_cert: Sha256Digest::new([8; 32]),
             containers: Arc::new(containers),
+            service_only: Arc::new(service_only),
             control_token: control_enabled
                 .then(|| sha256::digest(CONTROL_TOKEN.as_bytes())),
             sessions: Arc::new(Sessions::new(host_key.clone())),
@@ -845,6 +940,16 @@ mod test {
         refused(send(&kms_host, provision).await, HostdErrorKind::KmsHost);
         refused(
             send(&kms_host, provision_key()).await,
+            HostdErrorKind::KmsHost,
+        );
+        let service_only_key = serde_json::json!({
+            "id": "01".repeat(16),
+            "nonce": "04".repeat(32),
+        });
+        let service_only_key =
+            post_json("/service-only/provision/key", service_only_key);
+        refused(
+            send(&kms_host, service_only_key).await,
             HostdErrorKind::KmsHost,
         );
         let (status, _) = send(&kms_host, sealing_key()).await;
@@ -1199,6 +1304,151 @@ mod test {
         let sleep = sleep_request(&container_id, Some(CONTROL_TOKEN));
         let (status, _) = send(&router, sleep).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    fn service_only_key_request(home: u8) -> ServiceOnlyKeyRequest {
+        ServiceOnlyKeyRequest {
+            id: ServiceOnlyId::from_array([home; 16]),
+            nonce: Nonce::new([7; 32]),
+        }
+    }
+
+    /// The device's sealed provisioning of `home`, awake without its desktop,
+    /// with service `service`, checked against `host_key`: the key's answer,
+    /// and the provision's.
+    async fn service_only_sealed(
+        router: &Router,
+        host_key: &HostKey,
+        home: u8,
+        service: &str,
+    ) -> (StatusCode, serde_json::Value) {
+        let request = service_only_key_request(home);
+        let key = post_json("/service-only/provision/key", to_json(&request));
+        let (status, json) = send(router, key).await;
+        if status != StatusCode::OK {
+            return (status, json);
+        }
+        let response =
+            serde_json::from_value::<ServiceOnlyKeyResponse>(json).unwrap();
+
+        let service =
+            ContainerService::new(service.to_owned(), serde_json::Value::Null)
+                .unwrap();
+        let host_secret = session::test::root_secret(1).derive_host_secret();
+        let provision =
+            ServiceOnlyRequest::new(request.id, service, &host_secret);
+        let sealed = response
+            .seal(
+                &mut SysRng::new(),
+                &request,
+                host_key.public_key(),
+                provision,
+            )
+            .unwrap();
+        let sealed =
+            post_json("/service-only/provision/sealed", to_json(&sealed));
+        send(router, sealed).await
+    }
+
+    /// A home awake without its desktop is provisioned sealed, listed and
+    /// slept with the control token, and read by its id; once slept, it is
+    /// gone, and no key is issued for it again.
+    #[tokio::test]
+    async fn service_only_provision_list_and_sleep() {
+        let host_key = session::test::host_key();
+        let router = router(fake_state(true, host_key.clone()));
+        let id = "01".repeat(16);
+
+        let (status, json) =
+            service_only_sealed(&router, &host_key, 1, "lexe-bot").await;
+        assert_eq!(status, StatusCode::OK, "{json}");
+        assert_eq!(json["id"], id);
+        assert_eq!(json["slot"], "service1");
+        assert_eq!(json["state"], "running");
+        assert_eq!(json["service"]["name"], "lexe-bot");
+        let home = || {
+            let uri = format!("/service-only/{id}");
+            Request::get(uri).body(Body::empty()).unwrap()
+        };
+        let (status, got) = send(&router, home()).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(got, json);
+        let list = |token: Option<&str>| {
+            control_request(Method::GET, "/service-only", token)
+        };
+        let (status, listed) = send(&router, list(Some(CONTROL_TOKEN))).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(listed, serde_json::json!([json]));
+        // Containers are listed apart.
+        let (_, containers) =
+            send(&router, containers_request(Some(CONTROL_TOKEN))).await;
+        assert_eq!(containers, serde_json::json!([]));
+
+        let sleep_uri = format!("/service-only/{id}/sleep");
+        let sleep = |token| control_request(Method::POST, &sleep_uri, token);
+        for token in [None, Some("wrong")] {
+            let (status, _) = send(&router, sleep(token)).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED);
+            let (status, _) = send(&router, list(token)).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED);
+        }
+        let (status, json) = send(&router, sleep(Some(CONTROL_TOKEN))).await;
+        assert_eq!(status, StatusCode::OK, "{json}");
+        assert_eq!(json, serde_json::json!({}));
+        let (status, json) = send(&router, sleep(Some(CONTROL_TOKEN))).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(json["code"], HostdErrorKind::ContainerNotFound.code());
+        let (status, _) = send(&router, home()).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        let (status, json) =
+            service_only_sealed(&router, &host_key, 1, "lexe-bot").await;
+        assert_eq!(status, StatusCode::GONE, "{json}");
+        assert_eq!(json["code"], HostdErrorKind::ContainerSlept.code());
+    }
+
+    /// A key for a home is refused when no slot is free, and a service the
+    /// host doesn't run for homes is refused as it starts.
+    #[tokio::test]
+    async fn service_only_requests_are_refused_as_provisioning_is() {
+        let host_key = session::test::host_key();
+        let router = router(fake_state(false, host_key.clone()));
+
+        let (status, json) =
+            service_only_sealed(&router, &host_key, 1, "lexebot").await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{json}");
+        assert_eq!(json["code"], HostdErrorKind::UnknownService.code());
+
+        let (status, json) =
+            service_only_sealed(&router, &host_key, 1, "lexe-bot").await;
+        assert_eq!(status, StatusCode::OK, "{json}");
+        let (status, json) =
+            service_only_sealed(&router, &host_key, 2, "lexe-bot").await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{json}");
+        assert_eq!(json["code"], HostdErrorKind::NoFreeSlot.code());
+        // The home's own key, again, as a device that lost the answer asks.
+        let (status, again) =
+            service_only_sealed(&router, &host_key, 1, "lexe-bot").await;
+        assert_eq!(status, StatusCode::OK, "{again}");
+        assert_eq!(again["slot"], "service1");
+    }
+
+    /// A sealed request takes its home's key: not a container's, even for an
+    /// id of the same bytes.
+    #[tokio::test]
+    async fn service_only_requests_need_their_key() {
+        let host_key = session::test::host_key();
+        let router = router(fake_state(false, host_key.clone()));
+        let key = post_json("/provision/key", to_json(&key_request(1)));
+        assert_eq!(send(&router, key).await.0, StatusCode::OK);
+        let sealed = serde_json::json!({
+            "id": "01".repeat(16),
+            "sealed": "00".repeat(64),
+        });
+        let sealed = post_json("/service-only/provision/sealed", sealed);
+        let (status, json) = send(&router, sealed).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(json["code"], HostdErrorKind::NoProvisionKey.code());
     }
 
     /// A key request for `container` on instance `02…` and data disk `03…`.

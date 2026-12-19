@@ -14,6 +14,17 @@
 //! - `GET /tenants/{tenant_id}`: that container's [`ContainerStatus`].
 //! - `POST /tenants/{tenant_id}/sleep`, with the control plane's bearer token:
 //!   → [`Empty`].
+//! - `POST /service-only/provision/key`: [`ServiceOnlyKeyRequest`] →
+//!   [`ServiceOnlyKeyResponse`], a single-use key to seal a
+//!   [`ServiceOnlyRequest`] to: a home awake without its desktop, which is its
+//!   container service alone, in a service-only slot.
+//! - `POST /service-only/provision/sealed`: [`SealedServiceOnlyRequest`] →
+//!   [`ServiceOnlyStatus`], once its service has started or failed to.
+//! - `GET /service-only`, with the control plane's bearer token:
+//!   `Vec<ServiceOnlyStatus>`.
+//! - `GET /service-only/{id}`: that home's [`ServiceOnlyStatus`].
+//! - `POST /service-only/{id}/sleep`, with the control plane's bearer token: →
+//!   [`Empty`].
 //! - `GET /load`, with the control plane's bearer token: [`LoadReport`].
 //! - `POST /data-disks/{data_disk_id}/lun`, with the control plane's bearer
 //!   token: [`DataDiskLun`] → [`Empty`].
@@ -37,6 +48,9 @@
 //! [`ProvisionKeyRequest`]: crate::provision::ProvisionKeyRequest
 //! [`ProvisionKeyResponse`]: crate::provision::ProvisionKeyResponse
 //! [`SealedProvisionRequest`]: crate::provision::SealedProvisionRequest
+//! [`ServiceOnlyKeyRequest`]: crate::provision::ServiceOnlyKeyRequest
+//! [`ServiceOnlyKeyResponse`]: crate::provision::ServiceOnlyKeyResponse
+//! [`SealedServiceOnlyRequest`]: crate::provision::SealedServiceOnlyRequest
 //! [`SessionRequest`]: crate::session::SessionRequest
 //! [`SessionResponse`]: crate::session::SessionResponse
 //!
@@ -51,8 +65,8 @@ use secrecy::{ExposeSecret, Secret};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::{
-    ids::{ContainerId, DataDiskId, InstanceId},
-    keys::{HostSecret, RootSecret, UserPk},
+    ids::{ContainerId, DataDiskId, InstanceId, ServiceOnlyId},
+    keys::{HostSecret, RootSecret, ServiceSecret, UserPk},
 };
 
 /// The control plane's bearer token for one host, which listing and
@@ -128,6 +142,19 @@ pub enum ContainerServiceError {
     BadName,
     #[error("A container service's config is at most 16 KiB of JSON")]
     ConfigTooLarge,
+}
+
+/// Starts a home awake without its desktop: its container service alone, in
+/// one of the host's service-only slots, with no container, instance or data
+/// disk. It carries the service's secret and never the host secret, so the
+/// host opens none of the user's disks with it. Sent only sealed
+/// ([`provision`](crate::provision)).
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServiceOnlyRequest {
+    id: ServiceOnlyId,
+    service: ContainerService,
+    service_secret: ServiceSecret,
 }
 
 /// A container service as a container's status shows it.
@@ -223,6 +250,34 @@ pub enum StartStep {
     Unknown,
 }
 
+/// A home awake without its desktop, as hostd sees it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ServiceOnlyStatus {
+    pub id: ServiceOnlyId,
+    /// The host's service-only slot the home occupies.
+    pub slot: String,
+    pub service: ServiceStatus,
+    #[serde(flatten)]
+    pub state: ServiceOnlyState,
+    /// When the home entered `state`, in milliseconds since the Unix epoch.
+    pub since: u64,
+}
+
+/// Serialized as a `state` field beside [`ServiceOnlyStatus`]'s others, plus
+/// `message` when failed.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum ServiceOnlyState {
+    /// Starting its service.
+    Starting,
+    /// Its service has started. Whether it runs at the moment, as one that
+    /// crashed is restarted, is its `service.running`.
+    Running,
+    /// Its service failed to start. It keeps its slot until it is slept or
+    /// provisioned again.
+    Failed { message: String },
+}
+
 /// What the host and its containers use, as the kernel counts it.
 /// CPU times only grow, so a reader takes rates between two reports.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -291,6 +346,7 @@ pub enum HostdErrorKind {
     /// Not the host secret, so not the root secret, that provisioned the
     /// container or its disk.
     WrongRootSecret = 202,
+    /// No such container, nor home awake without its desktop.
     ContainerNotFound = 203,
     /// The request conflicts with the host's containers or disks.
     Conflict = 204,
@@ -308,12 +364,14 @@ pub enum HostdErrorKind {
     NotRunning = 211,
     /// The container's desktop could not be reached.
     NoDesktop = 212,
-    /// No provision key for the container: none was issued, or it expired or
-    /// was used.
+    /// No provision key for the container or home: none was issued, or it
+    /// expired or was used.
     NoProvisionKey = 213,
-    /// The host has no container service by the request's name.
+    /// The host has no container service by the request's name, or none
+    /// that a home awake without its desktop may run.
     UnknownService = 214,
-    /// The container was put to sleep. Its id, new at every wake, is no more.
+    /// The container, or home awake without its desktop, was put to sleep.
+    /// Its id, new at every wake, is no more.
     ContainerSlept = 215,
     /// hostd is shutting down, so it starts nothing.
     ShuttingDown = 216,
@@ -390,6 +448,36 @@ impl ProvisionRequest {
             service: None,
             wait: ProvisionWait::Desktop,
         }
+    }
+}
+
+impl ServiceOnlyRequest {
+    /// A request to start `service` for home `id`, with the secret that the
+    /// service of a container provisioned with `host_secret` gets, so that
+    /// the service is the same to itself awake with or without its desktop.
+    pub fn new(
+        id: ServiceOnlyId,
+        service: ContainerService,
+        host_secret: &HostSecret,
+    ) -> Self {
+        let service_secret = host_secret.derive_service_secret(service.name());
+        Self {
+            id,
+            service,
+            service_secret,
+        }
+    }
+
+    pub fn id(&self) -> &ServiceOnlyId {
+        &self.id
+    }
+
+    pub fn service(&self) -> &ContainerService {
+        &self.service
+    }
+
+    pub fn service_secret(&self) -> &ServiceSecret {
+        &self.service_secret
     }
 }
 
@@ -642,6 +730,124 @@ mod test {
         let service =
             ContainerService::new("lexebot".to_owned(), secret).unwrap();
         assert!(!format!("{service:?}").contains("sk-secret"));
+    }
+
+    /// Pins the wire format, which the device seals. Fields it doesn't
+    /// know, such as a host secret, are refused.
+    #[test]
+    fn service_only_request_json_snapshot() {
+        let host_secret = HostSecret::new(Secret::new([5; 32]));
+        let service = ContainerService::new(
+            "lexe-bot".to_owned(),
+            serde_json::json!({ "model": "x" }),
+        )
+        .unwrap();
+        let request = ServiceOnlyRequest::new(
+            ServiceOnlyId::from_array([1; 16]),
+            service.clone(),
+            &host_secret,
+        );
+        let secret = host_secret.derive_service_secret("lexe-bot");
+        let secret = lexe_hex::hex::encode(secret.expose_secret());
+        let json = serde_json::json!({
+            "id": "01".repeat(16),
+            "service": { "name": "lexe-bot", "config": { "model": "x" } },
+            "service_secret": secret,
+        });
+        assert_eq!(serde_json::to_value(&request).unwrap(), json);
+
+        let parsed =
+            serde_json::from_value::<ServiceOnlyRequest>(json.clone()).unwrap();
+        assert_eq!(parsed.id(), request.id());
+        assert_eq!(parsed.service(), &service);
+        assert_eq!(
+            parsed.service_secret().expose_secret(),
+            request.service_secret().expose_secret(),
+        );
+        assert!(!format!("{parsed:?}").contains(&secret));
+
+        let mut extra = json;
+        extra["host_secret"] = serde_json::json!("05".repeat(32));
+        serde_json::from_value::<ServiceOnlyRequest>(extra).unwrap_err();
+    }
+
+    /// A home awake without its desktop gets the service secret that the
+    /// same service of a container provisioned with the same host secret
+    /// gets, and the host secret itself in neither.
+    #[test]
+    fn service_only_requests_carry_the_service_secret() {
+        let root_secret = RootSecret::new(Secret::new([1; 32]));
+        let host_secret = root_secret.derive_host_secret();
+        let service = ContainerService::new(
+            "lexe-bot".to_owned(),
+            serde_json::Value::Null,
+        )
+        .unwrap();
+        let request = ServiceOnlyRequest::new(
+            ServiceOnlyId::from_array([1; 16]),
+            service,
+            &host_secret,
+        );
+        let expected = host_secret.derive_service_secret("lexe-bot");
+        assert_eq!(
+            request.service_secret().expose_secret(),
+            expected.expose_secret(),
+        );
+        let json = serde_json::to_string(&request).unwrap();
+        let h = lexe_hex::hex::encode(host_secret.expose_secret());
+        let r = lexe_hex::hex::encode(root_secret.expose_secret());
+        assert!(!json.contains(&h) && !json.contains(&r));
+    }
+
+    #[test]
+    fn service_only_status_json_snapshot() {
+        let status = |state| ServiceOnlyStatus {
+            id: ServiceOnlyId::from_array([1; 16]),
+            slot: "service1".to_owned(),
+            service: ServiceStatus {
+                name: "lexe-bot".to_owned(),
+                running: true,
+            },
+            state,
+            since: 1_762_473_600_000,
+        };
+        let json = |extra: serde_json::Value| {
+            let mut json = serde_json::json!({
+                "id": "01".repeat(16),
+                "slot": "service1",
+                "service": { "name": "lexe-bot", "running": true },
+                "since": 1_762_473_600_000_u64,
+            });
+            json.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            json
+        };
+        let cases = [
+            (
+                ServiceOnlyState::Starting,
+                json(serde_json::json!({ "state": "starting" })),
+            ),
+            (
+                ServiceOnlyState::Running,
+                json(serde_json::json!({ "state": "running" })),
+            ),
+            (
+                ServiceOnlyState::Failed {
+                    message: "No such unit".to_owned(),
+                },
+                json(serde_json::json!({
+                    "state": "failed",
+                    "message": "No such unit",
+                })),
+            ),
+        ];
+        for (state, json) in cases {
+            let status = status(state);
+            assert_eq!(serde_json::to_value(&status).unwrap(), json);
+            let parsed = serde_json::from_value::<ServiceOnlyStatus>(json);
+            assert_eq!(parsed.unwrap(), status);
+        }
     }
 
     /// A client provisions with `R`'s host secret and user key, never `R`.

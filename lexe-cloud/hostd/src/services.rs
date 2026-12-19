@@ -1,13 +1,15 @@
 //! Container services: programs in the measured image that hostd runs for one
 //! container each, on the host and outside the container, for what the
-//! container's own root user must not reach. A service gets the same on a real
-//! host as under `--platform none`:
+//! container's own root user must not reach, or alone, for a home awake
+//! without its desktop ([`service_only`](crate::service_only)). A service gets
+//! the same on a real host as under `--platform none`:
 //!
 //! - `$CREDENTIALS_DIRECTORY/secret`: its [`ServiceSecret`], hex.
 //! - `$CREDENTIALS_DIRECTORY/config`: its client's config, as JSON.
 //! - `LEXE_CLOUD_SLOT`, `LEXE_CLOUD_TENANT_ID` and `LEXE_CLOUD_TENANT_ADDR` in
-//!   its environment: its container's slot, id, and container address. They
-//!   keep `TENANT`, the old word: released services read them.
+//!   its environment: its slot, its container's id or its home's, and its
+//!   container's address, which a home awake without its desktop has none of.
+//!   They keep `TENANT`, the old word: released services read them.
 //!
 //! On a real host, a service is the instance `<slot>` of the template unit
 //! `lexe-cloud-service-<name>@.service` that `host.nix` makes, which confines
@@ -17,6 +19,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
+    fmt,
     fs::{self, OpenOptions},
     io::{ErrorKind, Write},
     net::IpAddr,
@@ -29,7 +32,9 @@ use std::{
 
 use anyhow::Context;
 use lexe_cloud_core::{
-    hostd_api::ContainerService, ids::ContainerId, keys::ServiceSecret,
+    hostd_api::ContainerService,
+    ids::{ContainerId, ServiceOnlyId},
+    keys::ServiceSecret,
 };
 use lexe_hex::hex;
 use secrecy::ExposeSecret;
@@ -51,12 +56,20 @@ const STOP_GRACE: Duration = if cfg!(test) {
 /// How long `kill` may take.
 const KILL_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// A container whose service is to start, and the service.
+/// A service to start in a slot, and whose it is.
 pub struct ServiceStart<'a> {
     pub slot: &'a str,
-    pub container_id: &'a ContainerId,
+    pub home: ServiceHome<'a>,
     pub service: &'a ContainerService,
-    pub secret: ServiceSecret,
+    pub secret: &'a ServiceSecret,
+}
+
+/// Whose a service is: a container's, which it reaches, or a home's awake
+/// without its desktop, which has no container. Displayed as its id.
+#[derive(Copy, Clone)]
+pub enum ServiceHome<'a> {
+    Container(&'a ContainerId),
+    ServiceOnly(&'a ServiceOnlyId),
 }
 
 /// The template units `host.nix` makes, one for each of the host's container
@@ -75,7 +88,8 @@ pub struct ChildServices {
     commands: BTreeMap<String, String>,
     /// Where the running services' files are, `<slot>/<name>/`.
     dir: TempDir,
-    /// Where every service reaches its container: the fake desktop's address.
+    /// Where a container's service reaches its container: the fake desktop's
+    /// address.
     container_addr: IpAddr,
     /// The service running in each slot, by name.
     running: Mutex<HashMap<String, (String, Child)>>,
@@ -112,12 +126,12 @@ impl SystemdServices {
         remove_dir(&self.dir.join(slot))
     }
 
-    /// Writes the service's credentials, and its container's id, which the rest
-    /// of its environment, the unit's, lacks.
+    /// Writes the service's credentials, and its container's or home's id,
+    /// which the rest of its environment, the unit's, lacks.
     fn write_files(&self, start: &ServiceStart<'_>) -> anyhow::Result<()> {
         let dir = self.dir.join(start.slot).join(start.service.name());
         write_credentials(&dir, start)?;
-        let env = format!("LEXE_CLOUD_TENANT_ID={}\n", start.container_id);
+        let env = format!("LEXE_CLOUD_TENANT_ID={}\n", start.home);
         write_private(&dir.join("env"), env.as_bytes())
     }
 
@@ -154,19 +168,26 @@ impl ChildServices {
     }
 
     /// Writes the service's files and runs its command, in a process group
-    /// of its own.
+    /// of its own. A container's service reaches its container at the fake
+    /// desktop's address.
     pub fn start(&self, start: ServiceStart<'_>) -> anyhow::Result<()> {
         let name = start.service.name();
         let command = self.commands.get(name).context("No such service")?;
         let dir = self.dir.path().join(start.slot).join(name);
         write_credentials(&dir, &start)?;
 
-        let child = Command::new("sh")
+        let mut cmd = Command::new("sh");
+        match start.home {
+            ServiceHome::Container(_) => cmd
+                .env("LEXE_CLOUD_TENANT_ADDR", self.container_addr.to_string()),
+            ServiceHome::ServiceOnly(_) =>
+                cmd.env_remove("LEXE_CLOUD_TENANT_ADDR"),
+        };
+        let child = cmd
             .args(["-c", command])
             .env("CREDENTIALS_DIRECTORY", &dir)
             .env("LEXE_CLOUD_SLOT", start.slot)
-            .env("LEXE_CLOUD_TENANT_ID", start.container_id.to_string())
-            .env("LEXE_CLOUD_TENANT_ADDR", self.container_addr.to_string())
+            .env("LEXE_CLOUD_TENANT_ID", start.home.to_string())
             .stdin(Stdio::null())
             .process_group(0)
             .kill_on_drop(true)
@@ -211,6 +232,15 @@ impl ChildServices {
                 Ok(exited.is_none())
             }
             _ => Ok(false),
+        }
+    }
+}
+
+impl fmt::Display for ServiceHome<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Container(id) => write!(f, "{id}"),
+            Self::ServiceOnly(id) => write!(f, "{id}"),
         }
     }
 }
@@ -314,9 +344,9 @@ pub(crate) mod test {
             ContainerService::new("probe".to_owned(), config).unwrap();
         let start = ServiceStart {
             slot: "slot1",
-            container_id: &ContainerId::from_array([1; 16]),
+            home: ServiceHome::Container(&ContainerId::from_array([1; 16])),
             service: &service,
-            secret: host_secret.derive_service_secret("probe"),
+            secret: &host_secret.derive_service_secret("probe"),
         };
         services.start(start).unwrap();
     }
@@ -365,9 +395,9 @@ pub(crate) mod test {
         let service = ContainerService::new("probe".to_owned(), Value::Null);
         let start = ServiceStart {
             slot: "slot1",
-            container_id: &ContainerId::from_array([1; 16]),
+            home: ServiceHome::Container(&ContainerId::from_array([1; 16])),
             service: &service.unwrap(),
-            secret: host_secret.derive_service_secret("probe"),
+            secret: &host_secret.derive_service_secret("probe"),
         };
         services.write_files(&start).unwrap();
 
@@ -394,6 +424,19 @@ pub(crate) mod test {
         remove_dir(&dir.join("slot1")).unwrap();
         assert!(!dir.join("slot1").exists());
         remove_dir(&dir.join("slot1")).unwrap();
+
+        // The env file of a home awake without its desktop names the home.
+        let service = ContainerService::new("probe".to_owned(), Value::Null);
+        let start = ServiceStart {
+            slot: "service1",
+            home: ServiceHome::ServiceOnly(&ServiceOnlyId::from_array([2; 16])),
+            service: &service.unwrap(),
+            secret: &host_secret.derive_service_secret("probe"),
+        };
+        services.write_files(&start).unwrap();
+        let env = fs::read_to_string(dir.join("service1/probe/env")).unwrap();
+        let id = "02".repeat(16);
+        assert_eq!(env, format!("LEXE_CLOUD_TENANT_ID={id}\n"));
     }
 
     /// A service that ignores SIGTERM is killed once its grace is over.

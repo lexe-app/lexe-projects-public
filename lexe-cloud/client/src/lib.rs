@@ -30,15 +30,18 @@ use lexe_cloud_core::{
     attest::{AttestationDoc, Nonce},
     hostd_api::{
         ContainerStatus, ControlToken, DataDiskLun, Empty, ErrorResponse,
-        HostdErrorKind, LoadReport, ProvisionRequest,
+        HostdErrorKind, LoadReport, ProvisionRequest, ServiceOnlyStatus,
     },
-    ids::{ContainerId, DataDiskId},
+    ids::{ContainerId, DataDiskId, ServiceOnlyId},
     kms::{
         CachedKeyResponse, Handoffs, RecordsRequest, RecordsResponse,
         SealedCachedKey, SealingKeyRequest, SealingKeyResponse,
     },
     kms_log::HostReport,
     measure::Sha256Digest,
+    provision::{
+        SealedServiceOnlyRequest, ServiceOnlyKeyRequest, ServiceOnlyKeyResponse,
+    },
     release::VmPolicy,
 };
 use lexe_crypto::rng::{RngExt, SysRng};
@@ -304,6 +307,59 @@ impl HostClient {
         control_token: &ControlToken,
     ) -> anyhow::Result<()> {
         let url = format!("{}/tenants/{container_id}/sleep", self.url);
+        let token = control_token.expose_secret();
+        let request = self.client.post(url).bearer_auth(token);
+        send::<Empty>(request).await.map(|Empty {}| ())
+    }
+
+    /// A key to seal a home's request to, awake without its desktop
+    /// ([`ServiceOnlyKeyResponse::seal`]).
+    pub async fn service_only_key(
+        &self,
+        request: &ServiceOnlyKeyRequest,
+    ) -> anyhow::Result<ServiceOnlyKeyResponse> {
+        let url = format!("{}/service-only/provision/key", self.url);
+        send(self.client.post(url).json(request)).await
+    }
+
+    /// Starts a home awake without its desktop, or returns it if it runs
+    /// already.
+    pub async fn provision_service_only(
+        &self,
+        sealed: &SealedServiceOnlyRequest,
+    ) -> anyhow::Result<ServiceOnlyStatus> {
+        let url = format!("{}/service-only/provision/sealed", self.url);
+        send(self.client.post(url).json(sealed)).await
+    }
+
+    /// A home awake without its desktop.
+    pub async fn service_only_home(
+        &self,
+        id: &ServiceOnlyId,
+    ) -> anyhow::Result<ServiceOnlyStatus> {
+        let url = format!("{}/service-only/{id}", self.url);
+        send(self.client.get(url)).await
+    }
+
+    /// Every home on the host awake without its desktop, with the host's
+    /// control-plane bearer token.
+    pub async fn service_only_homes(
+        &self,
+        control_token: &ControlToken,
+    ) -> anyhow::Result<Vec<ServiceOnlyStatus>> {
+        let url = format!("{}/service-only", self.url);
+        let token = control_token.expose_secret();
+        send(self.client.get(url).bearer_auth(token)).await
+    }
+
+    /// Stops a home awake without its desktop, with the host's control-plane
+    /// bearer token.
+    pub async fn sleep_service_only(
+        &self,
+        id: &ServiceOnlyId,
+        control_token: &ControlToken,
+    ) -> anyhow::Result<()> {
+        let url = format!("{}/service-only/{id}/sleep", self.url);
         let token = control_token.expose_secret();
         let request = self.client.post(url).bearer_auth(token);
         send::<Empty>(request).await.map(|Empty {}| ())

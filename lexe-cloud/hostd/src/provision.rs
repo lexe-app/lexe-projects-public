@@ -2,47 +2,61 @@
 //! (`lexe_cloud_core::provision`): `POST /provision/key` issues a container a
 //! single-use key, signed by the attested certificate's key, and `POST
 //! /provision/sealed` opens the request sealed to it and provisions as
-//! `POST /provision` does.
+//! `POST /provision` does. `POST /service-only/provision/key` and `POST
+//! /service-only/provision/sealed` do the same for a home awake without its
+//! desktop, which is provisioned only so.
 
 use std::{
     collections::HashMap,
+    hash::Hash,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
 use axum::extract::State;
 use lexe_cloud_core::{
-    hostd_api::{ContainerStatus, ProvisionRequest},
-    ids::ContainerId,
+    hostd_api::{
+        ContainerStatus, ProvisionRequest, ServiceOnlyRequest,
+        ServiceOnlyStatus,
+    },
+    ids::{ContainerId, ServiceOnlyId},
     provision::{
         DataDiskState, OpenError, ProvisionKey, ProvisionKeyRequest,
-        ProvisionKeyResponse, SealedProvisionRequest,
+        ProvisionKeyResponse, SealedProvisionRequest, SealedServiceOnlyRequest,
+        ServiceOnlyKey, ServiceOnlyKeyRequest, ServiceOnlyKeyResponse,
     },
     role::Role,
 };
 use lexe_crypto::rng::SysRng;
+use lexe_tokio::task::LxTask;
 
 use crate::{
     api::{self, HostdApiError, RouterState},
     extract::LxJson,
+    service_only::ServiceOnlyError,
     tls::HostKey,
 };
 
 /// How long an issued key may wait for its sealed request.
 const KEY_TTL: Duration = Duration::from_secs(60);
-/// How many keys may wait at once, at most one per container: enough for every
-/// slot of a shared host, and then some.
+/// How many keys of each kind may wait at once, at most one per container or
+/// home: enough for every slot of a host, and then some.
 const MAX_PENDING: usize = 16;
 
 pub struct ProvisionKeys {
     /// The key of the attested TLS certificate, which signs transcripts.
     host_key: Arc<HostKey>,
-    /// Keys issued and not used yet, by container.
-    pending: Mutex<HashMap<ContainerId, Pending>>,
+    /// Containers' keys.
+    pending: PendingKeys<ContainerId, ProvisionKey>,
+    /// Homes' keys, awake without their desktop.
+    service_only: PendingKeys<ServiceOnlyId, ServiceOnlyKey>,
 }
 
-struct Pending {
-    key: ProvisionKey,
+/// Keys issued and not used yet, by whose they are.
+struct PendingKeys<I, K>(Mutex<HashMap<I, Pending<K>>>);
+
+struct Pending<K> {
+    key: K,
     issued_at: Instant,
 }
 
@@ -56,6 +70,11 @@ pub enum ProvisionKeyError {
          was used"
     )]
     NoKey(ContainerId),
+    #[error(
+        "No provision key for home {0}: none was issued, or it expired or was \
+         used"
+    )]
+    NoServiceOnlyKey(ServiceOnlyId),
     #[error(transparent)]
     Open(#[from] OpenError),
 }
@@ -64,7 +83,8 @@ impl ProvisionKeys {
     pub fn new(host_key: Arc<HostKey>) -> Self {
         Self {
             host_key,
-            pending: Mutex::new(HashMap::new()),
+            pending: PendingKeys::default(),
+            service_only: PendingKeys::default(),
         }
     }
 
@@ -78,15 +98,7 @@ impl ProvisionKeys {
         let key = ProvisionKey::new(&mut SysRng::new(), request, data_disk);
         let response = key.response(self.host_key.sign(&key.transcript()));
 
-        let container_id = key.request().container_id;
-        let mut pending = self.pending.lock().unwrap();
-        pending.retain(|_, pending| pending.issued_at.elapsed() < KEY_TTL);
-        if pending.len() >= MAX_PENDING && !pending.contains_key(&container_id)
-        {
-            return Err(ProvisionKeyError::TooMany);
-        }
-        let issued_at = Instant::now();
-        pending.insert(container_id, Pending { key, issued_at });
+        self.pending.insert(key.request().container_id, key)?;
         Ok(response)
     }
 
@@ -97,12 +109,58 @@ impl ProvisionKeys {
         sealed: &SealedProvisionRequest,
     ) -> Result<ProvisionRequest, ProvisionKeyError> {
         let container_id = sealed.container_id;
-        let pending = self.pending.lock().unwrap().remove(&container_id);
-        match pending {
-            Some(pending) if pending.issued_at.elapsed() < KEY_TTL =>
-                Ok(pending.key.open(sealed)?),
-            _ => Err(ProvisionKeyError::NoKey(container_id)),
+        let key = self.pending.take(&container_id);
+        let key = key.ok_or(ProvisionKeyError::NoKey(container_id))?;
+        Ok(key.open(sealed)?)
+    }
+
+    /// Issues a fresh key for `request`'s home, in place of any it has.
+    pub fn issue_service_only(
+        &self,
+        request: ServiceOnlyKeyRequest,
+    ) -> Result<ServiceOnlyKeyResponse, ProvisionKeyError> {
+        let key = ServiceOnlyKey::new(&mut SysRng::new(), request);
+        let response = key.response(self.host_key.sign(&key.transcript()));
+        self.service_only.insert(key.request().id, key)?;
+        Ok(response)
+    }
+
+    /// Opens `sealed` with its home's key, as [`Self::open`] does a
+    /// container's.
+    pub fn open_service_only(
+        &self,
+        sealed: &SealedServiceOnlyRequest,
+    ) -> Result<ServiceOnlyRequest, ProvisionKeyError> {
+        let key = self.service_only.take(&sealed.id);
+        let key = key.ok_or(ProvisionKeyError::NoServiceOnlyKey(sealed.id))?;
+        Ok(key.open(sealed)?)
+    }
+}
+
+impl<I: Copy + Eq + Hash, K> PendingKeys<I, K> {
+    /// Keeps `key` for `id`, in place of any it has, unless as many as may
+    /// wait already do.
+    fn insert(&self, id: I, key: K) -> Result<(), ProvisionKeyError> {
+        let mut pending = self.0.lock().unwrap();
+        pending.retain(|_, pending| pending.issued_at.elapsed() < KEY_TTL);
+        if pending.len() >= MAX_PENDING && !pending.contains_key(&id) {
+            return Err(ProvisionKeyError::TooMany);
         }
+        let issued_at = Instant::now();
+        pending.insert(id, Pending { key, issued_at });
+        Ok(())
+    }
+
+    /// Takes `id`'s key, if it was issued within [`KEY_TTL`].
+    fn take(&self, id: &I) -> Option<K> {
+        let pending = self.0.lock().unwrap().remove(id)?;
+        (pending.issued_at.elapsed() < KEY_TTL).then_some(pending.key)
+    }
+}
+
+impl<I, K> Default for PendingKeys<I, K> {
+    fn default() -> Self {
+        Self(Mutex::new(HashMap::new()))
     }
 }
 
@@ -129,11 +187,46 @@ pub async fn provision_sealed(
     api::provision_container(&state, request).await.map(LxJson)
 }
 
+/// `POST /service-only/provision/key`: refused as provisioning would refuse
+/// the request's home, before anything opens.
+pub async fn service_only_key(
+    State(state): State<RouterState>,
+    LxJson(request): LxJson<ServiceOnlyKeyRequest>,
+) -> Result<LxJson<ServiceOnlyKeyResponse>, HostdApiError> {
+    state.role.take(Role::ContainerHost).await?;
+    state.service_only.check_key(&request.id)?;
+    let id = request.id;
+    let response = state.provision_keys.issue_service_only(request)?;
+    tracing::info!("Issued a provision key for home {id}");
+    Ok(LxJson(response))
+}
+
+/// `POST /service-only/provision/sealed`: starts the home, and answers once
+/// its service has started or failed to. The start runs to the end even if
+/// the client goes, so that no home is left half started.
+pub async fn service_only_sealed(
+    State(state): State<RouterState>,
+    LxJson(sealed): LxJson<SealedServiceOnlyRequest>,
+) -> Result<LxJson<ServiceOnlyStatus>, HostdApiError> {
+    let request = state.provision_keys.open_service_only(&sealed)?;
+    state.role.take(Role::ContainerHost).await?;
+    let homes = state.service_only.clone();
+    let provision = LxTask::spawn("provision service-only", async move {
+        homes.provision(&request).await
+    });
+    let provisioned = provision.await.unwrap_or_else(|e| {
+        let e = anyhow::Error::new(e).context("Provisioning panicked");
+        Err(ServiceOnlyError::Failed(e))
+    });
+    Ok(LxJson(provisioned?))
+}
+
 #[cfg(test)]
 mod test {
     use lexe_byte_array::ByteArray;
     use lexe_cloud_core::{
         attest::Nonce,
+        hostd_api::ContainerService,
         ids::{DataDiskId, InstanceId},
     };
 
@@ -198,7 +291,7 @@ mod test {
 
         let response = keys.issue(request(1), DataDiskState::Blank).unwrap();
         let sealed = seal(&host_key, 1, &response);
-        let mut pending = keys.pending.lock().unwrap();
+        let mut pending = keys.pending.0.lock().unwrap();
         pending.get_mut(&request(1).container_id).unwrap().issued_at -= KEY_TTL;
         drop(pending);
         let err = keys.open(&sealed).unwrap_err();
@@ -228,10 +321,82 @@ mod test {
         keys.issue(request(0), DataDiskState::Blank).unwrap();
 
         // Expired keys make room.
-        for pending in keys.pending.lock().unwrap().values_mut() {
+        for pending in keys.pending.0.lock().unwrap().values_mut() {
             pending.issued_at -= KEY_TTL;
         }
         let more = request(MAX_PENDING as u8);
         keys.issue(more, DataDiskState::Blank).unwrap();
+    }
+
+    fn service_only_request(home: u8) -> ServiceOnlyKeyRequest {
+        ServiceOnlyKeyRequest {
+            id: ServiceOnlyId::from_array([home; 16]),
+            nonce: Nonce::new([4; 32]),
+        }
+    }
+
+    /// The device's half, for `service_only_request(home)`.
+    fn seal_service_only(
+        host_key: &HostKey,
+        home: u8,
+        response: &ServiceOnlyKeyResponse,
+    ) -> SealedServiceOnlyRequest {
+        let service = ContainerService::new(
+            "lexe-bot".to_owned(),
+            serde_json::Value::Null,
+        )
+        .unwrap();
+        let request = service_only_request(home);
+        let host_secret = root_secret(1).derive_host_secret();
+        let provision =
+            ServiceOnlyRequest::new(request.id, service, &host_secret);
+        let rng = &mut SysRng::new();
+        response
+            .seal(rng, &request, host_key.public_key(), provision)
+            .unwrap()
+    }
+
+    /// A home's key opens one request, and is apart from containers' keys,
+    /// even for an id of the same bytes.
+    #[test]
+    fn service_only_keys_open_once() {
+        let host_key = host_key();
+        let keys = ProvisionKeys::new(host_key.clone());
+        let response =
+            keys.issue_service_only(service_only_request(1)).unwrap();
+        keys.issue(request(1), DataDiskState::Blank).unwrap();
+        let sealed = seal_service_only(&host_key, 1, &response);
+
+        let opened = keys.open_service_only(&sealed).unwrap();
+        assert_eq!(opened.id(), &service_only_request(1).id);
+        let err = keys.open_service_only(&sealed).unwrap_err();
+        assert!(
+            matches!(err, ProvisionKeyError::NoServiceOnlyKey(_)),
+            "{err}"
+        );
+        // The container's key is still there.
+        assert_eq!(keys.pending.0.lock().unwrap().len(), 1);
+
+        // Expired.
+        let response =
+            keys.issue_service_only(service_only_request(1)).unwrap();
+        let sealed = seal_service_only(&host_key, 1, &response);
+        let mut pending = keys.service_only.0.lock().unwrap();
+        let id = service_only_request(1).id;
+        pending.get_mut(&id).unwrap().issued_at -= KEY_TTL;
+        drop(pending);
+        let err = keys.open_service_only(&sealed).unwrap_err();
+        assert!(
+            matches!(err, ProvisionKeyError::NoServiceOnlyKey(_)),
+            "{err}"
+        );
+
+        // As many may wait as containers' keys may.
+        for home in 0..MAX_PENDING as u8 {
+            keys.issue_service_only(service_only_request(home)).unwrap();
+        }
+        let more = service_only_request(MAX_PENDING as u8);
+        let err = keys.issue_service_only(more).unwrap_err();
+        assert!(matches!(err, ProvisionKeyError::TooMany), "{err}");
     }
 }

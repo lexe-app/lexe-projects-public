@@ -344,7 +344,7 @@ async fn close(mut socket: WebSocket, code: u16, reason: &'static str) {
 
 #[cfg(test)]
 pub(crate) mod test {
-    use std::sync::Arc;
+    use std::{collections::BTreeSet, sync::Arc};
 
     use futures_util::{SinkExt, StreamExt};
     use lexe_byte_array::ByteArray;
@@ -370,6 +370,7 @@ pub(crate) mod test {
         provision::ProvisionKeys,
         role::HostRole,
         runner::{FakeRunner, Runner},
+        service_only::ServiceOnlyHomes,
         session::{
             Sessions,
             test::{client, container, host_key, root_secret},
@@ -449,10 +450,11 @@ pub(crate) mod test {
         let vnc_closed = Arc::new(Notify::new());
         let audio_closed = Arc::new(Notify::new());
         let browser_closed = Arc::new(Notify::new());
-        let containers = Containers::new(
-            vec!["slot1".to_owned()],
-            Runner::Fake(FakeRunner::default()),
-        );
+        let runner = Arc::new(Runner::Fake(FakeRunner::default()));
+        let containers =
+            Containers::new(vec!["slot1".to_owned()], runner.clone());
+        let service_only =
+            ServiceOnlyHomes::new(Vec::new(), BTreeSet::new(), runner);
         let mut state = RouterState {
             platform: Arc::new(Platform::Fake),
             release: Arc::new(Release {
@@ -461,6 +463,7 @@ pub(crate) mod test {
             }),
             tls_cert: Sha256Digest::new([8; 32]),
             containers: Arc::new(containers),
+            service_only: Arc::new(service_only),
             control_token: None,
             sessions: Arc::new(Sessions::new(host_key.clone())),
             provision_keys: Arc::new(ProvisionKeys::new(host_key)),

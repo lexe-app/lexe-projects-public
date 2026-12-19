@@ -38,6 +38,7 @@ use crate::{
     provision::ProvisionKeys,
     role::HostRole,
     runner::{FakeRunner, Runner, SystemdRunner},
+    service_only::ServiceOnlyHomes,
     services::{ChildServices, SystemdServices},
     session::Sessions,
     tls,
@@ -59,6 +60,18 @@ pub async fn run(args: Args, mut shutdown: NotifyOnce) -> anyhow::Result<()> {
         !fake_policy || matches!(args.platform, PlatformArg::None),
         "A fake KMS policy is for --platform none only"
     );
+
+    // A home awake without its desktop runs a service the host has.
+    let service_only_services = args
+        .service_only_services
+        .into_iter()
+        .collect::<BTreeSet<_>>();
+    for name in &service_only_services {
+        ensure!(
+            args.services.iter().any(|(service, _)| service == name),
+            "--service-only-service {name} is not a --service"
+        );
+    }
 
     let (platform, runner, vnc, audio, browser) = match args.platform {
         PlatformArg::AzureCvm => {
@@ -130,9 +143,18 @@ pub async fn run(args: Args, mut shutdown: NotifyOnce) -> anyhow::Result<()> {
     }
     let platform = Arc::new(platform);
 
-    // A previous hostd's containers have no keys here anymore, so they go.
-    let containers = Arc::new(Containers::new(args.slots.clone(), runner));
+    // A previous hostd's containers and homes have no keys here anymore, so
+    // they go.
+    let runner = Arc::new(runner);
+    let containers =
+        Arc::new(Containers::new(args.slots.clone(), runner.clone()));
     containers.reset().await;
+    let service_only = Arc::new(ServiceOnlyHomes::new(
+        args.service_only_slots,
+        service_only_services,
+        runner,
+    ));
+    service_only.reset().await;
 
     // The boot's evidence is fetched now so the first client needn't wait,
     // and again on demand if this fails.
@@ -170,6 +192,7 @@ pub async fn run(args: Args, mut shutdown: NotifyOnce) -> anyhow::Result<()> {
         release: Arc::new(release),
         tls_cert,
         containers: containers.clone(),
+        service_only: service_only.clone(),
         control_token,
         sessions: Arc::new(Sessions::new(host_key.clone())),
         provision_keys: Arc::new(ProvisionKeys::new(host_key)),
@@ -205,8 +228,9 @@ pub async fn run(args: Args, mut shutdown: NotifyOnce) -> anyhow::Result<()> {
             .await
             .context("Server error");
 
-    // Containers live only as long as hostd.
+    // Containers and homes live only as long as hostd.
     containers.sleep_all().await;
+    service_only.sleep_all().await;
     served
 }
 

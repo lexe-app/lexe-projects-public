@@ -29,6 +29,7 @@ mod provision;
 mod role;
 mod run;
 mod runner;
+mod service_only;
 mod services;
 mod session;
 mod storage;
