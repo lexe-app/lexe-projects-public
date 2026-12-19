@@ -10,7 +10,9 @@
 //! down runs once what came due meanwhile: the latest occurrence it missed.
 //! A cloud home leaves its next alarm with the backend whenever it changes,
 //! and before it stops, so that the backend wakes it then. A device may
-//! also ask the home to run a routine at once.
+//! also ask the home to run a routine at once. The home tries one that is
+//! off instead, with `trial` in place of `run`: the try goes as a run does
+//! and counts as none.
 
 use std::{
     collections::BTreeMap, iter, str::FromStr, sync::Arc, time::Duration,
@@ -64,7 +66,8 @@ pub fn answer(
 }
 
 /// Answers request `re`, a `run_routine` of routine `id`: runs it at once,
-/// as an occurrence now, which answers every ask to run it that waits.
+/// as an occurrence now, or, while it is off, tries it, which is no run.
+/// Either answers every ask to run it that waits.
 pub async fn run_now(
     home: &Home,
     re: RecordRef,
@@ -75,16 +78,15 @@ pub async fn run_now(
     else {
         return Ok(Answers::refused([re], "That routine isn't on this home"));
     };
-    // Only this lane turns a routine off, so the log won't refuse the run
-    // as disabled.
-    if !routine.enabled {
-        let off =
-            "This routine is off, so it can't run. Turn the routine on first.";
-        return Ok(Answers::refused([re], off));
-    }
+    // Only this lane turns a routine on or off, so it is still as read here
+    // when the request is written: the log won't refuse a run as disabled.
+    let mark = match routine.enabled {
+        true => helpers::Mark::Run(time::now_ms()),
+        false => helpers::Mark::Trial,
+    };
 
-    // The acks went with the run.
-    let answered = helpers::fire(home, &routine, time::now_ms(), Some(re))
+    // The acks went with the run or try.
+    let answered = helpers::fire(home, &routine, mark, Some(re))
         .await?
         .into_iter()
         .map(|re| (re, Outcome::Done))
@@ -192,7 +194,8 @@ pub async fn run(home: Arc<Home>) {
             tracing::info!("Routine {id} runs");
             let (home, routine, at) = (home.clone(), routine.clone(), run.at);
             firing.spawn(async move {
-                let fired = helpers::fire(&home, &routine, at, None).await;
+                let mark = helpers::Mark::Run(at);
+                let fired = helpers::fire(&home, &routine, mark, None).await;
                 if let Err(error) = fired {
                     tracing::warn!("Routine {id} didn't run: {error}");
                 }
@@ -712,32 +715,49 @@ mod helpers {
         }
     }
 
-    /// Writes the request that runs `routine`'s occurrence `at`, as the
-    /// home's own: in the routine's chat while that is live, and otherwise
-    /// in a new chat. Returns the asks to run it that the run answered.
+    /// What a request that sends a routine's prompt is in the log.
+    #[derive(Clone, Copy, Debug)]
+    pub(super) enum Mark {
+        /// The run of the occurrence at this time, in unix milliseconds.
+        Run(u64),
+        /// A try by hand, which is no run: of a routine that is off.
+        Trial,
+    }
+
+    /// Writes the request that sends `routine`'s prompt, as the home's own,
+    /// marked as `mark` says: in the routine's chat while that is live, and
+    /// otherwise in a new chat. Returns the asks to run it that the request
+    /// answered.
     ///
-    /// A run by hand, of ask `asked`, acks in the same append every ask of
-    /// the routine that waits, so that asks read together make one run and
-    /// no restart runs them again; once `asked` is answered, it writes
-    /// nothing. The scheduler and the routine lane write at once, and
+    /// A run or try by hand, of ask `asked`, acks in the same append every
+    /// ask of the routine that waits, so that asks read together make one
+    /// request and no restart answers them again; once `asked` is answered,
+    /// it writes nothing. The scheduler and the routine lane write at once, and
     /// neither sees the other's run until the log has it, so a scheduled
     /// run leaves the routine to the run by hand that an ask waits for.
     pub(super) async fn fire(
         home: &Home,
         routine: &Routine,
-        at: u64,
+        mark: Mark,
         asked: Option<RecordRef>,
     ) -> Result<Vec<RecordRef>, AppendError> {
         let home_id = home.id();
-        let run = |chat: Option<ChatId>| Body::Request {
+        let (run, trial) = match mark {
+            Mark::Run(at) => {
+                let run = RoutineRun {
+                    routine: routine.id,
+                    at,
+                };
+                (Some(run), None)
+            }
+            Mark::Trial => (None, Some(routine.id)),
+        };
+        let request = |chat: Option<ChatId>| Body::Request {
             home: home_id,
             chat,
             request: run_request(routine, chat),
-            run: Some(RoutineRun {
-                routine: routine.id,
-                at,
-            }),
-            trial: None,
+            run,
+            trial,
         };
         let mut answered = Vec::new();
         let written = home
@@ -750,24 +770,26 @@ mod helpers {
                     return Vec::new();
                 }
                 let live = |chat: &ChatId| is_live_chat(model, home_id, chat);
-                let run = run(routine.chat.filter(live));
+                let request = request(routine.chat.filter(live));
                 let acks = asks.iter().map(|&re| Body::Ack {
                     re,
                     outcome: Outcome::Done,
                 });
-                let bodies = iter::once(run).chain(acks).collect::<Vec<_>>();
+                let bodies =
+                    iter::once(request).chain(acks).collect::<Vec<_>>();
                 answered = asks;
                 bodies
             })
             .await;
         // Each record applies on its own, so the acks stand whatever the
-        // log says of the run.
+        // log says of the request.
         match written {
             Ok(_) => (),
-            // The log refuses a run in a chat whose deletion the home hadn't
-            // read yet, so the run is written once more, in a new chat.
+            // The log refuses a request in a chat whose deletion the home
+            // hadn't read yet, so it is written once more, marked the same,
+            // in a new chat.
             Err(AppendError::Rejected(Rejection::ChatDeleted)) => {
-                home.log.append(vec![run(None)]).await?;
+                home.log.append(vec![request(None)]).await?;
             }
             Err(AppendError::Rejected(rejection)) => {
                 let id = routine.id;

@@ -28,7 +28,11 @@ fn with_name(base: &str, name: &str) -> String {
 }
 
 /// Sets the user's name and time zone, as a device does.
-fn set_about(world: &mut World, name: Option<&str>, tz: Option<&str>) {
+pub(super) fn set_about(
+    world: &mut World,
+    name: Option<&str>,
+    tz: Option<&str>,
+) {
     let about = About {
         name: name.map(str::to_owned),
         tz: tz.map(str::to_owned),
@@ -52,7 +56,7 @@ fn settings(on: bool) -> Body {
 }
 
 /// The time zones of the user nodes of `chat`'s path, in order.
-fn zones(model: &Model, chat: &ChatId) -> Vec<Option<String>> {
+pub(super) fn zones(model: &Model, chat: &ChatId) -> Vec<Option<String>> {
     let path = model.path(chat).into_iter();
     path.filter_map(|node| match &node.payload {
         Payload::User { tz, .. } => Some(tz.clone()),

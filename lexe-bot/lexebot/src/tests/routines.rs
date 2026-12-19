@@ -14,7 +14,11 @@ use lexe_bot_core::{
 use lexe_cloud_browser::fake::{Site, node};
 use serde_json::{Map, Value, json};
 
-use super::{refusals::ack, *};
+use super::{
+    about::{set_about, zones},
+    refusals::ack,
+    *,
+};
 use crate::{
     browser::computer::fake_browser,
     schedule,
@@ -59,6 +63,21 @@ fn settings(unattended: bool) -> Body {
 /// Saves the account's settings, in `auto` mode.
 pub(super) fn auto_settings(world: &mut World) {
     world.device.write(&world.backend, settings(true));
+}
+
+/// Saves the account's settings, in `ask` mode.
+fn ask_settings(world: &mut World) {
+    let settings = Settings {
+        model: None,
+        model_fixed: false,
+        mode: Mode::Ask.into(),
+        send: Default::default(),
+        unattended: true,
+        wallet_budget: None,
+        memory: true,
+        rest: Map::new(),
+    };
+    world.device.write(&world.backend, Body::Settings(settings));
 }
 
 /// A daily schedule at the hour twelve hours from now, which no test runs
@@ -546,17 +565,7 @@ async fn a_woken_home_fires_what_came_due() {
 async fn only_an_auto_routines_run_goes_ahead_unasked() {
     let mut world = World::new(HomeKind::Cloud).await;
     let home = world.home;
-    let settings = Settings {
-        model: None,
-        model_fixed: false,
-        mode: Mode::Ask.into(),
-        send: Default::default(),
-        unattended: true,
-        wallet_budget: None,
-        memory: true,
-        rest: Map::new(),
-    };
-    world.device.write(&world.backend, Body::Settings(settings));
+    ask_settings(&mut world);
     let scripts = ["Ran", "Asked", "Again", "Elsewhere"]
         .map(|reply| vec![say(reply)])
         .into();
@@ -828,6 +837,74 @@ async fn a_run_refused_for_its_deleted_chat() {
     assert_eq!(model.routine(&soon.id), Some(&soon));
 }
 
+/// A try of a routine that is off, written in its chat before its home has
+/// read the chat's deletion, is refused for it, and its ask stays answered.
+/// The home writes it once more, still a try, in a new chat, where it runs.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_try_refused_for_its_deleted_chat() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let home = world.home;
+    auto_settings(&mut world);
+    let scripts = ["Noted", "Done"].map(|reply| vec![say(reply)]).into();
+    let (running, _) = world.start(scripts).await;
+    world.prompt_saved(&running).await;
+    let notes = notes(&mut world).await;
+    let off = Routine {
+        chat: Some(notes),
+        enabled: false,
+        ..routine(home, daily_far_off(), "Sum up the notes")
+    };
+    let re = world.request(None, Request::Routine(off.clone()));
+    world.answered(re).await;
+    world.assert_clean().await;
+
+    // The home's try is held until the chat is deleted, so that the log
+    // takes it after the deletion.
+    world.backend.hold_after(world.backend.appended());
+    let asked = world.request(None, Request::RunRoutine { routine: off.id });
+    world.backend.wait_held().await;
+    world
+        .device
+        .write(&world.backend, Body::Delete { chat: notes });
+    world.backend.release();
+
+    world.answered(asked).await;
+    assert_eq!(ack(&world, asked), Some(Outcome::Done));
+    let tried = world
+        .until("the try's chat", |model| chat_starting(model, &off.prompt))
+        .await;
+    world
+        .path_is(tried, &["user: Sum up the notes", "assistant: Done"])
+        .await;
+    ended(&world, tried).await;
+    running.stop().await;
+
+    // The log refused the try in the deleted chat, and took the one in a
+    // new chat, which is no run.
+    let model = world.model();
+    assert!(
+        matches!(model.rejected(), [(_, Rejection::ChatDeleted)]),
+        "{:?}",
+        model.rejected(),
+    );
+    let records = test_utils::records(&world.backend, &world.account);
+    let tries = records
+        .iter()
+        .filter_map(|record| match &record.body {
+            Body::Request {
+                chat,
+                run,
+                trial: Some(id),
+                ..
+            } if *id == off.id => Some((*chat, *run)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(tries, [(None, None)]);
+    assert_eq!(model.routine(&off.id), Some(&off));
+    assert_eq!(model.last_run(&off.id), None);
+}
+
 /// A routine run by hand runs at once, in its chat, as an occurrence now,
 /// and writes no routine record. An occurrence after it still runs, once.
 #[tokio::test(flavor = "multi_thread")]
@@ -889,9 +966,101 @@ async fn a_routine_runs_by_hand() {
     }
 }
 
-/// A run by hand of a routine that is off, unknown, deleted or another
-/// home's, or one that names a chat, is refused in plain words, and the
-/// home writes nothing else.
+/// A routine that is off, run by hand, is tried: the try goes as a run does
+/// and counts as none. Nobody attends it, and it asks or goes ahead as the
+/// routine's `auto` says, whatever the account's mode, here `ask`. It posts
+/// in the routine's chat while that is live, else in a new chat, its message
+/// in the routine's zone over the user's. The routine stays off, with no
+/// last run, and the home writes it no record, so turned on it runs the
+/// occurrence it missed, as if never tried.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_routine_that_is_off_is_tried_by_hand() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let home = world.home;
+    ask_settings(&mut world);
+    let new_york = "America/New_York";
+    set_about(&mut world, None, Some(new_york));
+    let replies = ["Noted", "Tried", "Tried", "Ran"];
+    let scripts = replies.map(|reply| vec![say(reply)]).into();
+    let (running, scripted) = world.start(scripts).await;
+    let notes = notes(&mut world).await;
+
+    let paris = Schedule::Cron {
+        expr: "0 9 * * *".to_owned(),
+        tz: "Europe/Paris".to_owned(),
+    };
+    let ahead = Routine {
+        chat: Some(notes),
+        enabled: false,
+        auto: true,
+        ..routine(home, paris, "Plan the day")
+    };
+    let at = time::now_ms() - 60_000;
+    let missed = Routine {
+        enabled: false,
+        ..routine(home, Schedule::At { at }, "Sum up")
+    };
+    for routine in [&ahead, &missed] {
+        let re = world.request(None, Request::Routine(routine.clone()));
+        world.answered(re).await;
+    }
+
+    // In the routine's chat, which is live, in the routine's zone.
+    let tried = try_by_hand(&mut world, &ahead).await;
+    assert_eq!(tried, notes);
+    let planned = ["user: Plan the day", "assistant: Tried"];
+    world.path_is(notes, &[NOTES, planned].concat()).await;
+    ended(&world, notes).await;
+    let expected = [new_york, "Europe/Paris"].map(|zone| Some(zone.to_owned()));
+    assert_eq!(zones(&world.model(), &notes), expected);
+
+    // In a new chat, as the routine posts to none.
+    let tried = try_by_hand(&mut world, &missed).await;
+    world
+        .path_is(tried, &["user: Sum up", "assistant: Tried"])
+        .await;
+    ended(&world, tried).await;
+
+    let model = world.model();
+    for routine in [&ahead, &missed] {
+        assert_eq!(model.routine(&routine.id), Some(routine));
+        assert_eq!(routine_records(&world, routine.id), 1);
+        assert_eq!(model.last_run(&routine.id), None);
+        assert_eq!(runs(&world, routine.id), 0);
+    }
+    assert_eq!(attended(&scripted), [true, false, false]);
+    assert_eq!(modes(&scripted), [Mode::Ask, Mode::Auto, Mode::Ask]);
+
+    // Turned on, it runs the occurrence it missed, in a chat of its own.
+    let on = Routine {
+        enabled: true,
+        ..missed.clone()
+    };
+    let re = world.request(None, Request::Routine(on));
+    world.answered(re).await;
+    world
+        .until("the run", |model| {
+            (model.last_run(&missed.id) == Some(at)).then_some(())
+        })
+        .await;
+    all_ended(&world).await;
+    let model = world.model();
+    let ran = model
+        .chats()
+        .find(|chat| ![notes, tried].contains(&chat.id));
+    let ran = ran.expect("The run's chat").id;
+    world
+        .path_is(ran, &["user: Sum up", "assistant: Ran"])
+        .await;
+    assert_eq!(runs(&world, missed.id), 1);
+    assert_eq!(attended(&scripted), [true, false, false, false]);
+    world.assert_clean().await;
+    running.stop().await;
+}
+
+/// A run by hand of a routine that is unknown, deleted or another home's,
+/// or one that names a chat, is refused in plain words, and the home writes
+/// nothing else.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_run_by_hand_refused() {
     let mut world = World::new(HomeKind::Cloud).await;
@@ -912,16 +1081,12 @@ async fn a_run_by_hand_refused() {
         Device::as_home(&world.account, other, HomeKind::Machine);
 
     let on = routine(home, daily_far_off(), "On");
-    let off = Routine {
-        enabled: false,
-        ..routine(home, daily_far_off(), "Off")
-    };
     let deleted = Routine {
         deleted: true,
         ..routine(home, daily_far_off(), "Deleted")
     };
     let theirs = routine(other, daily_far_off(), "Theirs");
-    for routine in [&on, &off, &deleted] {
+    for routine in [&on, &deleted] {
         let re = world.request(None, Request::Routine(routine.clone()));
         world.answered(re).await;
     }
@@ -936,11 +1101,6 @@ async fn a_run_by_hand_refused() {
     let unknown = RoutineId::from_rng(&mut SysRng::new());
     let none = "That routine isn't on this home";
     let cases = [
-        (
-            None,
-            off.id,
-            "This routine is off, so it can't run. Turn the routine on first.",
-        ),
         (None, unknown, none),
         (None, deleted.id, none),
         (None, theirs.id, none),
@@ -961,8 +1121,9 @@ async fn a_run_by_hand_refused() {
 }
 
 /// Asks to run a routine that its home reads together, here from two
-/// devices, make one run, which answers them all. An ask after that run
-/// makes another, and an ask of another routine makes its own.
+/// devices, make one run, which answers them all, or, of a routine that is
+/// off, one try. An ask after that run makes another, and an ask of another
+/// routine makes its own.
 #[tokio::test(flavor = "multi_thread")]
 async fn asks_read_together_make_one_run() {
     let mut world = World::new(HomeKind::Cloud).await;
@@ -970,14 +1131,18 @@ async fn asks_read_together_make_one_run() {
     auto_settings(&mut world);
     let report = routine(home, daily_far_off(), "Report");
     let tidy = routine(home, daily_far_off(), "Tidy");
-    let saved = [&report, &tidy].map(|routine| Body::Routine {
+    let off = Routine {
+        enabled: false,
+        ..routine(home, daily_far_off(), "Off")
+    };
+    let saved = [&report, &tidy, &off].map(|routine| Body::Routine {
         routine: routine.clone(),
         re: None,
     });
     world.write_as_home(saved.into());
 
-    // Two devices ask for one routine, and one for the other, before the
-    // home reads any.
+    // Two devices ask for one routine, and for the one that is off, and one
+    // for the other, before the home reads any.
     let mut other = Device::new(&world.account);
     let ask = |routine: &Routine| Request::RunRoutine {
         routine: routine.id,
@@ -986,6 +1151,8 @@ async fn asks_read_together_make_one_run() {
         world.request(None, ask(&report)),
         other.write(&world.backend, world.asks(None, ask(&report))),
         world.request(None, ask(&tidy)),
+        world.request(None, ask(&off)),
+        other.write(&world.backend, world.asks(None, ask(&off))),
     ];
     let scripts = iter::repeat_n(vec![say("Ran")], 5).collect();
     let (running, _) = world.start(scripts).await;
@@ -995,6 +1162,7 @@ async fn asks_read_together_make_one_run() {
     }
     assert_eq!(runs(&world, report.id), 1);
     assert_eq!(runs(&world, tidy.id), 1);
+    assert_eq!((runs(&world, off.id), tries(&world, off.id)), (0, 1));
 
     let again = world.request(None, ask(&report));
     world.answered(again).await;
@@ -1393,12 +1561,46 @@ async fn all_ended(world: &World) {
         .await;
 }
 
+/// Has a device run `routine`, which is off, by hand: the chat that its
+/// try, a request with no run, posts to, or creates.
+async fn try_by_hand(world: &mut World, routine: &Routine) -> ChatId {
+    let run_now = Request::RunRoutine {
+        routine: routine.id,
+    };
+    let asked = world.request(None, run_now);
+    world.answered(asked).await;
+    assert_eq!(ack(world, asked), Some(Outcome::Done));
+    let records = test_utils::records(&world.backend, &world.account);
+    let tried = records.iter().rev().find_map(|record| match &record.body {
+        Body::Request {
+            chat,
+            request,
+            run: None,
+            trial: Some(id),
+            ..
+        } if *id == routine.id => chat.or(request.creates()),
+        _ => None,
+    });
+    tried.expect("The try")
+}
+
 /// How many runs of routine `id` the log has.
 pub(super) fn runs(world: &World, id: RoutineId) -> usize {
     test_utils::records(&world.backend, &world.account)
         .into_iter()
         .filter(|record| match &record.body {
             Body::Request { run: Some(run), .. } => run.routine == id,
+            _ => false,
+        })
+        .count()
+}
+
+/// How many tries of routine `id` the log has.
+fn tries(world: &World, id: RoutineId) -> usize {
+    test_utils::records(&world.backend, &world.account)
+        .into_iter()
+        .filter(|record| match &record.body {
+            Body::Request { trial, .. } => *trial == Some(id),
             _ => false,
         })
         .count()

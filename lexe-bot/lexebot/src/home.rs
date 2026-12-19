@@ -300,9 +300,9 @@ impl Home {
         }
     }
 
-    /// The mode a turn of `opener` runs in: the run of a routine with `auto`
-    /// goes ahead without asking, and any other turn asks as the settings
-    /// say.
+    /// The mode a turn of `opener` runs in: the run or try of a routine with
+    /// `auto` goes ahead without asking, and any other turn asks as the
+    /// settings say.
     pub fn turn_mode(model: &Model, opener: Option<&PendingRequest>) -> Mode {
         match opener.is_some_and(|opener| opener.auto) {
             true => Mode::Auto,
@@ -310,9 +310,10 @@ impl Home {
         }
     }
 
-    /// Whether nobody attends a turn of `opener`: a routine's run.
+    /// Whether nobody attends a turn of `opener`: a routine's run, or a try
+    /// of one.
     pub fn unattended(opener: Option<&PendingRequest>) -> bool {
-        opener.is_some_and(|opener| opener.run.is_some())
+        opener.is_some_and(|opener| opener.routine().is_some())
     }
 
     /// Prefills the provider's cache for `chat`'s next turn, in the

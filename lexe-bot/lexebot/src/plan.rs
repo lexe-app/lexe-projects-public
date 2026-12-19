@@ -27,8 +27,8 @@
 //! - A message of more files than one may carry is refused at once too, so that
 //!   the home neither places its files nor names them to the model.
 //! - A user node keeps a time zone: for a message a person sends, the one the
-//!   user set about themselves, else its request's; for a routine's run, its
-//!   request's, else the user's. So the harness and the tools that read the
+//!   user set about themselves, else its request's; for a routine's run or try,
+//!   its request's, else the user's. So the harness and the tools that read the
 //!   user's zone follow the user's setting without knowing of it.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -713,7 +713,7 @@ mod helpers {
 
     /// The time zone of the user node that `pending`, with `tz`, writes,
     /// which the home takes ([`zone`]): for a message a person sends, the
-    /// user's setting's, else the request's; for a routine's run, the
+    /// user's setting's, else the request's; for a routine's run or try, the
     /// request's, which is its routine's, else the setting's.
     pub(super) fn message_zone(
         model: &Model,
@@ -722,7 +722,7 @@ mod helpers {
     ) -> Option<String> {
         let sent = zone(tz);
         let set = || about::zone(model);
-        match pending.run {
+        match pending.routine() {
             Some(_) => sent.or_else(set),
             None => set().or(sent),
         }
