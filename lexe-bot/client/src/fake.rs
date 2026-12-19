@@ -178,6 +178,7 @@ use crate::{
 };
 
 mod browser;
+mod desktop;
 mod files;
 
 /// What the fake lexe.bot offers.
@@ -479,6 +480,9 @@ pub enum Scenario {
     /// As [`Scenario::BrowserHandOver`], with the tab's control held by
     /// another device.
     BrowserElsewhere,
+    /// Signed in, where the cloud home's desktop shows a screen recorded
+    /// from a real one, still once drawn.
+    DesktopShown,
     /// Signed in, with no plan, an Alby Hub connected, picked for both the
     /// plan and extra credits, and a Visa ending in 4242 saved after it.
     MethodsNoPlan,
@@ -1190,8 +1194,14 @@ impl Backend for FakeBackend {
                 ctx.platform.sleep(Ctx::LATENCY).await;
                 let _ = answer.send(Ok(()));
             }),
+            Effect::DesktopHost { answer }
+                if ctx.scenario == Scenario::DesktopShown =>
+                Box::pin(async move { ctx.desktop_host(answer).await }),
             Effect::DesktopHost { answer } =>
                 return helpers::no_desktop(answer),
+            Effect::DesktopStream { answer, .. }
+                if ctx.scenario == Scenario::DesktopShown =>
+                Box::pin(async move { ctx.desktop_stream(answer).await }),
             Effect::DesktopStream { answer, .. } =>
                 return helpers::no_desktop(answer),
         };
@@ -2147,6 +2157,7 @@ impl Ctx {
             | Scenario::SecretsFull
             | Scenario::BrowserHandOver
             | Scenario::BrowserElsewhere
+            | Scenario::DesktopShown
             | Scenario::MethodsNoPlan
             | Scenario::Methods
             | Scenario::PlanExtraInUse
@@ -2313,6 +2324,7 @@ impl Ctx {
             | Scenario::SecretsFull
             | Scenario::BrowserHandOver
             | Scenario::BrowserElsewhere
+            | Scenario::DesktopShown
             | Scenario::MethodsNoPlan
             | Scenario::Methods
             | Scenario::PlanExtraInUse
@@ -8477,6 +8489,7 @@ mod test {
     };
 
     mod browser;
+    mod desktop;
     mod files;
     mod methods;
     mod render_cost;
@@ -10381,6 +10394,7 @@ mod test {
             ("secrets_full", Scenario::SecretsFull),
             ("browser_hand_over", Scenario::BrowserHandOver),
             ("browser_elsewhere", Scenario::BrowserElsewhere),
+            ("desktop_shown", Scenario::DesktopShown),
             ("methods_no_plan", Scenario::MethodsNoPlan),
             ("methods", Scenario::Methods),
             ("plan_extra_in_use", Scenario::PlanExtraInUse),

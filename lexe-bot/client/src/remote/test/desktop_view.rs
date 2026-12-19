@@ -41,15 +41,15 @@ pub(super) struct FakeScreen {
     /// When each session was asked for, refused or not.
     asked: Vec<tokio::time::Instant>,
     /// Each session agreed, in order.
-    agreed: Vec<Agreed>,
+    pub(super) agreed: Vec<Agreed>,
     /// Each stream opened, in order, until the test drops it.
-    streams: Vec<Option<HostStream>>,
+    pub(super) streams: Vec<Option<HostStream>>,
     /// What the client sent on each stream, opened.
-    sent: Vec<Vec<u8>>,
+    pub(super) sent: Vec<Vec<u8>>,
     /// The streams the client closed.
     ended: Vec<usize>,
     /// When each report of input came.
-    reports: Vec<tokio::time::Instant>,
+    pub(super) reports: Vec<tokio::time::Instant>,
 }
 
 /// How the fake host signs a session.
@@ -64,7 +64,7 @@ enum Signing {
     Forged,
 }
 
-struct Agreed {
+pub(super) struct Agreed {
     id: SessionId,
     request: SessionRequest,
     /// Taken as the session opens: it opens once.
@@ -72,14 +72,14 @@ struct Agreed {
 }
 
 /// The host's half of an open stream.
-struct HostStream {
+pub(super) struct HostStream {
     to_client: mpsc::Sender<SocketMessage>,
     sealer: Sealer,
 }
 
 impl HostStream {
     /// Sends `data`, sealed.
-    fn send(&mut self, data: &[u8]) {
+    pub(super) fn send(&mut self, data: &[u8]) {
         let sealed = SocketMessage::Binary(self.sealer.seal(data));
         self.to_client.try_send(sealed).unwrap();
     }
@@ -216,10 +216,10 @@ async fn read_client(
 }
 
 /// The cloud home, online, and a view of its desktop.
-struct Opened {
+pub(super) struct Opened {
     client: Client,
-    platform: Arc<TestPlatform>,
-    view: DesktopView,
+    pub(super) platform: Arc<TestPlatform>,
+    pub(super) view: DesktopView,
     /// What the home's sessions received.
     received: Arc<Mutex<Vec<ToHome>>>,
     /// What the home's sessions are to send.
@@ -227,7 +227,7 @@ struct Opened {
 }
 
 impl Opened {
-    async fn new() -> Self {
+    pub(super) async fn new() -> Self {
         Self::with(|_| ()).await
     }
 
@@ -330,12 +330,15 @@ impl Opened {
 
     /// The changes of control of the desktop that the home heard: each
     /// one's `take`.
-    fn controls(&self) -> Vec<bool> {
+    pub(super) fn controls(&self) -> Vec<bool> {
         controls(&self.received)
     }
 
     /// What `look` finds of, or does to, the fake host's screen.
-    fn screen<R>(&self, look: impl FnOnce(&mut FakeScreen) -> R) -> R {
+    pub(super) fn screen<R>(
+        &self,
+        look: impl FnOnce(&mut FakeScreen) -> R,
+    ) -> R {
         look(&mut self.platform.servers().screen)
     }
 

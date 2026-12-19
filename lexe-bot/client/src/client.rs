@@ -44,6 +44,7 @@ use serde_json::Map;
 use crate::{
     account::{AccountState, Asking, Changed, Paying, Purchase},
     copies::CopyJob,
+    desktop_screen::DesktopScreen,
     desktop_view::{DesktopAnswer, DesktopHost, DesktopStream, DesktopView},
     files::{Call, FileRangeView, FileWrittenView, TrashEntryView},
     intent::{ConnectHow, Intent, Secret},
@@ -783,6 +784,13 @@ impl Client {
     /// once, saying so.
     pub fn desktop_view(&self, home: &str) -> DesktopView {
         DesktopView::open(self.inner.clone(), home)
+    }
+
+    /// Opens the screen of home `home`'s desktop, drawn here from the view
+    /// that [`desktop_view`](Self::desktop_view) opens.
+    pub fn desktop_screen(&self, home: &str) -> DesktopScreen {
+        let view = self.desktop_view(home);
+        DesktopScreen::new(view, self.inner.platform.clone())
     }
 
     // --- Attachments --- //

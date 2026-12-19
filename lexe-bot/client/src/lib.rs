@@ -35,6 +35,7 @@ pub mod client;
 pub mod config;
 pub mod copies;
 pub mod credit;
+pub mod desktop_screen;
 pub mod desktop_view;
 pub mod files;
 pub mod intent;
@@ -62,8 +63,6 @@ mod live_output;
 mod picture;
 mod preview;
 mod remote;
-// TODO(ai): Remove once the desktop's screen reads it.
-#[allow(dead_code)]
 mod rfb;
 mod search;
 #[cfg(all(test, not(target_arch = "wasm32")))]

@@ -130,6 +130,57 @@ class FfiConverterChatExport {
   }
 }
 
+class DesktopViewNext {
+  final DesktopScreenEvent event;
+  const DesktopViewNext({required this.event});
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is DesktopViewNext && event == other.event;
+  @override
+  get hashCode => event.hashCode;
+}
+
+class FfiConverterDesktopViewNext {
+  static DesktopViewNext lift(RustBuffer buf) {
+    return FfiConverterDesktopViewNext.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<DesktopViewNext> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final event_lifted = FfiConverterDesktopScreenEvent.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final event = event_lifted.value;
+    new_offset += event_lifted.bytesRead;
+    return LiftRetVal(
+      DesktopViewNext(event: event),
+      new_offset - buf.offsetInBytes,
+    );
+  }
+
+  static RustBuffer lower(DesktopViewNext value) {
+    final total_length =
+        FfiConverterDesktopScreenEvent.allocationSize(value.event) + 0;
+    final buf = Uint8List(total_length);
+    write(value, buf);
+    return toRustBuffer(buf);
+  }
+
+  static int write(DesktopViewNext value, Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    new_offset += FfiConverterDesktopScreenEvent.write(
+      value.event,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset - buf.offsetInBytes;
+  }
+
+  static int allocationSize(DesktopViewNext value) {
+    return FfiConverterDesktopScreenEvent.allocationSize(value.event) + 0;
+  }
+}
+
 class FileRange {
   final int offset;
   final int size;
@@ -593,6 +644,7 @@ abstract class AppClientInterface {
   void cancelUpload({required String home, required String upload});
   void close();
   Future<void> deleteTrash({required String home, required String id});
+  AppDesktopView desktopView({required String home});
   void dispatch({required Intent intent});
   Future<Uint8List> download({required String hash});
   Future<void> emptyTrash({required String home});
@@ -826,6 +878,18 @@ class AppClient implements AppClientInterface {
       ffi_lexe_bot_app_rs_rust_future_free_void,
       (_) {},
       callExceptionErrorHandler,
+    );
+  }
+
+  AppDesktopView desktopView({required String home}) {
+    return rustCallWithLifter(
+      (status) => uniffi_lexe_bot_app_rs_fn_method_appclient_desktop_view(
+        uniffiClonePointer(),
+        FfiConverterString.lower(home),
+        status,
+      ),
+      AppDesktopView.lift,
+      null,
     );
   }
 
@@ -1100,6 +1164,114 @@ class AppClient implements AppClientInterface {
       FfiConverterFileWritten.lift,
       callExceptionErrorHandler,
     );
+  }
+}
+
+abstract class AppDesktopViewInterface {
+  void close();
+  void input({required List<LiveInput> events});
+  Future<DesktopViewNext> next();
+  void setControl({required bool take});
+  void setHidden({required bool hidden});
+}
+
+final _AppDesktopViewFinalizer = Finalizer<Pointer<Void>>((ptr) {
+  rustCall(
+    (status) => uniffi_lexe_bot_app_rs_fn_free_appdesktopview(ptr, status),
+  );
+});
+
+class AppDesktopView implements AppDesktopViewInterface {
+  late final Pointer<Void> _ptr;
+  AppDesktopView._(this._ptr) {
+    _AppDesktopViewFinalizer.attach(this, _ptr, detach: this);
+  }
+  factory AppDesktopView.lift(Pointer<Void> ptr) {
+    return AppDesktopView._(ptr);
+  }
+  static Pointer<Void> lower(AppDesktopView value) {
+    return value.uniffiClonePointer();
+  }
+
+  Pointer<Void> uniffiClonePointer() {
+    return rustCall(
+      (status) => uniffi_lexe_bot_app_rs_fn_clone_appdesktopview(_ptr, status),
+    );
+  }
+
+  static int allocationSize(AppDesktopView value) {
+    return 8;
+  }
+
+  static LiftRetVal<AppDesktopView> read(Uint8List buf) {
+    final handle = buf.buffer.asByteData(buf.offsetInBytes).getInt64(0);
+    final pointer = Pointer<Void>.fromAddress(handle);
+    return LiftRetVal(AppDesktopView.lift(pointer), 8);
+  }
+
+  static int write(AppDesktopView value, Uint8List buf) {
+    final handle = lower(value);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt64(0, handle.address);
+    return 8;
+  }
+
+  void dispose() {
+    _AppDesktopViewFinalizer.detach(this);
+    rustCall(
+      (status) => uniffi_lexe_bot_app_rs_fn_free_appdesktopview(_ptr, status),
+    );
+  }
+
+  void close() {
+    return rustCall((status) {
+      uniffi_lexe_bot_app_rs_fn_method_appdesktopview_close(
+        uniffiClonePointer(),
+        status,
+      );
+    }, null);
+  }
+
+  void input({required List<LiveInput> events}) {
+    return rustCall((status) {
+      uniffi_lexe_bot_app_rs_fn_method_appdesktopview_input(
+        uniffiClonePointer(),
+        FfiConverterSequenceLiveInput.lower(events),
+        status,
+      );
+    }, null);
+  }
+
+  Future<DesktopViewNext> next() {
+    return uniffiRustCallAsync(
+      () => uniffi_lexe_bot_app_rs_fn_method_appdesktopview_next(
+        uniffiClonePointer(),
+      ),
+      ffi_lexe_bot_app_rs_rust_future_poll_rust_buffer,
+      ffi_lexe_bot_app_rs_rust_future_complete_rust_buffer,
+      ffi_lexe_bot_app_rs_rust_future_free_rust_buffer,
+      FfiConverterDesktopViewNext.lift,
+      null,
+    );
+  }
+
+  void setControl({required bool take}) {
+    return rustCall((status) {
+      uniffi_lexe_bot_app_rs_fn_method_appdesktopview_set_control(
+        uniffiClonePointer(),
+        FfiConverterBool.lower(take),
+        status,
+      );
+    }, null);
+  }
+
+  void setHidden({required bool hidden}) {
+    return rustCall((status) {
+      uniffi_lexe_bot_app_rs_fn_method_appdesktopview_set_hidden(
+        uniffiClonePointer(),
+        FfiConverterBool.lower(hidden),
+        status,
+      );
+    }, null);
   }
 }
 
@@ -2362,6 +2534,15 @@ external Pointer<Void> uniffi_lexe_bot_app_rs_fn_method_appclient_delete_trash(
 );
 
 @Native<
+  Pointer<Void> Function(Pointer<Void>, RustBuffer, Pointer<RustCallStatus>)
+>(assetId: _uniffiAssetId)
+external Pointer<Void> uniffi_lexe_bot_app_rs_fn_method_appclient_desktop_view(
+  Pointer<Void> ptr,
+  RustBuffer home,
+  Pointer<RustCallStatus> uniffiStatus,
+);
+
+@Native<
   Void Function(
     Pointer<Void>,
     lexe_bot_client.RustBuffer,
@@ -2529,6 +2710,62 @@ external Pointer<Void> uniffi_lexe_bot_app_rs_fn_method_appclient_write_file(
   RustBuffer data,
   int last,
   int replace,
+);
+
+@Native<Pointer<Void> Function(Pointer<Void>, Pointer<RustCallStatus>)>(
+  assetId: _uniffiAssetId,
+)
+external Pointer<Void> uniffi_lexe_bot_app_rs_fn_clone_appdesktopview(
+  Pointer<Void> handle,
+  Pointer<RustCallStatus> uniffiStatus,
+);
+
+@Native<Void Function(Pointer<Void>, Pointer<RustCallStatus>)>(
+  assetId: _uniffiAssetId,
+)
+external void uniffi_lexe_bot_app_rs_fn_free_appdesktopview(
+  Pointer<Void> handle,
+  Pointer<RustCallStatus> uniffiStatus,
+);
+
+@Native<Void Function(Pointer<Void>, Pointer<RustCallStatus>)>(
+  assetId: _uniffiAssetId,
+)
+external void uniffi_lexe_bot_app_rs_fn_method_appdesktopview_close(
+  Pointer<Void> ptr,
+  Pointer<RustCallStatus> uniffiStatus,
+);
+
+@Native<Void Function(Pointer<Void>, RustBuffer, Pointer<RustCallStatus>)>(
+  assetId: _uniffiAssetId,
+)
+external void uniffi_lexe_bot_app_rs_fn_method_appdesktopview_input(
+  Pointer<Void> ptr,
+  RustBuffer events,
+  Pointer<RustCallStatus> uniffiStatus,
+);
+
+@Native<Pointer<Void> Function(Pointer<Void>)>(assetId: _uniffiAssetId)
+external Pointer<Void> uniffi_lexe_bot_app_rs_fn_method_appdesktopview_next(
+  Pointer<Void> ptr,
+);
+
+@Native<Void Function(Pointer<Void>, Int8, Pointer<RustCallStatus>)>(
+  assetId: _uniffiAssetId,
+)
+external void uniffi_lexe_bot_app_rs_fn_method_appdesktopview_set_control(
+  Pointer<Void> ptr,
+  int take,
+  Pointer<RustCallStatus> uniffiStatus,
+);
+
+@Native<Void Function(Pointer<Void>, Int8, Pointer<RustCallStatus>)>(
+  assetId: _uniffiAssetId,
+)
+external void uniffi_lexe_bot_app_rs_fn_method_appdesktopview_set_hidden(
+  Pointer<Void> ptr,
+  int hidden,
+  Pointer<RustCallStatus> uniffiStatus,
 );
 
 @Native<Pointer<Void> Function(Pointer<Void>, Pointer<RustCallStatus>)>(
@@ -3054,6 +3291,9 @@ external int uniffi_lexe_bot_app_rs_checksum_method_appclient_close();
 external int uniffi_lexe_bot_app_rs_checksum_method_appclient_delete_trash();
 
 @Native<Uint16 Function()>(assetId: _uniffiAssetId)
+external int uniffi_lexe_bot_app_rs_checksum_method_appclient_desktop_view();
+
+@Native<Uint16 Function()>(assetId: _uniffiAssetId)
 external int uniffi_lexe_bot_app_rs_checksum_method_appclient_dispatch();
 
 @Native<Uint16 Function()>(assetId: _uniffiAssetId)
@@ -3103,6 +3343,22 @@ external int uniffi_lexe_bot_app_rs_checksum_method_appclient_trash_file();
 
 @Native<Uint16 Function()>(assetId: _uniffiAssetId)
 external int uniffi_lexe_bot_app_rs_checksum_method_appclient_write_file();
+
+@Native<Uint16 Function()>(assetId: _uniffiAssetId)
+external int uniffi_lexe_bot_app_rs_checksum_method_appdesktopview_close();
+
+@Native<Uint16 Function()>(assetId: _uniffiAssetId)
+external int uniffi_lexe_bot_app_rs_checksum_method_appdesktopview_input();
+
+@Native<Uint16 Function()>(assetId: _uniffiAssetId)
+external int uniffi_lexe_bot_app_rs_checksum_method_appdesktopview_next();
+
+@Native<Uint16 Function()>(assetId: _uniffiAssetId)
+external int
+uniffi_lexe_bot_app_rs_checksum_method_appdesktopview_set_control();
+
+@Native<Uint16 Function()>(assetId: _uniffiAssetId)
+external int uniffi_lexe_bot_app_rs_checksum_method_appdesktopview_set_hidden();
 
 @Native<Uint16 Function()>(assetId: _uniffiAssetId)
 external int uniffi_lexe_bot_app_rs_checksum_method_appliveview_close();
@@ -3198,6 +3454,10 @@ void _checkApiChecksums() {
       10718) {
     throw UniffiInternalError.panicked("UniFFI API checksum mismatch");
   }
+  if (uniffi_lexe_bot_app_rs_checksum_method_appclient_desktop_view() !=
+      34752) {
+    throw UniffiInternalError.panicked("UniFFI API checksum mismatch");
+  }
   if (uniffi_lexe_bot_app_rs_checksum_method_appclient_dispatch() != 4835) {
     throw UniffiInternalError.panicked("UniFFI API checksum mismatch");
   }
@@ -3253,6 +3513,23 @@ void _checkApiChecksums() {
     throw UniffiInternalError.panicked("UniFFI API checksum mismatch");
   }
   if (uniffi_lexe_bot_app_rs_checksum_method_appclient_write_file() != 10872) {
+    throw UniffiInternalError.panicked("UniFFI API checksum mismatch");
+  }
+  if (uniffi_lexe_bot_app_rs_checksum_method_appdesktopview_close() != 15920) {
+    throw UniffiInternalError.panicked("UniFFI API checksum mismatch");
+  }
+  if (uniffi_lexe_bot_app_rs_checksum_method_appdesktopview_input() != 57571) {
+    throw UniffiInternalError.panicked("UniFFI API checksum mismatch");
+  }
+  if (uniffi_lexe_bot_app_rs_checksum_method_appdesktopview_next() != 44576) {
+    throw UniffiInternalError.panicked("UniFFI API checksum mismatch");
+  }
+  if (uniffi_lexe_bot_app_rs_checksum_method_appdesktopview_set_control() !=
+      44719) {
+    throw UniffiInternalError.panicked("UniFFI API checksum mismatch");
+  }
+  if (uniffi_lexe_bot_app_rs_checksum_method_appdesktopview_set_hidden() !=
+      39204) {
     throw UniffiInternalError.panicked("UniFFI API checksum mismatch");
   }
   if (uniffi_lexe_bot_app_rs_checksum_method_appliveview_close() != 27835) {

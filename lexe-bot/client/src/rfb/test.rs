@@ -53,7 +53,7 @@ static RECORDINGS: LazyLock<Vec<(Vec<u8>, Vec<usize>)>> = LazyLock::new(|| {
         .into_iter()
         .map(|(name, _)| {
             let stream = read_fixture(name);
-            let turns = turns(&stream);
+            let turns = Decoder::turns(&stream);
             (stream, turns)
         })
         .collect()
@@ -63,7 +63,8 @@ static RECORDINGS: LazyLock<Vec<(Vec<u8>, Vec<usize>)>> = LazyLock::new(|| {
 
 /// The decoder answers the greeting with the version, the security type
 /// None and a shared ClientInit; then sets its pixel format and encodings
-/// and asks for the whole screen, which starts black.
+/// and asks for the whole screen. Its black, until the server paints it, is
+/// no frame.
 #[test]
 fn greets_and_asks_for_the_whole_screen() {
     let mut decoder = Decoder::new();
@@ -85,10 +86,6 @@ fn greets_and_asks_for_the_whole_screen() {
     }
     sent.extend([3, 0, 0, 0, 0, 0, 0, 3, 0, 2]);
     assert_eq!(decoder.take_output(), sent);
-
-    let frame = decoder.take_frame().unwrap();
-    assert_eq!((frame.width, frame.height), (3, 2));
-    assert_eq!(frame.pixels, BLACK.repeat(6));
     assert_eq!(decoder.take_frame(), None);
 }
 
@@ -212,19 +209,25 @@ fn paints_a_tight_jpeg() {
     }
 }
 
-/// DesktopSize gives a black screen of the new size, and the next request
-/// asks for all of it.
+/// DesktopSize gives a black screen of the new size, no frame until the
+/// server paints it, and the next request asks for all of it.
 #[test]
 fn resizes_and_asks_for_the_whole_screen_again() {
     let mut decoder = opened(2, 2);
     let resize = header(Rect::at(0, 0, 5, 3), encoding::DESKTOP_SIZE);
     decoder.feed(&update(&[resize])).unwrap();
-    let frame = decoder.take_frame().unwrap();
-    assert_eq!((frame.width, frame.height), (5, 3));
-    assert_eq!(frame.pixels, BLACK.repeat(15));
+    assert_eq!(decoder.take_frame(), None);
 
     decoder.want_frame();
     assert_eq!(decoder.take_output(), [3, 0, 0, 0, 0, 0, 0, 5, 0, 3]);
+    let row = fill(Rect::at(0, 1, 5, 1), [2, 2, 2]);
+    decoder.feed(&update(&[row])).unwrap();
+    let frame = decoder.take_frame().unwrap();
+    assert_eq!((frame.width, frame.height), (5, 3));
+    let mut pixels = BLACK.repeat(5);
+    pixels.extend([2, 2, 2, 255].repeat(5));
+    pixels.extend(BLACK.repeat(5));
+    assert_eq!(frame.pixels, pixels);
 }
 
 /// An update may end early at a LastRect, as Xvnc's do, saying 65535
@@ -474,6 +477,94 @@ fn takes_nothing_after_an_error() {
     assert_eq!(decoder.feed(&fill).unwrap_err(), RfbError::Message(9));
     decoder.want_frame();
     assert!(decoder.take_output().is_empty());
+}
+
+/// The pointer and keys are sent once the screen is known, the pointer at
+/// the nearest point inside it, and not after an error.
+#[test]
+fn sends_input_once_the_screen_is_known() {
+    let mut decoder = Decoder::new();
+    decoder.pointer(1, 1, 1);
+    decoder.key(0xff0d, true);
+    decoder.feed(VERSION).unwrap();
+    decoder.pointer(1, 1, 1);
+    assert_eq!(decoder.take_output(), VERSION);
+
+    let mut decoder = opened(3, 2);
+    decoder.pointer(1, 0, 0b101);
+    decoder.pointer(9, 9, 0);
+    decoder.key(0x0100_20ac, true);
+    decoder.key(0xff0d, false);
+    let mut sent = vec![5, 0b101, 0, 1, 0, 0];
+    sent.extend([5, 0, 0, 2, 0, 1]);
+    sent.extend([4, 1, 0, 0, 1, 0, 0x20, 0xac]);
+    sent.extend([4, 0, 0, 0, 0, 0, 0xff, 0x0d]);
+    assert_eq!(decoder.take_output(), sent);
+
+    decoder.feed(&[9]).unwrap_err();
+    decoder.pointer(1, 1, 1);
+    decoder.key(0xff0d, true);
+    assert!(decoder.take_output().is_empty());
+}
+
+// --- Keysyms --- //
+
+/// A key goes as X's keysym: a character as its own, a named key as X11's
+/// keysymdef.h names it, left or right by its code, and a Mac's Command as
+/// Super. A key without one here goes as nothing.
+#[test]
+fn sends_a_key_as_its_keysym() {
+    let cases = [
+        ("a", "KeyA", Some(0x61)),
+        ("A", "KeyA", Some(0x41)),
+        (" ", "Space", Some(0x20)),
+        ("\u{e9}", "", Some(0xe9)),
+        ("\u{20ac}", "", Some(0x0100_20ac)),
+        ("Enter", "NumpadEnter", Some(0xff0d)),
+        ("Backspace", "Backspace", Some(0xff08)),
+        ("ArrowLeft", "ArrowLeft", Some(0xff51)),
+        ("Escape", "Escape", Some(0xff1b)),
+        ("Delete", "Delete", Some(0xffff)),
+        ("Shift", "ShiftLeft", Some(0xffe1)),
+        ("Shift", "ShiftRight", Some(0xffe2)),
+        ("Control", "ControlRight", Some(0xffe4)),
+        ("Alt", "AltLeft", Some(0xffe9)),
+        ("Meta", "MetaLeft", Some(0xffeb)),
+        ("Meta", "MetaRight", Some(0xffec)),
+        ("AltGraph", "AltRight", Some(0xfe03)),
+        ("F1", "F1", Some(0xffbe)),
+        ("F12", "F12", Some(0xffc9)),
+        ("F24", "F24", Some(0xffd5)),
+        ("F25", "F25", None),
+        ("F0", "", None),
+        ("Dead", "Quote", None),
+        ("Unidentified", "", None),
+    ];
+    for (key, code, keysym) in cases {
+        assert_eq!(keysym::of_key(key, code), keysym, "{key} {code}");
+    }
+}
+
+/// Text goes a keysym a character: Latin-1 as its code point, any other as
+/// its code point plus 0x01000000, a line break as Return, and any other
+/// control character as nothing.
+#[test]
+fn types_text_a_keysym_a_character() {
+    let text = "a\u{a0}\u{e9}\u{20ac}\u{1f600}\n\r\t\u{7}\u{85}";
+    let keysyms = text.chars().map(keysym::of_char).collect::<Vec<_>>();
+    let expected = [
+        Some(0x61),
+        Some(0xa0),
+        Some(0xe9),
+        Some(0x0100_20ac),
+        Some(0x0101_f600),
+        Some(0xff0d),
+        Some(0xff0d),
+        Some(0xff09),
+        None,
+        None,
+    ];
+    assert_eq!(keysyms, expected);
 }
 
 proptest! {
@@ -767,24 +858,6 @@ fn rgb_of(pixels: &[u8]) -> Vec<u8> {
         .chunks_exact(4)
         .flat_map(|p| [p[0], p[1], p[2]])
         .collect()
-}
-
-/// The ends of the server's turns in `stream`: where the decoder, fed it a
-/// byte at a time and always wanting a frame, sends something, such as a
-/// request for the update that follows.
-fn turns(stream: &[u8]) -> Vec<usize> {
-    let mut decoder = Decoder::new();
-    let mut turns = Vec::new();
-    for (at, byte) in stream.iter().enumerate() {
-        decoder.want_frame();
-        if decoder.feed(&[*byte]).is_err() {
-            break;
-        }
-        if !decoder.take_output().is_empty() {
-            turns.push(at + 1);
-        }
-    }
-    turns
 }
 
 /// Feeds `stream` to a decoder turn by turn, wanting a frame before each,

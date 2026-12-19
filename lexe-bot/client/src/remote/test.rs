@@ -152,6 +152,7 @@ mod blobs;
 mod browser;
 mod consent;
 mod copies;
+mod desktop_screen;
 mod desktop_view;
 mod disk;
 mod enclaves;

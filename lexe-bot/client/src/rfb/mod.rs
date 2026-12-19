@@ -55,6 +55,7 @@ macro_rules! need {
     };
 }
 
+pub(crate) mod keysym;
 mod tight;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -207,7 +208,8 @@ struct Screen {
     height: u16,
     /// RGBA8, row by row.
     pixels: Vec<u8>,
-    /// Whether it changed since a frame was last taken.
+    /// Whether it changed since a frame was last taken. A new screen's black
+    /// is no change: the server paints it next.
     changed: bool,
 }
 
@@ -296,6 +298,53 @@ impl Decoder {
             height: self.screen.height,
             pixels: self.screen.pixels.clone(),
         })
+    }
+
+    /// The pointer moves to `x`, `y`, or its buttons change to `buttons`, a
+    /// bit each from the left button's lowest. Sent once the screen is known,
+    /// at the nearest point inside it.
+    pub(crate) fn pointer(&mut self, x: u16, y: u16, buttons: u8) {
+        if !self.open() {
+            return;
+        }
+        let x = x.min(self.screen.width.saturating_sub(1));
+        let y = y.min(self.screen.height.saturating_sub(1));
+        let [x0, x1] = x.to_be_bytes();
+        let [y0, y1] = y.to_be_bytes();
+        // PointerEvent.
+        self.output.extend_from_slice(&[5, buttons, x0, x1, y0, y1]);
+    }
+
+    /// The key whose X keysym is `keysym` goes down or up. Sent once the
+    /// screen is known.
+    pub(crate) fn key(&mut self, keysym: u32, down: bool) {
+        if !self.open() {
+            return;
+        }
+        let [k0, k1, k2, k3] = keysym.to_be_bytes();
+        // KeyEvent.
+        let event = [4, u8::from(down), 0, 0, k0, k1, k2, k3];
+        self.output.extend_from_slice(&event);
+    }
+
+    /// Where a recording of a server's side of a stream turns: the end of
+    /// each run of its bytes that the client answers, as a decoder that
+    /// always wants a frame sends something. Replayed a run at a time, each
+    /// after the client's answer to the last, it plays as it was recorded.
+    #[cfg(any(test, feature = "fake"))]
+    pub(crate) fn turns(stream: &[u8]) -> Vec<usize> {
+        let mut decoder = Self::new();
+        let mut turns = Vec::new();
+        for (at, byte) in stream.iter().enumerate() {
+            decoder.want_frame();
+            if decoder.feed(std::slice::from_ref(byte)).is_err() {
+                break;
+            }
+            if !decoder.take_output().is_empty() {
+                turns.push(at.saturating_add(1));
+            }
+        }
+        turns
     }
 
     /// Takes steps while `input` holds all that each reads: how many bytes
@@ -521,10 +570,9 @@ impl Decoder {
     }
 
     /// Asks for an update, if the owner wants a frame, none is on its way,
-    /// and the server has said the screen's size.
+    /// and the stream is open.
     fn ask(&mut self) {
-        let failed = matches!(self.step, Step::Failed(_));
-        if !self.wanted || self.asked || self.screen.width == 0 || failed {
+        if !self.wanted || self.asked || !self.open() {
             return;
         }
         let incremental = !mem::replace(&mut self.whole, false);
@@ -534,6 +582,13 @@ impl Decoder {
         self.output.extend_from_slice(&request);
         self.wanted = false;
         self.asked = true;
+    }
+
+    /// Whether the client may send more than the handshake: the server has
+    /// said the screen's size, and the stream hasn't failed.
+    fn open(&self) -> bool {
+        let failed = matches!(self.step, Step::Failed(_));
+        self.screen.width != 0 && !failed
     }
 
     fn send_pixel_format(&mut self) {
@@ -588,7 +643,7 @@ impl Screen {
             width,
             height,
             pixels: BLACK.repeat(area),
-            changed: true,
+            changed: false,
         })
     }
 

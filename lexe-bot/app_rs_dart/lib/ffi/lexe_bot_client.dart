@@ -9106,6 +9106,386 @@ class FfiConverterFileCache {
   }
 }
 
+sealed class DesktopScreenEvent {
+  const DesktopScreenEvent();
+  RustBuffer lower();
+  int allocationSize();
+  int write(Uint8List buf);
+}
+
+class FfiConverterDesktopScreenEvent {
+  static DesktopScreenEvent lift(RustBuffer buffer) {
+    return FfiConverterDesktopScreenEvent.read(buffer.asUint8List()).value;
+  }
+
+  static LiftRetVal<DesktopScreenEvent> read(Uint8List buf) {
+    final index = buf.buffer.asByteData(buf.offsetInBytes).getInt32(0);
+    final subview = Uint8List.view(buf.buffer, buf.offsetInBytes + 4);
+    switch (index) {
+      case 1:
+        final lifted = StepDesktopScreenEvent.read(subview);
+        return LiftRetVal<DesktopScreenEvent>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 2:
+        final lifted = FrameDesktopScreenEvent.read(subview);
+        return LiftRetVal<DesktopScreenEvent>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 3:
+        final lifted = ControlLapsedDesktopScreenEvent.read(subview);
+        return LiftRetVal<DesktopScreenEvent>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 4:
+        final lifted = ClosedDesktopScreenEvent.read(subview);
+        return LiftRetVal<DesktopScreenEvent>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      default:
+        throw UniffiInternalError(
+          UniffiInternalError.unexpectedEnumCase,
+          "Unable to determine enum variant",
+        );
+    }
+  }
+
+  static RustBuffer lower(DesktopScreenEvent value) {
+    return value.lower();
+  }
+
+  static int allocationSize(DesktopScreenEvent value) {
+    return value.allocationSize();
+  }
+
+  static int write(DesktopScreenEvent value, Uint8List buf) {
+    return value.write(buf) - buf.offsetInBytes;
+  }
+}
+
+class StepDesktopScreenEvent extends DesktopScreenEvent {
+  final DesktopStep step;
+  const StepDesktopScreenEvent({required this.step});
+  StepDesktopScreenEvent._(DesktopStep this.step);
+  static LiftRetVal<StepDesktopScreenEvent> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final step_int = buf.buffer.asByteData(new_offset).getInt32(0);
+    final step = FfiConverterDesktopStep.lift(
+      toRustBuffer(createUint8ListFromInt(step_int)),
+    );
+    new_offset += 4;
+    return LiftRetVal(StepDesktopScreenEvent._(step), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return 4 + 4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 1);
+    int new_offset = buf.offsetInBytes + 4;
+    final step_buffer = FfiConverterDesktopStep.lower(step);
+    final step_int = step_buffer.asUint8List().buffer.asByteData().getInt32(0);
+    buf.buffer.asByteData(new_offset).setInt32(0, step_int);
+    new_offset += 4;
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is StepDesktopScreenEvent && step == other.step;
+  @override
+  get hashCode => step.hashCode;
+}
+
+class FrameDesktopScreenEvent extends DesktopScreenEvent {
+  final int width;
+  final int height;
+  final Uint8List pixels;
+  const FrameDesktopScreenEvent({
+    required this.width,
+    required this.height,
+    required this.pixels,
+  });
+  FrameDesktopScreenEvent._(
+    int this.width,
+    int this.height,
+    Uint8List this.pixels,
+  );
+  static LiftRetVal<FrameDesktopScreenEvent> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final width_lifted = FfiConverterUInt16.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final width = width_lifted.value;
+    new_offset += width_lifted.bytesRead;
+    final height_lifted = FfiConverterUInt16.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final height = height_lifted.value;
+    new_offset += height_lifted.bytesRead;
+    final pixels_lifted = FfiConverterUint8List.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final pixels = pixels_lifted.value;
+    new_offset += pixels_lifted.bytesRead;
+    return LiftRetVal(
+      FrameDesktopScreenEvent._(width, height, pixels),
+      new_offset,
+    );
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return FfiConverterUInt16.allocationSize(width) +
+        FfiConverterUInt16.allocationSize(height) +
+        FfiConverterUint8List.allocationSize(pixels) +
+        4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 2);
+    int new_offset = buf.offsetInBytes + 4;
+    new_offset += FfiConverterUInt16.write(
+      width,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterUInt16.write(
+      height,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterUint8List.write(
+      pixels,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is FrameDesktopScreenEvent &&
+          width == other.width &&
+          height == other.height &&
+          _uniffiDeepEquals(pixels, other.pixels);
+  @override
+  get hashCode => (width, height, _uniffiDeepHash(pixels)).hashCode;
+}
+
+class ControlLapsedDesktopScreenEvent extends DesktopScreenEvent {
+  const ControlLapsedDesktopScreenEvent();
+  ControlLapsedDesktopScreenEvent._();
+  static LiftRetVal<ControlLapsedDesktopScreenEvent> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    return LiftRetVal(ControlLapsedDesktopScreenEvent._(), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return 4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 3);
+    int new_offset = buf.offsetInBytes + 4;
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) || other is ControlLapsedDesktopScreenEvent;
+  @override
+  get hashCode => 0;
+}
+
+class ClosedDesktopScreenEvent extends DesktopScreenEvent {
+  final DesktopClosed cause;
+  final String why;
+  const ClosedDesktopScreenEvent({required this.cause, required this.why});
+  ClosedDesktopScreenEvent._(DesktopClosed this.cause, String this.why);
+  static LiftRetVal<ClosedDesktopScreenEvent> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final cause_int = buf.buffer.asByteData(new_offset).getInt32(0);
+    final cause = FfiConverterDesktopClosed.lift(
+      toRustBuffer(createUint8ListFromInt(cause_int)),
+    );
+    new_offset += 4;
+    final why_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final why = why_lifted.value;
+    new_offset += why_lifted.bytesRead;
+    return LiftRetVal(ClosedDesktopScreenEvent._(cause, why), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return 4 + FfiConverterString.allocationSize(why) + 4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 4);
+    int new_offset = buf.offsetInBytes + 4;
+    final cause_buffer = FfiConverterDesktopClosed.lower(cause);
+    final cause_int = cause_buffer.asUint8List().buffer.asByteData().getInt32(
+      0,
+    );
+    buf.buffer.asByteData(new_offset).setInt32(0, cause_int);
+    new_offset += 4;
+    new_offset += FfiConverterString.write(
+      why,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is ClosedDesktopScreenEvent &&
+          cause == other.cause &&
+          why == other.why;
+  @override
+  get hashCode => (cause, why).hashCode;
+}
+
+enum DesktopClosed {
+  person,
+  slept,
+  dropped,
+  tampered,
+  untrusted,
+  notCloud,
+  cannotWake,
+  failed,
+}
+
+class FfiConverterDesktopClosed {
+  static LiftRetVal<DesktopClosed> read(Uint8List buf) {
+    final index = buf.buffer.asByteData(buf.offsetInBytes).getInt32(0);
+    switch (index) {
+      case 1:
+        return LiftRetVal(DesktopClosed.person, 4);
+      case 2:
+        return LiftRetVal(DesktopClosed.slept, 4);
+      case 3:
+        return LiftRetVal(DesktopClosed.dropped, 4);
+      case 4:
+        return LiftRetVal(DesktopClosed.tampered, 4);
+      case 5:
+        return LiftRetVal(DesktopClosed.untrusted, 4);
+      case 6:
+        return LiftRetVal(DesktopClosed.notCloud, 4);
+      case 7:
+        return LiftRetVal(DesktopClosed.cannotWake, 4);
+      case 8:
+        return LiftRetVal(DesktopClosed.failed, 4);
+      default:
+        throw UniffiInternalError(
+          UniffiInternalError.unexpectedEnumCase,
+          "Unable to determine enum variant",
+        );
+    }
+  }
+
+  static DesktopClosed lift(RustBuffer buffer) {
+    return FfiConverterDesktopClosed.read(buffer.asUint8List()).value;
+  }
+
+  static RustBuffer lower(DesktopClosed input) {
+    return toRustBuffer(createUint8ListFromInt(input.index + 1));
+  }
+
+  static int allocationSize(DesktopClosed _value) {
+    return 4;
+  }
+
+  static int write(DesktopClosed value, Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, value.index + 1);
+    return 4;
+  }
+}
+
+enum DesktopStep { waking, checking, connecting, open, reconnecting }
+
+class FfiConverterDesktopStep {
+  static LiftRetVal<DesktopStep> read(Uint8List buf) {
+    final index = buf.buffer.asByteData(buf.offsetInBytes).getInt32(0);
+    switch (index) {
+      case 1:
+        return LiftRetVal(DesktopStep.waking, 4);
+      case 2:
+        return LiftRetVal(DesktopStep.checking, 4);
+      case 3:
+        return LiftRetVal(DesktopStep.connecting, 4);
+      case 4:
+        return LiftRetVal(DesktopStep.open, 4);
+      case 5:
+        return LiftRetVal(DesktopStep.reconnecting, 4);
+      default:
+        throw UniffiInternalError(
+          UniffiInternalError.unexpectedEnumCase,
+          "Unable to determine enum variant",
+        );
+    }
+  }
+
+  static DesktopStep lift(RustBuffer buffer) {
+    return FfiConverterDesktopStep.read(buffer.asUint8List()).value;
+  }
+
+  static RustBuffer lower(DesktopStep input) {
+    return toRustBuffer(createUint8ListFromInt(input.index + 1));
+  }
+
+  static int allocationSize(DesktopStep _value) {
+    return 4;
+  }
+
+  static int write(DesktopStep value, Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, value.index + 1);
+    return 4;
+  }
+}
+
 enum FileKind { file, dir, other }
 
 class FfiConverterFileKind {
@@ -35163,6 +35543,29 @@ class FfiConverterString {
     buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, list.length);
     buf.setAll(4, list);
     return list.length + 4;
+  }
+}
+
+class FfiConverterUInt16 {
+  static int lift(int value) => value;
+  static LiftRetVal<int> read(Uint8List buf) {
+    return LiftRetVal(buf.buffer.asByteData(buf.offsetInBytes).getUint16(0), 2);
+  }
+
+  static int lower(int value) {
+    if (value < 0 || value > 65535) {
+      throw ArgumentError("Value out of range for u16: " + value.toString());
+    }
+    return value;
+  }
+
+  static int allocationSize([int value = 0]) {
+    return 2;
+  }
+
+  static int write(int value, Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setUint16(0, lower(value));
+    return 2;
   }
 }
 

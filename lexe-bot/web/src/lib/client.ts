@@ -139,6 +139,7 @@ export const FAKE_SCENARIOS: Record<FakeScenario, string> = {
     "Signed in, with a chat waiting at the agent's hand-over of its browser",
   browser_elsewhere:
     "Signed in, at a hand-over, with another device holding the browser",
+  desktop_shown: "Signed in, with Cloud's desktop showing a recorded screen",
   methods_no_plan: "Signed in, with no plan, an Alby Hub and a Visa",
   methods:
     "Signed in, with the plan renewed by an Alby Hub, extra credits by a " +

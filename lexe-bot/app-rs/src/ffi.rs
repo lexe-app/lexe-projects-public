@@ -30,8 +30,9 @@
 //! - Bytes, such as a file's, cross as a `Uint8List`, copied each way.
 //! - The generator lifts an async function's answer of a client's record with
 //!   the client's buffer type, which doesn't compile. So such an answer is a
-//!   record of this crate's, as [`FileRange`], [`Attached`], [`ChatExport`] and
-//!   [`LiveViewNext`] are, or a list or an option of the client's.
+//!   record of this crate's, as [`FileRange`], [`Attached`], [`ChatExport`],
+//!   [`LiveViewNext`] and [`DesktopViewNext`] are, or a list or an option of
+//!   the client's.
 //! - The generator ignores `#[uniffi::export(default(..))]`, so Dart passes
 //!   every argument, `null` included.
 
@@ -45,6 +46,7 @@ use jiff::{Timestamp, tz::TimeZone};
 use lexe_bot_client::{
     client::{Client, Updates},
     config::Config,
+    desktop_screen::{DesktopScreen, DesktopScreenEvent},
     fake::Scenario,
     files::{self, FileRangeView, FileWrittenView, TrashEntryView},
     intent::Intent,
@@ -141,6 +143,12 @@ pub struct ChatExport {
 #[derive(uniffi::Record)]
 pub struct LiveViewNext {
     pub event: LiveViewEvent,
+}
+
+/// What a desktop view shows next: see [`AppDesktopView::next`].
+#[derive(uniffi::Record)]
+pub struct DesktopViewNext {
+    pub event: DesktopScreenEvent,
 }
 
 /// The clients' core, as the app holds it: send it the user's intents, and
@@ -463,6 +471,14 @@ impl AppClient {
         Ok(Arc::new(AppLiveView(view.map_err(call_failed)?)))
     }
 
+    // --- Desktop view --- //
+
+    /// Opens the view of home `home`'s desktop, its screen drawn here, and
+    /// wakes the desktop if it sleeps. See `Client::desktop_screen`.
+    pub fn desktop_view(&self, home: String) -> Arc<AppDesktopView> {
+        Arc::new(AppDesktopView(self.client.desktop_screen(&home)))
+    }
+
     // --- Export --- //
 
     /// Chat `chat` as a Markdown file with `detail`, made on the runtime
@@ -558,6 +574,46 @@ impl AppLiveView {
     }
 
     /// Closes the view. See `LiveView::close`.
+    pub fn close(&self) {
+        self.0.close();
+    }
+}
+
+/// An open view of a cloud home's desktop, from
+/// [`AppClient::desktop_view`]: the app closes it, or disposes of it, when
+/// the view closes. See `DesktopScreen` in the client.
+#[derive(uniffi::Object)]
+pub struct AppDesktopView(DesktopScreen);
+
+#[uniffi::export]
+impl AppDesktopView {
+    /// What the view shows next: a frame's `pixels` are RGBA8. The app asks
+    /// again as each comes. See `DesktopScreen::next`.
+    pub async fn next(&self) -> DesktopViewNext {
+        let screen = self.0.clone();
+        let event = RUNTIME.spawn(async move { screen.next().await }).await;
+        DesktopViewNext {
+            event: event.expect("The view doesn't panic"),
+        }
+    }
+
+    /// Sends the person's `events`, in order. See `DesktopScreen::input`.
+    pub fn input(&self, events: Vec<LiveInput>) {
+        self.0.input(events);
+    }
+
+    /// Takes control of the desktop, or gives it back, as `take` says. See
+    /// `DesktopScreen::set_control`.
+    pub fn set_control(&self, take: bool) {
+        self.0.set_control(take);
+    }
+
+    /// Says whether the view is hidden. See `DesktopScreen::set_hidden`.
+    pub fn set_hidden(&self, hidden: bool) {
+        self.0.set_hidden(hidden);
+    }
+
+    /// Closes the view. See `DesktopScreen::close`.
     pub fn close(&self) {
         self.0.close();
     }

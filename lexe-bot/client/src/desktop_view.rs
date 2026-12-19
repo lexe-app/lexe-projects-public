@@ -1,7 +1,8 @@
 //! The view of a cloud home's whole desktop, which
 //! [`Client::desktop_view`](crate::client::Client::desktop_view) opens: the
 //! RFB stream of its screen, for a UI to draw with a VNC client, and what
-//! that client sends back.
+//! that client sends back. A UI without one has
+//! [`DesktopScreen`](crate::desktop_screen::DesktopScreen) draw it.
 //!
 //! Opening a view wakes the desktop, as a request of the person's does, and
 //! waits until its home's computer is ready. Each stream then goes as
@@ -174,6 +175,7 @@ pub enum DesktopViewEvent {
 
 /// Where a desktop view is on its way to the screen.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "snake_case")]
 pub enum DesktopStep {
@@ -191,6 +193,7 @@ pub enum DesktopStep {
 
 /// Why a desktop view closed.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "snake_case")]
 pub enum DesktopClosed {
@@ -384,6 +387,12 @@ impl DesktopView {
     /// that it closed. Waits until there is one. A UI calls it again as each
     /// comes, one call at a time.
     pub async fn next(&self) -> DesktopViewEvent {
+        self.next_on().await.0
+    }
+
+    /// What the view shows next, as [`next`](Self::next) gives it, and the
+    /// stream it belongs to, as [`send_on`](Self::send_on) names it.
+    pub(crate) async fn next_on(&self) -> (DesktopViewEvent, u64) {
         let view = &self.0.0;
         loop {
             if !view.unlocked() {
@@ -391,20 +400,21 @@ impl DesktopView {
             }
             let kick = {
                 let mut shared = view.lock();
+                let n = shared.opens;
                 if let Some((cause, why)) = &shared.closed {
                     let (cause, why) = (*cause, why.clone());
-                    return DesktopViewEvent::Closed { cause, why };
+                    return (DesktopViewEvent::Closed { cause, why }, n);
                 }
-                let step = (shared.step, shared.opens);
+                let step = (shared.step, n);
                 if shared.told != Some(step) {
                     shared.told = Some(step);
                     let step = shared.step;
-                    return DesktopViewEvent::Step { step };
+                    return (DesktopViewEvent::Step { step }, n);
                 }
                 if !shared.hidden
                     && let Some(data) = shared.received.take()
                 {
-                    return DesktopViewEvent::Data { data };
+                    return (DesktopViewEvent::Data { data }, n);
                 }
                 shared.kick()
             };
@@ -415,18 +425,13 @@ impl DesktopView {
     /// Sends the host `data`, what the UI's VNC client sends, if the screen
     /// is open; drops it otherwise, as it belongs to a stream that ended.
     pub fn send(&self, data: &[u8]) {
-        let view = &self.0.0;
-        if !view.unlocked() {
-            return view.close_with(locked());
-        }
-        let mut shared = view.lock();
-        let Some(open) = &mut shared.open else {
-            return;
-        };
-        for piece in data.chunks(MAX_SEND) {
-            let sealed = open.sealer.seal(piece);
-            let _ = open.tx.unbounded_send(SocketMessage::Binary(sealed));
-        }
+        self.0.0.send(None, data);
+    }
+
+    /// Sends the host `data`, as [`send`](Self::send) does, if stream `n`
+    /// is the one open.
+    pub(crate) fn send_on(&self, n: u64, data: &[u8]) {
+        self.0.0.send(Some(n), data);
     }
 
     /// The person gave input, such as a move of the pointer or a key, in
@@ -490,6 +495,12 @@ impl DesktopView {
             .0
             .close_with((DesktopClosed::Person, words::CLOSED.into()));
     }
+
+    /// Closes the view as failed, as `why` says: the UI can't show its
+    /// stream.
+    pub(crate) fn fail(&self, why: &str) {
+        self.0.0.close_with((DesktopClosed::Failed, why.to_owned()));
+    }
 }
 
 impl Drop for Handle {
@@ -521,6 +532,24 @@ impl View {
     /// Whether the view opened under the unlock `epoch` names.
     fn opened_in(&self, epoch: u64) -> bool {
         self.opened.is_some_and(|(_, opened)| opened == epoch)
+    }
+
+    /// Sends the host `data` on stream `n`, or on whichever is open if
+    /// `None`; drops it if none such is.
+    fn send(&self, n: Option<u64>, data: &[u8]) {
+        if !self.unlocked() {
+            return self.close_with(locked());
+        }
+        let mut shared = self.lock();
+        let open = shared.open.as_mut();
+        let Some(open) = open.filter(|open| n.is_none_or(|n| n == open.n))
+        else {
+            return;
+        };
+        for piece in data.chunks(MAX_SEND) {
+            let sealed = open.sealer.seal(piece);
+            let _ = open.tx.unbounded_send(SocketMessage::Binary(sealed));
+        }
     }
 
     /// Drives the view of `home`'s desktop until it closes.
