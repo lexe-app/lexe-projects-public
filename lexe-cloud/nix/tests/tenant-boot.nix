@@ -10,23 +10,24 @@
 # before it arrives, that the start leaves the slot's routing in place and
 # what the container serves listening, VNC's port by one rule, again once
 # the container's firewall restarts, that the home keeps the agent's files
-# as uid 1000 on disk in another slot too, that a notification shows on
-# its desktop, that the agent keeps a secret in the Secret Service and
-# finds it at the next boot, that Brave, opened in it, quits cleanly at
-# the stop although it runs outside the desktop's unit, and shows its page
-# again when opened at the next boot, though its lock then names another
-# machine, that the stop needs no SIGKILL, even with the agent's xfconfd,
-# which the desktop's panel calls as it exits, stopped first, and that it
-# kills the agent's programs that ignore SIGTERM: the session's 5 s in, and
-# the user manager's services 2 s after; and prints how long each step
-# took, the CPU the start used, the container's boot as its systemd saw it,
-# and the program and the service each stop waited for longest, or what it
-# killed and what that was doing.
+# as uid 1000 on disk in another slot too and reserves no blocks for root,
+# grown or not, that a notification shows on its desktop, that the agent
+# keeps a secret in the Secret Service and finds it at the next boot, that
+# Brave, opened in it, quits cleanly at the stop although it runs outside
+# the desktop's unit, and shows its page again when opened at the next boot,
+# though its lock then names another machine, that the stop needs no
+# SIGKILL, even with the agent's xfconfd, which the desktop's panel calls as
+# it exits, stopped first, and that it kills the agent's programs that
+# ignore SIGTERM: the session's 5 s in, and the user manager's services 2 s
+# after; and prints how long each step took, the CPU the start used, the
+# container's boot as its systemd saw it, and the program and the service
+# each stop waited for longest, or what it killed and what that was doing.
 { hostModules }:
 { lib, pkgs, ... }:
 let
   cryptsetup = lib.getExe pkgs.cryptsetup;
   mkfs = lib.getExe' pkgs.e2fsprogs "mkfs.ext4";
+  dumpe2fs = lib.getExe' pkgs.e2fsprogs "dumpe2fs";
   secretTool = lib.getExe' pkgs.libsecret "secret-tool";
   xdotool = lib.getExe pkgs.xdotool;
 
@@ -365,7 +366,7 @@ in
                 "home": (
                     "/var/lib/test/home.img",
                     self.home,
-                    ("", "", "-o nosuid,nodev"),
+                    ("", "-m 0", "-o nosuid,nodev"),
                 ),
                 "root": (
                     "/var/lib/lexe-cloud/instances/i.img",
@@ -458,6 +459,12 @@ in
         host.succeed(f"systemctl start lexe-cloud-grow-home@{slot.name}")
         grown = host.succeed(f"cat /run/lexe-cloud-grow-home-{slot.name}").strip()
         print(f"boot {n}: home: {grown}")
+        # The home reserves no blocks for root, as made and once grown.
+        reserved = host.succeed(
+            f"${dumpe2fs} -h /dev/mapper/lexe-cloud-{slot.name}-home 2>/dev/null"
+            " | sed -n 's/^Reserved block count: *//p'"
+        ).strip()
+        assert reserved == "0", (n, reserved)
         home = slot.home
         host.succeed(f"chown 1000:1000 {home}", f"chmod 700 {home}")
         if brave_elsewhere:

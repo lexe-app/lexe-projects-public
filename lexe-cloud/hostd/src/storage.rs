@@ -10,7 +10,8 @@
 //!
 //! Both hold ext4. Their keys reach `cryptsetup` on its stdin, so only
 //! ciphertext is ever written to a disk. A home whose disk grew while
-//! detached has its ext4 grown as it opens, if it can be ([`open_home`]).
+//! detached has its ext4 grown as it opens, if it can be, and one with
+//! blocks reserved for root has them freed ([`open_home`]).
 
 use std::{
     fs::{self, DirBuilder, File, Permissions},
@@ -59,6 +60,10 @@ const INSTANCE_VOLUME_SIZE: u64 = 8 << 30;
 const INSTANCE_LUKS_ARGS: &[&str] = &["--luks2-keyslots-size", "256k"];
 const INSTANCE_MKFS_ARGS: &[&str] = &["-O", "^has_journal"];
 const INSTANCE_MOUNT_ARGS: &[&str] = &["-o", "noinit_itable"];
+/// A home's ext4 reserves no blocks for root, of which mkfs.ext4 reserves 5%
+/// by default. The container's system is on its instance volume, so root
+/// writes nothing to a home, and the agent could never use those blocks.
+const HOME_MKFS_ARGS: &[&str] = &["-m", "0"];
 /// The container's `agent` user (`tenant.nix`), who owns its home.
 const AGENT_UID: u32 = 1000;
 /// `cryptsetup`'s exit status for a key that opens no key slot.
@@ -207,7 +212,8 @@ pub async fn test_key(disk: &Path, key: &DiskKey) -> Result<(), OpenError> {
 
 /// Opens the data disk as the home of the container in `slot`, formatting it
 /// first if it is blank, and mounts it, its ext4 grown to fill the disk. A
-/// home whose ext4 fails to grow opens at its old size, with a warning.
+/// home whose ext4 fails to grow, or to free its blocks reserved for root,
+/// opens as it was, with a warning.
 pub async fn open_home(
     slot: &str,
     disk: &DataDisk,
@@ -216,9 +222,17 @@ pub async fn open_home(
 ) -> Result<(), OpenError> {
     let home = Volume::home(slot);
     match disk {
-        DataDisk::Labelled(disk) => home.mapping.open(disk, key).await?,
+        DataDisk::Labelled(disk) => {
+            home.mapping.open(disk, key).await?;
+            if let Err(e) = free_reserve(&home, id).await {
+                tracing::warn!(
+                    "Failed to free data disk {id}'s blocks reserved for \
+                     root: {e:#}"
+                );
+            }
+        }
         DataDisk::Blank(disk) => {
-            home.mapping.create(disk, key, &[], &[]).await?;
+            home.mapping.create(disk, key, &[], HOME_MKFS_ARGS).await?;
             // Labelled only once it has a filesystem, so a disk whose
             // formatting was cut short is never taken for one with data.
             let mut cmd = Command::new("cryptsetup");
@@ -249,7 +263,9 @@ pub async fn open_home(
 /// mapping, opened since, has the disk's new size already.
 async fn grow_home(home: &Volume, id: &DataDiskId) -> anyhow::Result<()> {
     let device = home.mapping.device();
-    let (blocks, block_size) = ext4_size(&device).await?;
+    let Ext4Header {
+        blocks, block_size, ..
+    } = ext4_header(&device).await?;
     let mapped = File::open(&device)
         .and_then(|mut file| file.seek(SeekFrom::End(0)))
         .context("Failed to read the home's size")?;
@@ -261,24 +277,54 @@ async fn grow_home(home: &Volume, id: &DataDiskId) -> anyhow::Result<()> {
     let mut cmd = Command::new("resize2fs");
     cmd.arg(&device);
     command::run(cmd, None, TIMEOUT).await?;
-    let (grown, _) = ext4_size(&device).await?;
+    let grown = ext4_header(&device).await?.blocks;
     let mib = |blocks: u64| (blocks * block_size) >> 20;
     let (from, to) = (mib(blocks), mib(grown));
     tracing::info!("Grew data disk {id}'s file system from {from} to {to} MiB");
     Ok(())
 }
 
-/// The block count and block size of the ext4 on `device`, as its superblock
-/// has them.
-async fn ext4_size(device: &Path) -> anyhow::Result<(u64, u64)> {
+/// Frees the blocks for root that a home made before [`HOME_MKFS_ARGS`]
+/// reserves, changing only its superblock. `home`, data disk `id`'s, is open
+/// and not mounted.
+async fn free_reserve(home: &Volume, id: &DataDiskId) -> anyhow::Result<()> {
+    let device = home.mapping.device();
+    let Ext4Header {
+        block_size,
+        reserved,
+        ..
+    } = ext4_header(&device).await?;
+    if reserved == 0 {
+        return Ok(());
+    }
+
+    let mut cmd = Command::new("tune2fs");
+    cmd.args(["-m", "0"]).arg(&device);
+    command::run(cmd, None, TIMEOUT).await?;
+    let mib = (reserved * block_size) >> 20;
+    tracing::info!("Freed {mib} MiB of data disk {id} reserved for root");
+    Ok(())
+}
+
+/// What hostd reads of an ext4's superblock.
+#[derive(Debug, Eq, PartialEq)]
+struct Ext4Header {
+    blocks: u64,
+    block_size: u64,
+    /// Blocks only root may use.
+    reserved: u64,
+}
+
+/// The superblock of the ext4 on `device`.
+async fn ext4_header(device: &Path) -> anyhow::Result<Ext4Header> {
     let mut cmd = Command::new("dumpe2fs");
     cmd.arg("-h").arg(device);
     let header = command::run(cmd, None, TIMEOUT).await?;
-    parse_ext4_size(&String::from_utf8_lossy(&header))
+    parse_ext4_header(&String::from_utf8_lossy(&header))
 }
 
 /// Parses `dumpe2fs -h`: `Name: value` lines.
-fn parse_ext4_size(header: &str) -> anyhow::Result<(u64, u64)> {
+fn parse_ext4_header(header: &str) -> anyhow::Result<Ext4Header> {
     let field = |name: &str| {
         let value = header.lines().find_map(|line| {
             line.strip_prefix(name)?
@@ -289,7 +335,11 @@ fn parse_ext4_size(header: &str) -> anyhow::Result<(u64, u64)> {
         });
         value.with_context(|| format!("dumpe2fs gave no {name}"))
     };
-    Ok((field("Block count")?, field("Block size")?))
+    Ok(Ext4Header {
+        blocks: field("Block count")?,
+        block_size: field("Block size")?,
+        reserved: field("Reserved block count")?,
+    })
 }
 
 /// Makes instance volume `id` for container `container_id`, keyed with `key`,
@@ -675,8 +725,13 @@ mod test {
                       Free blocks:              2026123\n\
                       Block size:               4096\n\
                       Fragment size:            4096\n";
-        assert_eq!(parse_ext4_size(header).unwrap(), (2093056, 4096));
-        parse_ext4_size("Block size: 4096\n").unwrap_err();
+        let expected = Ext4Header {
+            blocks: 2093056,
+            block_size: 4096,
+            reserved: 104652,
+        };
+        assert_eq!(parse_ext4_header(header).unwrap(), expected);
+        parse_ext4_header("Block size: 4096\n").unwrap_err();
     }
 
     #[test]
