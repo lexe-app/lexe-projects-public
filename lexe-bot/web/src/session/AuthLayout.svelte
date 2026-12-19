@@ -1,6 +1,7 @@
 <script lang="ts">
 import type { Snippet } from "svelte";
 import ClientBadge from "../ui/ClientBadge.svelte";
+import Ghost from "../ui/Ghost.svelte";
 
 /**
  * A signed-out page: the wordmark over a card, centred, and under it which
@@ -12,7 +13,7 @@ let { children }: { children: Snippet } = $props();
 <main class="auth" id="main">
   <div class="column">
     <p class="brand">
-      <span class="wordmark">lexe.bot</span>
+      <span class="wordmark"><Ghost />lexe.bot</span>
       <span class="tagline">
         An AI agent with its own computer. Only you can see your data.
       </span>

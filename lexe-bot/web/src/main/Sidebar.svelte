@@ -15,6 +15,7 @@ import VerifiedLine from "../settings/VerifiedLine.svelte";
 import { verifiedCheck } from "../settings/verification";
 import AccountNumber from "../ui/AccountNumber.svelte";
 import ClientBadge from "../ui/ClientBadge.svelte";
+import Ghost from "../ui/Ghost.svelte";
 import Icon from "../ui/Icon.svelte";
 import Menu from "../ui/Menu.svelte";
 import Spinner from "../ui/Spinner.svelte";
@@ -89,7 +90,9 @@ function wake(home: HomeView, button: HTMLElement) {
 
 <nav class="sidebar" aria-label="Chats and homes" bind:this={root}>
   <div class="head">
-    <a class="wordmark" href="/" onclick={(e) => follow(e, "/")}>lexe.bot</a>
+    <a class="wordmark" href="/" onclick={(e) => follow(e, "/")}>
+      <Ghost />lexe.bot
+    </a>
     {#if onclose}
       <button
         type="button"

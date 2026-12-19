@@ -299,6 +299,18 @@ pre,
   text-decoration: none;
 }
 
+/* The ghost before the name (ui/Ghost.svelte), in the kit's proportions: the
+   name's l is 30 units tall, the ghost 48.03, centered on the l, with 12.65
+   units between them. This face's l is 0.729 em tall and its ink starts
+   0.010 em before its advance. The negative margins keep the ghost from
+   growing the line, and the alignment adds the bottom one back. */
+.wordmark svg {
+  height: 1.167em;
+  margin-block: -0.25em;
+  margin-inline-end: 0.318em;
+  vertical-align: 0.031em;
+}
+
 /* A message of the user's, as it was typed. */
 .bubble {
   max-width: min(85%, 36rem);

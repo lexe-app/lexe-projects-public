@@ -35,6 +35,7 @@ import Locked from "./session/Locked.svelte";
 import Notice from "./session/Notice.svelte";
 import Scenarios from "./session/Scenarios.svelte";
 import SignedOut from "./session/SignedOut.svelte";
+import Ghost from "./ui/Ghost.svelte";
 import Spinner from "./ui/Spinner.svelte";
 import Toaster from "./ui/Toaster.svelte";
 import JoinWaitlist from "./waitlist/JoinWaitlist.svelte";
@@ -298,7 +299,7 @@ $effect(() => {
   {/key}
 {:else if handedBack}
   <main class="splash" id="main">
-    <span class="wordmark">lexe.bot</span>
+    <span class="wordmark"><Ghost />lexe.bot</span>
     <p>
       Your wallet is connecting in your other lexe.bot tab, so you can close
       this tab.
@@ -312,7 +313,7 @@ $effect(() => {
   <Scenarios name={loadError.scenario} />
 {:else if loadError}
   <main class="splash" id="main">
-    <span class="wordmark">lexe.bot</span>
+    <span class="wordmark"><Ghost />lexe.bot</span>
     <p role="alert">lexe.bot couldn't start in this browser.</p>
     <button type="button" onclick={() => location.reload()}>Try again</button>
   </main>
@@ -353,7 +354,7 @@ $effect(() => {
 {:else if !session || session.kind === "starting"}
   <!-- On the return page, through the hand-back and the load alike. -->
   <main class="splash" id="main" aria-busy="true">
-    <span class="wordmark">lexe.bot</span>
+    <span class="wordmark"><Ghost />lexe.bot</span>
     <p class="muted">
       <Spinner size={14} />
       {walletReturn === null ? "Loading" : "Connecting your wallet"}
