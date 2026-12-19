@@ -74,6 +74,10 @@ export interface Account {
 
 export type Tier = "shared" | "dedicated";
 
+/** What a host takes: desktops of a tier, or homes awake without their
+ * desktops. */
+export type HostTier = Tier | "service_only";
+
 export type DesktopState =
   | "coming_soon"
   | "asleep"
@@ -145,9 +149,19 @@ export interface FleetTenant {
   sent_bytes: number | null;
 }
 
+/** A home awake without its desktop. */
+export interface FleetServiceOnly {
+  id: string;
+  instance_id: string;
+  user_pk: string;
+  state: FleetTenant["state"];
+  /** Once its client has provisioned it. */
+  provisioned: HostdTenantState | null;
+}
+
 export interface FleetHost {
   host_id: string;
-  tier: Tier;
+  tier: HostTier;
   state: "booting" | "ready" | "draining" | "deleting";
   release: string;
   /** What the release predicts, if the control plane knows it. */
@@ -156,6 +170,8 @@ export interface FleetHost {
   attestation: { checked_at: Timestamp; error: string | null } | null;
   capacity: number;
   tenants: FleetTenant[];
+  /** Its homes awake without their desktops, on the service-only tier. */
+  service_only: FleetServiceOnly[];
   load: {
     cpu_percent: number;
     mem_used_mib: number;

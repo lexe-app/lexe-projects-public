@@ -81,11 +81,33 @@ async function loadDisks() {
   }
 }
 
-/** Every tenant, beside its host. */
+/** How the page names each host tier. */
+const TIER_LABELS: Record<api.HostTier, string> = {
+  shared: "Shared",
+  dedicated: "Dedicated",
+  service_only: "Service only",
+};
+
+/**
+ * Every container beside its host: each desktop's, then each home's awake
+ * without its desktop, which the fleet reports no load for.
+ */
 const tenants = $derived(
-  fleet?.hosts.flatMap((host) =>
-    host.tenants.map((tenant) => ({ ...tenant, host_id: host.host_id })),
-  ) ?? [],
+  fleet?.hosts.flatMap((host) => [
+    ...host.tenants.map((tenant) => ({
+      ...tenant,
+      id: tenant.tenant_id,
+      kind: "Desktop",
+      host_id: host.host_id,
+    })),
+    ...host.service_only.map((home) => ({
+      ...home,
+      kind: TIER_LABELS.service_only,
+      load: null,
+      sent_bytes: null,
+      host_id: host.host_id,
+    })),
+  ]) ?? [],
 );
 const awake = $derived(tenants.filter((t) => t.state === "awake").length);
 
@@ -228,7 +250,7 @@ async function reloadUsers() {
                 <span class={["pill", host.state]}>{host.state}</span>
                 {#if host.key_host}<span class="pill">key host</span>{/if}
               </td>
-              <td class="capitalize">{host.tier}</td>
+              <td>{TIER_LABELS[host.tier]}</td>
               <td>{host.release}</td>
               <td class="mono small">
                 {#if host.measurements}
@@ -253,7 +275,9 @@ async function reloadUsers() {
                   >
                 {/if}
               </td>
-              <td>{host.tenants.length} / {host.capacity}</td>
+              <td
+                >{host.tenants.length + host.service_only.length} / {host.capacity}</td
+              >
               {#if host.load}
                 <td>
                   <span
@@ -284,6 +308,7 @@ async function reloadUsers() {
         <thead>
           <tr>
             <th scope="col">Container</th>
+            <th scope="col">Kind</th>
             <th scope="col">User</th>
             <th scope="col">Instance</th>
             <th scope="col">Host</th>
@@ -295,9 +320,10 @@ async function reloadUsers() {
           </tr>
         </thead>
         <tbody>
-          {#each tenants as tenant (tenant.tenant_id)}
+          {#each tenants as tenant (`${tenant.kind} ${tenant.id}`)}
             <tr>
-              <td class="mono">{short(tenant.tenant_id)}</td>
+              <td class="mono">{short(tenant.id)}</td>
+              <td>{tenant.kind}</td>
               <td class="mono">{short(tenant.user_pk)}</td>
               <td class="mono">{short(tenant.instance_id)}</td>
               <td class="mono">{short(tenant.host_id)}</td>
