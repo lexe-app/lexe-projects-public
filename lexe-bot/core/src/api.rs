@@ -1050,6 +1050,21 @@ pub enum PlanState {
     Unknown,
 }
 
+/// Why an account without an active plan gets none of the free tier's
+/// day's credits, though the tier is on.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FreePause {
+    /// It has shown nothing that a farm of accounts can't: no confirmed
+    /// address, invite or plan, ever.
+    Door,
+    /// No device of its person has signed in for 30 days.
+    SignIn,
+    /// A reason this version doesn't know.
+    #[serde(other)]
+    Unknown,
+}
+
 /// How a plan or a payment is paid.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
