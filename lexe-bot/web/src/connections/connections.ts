@@ -96,23 +96,43 @@ export function stepTitle({ provider, again }: ConnectStep): string {
   return `Connect a ${providerName(provider)} account`;
 }
 
-/** What a step's box says above its grants. */
-export function grantsPrompt(step: ConnectStep): string {
-  return chooses(step) ? "What can your agent use?" : "What your agent can use";
+/**
+ * What a step's box says above its grants: nothing above a lone grant that
+ * the user can't untick, whose row says it all.
+ */
+export function grantsPrompt(step: ConnectStep): string | null {
+  if (chooses(step)) return "What can your agent use?";
+  return step.grants.length > 1 ? "What your agent can use" : null;
 }
+
+/**
+ * A line of what the step says of every connection, `bold` between `before`
+ * and `after`.
+ */
+export type Disclosed = { before: string; bold: string; after: string };
 
 /**
  * What the step says of every connection. Only a cloud home connects, and
  * its model is Tinfoil's, behind its host's checker.
  */
-export const DISCLOSED = [
-  "The access goes to Cloud, inside a confidential VM. Lexe's servers keep " +
-    "the access only sealed, so they can't use the access.",
-  "To answer you, the agent passes what it reads to the AI model, which " +
-    "runs in a hardware enclave at Tinfoil. Neither Tinfoil nor Lexe can " +
-    "read what the agent passes.",
-  "Nothing you connect is used for ads or to train a model. You can " +
-    "disconnect in Settings at any time.",
+export const DISCLOSED: Disclosed[] = [
+  {
+    before: "",
+    bold: "Only your agent can use this access.",
+    after: " Lexe can't.",
+  },
+  {
+    before:
+      "What the agent reads goes to the AI model, in a hardware enclave at " +
+      "Tinfoil. ",
+    bold: "Neither Tinfoil nor Lexe can read it.",
+    after: "",
+  },
+  {
+    before: "",
+    bold: "Never used for ads or to train a model.",
+    after: " Disconnect any time in Settings.",
+  },
 ];
 
 /**

@@ -78,8 +78,9 @@ function cancel(opener: string) {
   {#if step}
     {@const shown = step}
     {@const grants = asking(shown)}
+    {@const prompt = grantsPrompt(shown)}
     <fieldset class="box">
-      <legend class="row prompt">{grantsPrompt(shown)}</legend>
+      {#if prompt}<legend class="row prompt">{prompt}</legend>{/if}
       {#each shown.grants as grant (grant)}
         {@const offer = OFFERS[grant]}
         {@const label = grantLabel(shown.provider, grant)}
@@ -107,7 +108,11 @@ function cancel(opener: string) {
       {/each}
     </fieldset>
     <div class="fine">
-      {#each DISCLOSED as line (line)}<p>{line}</p>{/each}
+      <ul class="disclosed">
+        {#each DISCLOSED as { before, bold, after } (bold)}
+          <li>{before}<strong>{bold}</strong>{after}</li>
+        {/each}
+      </ul>
       <a href={PRIVACY_POLICY} target="_blank" rel="noreferrer">
         Privacy policy
       </a>
@@ -342,6 +347,19 @@ function cancel(opener: string) {
     margin-top: var(--space-1);
     color: var(--text-muted);
     font-size: var(--fs-xs);
+  }
+
+  .disclosed {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+    margin: 0;
+    padding-left: var(--space-4);
+  }
+
+  .disclosed strong {
+    color: var(--text);
+    font-weight: var(--fw-strong);
   }
 
   .buttons {

@@ -248,13 +248,20 @@ describe("the step before a sign-in", () => {
     expect(grantsPrompt(step())).toBe("What can your agent use?");
   });
 
-  it("says what it can use for one grant, or an account again", () => {
-    for (const fixed of [
+  it("says what it can use for an account again, and nothing over one grant", () => {
+    const again = step({
+      again: "user@example.com",
+      grants: ["mail", "calendar"],
+    });
+    expect(chooses(again)).toBe(false);
+    expect(grantsPrompt(again)).toBe("What your agent can use");
+
+    for (const one of [
       step({ provider: "dropbox", grants: ["files"] }),
-      step({ again: "user@example.com", grants: ["mail", "calendar"] }),
+      step({ again: "user@example.com", grants: ["mail"] }),
     ]) {
-      expect(chooses(fixed)).toBe(false);
-      expect(grantsPrompt(fixed)).toBe("What your agent can use");
+      expect(chooses(one)).toBe(false);
+      expect(grantsPrompt(one)).toBeNull();
     }
   });
 });

@@ -163,14 +163,27 @@ describe("an offer to connect, waiting", () => {
 
 describe("the step before an offer's sign-in", () => {
   it("shows in the buttons' place, and sends nothing", () => {
-    const { target, text, lines, buttons, click, control } = card(cloud(READY));
+    const { target, text, buttons, click, control } = card(cloud(READY));
     click("Continue with Google");
-    // The offer's grant alone, which the user doesn't tick.
+    // The offer's grant alone, which the user doesn't tick, under no
+    // heading.
     expect(text()).toMatch(
-      /^Connect your mail\s*Connect a Google account\s*What your agent can use\s*Mail\s*The agent can read your mail/,
+      /^Connect your mail\s*Connect a Google account\s*Mail\s*The agent can read your mail/,
     );
     expect(target.querySelector("input")).toBeNull();
-    expect(lines()).toEqual(DISCLOSED);
+    // Three lines, the words that matter in each bold.
+    const disclosed = target.querySelectorAll(".disclosed li");
+    expect([...disclosed].map((line) => line.textContent)).toEqual([
+      "Only your agent can use this access. Lexe can't.",
+      "What the agent reads goes to the AI model, in a hardware enclave at " +
+        "Tinfoil. Neither Tinfoil nor Lexe can read it.",
+      "Never used for ads or to train a model. Disconnect any time in " +
+        "Settings.",
+    ]);
+    const bold = [...target.querySelectorAll(".disclosed strong")];
+    expect(bold.map((part) => part.textContent)).toEqual(
+      DISCLOSED.map((line) => line.bold),
+    );
     expect(buttons()).toEqual(["Agree and continue", "Cancel"]);
     const policy = control("Privacy policy");
     expect(policy.getAttribute("href")).toBe("https://lexe.bot/privacy");

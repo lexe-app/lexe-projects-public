@@ -93,8 +93,8 @@ function section(home: HomeView) {
     flushSync();
   };
   /**
-   * The open step's box: its first row, and each grant, ticked or not, or
-   * null where the user has no choice.
+   * The open step's box: its heading, if any, and each grant, ticked or
+   * not, or null where the user has no choice.
    */
   const step = () => {
     const box = target.querySelector("fieldset");
@@ -103,7 +103,8 @@ function section(home: HomeView) {
       words(row.querySelector(".name")!),
       row.querySelector("input")?.checked ?? null,
     ]);
-    const prompt = words(box.querySelector("legend")!);
+    const legend = box.querySelector("legend");
+    const prompt = legend && words(legend);
     return { prompt, grants: Object.fromEntries(grants) };
   };
   /** Clicks the step's tick for `label`. */
@@ -225,7 +226,7 @@ describe("connecting from Settings", () => {
   });
 
   it("opens a provider's step in the list's place, all but its drive ticked", () => {
-    const { heading, lines, buttons, providers, step, open, target } = section(
+    const { heading, buttons, providers, step, open, target } = section(
       cloud(),
     );
     open("Google");
@@ -234,7 +235,10 @@ describe("connecting from Settings", () => {
       prompt: "What can your agent use?",
       grants: { Mail: true, Calendar: true, Drive: false },
     });
-    expect(lines()).toEqual(DISCLOSED);
+    const disclosed = target.querySelectorAll(".disclosed li");
+    expect([...disclosed].map((line) => line.textContent)).toEqual(
+      DISCLOSED.map(({ before, bold, after }) => before + bold + after),
+    );
     expect(buttons()).toEqual(["Agree and continue", "Cancel"]);
     expect(providers()).toEqual([]);
     // Focus goes to the step, which its heading names.
@@ -284,12 +288,9 @@ describe("connecting from Settings", () => {
     tick("OneDrive");
     click("Agree and continue");
 
-    // One grant needs no tick.
+    // One grant needs no tick, nor a heading.
     open("Dropbox");
-    expect(step()).toEqual({
-      prompt: "What your agent can use",
-      grants: { Files: null },
-    });
+    expect(step()).toEqual({ prompt: null, grants: { Files: null } });
     click("Agree and continue");
     expect(sent).toMatchObject([
       { provider: "google", grants: ["calendar", "files"] },
@@ -374,10 +375,7 @@ describe("connecting from Settings", () => {
     const { heading, step, buttons, click, control } = section(cloud([broken]));
     click("Connect again");
     expect(heading()).toBe("Connect user@example.com again");
-    expect(step()).toEqual({
-      prompt: "What your agent can use",
-      grants: { Calendar: null },
-    });
+    expect(step()).toEqual({ prompt: null, grants: { Calendar: null } });
     expect(buttons()).toEqual([
       "Connect again",
       "Disconnect",
