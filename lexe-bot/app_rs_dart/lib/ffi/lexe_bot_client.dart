@@ -1310,7 +1310,7 @@ class EnclaveReportView {
   final String? release;
   final String? releaseLink;
   final int verifiedAt;
-  final String proxy;
+  final String? proxy;
   final List<MeasurementView> measurements;
   const EnclaveReportView({
     required this.host,
@@ -1318,7 +1318,7 @@ class EnclaveReportView {
     this.release,
     this.releaseLink,
     required this.verifiedAt,
-    required this.proxy,
+    this.proxy,
     required this.measurements,
   });
   @override
@@ -1376,7 +1376,7 @@ class FfiConverterEnclaveReportView {
     );
     final verifiedAt = verifiedAt_lifted.value;
     new_offset += verifiedAt_lifted.bytesRead;
-    final proxy_lifted = FfiConverterString.read(
+    final proxy_lifted = FfiConverterOptionalString.read(
       Uint8List.view(buf.buffer, new_offset),
     );
     final proxy = proxy_lifted.value;
@@ -1407,7 +1407,7 @@ class FfiConverterEnclaveReportView {
         FfiConverterOptionalString.allocationSize(value.release) +
         FfiConverterOptionalString.allocationSize(value.releaseLink) +
         FfiConverterUInt64.allocationSize(value.verifiedAt) +
-        FfiConverterString.allocationSize(value.proxy) +
+        FfiConverterOptionalString.allocationSize(value.proxy) +
         FfiConverterSequenceMeasurementView.allocationSize(value.measurements) +
         0;
     final buf = Uint8List(total_length);
@@ -1437,7 +1437,7 @@ class FfiConverterEnclaveReportView {
       value.verifiedAt,
       Uint8List.view(buf.buffer, new_offset),
     );
-    new_offset += FfiConverterString.write(
+    new_offset += FfiConverterOptionalString.write(
       value.proxy,
       Uint8List.view(buf.buffer, new_offset),
     );
@@ -1454,7 +1454,7 @@ class FfiConverterEnclaveReportView {
         FfiConverterOptionalString.allocationSize(value.release) +
         FfiConverterOptionalString.allocationSize(value.releaseLink) +
         FfiConverterUInt64.allocationSize(value.verifiedAt) +
-        FfiConverterString.allocationSize(value.proxy) +
+        FfiConverterOptionalString.allocationSize(value.proxy) +
         FfiConverterSequenceMeasurementView.allocationSize(value.measurements) +
         0;
   }

@@ -240,12 +240,14 @@ ServiceLines _serviceLines(
 
 /// What a checker verified of an enclave, its measurements last.
 List<Fact> _reportFacts(EnclaveReportView report, String Function(int ms) at) {
+  final proxy = report.proxy;
+  final checker = proxy == null ? "" : " ($proxy)";
   final tag = report.release;
   final release = tag == null ? "" : ", release $tag";
   final link = _httpsLink(report.releaseLink);
   return [
     _fact(
-      "Cloud's checker (${report.proxy}) verified Tinfoil's enclave at "
+      "Cloud's checker$checker verified Tinfoil's enclave at "
       "${report.host}, on ${at(report.verifiedAt)}.",
     ),
     (
@@ -255,7 +257,7 @@ List<Fact> _reportFacts(EnclaveReportView report, String Function(int ms) at) {
       link: link == null ? null : (label: "Tinfoil's release", url: link),
     ),
     (
-      text: "Requests are sealed to that enclave's key.",
+      text: "Requests are encrypted to that enclave's key.",
       measurements: report.measurements,
       link: null,
     ),

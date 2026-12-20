@@ -534,14 +534,31 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await h.tap(within<VerificationPage>(find.text("Measurements").first));
     await h.shoot("63-verification");
 
-    // The cloud home's report, from the fake's, with the models'
-    // measurements open, from the section's top.
-    final sealed = find.text("Requests are sealed to that enclave's key.");
-    await t.scrollPageTo<VerificationPage>(sealed);
-    final fact = find.ancestor(of: sealed, matching: find.byType(Column));
-    await h.tap(
-      find.descendant(of: fact.first, matching: find.text("Measurements")),
+    // The cloud home's report, from the fake's, with the models' and web
+    // search's measurements open. A finder sees only what is in view, and
+    // a scroll brings what it finds to the top, so the models' fact is
+    // found from above, and web search's from the section after it.
+    final encrypted = find.text(
+      "Requests are encrypted to that enclave's key.",
     );
+    Future<void> openMeasurements() async {
+      final fact = find.ancestor(of: encrypted, matching: find.byType(Column));
+      await h.tap(
+        find.descendant(of: fact.first, matching: find.text("Measurements")),
+      );
+    }
+
+    await t.scrollPageTo<VerificationPage>(encrypted);
+    await openMeasurements();
+    await t.scrollPageTo<VerificationPage>(
+      find.text("WHAT LEXE'S SERVERS HOLD"),
+    );
+    await t.scrollPageTo<VerificationPage>(
+      find.textContaining("enclave at websearch.tinfoil.sh"),
+      up: true,
+    );
+    await openMeasurements();
+    await h.shoot("63-verification-search");
     await t.scrollPageTo<VerificationPage>(find.text("THE MODELS"), up: true);
     await h.shoot("63-verification-models");
   },

@@ -1162,12 +1162,13 @@ release_link: string | null,
  */
 verified_at: number, 
 /**
- * The checker, by name and version.
+ * The checker, by name and version, if the report names it.
  */
-proxy: string, 
+proxy: string | null, 
 /**
- * The release's digest, both measurements, the enclave's keys and the
- * library that verified them, named as a list shows them.
+ * What the report has of the release's digest, both measurements, the
+ * enclave's platform, its keys and the library that verified them,
+ * named as a list shows them.
  */
 measurements: Array<MeasurementView>, };
 

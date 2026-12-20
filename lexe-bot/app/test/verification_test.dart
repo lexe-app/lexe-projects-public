@@ -107,13 +107,14 @@ EnclaveReportView report({
   String host = "router-0.tinfoil.sh",
   String? release = "v0.0.183",
   String? releaseLink = "https://github.com/$repo/releases/tag/v0.0.183",
+  String? proxy = "tinfoil-proxy 0.2.3",
 }) => EnclaveReportView(
   host: host,
   repo: repo,
   release: release,
   releaseLink: releaseLink,
   verifiedAt: DateTime(2026, 12, 8, 9, 2).millisecondsSinceEpoch,
-  proxy: "tinfoil-proxy 0.2.3",
+  proxy: proxy,
   measurements: const [
     MeasurementView(name: "Release digest", value: "9393"),
     MeasurementView(name: "HPKE key", value: "d0d0"),
@@ -128,7 +129,7 @@ const verified = [
   "Cloud's checker (tinfoil-proxy 0.2.3) verified Tinfoil's enclave at "
       "router-0.tinfoil.sh, on Dec 8, 9:02\u202fAM.",
   "The enclave runs Tinfoil's published code: $repo, release v0.0.183.",
-  "Requests are sealed to that enclave's key.",
+  "Requests are encrypted to that enclave's key.",
 ];
 
 const modelsFailed =
@@ -419,14 +420,15 @@ void main() {
 
   testWidgets("shows web search's report after the models'", (tester) async {
     const host = "websearch.tinfoil.sh";
-    final search = VerifiedEnclaveCheckView(report: report(host: host));
+    final summary = report(host: host, proxy: null);
+    final search = VerifiedEnclaveCheckView(report: summary);
     await open(tester, verification(enclaves: enclaves(search: search)));
     final top = tester.getTopLeft(text("Models")).dy;
     expect(tester.getTopLeft(text("Web search")).dy, greaterThan(top));
     expect(
       text(
-        "Cloud's checker (tinfoil-proxy 0.2.3) verified Tinfoil's enclave at "
-        "$host, on Dec 8, 9:02\u202fAM.",
+        "Cloud's checker verified Tinfoil's enclave at $host, on "
+        "Dec 8, 9:02\u202fAM.",
       ),
       findsOneWidget,
     );

@@ -258,11 +258,12 @@ function reportFacts(
   at: (ms: number) => string,
 ): Fact[] {
   const verified = at(report.verified_at);
+  const checker = report.proxy ? ` (${report.proxy})` : "";
   const release = report.release ? `, release ${report.release}` : "";
   const href = httpsUrl(report.release_link);
   return [
     fact(
-      `Cloud's checker (${report.proxy}) verified Tinfoil's enclave at ` +
+      `Cloud's checker${checker} verified Tinfoil's enclave at ` +
         `${report.host}, on ${verified}.`,
     ),
     {
@@ -272,7 +273,7 @@ function reportFacts(
       link: href ? { label: "Tinfoil's release", href } : null,
     },
     {
-      ...fact("Requests are sealed to that enclave's key."),
+      ...fact("Requests are encrypted to that enclave's key."),
       measurements: report.measurements,
     },
   ];

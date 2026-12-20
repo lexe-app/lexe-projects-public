@@ -54,7 +54,7 @@ const VERIFIED = [
     "router-0.tinfoil.sh, on Dec 8, 9:02 AM.",
   "The enclave runs Tinfoil's published code: " +
     "tinfoilsh/confidential-model-router, release v0.0.183.",
-  "Requests are sealed to that enclave's key.",
+  "Requests are encrypted to that enclave's key.",
 ];
 
 const KEY_HOST_ROLE =
@@ -349,15 +349,15 @@ describe("The models", () => {
     const host = "websearch.tinfoil.sh";
     const search = {
       state: "verified" as const,
-      report: enclaveReport({ host }),
+      report: enclaveReport({ host, proxy: null }),
     };
     const page = reported({ search });
     expect(page.services()).toEqual(["Models", "Web search"]);
     const [models, searched] = page.facts();
     expect(models).toEqual(VERIFIED);
     expect(searched?.[0]).toBe(
-      "Cloud's checker (tinfoil-proxy 0.2.3) verified Tinfoil's enclave at " +
-        `${host}, on Dec 8, 9:02 AM.`,
+      `Cloud's checker verified Tinfoil's enclave at ${host}, on ` +
+        "Dec 8, 9:02 AM.",
     );
   });
 

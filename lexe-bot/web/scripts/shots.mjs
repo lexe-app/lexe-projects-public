@@ -230,10 +230,13 @@ const PAGES = {
       await heading("Cloud").scrollIntoViewIfNeeded();
       await shot("hosts");
       // The cloud home's report, from the fake's: the models' measurements
-      // are the last list.
+      // and web search's are the last two lists.
+      await measurements.nth(-2).click();
       await measurements.last().click();
       await heading("The models").scrollIntoViewIfNeeded();
       await shot("models");
+      await heading("Web search").scrollIntoViewIfNeeded();
+      await shot("search");
       await section.getByText("What this app trusts").click();
       await heading("Check for yourself").scrollIntoViewIfNeeded();
       await shot("yourself");

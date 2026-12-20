@@ -202,10 +202,11 @@ pub struct EnclaveReportView {
     /// When the checker verified the enclave, in unix milliseconds, by the
     /// home's clock.
     pub verified_at: u64,
-    /// The checker, by name and version.
-    pub proxy: String,
-    /// The release's digest, both measurements, the enclave's keys and the
-    /// library that verified them, named as a list shows them.
+    /// The checker, by name and version, if the report names it.
+    pub proxy: Option<String>,
+    /// What the report has of the release's digest, both measurements, the
+    /// enclave's platform, its keys and the library that verified them,
+    /// named as a list shows them.
     pub measurements: Vec<MeasurementView>,
 }
 
@@ -566,6 +567,7 @@ impl EnclaveReportView {
         let code = report.code.iter().flat_map(|m| Self::rows("Code", m));
         let enclave =
             report.enclave.iter().flat_map(|m| Self::rows("Enclave", m));
+        let platform = report.platform.clone().map(|p| row("Platform", p));
         let tls_key = row("TLS key fingerprint", report.tls_key.clone());
         let hpke_key = report.hpke_key.clone().map(|key| row("HPKE key", key));
         let verifier = report
@@ -576,6 +578,7 @@ impl EnclaveReportView {
             .into_iter()
             .chain(code)
             .chain(enclave)
+            .chain(platform)
             .chain([tls_key])
             .chain(hpke_key)
             .chain(verifier)
@@ -588,7 +591,7 @@ impl EnclaveReportView {
             release_link: release
                 .and_then(|tag| Self::release_link(&report.repo, tag)),
             verified_at: report.verified_at,
-            proxy: report.proxy.as_ref().map(program).unwrap_or_default(),
+            proxy: report.proxy.as_ref().map(program),
             measurements,
         }
     }
@@ -638,8 +641,9 @@ impl Verification {
     /// Checks at `at` of a staging build's hosts that passed, with made-up
     /// values: the cloud home's host up to date, the key host's with an
     /// advisory and its role recorded. With them, the cloud home's report
-    /// at `at` that its models' checker verified Tinfoil's router enclave
-    /// ten minutes before, and that its web search's is starting.
+    /// at `at` that ten minutes before, its models' checker verified
+    /// Tinfoil's router enclave, and its web search's checker verified
+    /// Tinfoil's web search enclave and served a summary.
     pub(crate) fn fake(at: u64) -> Self {
         use lexe_bot_core::{deploy::Deployment, version::Software};
         use lexe_cloud_core::measure::AzureCvmMeasurements;
@@ -674,11 +678,10 @@ impl Verification {
             .key_host
             .pass(at, Some(proof(advisories, true)));
         let verified_at = at.saturating_sub(10 * 60 * 1000);
+        let verified = |report| EnclaveCheck::Verified(Box::new(report));
         let enclaves = Enclaves {
-            models: EnclaveCheck::Verified(Box::new(router_report(
-                verified_at,
-            ))),
-            search: Some(EnclaveCheck::Checking),
+            models: verified(router_report(verified_at)),
+            search: Some(verified(search_report(verified_at))),
         };
         verification.enclaves = Some(EnclaveChecks::new(at, enclaves));
         verification
@@ -734,6 +737,33 @@ pub(crate) fn router_report(verified_at: u64) -> EnclaveReport {
             name: "tinfoil-proxy".to_owned(),
             version: "0.2.3".to_owned(),
         }),
+    };
+    EnclaveReport::try_from(report).expect("in bounds")
+}
+
+/// A report of Tinfoil's web search enclave, verified at `verified_at`,
+/// with the values of a summary that tinfoil-proxy 0.3 served.
+#[cfg(any(test, feature = "fake"))]
+pub(crate) fn search_report(verified_at: u64) -> EnclaveReport {
+    use lexe_bot_core::enclave::UncheckedReport;
+
+    let report = UncheckedReport {
+        host: "websearch.tinfoil.sh".to_owned(),
+        repo: "tinfoilsh/confidential-websearch".to_owned(),
+        release: Some("v0.6.6".to_owned()),
+        digest:
+            "992d209f9a80604890807cc9b511d5b0ab33b8b522b5bcbbef90531818c38dcc"
+                .to_owned(),
+        code: None,
+        enclave: None,
+        platform: Some("sev-snp".to_owned()),
+        tls_key:
+            "6bbce14f89f30ada19ea7b2ff9b75c9d11b92431db6bffd5c78ea380c496aba5"
+                .to_owned(),
+        hpke_key: None,
+        verified_at,
+        verifier: None,
+        proxy: None,
     };
     EnclaveReport::try_from(report).expect("in bounds")
 }
@@ -1008,7 +1038,7 @@ mod test {
                     /releases/tag/v0.0.183";
         assert_eq!(report.release_link.as_deref(), Some(link));
         assert_eq!(report.verified_at, 2_000);
-        assert_eq!(report.proxy, "tinfoil-proxy 0.2.3");
+        assert_eq!(report.proxy.as_deref(), Some("tinfoil-proxy 0.2.3"));
         let names = report.measurements.iter().map(|m| m.name.as_str());
         let names = names.collect::<Vec<_>>();
         assert_eq!(
@@ -1036,6 +1066,29 @@ mod test {
             "https://tinfoil.sh/predicate/sev-snp-guest/v2"
         );
         assert_eq!(value("Verifier"), "tinfoil-go 0.15.0");
+    }
+
+    /// A summary's report shows only the rows it has, and names no
+    /// checker.
+    #[test]
+    fn shows_a_summarys_report_by_what_it_has() {
+        let summary = search_report(2_000);
+        let report = EnclaveReportView::of(&summary);
+        assert_eq!(report.host, "websearch.tinfoil.sh");
+        assert_eq!(report.release.as_deref(), Some("v0.6.6"));
+        assert_eq!(report.proxy, None);
+        let rows = report
+            .measurements
+            .iter()
+            .map(|m| (m.name.as_str(), m.value.as_str()));
+        assert_eq!(
+            rows.collect::<Vec<_>>(),
+            [
+                ("Release digest", summary.digest.as_str()),
+                ("Platform", "sev-snp"),
+                ("TLS key fingerprint", summary.tls_key.as_str()),
+            ]
+        );
     }
 
     /// A release links only by plain names: a repository as `owner/name`
