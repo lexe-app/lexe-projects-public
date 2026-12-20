@@ -224,6 +224,7 @@ impl Body {
             | Self::Read { .. }
             | Self::Head { .. }
             | Self::Bot { .. }
+            | Self::BotOrder { .. }
             | Self::Ack { .. }
             | Self::Routine { .. }
             | Self::Prompt(_)

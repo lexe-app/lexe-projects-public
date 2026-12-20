@@ -1774,6 +1774,15 @@ impl Account {
                     state.write(now, Body::Delete { chat }, &self.keys)?;
                 return Ok(vec![Effect::Append(vec![record])]);
             }
+            Intent::OrderBots { bots } => {
+                let bots = bots
+                    .iter()
+                    .filter_map(|bot| state.known_chat(bot).ok())
+                    .collect::<Vec<_>>();
+                let body = Body::BotOrder { bots };
+                let record = state.write(now, body, &self.keys)?;
+                return Ok(vec![Effect::Append(vec![record])]);
+            }
             Intent::Approve { chat, call, allow } => {
                 let (chat, home) = state.known_chat_home(&chat)?;
                 let node = state.node(&call)?;

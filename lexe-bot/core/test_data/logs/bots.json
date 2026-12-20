@@ -1,6 +1,6 @@
 {
   "epoch": 0,
-  "seq": 35,
+  "seq": 42,
   "homes": [
     {
       "home": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
@@ -54,7 +54,7 @@
         "shape": "tall"
       },
       "since": 1800000900000,
-      "pin": 1800001980000
+      "pin": 1800002400000
     },
     {
       "chat": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
@@ -70,11 +70,16 @@
         "color": "blue",
         "shape": "points"
       },
-      "since": 1800001680000
+      "since": 1800001680000,
+      "pin": 1800002160000
     }
   ],
   "deleted_bots": [
     "b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4"
+  ],
+  "bot_order": [
+    "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1",
+    "b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3"
   ],
   "pending": [
     {
@@ -122,7 +127,7 @@
   "writers": [
     {
       "writer": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
-      "next_n": 22
+      "next_n": 26
     },
     {
       "writer": "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2",
@@ -130,7 +135,11 @@
     },
     {
       "writer": "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
-      "next_n": 12
+      "next_n": 13
+    },
+    {
+      "writer": "d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2",
+      "next_n": 2
     }
   ],
   "skips": [],
@@ -150,6 +159,10 @@
     {
       "seq": 25,
       "why": "unknown_chat"
+    },
+    {
+      "seq": 42,
+      "why": "not_device"
     }
   ],
   "dropped": {

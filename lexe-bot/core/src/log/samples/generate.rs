@@ -2749,7 +2749,9 @@ fn bots() -> Log {
          shape no release knows kept as written, and a bot made a chat again. \
          A deleted chat's bot, remembered; and bot records from another \
          writer, or of a chat not created or deleted, rejected. A bot \
-         pinned since the record that pinned it.",
+         pinned since the record that pinned it. Pinned bots in the order \
+         of the latest of the devices' orders, which keeps the bots pinned \
+         as of it, and a home's order rejected.",
         0x10,
     );
     let cloud = log.cloud(cloud_home());
@@ -2902,6 +2904,61 @@ fn bots() -> Log {
         pinned(ghost(GhostColor::Plum, GhostShape::Tall)),
         "A later record of it that keeps the pin changes the ghost alone: \
          the bot is pinned since the first.",
+    );
+
+    let pinned_blue = Body::Bot {
+        chat: c,
+        ghost: blue(),
+        pin: true,
+    };
+    log.write(
+        cloud_home(),
+        pinned_blue,
+        "The home pins the bot it renamed too: pinned bots come in the \
+         order they were pinned.",
+    );
+    let order = |bots: &[ChatId]| Body::BotOrder {
+        bots: bots.to_vec(),
+    };
+    log.write(
+        d2(),
+        order(&[c, b, chat_id(0xbf), a, c]),
+        "A second device orders the pinned bots, the renamed one first. \
+         Readers keep the bots it names that are pinned now, each once: not \
+         a bot that isn't pinned, a chat not created, or a repeat.",
+    );
+    let plum = || ghost(GhostColor::Plum, GhostShape::Tall);
+    let unpinned = Body::Bot {
+        chat: a,
+        ghost: plum(),
+        pin: false,
+    };
+    log.write(
+        cloud_home(),
+        unpinned,
+        "The home unpins the first bot, which leaves the order.",
+    );
+    log.write(
+        d1(),
+        order(&[a, c]),
+        "A device puts it first before the home pins it again: readers keep \
+         only the bot pinned now,",
+    );
+    log.write(
+        cloud_home(),
+        pinned(plum()),
+        "so the bot the home pins again comes after the one the order names.",
+    );
+    log.write(
+        d2(),
+        order(&[a, c]),
+        "Once it is pinned, an order puts it first: the latest wins.",
+    );
+    log.reject(
+        cloud_home(),
+        order(&[c, a]),
+        Rejection::NotDevice,
+        "A home's order is rejected.",
     );
     log
 }

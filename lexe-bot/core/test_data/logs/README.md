@@ -89,7 +89,9 @@ The keys are test keys, for these logs alone.
   of a chat not created or deleted, rejected. A device's `set_bot`,
   routed by its record's chat, one a pending `new_chat` asks for too, and
   answered by an ack after the home's `chat` and `bot` records. A bot
-  pinned since the record that pinned it.
+  pinned since the record that pinned it. Pinned bots in the order of the
+  latest of the devices' `bot_order` records, which keeps the bots pinned
+  as of it, and a home's order rejected.
 
 ## Adding samples
 

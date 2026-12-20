@@ -75,6 +75,10 @@ struct Summary {
     /// as in the samples from before them.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     deleted_bots: Vec<ChatId>,
+    /// The pinned bots in the person's order. Absent while there are none,
+    /// as in the samples from before them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    bot_order: Vec<ChatId>,
     /// The sequence number of the first `read` record, of any chat. Absent
     /// while the log has none, as in the samples from before them.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -362,6 +366,7 @@ impl Sample {
                 .map(|chat| chat.id)
                 .filter(|chat| model.was_bot(chat))
                 .collect(),
+            bot_order: model.bot_order().to_vec(),
             reads_from: model.reads_from(),
             pending,
             routines: routines
@@ -777,7 +782,7 @@ mod test {
     mod kinds {
         use super::*;
 
-        pub(super) const RECORDS: [&str; 19] = [
+        pub(super) const RECORDS: [&str; 20] = [
             "home",
             "settings",
             "request",
@@ -787,6 +792,7 @@ mod test {
             "node",
             "head",
             "bot",
+            "bot_order",
             "ack",
             "routine",
             "prompt",
@@ -834,6 +840,7 @@ mod test {
                 Body::Node(_) => "node",
                 Body::Head { .. } => "head",
                 Body::Bot { .. } => "bot",
+                Body::BotOrder { .. } => "bot_order",
                 Body::Ack { .. } => "ack",
                 Body::Routine { .. } => "routine",
                 Body::Prompt(_) => "prompt",

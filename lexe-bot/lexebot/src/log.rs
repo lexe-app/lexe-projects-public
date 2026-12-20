@@ -1963,6 +1963,7 @@ mod helpers {
             Body::Node(_) => "node",
             Body::Head { .. } => "head",
             Body::Bot { .. } => "bot",
+            Body::BotOrder { .. } => "bot_order",
             Body::Ack { .. } => "ack",
             Body::Routine { .. } => "routine",
             Body::Prompt(_) => "prompt",

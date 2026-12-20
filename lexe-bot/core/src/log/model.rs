@@ -20,9 +20,9 @@
 //! The reducer never panics, and a rejected record poisons nothing but
 //! what depends on it, as the nodes a home writes after a rejected one.
 //!
-//! - Devices write `home`, `settings`, `delete`, `read` and `deposit`; a home
-//!   writing one is rejected. A device may write any `request`, and a home only
-//!   one whose record names itself.
+//! - Devices write `home`, `settings`, `delete`, `read`, `deposit` and
+//!   `bot_order`; a home writing one is rejected. A device may write any
+//!   `request`, and a home only one whose record names itself.
 //! - A chat's `chat`, `node`, `head` and `bot` records are its home's, and a
 //!   routine's, a connection's and a secret's are its home's: another writer's
 //!   are rejected. A home is a writer some `home` record named.
@@ -46,6 +46,11 @@
 //!   ghost a chat again, and the latest wins. The model keeps when the chat
 //!   last became a bot ([`Bot::since`]), when the person pinned it
 //!   ([`Bot::pin`]), and a deleted chat's bot ([`Model::was_bot`]).
+//! - The latest `bot_order` record orders the pinned bots. Of the bots the
+//!   record names, the model keeps each pinned as of the record, once
+//!   ([`Model::bot_order`]). A bot unpinned, made a chat again or deleted
+//!   leaves the order, so that pinned again it comes after the bots the order
+//!   names.
 //! - A `read` names a number below its own. Of each chat, the model keeps the
 //!   largest number its `read`s name ([`Model::seen`]), so one written late
 //!   changes nothing. A `read` of a chat not created, or deleted, keeps
@@ -151,6 +156,8 @@ pub struct Model {
     deleted: BTreeSet<ChatId>,
     /// Each chat that is a bot, or was one when deleted.
     bots: BTreeMap<ChatId, Bot>,
+    /// The pinned bots in the person's order ([`Self::bot_order`]).
+    bot_order: Vec<ChatId>,
     /// Of each chat created and not deleted, the largest `seen` of its
     /// `read` records.
     reads: BTreeMap<ChatId, u64>,
@@ -497,6 +504,7 @@ impl Model {
             chats: BTreeMap::new(),
             deleted: BTreeSet::new(),
             bots: BTreeMap::new(),
+            bot_order: Vec::new(),
             reads: BTreeMap::new(),
             reads_from: None,
             requested_chats: BTreeMap::new(),
@@ -705,6 +713,7 @@ impl Model {
                 self.check_device(writer)?;
                 self.deleted.insert(chat);
                 self.reads.remove(&chat);
+                self.bot_order.retain(|bot| *bot != chat);
                 self.requested_chats.remove(&chat);
                 self.cancel(|pending| pending.chat == Some(chat));
                 None
@@ -772,6 +781,24 @@ impl Model {
                     };
                     self.bots.insert(chat, bot);
                 }
+                // An unpinned bot leaves the person's order.
+                if self.bots.get(&chat).is_none_or(|bot| bot.pin.is_none()) {
+                    self.bot_order.retain(|bot| *bot != chat);
+                }
+                None
+            }
+            Body::BotOrder { bots } => {
+                self.check_device(writer)?;
+                let mut named = BTreeSet::new();
+                let order = bots
+                    .into_iter()
+                    .filter(|chat| {
+                        let bot = self.bot(chat);
+                        bot.is_some_and(|bot| bot.pin.is_some())
+                            && named.insert(*chat)
+                    })
+                    .collect::<Vec<_>>();
+                self.bot_order = order;
                 None
             }
             Body::Ack { re, .. } => {
@@ -1412,6 +1439,14 @@ impl Model {
     /// Whether `chat` is a bot, or was one when deleted.
     pub fn was_bot(&self, chat: &ChatId) -> bool {
         self.bots.contains_key(chat)
+    }
+
+    /// The pinned bots in the person's order, first to last: those the
+    /// latest `bot_order` record names that were pinned as of it and still
+    /// are. A UI shows the other pinned bots after them, the earliest
+    /// pinned first.
+    pub fn bot_order(&self) -> &[ChatId] {
+        &self.bot_order
     }
 
     /// How far the user saw `chat`, on any device: the largest `seen` of
@@ -2220,7 +2255,7 @@ mod test {
             .values()
             .map(|entry| (entry.node.id, entry.seq, &entry.children))
             .collect::<Vec<_>>();
-        let bots = &model.bots;
+        let bots = (&model.bots, &model.bot_order);
         let pending = model.pending.values().collect::<Vec<_>>();
         let writers = model.writers().collect::<Vec<_>>();
         format!(
@@ -3615,6 +3650,7 @@ mod test {
             (home().into(), home_body(nobodys_home(), false), NotDevice),
             (home().into(), settings, NotDevice),
             (home().into(), Body::Delete { chat: c }, NotDevice),
+            (home().into(), Body::BotOrder { bots: vec![c] }, NotDevice),
             // Kinds only homes write, from a device.
             (device(), prompt, NotHome),
             (device(), ack(to_other), NotHome),
@@ -4282,6 +4318,117 @@ mod test {
         assert_eq!(rejection, Rejection::ChatDeleted);
     }
 
+    /// A log whose home made each of `chats` a bot and pinned it, in order.
+    fn pinned_bots(chats: &[ChatId]) -> Log {
+        let mut log = Log::new();
+        for &chat in chats {
+            log.request(new_chat(chat));
+            log.ok(home(), chat_body(chat, "Plants", None));
+            log.ok(home(), pin_body(chat, true));
+        }
+        log
+    }
+
+    /// A `bot` record that makes `chat` a bot, pinned or not.
+    fn pin_body(chat: ChatId, pin: bool) -> Body {
+        let ghost = Some(Ghost::new(GhostColor::Lime, GhostShape::Round));
+        Body::Bot { chat, ghost, pin }
+    }
+
+    fn order_body(bots: &[ChatId]) -> Body {
+        Body::BotOrder {
+            bots: bots.to_vec(),
+        }
+    }
+
+    /// The latest `bot_order` record orders the pinned bots, whichever
+    /// device wrote it, and a home's is rejected.
+    #[test]
+    fn the_latest_order_wins() {
+        let (a, b, c) = (chat(1), chat(2), chat(3));
+        let mut log = pinned_bots(&[a, b, c]);
+        assert!(log.model.bot_order().is_empty());
+
+        log.ok(device(), order_body(&[c, a, b]));
+        assert_eq!(log.model.bot_order(), [c, a, b]);
+        let other_device = WriterId::from_array([0xd1; 16]);
+        log.ok(other_device, order_body(&[b, c]));
+        assert_eq!(log.model.bot_order(), [b, c]);
+        let rejection = log.rejects(home(), order_body(&[a]));
+        assert_eq!(rejection, Rejection::NotDevice);
+    }
+
+    /// Of a `bot_order` record, the model keeps the bots pinned as of it,
+    /// each once: not a bot that isn't pinned, a chat that is no bot, a
+    /// deleted bot or a chat not created.
+    #[test]
+    fn an_order_keeps_only_pinned_bots() {
+        let (a, unpinned, plain, gone) = (chat(1), chat(2), chat(3), chat(4));
+        let mut log = pinned_bots(&[a, unpinned, gone]);
+        log.ok(home(), pin_body(unpinned, false));
+        log.request(new_chat(plain));
+        log.ok(home(), chat_body(plain, "Notes", None));
+        log.ok(device(), Body::Delete { chat: gone });
+
+        log.ok(
+            device(),
+            order_body(&[chat(9), unpinned, a, plain, gone, a]),
+        );
+        assert_eq!(log.model.bot_order(), [a]);
+    }
+
+    /// An order that names a bot whose pin its home writes later, as one
+    /// that a `set_bot` still on its way to the home pins, keeps the bot
+    /// out, as it does a bot pinned later: both come after the bots the
+    /// order names.
+    #[test]
+    fn a_pin_after_the_order_is_not_in_it() {
+        let (a, b, c) = (chat(1), chat(2), chat(3));
+        let mut log = pinned_bots(&[a]);
+        for chat in [b, c] {
+            log.request(new_chat(chat));
+            log.ok(home(), chat_body(chat, "Trips", None));
+            log.ok(home(), pin_body(chat, false));
+        }
+        let pin = Request::SetBot {
+            name: None,
+            ghost: Some(Ghost::new(GhostColor::Lime, GhostShape::Round)),
+            pin: Some(true),
+        };
+        let asked = log.request(request_to(home(), Some(b), pin));
+
+        log.ok(device(), order_body(&[b, a]));
+        log.ok(home(), pin_body(b, true));
+        log.ok(home(), ack(asked));
+        log.ok(home(), pin_body(c, true));
+        assert_eq!(log.model.bot_order(), [a]);
+    }
+
+    /// A bot unpinned, made a chat again or deleted leaves the order, so
+    /// that pinned again it comes after the bots the order names. A record
+    /// that keeps the pin keeps the bot's place.
+    #[test]
+    fn an_unpinned_bot_leaves_the_order() {
+        let (a, b, c, d) = (chat(1), chat(2), chat(3), chat(4));
+        let mut log = pinned_bots(&[a, b, c, d]);
+        log.ok(device(), order_body(&[d, c, b, a]));
+        let pink = Some(Ghost::new(GhostColor::Pink, GhostShape::Waves));
+        let repainted = Body::Bot {
+            chat: d,
+            ghost: pink,
+            pin: true,
+        };
+        log.ok(home(), repainted);
+        assert_eq!(log.model.bot_order(), [d, c, b, a]);
+
+        log.ok(home(), pin_body(a, false));
+        log.ok(home(), pin_body(a, true));
+        log.ok(home(), bot_body(b, None));
+        log.ok(home(), pin_body(b, true));
+        log.ok(device(), Body::Delete { chat: c });
+        assert_eq!(log.model.bot_order(), [d]);
+    }
+
     // --- Property tests --- //
 
     /// The chats an honest device and home work on, apart from those of
@@ -4383,8 +4530,10 @@ mod test {
             Just(None),
             Just(Some(Ghost::new(GhostColor::Lime, GhostShape::Round))),
         ];
-        let bot_bodies = (chats.clone(), ghosts)
-            .prop_map(|(chat, ghost)| bot_body(chat, ghost));
+        let bot_bodies = (chats.clone(), ghosts, any::<bool>())
+            .prop_map(|(chat, ghost, pin)| Body::Bot { chat, ghost, pin });
+        let bot_orders = prop::collection::vec(chats.clone(), 0..4)
+            .prop_map(|bots| Body::BotOrder { bots });
         let memories =
             (homes.clone(), any::<bool>()).prop_map(|(home, cleared)| {
                 memory_body(home, if cleared { "" } else { "<m>" })
@@ -4452,6 +4601,7 @@ mod test {
                 .prop_map(|(chat, seen)| Body::Read { chat, seen }),
             chat_bodies,
             bot_bodies,
+            bot_orders,
             node_bodies,
             (
                 chats,

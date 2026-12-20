@@ -195,6 +195,13 @@ pub enum Body {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         pin: bool,
     },
+    /// From a device: the account's pinned bots in the person's order, first
+    /// to last. The latest wins. Readers keep the bots it names that are
+    /// pinned as of the record, each once. A bot pinned later in the log is
+    /// not in the order, even one the record names whose pin was still on
+    /// its way to its home, and comes after the bots the order names. It
+    /// holds no content, so it is never erased.
+    BotOrder { bots: Vec<ChatId> },
     /// From a home: ends a turn whose request it names, or answers or
     /// refuses any other request.
     Ack { re: RecordRef, outcome: Outcome },
@@ -1649,6 +1656,10 @@ mod test {
                 json!({ "kind": "bot", "chat": "02".repeat(16), "ghost": null }),
             ),
             (
+                Body::BotOrder { bots: vec![chat()] },
+                json!({ "kind": "bot_order", "bots": ["02".repeat(16)] }),
+            ),
+            (
                 Body::Ack {
                     re: re(),
                     outcome: Outcome::Failed {
@@ -2444,6 +2455,28 @@ mod test {
                 ghost
             }
         );
+    }
+
+    /// A reader from before `bot_order` takes the record as a kind it
+    /// doesn't know, which it counts and skips, so that it shows pinned bots
+    /// in the order they were pinned.
+    #[test]
+    fn an_older_reader_skips_bot_order() {
+        /// [`Body`] before `bot_order`, in part.
+        #[derive(Debug, PartialEq, Deserialize)]
+        #[serde(tag = "kind", rename_all = "snake_case")]
+        enum Older {
+            Bot {
+                chat: ChatId,
+                ghost: Option<Ghost>,
+            },
+            #[serde(other)]
+            Unknown,
+        }
+        let order = Body::BotOrder { bots: vec![chat()] };
+        let json = serde_json::to_value(order).unwrap();
+        let read = serde_json::from_value::<Older>(json).unwrap();
+        assert_eq!(read, Older::Unknown);
     }
 
     /// A reader takes a name as a label, and a time zone only if it may be

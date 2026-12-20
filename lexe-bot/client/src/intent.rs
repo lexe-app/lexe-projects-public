@@ -238,6 +238,12 @@ pub enum Intent {
         chat: String,
         model: String,
     },
+    /// Puts the pinned bots in this order, first to last, on every device.
+    /// An id of no pinned bot is ignored, and a pinned bot left out comes
+    /// after those named, the earliest pinned first.
+    OrderBots {
+        bots: Vec<String>,
+    },
     /// Hides the chat for good.
     Delete {
         chat: String,
