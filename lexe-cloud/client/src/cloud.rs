@@ -9,8 +9,8 @@ use anyhow::{Context, anyhow};
 use dcap_qvl::QuoteCollateralV3;
 use lexe_cloud_core::{
     api::{
-        AttestRequest, AuthRequest, AuthResponse, Desktop, SignedPayload,
-        SignedRequest, SiteName,
+        AttestRequest, AuthRequest, AuthResponse, Desktop, InviteRequest,
+        NewInvite, SignedPayload, SignedRequest, SiteName,
     },
     attest::{AttestationDoc, Nonce},
     hostd_api::{ContainerStatus, ErrorCode, ErrorResponse},
@@ -220,6 +220,15 @@ impl CloudClient {
     /// `POST /desktop/wake`.
     pub async fn wake(&self, token: &str) -> Result<Desktop, CloudError> {
         send(self.http.post(self.url("/desktop/wake")).bearer_auth(token)).await
+    }
+
+    /// `POST /admin/invites`, as an admin: a new invite, with its code.
+    pub async fn create_invite(
+        &self,
+        token: &str,
+        request: &InviteRequest,
+    ) -> Result<NewInvite, CloudError> {
+        self.post("/admin/invites", Some(token), request).await
     }
 
     /// The desktop's host's attestation for `nonce`, which the caller

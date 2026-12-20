@@ -34,6 +34,7 @@ use lexe_cloud_client::{
     service::{self, Service},
 };
 use lexe_cloud_core::{
+    api::{InviteRequest, NewInvite},
     hostd_api::{
         ContainerService, ControlToken, ProvisionRequest, ProvisionWait,
     },
@@ -142,6 +143,12 @@ enum Command {
     /// with its reference, as `[e3]`, which a step names as `e3` or `@e3`.
     #[command(subcommand)]
     Browser(BrowserCommand),
+    /// Make an invite as an admin of `--url`, and print its link.
+    ///
+    /// The link signs up one account that the site's sign-up would refuse,
+    /// until it lapses. It is printed alone on stdout, and what it is on
+    /// stderr.
+    Invite(InviteArgs),
 }
 
 #[derive(clap::Args)]
@@ -541,9 +548,9 @@ struct Reference(String);
 #[derive(Clone, Copy)]
 struct TabNumber(u32);
 
-/// Your desktop at lexe.cloud, and what its host must prove.
+/// Your account at lexe.cloud, by its root secret.
 #[derive(Clone, clap::Args)]
-struct DesktopArgs {
+struct AccountArgs {
     #[command(flatten)]
     site: SiteArgs,
     /// A file holding your root secret, hex, as `keygen` writes it: the one
@@ -551,6 +558,13 @@ struct DesktopArgs {
     /// the file's path, not the secret.
     #[arg(long, env = "LEXE_CLOUD_ROOT_SECRET_FILE")]
     root_secret_file: Option<PathBuf>,
+}
+
+/// Your desktop at lexe.cloud, and what its host must prove.
+#[derive(Clone, clap::Args)]
+struct DesktopArgs {
+    #[command(flatten)]
+    account: AccountArgs,
     /// The release log's policy (`policy.json`) that your desktop's host
     /// must prove its release by: built in for prod's URL and staging's,
     /// and needed for any other. The environment variable holds the file's
@@ -561,6 +575,15 @@ struct DesktopArgs {
     /// with a loopback `--url`.
     #[arg(long, conflicts_with = "log_policy")]
     allow_fake_host: bool,
+}
+
+#[derive(clap::Args)]
+struct InviteArgs {
+    #[command(flatten)]
+    account: AccountArgs,
+    /// Whom the invite is for, as `/admin` lists it.
+    #[arg(long)]
+    note: Option<String>,
 }
 
 #[derive(Subcommand)]
@@ -715,6 +738,7 @@ async fn main() -> ExitCode {
         Command::Keys(KeysCommand::Records(args)) => records(args).await,
         Command::Keys(KeysCommand::Handoffs(args)) => handoffs(args).await,
         Command::Browser(command) => browser(command).await,
+        Command::Invite(args) => invite(args).await,
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -915,6 +939,59 @@ fn log_out(args: &SiteArgs) -> anyhow::Result<()> {
         false => println!("There was no root secret at {shown}"),
     }
     Ok(())
+}
+
+/// Makes an invite as the admin `args` name, and prints its link alone on
+/// stdout, and what it is on stderr.
+async fn invite(args: InviteArgs) -> anyhow::Result<()> {
+    let InviteArgs { account, note } = args;
+    let root_secret = account.root_secret()?;
+    let (invite, link) =
+        make_invite(&account.site.url, &root_secret, note).await?;
+    let days = invite.expires_at.saturating_sub(invite.created_at) / 86_400;
+    let what = match &invite.note {
+        Some(note) => format!("An invite for \"{note}\""),
+        None => "An invite".to_owned(),
+    };
+    eprintln!("{what}, which signs up one account within {days} days:");
+    println!("{link}");
+    Ok(())
+}
+
+/// Signs in to lexe.cloud at `url` with `root_secret`, an admin's, and makes
+/// an invite with `note`: the invite, and its link.
+async fn make_invite(
+    url: &str,
+    root_secret: &RootSecret,
+    note: Option<String>,
+) -> anyhow::Result<(NewInvite, String)> {
+    let cloud = CloudClient::new(url)?;
+    let user_key = root_secret.derive_user_key_pair();
+    let token = cloud
+        .sign_in(&user_key)
+        .await
+        .map_err(|e| cloud.sign_in_failed(e))?;
+    let request = InviteRequest { note };
+    let site = cloud.site().as_str();
+    let invite = match cloud.create_invite(&token.token, &request).await {
+        // The admin API answers 404 to all but admins.
+        Err(e) if e.status() == Some(404) => bail!(
+            "{site} made no invite: this root secret's account is no admin \
+             there, or the site makes no invites"
+        ),
+        made => made.with_context(|| format!("{site} made no invite"))?,
+    };
+    let link = invite_link(url, &invite.code)?;
+    Ok((invite, link))
+}
+
+/// The link that signs up with invite `code` at lexe.cloud at `url`, as
+/// `/admin` makes it: `<origin>/app#invite=<code>`.
+fn invite_link(url: &str, code: &str) -> anyhow::Result<String> {
+    let url = Url::parse(url)
+        .with_context(|| format!("lexe.cloud's URL is malformed: {url}"))?;
+    let origin = url.origin().ascii_serialization();
+    Ok(format!("{origin}/app#invite={code}"))
 }
 
 /// What `skill install` found where the skill goes.
@@ -1603,22 +1680,29 @@ async fn answer(
     }
 }
 
+impl AccountArgs {
+    /// The account's root secret: from `--root-secret-file`, else the one
+    /// `login` kept for `--url`.
+    fn root_secret(&self) -> anyhow::Result<RootSecret> {
+        if let Some(path) = &self.root_secret_file {
+            return read_root_secret(path);
+        }
+        let url = &self.site.url;
+        let path = login::default_path(url, env::var_os)?;
+        login::read(&path)?.with_context(|| {
+            let (shown, run) = (path.display(), command("login", url));
+            format!(
+                "There is no root secret at {shown}: run `{run}` to keep \
+                 yours there"
+            )
+        })
+    }
+}
+
 /// Your desktop at lexe.cloud, as `args` name it.
 fn desktop(args: &DesktopArgs) -> anyhow::Result<DesktopClient> {
-    let url = &args.site.url;
-    let root_secret = match &args.root_secret_file {
-        Some(path) => read_root_secret(path)?,
-        None => {
-            let path = login::default_path(url, env::var_os)?;
-            login::read(&path)?.with_context(|| {
-                let (shown, run) = (path.display(), command("login", url));
-                format!(
-                    "There is no root secret at {shown}: run `{run}` to keep \
-                     yours there"
-                )
-            })?
-        }
-    };
+    let url = &args.account.site.url;
+    let root_secret = args.account.root_secret()?;
     // clap takes `--log-policy` or `--allow-fake-host`, if either.
     let trust = match (&args.log_policy, args.allow_fake_host) {
         (Some(path), _) => Trust::Log(read_json(path)?),
@@ -1847,7 +1931,11 @@ mod test {
     };
 
     use anyhow::Context;
-    use axum::{Router, http::StatusCode, routing::post};
+    use axum::{
+        Router,
+        http::{HeaderMap, StatusCode, header::AUTHORIZATION},
+        routing::post,
+    };
     use base64::{Engine, engine::general_purpose::STANDARD};
     use clap::{CommandFactory, Parser};
     use lexe_cloud_client::{
@@ -1855,7 +1943,7 @@ mod test {
         cache::{self, Cache},
     };
     use lexe_cloud_core::{
-        api::{SignedRequest, SiteName, SiteNames},
+        api::{InviteRequest, SignedRequest, SiteName, SiteNames},
         hostd_api::ProvisionWait,
         keys::RootSecret,
         log::LogPolicy,
@@ -1869,8 +1957,9 @@ mod test {
     use super::{
         Args, BrowserCommand, Command, DEFAULT_URL, Installed, KeysCommand,
         MAX_DOWNLOAD, NO_PIN, Reference, SKILL, SKILL_HEAD, STAGING_URL,
-        TabCommand, TabNumber, built_in_policy, keep_signed_in, parse_cert_key,
-        parse_wait, read_at_most, read_json, save_download, save_skill,
+        TabCommand, TabNumber, built_in_policy, invite_link, keep_signed_in,
+        make_invite, parse_cert_key, parse_wait, read_at_most, read_json,
+        save_download, save_skill,
     };
 
     /// Verify the clap command tree (arg ids, defaults, subcommand names).
@@ -2330,6 +2419,14 @@ mod test {
     /// answers `answer` to a request signed for it, and 401 to any other: its
     /// URL, its site's name, and how many sign-ins it was asked for.
     async fn fake_site(answer: Answer) -> (String, String, Arc<AtomicUsize>) {
+        fake_site_with(answer, Router::new()).await
+    }
+
+    /// A fake lexe.cloud, as [`fake_site`], that also serves `routes`.
+    async fn fake_site_with(
+        answer: Answer,
+        routes: Router,
+    ) -> (String, String, Arc<AtomicUsize>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let name = listener.local_addr().unwrap().to_string();
         let sites = SiteNames {
@@ -2353,10 +2450,51 @@ mod test {
             };
             (StatusCode::from_u16(status).unwrap(), body.to_string())
         };
-        let router = Router::new().route("/api/v1/auth", post(auth));
+        let router = routes.route("/api/v1/auth", post(auth));
         let serving = async move { axum::serve(listener, router).await };
         LxTask::spawn_unlogged("fake lexe.cloud", serving).detach();
         (format!("http://{name}"), name, asked)
+    }
+
+    /// The code of a fake lexe.cloud's invites, and when they are made.
+    const CODE: &str = "fake-code";
+    const MADE_AT: u64 = 3_000_000_000;
+
+    /// A fake lexe.cloud, as [`fake_site`] signing in with a token, whose
+    /// `POST /api/v1/admin/invites` answers that token with lexe.cloud's
+    /// error `refusal`, if any, else an invite with the note asked for, and
+    /// any other token with 401: its URL and its site's name.
+    async fn fake_admin_site(
+        refusal: Option<(u16, &'static str)>,
+    ) -> (String, String) {
+        let invites = move |headers: HeaderMap, request: String| async move {
+            let bearer = format!("Bearer {TOKEN}");
+            let ours = headers
+                .get(AUTHORIZATION)
+                .is_some_and(|value| *value == bearer);
+            let request = serde_json::from_str::<InviteRequest>(&request);
+            let (status, body) = match (ours, refusal) {
+                (false, _) =>
+                    (401, json!({ "code": 101, "msg": "Unauthorized" })),
+                (true, Some((status, msg))) =>
+                    (status, json!({ "code": 100, "msg": msg })),
+                (true, None) => (
+                    201,
+                    json!({
+                        "id": "fake-id",
+                        "code": CODE,
+                        "created_at": MADE_AT,
+                        "expires_at": MADE_AT + 7 * 86_400,
+                        "note": request.unwrap().note,
+                    }),
+                ),
+            };
+            (StatusCode::from_u16(status).unwrap(), body.to_string())
+        };
+        let routes =
+            Router::new().route("/api/v1/admin/invites", post(invites));
+        let (url, name, _) = fake_site_with(Answer::Token, routes).await;
+        (url, name)
     }
 
     /// The URL of a loopback port nothing listens on, and its site's name.
@@ -2560,6 +2698,61 @@ mod test {
         assert_eq!(asked.load(Ordering::SeqCst), 0);
         let kept = fs::read_to_string(&files.root_secret).unwrap();
         assert_eq!(kept, format!("{}\n", "02".repeat(32)));
+    }
+
+    /// An admin's invite has the note given, if any, and its link opens the
+    /// site's app with its code.
+    #[tokio::test]
+    async fn an_admin_makes_an_invite_link() {
+        let (url, _) = fake_admin_site(None).await;
+        let note = Some("For a tester".to_owned());
+        let made = make_invite(&url, &root_secret(1), note.clone()).await;
+        let (invite, link) = made.unwrap();
+        assert_eq!(invite.note, note);
+        assert_eq!(link, format!("{url}/app#invite={CODE}"));
+
+        let made = make_invite(&url, &root_secret(1), None).await;
+        assert_eq!(made.unwrap().0.note, None);
+    }
+
+    /// A refused invite says why, in the site's words, or in words that name
+    /// the site for an account it doesn't have or one that isn't an admin's.
+    #[tokio::test]
+    async fn a_refused_invite_says_why() {
+        let refused = |url: String| async move {
+            let made = make_invite(&url, &root_secret(1), None).await;
+            format!("{:#}", made.unwrap_err())
+        };
+
+        let (url, name) = fake_admin_site(Some((404, "Not found"))).await;
+        let no_admin = format!(
+            "{name} made no invite: this root secret's account is no admin \
+             there, or the site makes no invites"
+        );
+        assert_eq!(refused(url).await, no_admin);
+
+        let too_long = Some((400, "The note is too long"));
+        let (url, name) = fake_admin_site(too_long).await;
+        let said = format!("{name} made no invite: 400: The note is too long");
+        assert_eq!(refused(url).await, said);
+
+        let (url, name, _) = fake_site(Answer::Error(404, "Not found")).await;
+        let no_account = format!("{name} has no account for this root secret");
+        assert_eq!(refused(url).await, no_account);
+    }
+
+    /// An invite's link opens the app at the site's origin, as `/admin` makes
+    /// it, however the site's URL is written.
+    #[test]
+    fn invite_links_open_the_sites_app() {
+        for (url, origin) in [
+            ("https://app.lexe.cloud", "https://app.lexe.cloud"),
+            ("HTTPS://App.Lexe.Cloud:443/", "https://app.lexe.cloud"),
+            ("http://localhost:5173", "http://localhost:5173"),
+        ] {
+            let link = invite_link(url, "c").unwrap();
+            assert_eq!(link, format!("{origin}/app#invite=c"), "{url}");
+        }
     }
 
     /// `--wait` takes the API's names.
