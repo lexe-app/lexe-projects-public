@@ -127,6 +127,10 @@ pub async fn sweep(home: &Home) -> Result<bool, AppendError> {
             return Vec::new();
         };
         let routine = routine.clone();
+        // A move's records (`chat`, `bot`, `routine`) go in this one append,
+        // which lands whole or not at all, so no reader sees a bot the move
+        // made without its routine. Split across appends, a move cut short
+        // would need the next sweep to finish it.
         records(model, id, routine, rule, None, &mut rng)
     });
     Ok(!written.await?.is_empty())

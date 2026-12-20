@@ -5,7 +5,7 @@ use std::{collections::HashSet, iter};
 use lexe_bot_agent::test_utils::endpoint::Reply;
 use lexe_bot_core::{
     ghost::{Ghost, GhostColor, GhostShape},
-    ids::RoutineId,
+    ids::{RoutineId, WriterId},
     log::{Body, HomeKind, Outcome, Request, Routine, Schedule},
 };
 use serde_json::json;
@@ -255,6 +255,67 @@ async fn a_new_chat_routine_moves_to_its_last_runs_chat() {
     world.assert_clean().await;
 }
 
+/// A move into a bot of its own (rule C), for a routine that never ran and
+/// for one that ran, is one append of its `chat`, `bot` and `routine`
+/// records, in order, which the model takes. The gate holds any append that
+/// would take two records more, so a move split across appends would land
+/// its first part while the gate holds the rest.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_move_lands_in_one_append() {
+    for runs in [false, true] {
+        let mut world = World::new(HomeKind::Cloud).await;
+        let home = world.home;
+        auto_settings(&mut world);
+        let news = Routine {
+            name: Some("Morning news".to_owned()),
+            ..routine(home, daily_far_off(), "Read me the news")
+        };
+        let (running, _) = world.start(vec![vec![say("Here it is")]]).await;
+        let re = world.request(None, Request::Routine(news.clone()));
+        world.answered(re).await;
+        if runs {
+            let run = Request::RunRoutine { routine: news.id };
+            let re = world.request(None, run);
+            world.answered(re).await;
+            let ran = world
+                .until("the run's chat", |model| {
+                    chat_starting(model, "Read me the news")
+                })
+                .await;
+            ended(&world, ran).await;
+        }
+        running.stop().await;
+
+        let at = world.backend.log().len();
+        world.backend.hold_after(world.backend.appended() + 2);
+        world.backend.set_bots(true);
+        let (running, _) = world.start(Vec::new()).await;
+        world.backend.wait_held().await;
+        assert_eq!(world.backend.log().len(), at);
+        world.backend.release();
+        let bot = world
+            .until("the move", |model| model.routine(&news.id)?.chat)
+            .await;
+        running.stop().await;
+
+        let records = test_utils::records(&world.backend, &world.account);
+        let moved = records[at..]
+            .iter()
+            .map(|record| &record.body)
+            .collect::<Vec<_>>();
+        let whole = match moved.as_slice() {
+            [
+                Body::Chat { chat, .. },
+                Body::Bot { chat: of, .. },
+                Body::Routine { routine, .. },
+            ] => *chat == bot && *of == bot && routine.chat == Some(bot),
+            _ => false,
+        };
+        assert!(whole, "{moved:#?}");
+        world.assert_clean().await;
+    }
+}
+
 /// With bots on, a routine made in no chat gets a bot of its own in the
 /// same append. Once its bot is deleted, the home deletes it (rule B), and
 /// runs it nowhere else.
@@ -282,6 +343,70 @@ async fn a_routine_of_a_deleted_bot_is_deleted() {
         .await;
     running.stop().await;
     assert_eq!(world.model().chats().count(), 0);
+    world.assert_clean().await;
+}
+
+/// A bot deleted while its routine runs ends the run, whether the run's
+/// turn is running or its request waits behind the person's turn: the
+/// home answers neither, writes nothing more in the chat, and deletes the
+/// routine (rule B).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_deleted_mid_run_ends_the_run() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    world.backend.set_bots(true);
+    auto_settings(&mut world);
+    let home = world.home;
+    let busy = || vec![say("Busy"), Step::Wait];
+    let (running, _) = world.start(vec![busy(), busy()]).await;
+    let (prices, running_bot) =
+        bot_of(&mut world, "Prices", "Check the prices").await;
+    let (stock, waiting_bot) =
+        bot_of(&mut world, "Stock", "Check the stock").await;
+
+    let re = world.request(None, Request::RunRoutine { routine: prices.id });
+    world.answered(re).await;
+    let ran = ["user: Check the prices", "assistant: Busy"];
+    world.path_is(running_bot, &ran).await;
+    world.send(waiting_bot, "How is the stock?");
+    let asked = ["user: How is the stock?", "assistant: Busy"];
+    world.path_is(waiting_bot, &asked).await;
+    let re = world.request(None, Request::RunRoutine { routine: stock.id });
+    world.answered(re).await;
+    world
+        .until("the waiting run", |model| {
+            let mut waiting = model
+                .pending(&home)
+                .filter(|pending| pending.chat == Some(waiting_bot));
+            waiting.any(|pending| pending.run.is_some()).then_some(())
+        })
+        .await;
+
+    let deleted_at = world.backend.log().len();
+    for chat in [running_bot, waiting_bot] {
+        world.device.write(&world.backend, Body::Delete { chat });
+    }
+    world
+        .until("the routines' deletes", |model| {
+            let ids = [prices.id, stock.id];
+            let gone = ids.iter().all(|id| model.routine(id).is_none());
+            let idle = model.pending(&home).next().is_none();
+            (gone && idle).then_some(())
+        })
+        .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    running.stop().await;
+    let records = test_utils::records(&world.backend, &world.account);
+    let written = records[deleted_at..]
+        .iter()
+        .filter(|record| record.writer == WriterId::from(home))
+        .map(|record| &record.body)
+        .collect::<Vec<_>>();
+    let deleted = |body: &&Body| match body {
+        Body::Routine { routine, .. } => routine.deleted,
+        _ => false,
+    };
+    let two_deletes = written.len() == 2 && written.iter().all(deleted);
+    assert!(two_deletes, "{written:#?}");
     world.assert_clean().await;
 }
 
