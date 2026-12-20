@@ -63,7 +63,7 @@
 //! - `POST /v1/home/start`, agent or home: [`HomeStartRequest`] →
 //!   [`HomeStartResponse`].
 //! - `PUT /v1/home/alarm`, agent or home: [`AlarmRequest`] → [`Empty`].
-//! - `PUT /v1/home/busy`, agent or home: a [`HomeStartRequest`] → [`Empty`].
+//! - `PUT /v1/home/busy`, agent or home: [`BusyRequest`] → [`Empty`].
 //! - `POST /v1/home/usage`, agent or home: [`UsageReport`] → [`Empty`].
 //! - `POST /v1/home/timings`, agent alone: [`StartTimings`] → [`Empty`].
 //! - `POST /v1/home/slow`, agent alone: [`SlowRequest`] → [`Empty`].
@@ -2083,6 +2083,17 @@ pub enum AlarmOutcome {
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct HomeStartRequest {
     pub home: HomeId,
+}
+
+/// `PUT /v1/home/busy`: a cloud home's `lexebot` says it is in use.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct BusyRequest {
+    pub home: HomeId,
+    /// Whether a turn runs or a connect flow is open, beside a person's
+    /// recent act, which alone keeps a home in use too.
+    // compat: Absent from `lexebot`s before homes woke without computers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub working: Option<bool>,
 }
 
 /// What a starting `lexebot` needs from the server.
@@ -4879,6 +4890,24 @@ mod test {
 
         let query = serde_json::from_value::<WakeQuery>(json!({})).unwrap();
         assert!(!query.without_computer);
+    }
+
+    /// A busy report says whether a turn runs, which an older `lexebot`'s
+    /// leaves out.
+    #[test]
+    fn busy_requests_json_snapshots() {
+        let home = HomeId::from_array([1; 16]);
+        let working = BusyRequest {
+            home,
+            working: Some(false),
+        };
+        let json = json!({ "home": "01".repeat(16), "working": false });
+        assert_round_trips(&working, json);
+        let older = BusyRequest {
+            home,
+            working: None,
+        };
+        assert_round_trips(&older, json!({ "home": "01".repeat(16) }));
     }
 
     /// A client from before list prices reads models that carry them, and a

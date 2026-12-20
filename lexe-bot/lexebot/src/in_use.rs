@@ -97,10 +97,16 @@ impl InUse {
         *self.reported_at.lock().unwrap() = Some(now);
     }
 
+    /// Whether a turn runs or a connect flow is open now, which keeps the
+    /// home in use beside a person's recent act.
+    pub fn working(&self) -> bool {
+        self.busy.load(Ordering::Relaxed) > 0
+    }
+
     /// Whether the home is in use at `now`.
     pub fn at(&self, now: Instant) -> bool {
         let person_at = *self.person_at.lock().unwrap();
-        self.busy.load(Ordering::Relaxed) > 0
+        self.working()
             || person_at.is_some_and(|at| {
                 now.saturating_duration_since(at) < Self::PERSON_WINDOW
             })
@@ -128,10 +134,12 @@ mod test {
         let turn = in_use.turn();
         let flow = in_use.flow();
         assert!(in_use.at(t + Duration::from_secs(86_400)));
+        assert!(in_use.working());
         drop(turn);
         assert!(in_use.at(t));
         drop(flow);
         assert!(!in_use.at(t));
+        assert!(!in_use.working());
     }
 
     #[test]
@@ -145,6 +153,7 @@ mod test {
         in_use.person_acted(t);
         assert!(in_use.at(ms(60_000 + 119_999)));
         assert!(!in_use.at(ms(60_000 + 120_001)));
+        assert!(!in_use.working());
 
         // A running turn counts past it.
         let _turn = in_use.turn();

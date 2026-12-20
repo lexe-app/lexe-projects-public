@@ -19,7 +19,7 @@ use lexe_bot_core::{
     api::{
         Account, AlarmRequest, AppendRequest, AppendResponse, AttachQuery,
         AttachRead, AttachWrite, AuthRequest, AuthResponse, BotErrorKind,
-        ConnectReturn, Empty, ErrorCode, ErrorData, ErrorResponse,
+        BusyRequest, ConnectReturn, Empty, ErrorCode, ErrorData, ErrorResponse,
         FlowResponse, HomeConnectQuery, HomeConnectRequest,
         HomeConnectResponse, HomeQuery, HomeStartRequest, HomeStartResponse,
         HomeStatus, LiveStart, LoginCodeRequest, LoginFinishRequest,
@@ -704,9 +704,17 @@ impl Backend {
         Ok(())
     }
 
-    /// Says the home is busy, so that its desktop doesn't sleep idle.
-    pub async fn report_busy(&self, home: HomeId) -> Result<(), BackendError> {
-        let body = HomeStartRequest { home };
+    /// Says the home is busy, so that its desktop doesn't sleep idle, and
+    /// whether it is `working` ([`BusyRequest::working`]).
+    pub async fn report_busy(
+        &self,
+        home: HomeId,
+        working: bool,
+    ) -> Result<(), BackendError> {
+        let body = BusyRequest {
+            home,
+            working: Some(working),
+        };
         let _: serde_json::Value = self
             .call(Method::PUT, "/v1/home/busy", &body, Self::MAX_BODY)
             .await?;

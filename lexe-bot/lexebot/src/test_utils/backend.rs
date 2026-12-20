@@ -42,16 +42,16 @@ use axum::{
 use lexe_bot_core::{
     api::{
         Account, AlarmRequest, AppendRequest, AppendResponse, AttachQuery,
-        AttachRead, AttachWrite, AuthResponse, BotErrorKind, ConnectClients,
-        ConnectReturn, Empty, ErrorData, ErrorResponse, FlowResponse,
-        HomeConnectQuery, HomeConnectRequest, HomeConnectResponse, HomeQuery,
-        HomeStartRequest, HomeStartResponse, HomeStatus, LiveStart, LogEntry,
-        LoginCodeRequest, LoginFinishRequest, LoginFinishResponse,
-        LoginStartRequest, LoginStartResponse, MailedCode, Offer, Provider,
-        PurgeRequest, PurgeResponse, PutHomeRequest, PutVaultRequest,
-        ReadQuery, ReadResponse, RelayEvent, RelayMessage, SealedHusk,
-        SealedRecord, SignedPayload, SignedRequest, SlowRequest, StartTimings,
-        TokenMessage, UsageReport, VaultResponse,
+        AttachRead, AttachWrite, AuthResponse, BotErrorKind, BusyRequest,
+        ConnectClients, ConnectReturn, Empty, ErrorData, ErrorResponse,
+        FlowResponse, HomeConnectQuery, HomeConnectRequest,
+        HomeConnectResponse, HomeQuery, HomeStartRequest, HomeStartResponse,
+        HomeStatus, LiveStart, LogEntry, LoginCodeRequest, LoginFinishRequest,
+        LoginFinishResponse, LoginStartRequest, LoginStartResponse, MailedCode,
+        Offer, Provider, PurgeRequest, PurgeResponse, PutHomeRequest,
+        PutVaultRequest, ReadQuery, ReadResponse, RelayEvent, RelayMessage,
+        SealedHusk, SealedRecord, SignedPayload, SignedRequest, SlowRequest,
+        StartTimings, TokenMessage, UsageReport, VaultResponse,
     },
     attach::{AttachFlow, AttachMessage},
     ids::{AccountNumber, BlobHash, HomeId, ModelId},
@@ -291,8 +291,8 @@ struct Inner {
     /// changes only the key.
     put_homes: BTreeMap<HomeId, PutHomeRequest>,
     usage: Vec<UsageReport>,
-    /// The homes that said they were busy, a report at a time.
-    busy: Vec<HomeId>,
+    /// The busy reports, in order.
+    busy: Vec<BusyRequest>,
     /// The start timings reported, answered or not.
     timings: Vec<StartTimings>,
     /// The slow requests reported, answered or not.
@@ -906,6 +906,12 @@ impl FakeBackend {
 
     /// The homes that said they were busy so far, a report at a time.
     pub fn busy(&self) -> Vec<HomeId> {
+        let busy = &self.state.inner.lock().unwrap().busy;
+        busy.iter().map(|report| report.home).collect()
+    }
+
+    /// The busy reports so far.
+    pub fn busy_reports(&self) -> Vec<BusyRequest> {
         self.state.inner.lock().unwrap().busy.clone()
     }
 
@@ -1995,15 +2001,15 @@ async fn alarm(
 async fn busy(
     State(fake): State<Arc<Fake>>,
     headers: HeaderMap,
-    Json(HomeStartRequest { home }): Json<HomeStartRequest>,
+    Json(report): Json<BusyRequest>,
 ) -> Response {
-    if let Some(refusal) = fake.scoped(&headers, &home) {
+    if let Some(refusal) = fake.scoped(&headers, &report.home) {
         return refusal;
     }
     if take(&fake.refuse_busy) {
         return error(StatusCode::TOO_MANY_REQUESTS, BotErrorKind::RateLimited);
     }
-    fake.inner.lock().unwrap().busy.push(home);
+    fake.inner.lock().unwrap().busy.push(report);
     Json(Empty {}).into_response()
 }
 

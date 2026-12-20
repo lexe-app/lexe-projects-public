@@ -7,7 +7,8 @@ use super::*;
 use crate::in_use::InUse;
 
 /// A cloud home is in use while a turn runs, but not at its gate, and for
-/// a while after a device's request; it says it is busy only then.
+/// a while after a device's request; it says it is busy only then, and
+/// that it works while the turn runs.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_cloud_home_is_busy_while_in_use() {
     let mut world = World::new(HomeKind::Cloud).await;
@@ -34,7 +35,9 @@ async fn a_cloud_home_is_busy_while_in_use() {
         })
         .await;
     busy(later()).await;
-    assert!(world.backend.busy().contains(&world.home));
+    let reports = world.backend.busy_reports();
+    let report = reports.iter().rfind(|report| report.home == world.home);
+    assert_eq!(report.unwrap().working, Some(true));
 
     // Done, the request's while is left.
     home.stop(chat);
