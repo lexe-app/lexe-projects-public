@@ -126,6 +126,12 @@ pub(crate) enum Unshown {
     NotImage,
     #[error("it is over {} megapixels", images::MAX_DECODE / 1_000_000)]
     TooManyPixels,
+    #[error(
+        "it takes over {} MB to decode, as a 16-bit picture over 16 \
+         megapixels may",
+        images::MAX_DECODE_BYTES / 1_000_000
+    )]
+    TooMuchMemory,
     #[error("it couldn't be decoded")]
     Damaged,
     #[error("it is over {} KiB even made smaller", Cleaned::MAX_BYTES >> 10)]
@@ -485,6 +491,7 @@ impl From<Undecoded> for Unshown {
         match undecoded {
             Undecoded::NotImage => Self::NotImage,
             Undecoded::TooManyPixels => Self::TooManyPixels,
+            Undecoded::TooMuchMemory => Self::TooMuchMemory,
             Undecoded::Damaged => Self::Damaged,
         }
     }

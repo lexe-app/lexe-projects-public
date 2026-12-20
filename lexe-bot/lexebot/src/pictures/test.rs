@@ -182,18 +182,23 @@ fn a_picture_fits_the_bounds() {
 }
 
 /// Bytes that aren't a picture of the four formats, a picture cut short,
-/// and one whose header claims more pixels than are decoded, aren't
-/// cleaned, and nothing panics.
+/// and ones whose headers claim more pixels than are decoded, or than fit
+/// the memory a decode may take, aren't cleaned, and nothing panics.
 #[test]
 fn what_isnt_a_picture_says_why() {
     let png = file(&picture(64, 64, true, [0, 0, 0, 255]), ImageFormat::Png);
-    // A PNG whose header says 10,000 by 10,000, with no pixels to read.
+    // An RGBA PNG whose header says it is `side` pixels square, of `depth`
+    // bits a channel, with no pixels to read.
     let header = file(&picture(1, 1, false, [0, 0, 0, 255]), ImageFormat::Png);
-    let mut bomb = header.clone();
-    bomb[16..24].copy_from_slice(&[0, 0, 0x27, 0x10, 0, 0, 0x27, 0x10]);
-    let mut crc = flate2::Crc::new();
-    crc.update(&bomb[12..29]);
-    bomb[29..33].copy_from_slice(&crc.sum().to_be_bytes());
+    let claiming = |side: u32, depth: u8| {
+        let mut png = header.clone();
+        let side = side.to_be_bytes();
+        png[16..25].copy_from_slice(&[&side[..], &side, &[depth]].concat());
+        let mut crc = flate2::Crc::new();
+        crc.update(&png[12..29]);
+        png[29..33].copy_from_slice(&crc.sum().to_be_bytes());
+        png
+    };
     let svg = b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>".to_vec();
     let cases = [
         (b"<html><body>Hi</body></html>".to_vec(), Unshown::NotImage),
@@ -201,7 +206,9 @@ fn what_isnt_a_picture_says_why() {
         (Vec::new(), Unshown::NotImage),
         (png[..png.len() / 2].to_vec(), Unshown::Damaged),
         (PNG.to_vec(), Unshown::Damaged),
-        (bomb, Unshown::TooManyPixels),
+        (claiming(10_000, 8), Unshown::TooManyPixels),
+        // 134 MB decoded.
+        (claiming(4096, 16), Unshown::TooMuchMemory),
     ];
     for (data, why) in cases {
         assert_eq!(Cleaned::clean(&data).unwrap_err(), why);

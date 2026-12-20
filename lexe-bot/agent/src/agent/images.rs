@@ -5,7 +5,8 @@
 //!   and its bytes say one of them. It is sent under the type its bytes show.
 //! - An image over 2,048 pixels on its longest edge, over 2.0 MP or over 1 MiB
 //!   is scaled to fit and made a JPEG, its alpha laid over white. An image
-//!   whose header says it is over 32 MP isn't decoded.
+//!   whose header says it is over 32 MP isn't decoded, nor one that would take
+//!   over 128 MB decoded, as a 16-bit RGBA one over 16 MP would.
 //! - A request shows at most 16, of at most 8 MiB in all, whichever messages
 //!   they are of. Once an image doesn't fit, no older one is shown, so the
 //!   newest are kept.
@@ -27,7 +28,7 @@ use std::{
 };
 
 use image::{
-    DynamicImage, ImageFormat, ImageReader, Limits, Rgb, RgbImage,
+    DynamicImage, ImageError, ImageFormat, ImageReader, Limits, Rgb, RgbImage,
     codecs::jpeg::JpegEncoder,
 };
 use lexe_bot_core::{
@@ -53,6 +54,9 @@ const MAX_SENT: usize = 1 << 20;
 const MAX_FILE: u64 = 20 << 20;
 /// The most pixels decoded.
 pub const MAX_DECODE: u64 = 32_000_000;
+/// The most bytes a decode allocates: four a pixel, as 8-bit RGBA takes,
+/// for each pixel it may decode.
+pub const MAX_DECODE_BYTES: u64 = MAX_DECODE * 4;
 /// The most images a request carries.
 const PER_REQUEST: usize = 16;
 /// The most bytes of the images a request carries, before base64, which
@@ -101,13 +105,17 @@ pub enum Undecoded {
     NotImage,
     /// The image's header says it is over [`MAX_DECODE`] pixels.
     TooManyPixels,
+    /// Its pixels would take over [`MAX_DECODE_BYTES`] decoded, as a 16-bit
+    /// RGBA image's over 16 MP would.
+    TooMuchMemory,
     Damaged,
 }
 
 /// `data` decoded, with the format its bytes show, whatever its label says:
 /// a GIF, JPEG, PNG or WebP image whose header says it is at most
-/// [`MAX_DECODE`] pixels, decoded within what that many may take. An
-/// animation decodes to its first frame.
+/// [`MAX_DECODE`] pixels, decoded within [`MAX_DECODE_BYTES`]. A decode
+/// that would take more is refused before its pixels' buffer is allocated.
+/// An animation decodes to its first frame.
 pub fn decode(data: &[u8]) -> Result<(ImageFormat, DynamicImage), Undecoded> {
     let format = match image::guess_format(data) {
         Ok(
@@ -130,7 +138,10 @@ pub fn decode(data: &[u8]) -> Result<(ImageFormat, DynamicImage), Undecoded> {
     }
     let mut decoder = reader();
     decoder.limits(helpers::limits());
-    let decoded = decoder.decode().map_err(|_| Undecoded::Damaged)?;
+    let decoded = decoder.decode().map_err(|e| match e {
+        ImageError::Limits(_) => Undecoded::TooMuchMemory,
+        _ => Undecoded::Damaged,
+    })?;
     Ok((format, decoded))
 }
 
@@ -151,6 +162,8 @@ pub(super) enum NotShown {
     NotImage,
     /// Over [`MAX_DECODE`] pixels.
     TooManyPixels,
+    /// Over [`MAX_DECODE_BYTES`] decoded.
+    TooMuchMemory,
     Damaged,
     /// Its JPEG is over [`MAX_SENT`] at every quality.
     TooDetailed,
@@ -227,6 +240,7 @@ impl From<Undecoded> for NotShown {
         match undecoded {
             Undecoded::NotImage => Self::NotImage,
             Undecoded::TooManyPixels => Self::TooManyPixels,
+            Undecoded::TooMuchMemory => Self::TooMuchMemory,
             Undecoded::Damaged => Self::Damaged,
         }
     }
@@ -253,6 +267,9 @@ impl fmt::Display for NotShown {
             Self::TooBig => "the file is over 20 MiB",
             Self::NotImage => "its bytes aren't a JPEG, PNG, GIF or WebP image",
             Self::TooManyPixels => "it is over 32 megapixels",
+            Self::TooMuchMemory =>
+                "it takes over 128 MB to decode, as a 16-bit image over 16 \
+                 megapixels may",
             Self::Damaged => "it couldn't be decoded",
             Self::TooDetailed => "it is over 1 MiB even made smaller",
             Self::Older => "only the chat's newest images are shown",
@@ -433,11 +450,10 @@ mod helpers {
         Err(NotShown::TooDetailed)
     }
 
-    /// What a decode may allocate: eight bytes, 16-bit RGBA, for each pixel
-    /// it may decode.
+    /// What a decode may allocate: [`MAX_DECODE_BYTES`].
     pub(super) fn limits() -> Limits {
         let mut limits = Limits::default();
-        limits.max_alloc = Some(MAX_DECODE * 8);
+        limits.max_alloc = Some(MAX_DECODE_BYTES);
         limits
     }
 
@@ -485,6 +501,12 @@ mod test {
     use super::*;
     use crate::test_utils::MemoryComputer;
 
+    /// A PNG's bits a channel and color type, as its header gives them.
+    type Kind = (u8, u8);
+
+    const GREY: Kind = (8, 0);
+    const RGBA16: Kind = (16, 6);
+
     /// A PNG of `width` by `height`: of noise if `noisy`, else of one color.
     fn png(width: u32, height: u32, noisy: bool) -> Vec<u8> {
         // xorshift32, whose noise doesn't compress.
@@ -508,17 +530,18 @@ mod test {
         png
     }
 
-    /// A PNG whose header says it is `width` by `height`, and whose pixels
-    /// no decoder can read.
-    fn canvas(width: u32, height: u32) -> Vec<u8> {
+    /// A PNG whose header says it is `width` by `height`, of `kind`, and
+    /// whose pixels no decoder can read.
+    fn canvas(width: u32, height: u32, kind: Kind) -> Vec<u8> {
         let chunk = |kind: &[u8], data: &[u8]| {
             let len = u32::try_from(data.len()).unwrap().to_be_bytes();
             let crc = crc32(&[kind, data].concat()).to_be_bytes();
             [&len[..], kind, data, &crc].concat()
         };
         let (width, height) = (width.to_be_bytes(), height.to_be_bytes());
-        // 8-bit grey, not interlaced.
-        let header = [&width[..], &height, &[8, 0, 0, 0, 0]].concat();
+        let (depth, color) = kind;
+        // Not interlaced.
+        let header = [&width[..], &height, &[depth, color, 0, 0, 0]].concat();
         [
             &b"\x89PNG\r\n\x1a\n"[..],
             &chunk(b"IHDR", &header),
@@ -675,14 +698,21 @@ mod test {
         assert!(ranges.iter().all(capped));
     }
 
-    /// An image whose header gives more than 32 MP isn't decoded: the same
-    /// pixels under a smaller header are, and fail.
+    /// An image whose header gives more than 32 MP isn't decoded, nor one
+    /// that would take over 128 MB decoded, as 16-bit RGBA over 16 MP
+    /// would: the same pixels under a header within both are, and fail.
     #[test]
     fn a_huge_canvas_is_refused_before_it_is_decoded() {
-        let huge = helpers::prepare(canvas(8000, 5000)).unwrap_err();
-        assert_eq!(huge, NotShown::TooManyPixels);
-        let within = helpers::prepare(canvas(4000, 4000)).unwrap_err();
-        assert_eq!(within, NotShown::Damaged);
+        let cases = [
+            ((8000, 5000, GREY), NotShown::TooManyPixels),
+            ((4000, 4000, GREY), NotShown::Damaged),
+            ((4001, 4000, RGBA16), NotShown::TooMuchMemory),
+            ((4000, 4000, RGBA16), NotShown::Damaged),
+        ];
+        for ((width, height, kind), why) in cases {
+            let refused = helpers::prepare(canvas(width, height, kind));
+            assert_eq!(refused.unwrap_err(), why, "{width} by {height}");
+        }
     }
 
     /// An image within the bounds is sent as it is; one over them is scaled
