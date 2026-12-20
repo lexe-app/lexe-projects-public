@@ -859,7 +859,12 @@ impl Running {
         let keeper = Keeper::new(log.clone(), backend.clone(), fetcher.clone());
         let tools = connections::tools::tools(source)
             .into_iter()
-            .chain(schedule::tools(log.clone(), id, !place.has_computer()))
+            .chain(schedule::tools(
+                log.clone(),
+                id,
+                !place.has_computer(),
+                started.bots,
+            ))
             .chain(agent_memory::tools(log.clone(), id))
             .chain(about::tools(log.clone(), id))
             .chain(web::tools(search, browser.is_some(), fetcher, shell))

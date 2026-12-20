@@ -2,16 +2,19 @@
 
 use std::{collections::HashSet, iter};
 
+use lexe_bot_agent::test_utils::endpoint::Reply;
 use lexe_bot_core::{
     ghost::{Ghost, GhostColor, GhostShape},
+    ids::RoutineId,
     log::{Body, HomeKind, Outcome, Request, Routine, Schedule},
 };
+use serde_json::json;
 
 use super::{
     refusals::{ack, refused},
     routines::{
-        auto_settings, chat_starting, daily_far_off, ended, routine,
-        routine_records,
+        ask_settings, auto_settings, chat_starting, daily_far_off, ended,
+        routine, routine_records,
     },
     *,
 };
@@ -348,5 +351,182 @@ async fn a_move_keeps_a_missed_occurrence() {
     running.stop().await;
     let ran = world.model().last_run(&hourly.id).unwrap();
     assert!(ran <= started, "{ran} is after {started}");
+    world.assert_clean().await;
+}
+
+/// The rest of the first line of a chat's path, as `path` shows it, that
+/// starts with `start`, such as `"result c1: "`.
+fn after<'a>(shown: &'a [String], start: &str) -> &'a str {
+    let found = shown.iter().find_map(|line| line.strip_prefix(start));
+    found.unwrap_or_else(|| panic!("No {start:?} in {shown:?}"))
+}
+
+/// Waits until `chat`'s path ends with the assistant's `last` words, and
+/// returns it.
+async fn answered_with(world: &World, chat: ChatId, last: &str) -> Vec<String> {
+    let last = format!("assistant: {last}");
+    world
+        .until(&last, |model| {
+            let shown = path(model, &chat);
+            (*shown.last()? == last).then_some(shown)
+        })
+        .await
+}
+
+/// With bots on, a person's routine that repeats, made by hand in no chat,
+/// which gets a bot of its own named after it.
+async fn bot_of(
+    world: &mut World,
+    name: &str,
+    prompt: &str,
+) -> (Routine, ChatId) {
+    let daily = Routine {
+        name: Some(name.to_owned()),
+        ..routine(world.home, daily_far_off(), prompt)
+    };
+    let re = world.request(None, Request::Routine(daily.clone()));
+    world.answered(re).await;
+    let bot = world.model().routine(&daily.id).unwrap().chat.unwrap();
+    (daily, bot)
+}
+
+/// With bots on, `create_routine` posts in this chat. A one-off leaves the
+/// chat as it is. A routine that repeats makes it a bot named `bot_name`,
+/// and the next one joins that bot.
+#[tokio::test(flavor = "multi_thread")]
+async fn create_routine_makes_this_chat_a_bot() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    world.backend.set_bots(true);
+    auto_settings(&mut world);
+    let once = r#"{"prompt": "Call Ana", "name": "Call", "bot_name": "Ana",
+                   "at": "2030-01-01T09:00:00Z"}"#;
+    let daily = r#"{"prompt": "Check the prices", "name": "Prices",
+                    "bot_name": "Shopper", "cron": "0 9 * * *"}"#;
+    let weekly = r#"{"prompt": "Sum up the week", "name": "Week",
+                     "cron": "0 9 * * 1"}"#;
+    let replies = [
+        Reply::calls("", &[("c1", "create_routine", once)]),
+        Reply::calls("", &[("c2", "create_routine", daily)]),
+        Reply::calls("", &[("c3", "create_routine", weekly)]),
+        Reply::text("Done"),
+    ];
+    let endpoint = ScriptedEndpoint::start(replies).await;
+    let running = world.start_agent(&endpoint).await;
+    let chat = chat_id();
+    world.new_chat(chat, "Watch the prices");
+    let shown = answered_with(&world, chat, "Done").await;
+    running.stop().await;
+
+    let once = after(&shown, "result c1: ");
+    assert!(once.ends_with(". It will post in this chat."), "{once}");
+    let made = after(&shown, "result c2: ");
+    let told = ". This chat is now the bot \"Shopper\", where each run posts.";
+    assert!(made.contains(told), "{made}");
+    let joined = after(&shown, "result c3: ");
+    let posts = ". It posts in this bot, \"Shopper\".";
+    assert!(joined.ends_with(posts), "{joined}");
+    let model = world.model();
+    assert_eq!(model.chat(&chat).unwrap().title, "Shopper");
+    assert_eq!(model.bots().count(), 1);
+    assert!(model.bot(&chat).is_some());
+    assert_eq!(model.routines().count(), 3);
+    assert!(model.routines().all(|routine| routine.chat == Some(chat)));
+    world.assert_clean().await;
+}
+
+/// `end_bot` makes this chat a chat again and deletes its routines, but
+/// not in a routine's run, which nobody attends.
+#[tokio::test(flavor = "multi_thread")]
+async fn end_bot_is_refused_unattended() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    world.backend.set_bots(true);
+    auto_settings(&mut world);
+    let replies = [
+        Reply::calls("", &[("c1", "end_bot", "{}")]),
+        Reply::text("Still a bot"),
+        Reply::calls("", &[("c2", "end_bot", "{}")]),
+        Reply::text("A chat again"),
+    ];
+    let endpoint = ScriptedEndpoint::start(replies).await;
+    let running = world.start_agent(&endpoint).await;
+    let (daily, bot) = bot_of(&mut world, "Shopper", "Check the prices").await;
+    let re = world.request(None, Request::RunRoutine { routine: daily.id });
+    world.answered(re).await;
+    answered_with(&world, bot, "Still a bot").await;
+    ended(&world, bot).await;
+    assert!(world.model().bot(&bot).is_some());
+
+    world.send(bot, "Make this a chat again");
+    let shown = answered_with(&world, bot, "A chat again").await;
+    running.stop().await;
+    let refused = after(&shown, "error c1: ");
+    assert!(refused.contains("Only the person"), "{refused}");
+    let again = "This chat is a chat again; 1 routine was deleted.";
+    assert_eq!(after(&shown, "result c2: "), again);
+    let model = world.model();
+    assert_eq!(model.bot(&bot), None);
+    assert!(model.routine(&daily.id).is_none());
+    world.assert_clean().await;
+}
+
+/// In `ask` mode, `end_bot` waits for the person's approval.
+#[tokio::test(flavor = "multi_thread")]
+async fn end_bot_is_gated_in_ask() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    world.backend.set_bots(true);
+    ask_settings(&mut world);
+    let replies = [Reply::calls("", &[("c1", "end_bot", "{}")])];
+    let endpoint = ScriptedEndpoint::start(replies).await;
+    let running = world.start_agent(&endpoint).await;
+    let (_, bot) = bot_of(&mut world, "Shopper", "Check the prices").await;
+    world.send(bot, "Make this a chat again");
+    let gated = [
+        "user: Make this a chat again",
+        "assistant: ",
+        "call c1 (gated)",
+    ];
+    world.path_is(bot, &gated).await;
+    assert!(world.model().bot(&bot).is_some());
+    running.stop().await;
+}
+
+/// Deleting the last routine of the bot a person is in has the model offer,
+/// once, to make the chat a chat again. Deleting one of two doesn't.
+#[tokio::test(flavor = "multi_thread")]
+async fn deleting_the_last_routine_offers_once() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    world.backend.set_bots(true);
+    auto_settings(&mut world);
+    let home = world.home;
+    let (running, _) = world.start(Vec::new()).await;
+    let (first, bot) = bot_of(&mut world, "Shopper", "Check the prices").await;
+    let second = Routine {
+        chat: Some(bot),
+        ..routine(home, daily_far_off(), "Check the stock")
+    };
+    let re = world.request(None, Request::Routine(second.clone()));
+    world.answered(re).await;
+    running.stop().await;
+
+    let delete = |id: RoutineId| json!({ "id": id }).to_string();
+    let (first_id, second_id) = (delete(first.id), delete(second.id));
+    let replies = [
+        Reply::calls("", &[("c1", "delete_routine", &first_id)]),
+        Reply::calls("", &[("c2", "delete_routine", &second_id)]),
+        Reply::text("Both gone"),
+    ];
+    let endpoint = ScriptedEndpoint::start(replies).await;
+    let running = world.start_agent(&endpoint).await;
+    world.send(bot, "Stop both");
+    let shown = answered_with(&world, bot, "Both gone").await;
+    running.stop().await;
+    let deleted = format!("Deleted routine {}", first.id);
+    assert_eq!(after(&shown, "result c1: "), deleted);
+    let offer = after(&shown, "result c2: ");
+    assert!(
+        offer.contains("That was Shopper's last routine."),
+        "{offer}"
+    );
+    assert!(world.model().bot(&bot).is_some());
     world.assert_clean().await;
 }

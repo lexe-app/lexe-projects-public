@@ -273,22 +273,29 @@ impl Alarm {
 
 /// The routine tools: create, list and delete the home's routines, which
 /// run only while the user has lexe.bot open if `attended`, as on a home
-/// without a computer.
+/// without a computer. With `bots` on, routines post in bots, and a tool
+/// ends the turn's chat's bot.
 pub fn tools(
     log: Arc<HomeLog>,
     home: HomeId,
     attended: bool,
+    bots: bool,
 ) -> Vec<Arc<dyn Tool>> {
     let routines = Arc::new(Routines {
         log,
         home,
         attended,
+        bots,
     });
-    vec![
-        Arc::new(CreateRoutine(routines.clone())),
+    let end_bot = bots.then(|| Arc::new(EndBot(routines.clone())) as _);
+    [
+        Arc::new(CreateRoutine::new(routines.clone())) as Arc<dyn Tool>,
         Arc::new(ListRoutines(routines.clone())),
         Arc::new(DeleteRoutine(routines)),
     ]
+    .into_iter()
+    .chain(end_bot)
+    .collect()
 }
 
 /// What the routine tools share.
@@ -297,24 +304,50 @@ struct Routines {
     home: HomeId,
     /// Routines run only while the user has lexe.bot open.
     attended: bool,
+    /// Routines post in bots ([`Home::bots`]).
+    bots: bool,
 }
 
-struct CreateRoutine(Arc<Routines>);
+struct CreateRoutine {
+    routines: Arc<Routines>,
+    /// Its description, which says when routines run and where they post.
+    description: String,
+}
 struct ListRoutines(Arc<Routines>);
 struct DeleteRoutine(Arc<Routines>);
+struct EndBot(Arc<Routines>);
 
 impl CreateRoutine {
-    /// Its description where routines run whether or not anyone is here.
-    const UNATTENDED: &str = "Schedule a prompt to run later, once or \
-    repeatedly, even when nobody is here. Give either `cron` or `at`, in \
-    `tz`, which is the user's time zone if left out. Each run posts the \
-    prompt to `chat`, or to a new chat if none is given.";
-    /// Its description where routines run only while lexe.bot is open.
-    const ATTENDED: &str = "Schedule a prompt to run later, once or \
-    repeatedly, while the user has lexe.bot open; a run that comes due while \
-    it is closed runs when they next open it. Give either `cron` or `at`, in \
-    `tz`, which is the user's time zone if left out. Each run posts the \
-    prompt to `chat`, or to a new chat if none is given.";
+    fn new(routines: Arc<Routines>) -> Self {
+        let runs = match routines.attended {
+            true =>
+                "Schedule a prompt to run later, once or repeatedly, while \
+                     the user has lexe.bot open; a run that comes due while it \
+                     is closed runs when they next open it.",
+            false =>
+                "Schedule a prompt to run later, once or repeatedly, even \
+                      when nobody is here.",
+        };
+        let posts = match routines.bots {
+            true =>
+                "A routine that repeats posts each run in this chat as a \
+                     bot, which the person keeps and comes back to by name: \
+                     the chat becomes a bot named `bot_name` if it isn't one. \
+                     One that runs once posts in this chat, which stays as it \
+                     is.",
+            false =>
+                "Each run posts the prompt to `chat`, or to a new chat if \
+                      none is given.",
+        };
+        let description = format!(
+            "{runs} Give either `cron` or `at`, in `tz`, which is the user's \
+             time zone if left out. {posts}"
+        );
+        Self {
+            routines,
+            description,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -335,9 +368,13 @@ struct DeleteInput {
 impl Routines {
     /// Writes `routine` as the home's.
     async fn write(&self, routine: Routine) -> Result<(), String> {
-        let body = Body::Routine { routine, re: None };
+        self.append(vec![Body::Routine { routine, re: None }]).await
+    }
+
+    /// Appends `bodies` as the home's records.
+    async fn append(&self, bodies: Vec<Body>) -> Result<(), String> {
         self.log
-            .append(vec![body])
+            .append(bodies)
             .await
             .map(|_| ())
             .map_err(|e| e.to_string())
@@ -349,27 +386,89 @@ impl Routines {
             model.routine(id).filter(|r| r.home == self.home).cloned()
         })
     }
+
+    /// The records that write `routine`, new from the agent, and what the
+    /// tool says of where it posts. With bots on, a routine that repeats
+    /// in a chat that is no bot makes the chat one, titled `bot_name` if
+    /// given, else after the routine.
+    fn posting(
+        &self,
+        model: &Model,
+        routine: Routine,
+        bot_name: Option<String>,
+    ) -> (Vec<Body>, String) {
+        let chat = routine.chat.and_then(|chat| model.chat(&chat));
+        let (mut bodies, posts) = match chat.filter(|_| self.bots) {
+            None => (Vec::new(), String::new()),
+            Some(_) if !bots::repeats(&routine) =>
+                (Vec::new(), ". It will post in this chat.".to_owned()),
+            Some(chat) if model.bot(&chat.id).is_some() => {
+                let bot = &chat.title;
+                (Vec::new(), format!(". It posts in this bot, \"{bot}\"."))
+            }
+            Some(chat) => {
+                let named = bot_name.or_else(|| routine.name.clone());
+                let bot = named.clone().unwrap_or_else(|| chat.title.clone());
+                let mut rng = SysRng::new();
+                let made =
+                    bots::make(model, self.home, chat.id, named, &mut rng);
+                let told = format!(
+                    ". This chat is now the bot \"{bot}\", where each run \
+                     posts. Tell the person in one line, such as \"I'm {bot} \
+                     now, and I'll take it from here.\""
+                );
+                (made, told)
+            }
+        };
+        bodies.push(Body::Routine { routine, re: None });
+        (bodies, posts)
+    }
+
+    /// Where `routine` posts, as `list_routines` gives it: with bots on,
+    /// the name of its bot, or the title of its chat, else its chat's id.
+    fn posts_in(&self, model: &Model, routine: &Routine) -> (&str, Value) {
+        if !self.bots {
+            return ("chat", json!(routine.chat));
+        }
+        match routine.chat.and_then(|chat| model.chat(&chat)) {
+            Some(chat) if model.bot(&chat.id).is_some() =>
+                ("bot", json!(chat.title)),
+            chat => ("chat", json!(chat.map(|chat| &chat.title))),
+        }
+    }
 }
 
 impl CreateRoutine {
-    /// Creates the routine `input` asks for, in the user's time zone,
-    /// `user_tz`, unless `input` names one.
+    /// Creates the routine `input` asks for, in the user's time zone unless
+    /// `input` names one. With bots on, it posts in the call's chat, and
+    /// one that repeats makes that chat a bot unless it is one, named as
+    /// `input`'s `bot_name` says, or else after the routine.
     async fn create(
         &self,
         input: Value,
-        user_tz: Option<&str>,
+        cx: &mut ToolContext<'_>,
     ) -> Result<String, String> {
-        let (routine, tz) = Self::routine(self.0.home, input, user_tz)?;
-        self.0
-            .log
-            .read(|model| helpers::check(model, self.0.home, &routine))?;
+        let routines = &self.routines;
+        let bot_name = input
+            .get("bot_name")
+            .and_then(Value::as_str)
+            .and_then(|name| text::label(name, Routine::MAX_NAME_CHARS));
+        let (mut routine, tz) =
+            Self::routine(routines.home, input, cx.time_zone())?;
+        if routines.bots {
+            routine.chat = cx.chat_id();
+        }
         let next = next_fire(&routine, time::now_ms());
         let id = routine.id;
-        self.0.write(routine).await?;
+        let (bodies, posts) = routines.log.read(|model| {
+            helpers::check(model, routines.home, &routine)?;
+            Ok::<_, String>(routines.posting(model, routine, bot_name))
+        })?;
+        routines.append(bodies).await?;
         let next =
             next.map_or("never".to_owned(), |at| tools::when(at, Some(&tz)));
         Ok(format!(
-            "Created routine {id} in time zone {tz}; it next runs {next}"
+            "Created routine {id} in time zone {tz}; it next runs {next}{posts}"
         ))
     }
 
@@ -422,14 +521,24 @@ impl Tool for CreateRoutine {
     }
 
     fn description(&self) -> &str {
-        match self.0.attended {
-            true => Self::ATTENDED,
-            false => Self::UNATTENDED,
-        }
+        &self.description
     }
 
     fn schema(&self) -> Value {
-        json!({
+        let posts = match self.routines.bots {
+            true => json!({
+                "type": "string",
+                "description": "The name this chat takes as a bot if it \
+                                isn't one, as the person would say it, e.g. \
+                                \"Shopper\". If omitted, the routine's \
+                                name. A routine that runs once ignores it.",
+            }),
+            false => json!({
+                "type": "string",
+                "description": "The chat id to post in.",
+            }),
+        };
+        let mut schema = json!({
             "type": "object",
             "properties": {
                 "prompt": {
@@ -462,15 +571,17 @@ impl Tool for CreateRoutine {
                                     \"2026-11-14T09:00+01:00\", wins over \
                                     `tz`.",
                 },
-                "chat": {
-                    "type": "string",
-                    "description": "The chat id to post in.",
-                },
             },
             // Required so that the model names routines, but a call
             // without a name still works.
             "required": ["prompt", "name"],
-        })
+        });
+        let key = match self.routines.bots {
+            true => "bot_name",
+            false => "chat",
+        };
+        schema["properties"][key] = posts;
+        schema
     }
 
     fn snippet(&self) -> Option<&str> {
@@ -491,8 +602,7 @@ impl Tool for CreateRoutine {
         input: Value,
         cx: &mut ToolContext<'_>,
     ) -> Result<String, ToolError> {
-        let created = self.create(input, cx.time_zone()).await;
-        created.map_err(ToolError::Failed)
+        self.create(input, cx).await.map_err(ToolError::Failed)
     }
 }
 
@@ -517,17 +627,19 @@ impl ListRoutines {
                         Schedule::Unknown => (json!(routine.schedule), None),
                     };
                     let shown = |at| tools::when(at, tz);
-                    json!({
+                    let mut listed = json!({
                         "id": routine.id,
                         "name": routine.name,
                         "schedule": schedule,
                         "prompt": routine.prompt,
-                        "chat": routine.chat,
                         "enabled": routine.enabled,
                         "auto": routine.auto,
                         "last_run": model.last_run(&routine.id).map(shown),
                         "next": next_fire(routine, after).map(shown),
-                    })
+                    });
+                    let (key, posts_in) = self.0.posts_in(model, routine);
+                    listed[key] = posts_in;
+                    listed
                 })
                 .collect::<Vec<_>>()
         });
@@ -543,9 +655,9 @@ impl Tool for ListRoutines {
 
     fn description(&self) -> &str {
         "List the routines scheduled here, with when each next runs, in its \
-         time zone, and whether the user lets it run without asking \
-         (`auto`). A routine that runs once keeps no zone, so its times are \
-         in the user's."
+         time zone, where it posts, and whether the user lets it run without \
+         asking (`auto`). A routine that runs once keeps no zone, so its \
+         times are in the user's."
     }
 
     fn schema(&self) -> Value {
@@ -571,15 +683,38 @@ impl Tool for ListRoutines {
 
 impl DeleteRoutine {
     /// Deletes the routine `input` names.
-    async fn delete(&self, input: Value) -> Result<String, String> {
+    async fn delete(
+        &self,
+        input: Value,
+        cx: &mut ToolContext<'_>,
+    ) -> Result<String, String> {
         let input = helpers::input::<DeleteInput>(input)?;
         let routine = self.0.get(&input.id).ok_or("No such routine")?;
+        let chat = routine.chat;
         let deleted = Routine {
             deleted: true,
             ..routine
         };
         self.0.write(deleted).await?;
-        Ok(format!("Deleted routine {}", input.id))
+        let deleted = format!("Deleted routine {}", input.id);
+
+        // The person may want this chat, a bot whose last routine that was,
+        // a chat again: the model asks them, once.
+        let asks = self.0.bots && !cx.unattended() && chat == cx.chat_id();
+        let last = |model: &Model| {
+            let chat = model.chat(&chat?)?;
+            model.bot(&chat.id)?;
+            let last = bots::in_chat(model, chat.id).next().is_none();
+            last.then(|| chat.title.clone())
+        };
+        let Some(bot) = asks.then(|| self.0.log.read(last)).flatten() else {
+            return Ok(deleted);
+        };
+        Ok(format!(
+            "{deleted}. That was {bot}'s last routine. Ask the person once \
+             whether to make this chat a chat again (`end_bot`), and do \
+             nothing unless they agree."
+        ))
     }
 }
 
@@ -619,9 +754,73 @@ impl Tool for DeleteRoutine {
     async fn run(
         &self,
         input: Value,
-        _: &mut ToolContext<'_>,
+        cx: &mut ToolContext<'_>,
     ) -> Result<String, ToolError> {
-        self.delete(input).await.map_err(ToolError::Failed)
+        self.delete(input, cx).await.map_err(ToolError::Failed)
+    }
+}
+
+impl EndBot {
+    /// Makes the call's chat, a bot, a chat again, and deletes its
+    /// routines, as `set_bot` with no ghost does. Only the person may.
+    async fn end(&self, cx: &mut ToolContext<'_>) -> Result<String, String> {
+        if cx.unattended() {
+            let why = "Only the person can make a bot a chat again";
+            return Err(why.to_owned());
+        }
+        let chat = cx.chat_id().ok_or("This isn't a chat")?;
+        let ended = self.0.log.read(|model| {
+            let found =
+                model.chat(&chat).filter(|_| model.bot(&chat).is_some());
+            let found = found.ok_or("This chat isn't a bot")?;
+            Ok::<_, &str>(bots::ended(model, found).collect::<Vec<_>>())
+        })?;
+        let deleted = match ended.len() {
+            1 => "1 routine was".to_owned(),
+            n => format!("{n} routines were"),
+        };
+        let bot = Body::Bot { chat, ghost: None };
+        self.0
+            .append(ended.into_iter().chain([bot]).collect())
+            .await?;
+        Ok(format!("This chat is a chat again; {deleted} deleted."))
+    }
+}
+
+#[async_trait]
+impl Tool for EndBot {
+    fn name(&self) -> &str {
+        "end_bot"
+    }
+
+    fn description(&self) -> &str {
+        "Make this chat, a bot, a chat again: it stops being a bot, and its \
+         routines are deleted. Only when the person asks for it."
+    }
+
+    fn schema(&self) -> Value {
+        json!({ "type": "object", "properties": {} })
+    }
+
+    fn snippet(&self) -> Option<&str> {
+        Some("Make this chat, a bot, a chat again")
+    }
+
+    fn gate(&self, mode: Mode, _: &Value) -> Option<Gate> {
+        helpers::gate_in_ask(mode)
+    }
+
+    /// A stop waits for it, as its append can't be dropped halfway.
+    fn cancellable(&self) -> bool {
+        false
+    }
+
+    async fn run(
+        &self,
+        _: Value,
+        cx: &mut ToolContext<'_>,
+    ) -> Result<String, ToolError> {
+        self.end(cx).await.map_err(ToolError::Failed)
     }
 }
 

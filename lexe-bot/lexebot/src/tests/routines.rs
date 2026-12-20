@@ -66,7 +66,7 @@ pub(super) fn auto_settings(world: &mut World) {
 }
 
 /// Saves the account's settings, in `ask` mode.
-fn ask_settings(world: &mut World) {
+pub(super) fn ask_settings(world: &mut World) {
     let settings = Settings {
         model: None,
         model_fixed: false,
