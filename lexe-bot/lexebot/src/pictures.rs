@@ -10,7 +10,8 @@
 //! What a site or the computer sends may be anything, so each step is
 //! bounded: the fetch by [`MAX_FETCH`], the decode by the check that the
 //! model's images pass ([`images::decode`]), and each step by a time. One
-//! picture is cleaned at a time, so that the decodes' memory is bounded.
+//! picture is cleaned at a time, so that the decodes' memory is bounded,
+//! and what each freed goes back to the system after it.
 
 use std::{
     collections::VecDeque,
@@ -46,6 +47,7 @@ use tokio::{sync::Semaphore, time::Instant};
 use crate::{
     backend::{Backend, BackendError},
     log::HomeLog,
+    memory,
     web::{Fetch, Fetcher, Fetching, Unanswered},
 };
 
@@ -541,7 +543,8 @@ mod helpers {
     }
 
     /// `data`, a picture as fetched, cleaned on a blocking thread once
-    /// `cleaning`'s one permit is free. The clean holds the permit until it
+    /// `cleaning`'s one permit is free, then dropped, and what the clean
+    /// freed given back to the system. The clean holds the permit until it
     /// ends, even if nothing awaits it any more.
     pub(super) async fn clean(
         cleaning: Arc<Semaphore>,
@@ -550,7 +553,10 @@ mod helpers {
         let turn = cleaning.acquire_owned().await.expect("Never closed");
         let clean = tokio::task::spawn_blocking(move || {
             let _turn = turn;
-            Cleaned::clean(&data)
+            let cleaned = Cleaned::clean(&data);
+            drop(data);
+            memory::trim();
+            cleaned
         });
         clean.await.unwrap_or(Err(Unshown::Damaged))
     }

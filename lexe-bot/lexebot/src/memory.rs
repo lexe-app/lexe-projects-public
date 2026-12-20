@@ -1,4 +1,5 @@
-//! Keeping what a process holds in memory out of others' reach.
+//! This process's memory: kept out of others' reach, and given back once
+//! freed.
 
 use std::io;
 
@@ -29,4 +30,16 @@ pub fn guard() -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Gives the memory this process freed back to the system. glibc keeps
+/// what a burst of work freed, such as a picture's decode, for later
+/// allocations, and the home's cgroup is charged for it until it restarts.
+/// Elsewhere it does nothing.
+pub fn trim() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        // SAFETY: Only returns free memory to the system.
+        unsafe { libc::malloc_trim(0) };
+    }
 }
