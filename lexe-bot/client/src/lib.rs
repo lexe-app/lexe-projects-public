@@ -30,6 +30,11 @@
 // both targets.
 #![cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
 
+// `Client::tap` streams a signed-in account's chats to the demo's recorder,
+// a native tool, so a browser's build must never have it.
+#[cfg(all(feature = "tape", target_arch = "wasm32"))]
+compile_error!("The `tape` feature is the demo's recorder's alone");
+
 #[cfg(feature = "uniffi")]
 uniffi::setup_scaffolding!("lexe_bot_client");
 
@@ -65,6 +70,10 @@ mod live_output;
 mod picture;
 mod preview;
 mod remote;
+// The demo's recorder answers a desktop's stream with the decoder.
+#[cfg(feature = "tape")]
+pub mod rfb;
+#[cfg(not(feature = "tape"))]
 mod rfb;
 mod search;
 #[cfg(any(feature = "fake", feature = "tape"))]

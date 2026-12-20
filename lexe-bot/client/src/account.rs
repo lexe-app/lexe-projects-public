@@ -9,6 +9,8 @@ use std::{
     time::Duration,
 };
 
+#[cfg(feature = "tape")]
+use futures_channel::mpsc::UnboundedSender;
 use lexe_bot_core::{
     api::{
         self, Account as BotAccount, AlarmOutcome, Allowance, CardStatus,
@@ -79,6 +81,11 @@ use crate::{
         SettingsView, SyncState, SyncView, ToolTitle, TurnOutcome, WaitingView,
         WalletKind, WalletStanding, WalletView, WhyOut,
     },
+};
+#[cfg(feature = "tape")]
+use crate::{
+    client::Tapped,
+    tape::{self, Role, TapedBody},
 };
 
 /// A wake refused for want of credit, which stands until a read finds the
@@ -395,6 +402,9 @@ pub(crate) struct AccountState {
     /// Updates to send once, after the next views: errors, and the text
     /// of a send the log refused.
     pub once: Vec<Update>,
+    /// Where [`Client::tap`](crate::client::Client::tap) streams.
+    #[cfg(feature = "tape")]
+    pub tap: Option<UnboundedSender<Tapped>>,
 }
 
 /// An entry of the log, as a reader checks that the server still holds it:
@@ -841,6 +851,8 @@ impl AccountState {
             titles: HashMap::new(),
             working_since: BTreeMap::new(),
             once: Vec::new(),
+            #[cfg(feature = "tape")]
+            tap: None,
         }
     }
 
@@ -977,6 +989,8 @@ impl AccountState {
         };
         let chat = helpers::record_chat(&record.body)
             .or_else(|| acked.and_then(|answered| answered.chat));
+        #[cfg(feature = "tape")]
+        self.tap_record(&record, chat);
         if let Some(chat) = chat {
             let seqs = self.seqs.entry(chat).or_default();
             seqs.newest = seq;
@@ -998,6 +1012,35 @@ impl AccountState {
         }
         if let Body::Node(node) = &record.body {
             self.live.retain(|live| live.id != node.id);
+        }
+    }
+
+    /// Sends the tap `record`, of `chat`, if a tape holds it.
+    #[cfg(feature = "tape")]
+    fn tap_record(&self, record: &Record, chat: Option<ChatId>) {
+        let Some(tap) = &self.tap else { return };
+        if !tape::Record::takes_body(&record.body) {
+            return;
+        }
+        let home = HomeId::from_array(record.writer.to_array());
+        let role = match self.model.home(&home).is_some() {
+            true => Role::Home,
+            false => Role::Device,
+        };
+        let record = TapedBody {
+            role,
+            id: record.as_ref(),
+            body: record.body.clone(),
+        };
+        let _ = tap.unbounded_send(Tapped::Record { chat, record });
+    }
+
+    /// Sends the tap `message`, if a tape holds it.
+    #[cfg(feature = "tape")]
+    fn tap_message(&self, message: &ToClient) {
+        let Some(tap) = &self.tap else { return };
+        if tape::Record::takes_message(message) {
+            let _ = tap.unbounded_send(Tapped::Message(message.clone()));
         }
     }
 
@@ -1156,6 +1199,8 @@ impl AccountState {
         message: ToClient,
         now: u64,
     ) -> Vec<Effect> {
+        #[cfg(feature = "tape")]
+        self.tap_message(&message);
         let heard = match &message {
             ToClient::Run(Run { chat, .. })
             | ToClient::Delta { chat, .. }

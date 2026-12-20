@@ -62,12 +62,12 @@ mod tight;
 mod test;
 
 /// The most pixels a side of the screen may have.
-const MAX_SIDE: u16 = 4096;
+pub const MAX_SIDE: u16 = 4096;
 
 /// The most an update may paint, in screens the size of the largest it
 /// shows, a DesktopSize counting its new screen. Each of the fixtures'
 /// updates paints at most one.
-const MAX_UPDATE_SCREENS: u64 = 2;
+pub const MAX_UPDATE_SCREENS: u64 = 2;
 
 /// The protocol's version, with which each side greets the other.
 const VERSION: &[u8; 12] = b"RFB 003.008\n";
@@ -98,7 +98,7 @@ const ENCODINGS: [i32; 6] = [
 const BLACK: [u8; 4] = [0, 0, 0, 255];
 
 /// The client's side of an RFB stream: see the module's doc.
-pub(crate) struct Decoder {
+pub struct Decoder {
     step: Step,
     /// The bytes fed that a step waits to read whole.
     input: Vec<u8>,
@@ -130,7 +130,7 @@ pub(crate) struct Frame {
 
 /// Why the decoder took no more of a stream.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
-pub(crate) enum RfbError {
+pub enum RfbError {
     #[error("The server speaks another version of RFB")]
     Version,
     #[error("The server asks for security other than None")]
@@ -231,7 +231,7 @@ struct Cursor<'a> {
 }
 
 impl Decoder {
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             step: Step::Version,
             input: Vec::new(),
@@ -249,7 +249,7 @@ impl Decoder {
     /// Takes the stream's next bytes. Fed in any split, a stream gives the
     /// same screen, output and error, if the owner wants frames at the same
     /// points of it.
-    pub(crate) fn feed(&mut self, bytes: &[u8]) -> Result<(), RfbError> {
+    pub fn feed(&mut self, bytes: &[u8]) -> Result<(), RfbError> {
         if let Step::Failed(error) = self.step {
             return Err(error);
         }
@@ -273,13 +273,13 @@ impl Decoder {
     }
 
     /// What the client sends next, taken for the owner to write.
-    pub(crate) fn take_output(&mut self) -> Vec<u8> {
+    pub fn take_output(&mut self) -> Vec<u8> {
         mem::take(&mut self.output)
     }
 
     /// The owner wants a frame: the decoder asks for the next update once
     /// the last is applied whole.
-    pub(crate) fn want_frame(&mut self) {
+    pub fn want_frame(&mut self) {
         self.wanted = true;
         self.ask();
     }

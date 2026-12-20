@@ -8722,6 +8722,8 @@ mod test {
     mod methods;
     mod render_cost;
     mod searches;
+    #[cfg(feature = "tape")]
+    mod tap;
 
     /// What a UI holds: the views, as it applies the updates.
     #[derive(Debug, Default, PartialEq)]

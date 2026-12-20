@@ -15,7 +15,8 @@ ai-rust-ci:
     just cargo-fmt-check
     just cargo-doc
     just cargo-clippy
-    just cargo-clippy --features lexe-bot-client/uniffi
+    just cargo-clippy --features lexe-bot-client/uniffi,lexe-bot-client/tape
+    just release-features
     just wasm-check
     just app rs-check
 
@@ -36,6 +37,19 @@ cargo-fmt-check:
 
 cargo-test *args:
     RUST_LOG="${RUST_LOG:-off}" cargo test {{ crates }} {{ args }}
+
+# Fails if the web's or the app's build has the client's `tape`, whose tap
+# streams a signed-in account's chats to the demo's recorder.
+release-features:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    features() { cargo tree -e features --target all -i lexe-bot-client "$@"; }
+    wasm=$(features -p lexe-bot-wasm)
+    app=$(cd app-rs && features -p lexe-bot-app-rs)
+    if grep 'lexe-bot-client feature "tape"' <<< "$wasm$app"; then
+        echo "A release build has the client's tape" >&2
+        exit 1
+    fi
 
 # Check and lint what the web client runs, built for browsers, and the
 # client's tests and benchmarks there, which `wasm-test` runs.

@@ -21,6 +21,8 @@ use futures_channel::{
     oneshot,
 };
 use futures_core::Stream;
+#[cfg(feature = "tape")]
+use lexe_bot_core::session::ToClient;
 use lexe_bot_core::{
     api::{
         self, MethodPick, NwcCompleteRequest, PlanCheckoutRequest,
@@ -41,6 +43,8 @@ use lexe_bot_core::{
 use lexe_crypto::rng::{RngExt, SysRng};
 use serde_json::Map;
 
+#[cfg(feature = "tape")]
+use crate::tape::TapedBody;
 use crate::{
     account::{AccountState, Asking, Changed, Paying, Purchase},
     copies::CopyJob,
@@ -74,6 +78,19 @@ pub struct Client {
 
 /// The [`Update`]s a [`Client`] streams.
 pub struct Updates(UnboundedReceiver<Update>);
+
+/// What [`Client::tap`] streams: the log's records and the homes' messages
+/// of the kinds a tape holds, as the client takes them.
+#[cfg(feature = "tape")]
+#[derive(Clone, Debug, PartialEq)]
+pub enum Tapped {
+    /// A record, and the chat it is of: an ack's is its request's.
+    Record {
+        chat: Option<ChatId>,
+        record: TapedBody,
+    },
+    Message(ToClient),
+}
 
 /// What a [`Client`] shares with its backend's tasks.
 pub(crate) struct Inner {
@@ -478,6 +495,16 @@ impl Client {
     /// is now.
     pub fn subscribe(&self) -> Updates {
         Updates(self.inner.lock().subscribe())
+    }
+
+    /// Streams [`Tapped`]s from now on, for the demo's recorder, in place of
+    /// any tap before. `None` with no account signed in.
+    #[cfg(feature = "tape")]
+    pub fn tap(&self) -> Option<UnboundedReceiver<Tapped>> {
+        let (tx, rx) = mpsc::unbounded();
+        self.inner
+            .update_unseen(|account| account.state.tap = Some(tx))?;
+        Some(rx)
     }
 
     // --- The reset by email --- //

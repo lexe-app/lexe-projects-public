@@ -14,7 +14,9 @@ workspace = true
 # `Client::fake`: an in-memory account and a scripted agent, so that a UI can
 # be built and shown with no server.
 fake = []
-# What the demo's recorder needs: the tapes' writer.
+# What the demo's recorder needs: the tapes' writer, and `Client::tap`, which
+# streams a signed-in account's chats. Never in a release build, as
+# `just release-features` checks.
 tape = []
 # TypeScript declarations of the API's types, which lexe-bot-wasm checks in.
 ts = ["dep:ts-rs"]
