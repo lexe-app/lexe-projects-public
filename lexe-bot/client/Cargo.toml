@@ -14,6 +14,8 @@ workspace = true
 # `Client::fake`: an in-memory account and a scripted agent, so that a UI can
 # be built and shown with no server.
 fake = []
+# What the demo's recorder needs: the tapes' writer.
+tape = []
 # TypeScript declarations of the API's types, which lexe-bot-wasm checks in.
 ts = ["dep:ts-rs"]
 # UniFFI's derives on the API's types, and its exports, for the app's bindings.

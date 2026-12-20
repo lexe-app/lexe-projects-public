@@ -21,6 +21,8 @@
 //! - [`platform`]: tasks, time, network and storage, natively or in a browser.
 //! - `fake`, with the `fake` feature: a client with an in-memory account and a
 //!   scripted agent, so that a UI can be built and shown with no server.
+//! - `tape`, with the `fake` or `tape` feature: the demo's recorded chats,
+//!   which the fake plays and the demo's recorder writes.
 
 // TODO(ai): Remove once the real backend makes clients.
 #![cfg_attr(not(feature = "fake"), allow(dead_code))]
@@ -65,6 +67,8 @@ mod preview;
 mod remote;
 mod rfb;
 mod search;
+#[cfg(any(feature = "fake", feature = "tape"))]
+pub mod tape;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod test_utils;
 mod tool_title;
