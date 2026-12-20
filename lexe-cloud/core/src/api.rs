@@ -67,7 +67,7 @@ pub enum SignedPayload {
 }
 
 /// Creates the account for `user_pk`.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct SignupRequest {
     pub user_pk: UserPk,
     /// Unix seconds.
@@ -75,6 +75,10 @@ pub struct SignupRequest {
     /// For receipts and notices, if the user wants them.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub email: Option<String>,
+    /// An invite's code ([`NewInvite::code`]), which signs up a key that
+    /// sign-up's whitelist doesn't admit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invite: Option<String>,
 }
 
 /// Mints a bearer token for `user_pk`.
@@ -789,6 +793,62 @@ impl SponsorRequest {
     pub const MAX_NAME_LEN: usize = 64;
 }
 
+/// `POST /api/v1/admin/invites`: a new invite, which signs up one key that
+/// sign-up's whitelist doesn't admit, until it lapses.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct InviteRequest {
+    /// For the admin's own memory of whom it is for: at most
+    /// [`Self::MAX_NOTE_LEN`] characters, and none if blank.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+impl InviteRequest {
+    pub const MAX_NOTE_LEN: usize = 200;
+}
+
+/// `POST /api/v1/admin/invites`'s response: the new invite, with its code,
+/// which is shown only here.
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct NewInvite {
+    /// As in [`InviteRow::id`].
+    pub id: String,
+    /// 16 random bytes, base64url without padding, which the invite link
+    /// carries in its fragment: `<origin>/app#invite=<code>`.
+    pub code: String,
+    /// Unix seconds.
+    pub created_at: u64,
+    /// Unix seconds.
+    pub expires_at: u64,
+    pub note: Option<String>,
+}
+
+/// `GET /api/v1/admin/invites`: every invite, newest first, without codes.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct InvitesResponse {
+    pub invites: Vec<InviteRow>,
+}
+
+/// An invite, as an admin sees it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct InviteRow {
+    /// The SHA-256 of its code, in hex, by which it is revoked.
+    pub id: String,
+    /// Unix seconds.
+    pub created_at: u64,
+    /// The admin who made it.
+    pub created_by: UserPk,
+    /// When it lapses unused, in unix seconds.
+    pub expires_at: u64,
+    pub note: Option<String>,
+    /// The account its sign-up made, once used.
+    pub used_by: Option<UserPk>,
+    /// Unix seconds, once used.
+    pub used_at: Option<u64>,
+    /// Unix seconds, if revoked.
+    pub revoked_at: Option<u64>,
+}
+
 /// `GET /api/v1/admin/disks`: every disk in the fleet's resource group or
 /// the database, with what it belongs to, and whatever else is in the group
 /// that belongs to no host.
@@ -1366,11 +1426,34 @@ pub struct NwcPayRequest {
     pub uri: String,
 }
 
+/// Redacts the invite, whose code signs an account up.
+impl fmt::Debug for SignupRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SignupRequest")
+            .field("user_pk", &self.user_pk)
+            .field("issued_at", &self.issued_at)
+            .field("email", &self.email)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Redacts the token.
 impl fmt::Debug for AuthResponse {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("AuthResponse")
             .field("expires_at", &self.expires_at)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Redacts the code, which signs an account up.
+impl fmt::Debug for NewInvite {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("NewInvite")
+            .field("id", &self.id)
+            .field("created_at", &self.created_at)
+            .field("expires_at", &self.expires_at)
+            .field("note", &self.note)
             .finish_non_exhaustive()
     }
 }
@@ -1428,6 +1511,7 @@ mod test {
                 user_pk: user_pk(),
                 issued_at: NOW,
                 email: Some("user@example.com".to_owned()),
+                invite: None,
             }),
             auth(user_pk(), NOW),
             SignedPayload::SponsorGrant(SponsorGrant {
@@ -1808,6 +1892,7 @@ mod test {
             user_pk: req.user_pk,
             issued_at: NOW,
             email: None,
+            invite: None,
         });
         let mut cross_kind = req.clone();
         cross_kind.sig =
