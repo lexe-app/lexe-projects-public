@@ -36,6 +36,7 @@ use serde_json::{Map, Value, json};
 use tokio::task::JoinSet;
 
 use crate::{
+    bots::{self, Rule},
     cron::Cron,
     home::Home,
     log::{AppendError, Changed, HomeLog},
@@ -44,25 +45,37 @@ use crate::{
     time,
 };
 
-/// Answers a `routine` request: the routine as it asks, or a refusal.
+/// Answers a `routine` request: the routine as it asks, or a refusal. With
+/// bots on, a change that names no chat, as from a client older than bots,
+/// keeps the routine's chat, and a routine that repeats goes into a bot in
+/// the same append ([`bots::rule`]).
 pub fn answer(
     model: &Model,
     home: HomeId,
+    bots_on: bool,
     pending: &PendingRequest,
 ) -> Answers {
     let Request::Routine(routine) = &pending.request else {
         return Answers::refused([pending.re], "Not a routine request");
     };
-    match helpers::check(model, home, routine) {
-        Ok(()) => {
-            let body = Body::Routine {
-                routine: routine.clone(),
-                re: Some(pending.re),
-            };
-            Answers::done(pending.re, vec![body])
-        }
-        Err(why) => Answers::refused([pending.re], &why),
+    let mut routine = routine.clone();
+    if bots_on && routine.chat.is_none() {
+        routine.chat = model.routine(&routine.id).and_then(|kept| kept.chat);
     }
+    if let Err(why) = helpers::check(model, home, &routine) {
+        return Answers::refused([pending.re], &why);
+    }
+    let re = Some(pending.re);
+    let rule = bots_on.then(|| bots::rule(model, &routine)).flatten();
+    let bodies = match rule {
+        Some(rule @ (Rule::MakeBot(_) | Rule::OwnBot)) => {
+            let mut rng = SysRng::new();
+            bots::records(model, home, routine, rule, re, &mut rng)
+        }
+        // One to delete is deleted by the sweep, once the log holds it.
+        _ => vec![Body::Routine { routine, re }],
+    };
+    Answers::done(pending.re, bodies)
 }
 
 /// Answers request `re`, a `run_routine` of routine `id`: runs it at once,
@@ -177,7 +190,7 @@ pub async fn run(home: Arc<Home>) {
     let mut firing = JoinSet::new();
     while home.log.halted().is_none() {
         let routines = home.log.read_routines(|model, changed| {
-            helpers::routines(model, changed, home.id(), &tried)
+            helpers::routines(model, changed, home.id(), home.bots, &tried)
         });
         let now = time::now_ms();
         let due = due(&routines, now);
@@ -656,15 +669,18 @@ mod helpers {
     /// The home's routines, each with after when its occurrences count.
     /// `changed` says when each routine last changed when it runs, and
     /// `tried` which occurrence of each the schedule last tried to run.
+    /// With `bots_on`, a routine that the sweep is to move waits for it.
     pub(super) fn routines(
         model: &Model,
         changed: &BTreeMap<RoutineId, Changed>,
         home: HomeId,
+        bots_on: bool,
         tried: &BTreeMap<RoutineId, u64>,
     ) -> Vec<(Routine, u64)> {
         model
             .routines()
             .filter(|routine| routine.home == home)
+            .filter(|routine| !bots_on || bots::rule(model, routine).is_none())
             .map(|routine| {
                 let after = after(model, changed, routine);
                 let tried = tried.get(&routine.id).copied().unwrap_or(0);
@@ -696,7 +712,8 @@ mod helpers {
             if open {
                 return Some(now);
             }
-            due(&routines(model, changed, id, tried), now).alarm
+            let routines = routines(model, changed, id, home.bots, tried);
+            due(&routines, now).alarm
         })
     }
 
@@ -753,7 +770,9 @@ mod helpers {
 
     /// Writes the request that sends `routine`'s prompt, as the home's own,
     /// marked as `mark` says: in the routine's chat while that is live, and
-    /// otherwise in a new chat. Returns the asks to run it that the request
+    /// otherwise in a new chat. With bots on, a routine that repeats runs
+    /// only in its bot: one whose bot is gone runs nowhere, and waits for
+    /// the sweep to delete it. Returns the asks to run it that the request
     /// answered.
     ///
     /// A run or try by hand, of ask `asked`, acks in the same append every
@@ -769,6 +788,7 @@ mod helpers {
         asked: Option<RecordRef>,
     ) -> Result<Vec<RecordRef>, AppendError> {
         let home_id = home.id();
+        let in_bot = home.bots && bots::repeats(routine);
         let (run, trial) = match mark {
             Mark::Run(at) => {
                 let run = RoutineRun {
@@ -797,7 +817,11 @@ mod helpers {
                     return Vec::new();
                 }
                 let live = |chat: &ChatId| is_live_chat(model, home_id, chat);
-                let request = request(routine.chat.filter(live));
+                let chat = routine.chat.filter(live);
+                if in_bot && chat.is_none() {
+                    return Vec::new();
+                }
+                let request = request(chat);
                 let acks = asks.iter().map(|&re| Body::Ack {
                     re,
                     outcome: Outcome::Done,
@@ -814,8 +838,8 @@ mod helpers {
             Ok(_) => (),
             // The log refuses a request in a chat whose deletion the home
             // hadn't read yet, so it is written once more, marked the same,
-            // in a new chat.
-            Err(AppendError::Rejected(Rejection::ChatDeleted)) => {
+            // in a new chat, unless the routine lives in a bot.
+            Err(AppendError::Rejected(Rejection::ChatDeleted)) if !in_bot => {
                 home.log.append(vec![request(None)]).await?;
             }
             Err(AppendError::Rejected(rejection)) => {

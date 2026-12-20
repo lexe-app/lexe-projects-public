@@ -82,7 +82,7 @@ fn ask_settings(world: &mut World) {
 
 /// A daily schedule at the hour twelve hours from now, which no test runs
 /// long enough to reach.
-fn daily_far_off() -> Schedule {
+pub(super) fn daily_far_off() -> Schedule {
     let hour = (time::now_secs() / 3600 + 12) % 24;
     Schedule::Cron {
         expr: format!("0 {hour} * * *"),
@@ -1607,7 +1607,7 @@ fn tries(world: &World, id: RoutineId) -> usize {
 }
 
 /// How many `routine` records of routine `id` the log has.
-fn routine_records(world: &World, id: RoutineId) -> usize {
+pub(super) fn routine_records(world: &World, id: RoutineId) -> usize {
     test_utils::records(&world.backend, &world.account)
         .into_iter()
         .filter(|record| match &record.body {

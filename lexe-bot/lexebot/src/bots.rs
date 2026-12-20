@@ -1,17 +1,179 @@
 //! Bots: chats that a person keeps and comes back to by name, each drawn
 //! as a ghost, where routines post. A bot's name is its chat's title.
+//!
+//! With the home's switch on ([`Home::bots`]), each routine that repeats
+//! lives in a bot of its home. The home sweeps its routines there, one
+//! append each, in the lane for requests about no chat, ahead of them, so
+//! that it writes each routine from the log as it holds it then. A one-off
+//! posts in the chat it was made in, whatever that chat is, or with none in
+//! a new chat, and is deleted once it ran. The rules, by the letters the
+//! design gives them:
+//!
+//! - A: a routine that repeats in a live chat that is no bot makes it a bot,
+//!   named after the routine if it is the chat's only one.
+//! - B: a routine whose bot was deleted is deleted.
+//! - C: a routine that repeats in no chat, or in a deleted chat that was no
+//!   bot, moves into a bot of its own: the chat of its latest run while that is
+//!   live and no bot, or else a new one.
+//! - D: a one-off that ran is deleted.
 
 use lexe_bot_core::{
     ghost::Ghost,
-    ids::ChatId,
+    ids::{ChatId, HomeId},
     log::{
-        Body, Outcome, RecordRef, Routine,
+        Body, Outcome, RecordRef, Routine, Schedule,
         model::{Chat, Model},
     },
     text,
 };
+use lexe_crypto::rng::{Crng, SysRng};
 
-use crate::plan::Answers;
+use crate::{home::Home, log::AppendError, plan::Answers, title};
+
+/// What the home does with one of its routines so that it is where bots
+/// keep it.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum Rule {
+    /// Delete it (rules B and D).
+    Delete,
+    /// Make its chat a bot (rule A).
+    MakeBot(ChatId),
+    /// Move it into a bot of its own (rule C).
+    OwnBot,
+}
+
+/// What `routine` is called: its name, or its prompt's first line.
+pub fn called(routine: &Routine) -> String {
+    let first = || title::first(&routine.prompt, &[]);
+    routine.name.clone().unwrap_or_else(first)
+}
+
+/// Whether `routine` repeats, and so lives in a bot.
+pub fn repeats(routine: &Routine) -> bool {
+    matches!(*routine.schedule, Schedule::Cron { .. })
+}
+
+/// The rule that puts `routine` where bots keep it, if it isn't there. A
+/// schedule of a kind the home doesn't know stays where it is.
+pub fn rule(model: &Model, routine: &Routine) -> Option<Rule> {
+    if routine.deleted {
+        return None;
+    }
+    match *routine.schedule {
+        Schedule::At { at } => {
+            let ran = model.last_run(&routine.id).is_some_and(|ran| ran >= at);
+            ran.then_some(Rule::Delete)
+        }
+        Schedule::Cron { .. } => match routine.chat {
+            Some(chat) if model.bot(&chat).is_some() => None,
+            Some(chat) if model.chat(&chat).is_some() =>
+                Some(Rule::MakeBot(chat)),
+            Some(chat) if model.was_bot(&chat) => Some(Rule::Delete),
+            _ => Some(Rule::OwnBot),
+        },
+        Schedule::Unknown => None,
+    }
+}
+
+/// The records that make `chat`, of `home`, a bot: its `chat` record if
+/// the chat is new or takes the name `title`, then its `bot` record, with a
+/// ghost that the account's live bots don't have, as far as one is free.
+pub fn make(
+    model: &Model,
+    home: HomeId,
+    chat: ChatId,
+    title: Option<String>,
+    rng: &mut impl Crng,
+) -> Vec<Body> {
+    let found = model.chat(&chat);
+    let title = title.filter(|title| found.is_none_or(|c| c.title != *title));
+    let mut bodies = Vec::new();
+    if let Some(title) = title {
+        bodies.push(Body::Chat {
+            chat,
+            home,
+            title,
+            model: found.and_then(|found| found.model.clone()),
+            re: None,
+        });
+    }
+    let taken = model.bots().map(|bot| &bot.ghost);
+    let ghost = Some(Ghost::pick(taken, rng));
+    bodies.push(Body::Bot { chat, ghost });
+    bodies
+}
+
+/// Whether one of `home`'s routines isn't where bots keep it.
+pub fn sweep_due(model: &Model, home: HomeId) -> bool {
+    model
+        .routines()
+        .any(|routine| routine.home == home && rule(model, routine).is_some())
+}
+
+/// Puts the first of the home's routines that isn't where bots keep it
+/// there, in one append. Returns whether there was one.
+pub async fn sweep(home: &Home) -> Result<bool, AppendError> {
+    let id = home.id();
+    let mut rng = SysRng::new();
+    let written = home.log.append_if(|model| {
+        let mut routines = model.routines().filter(|r| r.home == id);
+        let Some((routine, rule)) =
+            routines.find_map(|routine| Some((routine, rule(model, routine)?)))
+        else {
+            return Vec::new();
+        };
+        let routine = routine.clone();
+        records(model, id, routine, rule, None, &mut rng)
+    });
+    Ok(!written.await?.is_empty())
+}
+
+/// The records that put `routine`, of `home`, where `rule` says, in one
+/// append: the routine deleted, or first its chat's `chat` record if the
+/// chat is new or takes the routine's name, then its `bot` record, then the
+/// routine in that chat. The routine's record answers `re`.
+pub fn records(
+    model: &Model,
+    home: HomeId,
+    routine: Routine,
+    rule: Rule,
+    re: Option<RecordRef>,
+    rng: &mut impl Crng,
+) -> Vec<Body> {
+    let (chat, named) = match rule {
+        Rule::Delete => {
+            let routine = Routine {
+                deleted: true,
+                ..routine
+            };
+            return vec![Body::Routine { routine, re }];
+        }
+        Rule::MakeBot(chat) => (chat, None),
+        Rule::OwnBot => {
+            let last = model.last_run_chat(&routine.id);
+            let reused = last.filter(|chat| {
+                model.chat(chat).is_some() && model.bot(chat).is_none()
+            });
+            match reused {
+                Some(chat) => (chat, None),
+                None => (ChatId::from_rng(rng), Some(called(&routine))),
+            }
+        }
+    };
+
+    // A chat that has other routines keeps its title.
+    let only = in_chat(model, chat).all(|other| other.id == routine.id);
+    let named = named.or_else(|| routine.name.clone().filter(|_| only));
+    let mut bodies = make(model, home, chat, named, rng);
+    if re.is_some() || routine.chat != Some(chat) {
+        let routine = Routine {
+            chat: Some(chat),
+            ..routine
+        };
+        bodies.push(Body::Routine { routine, re });
+    }
+    bodies
+}
 
 /// The answer to `set_bot` `re`, which makes `chat` a bot drawn as
 /// `ghost`, or with `None` a chat again, and with `name` renames it: the

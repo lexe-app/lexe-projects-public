@@ -1,9 +1,10 @@
 //! The home's work: each request pending at it, answered once.
 //!
 //! Requests go to *lanes*, one per chat and one for the requests about no
-//! chat (routines and disconnects), which run concurrently. A chat's lane
-//! takes the next step [`plan`] decides from the log, then decides again,
-//! so that it needs nothing but the log. A lane with nothing pending ends.
+//! chat (routines and disconnects), which also sweeps routines into bots.
+//! Lanes run concurrently. A chat's lane takes the next step [`plan`]
+//! decides from the log, then decides again, so that it needs nothing but
+//! the log. A lane with nothing pending ends.
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -36,6 +37,7 @@ use tokio::{
 };
 
 use crate::{
+    bots,
     connections::tools,
     files,
     folders::request,
@@ -77,10 +79,14 @@ pub async fn dispatch(home: Arc<Home>) {
     let mut applied = home.log.subscribe();
     while !home.stopping() && home.log.halted().is_none() {
         let keys = home.log.read(|model| {
-            model
+            let mut keys = model
                 .pending(&home.id())
                 .map(|pending| pending.chat)
-                .collect::<BTreeSet<_>>()
+                .collect::<BTreeSet<_>>();
+            if home.bots && bots::sweep_due(model, home.id()) {
+                keys.insert(None);
+            }
+            keys
         });
         for key in keys {
             let mut lanes = home.lanes.lock().unwrap();
@@ -129,12 +135,16 @@ pub async fn dispatch(home: Arc<Home>) {
 }
 
 /// Answers the requests about no chat until none is pending, once the log
-/// is checked.
+/// is checked. With bots on, it first sweeps the home's routines into bots
+/// ([`bots::sweep`]), so that no answer races a move.
 async fn routine_lane(home: &Home) -> Result<(), AppendError> {
     if home.log.checked().await.is_err() {
         return Ok(());
     }
     while !home.stopping() && home.log.halted().is_none() {
+        if home.bots && bots::sweep(home).await? {
+            continue;
+        }
         let next = home.log.read(|model| {
             model
                 .pending(&home.id())
@@ -149,9 +159,9 @@ async fn routine_lane(home: &Home) -> Result<(), AppendError> {
                 schedule::run_now(home, pending.re, routine).await,
             Request::Unknown =>
                 Ok(Answers::refused([pending.re], home.too_old())),
-            _ => Ok(home
-                .log
-                .read(|model| schedule::answer(model, home.id(), &pending))),
+            _ => Ok(home.log.read(|model| {
+                schedule::answer(model, home.id(), home.bots, &pending)
+            })),
         };
         let result = match answers {
             Ok(answers) => home.answer(answers).await,

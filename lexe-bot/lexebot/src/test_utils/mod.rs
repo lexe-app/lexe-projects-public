@@ -301,12 +301,18 @@ impl Device {
     /// Seals `body` as this device's next record, which it doesn't count
     /// until the log has it.
     fn seal_next(&self, body: Body) -> (RecordRef, SealedRecord) {
+        self.seal_at(body, crate::time::now_ms())
+    }
+
+    /// Seals `body` as [`Self::seal_next`] does, as written at `at`, in
+    /// unix milliseconds.
+    fn seal_at(&self, body: Body, at: u64) -> (RecordRef, SealedRecord) {
         let record = Record {
             v: Record::VERSION,
             epoch: self.epoch,
             writer: self.writer,
             n: self.n,
-            at: crate::time::now_ms(),
+            at,
             body,
         };
         let sealed = self
@@ -318,6 +324,20 @@ impl Device {
 
     pub fn write(&mut self, backend: &FakeBackend, body: Body) -> RecordRef {
         let (re, sealed) = self.seal(body);
+        backend.append(vec![sealed]);
+        re
+    }
+
+    /// Appends `body` as this device's next record, as written at `at`, in
+    /// unix milliseconds.
+    pub fn write_at(
+        &mut self,
+        backend: &FakeBackend,
+        body: Body,
+        at: u64,
+    ) -> RecordRef {
+        let (re, sealed) = self.seal_at(body, at);
+        self.n += 1;
         backend.append(vec![sealed]);
         re
     }
