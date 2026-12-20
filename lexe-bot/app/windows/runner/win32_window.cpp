@@ -3,6 +3,8 @@
 #include <dwmapi.h>
 #include <flutter_windows.h>
 
+#include <algorithm>
+
 #include "resource.h"
 
 namespace {
@@ -134,11 +136,26 @@ bool Win32Window::Create(const std::wstring& title,
   UINT dpi = FlutterDesktopGetDpiForMonitor(monitor);
   double scale_factor = dpi / 96.0;
 
-  HWND window = CreateWindow(
-      window_class, title.c_str(), WS_OVERLAPPEDWINDOW,
-      Scale(origin.x, scale_factor), Scale(origin.y, scale_factor),
-      Scale(size.width, scale_factor), Scale(size.height, scale_factor),
-      nullptr, nullptr, GetModuleHandle(nullptr), this);
+  LONG x = Scale(origin.x, scale_factor);
+  LONG y = Scale(origin.y, scale_factor);
+  LONG width = Scale(size.width, scale_factor);
+  LONG height = Scale(size.height, scale_factor);
+
+  // Fit the window in the monitor's work area (the screen less the taskbar),
+  // or the taskbar hides its bottom, where the chat's text field is.
+  MONITORINFO monitor_info{};
+  monitor_info.cbSize = sizeof(monitor_info);
+  if (GetMonitorInfo(monitor, &monitor_info)) {
+    const RECT& work_area = monitor_info.rcWork;
+    width = std::min(width, work_area.right - work_area.left);
+    height = std::min(height, work_area.bottom - work_area.top);
+    x = std::min(work_area.left + x, work_area.right - width);
+    y = std::min(work_area.top + y, work_area.bottom - height);
+  }
+
+  HWND window = CreateWindow(window_class, title.c_str(), WS_OVERLAPPEDWINDOW,
+                             x, y, width, height, nullptr, nullptr,
+                             GetModuleHandle(nullptr), this);
 
   if (!window) {
     return false;
