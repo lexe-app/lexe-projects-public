@@ -906,8 +906,8 @@ pub enum AppleRenewal {
     /// or a wallet's renewal goes off.
     Ends,
     /// Apple's charge at `paid_until` failed, and Apple tries again for up to
-    /// 60 days. The plan is lapsed meanwhile, and a charge that succeeds buys
-    /// a month from its own day.
+    /// 60 days. The plan lapses after its grace meanwhile, and a charge that
+    /// succeeds once it lapsed buys a month from its own day.
     Retrying,
     /// A state this version doesn't know.
     #[serde(other)]
