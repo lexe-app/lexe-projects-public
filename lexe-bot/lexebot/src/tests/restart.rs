@@ -387,8 +387,9 @@ impl Wiring for StuckWiring {
         tap: Arc<Tap>,
         tools: Vec<Arc<dyn Tool>>,
         site: &Site,
+        bots: bool,
     ) -> Arc<dyn Agent> {
-        self.wiring.harness(tap, tools, site)
+        self.wiring.harness(tap, tools, site, bots)
     }
 
     fn computer(&self, site: &Site) -> (Arc<dyn Computer>, Option<Watch>) {

@@ -66,12 +66,14 @@ pub trait Wiring: Send + Sync {
     /// The harness of a home at `site`, calling the model through `tap`,
     /// with `tools` ahead of its own, so that the prompt opens with them,
     /// but where one has the name of one of its own, which it replaces
-    /// ([`with_builtin`]).
+    /// ([`with_builtin`]). With `bots` on, a run's chat compacts sooner
+    /// ([`models`]).
     fn harness(
         &self,
         tap: Arc<Tap>,
         tools: Vec<Arc<dyn Tool>>,
         site: &Site,
+        bots: bool,
     ) -> Arc<dyn Agent>;
 
     /// The computer of a home at `site`, and its watch, if any. On a
@@ -230,8 +232,9 @@ impl Wiring for RealWiring {
         tap: Arc<Tap>,
         tools: Vec<Arc<dyn Tool>>,
         site: &Site,
+        bots: bool,
     ) -> Arc<dyn Agent> {
-        let models = models(tap.models(), tap.sees_images());
+        let models = models(tap.models(), tap.sees_images(), bots);
         let tools = with_builtin(tools);
         let tools = match site {
             Site::Machine(walls) => machine_tools(&self.home, walls, tools),
@@ -326,10 +329,15 @@ impl Agent for AgentHarness {
     }
 }
 
+/// The tokens at which a routine's run compacts its chat, with bots on: a
+/// bot's chat grows by each run, and a smaller context is a cheaper run.
+const RUN_COMPACT_AT: u64 = 32_000;
+
 /// How the harness uses each model the provider serves: one `lexebot` knows
 /// by its window, and any other as if its window were 32k tokens. Those of
-/// `seeing` see images.
-pub fn models(served: &[ModelId], seeing: &[ModelId]) -> Models {
+/// `seeing` see images. With `bots` on, a turn nobody attends compacts at
+/// `RUN_COMPACT_AT` if that is sooner.
+pub fn models(served: &[ModelId], seeing: &[ModelId], bots: bool) -> Models {
     /// Tinfoil's chat models, whose windows are 128k tokens or more.
     const KNOWN: [&str; 7] = [
         "deepseek-v4-1-flash",
@@ -343,6 +351,7 @@ pub fn models(served: &[ModelId], seeing: &[ModelId]) -> Models {
     let other = ModelConfig {
         max_tokens: 4_096,
         compact_at: Some(24_000),
+        compact_run_at: bots.then_some(RUN_COMPACT_AT),
         sees_images: false,
     };
     let known = ModelConfig {
@@ -1087,7 +1096,8 @@ mod test {
             let replies = [Reply::calls("", &[("c1", "shell", &input)])];
             let endpoint = ScriptedEndpoint::start(replies).await;
             let provider = Arc::new(OpenAi::new(endpoint.url(), None));
-            let harness = AgentHarness::new(provider, tools, models(&[], &[]));
+            let harness =
+                AgentHarness::new(provider, tools, models(&[], &[], false));
 
             let user = Payload::User {
                 text: "List my files".to_owned(),
@@ -1168,6 +1178,24 @@ mod test {
         assert!(first.starts_with(b"a.txt\x001:"));
         let rest = &whole[first.len()..];
         assert_eq!(rest, b"\nb.txt\x002:short\nc.t");
+    }
+
+    /// With bots on, a run on a model of a large window compacts at
+    /// [`RUN_COMPACT_AT`], and one on any other at its own, smaller,
+    /// threshold. With bots off, a run compacts as the person's turns do.
+    #[test]
+    fn runs_compact_sooner_with_bots() {
+        let known = ModelId::from("glm-5-3");
+        let listed = [known.clone()];
+        let other = ModelId::from("tiny");
+        let compact_at = |bots, model| {
+            let config = models(&listed, &[], bots).get(model);
+            (config.compact_at, config.compact_run_at)
+        };
+        let run_at = Some(RUN_COMPACT_AT);
+        assert_eq!(compact_at(true, &known), (Some(96_000), run_at));
+        assert_eq!(compact_at(true, &other), (Some(24_000), run_at));
+        assert_eq!(compact_at(false, &known), (Some(96_000), None));
     }
 
     /// A ping that hangs while the computer starts, as one sent before the

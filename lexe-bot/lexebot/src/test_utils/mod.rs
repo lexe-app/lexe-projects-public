@@ -670,6 +670,7 @@ impl Wiring for TestWiring {
         _: Arc<Tap>,
         _: Vec<Arc<dyn Tool>>,
         _: &Site,
+        _: bool,
     ) -> Arc<dyn Agent> {
         self.harness.clone()
     }
@@ -701,10 +702,11 @@ impl Wiring for EndpointWiring {
         _: Arc<Tap>,
         tools: Vec<Arc<dyn Tool>>,
         site: &Site,
+        bots: bool,
     ) -> Arc<dyn Agent> {
         let provider = Arc::new(OpenAi::new(&self.url, None));
         let tools = agent::with_builtin(tools).collect();
-        let models = agent::models(&[], &[]);
+        let models = agent::models(&[], &[], bots);
         site.harness(AgentHarness::new(provider, tools, models))
     }
 
@@ -739,6 +741,7 @@ impl Wiring for MachineWiring {
         tap: Arc<Tap>,
         tools: Vec<Arc<dyn Tool>>,
         site: &Site,
+        bots: bool,
     ) -> Arc<dyn Agent> {
         let tools = match site {
             Site::Machine(walls) => {
@@ -747,7 +750,7 @@ impl Wiring for MachineWiring {
             }
             Site::Cloud(_) => tools,
         };
-        self.endpoint.harness(tap, tools, site)
+        self.endpoint.harness(tap, tools, site, bots)
     }
 
     fn computer(&self, site: &Site) -> (Arc<dyn Computer>, Option<Watch>) {
@@ -780,9 +783,10 @@ impl Wiring for TapWiring {
         tap: Arc<Tap>,
         tools: Vec<Arc<dyn Tool>>,
         site: &Site,
+        bots: bool,
     ) -> Arc<dyn Agent> {
         let tools = agent::with_builtin(tools).collect();
-        let models = agent::models(tap.models(), tap.sees_images());
+        let models = agent::models(tap.models(), tap.sees_images(), bots);
         site.harness(AgentHarness::new(tap, tools, models))
     }
 

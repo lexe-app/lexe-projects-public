@@ -881,7 +881,7 @@ impl Running {
             }
             Place::Cloud { computer } => Site::Cloud(*computer),
         };
-        let harness = wiring.harness(tap.clone(), tools, &site);
+        let harness = wiring.harness(tap.clone(), tools, &site, started.bots);
         let prompt = site.prompt(&*harness);
         let (computer, watching) = wiring.computer(&site);
         let watching = watching.map(|watch| tasks.spawn(watch));

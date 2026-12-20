@@ -417,6 +417,7 @@ impl World {
             other: ModelConfig {
                 max_tokens: 1024,
                 compact_at: None,
+                compact_run_at: None,
                 sees_images: false,
             },
         };

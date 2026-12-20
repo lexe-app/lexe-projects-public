@@ -30,8 +30,9 @@
 //!   turn nobody attends is never asked.
 //! - Every node is cut, if it must be, to fit in a log record.
 //! - Before a model call, the path is compacted once the model's context
-//!   reaches its `compact_at` tokens, and once more if the model refuses the
-//!   request as too long.
+//!   reaches its `compact_at` tokens, or in a turn nobody attends its
+//!   `compact_run_at` if fewer, and once more if the model refuses the request
+//!   as too long.
 //! - As the tool results since the last summary grow, the older ones drop out
 //!   of the model's context, each sent as a line that says so. The path keeps
 //!   them whole.
@@ -106,6 +107,9 @@ pub struct ModelConfig {
     /// Compacts the path before a model call once the model's context
     /// reaches this many tokens.
     pub compact_at: Option<u64>,
+    /// [`Self::compact_at`] in a turn nobody attends, as a routine's run,
+    /// if fewer: a bot's chat grows by each run, which nobody reads whole.
+    pub compact_run_at: Option<u64>,
     /// Whether it sees the images a message attaches.
     pub sees_images: bool,
 }
@@ -316,7 +320,7 @@ impl AgentHarness {
     ) -> Result<Request, HarnessError> {
         let items = history::items(&turn.path, &turn.runs)?;
         let prompt = self.pinned(&items).unwrap_or(&turn.prompt);
-        let config = self.models.get(&turn.model);
+        let config = self.models.of_turn(turn);
         let sees = config.sees_images;
         let mut seen = Seen::new();
         let shown = self.images.show(computer, &items, sees, &mut seen).await;
@@ -416,6 +420,21 @@ impl Models {
     pub fn get(&self, model: &ModelId) -> ModelConfig {
         self.by_id.get(model).copied().unwrap_or(self.other)
     }
+
+    /// `turn`'s model's configuration in `turn`: one nobody attends
+    /// compacts at [`ModelConfig::compact_run_at`] if that is fewer tokens.
+    fn of_turn(&self, turn: &Turn) -> ModelConfig {
+        let config = self.get(&turn.model);
+        let compact_at = match config.compact_run_at {
+            Some(run_at) if turn.unattended =>
+                config.compact_at.map(|at| at.min(run_at)),
+            _ => config.compact_at,
+        };
+        ModelConfig {
+            compact_at,
+            ..config
+        }
+    }
 }
 
 #[async_trait]
@@ -431,7 +450,7 @@ impl Harness for AgentHarness {
         let prompt = self.pinned(&items).cloned();
         let run = Run {
             harness: self,
-            config: self.models.get(&turn.model),
+            config: self.models.of_turn(&turn),
             model: turn.model,
             mode: turn.mode,
             unattended: turn.unattended,

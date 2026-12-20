@@ -66,6 +66,7 @@ fn models(compact_at: Option<u64>) -> Models {
     let other = ModelConfig {
         max_tokens: MAX_TOKENS,
         compact_at,
+        compact_run_at: None,
         sees_images: false,
     };
     let seeing = ModelConfig {
@@ -1604,6 +1605,49 @@ async fn the_path_is_compacted_when_due() {
         "<summary>\nWe said hi\n\nThe user's latest message, \
              verbatim:\n\nAnd now?{SENT}\n</summary>"
     )));
+}
+
+/// A turn nobody attends, as a routine's run, compacts at `compact_run_at`
+/// where that is fewer tokens than `compact_at`, at which the person's own
+/// turns compact.
+#[tokio::test]
+async fn a_run_compacts_at_the_run_threshold() {
+    let replies = [
+        Reply::text("Hello").with_usage(990, 20),
+        Reply::text("Fine"),
+        Reply::text("We said hi"),
+        Reply::text("Checked"),
+    ];
+    let endpoint = ScriptedEndpoint::start(replies).await;
+    let provider = Arc::new(OpenAi::new(endpoint.url(), None));
+    let mut models = models(Some(100_000));
+    models.other.compact_run_at = Some(1000);
+    let harness = AgentHarness::new(provider, Vec::new(), models);
+    let computer = computer();
+    let asked = asked("Hi");
+    let first = turn(&harness, asked.clone(), Mode::Ask);
+    let sink = RecordingSink::default();
+    let (_, sink, _) = run(&harness, first, &computer, sink, nothing).await;
+    let path = asked_after(&sink.path(&asked), 0xb0, "And now?");
+
+    let attended = turn(&harness, path.clone(), Mode::Ask);
+    let after = RecordingSink::after(&sink);
+    let (end, after, _) =
+        run(&harness, attended, &computer, after, nothing).await;
+    assert_eq!(end.unwrap(), TurnEnd::Done);
+    assert_eq!(payloads(&after), [assistant("Fine")]);
+
+    let unattended = Turn {
+        unattended: true,
+        ..turn(&harness, path, Mode::Ask)
+    };
+    let after = RecordingSink::after(&sink);
+    let (end, after, _) =
+        run(&harness, unattended, &computer, after, nothing).await;
+    assert_eq!(end.unwrap(), TurnEnd::Done);
+    let payloads = payloads(&after);
+    assert!(matches!(payloads[0], Payload::Summary { .. }));
+    assert_eq!(payloads[1], assistant("Checked"));
 }
 
 /// A tool whose result is 24,000 bytes.
