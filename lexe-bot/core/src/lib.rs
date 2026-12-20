@@ -9,6 +9,7 @@
 //! - [`deploy`]: each deployment's origins and release keys.
 //! - [`enclave`]: what a home's checkers verified of the enclaves it calls.
 //! - [`folders`]: the command that shares a folder of the user's computer.
+//! - [`ghost`]: a bot's ghost, the color and the shape it is drawn as.
 //! - [`ids`]: identifiers for accounts, homes, chats, nodes, writers, routines,
 //!   connections and blobs.
 //! - [`keys`]: the password, the seeds, every key derived from them, and a
@@ -39,6 +40,7 @@ pub mod copy;
 pub mod deploy;
 pub mod enclave;
 pub mod folders;
+pub mod ghost;
 pub mod ids;
 pub mod keys;
 pub mod log;

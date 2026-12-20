@@ -23,7 +23,7 @@
 //! - Devices write `home`, `settings`, `delete`, `read` and `deposit`; a home
 //!   writing one is rejected. A device may write any `request`, and a home only
 //!   one whose record names itself.
-//! - A chat's `chat`, `node` and `head` records are its home's, and a
+//! - A chat's `chat`, `node`, `head` and `bot` records are its home's, and a
 //!   routine's, a connection's and a secret's are its home's: another writer's
 //!   are rejected. A home is a writer some `home` record named.
 //! - A home's `memory` is a device's or that home's: another home's is
@@ -42,6 +42,10 @@
 //! - A chat is created by its first `chat` record and never changes home. After
 //!   its `delete`, records for it and new requests for it are rejected, and its
 //!   pending requests are cancelled. A `delete` frees nothing.
+//! - A `bot` record makes its chat, created and not deleted, a bot, or with no
+//!   ghost a chat again, and the latest wins. The model keeps when the chat
+//!   last became a bot ([`Bot::since`]), and a deleted chat's bot
+//!   ([`Model::was_bot`]).
 //! - A `read` names a number below its own. Of each chat, the model keeps the
 //!   largest number its `read`s name ([`Model::seen`]), so one written late
 //!   changes nothing. A `read` of a chat not created, or deleted, keeps
@@ -114,6 +118,7 @@ use lexe_crypto::ed25519;
 
 use crate::{
     api::PurgeRequest,
+    ghost::Ghost,
     ids::{
         BlobHash, ChatId, ConnectionId, HomeId, ModelId, NodeId, RoutineId,
         WriterId,
@@ -144,6 +149,8 @@ pub struct Model {
     chats: BTreeMap<ChatId, Chat>,
     /// Every chat a `delete` named, created or not.
     deleted: BTreeSet<ChatId>,
+    /// Each chat that is a bot, or was one when deleted.
+    bots: BTreeMap<ChatId, Bot>,
     /// Of each chat created and not deleted, the largest `seen` of its
     /// `read` records.
     reads: BTreeMap<ChatId, u64>,
@@ -217,6 +224,16 @@ pub struct Chat {
     pub head: Option<NodeId>,
     /// The nodes written for it, in log order.
     pub nodes: Vec<NodeId>,
+}
+
+/// A chat that its latest `bot` record made a bot.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Bot {
+    pub chat: ChatId,
+    pub ghost: Ghost,
+    /// When the chat last became a bot, in unix milliseconds by its home's
+    /// clock. A record that only changes the ghost keeps `since`.
+    pub since: u64,
 }
 
 /// A node, where the log put it, and the nodes under it.
@@ -473,6 +490,7 @@ impl Model {
             deposits: Vec::new(),
             chats: BTreeMap::new(),
             deleted: BTreeSet::new(),
+            bots: BTreeMap::new(),
             reads: BTreeMap::new(),
             reads_from: None,
             requested_chats: BTreeMap::new(),
@@ -732,6 +750,15 @@ impl Model {
                     self.answer(seq, home, re, Some(chat), Answer::Head);
                 self.chats.get_mut(&chat).expect("Checked").head = head;
                 answered
+            }
+            Body::Bot { chat, ghost } => {
+                self.check_chats_home(writer, chat)?;
+                let was = self.bots.remove(&chat);
+                if let Some(ghost) = ghost {
+                    let since = was.map_or(record.at, |bot| bot.since);
+                    self.bots.insert(chat, Bot { chat, ghost, since });
+                }
+                None
             }
             Body::Ack { re, .. } => {
                 let home = self.home_of(writer).ok_or(Rejection::NotHome)?;
@@ -1352,6 +1379,26 @@ impl Model {
         self.deleted.iter().filter_map(|chat| self.chats.get(chat))
     }
 
+    /// The bot `chat` is, unless the chat is deleted.
+    pub fn bot(&self, chat: &ChatId) -> Option<&Bot> {
+        if self.deleted.contains(chat) {
+            return None;
+        }
+        self.bots.get(chat)
+    }
+
+    /// Every bot whose chat isn't deleted.
+    pub fn bots(&self) -> impl Iterator<Item = &Bot> {
+        self.bots
+            .values()
+            .filter(|bot| !self.deleted.contains(&bot.chat))
+    }
+
+    /// Whether `chat` is a bot, or was one when deleted.
+    pub fn was_bot(&self, chat: &ChatId) -> bool {
+        self.bots.contains_key(chat)
+    }
+
     /// How far the user saw `chat`, on any device: the largest `seen` of
     /// its `read` records, if it has any.
     pub fn seen(&self, chat: &ChatId) -> Option<u64> {
@@ -1677,6 +1724,7 @@ mod test {
 
     use super::*;
     use crate::{
+        ghost::{GhostColor, GhostShape},
         keys::AgentSecret,
         log::{
             BlobRef, ConnectionProvider, ConnectionState, Gate, GateReason,
@@ -2013,9 +2061,22 @@ mod test {
             writer: impl Into<WriterId>,
             body: Body,
         ) -> (u64, RecordRef, Result<Accepted, NotApplied>) {
+            self.write_at(writer, 0, body)
+        }
+
+        /// Writes `body` as `writer`, at unix milliseconds `at`.
+        fn write_at(
+            &mut self,
+            writer: impl Into<WriterId>,
+            at: u64,
+            body: Body,
+        ) -> (u64, RecordRef, Result<Accepted, NotApplied>) {
             let writer = writer.into();
             let n = self.counts.entry(writer).or_default();
-            let record = record(writer, *n, body);
+            let record = Record {
+                at,
+                ..record(writer, *n, body)
+            };
             *n += 1;
             let name = record.as_ref();
             let (seq, result) = self.append(&key_of(writer), record);
@@ -2139,11 +2200,12 @@ mod test {
             .values()
             .map(|entry| (entry.node.id, entry.seq, &entry.children))
             .collect::<Vec<_>>();
+        let bots = &model.bots;
         let pending = model.pending.values().collect::<Vec<_>>();
         let writers = model.writers().collect::<Vec<_>>();
         format!(
-            "{:?}\n{:?}\n{:?}\n{chats:#?}\n{nodes:?}\n{pending:#?}\n{:?}\n\
-             {:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{writers:?}",
+            "{:?}\n{:?}\n{:?}\n{chats:#?}\n{bots:?}\n{nodes:?}\n{pending:#?}\n\
+             {:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{writers:?}",
             model.homes().collect::<Vec<_>>(),
             model.settings(),
             model.about(),
@@ -3561,6 +3623,11 @@ mod test {
             (home().into(), user(3, c, None, None), NotAtHead),
             (home().into(), user(3, c, Some(9), None), NotAtHead),
             (home().into(), user(1, c, Some(2), None), NodeExists),
+            // A bot record from another writer, or of a chat not created.
+            (device(), bot_body(c, None), NotItsHome),
+            (other_home().into(), bot_body(c, None), NotItsHome),
+            (home().into(), bot_body(chat(9), None), UnknownChat),
+            (other_home().into(), bot_body(d, None), UnknownChat),
             // Approvals of a call that isn't gated, or not under it.
             (home().into(), approval(3, c, 2, true, None), BadApproval),
             (home().into(), approval_of(1, 2), BadApproval),
@@ -4040,6 +4107,61 @@ mod test {
         );
     }
 
+    fn bot_body(chat: ChatId, ghost: Option<Ghost>) -> Body {
+        Body::Bot { chat, ghost }
+    }
+
+    /// A chat's latest `bot` record wins. A bot is one since the record that
+    /// made it one, whatever ghost a later one gives it, until one makes it
+    /// a chat again.
+    #[test]
+    fn the_latest_bot_record_wins_and_since_stays() {
+        let mut log = Log::new();
+        let c = chat(1);
+        log.request(new_chat(c));
+        log.ok(home(), chat_body(c, "Plants", None));
+        let mut bot_at = |at, ghost| {
+            let (seq, _, result) = log.write_at(home(), at, bot_body(c, ghost));
+            result.unwrap_or_else(|e| panic!("seq {seq}: {e}"));
+            log.model.bot(&c).map(|bot| (bot.ghost.clone(), bot.since))
+        };
+        let sky = Ghost::new(GhostColor::Sky, GhostShape::Tall);
+        let pink = Ghost::new(GhostColor::Pink, GhostShape::Waves);
+        assert_eq!(bot_at(100, Some(sky.clone())), Some((sky, 100)));
+        let changed = bot_at(200, Some(pink.clone()));
+        assert_eq!(changed, Some((pink.clone(), 100)));
+        assert_eq!(bot_at(300, None), None);
+        assert_eq!(bot_at(400, Some(pink.clone())), Some((pink, 400)));
+        let bots = log.model.bots().map(|bot| bot.chat).collect::<Vec<_>>();
+        assert_eq!(bots, [c]);
+    }
+
+    /// A deleted chat's bot is no bot, and no `bot` record changes it, but
+    /// the model remembers it was one. A chat made a chat again before its
+    /// delete was none.
+    #[test]
+    fn a_deleted_bot_is_remembered() {
+        let mut log = Log::new();
+        let (c, d) = (chat(1), chat(2));
+        let ghost = Some(Ghost::new(GhostColor::Lime, GhostShape::Round));
+        for id in [c, d] {
+            log.request(new_chat(id));
+            log.ok(home(), chat_body(id, "Plants", None));
+            log.ok(home(), bot_body(id, ghost.clone()));
+        }
+        log.ok(home(), bot_body(d, None));
+        for id in [c, d] {
+            log.ok(device(), Body::Delete { chat: id });
+        }
+
+        assert_eq!(log.model.bot(&c), None);
+        assert_eq!(log.model.bots().count(), 0);
+        assert!(log.model.was_bot(&c));
+        assert!(!log.model.was_bot(&d));
+        let rejection = log.rejects(home(), bot_body(c, ghost));
+        assert_eq!(rejection, Rejection::ChatDeleted);
+    }
+
     // --- Property tests --- //
 
     /// The chats an honest device and home work on, apart from those of
@@ -4132,6 +4254,12 @@ mod test {
         let chat_bodies =
             (chats.clone(), homes.clone(), prop::option::of(res.clone()))
                 .prop_map(|(chat, home, re)| chat_body_on(home, chat, "", re));
+        let ghosts = prop_oneof![
+            Just(None),
+            Just(Some(Ghost::new(GhostColor::Lime, GhostShape::Round))),
+        ];
+        let bot_bodies = (chats.clone(), ghosts)
+            .prop_map(|(chat, ghost)| bot_body(chat, ghost));
         let memories =
             (homes.clone(), any::<bool>()).prop_map(|(home, cleared)| {
                 memory_body(home, if cleared { "" } else { "<m>" })
@@ -4198,6 +4326,7 @@ mod test {
             (chats.clone(), 0u64..40)
                 .prop_map(|(chat, seen)| Body::Read { chat, seen }),
             chat_bodies,
+            bot_bodies,
             node_bodies,
             (
                 chats,

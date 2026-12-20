@@ -82,6 +82,11 @@ The keys are test keys, for these logs alone.
   A device's request that names one, pending as an ordinary request. A
   try's chat deleted and erased with husks of list 3, which keep the
   routine the try names.
+- `bots`: chats their home made bots: a chat's latest bot record winning,
+  a bot one since the record that made it one, a ghost of a color and a
+  shape no release knows kept as written, and a bot made a chat again. A
+  deleted chat's bot, remembered; and bot records from another writer, or
+  of a chat not created or deleted, rejected.
 
 ## Adding samples
 

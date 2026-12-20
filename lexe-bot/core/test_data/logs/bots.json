@@ -1,0 +1,112 @@
+{
+  "epoch": 0,
+  "seq": 25,
+  "homes": [
+    {
+      "home": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "home_kind": "cloud",
+      "name": "Cloud",
+      "pk": "210278a368dc4e2bc37742b36ffe43254b0c2baab48375498106c7518614447d",
+      "retired": false
+    },
+    {
+      "home": "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2",
+      "home_kind": "machine",
+      "name": "Mac",
+      "pk": "9475c6cf0eda34057528d8694781ecc92ad639d7e2bd27761ed3ef74924beb07",
+      "retired": false
+    }
+  ],
+  "settings": null,
+  "deposits": [],
+  "prompts": [],
+  "chats": [
+    {
+      "chat": "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1",
+      "home": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "title": "Shopper",
+      "model": null,
+      "head": null,
+      "nodes": []
+    },
+    {
+      "chat": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+      "home": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "title": "Plants",
+      "model": null,
+      "head": null,
+      "nodes": []
+    },
+    {
+      "chat": "b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3",
+      "home": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "title": "Trips",
+      "model": null,
+      "head": null,
+      "nodes": []
+    }
+  ],
+  "bots": [
+    {
+      "chat": "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1",
+      "ghost": {
+        "color": "pink",
+        "shape": "tall"
+      },
+      "since": 1800000900000
+    },
+    {
+      "chat": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+      "ghost": {
+        "color": "unknown_teal",
+        "shape": "unknown_star"
+      },
+      "since": 1800001020000
+    }
+  ],
+  "deleted_bots": [
+    "b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4"
+  ],
+  "pending": [],
+  "routines": [],
+  "connections": [],
+  "writers": [
+    {
+      "writer": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "next_n": 16
+    },
+    {
+      "writer": "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2",
+      "next_n": 1
+    },
+    {
+      "writer": "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
+      "next_n": 8
+    }
+  ],
+  "skips": [],
+  "rejected": [
+    {
+      "seq": 22,
+      "why": "chat_deleted"
+    },
+    {
+      "seq": 23,
+      "why": "not_its_home"
+    },
+    {
+      "seq": 24,
+      "why": "not_its_home"
+    },
+    {
+      "seq": 25,
+      "why": "unknown_chat"
+    }
+  ],
+  "dropped": {
+    "count": 0,
+    "last": []
+  },
+  "stray_answers": [],
+  "unread": []
+}

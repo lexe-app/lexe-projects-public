@@ -1940,6 +1940,7 @@ mod helpers {
             Body::Chat { .. } => "chat",
             Body::Node(_) => "node",
             Body::Head { .. } => "head",
+            Body::Bot { .. } => "bot",
             Body::Ack { .. } => "ack",
             Body::Routine { .. } => "routine",
             Body::Prompt(_) => "prompt",

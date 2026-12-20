@@ -20,6 +20,7 @@ use serde_json::Map;
 
 use super::*;
 use crate::{
+    ghost::{Ghost, GhostColor, GhostShape},
     ids::{BlobHash, ConnectionId, RoutineId},
     keys::{AgentSecret, HomeKey},
     log::{
@@ -61,6 +62,7 @@ pub(super) fn logs() -> Vec<Log> {
         previews(),
         reads(),
         tries(),
+        bots(),
     ]
 }
 
@@ -2735,6 +2737,104 @@ fn tries() -> Log {
         3,
         "A device erases the chat's records with husks of list 3: the try's \
          keeps the routine it names, which isn't content.",
+    );
+    log
+}
+
+fn bots() -> Log {
+    let mut log = Log::new(
+        "bots",
+        "Chats their home made bots: a chat's latest bot record winning, a bot \
+         one since the record that made it one, a ghost of a color and a \
+         shape no release knows kept as written, and a bot made a chat again. \
+         A deleted chat's bot, remembered; and bot records from another \
+         writer, or of a chat not created or deleted, rejected.",
+        0x10,
+    );
+    let cloud = log.cloud(cloud_home());
+    let mac = log.machine(machine_home(), 0x2c);
+    let [a, b, c, d] = std::array::from_fn(|i| chat_id(0xb1 + i as u8));
+    let bot = |chat, ghost| Body::Bot { chat, ghost };
+    let ghost = |color, shape| Some(Ghost::new(color, shape));
+
+    let body = home(cloud_home(), HomeKind::Cloud, "Cloud", cloud, false);
+    log.write(d1(), body, "A device adds the cloud home.");
+    let body = home(machine_home(), HomeKind::Machine, "Mac", mac, false);
+    log.write(d1(), body, "And a machine home.");
+    for (id, title) in
+        [(a, "Shopper"), (b, "Plants"), (c, "Trips"), (d, "Notes")]
+    {
+        let asked = log.write(
+            d1(),
+            request(cloud_home(), None, new_chat(id, title)),
+            "A new chat on the cloud home.",
+        );
+        let body = chat(id, cloud_home(), title, None, None);
+        log.write(cloud_home(), body, "The home creates it.");
+        log.write(cloud_home(), ack(asked, Outcome::Done), "Its turn ends.");
+    }
+
+    log.write(
+        cloud_home(),
+        bot(a, ghost(GhostColor::Sky, GhostShape::Tall)),
+        "The home makes the first chat a bot, one since now.",
+    );
+    log.write(
+        cloud_home(),
+        bot(a, ghost(GhostColor::Pink, GhostShape::Tall)),
+        "A later record of it wins, and changes the ghost alone: the bot is \
+         one since the first.",
+    );
+    log.edited(
+        cloud_home(),
+        bot(b, ghost(GhostColor::Lime, GhostShape::Round)),
+        |json| {
+            json["body"]["ghost"] =
+                json!({ "color": "unknown_teal", "shape": "unknown_star" });
+        },
+        Expect::Applied,
+        "A bot of a color and a shape no release knows, which readers keep \
+         as written.",
+    );
+    log.write(
+        cloud_home(),
+        bot(c, ghost(GhostColor::Aqua, GhostShape::Waves)),
+        "The home makes another chat a bot,",
+    );
+    log.write(cloud_home(), bot(c, None), "then a chat again.");
+    log.write(
+        cloud_home(),
+        bot(d, ghost(GhostColor::Orchid, GhostShape::Square)),
+        "It makes the last chat a bot,",
+    );
+    log.write(
+        d1(),
+        Body::Delete { chat: d },
+        "which a device deletes: its readers remember it was a bot.",
+    );
+    log.reject(
+        cloud_home(),
+        bot(d, None),
+        Rejection::ChatDeleted,
+        "A bot record of a deleted chat is rejected,",
+    );
+    log.reject(
+        d1(),
+        bot(a, None),
+        Rejection::NotItsHome,
+        "as is a device's,",
+    );
+    log.reject(
+        machine_home(),
+        bot(a, None),
+        Rejection::NotItsHome,
+        "another home's,",
+    );
+    log.reject(
+        cloud_home(),
+        bot(chat_id(0xbf), ghost(GhostColor::Ink, GhostShape::Wide)),
+        Rejection::UnknownChat,
+        "and one of a chat not created.",
     );
     log
 }

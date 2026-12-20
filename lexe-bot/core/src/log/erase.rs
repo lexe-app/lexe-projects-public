@@ -220,6 +220,7 @@ impl Body {
             | Self::Delete { .. }
             | Self::Read { .. }
             | Self::Head { .. }
+            | Self::Bot { .. }
             | Self::Ack { .. }
             | Self::Routine { .. }
             | Self::Prompt(_)

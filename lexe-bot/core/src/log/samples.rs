@@ -68,6 +68,13 @@ struct Summary {
     #[serde(skip_serializing_if = "Option::is_none")]
     about: Option<AboutSummary>,
     chats: Vec<ChatSummary>,
+    /// Absent while there are none, as in the samples from before them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    bots: Vec<BotSummary>,
+    /// The deleted chats that were bots then. Absent while there are none,
+    /// as in the samples from before them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    deleted_bots: Vec<ChatId>,
     /// The sequence number of the first `read` record, of any chat. Absent
     /// while the log has none, as in the samples from before them.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -133,6 +140,15 @@ struct ChatSummary {
     /// as in the samples from before them.
     #[serde(skip_serializing_if = "Option::is_none")]
     seen: Option<u64>,
+}
+
+/// A bot that isn't deleted.
+#[derive(Serialize)]
+struct BotSummary {
+    chat: ChatId,
+    /// Its latest `bot` record's.
+    ghost: Value,
+    since: u64,
 }
 
 #[derive(Serialize)]
@@ -329,6 +345,19 @@ impl Sample {
                 tz_changed: entry.tz_changed.map(ChangeSummary::of),
             }),
             chats: chats.into_iter().map(|c| helpers::chat(model, c)).collect(),
+            bots: model
+                .bots()
+                .map(|bot| BotSummary {
+                    chat: bot.chat,
+                    ghost: helpers::json(&bot.ghost),
+                    since: bot.since,
+                })
+                .collect(),
+            deleted_bots: model
+                .deleted_chats()
+                .map(|chat| chat.id)
+                .filter(|chat| model.was_bot(chat))
+                .collect(),
             reads_from: model.reads_from(),
             pending,
             routines: routines
@@ -744,7 +773,7 @@ mod test {
     mod kinds {
         use super::*;
 
-        pub(super) const RECORDS: [&str; 18] = [
+        pub(super) const RECORDS: [&str; 19] = [
             "home",
             "settings",
             "request",
@@ -753,6 +782,7 @@ mod test {
             "chat",
             "node",
             "head",
+            "bot",
             "ack",
             "routine",
             "prompt",
@@ -798,6 +828,7 @@ mod test {
                 Body::Chat { .. } => "chat",
                 Body::Node(_) => "node",
                 Body::Head { .. } => "head",
+                Body::Bot { .. } => "bot",
                 Body::Ack { .. } => "ack",
                 Body::Routine { .. } => "routine",
                 Body::Prompt(_) => "prompt",

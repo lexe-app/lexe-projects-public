@@ -6,10 +6,10 @@
 //! Devices write *requests* (send this, rewind to there, fork here), the
 //! account's homes and settings, and how far their users saw each chat. A
 //! chat's home alone writes the chat: its nodes, its head, its title and
-//! model. A home takes the requests addressed to it in the log's order and
-//! answers each exactly once, with a record whose `re` names the request. A
-//! request with no answer after it is pending, and is how a home that just
-//! woke finds its work:
+//! model, and whether it is a bot. A home takes the requests addressed to
+//! it in the log's order and answers each exactly once, with a record whose
+//! `re` names the request. A request with no answer after it is pending,
+//! and is how a home that just woke finds its work:
 //!
 //! - A turn's requests (`new_chat`, `send`, `edit`, `regenerate`) are answered
 //!   by an `ack` when the turn ends. Until then the chat is running.
@@ -55,6 +55,7 @@ use serde_with::{DisplayFromStr, serde_as};
 
 use crate::{
     api::HomeConfig,
+    ghost::Ghost,
     ids::{
         BlobHash, ChatId, ConnectionId, HomeId, ModelId, NodeId, RoutineId,
         WriterId,
@@ -183,6 +184,10 @@ pub enum Body {
         head: Option<NodeId>,
         re: Option<RecordRef>,
     },
+    /// From the chat's home: that `chat` is a bot, drawn as `ghost`, or with
+    /// `None` a chat again. The latest for a chat wins. The record holds no
+    /// content, so erasing the chat keeps it.
+    Bot { chat: ChatId, ghost: Option<Ghost> },
     /// From a home: ends a turn whose request it names, or answers or
     /// refuses any other request.
     Ack { re: RecordRef, outcome: Outcome },
@@ -1254,8 +1259,9 @@ mod test {
     use serde_json::json;
 
     use super::*;
-    use crate::api::{
-        AuthRequest, InvalidRequest, SignedPayload, SignedRequest,
+    use crate::{
+        api::{AuthRequest, InvalidRequest, SignedPayload, SignedRequest},
+        ghost::{GhostColor, GhostShape},
     };
 
     fn writer() -> WriterId {
@@ -1589,6 +1595,24 @@ mod test {
                     "head": null,
                     "re": null,
                 }),
+            ),
+            (
+                Body::Bot {
+                    chat: chat(),
+                    ghost: Some(Ghost::new(GhostColor::Sky, GhostShape::Tall)),
+                },
+                json!({
+                    "kind": "bot",
+                    "chat": "02".repeat(16),
+                    "ghost": { "color": "sky", "shape": "tall" },
+                }),
+            ),
+            (
+                Body::Bot {
+                    chat: chat(),
+                    ghost: None,
+                },
+                json!({ "kind": "bot", "chat": "02".repeat(16), "ghost": null }),
             ),
             (
                 Body::Ack {
@@ -2328,6 +2352,32 @@ mod test {
         let json = serde_json::to_value(read).unwrap();
         let read = serde_json::from_value::<Older>(json).unwrap();
         assert_eq!(read, Older::Unknown);
+    }
+
+    /// A reader from before `bot` takes the record as a kind it doesn't
+    /// know, which it counts and skips, so that it shows a bot as a chat.
+    #[test]
+    fn an_older_reader_skips_bot() {
+        /// [`Body`] before `bot`, in part.
+        #[derive(Debug, PartialEq, Deserialize)]
+        #[serde(tag = "kind", rename_all = "snake_case")]
+        enum Older {
+            Delete {
+                chat: ChatId,
+            },
+            #[serde(other)]
+            Unknown,
+        }
+        let ghost = Ghost::new(GhostColor::Lime, GhostShape::Round);
+        for ghost in [Some(ghost), None] {
+            let bot = Body::Bot {
+                chat: chat(),
+                ghost,
+            };
+            let json = serde_json::to_value(bot).unwrap();
+            let read = serde_json::from_value::<Older>(json).unwrap();
+            assert_eq!(read, Older::Unknown);
+        }
     }
 
     /// A reader takes a name as a label, and a time zone only if it may be
