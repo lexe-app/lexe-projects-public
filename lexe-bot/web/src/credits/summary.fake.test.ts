@@ -72,7 +72,7 @@ describe("the credit page, on the fake", () => {
       [...tr.children].map(words),
     );
     expect(rows).toEqual([
-      ["DeepSeek V4.1 Flash", "1.3 900", "0.02 15", "3.0 2,175"],
+      ["DeepSeek V4.1 Flash 1214", "1.3 900", "0.02 15", "3.0 2,175"],
       ["GLM 5.3", "3.8 2,700", "0.9 675", "12.1 8,625"],
       ["Kimi K3.1 Pro", "8.4 6,000", "0.8 600", "42.0 30,000"],
     ]);

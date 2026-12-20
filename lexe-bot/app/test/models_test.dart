@@ -40,7 +40,7 @@ const glmPrice = ModelPriceView(
 const models = [
   ModelView(
     id: "deepseek-v4.1-flash",
-    name: "DeepSeek V4.1 Flash",
+    name: "DeepSeek V4.1 Flash 1214",
     default_: true,
     relativeCost: 1,
     price: flashPrice,
@@ -166,7 +166,7 @@ void main() {
     final tops = [
       for (final text in [
         modelsCaption,
-        "DeepSeek V4.1 Flash",
+        "DeepSeek V4.1 Flash 1214",
         "GLM 5.3",
         pricesItem,
       ])
@@ -214,7 +214,7 @@ void main() {
       ),
     );
     expectRow(tester, ["Model", "Reads", "Recent", "Writes"]);
-    expectRow(tester, ["DeepSeek V4.1 Flash", "1.3", "0.02", "3.0"]);
+    expectRow(tester, ["DeepSeek V4.1 Flash 1214", "1.3", "0.02", "3.0"]);
     expectRow(tester, ["900", "15", "2,175"]);
     expectRow(tester, ["GLM 5.3", "3.8", "0.9", "12.1"]);
     expect(find.text("Qwen 3.5 Coder"), findsNothing);
@@ -305,7 +305,7 @@ void main() {
         ),
       ),
     );
-    const chosen = "DeepSeek V4.1 Flash";
+    const chosen = "DeepSeek V4.1 Flash 1214";
     // At the top, so the open menu has room for its caption above it.
     await tester.ensureVisible(find.text(chosen));
     await tester.pumpAndSettle();

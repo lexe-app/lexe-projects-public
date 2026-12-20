@@ -8612,7 +8612,7 @@ I'll email this to the team.";
             models: vec![
                 model(
                     MODEL,
-                    "DeepSeek V4.1 Flash",
+                    "DeepSeek V4.1 Flash 1214",
                     Some([600_000, 10_000, 1_450_000]),
                 ),
                 model(

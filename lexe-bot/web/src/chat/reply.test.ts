@@ -86,7 +86,7 @@ describe("the model under a reply", () => {
     views.models = [
       {
         id: "deepseek-v4-1-flash",
-        name: "DeepSeek V4.1 Flash",
+        name: "DeepSeek V4.1 Flash 1214",
         default: true,
         relative_cost: null,
         price: null,
@@ -95,7 +95,7 @@ describe("the model under a reply", () => {
     ];
     const { target } = show("deepseek-v4-1-flash");
     expect(target.querySelector(".model")?.textContent).toBe(
-      "DeepSeek V4.1 Flash",
+      "DeepSeek V4.1 Flash 1214",
     );
   });
 

@@ -252,7 +252,7 @@ describe("a plan Lexe gave", () => {
 describe("a model picked in the composer", () => {
   const FLASH: ModelView = {
     id: "deepseek-v4-1-flash",
-    name: "DeepSeek V4.1 Flash",
+    name: "DeepSeek V4.1 Flash 1214",
     default: true,
     relative_cost: null,
     price: null,

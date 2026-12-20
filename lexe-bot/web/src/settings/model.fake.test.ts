@@ -98,7 +98,11 @@ describe("Settings' model for new chats, on the fake", () => {
     await until(() => expect(rows()).not.toEqual([]));
     expect(rows()).toEqual([
       { name: "Last used", checked: true, cost: undefined },
-      { name: "DeepSeek V4.1 Flash", checked: false, cost: expect.any(String) },
+      {
+        name: "DeepSeek V4.1 Flash 1214",
+        checked: false,
+        cost: expect.any(String),
+      },
       { name: "GLM 5.3", checked: false, cost: expect.any(String) },
       { name: "Kimi K3.1 Pro", checked: false, cost: expect.any(String) },
     ]);

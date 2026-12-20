@@ -115,7 +115,7 @@ const price = ModelPriceView(
 const models = [
   ModelView(
     id: "deepseek-v4.1-flash",
-    name: "DeepSeek V4.1 Flash",
+    name: "DeepSeek V4.1 Flash 1214",
     default_: true,
     relativeCost: 1,
     price: price,
@@ -584,7 +584,7 @@ void main() {
       verification: unverified,
     );
     await attach(tester);
-    expect(find.byTooltip("Model: DeepSeek V4.1 Flash"), findsOne);
+    expect(find.byTooltip("Model: DeepSeek V4.1 Flash 1214"), findsOne);
     expect(find.text(imageLine), findsNothing);
   });
 
@@ -734,7 +734,7 @@ void main() {
         matching: find.byType(ModelPicker),
       );
       expect(picker, findsOne);
-      expect(find.byTooltip("Model: DeepSeek V4.1 Flash"), findsOne);
+      expect(find.byTooltip("Model: DeepSeek V4.1 Flash 1214"), findsOne);
       // After Attach, before Send, in the row under the field.
       final at = tester.getRect(picker);
       expect(
@@ -787,7 +787,7 @@ void main() {
       // Settings, here or on another device, name another model since.
       t.apply(SettingsUpdate(settings: settingsNaming("deepseek-v4.1-flash")));
       await tester.pump();
-      expect(find.byTooltip("Model: DeepSeek V4.1 Flash"), findsOne);
+      expect(find.byTooltip("Model: DeepSeek V4.1 Flash 1214"), findsOne);
     });
 
     testWidgets("for a new chat, sets the settings' too, the rest as they "
@@ -921,7 +921,10 @@ void main() {
       final t = await pumpComposer(tester);
       t.store.models.value = models;
       await tester.pump();
-      expect(find.bySemanticsLabel("Model: DeepSeek V4.1 Flash"), findsOne);
+      expect(
+        find.bySemanticsLabel("Model: DeepSeek V4.1 Flash 1214"),
+        findsOne,
+      );
       semantics.dispose();
     });
 
@@ -937,7 +940,7 @@ void main() {
 
       await pickModel(tester, "GLM 5.3");
       expect(find.text(imageLine), findsOne);
-      await pickModel(tester, "DeepSeek V4.1 Flash");
+      await pickModel(tester, "DeepSeek V4.1 Flash 1214");
       expect(find.text(imageLine), findsNothing);
     });
 

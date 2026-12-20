@@ -220,7 +220,7 @@ void main() {
       models: const [
         ModelView(
           id: "deepseek-v4-1-flash-1214",
-          name: "DeepSeek V4.1 Flash",
+          name: "DeepSeek V4.1 Flash 1214",
           default_: true,
           relativeCost: null,
           seesImages: true,
@@ -236,7 +236,7 @@ void main() {
     );
     final before = t.store.settings.value!;
     expect(tester.takeException(), isNull);
-    expect(showing("DeepSeek V4.1 Flash"), findsOne);
+    expect(showing("DeepSeek V4.1 Flash 1214"), findsOne);
 
     await tester.ensureVisible(menu);
     await tester.pumpAndSettle();
@@ -255,7 +255,7 @@ void main() {
       models: const [
         ModelView(
           id: "deepseek-v4-1-flash-1214",
-          name: "DeepSeek V4.1 Flash",
+          name: "DeepSeek V4.1 Flash 1214",
           default_: true,
           relativeCost: null,
           seesImages: true,
@@ -270,7 +270,7 @@ void main() {
       ],
     );
     expect(tester.takeException(), isNull);
-    expect(showing("DeepSeek V4.1 Flash"), findsOne);
+    expect(showing("DeepSeek V4.1 Flash 1214"), findsOne);
   });
 
   group("on the fake", () {
@@ -284,7 +284,7 @@ void main() {
       await tester.tap(menu);
       await tester.pumpAndSettle();
       final lastUsed = tester.getRect(find.text("Last used").last);
-      final first = tester.getRect(find.text("DeepSeek V4.1 Flash").last);
+      final first = tester.getRect(find.text("DeepSeek V4.1 Flash 1214").last);
       expect(lastUsed.bottom, lessThanOrEqualTo(first.top));
       expect(lastUsed.left, first.left);
       // No row for the default apart from its model's.

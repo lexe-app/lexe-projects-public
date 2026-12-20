@@ -528,7 +528,7 @@ class Tour {
     }
 
     // The model picker.
-    await h.tap(find.byTooltip("Model: DeepSeek V4.1 Flash"));
+    await h.tap(find.byTooltip("Model: DeepSeek V4.1 Flash 1214"));
     await h.shoot("34-models");
     await h.tap(find.text("GLM 5.3").last);
     await h.until(find.byTooltip("Model: GLM 5.3"));

@@ -274,7 +274,7 @@ describe("attaching files, on the fake", () => {
     expect(lines()).toEqual([]);
     await choose("GLM 5.3");
     expect(lines()).toEqual([IMAGE_LINE]);
-    await choose("DeepSeek V4.1 Flash");
+    await choose("DeepSeek V4.1 Flash 1214");
     expect(lines()).toEqual([]);
 
     // The line goes with the image.
@@ -306,7 +306,7 @@ describe("attaching files, on the fake", () => {
 
     // Its turns run on the default, which sees images.
     dispatch({ kind: "set_model", chat, model: "deepseek-v4-1-flash" });
-    await until(() => expect(picker()).toBe("Model: DeepSeek V4.1 Flash"));
+    await until(() => expect(picker()).toBe("Model: DeepSeek V4.1 Flash 1214"));
     pick(file("photo.png", { type: "image/png" }));
     await uploaded(1);
     expect(lines()).toEqual([]);

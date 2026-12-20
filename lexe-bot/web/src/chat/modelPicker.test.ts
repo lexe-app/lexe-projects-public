@@ -23,7 +23,7 @@ const model = (
   price,
   sees_images: false,
 });
-const FLASH = model("DeepSeek V4.1 Flash", 1);
+const FLASH = model("DeepSeek V4.1 Flash 1214", 1);
 const GLM = model("GLM 5.3", 3.43);
 const QWEN = model("Qwen 3.5 Coder", null, null);
 const CAPTION =
@@ -90,7 +90,11 @@ describe("ModelPicker", () => {
   it("ends each row with its price against the cheapest, in words", async () => {
     const { rows } = await opened([FLASH, GLM]);
     expect(rows).toEqual([
-      { shown: "DeepSeek V4.1 Flash Cheapest", checked: false, focused: false },
+      {
+        shown: "DeepSeek V4.1 Flash 1214 Cheapest",
+        checked: false,
+        focused: false,
+      },
       { shown: "GLM 5.3 3.4x the price", checked: true, focused: true },
     ]);
     // A screen reader hears each row's words as they show.
@@ -109,7 +113,7 @@ describe("ModelPicker", () => {
     const unpriced = { ...GLM, relative_cost: null, price: null };
     const { rows } = await opened([FLASH, unpriced, QWEN]);
     expect(rows.map((row) => row.shown)).toEqual([
-      "DeepSeek V4.1 Flash Cheapest",
+      "DeepSeek V4.1 Flash 1214 Cheapest",
       "GLM 5.3",
     ]);
   });
@@ -166,7 +170,7 @@ describe("ModelPicker", () => {
     }));
     expect(rows).toEqual([
       { shown: "Last used", checked: true },
-      { shown: "DeepSeek V4.1 Flash Cheapest", checked: false },
+      { shown: "DeepSeek V4.1 Flash 1214 Cheapest", checked: false },
       { shown: "GLM 5.3 3.4x the price", checked: false },
     ]);
     all[0].click();
@@ -203,7 +207,7 @@ describe("ModelPicker", () => {
         (th) => th.textContent,
       );
       // Not the model without a price.
-      expect(names).toEqual(["DeepSeek V4.1 Flash", "GLM 5.3"]);
+      expect(names).toEqual(["DeepSeek V4.1 Flash 1214", "GLM 5.3"]);
     });
 
     it("closes by Close, back to the picker's button", async () => {
