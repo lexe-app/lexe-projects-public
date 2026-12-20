@@ -328,20 +328,26 @@ impl Decoder {
     }
 
     /// Where a recording of a server's side of a stream turns: the end of
-    /// each run of its bytes that the client answers, as a decoder that
-    /// always wants a frame sends something. Replayed a run at a time, each
-    /// after the client's answer to the last, it plays as it was recorded.
+    /// each message that the client answers, as a decoder that always wants
+    /// a frame sends something. Replayed a run at a time, each after the
+    /// client's answer to the last, it plays as it was recorded.
     #[cfg(any(test, feature = "fake"))]
     pub(crate) fn turns(stream: &[u8]) -> Vec<usize> {
         let mut decoder = Self::new();
         let mut turns = Vec::new();
+        let mut answered = false;
         for (at, byte) in stream.iter().enumerate() {
             decoder.want_frame();
             if decoder.feed(std::slice::from_ref(byte)).is_err() {
                 break;
             }
-            if !decoder.take_output().is_empty() {
+            answered |= !decoder.take_output().is_empty();
+            // This decoder answers ServerInit before it passes over the
+            // desktop's name, but noVNC reads the name first, so a run ends
+            // only with the message it answers.
+            if answered && !matches!(decoder.step, Step::Skip { .. }) {
                 turns.push(at.saturating_add(1));
+                answered = false;
             }
         }
         turns

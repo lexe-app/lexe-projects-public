@@ -3,17 +3,22 @@
 use super::*;
 use crate::{
     desktop_screen::{DesktopScreen, DesktopScreenEvent, FRAME_EVERY},
-    desktop_view::{DesktopClosed, DesktopStep},
+    desktop_view::{DesktopClosed, DesktopStep, DesktopView, DesktopViewEvent},
     view::HomeKind,
 };
+
+/// Waits for the session: its cloud home's id.
+async fn cloud_home(client: &Client) -> String {
+    let mut ui = Ui::new(client);
+    ui.until("ready", ready).await;
+    let cloud = ui.mirror.homes.iter().find(|h| h.kind == HomeKind::Cloud);
+    cloud.expect("A cloud home").id.clone()
+}
 
 /// Waits for the session, then opens the screen of the cloud home's
 /// desktop.
 async fn open_screen(client: &Client) -> DesktopScreen {
-    let mut ui = Ui::new(client);
-    ui.until("ready", ready).await;
-    let cloud = ui.mirror.homes.iter().find(|h| h.kind == HomeKind::Cloud);
-    client.desktop_screen(&cloud.expect("A cloud home").id)
+    client.desktop_screen(&cloud_home(client).await)
 }
 
 async fn next(screen: &DesktopScreen) -> DesktopScreenEvent {
@@ -64,6 +69,37 @@ async fn shows_a_recorded_screen() {
     assert!(still.is_err(), "{still:?}");
 }
 
+/// In `desktop_shown`, a client that reads ServerInit whole, the
+/// desktop's name included, before it answers, as the web's noVNC does,
+/// gets the recording's first update.
+#[tokio::test(start_paused = true)]
+async fn serves_a_client_that_reads_the_name_first() {
+    let client = client(Scenario::DesktopShown);
+    let view = client.desktop_view(&cloud_home(&client).await);
+    let mut novnc = NoVnc {
+        view,
+        held: Vec::new(),
+    };
+
+    let version = novnc.read(12).await;
+    novnc.view.send(&version);
+    let types = novnc.read(1).await[0];
+    novnc.read(usize::from(types)).await;
+    // The security type None, then a shared ClientInit.
+    novnc.view.send(&[1]);
+    novnc.read(4).await;
+    novnc.view.send(&[1]);
+    let init = novnc.read(24).await;
+    let name = u32::from_be_bytes(init[20..24].try_into().unwrap());
+    novnc.read(usize::try_from(name).unwrap()).await;
+
+    // A FramebufferUpdateRequest of the whole screen, whose width and
+    // height start ServerInit, gets a FramebufferUpdate.
+    let request = [&[3, 0, 0, 0, 0, 0][..], &init[..4]].concat();
+    novnc.view.send(&request);
+    assert_eq!(novnc.read(1).await, [0]);
+}
+
 /// In any other scenario, the fake has no desktop.
 #[tokio::test(start_paused = true)]
 async fn has_no_desktop_otherwise() {
@@ -76,4 +112,27 @@ async fn has_no_desktop_otherwise() {
     };
     let why = "The fake has no desktop.".to_owned();
     assert_eq!(closed, (DesktopClosed::Failed, why));
+}
+
+/// A client of a desktop view's stream that reads each of the server's
+/// messages whole before it answers, as the web's noVNC does.
+struct NoVnc {
+    view: DesktopView,
+    /// What came of the stream that isn't read yet.
+    held: Vec<u8>,
+}
+
+impl NoVnc {
+    /// The stream's next `n` bytes, once they came.
+    async fn read(&mut self, n: usize) -> Vec<u8> {
+        while self.held.len() < n {
+            let next = timeout(Duration::from_secs(60), self.view.next());
+            match next.await.expect("More of the stream") {
+                DesktopViewEvent::Data { data } => self.held.extend(data),
+                DesktopViewEvent::Step { .. } => (),
+                event @ DesktopViewEvent::Closed { .. } => panic!("{event:?}"),
+            }
+        }
+        self.held.drain(..n).collect()
+    }
 }
