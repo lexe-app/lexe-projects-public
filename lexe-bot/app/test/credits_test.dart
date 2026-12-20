@@ -1897,7 +1897,7 @@ void main() {
     });
 
     test("says what the web sells, or that this app doesn't", () {
-      String line(PaymentPurpose purpose, {required bool linked}) =>
+      String? line(PaymentPurpose purpose, {required bool linked}) =>
           onWebLine(purpose, offerView, linked: linked);
       expect(
         line(PaymentPurpose.plan, linked: true),

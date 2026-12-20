@@ -10,6 +10,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         AccountView,
         ActivePlanStanding,
         AllowanceView,
+        AppleOutcome,
         AsleepHomeState,
         AssistantBlockContent,
         AttachmentView,
@@ -63,7 +64,13 @@ import 'package:flutter/services.dart' show SystemChannels;
 import 'package:flutter_test/flutter_test.dart' show WidgetTester;
 import 'package:lexe_bot/live_view.dart' show OpenLiveView;
 import 'package:lexe_bot/store.dart'
-    show Attach, ClientStore, FakeServer, ReportReply, Server;
+    show
+        AppleTransactions,
+        Attach,
+        ClientStore,
+        FakeServer,
+        ReportReply,
+        Server;
 import 'package:lexe_bot/transfers.dart' show FileCalls, PlatformSaver, Saver;
 import 'package:lexe_bot/updater.dart' show CarriedDrafts;
 import 'package:url_launcher_platform_interface/link.dart' show LinkDelegate;
@@ -103,6 +110,10 @@ class TestStore {
       reportReply: (node, note) {
         this.reported.add((node: node, note: note));
         return this.answerReport(node, note);
+      },
+      appleTransactions: (transactions) {
+        this.sentApple.add(transactions);
+        return this.answerApple(transactions);
       },
       loadPicture: (file) {
         this.downloaded.add(file.hash);
@@ -145,6 +156,14 @@ class TestStore {
 
   /// What a report answers: by default, that it was sent.
   ReportReply answerReport = (node, note) async => null;
+
+  /// Each call's transactions sent to lexe.bot from Apple, in order.
+  final List<List<String>> sentApple = [];
+
+  /// What sending them answers: by default, each credited.
+  AppleTransactions answerApple = (transactions) async => [
+    for (final _ in transactions) AppleOutcome.credited,
+  ];
 
   /// Each picture downloaded through the core's check, by hash, in order.
   final List<String> downloaded = [];

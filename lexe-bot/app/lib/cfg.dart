@@ -3,8 +3,12 @@
 
 import 'package:app_rs_dart/ffi/app_rs.dart'
     show AppClient, FailedOpenException;
+import 'package:app_rs_dart/ffi/lexe_bot_client.dart' show Pays;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart' show appFlavor;
+import 'package:lexe_bot/app_store.dart'
+    show AppStore, FakeAppStore, FakeBuy, StoreKitAppStore;
+import 'package:lexe_bot/apple.dart' show ApplePurchases;
 import 'package:lexe_bot/logger.dart' as logger;
 import 'package:lexe_bot/store.dart' show ClientStore, RemoteServer;
 import 'package:lexe_bot/updater.dart'
@@ -77,6 +81,28 @@ const String fakeStorefront = String.fromEnvironment(
   "LEXE_BOT_FAKE_STOREFRONT",
 );
 
+/// How the `design` flavor's App Store ends each purchase on iOS, as
+/// `--dart-define=LEXE_BOT_FAKE_APPLE=<how>` says: `purchased` unless told,
+/// `pending`, `cancelled`, `failed` or `unfinished`; `sandbox`, purchased in
+/// Apple's sandbox; `off`, where the Apple account may not buy; or `silent`,
+/// where StoreKit gives no prices.
+const String fakeApple = String.fromEnvironment(
+  "LEXE_BOT_FAKE_APPLE",
+  defaultValue: "purchased",
+);
+
+/// The App Store the iOS app sells through: in `design`, a fake as
+/// [fakeApple] says, which keeps its transactions across restarts of the
+/// client, as StoreKit does; else StoreKit, whose plugin starts once.
+final AppStore appStore = flavor == "design"
+    ? switch (fakeApple) {
+        "sandbox" => FakeAppStore(sandbox: true),
+        "off" => FakeAppStore(canBuy: false),
+        "silent" => FakeAppStore(answers: false),
+        final how => FakeAppStore(ends: FakeBuy.values.byName(how)),
+      }
+    : StoreKitAppStore();
+
 /// The app's updater: in `design`, the fake that [fakeUpdate] asks for, if
 /// any; else Sparkle's, in a Mac build that has one, which keeps the drafts
 /// of a restart in `dataDir`. The Mac App Store's build has none, as the
@@ -93,8 +119,19 @@ Future<Updater?> openUpdater(String dataDir) async {
 
 /// Opens the client of the app's [flavor], which keeps what the device holds
 /// in `dataDir`, and copies of files in `cacheDir`, with the drafts that a
-/// restart into an update `carried`.
+/// restart into an update `carried`. Where the app sells through Apple, it
+/// sells through [appStore].
 ClientStore openStore(
+  String dataDir,
+  String cacheDir, {
+  CarriedDrafts? carried,
+}) {
+  final store = _openStore(dataDir, cacheDir, carried: carried);
+  if (pays == Pays.throughApple) ApplePurchases(store, appStore);
+  return store;
+}
+
+ClientStore _openStore(
   String dataDir,
   String cacheDir, {
   CarriedDrafts? carried,

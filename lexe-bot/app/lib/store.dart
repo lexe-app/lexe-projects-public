@@ -8,6 +8,7 @@ import 'package:app_rs_dart/ffi/app_rs.dart'
     show AppClient, ChatExport, FailedCallException;
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
+        AppleOutcome,
         ApprovalBlockContent,
         ApprovalMode,
         AssistantBlockContent,
@@ -100,6 +101,11 @@ typedef ExportChat =
 /// couldn't.
 typedef ReportReply = Future<ErrorView?> Function(String node, String note);
 
+/// Sends lexe.bot Apple's signed `transactions`, and gives what became of
+/// each, in order. Throws a [FailedCallException] with why it couldn't.
+typedef AppleTransactions =
+    Future<List<AppleOutcome>> Function(List<String> transactions);
+
 /// Holds what the client last said of each view, and sends it intents.
 class ClientStore {
   /// A store that sends intents to `dispatch`, and applies each batch of
@@ -115,6 +121,7 @@ class ClientStore {
     this._attach,
     this._exportChat,
     this._reportReply,
+    this._appleTransactions,
     this._loadPicture,
     this._fileCalls,
     this._liveView,
@@ -153,6 +160,8 @@ class ClientStore {
     },
     exportChat: (chat, detail) => client.exportChat(chat: chat, detail: detail),
     reportReply: (node, note) => client.reportReply(node: node, note: note),
+    appleTransactions: (transactions) =>
+        client.appleTransactions(transactions: transactions),
     loadPicture: (file) => client.picture(file: file),
     fileCalls: fileCalls ?? ClientFileCalls(client),
     liveView: (chat, maxWidth) =>
@@ -183,6 +192,7 @@ class ClientStore {
   final Attach? _attach;
   final ExportChat? _exportChat;
   final ReportReply? _reportReply;
+  final AppleTransactions? _appleTransactions;
   final Future<Uint8List> Function(AttachmentView file)? _loadPicture;
   final FileCalls? _fileCalls;
   final OpenLiveView? _liveView;
@@ -465,6 +475,15 @@ class ClientStore {
   Future<ErrorView?> reportReply(String node, String note) =>
       this._reportReply!(node, note);
 
+  /// Sends lexe.bot Apple's signed `transactions`, as [AppleTransactions].
+  /// Only a store over a client can.
+  Future<List<AppleOutcome>> appleTransactions(List<String> transactions) =>
+      this._appleTransactions!(transactions);
+
+  /// Has [close] call `close` first, for what follows the store.
+  void closeWith(VoidCallback close) => this._closers.add(close);
+  final List<VoidCallback> _closers = [];
+
   /// The most pictures kept, each at most 1 MiB.
   static const _maxPictures = 32;
 
@@ -517,6 +536,9 @@ class ClientStore {
   void close() {
     assert(!this.isClosed);
     this.isClosed = true;
+    for (final close in this._closers) {
+      close();
+    }
     this._onClose?.call();
 
     for (final view in <ChangeNotifier>[

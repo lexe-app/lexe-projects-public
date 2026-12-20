@@ -1,5 +1,8 @@
-// Deleting the account, at once and for good: what it deletes, and the
-// password that confirms it. The web says the same words.
+// Deleting the account, at once and for good: while Apple renews the plan,
+// that Apple keeps charging for it until it is cancelled there; what it
+// deletes; and the password that confirms it. The web says the same words.
+
+import 'dart:async' show unawaited;
 
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart' as rs;
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
@@ -16,11 +19,13 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         RefusedAccountDeletion,
         StretchingAccountDeletion;
 import 'package:flutter/material.dart';
-import 'package:lexe_bot/credits.dart' show planPayer, renews;
+import 'package:lexe_bot/apple.dart' show manageAtApple;
+import 'package:lexe_bot/credits.dart' show appleRenews, planPayer, renews;
 import 'package:lexe_bot/date_format.dart' as date_format;
 import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/style.dart' show Fonts, LxColors, LxPalette, Space;
 import 'package:lexe_bot/widget/components.dart' show PasswordField, Spinner;
+import 'package:lexe_bot/widget/payment.dart' show Callout, CreditButton;
 
 /// Opens the confirm screen that deletes the account.
 Future<void> confirmDeleteAccount(BuildContext context, ClientStore store) =>
@@ -28,6 +33,12 @@ Future<void> confirmDeleteAccount(BuildContext context, ClientStore store) =>
       context: context,
       builder: (context) => _DeleteAccountDialog(store: store),
     );
+
+/// What the delete screen says while Apple renews the plan, as deleting the
+/// account doesn't cancel Apple's subscription.
+const appleKeepsCharging =
+    "Apple keeps charging for the plan until you cancel it in your App Store "
+    "subscriptions.";
 
 /// What deleting the account deletes, a line each, only those that apply.
 List<String> deletedLines(
@@ -166,6 +177,27 @@ class _DeleteAccountDialogState extends State<_DeleteAccountDialog> {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
+                  if (store.credits.value case final credits?
+                      when appleRenews(credits)) ...[
+                    Callout(
+                      lines: const [appleKeepsCharging],
+                      bad: false,
+                      children: [
+                        Padding(
+                          padding: const EdgeInsets.only(top: Space.s100),
+                          child: Align(
+                            alignment: Alignment.centerLeft,
+                            child: CreditButton(
+                              label: "Manage subscriptions",
+                              onPressed: () => unawaited(manageAtApple(store)),
+                              small: true,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: Space.s400),
+                  ],
                   Text(
                     "Deleting your lexe.bot account happens now and can't be "
                     "undone.",

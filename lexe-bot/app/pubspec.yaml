@@ -33,6 +33,12 @@ dependencies:
   flutter_math_fork: ^0.7.4
   flutter_svg: ^2.3.4
 
+  # Apple's In-App Purchase in the iOS app: the StoreKit half of the
+  # Flutter team's in_app_purchase alone, as the app sells nothing through
+  # Google Play. 0.4.17 fixes purchases that never completed on iOS 27.
+  in_app_purchase_platform_interface: ^1.4.1
+  in_app_purchase_storekit: ^0.4.17+1
+
   # Times and dates in the user's locale, as the Lexe app formats them.
   intl: ^0.19.0
 

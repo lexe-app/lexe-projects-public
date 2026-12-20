@@ -11,15 +11,16 @@ import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/transfers.dart'
     show ClientFileCalls, FileCalls, PlatformSaver, Saver;
 
-/// A store over the fake in `scenario`, closed as the test ends. Its calls
-/// on files are those `fileCalls` makes of the fake's, if given, and its
-/// downloads go where `saver` puts them.
+/// A store over the fake in `scenario`, closed as the test ends, for an app
+/// that `pays` as said. Its calls on files are those `fileCalls` makes of
+/// the fake's, if given, and its downloads go where `saver` puts them.
 ClientStore startFake(
   String scenario, {
+  Pays pays = Pays.here,
   FileCalls Function(FileCalls fake)? fileCalls,
   Saver saver = const PlatformSaver(),
 }) {
-  final client = AppClient.fake(scenario: scenario, pays: Pays.here);
+  final client = AppClient.fake(scenario: scenario, pays: pays);
   final calls = ClientFileCalls(client);
   final store = ClientStore.client(
     client,

@@ -1,7 +1,9 @@
 // The words and decisions of the credit page, its Plan and Payment methods
 // panels, and the credit line, as the web's `credits/` says them. Every
-// amount is the core's words, and every date `date_format`'s. Where the app
-// takes no payment, as on iOS, they say nothing that asks for one.
+// amount is the core's words or StoreKit's, and every date `date_format`'s.
+// Where the app takes no payment, as in the stores' builds, they say nothing
+// that asks for one; where it sells through Apple, as on iOS, they ask only
+// for Apple's.
 
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
@@ -9,6 +11,8 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         AddCardIntent,
         AllowanceDrawnFrom,
         AllowanceView,
+        AppleOutcome,
+        AppleRenewal,
         BothDrawnFrom,
         BrokenPlanStanding,
         BuyCreditsIntent,
@@ -52,6 +56,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         PayWith,
         PaymentPurpose,
         PaymentView,
+        Pays,
         PeriodView,
         PlanFailureView,
         ReadOnlyWalletStanding,
@@ -74,8 +79,21 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         dollarWords,
         topUpCreditWords;
 import 'package:intl/intl.dart' show NumberFormat;
+import 'package:lexe_bot/apple.dart'
+    show
+        Adding,
+        Answered,
+        Buying,
+        NoneRestored,
+        PlanRestored,
+        Purchase,
+        Restored,
+        Unrestored,
+        Unsent,
+        Unsold,
+        Waiting;
 import 'package:lexe_bot/date_format.dart' as date_format;
-import 'package:lexe_bot/widget/components.dart' show takesPayment;
+import 'package:lexe_bot/widget/components.dart' show pays, takesPayment;
 import 'package:lexe_bot/widget/markdown.dart' show pageLink;
 
 // --- Out of credit --- //
@@ -94,9 +112,7 @@ Standing standing(CreditsView? credits) => switch (credits) {
   null => Standing.unread,
   CreditsView(outOfCredit: false) => Standing.ready,
   CreditsView(whyOut: WhyOut.noPlan || WhyOut.broken) => Standing.start,
-  CreditsView(
-    whyOut: WhyOut.lapsed || WhyOut.ended || WhyOut.retrying,
-  ) =>
+  CreditsView(whyOut: WhyOut.lapsed || WhyOut.ended || WhyOut.retrying) =>
     Standing.comeBack,
   _ => Standing.out,
 };
@@ -194,28 +210,30 @@ PlanKind planKind(CreditsView credits) => switch (credits.plan?.standing) {
 const unknownPlan = "Update lexe.bot to see the plan.";
 
 /// The plan on offer to an account that starts it: what is paid now,
-/// `$25`, what that covers, `a month` or the first months, what is paid
-/// after that and how it ends, if said, and what the plan includes, a line
-/// each.
+/// `$25`, unless StoreKit hasn't said yet; what that covers, `a month` or
+/// the first months; what is paid after that and how it ends, if said; and
+/// what the plan includes, a line each.
 typedef PlanOffer = ({
-  String price,
+  String? price,
   String covers,
   String? after,
   List<String> includes,
 });
 
-/// The plan to start, from `offer`. Where the app takes no payment, its
-/// price a month alone: no months free, and no way to cancel.
-PlanOffer planOffer(OfferView offer) {
-  final price = offer.planPrice;
-  final free = takesPayment ? offer.planFreeMonths : 0;
+/// The plan to start, from `offer`, at Apple's price `apple` where the app
+/// sells through Apple. Where the app sells nothing, its price a month
+/// alone: no months free, and no way to cancel.
+PlanOffer planOffer(OfferView offer, {String? apple}) {
+  final price = planPriceOf(offer, apple: apple);
+  final free = sells(offer) ? offer.planFreeMonths : 0;
   const cancel = "Cancel any time.";
   return (
     price: price,
     covers: free == 0 ? "a month" : "for your first ${_months(free)} months",
     after: switch (free) {
-      _ when !takesPayment => null,
+      _ when !sells(offer) => null,
       0 => cancel,
+      _ when price == null => cancel,
       _ => "Then $price a month. $cancel",
     },
     includes: [
@@ -267,6 +285,11 @@ EndedWords endedWords(EndedPlanStanding ended, {DateTime? now}) {
   );
 }
 
+/// Over Apple's button that restarts an ended plan: Apple's charge pays for
+/// a month from its day, with no months owed.
+String appleRestartHint(OfferView offer, String price) =>
+    "$price pays for the plan from today.${_firstMonths(offer)}";
+
 /// Over the restart's buttons: what its price pays for.
 String restartHint(
   ComebackView comeback,
@@ -282,9 +305,11 @@ String restartHint(
   return "$pays${_firstMonths(offer)}";
 }
 
-/// Where a plan stands, first: while paid for, or due.
+/// Where a plan stands, first: while paid for, due, or retried by Apple.
 String headline(CreditsView credits, {DateTime? now}) {
   switch (credits.plan?.standing) {
+    case RetryingPlanStanding(:final since):
+      return "Paused since ${_date(since, now)}";
     case DuePlanStanding(:final due):
       if (due.paused) return "Paused since ${_date(due.graceUntil, now)}";
       // Its payment is under way, as none failed yet.
@@ -292,6 +317,11 @@ String headline(CreditsView credits, {DateTime? now}) {
       return "Payment due since ${_date(due.since, now)}";
     case ActivePlanStanding(:final until, :final free):
       final on = _date(until, now);
+      if (appleRenews(credits)) return "Renews on $on";
+      // Its renewal is off at Apple, and nothing else renews it.
+      if (credits.plan?.apple == AppleRenewal.ends && !renews(credits)) {
+        return "Ends on $on";
+      }
       // Nothing to renew it with, it is paid, or free, until then.
       if (planPayer(credits) == null) {
         return "${free ? "Free" : "Paid"} until $on";
@@ -302,10 +332,21 @@ String headline(CreditsView credits, {DateTime? now}) {
   }
 }
 
-/// What the plan costs and gives, under where it stands.
-String termsLine(OfferView offer) =>
-    "The plan is ${offer.planPrice} a month, and includes ${offer.weekly}."
-    "${_firstMonths(offer)}";
+/// What the plan costs and gives, under where it stands, at Apple's price
+/// `apple` where the app sells through Apple.
+String termsLine(OfferView offer, {String? apple}) {
+  final terms = switch (planPriceOf(offer, apple: apple)) {
+    final price? => "The plan is $price a month, and includes ${offer.weekly}.",
+    null => "The plan includes ${offer.weekly}.",
+  };
+  return "$terms${_firstMonths(offer)}";
+}
+
+/// The plan's price a month where the app sells it: Apple's, `apple`, which
+/// is null until StoreKit says it, where it sells through Apple; else the
+/// offer's.
+String? planPriceOf(OfferView offer, {String? apple}) =>
+    sellsThroughApple(offer) ? apple : offer.planPrice;
 
 /// A plan's payment that is due, as its card says it: `bad` once paused,
 /// else a warning; why it failed, when it is tried again, and whether it
@@ -398,8 +439,10 @@ String methodHint(CreditsView credits, {DateTime? now}) {
 /// Under the renewal's switch: what pays and when, or when the plan ends;
 /// while due, only a payment under way says what pays. Where the app takes
 /// no payment, nothing asks for a method, and the day a renewal that is off
-/// ends the plan is [renewalEnds]', so only what is kept follows it.
+/// ends the plan is [renewalEnds]', so only what is kept follows it. While
+/// the plan has Apple's subscription, Apple's renewal: [appleRenewalLine].
 String? renewalLine(CreditsView credits, {DateTime? now}) {
+  if (appleRenewalLine(credits, now: now) case final apple?) return apple;
   final payer = planPayer(credits);
   switch (credits.plan?.standing) {
     case DuePlanStanding(:final due):
@@ -430,7 +473,7 @@ String? renewalLine(CreditsView credits, {DateTime? now}) {
 /// switch's place the day the plan ends, as nothing here turns it on: `Ends
 /// on Jan 5`. Null where the switch shows, or without that day.
 String? renewalEnds(CreditsView credits, {DateTime? now}) {
-  if (takesPayment || renews(credits)) return null;
+  if (takesPayment || renews(credits) || appleRenews(credits)) return null;
   return switch (credits.plan?.standing) {
     ActivePlanStanding(:final until) => "Ends on ${_date(until, now)}",
     _ => null,
@@ -447,9 +490,9 @@ const endNow = (
 );
 
 /// The months free with a first payment, said after a price's line, if the
-/// offer has any and the app takes payment.
+/// offer has any and the app sells the plan.
 String _firstMonths(OfferView offer) => switch (offer.planFreeMonths) {
-  _ when !takesPayment => "",
+  _ when !sells(offer) => "",
   0 => "",
   final free =>
     " You get your first ${_months(free)} months for the price of one.",
@@ -523,6 +566,173 @@ String allowanceLine(AllowanceView allowance, {DateTime? now}) {
       ? "Used up · resets $reset"
       : "${allowance.left} of ${allowance.size} credits left · resets $reset";
 }
+
+// --- Apple --- //
+
+/// Whether the app sells through Apple what `offer` names: the iOS app,
+/// while lexe.bot sells through Apple.
+bool sellsThroughApple(OfferView offer) =>
+    pays == Pays.throughApple && offer.apple != null;
+
+/// Whether the app sells the plan: by card and wallet, or through Apple.
+bool sells(OfferView offer) => takesPayment || sellsThroughApple(offer);
+
+/// Whether Apple renews the plan: its subscription renews, or Apple tries
+/// again a charge that failed, or it stands in a way this version doesn't
+/// know. Nothing else may renew it meanwhile.
+bool appleRenews(CreditsView credits) => switch (credits.plan?.apple) {
+  AppleRenewal.renews || AppleRenewal.retrying || AppleRenewal.unknown => true,
+  AppleRenewal.ends || null => false,
+};
+
+/// What the plan's method says while Apple renews it.
+const appStoreMethod = "App Store";
+
+/// What the renewal says while the plan has Apple's subscription, null
+/// without one: that Apple renews it; or, its renewal off at Apple, that a
+/// card or a wallet renews it after, or where to turn Apple's back on.
+String? appleRenewalLine(CreditsView credits, {DateTime? now}) {
+  final plan = credits.plan;
+  return switch ((plan?.apple, plan?.standing, planPayer(credits))) {
+    (null, _, _) => null,
+    (AppleRenewal.ends, ActivePlanStanding(:final until), final payer?)
+        when renews(credits) =>
+      "Paid through Apple until ${_date(until, now)}. After that "
+          "${payer.name} renews it.",
+    (AppleRenewal.ends, _, _) =>
+      "Turn renewal back on in your App Store subscriptions.",
+    _ => "Renews through the App Store.",
+  };
+}
+
+/// Whether the renewal offers Apple's subscriptions, to cancel or renew the
+/// plan there: while the plan has Apple's subscription, but for a card or a
+/// wallet that renews it after, and Apple's retries, whose card offers them.
+bool managesAtApple(CreditsView credits) => switch (credits.plan?.apple) {
+  null || AppleRenewal.retrying => false,
+  AppleRenewal.ends => !renews(credits),
+  _ => true,
+};
+
+/// The card of a plan whose charge Apple tries again, as a due plan's card
+/// says it.
+DueCard? appleRetryCard(CreditsView credits, {DateTime? now}) {
+  if (credits.plan?.standing case RetryingPlanStanding(:final breaksAt)) {
+    return (
+      bad: true,
+      heading: "The App Store couldn't renew your plan.",
+      said: const [
+        "It is trying again. Check the payment method in your Apple account.",
+      ],
+      after:
+          "Your agent can't run until the plan is renewed. If it isn't "
+          "renewed by ${_date(breaksAt, now)}, Cloud's computer and files "
+          "will be deleted, which can't be undone. Your chats won't be "
+          "deleted.",
+    );
+  }
+  return null;
+}
+
+/// Under Apple's button that renews a plan paid until `until`: what it pays
+/// for, as Apple's month follows the months paid.
+String appleRenewHint(String price, int until, {DateTime? now}) =>
+    "$price now pays for the month from ${_date(until, now)}, and the App "
+    "Store renews it each month.";
+
+/// What a test build's purchase says, as its server refuses it.
+const sandboxLine =
+    "This is a test build of lexe.bot, so the purchase was a test: nothing "
+    "was charged and nothing was added.";
+
+/// What a purchase lexe.bot refused says.
+const refusedLine =
+    "lexe.bot couldn't accept this purchase, so nothing was added. Write to "
+    "us at support@lexe.bot, or ask Apple for a refund.";
+
+/// What the plan says while the Apple account pays for another lexe.bot
+/// account's plan, or once a purchase or a restore found it does.
+const otherAccountLine =
+    "This Apple account's plan belongs to another lexe.bot account, so "
+    "nothing was added here.";
+
+/// What a purchase of the plan or of a pack, `pack` its credit in words,
+/// says under its button, and whether that is bad news; null while it says
+/// nothing, as while Apple's sheet is open, or once the plan it bought
+/// shows.
+({String line, bool bad})? purchaseLine(Purchase purchase, {String? pack}) =>
+    switch (purchase) {
+      Buying() => null,
+      Waiting() => (
+        line:
+            "Your purchase is waiting for approval, as from a parent or your "
+            "bank. lexe.bot adds it once Apple approves it.",
+        bad: false,
+      ),
+      Adding() => (line: "Adding it to your account…", bad: false),
+      Answered(outcome: AppleOutcome.credited || AppleOutcome.already) =>
+        pack == null ? null : (line: "$pack were added.", bad: false),
+      Answered(outcome: AppleOutcome.otherAccount) => (
+        line: pack == null
+            ? otherAccountLine
+            : "This purchase belongs to another lexe.bot account, so nothing "
+                  "was added here.",
+        bad: true,
+      ),
+      Answered(outcome: AppleOutcome.sandbox) => (line: sandboxLine, bad: true),
+      Answered(outcome: AppleOutcome.refused) => (line: refusedLine, bad: true),
+      Answered(outcome: AppleOutcome.unknown) => (
+        line: "lexe.bot received the purchase.",
+        bad: false,
+      ),
+      Unsent() => (
+        line:
+            "Your purchase went through at the App Store. lexe.bot adds it "
+            "once it can reach its server.",
+        bad: false,
+      ),
+      Unsold(:final error) when error.unfinished => (
+        line:
+            "An earlier purchase of this is still being added. Try again in "
+            "a moment.",
+        bad: true,
+      ),
+      Unsold(:final error) => (
+        line: [
+          "The App Store couldn't finish the purchase.",
+          ...reason(error.why),
+        ].join(" "),
+        bad: true,
+      ),
+    };
+
+/// What Restore purchases found, and whether that is bad news.
+({String line, bool bad}) restoredLine(Restored restored) => switch (restored) {
+  NoneRestored() => (
+    line: "This Apple account has no lexe.bot subscription.",
+    bad: false,
+  ),
+  PlanRestored(outcome: AppleOutcome.credited || AppleOutcome.already) => (
+    line: "Your App Store subscription is linked to this account.",
+    bad: false,
+  ),
+  PlanRestored(outcome: AppleOutcome.otherAccount) => (
+    line: otherAccountLine,
+    bad: true,
+  ),
+  PlanRestored(outcome: AppleOutcome.sandbox) => (line: sandboxLine, bad: true),
+  PlanRestored(outcome: AppleOutcome.refused) => (line: refusedLine, bad: true),
+  PlanRestored(outcome: AppleOutcome.unknown) => (
+    line: "lexe.bot received your App Store subscription.",
+    bad: false,
+  ),
+  Unrestored() => (
+    line:
+        "The App Store or lexe.bot couldn't be reached, so nothing was "
+        "restored. Try again in a moment.",
+    bad: true,
+  ),
+};
 
 // --- Payment methods --- //
 
@@ -1283,12 +1493,20 @@ String? connectHint(CreditsView credits) => credits.offer.lexeReadOnly
 
 /// What stands in the buttons that pay for `purpose` where the app takes no
 /// payment: where the app may link to the web, what the web sells, and
-/// otherwise that this app doesn't sell it.
-String onWebLine(
+/// otherwise that this app doesn't sell it. Beside Apple's buttons, only
+/// what the web sells, where the app may link to it; else nothing.
+String? onWebLine(
   PaymentPurpose purpose,
   OfferView offer, {
   required bool linked,
 }) => switch ((purpose, linked)) {
+  _ when sellsThroughApple(offer) && !linked => null,
+  (PaymentPurpose.plan, _) when sellsThroughApple(offer) =>
+    "Or ${offer.planPrice} a month on the web.",
+  (PaymentPurpose.card, _) when sellsThroughApple(offer) =>
+    "Or pay on the web.",
+  (PaymentPurpose.topUp, _) when sellsThroughApple(offer) =>
+    "Or buy any amount on the web.",
   (PaymentPurpose.plan || PaymentPurpose.card, true) =>
     "The plan is ${offer.planPrice} a month on the web.",
   (PaymentPurpose.topUp, true) => "Buy extra credits on the web.",

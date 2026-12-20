@@ -1,9 +1,10 @@
 // The Plan panel, with its extra credits, and the new chat's page while the
 // plan can't run, as the web's `credits/PlanPanel.svelte`,
 // `credits/ExtraCredits.svelte` and `credits/PlanWelcome.svelte` show them.
-// Where the app takes no payment, as on iOS, the panel keeps its facts, and
-// in place of what would pay or arrange a payment says where the plan and
-// extra credits are sold.
+// Where the app takes no payment, as in the stores' builds, the panel keeps
+// its facts, and in place of what would pay or arrange a payment says where
+// the plan and extra credits are sold. Where it sells through Apple, as on
+// iOS, Apple's buttons stand there, and the web's only in the US store.
 
 import 'dart:async' show unawaited;
 
@@ -11,6 +12,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
         ActivePlanStanding,
         AllowanceView,
+        ApplePackView,
         BuyCreditsIntent,
         CheckPaymentIntent,
         CreditsView,
@@ -22,6 +24,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         PaymentPurpose,
         PaymentView,
         PlanMethodCreditsChange,
+        PlanView,
         RenewalCreditsChange,
         RetryPlanIntent,
         SetPlanMethodIntent,
@@ -30,6 +33,8 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         topUpCreditWords;
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
+import 'package:lexe_bot/apple.dart'
+    show ApplePurchases, applePurchasesOf, manageAtApple;
 import 'package:lexe_bot/credits.dart'
     show
         Choice,
@@ -37,6 +42,11 @@ import 'package:lexe_bot/credits.dart'
         Standing,
         allowanceLine,
         allowed,
+        appStoreMethod,
+        appleRenewHint,
+        appleRenews,
+        appleRestartHint,
+        appleRetryCard,
         cantPay,
         centsOf,
         chooserRows,
@@ -50,6 +60,7 @@ import 'package:lexe_bot/credits.dart'
         keyOf,
         lacking,
         lastPlanLine,
+        managesAtApple,
         methodHint,
         methodOf,
         onWebLine,
@@ -59,10 +70,14 @@ import 'package:lexe_bot/credits.dart'
         planKind,
         planOffer,
         planPayer,
+        purchaseLine,
         renewalEnds,
         renewalLine,
         renews,
         restartHint,
+        restoredLine,
+        sells,
+        sellsThroughApple,
         showsExtra,
         standing,
         startingDollars,
@@ -129,6 +144,11 @@ class _PlanPanelState extends State<PlanPanel> {
   final FocusNode retryPayment = FocusNode(skipTraversal: true);
 
   Places get places => placesOf(this.widget.store);
+
+  /// The store's purchases through Apple, while the app sells through Apple.
+  ApplePurchases? get apple => sellsThroughApple(this.widget.credits.offer)
+      ? applePurchasesOf(this.widget.store)
+      : null;
 
   @override
   void dispose() {
@@ -200,7 +220,10 @@ class _PlanPanelState extends State<PlanPanel> {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: this.places,
+    listenable: Listenable.merge([
+      this.places,
+      ?applePurchasesOf(this.widget.store),
+    ]),
     builder: (context, _) => this.panel(context),
   );
 
@@ -209,6 +232,7 @@ class _PlanPanelState extends State<PlanPanel> {
     final credits = this.widget.credits;
     final places = this.places;
     final kind = planKind(credits);
+    final apple = this.apple;
     // Nothing here pays where the app takes no payment.
     final choosing =
         takesPayment &&
@@ -234,8 +258,23 @@ class _PlanPanelState extends State<PlanPanel> {
       onCancel: () => places.close(Place.plan),
     );
 
-    // Where the app takes no payment, where the web sells the plan.
-    Widget? startButton(String label, {required bool wide}) => !canPay
+    // Where the app sells through Apple, Apple's button, which `hint` says
+    // what it pays for over; where it takes no payment, where the web sells
+    // the plan.
+    Widget? startButton(
+      String label, {
+      required bool wide,
+      String Function(String price)? hint,
+    }) => apple != null
+        ? AppleStart(
+            apple: apple,
+            credits: credits,
+            label: label,
+            hint: hint,
+            wide: wide,
+            web: canPay ? this.widget.store.server.web : null,
+          )
+        : !canPay
         ? null
         : takesPayment
         ? CreditButton(
@@ -265,14 +304,20 @@ class _PlanPanelState extends State<PlanPanel> {
             padding: const EdgeInsets.only(bottom: Space.s200),
             child: Text(last, style: soft),
           ),
-        _Offer(offer: credits.offer),
+        _Offer(
+          offer: credits.offer,
+          apple: apple?.price(credits.offer.apple!.planProduct),
+        ),
         if (choosing)
           Padding(
             padding: const EdgeInsets.only(top: Space.s200),
             child: payChooser(null, credits.offer.planPrice),
           )
         else
-          ?startButton("Start the plan", wide: true),
+          ?startButton(
+            apple != null ? "Subscribe" : "Start the plan",
+            wide: true,
+          ),
         extra,
       ],
       PlanKind.ended => [
@@ -291,7 +336,11 @@ class _PlanPanelState extends State<PlanPanel> {
               restartHint(ended.comeback, credits.offer, ended.on_),
               ended.comeback.price,
             )
-          else if (startButton("Restart the plan", wide: false)
+          else if (startButton(
+                "Restart the plan",
+                wide: false,
+                hint: (price) => appleRestartHint(credits.offer, price),
+              )
               case final button?)
             Align(alignment: Alignment.centerLeft, child: button),
           extra,
@@ -303,6 +352,9 @@ class _PlanPanelState extends State<PlanPanel> {
         this.settings(context, credits, choosing: choosing, canPay: canPay),
       ],
     };
+    if (apple != null && kind != PlanKind.unknown) {
+      children.add(_Restore(apple: apple));
+    }
 
     // Focus that went with what closed goes to the button that acted, or,
     // once that went as the plan changed, to the panel's top; "Retry now"'s
@@ -342,8 +394,11 @@ class _PlanPanelState extends State<PlanPanel> {
       DuePlanStanding(:final due) => due,
       _ => null,
     };
-    final card = due == null ? null : dueCard(due, tried: this.places.tried);
+    final card = due == null
+        ? appleRetryCard(credits)
+        : dueCard(due, tried: this.places.tried);
     final allowance = credits.plan?.allowance;
+    final apple = this.apple;
     return _Stands(
       children: [
         _Headline(headline(credits)),
@@ -356,7 +411,9 @@ class _PlanPanelState extends State<PlanPanel> {
               after: card.after,
               bad: card.bad,
               children: [
-                if (retrying != null)
+                if (due == null)
+                  _Manage(store: this.widget.store)
+                else if (retrying != null)
                   Focus(
                     focusNode: this.retryPayment,
                     child: PaymentPanel(
@@ -370,7 +427,9 @@ class _PlanPanelState extends State<PlanPanel> {
                   )
                 else if (!takesPayment && canPay)
                   OnTheWeb(
-                    purpose: PaymentPurpose.plan,
+                    purpose: apple != null
+                        ? PaymentPurpose.card
+                        : PaymentPurpose.plan,
                     offer: credits.offer,
                     web: this.widget.store.server.web,
                   )
@@ -390,7 +449,15 @@ class _PlanPanelState extends State<PlanPanel> {
               ],
             ),
           ),
-        Balanced(child: Text(termsLine(credits.offer), style: soft)),
+        Balanced(
+          child: Text(
+            termsLine(
+              credits.offer,
+              apple: apple?.price(credits.offer.apple!.planProduct),
+            ),
+            style: soft,
+          ),
+        ),
         if (allowance != null) _Allowance(allowance: allowance),
       ],
     );
@@ -425,6 +492,8 @@ class _PlanPanelState extends State<PlanPanel> {
       height: 1.4,
     );
     final why = method?.wallet == null ? null : cantPay(method!.wallet!);
+    final atApple = appleRenews(credits);
+    final apple = this.apple;
 
     final methodSetting = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -438,7 +507,12 @@ class _PlanPanelState extends State<PlanPanel> {
               children: [
                 Text("Payment method", style: name),
                 if (!choosing) ...[
-                  if (method != null)
+                  if (atApple)
+                    Text(
+                      appStoreMethod,
+                      style: Fonts.fontUI.copyWith(color: p.fgSecondary),
+                    )
+                  else if (method != null)
                     Row(
                       children: [
                         ExcludeSemantics(
@@ -470,7 +544,7 @@ class _PlanPanelState extends State<PlanPanel> {
               ],
             ),
           ),
-          action: !choosing && canPay && takesPayment
+          action: !choosing && canPay && takesPayment && !atApple
               ? CreditButton(
                   label: method == null ? "Choose" : "Change",
                   onPressed: () => this.open(this.changeButton),
@@ -500,8 +574,24 @@ class _PlanPanelState extends State<PlanPanel> {
 
     final switching = change is RenewalCreditsChange;
     // Where the app takes no payment, a renewal that is off can't be turned
-    // on: its day stands in the switch's place.
-    final showsSwitch = takesPayment || renews(credits);
+    // on: its day stands in the switch's place. Only Apple's subscriptions
+    // change Apple's.
+    final showsSwitch = !atApple && (takesPayment || renews(credits));
+    // Where the app sells through Apple, a plan that nothing renews may be
+    // renewed through Apple, from the end of its paid months.
+    final appleRenewal = switch (credits.plan) {
+      PlanView(apple: null, standing: ActivePlanStanding(:final until))
+          when apple != null && !renews(credits) =>
+        AppleStart(
+          apple: apple,
+          credits: credits,
+          label: "Subscribe",
+          hint: (price) => appleRenewHint(price, until),
+          wide: false,
+          web: null,
+        ),
+      _ => null,
+    };
     final renewalSetting = MergeSemantics(
       child: Row(
         children: [
@@ -518,6 +608,12 @@ class _PlanPanelState extends State<PlanPanel> {
                   ),
                 if (renewal != null)
                   Balanced(child: Text(renewal, style: hint)),
+                if (managesAtApple(credits)) _Manage(store: this.widget.store),
+                if (appleRenewal != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: Space.s200),
+                    child: appleRenewal,
+                  ),
               ],
             ),
           ),
@@ -557,7 +653,7 @@ class _PlanPanelState extends State<PlanPanel> {
         children: [
           methodSetting,
           // Due, with nothing to pay it: no switch, and no day it ends.
-          if (showsSwitch || ends != null) renewalSetting,
+          if (showsSwitch || ends != null || renewal != null) renewalSetting,
         ],
       ),
     );
@@ -601,41 +697,48 @@ class _Headline extends StatelessWidget {
 }
 
 /// The plan on offer: its price, large, with what that covers beside it,
-/// what is paid after, then under a rule what the plan includes.
+/// what is paid after, then under a rule what the plan includes. Where the
+/// app sells through Apple, at Apple's price, `apple`, once StoreKit says
+/// it.
 class _Offer extends StatelessWidget {
-  const _Offer({required this.offer});
+  const _Offer({required this.offer, this.apple});
 
   final OfferView offer;
+  final String? apple;
 
   @override
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
-    final (:price, :covers, :after, :includes) = planOffer(this.offer);
+    final (:price, :covers, :after, :includes) = planOffer(
+      this.offer,
+      apple: this.apple,
+    );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       spacing: Space.s100,
       children: [
         // One text, so that a screen reader says it as one: "$25 a month".
-        Text.rich(
-          TextSpan(
-            children: [
-              TextSpan(
-                text: price,
-                style: const TextStyle(
-                  fontSize: Fonts.size800,
-                  height: 1.15,
-                  letterSpacing: -1.0,
-                  fontVariations: [Fonts.weightSemiBold],
+        if (price != null)
+          Text.rich(
+            TextSpan(
+              children: [
+                TextSpan(
+                  text: price,
+                  style: const TextStyle(
+                    fontSize: Fonts.size800,
+                    height: 1.15,
+                    letterSpacing: -1.0,
+                    fontVariations: [Fonts.weightSemiBold],
+                  ),
                 ),
-              ),
-              TextSpan(text: " $covers"),
-            ],
+                TextSpan(text: " $covers"),
+              ],
+            ),
+            style: Fonts.fontUI.copyWith(
+              color: p.foreground,
+              fontSize: Fonts.size400,
+            ),
           ),
-          style: Fonts.fontUI.copyWith(
-            color: p.foreground,
-            fontSize: Fonts.size400,
-          ),
-        ),
         if (after != null)
           Text(
             after,
@@ -757,7 +860,11 @@ class _ExtraCreditsState extends State<ExtraCredits> {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: Listenable.merge([this.places, this.dollars]),
+    listenable: Listenable.merge([
+      this.places,
+      this.dollars,
+      ?applePurchasesOf(this.widget.store),
+    ]),
     builder: (context, _) => this.extra(context),
   );
 
@@ -769,6 +876,9 @@ class _ExtraCreditsState extends State<ExtraCredits> {
     final offer = credits.offer;
     final active = extraActive(credits);
     final open = takesPayment && active && places.isOpen(Place.extra, credits);
+    final apple = sellsThroughApple(offer)
+        ? applePurchasesOf(this.widget.store)
+        : null;
     final payment = places.paymentIn(Place.extra, credits);
     // The amount holds while its payment is under way.
     final paying = payment != null && payment.state is! FailedPaymentState;
@@ -841,6 +951,8 @@ class _ExtraCreditsState extends State<ExtraCredits> {
                   : null,
             ),
             Balanced(child: Text(extraAbout(credits), style: hint)),
+            if (active && apple != null)
+              _ApplePacks(apple: apple, packs: offer.apple!.packs),
             if (active &&
                 !takesPayment &&
                 chooserRows(credits, invoice: true).isNotEmpty)
@@ -924,8 +1036,9 @@ class _ExtraCreditsState extends State<ExtraCredits> {
 /// What stands in the buttons that pay for `purpose` where the app takes no
 /// payment: in the App Store's United States storefront, what the web sells
 /// and a link to its credit page in the system browser; anywhere else, as in
-/// the builds for Google Play and the Mac App Store, a line alone. Nothing
-/// until the storefront, read on iOS as this is first drawn, answers.
+/// the builds for Google Play and the Mac App Store, a line alone. Beside
+/// Apple's buttons, only the first, in that storefront. Nothing until the
+/// storefront, read on iOS as this is first drawn, answers.
 class OnTheWeb extends StatefulWidget {
   const OnTheWeb({
     super.key,
@@ -956,13 +1069,19 @@ class _OnTheWebState extends State<OnTheWeb> {
     builder: (context, answer) {
       final linked = answer.data;
       if (linked == null) return const SizedBox.shrink();
+      final line = onWebLine(
+        this.widget.purpose,
+        this.widget.offer,
+        linked: linked,
+      );
+      if (line == null) return const SizedBox.shrink();
       final web = this.widget.web;
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         spacing: Space.s200,
         children: [
           Text(
-            onWebLine(this.widget.purpose, this.widget.offer, linked: linked),
+            line,
             style: Fonts.fontUI.copyWith(
               color: LxPalette.of(context).fgSecondary,
               fontSize: Fonts.size200,
@@ -978,6 +1097,283 @@ class _OnTheWebState extends State<OnTheWeb> {
         ],
       );
     },
+  );
+}
+
+/// Apple's button that buys the plan, with `hint` over it saying what its
+/// price pays for, and what its purchase says under it; then, in the US
+/// store, the web's price and link, if `web` is given. While the Apple
+/// account pays for another lexe.bot account's plan, no button, as Apple
+/// sells an Apple account one subscription.
+class AppleStart extends StatelessWidget {
+  const AppleStart({
+    super.key,
+    required this.apple,
+    required this.credits,
+    required this.label,
+    required this.wide,
+    required this.web,
+    this.hint,
+  });
+
+  final ApplePurchases apple;
+  final CreditsView credits;
+  final String label;
+  final bool wide;
+
+  /// The web app's origin, where the web sells the plan.
+  final String? web;
+
+  final String Function(String price)? hint;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    final soft = Fonts.fontUI.copyWith(color: p.fgSecondary, height: 1.4);
+    final apple = this.apple;
+    final product = this.credits.offer.apple!.planProduct;
+    final price = apple.price(product);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      spacing: Space.s200,
+      children: [
+        if (apple.otherAccount)
+          Balanced(
+            child: Text(
+              "This Apple account already pays for another lexe.bot "
+              "account's plan.",
+              style: soft,
+            ),
+          )
+        else ...[
+          if ((this.hint, price) case (final hint?, final price?))
+            Balanced(child: Text(hint(price), style: soft)),
+          _AppleBuy(
+            apple: apple,
+            product: product,
+            label: (_) => this.label,
+            look: Look.primary,
+            wide: this.wide,
+          ),
+        ],
+        if (this.web case final web?)
+          OnTheWeb(
+            purpose: PaymentPurpose.plan,
+            offer: this.credits.offer,
+            web: web,
+          ),
+      ],
+    );
+  }
+}
+
+/// Apple's packs of credit, a row each with its credit and its button at
+/// Apple's price, and what its purchase says under it. Packs that StoreKit
+/// doesn't sell don't show.
+class _ApplePacks extends StatelessWidget {
+  const _ApplePacks({required this.apple, required this.packs});
+
+  final ApplePurchases apple;
+  final List<ApplePackView> packs;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    final apple = this.apple;
+    final packs = this.packs;
+    if (packs.isEmpty) return const SizedBox.shrink();
+    // Until StoreKit answers, if it can't, or if this Apple account can't
+    // buy, one line says so for all of them.
+    if (apple.prices == null || apple.failed || apple.canBuy == false) {
+      return Padding(
+        padding: const EdgeInsets.only(top: Space.s300),
+        child: _AppleBuy(
+          apple: apple,
+          product: packs.first.product,
+          label: (price) => price,
+          pack: packs.first.credit,
+        ),
+      );
+    }
+    return Padding(
+      padding: const EdgeInsets.only(top: Space.s300),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: Space.s300,
+        children: [
+          for (final pack in packs)
+            if (apple.price(pack.product) != null)
+              Beside(
+                words: Text(
+                  pack.credit,
+                  style: Fonts.fontUI.copyWith(color: p.foreground),
+                ),
+                action: _AppleBuy(
+                  apple: apple,
+                  product: pack.product,
+                  label: (price) => price,
+                  pack: pack.credit,
+                ),
+              ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Apple's button that buys `product`, labeled by its price, with what its
+/// purchase says under it. Without the price: a spinner while StoreKit is
+/// read, or that it couldn't be, with a way to try again; or that this
+/// Apple account can't buy.
+class _AppleBuy extends StatelessWidget {
+  const _AppleBuy({
+    required this.apple,
+    required this.product,
+    required this.label,
+    this.pack,
+    this.look = Look.secondary,
+    this.wide = false,
+  });
+
+  final ApplePurchases apple;
+  final String product;
+  final String Function(String price) label;
+
+  /// A pack's credit, in words; null for the plan.
+  final String? pack;
+
+  final Look look;
+  final bool wide;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    final soft = Fonts.fontUI.copyWith(
+      color: p.fgSecondary,
+      fontSize: Fonts.size200,
+      height: 1.4,
+    );
+    final apple = this.apple;
+    final price = apple.price(this.product);
+    if (apple.canBuy == false) {
+      return Text("Purchases are turned off on this device.", style: soft);
+    }
+    if (apple.failed || (apple.prices != null && price == null)) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        spacing: Space.s200,
+        children: [
+          Text("The App Store didn't answer.", style: soft),
+          CreditButton(
+            label: "Try again",
+            onPressed: () => unawaited(apple.load()),
+            small: true,
+          ),
+        ],
+      );
+    }
+    if (price == null) {
+      return const Align(
+        alignment: Alignment.centerLeft,
+        child: Spinner(label: "Reading the App Store's prices"),
+      );
+    }
+
+    final purchase = apple.purchases[this.product];
+    final said = purchase == null
+        ? null
+        : purchaseLine(purchase, pack: this.pack);
+    return Column(
+      crossAxisAlignment: this.wide
+          ? CrossAxisAlignment.stretch
+          : CrossAxisAlignment.start,
+      spacing: Space.s200,
+      children: [
+        CreditButton(
+          label: this.label(price),
+          onPressed: () => unawaited(apple.buy(this.product)),
+          look: this.look,
+          wide: this.wide,
+          small: this.pack != null,
+          busy: apple.busy(this.product),
+        ),
+        if (said != null)
+          Semantics(
+            liveRegion: true,
+            child: Balanced(
+              child: Text(
+                said.line,
+                style: soft.copyWith(color: said.bad ? p.error : null),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+/// "Restore purchases", which links the Apple account's plan to this
+/// account, and what it found.
+class _Restore extends StatelessWidget {
+  const _Restore({required this.apple});
+
+  final ApplePurchases apple;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    final restored = this.apple.restored;
+    final said = restored == null ? null : restoredLine(restored);
+    return Padding(
+      padding: const EdgeInsets.only(top: Space.s400),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        spacing: Space.s200,
+        children: [
+          CreditButton(
+            label: "Restore purchases",
+            onPressed: () => unawaited(this.apple.restore()),
+            small: true,
+            busy: this.apple.restoring,
+          ),
+          if (said != null)
+            Semantics(
+              liveRegion: true,
+              child: Balanced(
+                child: Text(
+                  said.line,
+                  style: Fonts.fontUI.copyWith(
+                    color: said.bad ? p.error : p.fgSecondary,
+                    fontSize: Fonts.size200,
+                    height: 1.4,
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+/// "Manage", which opens Apple's subscriptions: its sheet in the iOS app,
+/// else its page.
+class _Manage extends StatelessWidget {
+  const _Manage({required this.store});
+
+  final ClientStore store;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.only(top: Space.s100),
+    child: Align(
+      alignment: Alignment.centerLeft,
+      child: CreditButton(
+        label: "Manage",
+        onPressed: () => unawaited(manageAtApple(this.store)),
+        small: true,
+      ),
+    ),
   );
 }
 
@@ -1020,7 +1416,7 @@ class PlanWelcome extends StatelessWidget {
               child: Text(
                 switch (at) {
                   // The credit line says there is none.
-                  Standing.start when !takesPayment => "Plan",
+                  Standing.start when !sells(credits.offer) => "Plan",
                   Standing.start => "Start your plan",
                   _ => "Your plan has lapsed",
                 },
