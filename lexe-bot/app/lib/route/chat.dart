@@ -21,16 +21,20 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         OfflineHomeState,
         OfflineSyncState,
         OnlineHomeState,
+        OpeningNewChatView,
+        PlainNewChatView,
         PrivacyLevelView,
         RefusedSyncState,
         RunView,
         SyncState,
         UnpairedHomeState,
         UnreachableHomeState,
+        WaitingNewChatView,
         WakingHomeState;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart'
     show BoxHitTestResult, BoxParentData, RenderShiftedBox;
+import 'package:lexe_bot/connections.dart' show startsAgain;
 import 'package:lexe_bot/credits.dart' show freeTimeLine, needsPlan, standing;
 import 'package:lexe_bot/level.dart' show readers;
 import 'package:lexe_bot/route/credits.dart' show openCredits;
@@ -51,7 +55,9 @@ import 'package:lexe_bot/widget/chats.dart'
     show chooseExport, deleteChat, renameChat;
 import 'package:lexe_bot/widget/components.dart'
     show LxLogo, ReadableWidth, Spinner, Waited, announce, isDesktop;
-import 'package:lexe_bot/widget/composer.dart' show Composer, ComposerState;
+import 'package:lexe_bot/widget/composer.dart'
+    show Composer, ComposerState, sendMessage;
+import 'package:lexe_bot/widget/connections.dart' show ConnectFlowStatus;
 import 'package:lexe_bot/widget/drop.dart' show DashedOutline, FileDrop;
 import 'package:lexe_bot/widget/feedback.dart' show feedback, shareFeedback;
 import 'package:lexe_bot/widget/homes.dart'
@@ -69,6 +75,8 @@ import 'package:lexe_bot/widget/homes.dart'
         waitedFor,
         wakeNote;
 import 'package:lexe_bot/widget/level.dart' show levelIcon, showWhoCanRead;
+import 'package:lexe_bot/widget/opening.dart'
+    show ConnectLine, OpeningMessage, drawnOpening, openingOf;
 import 'package:lexe_bot/widget/plan.dart' show PlanWelcome;
 import 'package:lexe_bot/widget/sync.dart'
     show SyncRefusedBanner, erasesDeleted, inFirstSync, syncOf;
@@ -395,6 +403,11 @@ class _ChatPaneState extends State<ChatPane> {
                                 key: this.composer,
                                 store: store,
                                 chat: chat?.id,
+                                opening:
+                                    chat == null &&
+                                        !inFirstSync(store.session.value)
+                                    ? drawnOpening(home)
+                                    : null,
                                 run: chat != null && canStop(chat, home)
                                     ? chat.run
                                     : null,
@@ -1047,7 +1060,8 @@ class _ChatMenu extends StatelessWidget {
   );
 }
 
-/// A new chat: what it is for, what to ask, and which home it runs on. For
+/// A new chat: what it is for, what to ask, and which home it runs on, or
+/// on an account's first chat, the agent's opening and what to press. For
 /// an account that can't run for want of a plan, the plan in its place,
 /// until it is paid. Until the credit is read, neither.
 class NewChatWelcome extends StatefulWidget {
@@ -1061,13 +1075,6 @@ class NewChatWelcome extends StatefulWidget {
 
 class _NewChatWelcomeState extends State<NewChatWelcome> {
   static const heading = "What should we do?";
-
-  /// What to ask, each sent as it reads when pressed, as on the web.
-  static const suggestions = [
-    "Help me understand my blood test results",
-    "What should I check before I sign a job offer?",
-    "Help me log my mood every night",
-  ];
 
   /// The plan shows in the welcome's place.
   late bool plan;
@@ -1091,10 +1098,12 @@ class _NewChatWelcomeState extends State<NewChatWelcome> {
   }
 
   void onCredits() {
-    final plan = needsPlan(standing(this.widget.store.readCredit));
+    final store = this.widget.store;
+    final plan = needsPlan(standing(store.readCredit));
     if (this.plan && !plan) {
       this.setState(() => this.paid = true);
-      announce(this.context, heading);
+      final opening = openingOf(store.selectedHome);
+      announce(this.context, opening?.greeting ?? heading);
     }
     this.plan = plan;
   }
@@ -1115,7 +1124,13 @@ class _NewChatWelcomeState extends State<NewChatWelcome> {
         final homes = store.homes.value;
         final credits = store.readCredit;
         final home = store.selectedHome;
-        if (credits == null) {
+        final plan = credits != null && needsPlan(standing(credits));
+        // Quiet until the credit is read, and while the sync can't yet say
+        // whether the account has had a chat; the plan comes first.
+        final waits =
+            inFirstSync(store.session.value) ||
+            home?.newChat is WaitingNewChatView;
+        if (credits == null || (!plan && waits)) {
           return _Unread(
             offline: switch (syncOf(store.session.value)?.state) {
               OfflineSyncState(:final error) => error.message,
@@ -1123,53 +1138,66 @@ class _NewChatWelcomeState extends State<NewChatWelcome> {
             },
           );
         }
+        final opening = plan ? null : openingOf(home);
+        // Where the platform takes no announcements, the heading that comes
+        // once the plan is paid reads itself out.
+        final announced = this.paid && !MediaQuery.supportsAnnounceOf(context);
         final Widget body;
-        if (needsPlan(standing(credits))) {
+        if (plan) {
           body = ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 440),
             child: PlanWelcome(store: store, centered: true),
           );
         } else {
           final out = credits.whyOutMessage;
-          // Out of credit, why takes the lead's place.
+          // Out of credit, why takes the lead's place, as the opening does.
           final lead =
               (home == null ? null : computerDeleted(home)) ??
-              (out == null ? newChatLead(home) : null);
+              (out == null && opening == null ? newChatLead(home) : null);
+          // The opening reads as the agent's message, from the left.
+          final align = opening == null ? TextAlign.center : TextAlign.start;
           final secondary = Fonts.fontUI.copyWith(
             color: p.fgSecondary,
             height: 1.4,
           );
-          // A first sync lists only the chats made here until it ends.
-          final free = inFirstSync(store.session.value)
-              ? null
-              : freeTimeLine(credits, store.chats.value.length);
+          final free = freeTimeLine(credits, store.chats.value.length);
+          final starts = switch (home?.newChat) {
+            OpeningNewChatView(:final tasks) => tasks,
+            PlainNewChatView(:final suggestions) => suggestions,
+            WaitingNewChatView() || null => const <String>[],
+          };
+          final connect = opening?.connect;
+          final drawn = drawnOpening(home);
           body = Column(
             mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: opening == null
+                ? CrossAxisAlignment.center
+                : CrossAxisAlignment.stretch,
             children: [
-              Semantics(
-                header: true,
-                // Where the platform takes no announcements, the heading
-                // that comes once the plan is paid reads itself out.
-                liveRegion:
-                    this.paid && !MediaQuery.supportsAnnounceOf(context),
-                child: Text(
-                  heading,
-                  textAlign: TextAlign.center,
-                  style: Fonts.fontHeadline.copyWith(
-                    color: p.foreground,
-                    fontSize: Fonts.size600,
+              if (opening != null)
+                OpeningMessage(opening: opening, announced: announced)
+              else
+                Semantics(
+                  header: true,
+                  liveRegion: announced,
+                  child: Text(
+                    heading,
+                    textAlign: TextAlign.center,
+                    style: Fonts.fontHeadline.copyWith(
+                      color: p.foreground,
+                      fontSize: Fonts.size600,
+                    ),
                   ),
                 ),
-              ),
               if (lead != null) ...[
                 const SizedBox(height: Space.s200),
-                Text(lead, textAlign: TextAlign.center, style: secondary),
+                Text(lead, textAlign: align, style: secondary),
               ],
               if (free != null) ...[
                 const SizedBox(height: Space.s200),
                 Text(
                   free,
-                  textAlign: TextAlign.center,
+                  textAlign: align,
                   style: Fonts.fontUI.copyWith(
                     color: p.foreground,
                     height: 1.4,
@@ -1178,37 +1206,73 @@ class _NewChatWelcomeState extends State<NewChatWelcome> {
               ],
               if (out != null) ...[
                 const SizedBox(height: Space.s200),
-                Text(out, textAlign: TextAlign.center, style: secondary),
+                Text(out, textAlign: align, style: secondary),
                 const SizedBox(height: Space.s300),
-                OutlinedButton(
-                  onPressed: () => openCredits(context, store),
-                  child: const Text("See your credit"),
+                Align(
+                  alignment: opening == null
+                      ? Alignment.center
+                      : Alignment.centerLeft,
+                  child: OutlinedButton(
+                    onPressed: () => openCredits(context, store),
+                    child: const Text("See your credit"),
+                  ),
                 ),
               ],
               // A halted home refuses every send.
               if (home?.state is! HaltedHomeState) ...[
                 const SizedBox(height: Space.s500),
-                for (final (i, text) in suggestions.indexed) ...[
+                for (final (i, text) in starts.indexed) ...[
                   if (i > 0) const SizedBox(height: Space.s200),
                   OutlinedButton(
-                    onPressed: () => store.dispatch(
-                      rs.SendIntent(
-                        text: text,
-                        model: store.takeNewChatModel(),
-                      ),
+                    onPressed: () => sendMessage(
+                      store,
+                      chat: null,
+                      opening: drawn,
+                      text: text,
                     ),
-                    child: Text(text, textAlign: TextAlign.center),
+                    style: opening == null
+                        ? null
+                        : OutlinedButton.styleFrom(
+                            alignment: Alignment.centerLeft,
+                          ),
+                    child: Text(text, textAlign: align),
+                  ),
+                ],
+                if (home != null && connect != null && drawn != null) ...[
+                  const SizedBox(height: Space.s300),
+                  ConnectLine(
+                    key: ValueKey(drawn),
+                    home: home,
+                    line: connect,
+                    opening: drawn,
+                    model: () => store.newChatModel.value,
+                    dispatch: store.dispatch,
+                  ),
+                ] else if (home != null &&
+                    drawn != null &&
+                    !startsAgain(home.connect.flow)) ...[
+                  // The grant can arrive before the flow ends.
+                  const SizedBox(height: Space.s300),
+                  ConnectFlowStatus(
+                    home: home.id,
+                    flow: home.connect.flow!,
+                    dispatch: store.dispatch,
                   ),
                 ],
               ],
               if (home != null) ...[
                 const SizedBox(height: Space.s500),
-                _HomeChooser(
-                  home: home,
-                  homes: homes,
-                  credits: credits,
-                  onSelect: (home) =>
-                      store.dispatch(rs.SelectHomeIntent(home: home)),
+                Align(
+                  alignment: opening == null
+                      ? Alignment.center
+                      : Alignment.centerLeft,
+                  child: _HomeChooser(
+                    home: home,
+                    homes: homes,
+                    credits: credits,
+                    onSelect: (home) =>
+                        store.dispatch(rs.SelectHomeIntent(home: home)),
+                  ),
                 ),
                 if (hostFailed(store.settings.value, home)) ...[
                   const SizedBox(height: Space.s200),
@@ -1224,9 +1288,16 @@ class _NewChatWelcomeState extends State<NewChatWelcome> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                const LxLogo(size: Fonts.size800),
-                const SizedBox(height: Space.s400),
-                body,
+                // The opening supplies its own ghost or tagged logo.
+                if (opening == null) ...[
+                  const LxLogo(size: Fonts.size800),
+                  const SizedBox(height: Space.s400),
+                  body,
+                ] else
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 520),
+                    child: body,
+                  ),
               ],
             ),
           ),
@@ -1236,7 +1307,8 @@ class _NewChatWelcomeState extends State<NewChatWelcome> {
   }
 }
 
-/// What a new chat shows until the credit is read: nothing, or the core's
+/// What a new chat shows until the credit is read, or while a first sync
+/// can't yet say whether the account has had a chat: nothing, or the core's
 /// words for why the sync is `offline` while it is.
 class _Unread extends StatelessWidget {
   const _Unread({required this.offline});

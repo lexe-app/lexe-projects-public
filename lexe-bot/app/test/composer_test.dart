@@ -934,6 +934,40 @@ void main() {
       ]);
     });
 
+    testWidgets("a detour to an existing chat keeps the draft and its model", (
+      tester,
+    ) async {
+      final t = TestStore()..signIn();
+      t.store.models.value = models;
+      t.store.settings.value = settingsNaming(
+        "deepseek-v4.1-flash",
+        fixed: true,
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: LxTheme.light(),
+          home: Scaffold(body: ChatPane(store: t.store)),
+        ),
+      );
+      await pickModel(tester, "GLM 5.3");
+      await tester.enterText(find.byType(TextField), "My draft");
+      await tester.pump();
+      t.openChat(const []);
+      await settle(tester);
+      expect(find.text("My draft"), findsNothing);
+      t.apply(const ChatUpdate());
+      await settle(tester);
+      expect(find.text("My draft"), findsOneWidget);
+      expect(find.byTooltip("Model: GLM 5.3"), findsOneWidget);
+      await tester.tap(find.byTooltip("Send"));
+      await tester.pump();
+      expect(t.dispatched.whereType<SendIntent>(), [
+        const SendIntent(text: "My draft", model: "glm-5.3"),
+      ]);
+      expect(t.store.newChatModel.value, isNull);
+      expect(t.store.defaultModel, "deepseek-v4.1-flash");
+    });
+
     testWidgets("is a new chat's alone until the settings come", (
       tester,
     ) async {

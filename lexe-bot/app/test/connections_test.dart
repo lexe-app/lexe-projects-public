@@ -75,6 +75,7 @@ import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/style.dart' show LxTheme;
 import 'package:lexe_bot/widget/blocks.dart' show BlockActions, BlockView;
 import 'package:lexe_bot/widget/connections.dart' show HomeConnections;
+import 'package:lexe_bot/widget/opening.dart' show drawnOpening;
 import 'package:url_launcher_platform_interface/url_launcher_platform_interface.dart'
     show UrlLauncherPlatform;
 
@@ -655,6 +656,32 @@ void main() {
 
     bool flowIs<T>(ClientStore store) =>
         cloudOf(store).connect.flow?.state is T;
+
+    testWidgets("mail starts the first chat with the pick and consumes it", (
+      tester,
+    ) async {
+      await tester.runAsync(() async {
+        final store = startFake("first_chat");
+        await until(() => drawnOpening(store.selectedHome) != null);
+        final opening = drawnOpening(store.selectedHome)!;
+        store.newChatModel.value = "glm-5.3";
+        store.dispatch(
+          ConnectIntent(
+            home: opening.home,
+            provider: google,
+            grants: const [Grant.mail],
+            opening: opening,
+            firstChatModel: store.newChatModel.value,
+          ),
+        );
+        await until(() => flowIs<OpenConnectState>(store));
+        expect(store.newChatModel.value, "glm-5.3");
+        await until(() => store.chat.value != null);
+        expect(store.chat.value!.model, "glm-5.3");
+        expect(store.newChatModel.value, isNull);
+        expect(launcher.opened, hasLength(1));
+      });
+    });
 
     testWidgets("connections_none: each provider, then the flow", (
       tester,

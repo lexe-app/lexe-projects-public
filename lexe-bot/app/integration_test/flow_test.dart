@@ -335,7 +335,8 @@ class Tour {
       await h.shoot("07-chats-empty");
       await h.tap(find.text("New chat"));
     }
-    await h.until(find.text("What should we do?"));
+    // A new account's first chat starts from the opening.
+    await h.until(find.textContaining("Nice to meet you."));
     await h.shoot("08-new-chat");
 
     await this.send("Look at my notes");

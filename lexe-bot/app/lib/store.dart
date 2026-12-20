@@ -47,6 +47,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         OfferBlockContent,
         OpenChatIntent,
         OpenConnectState,
+        OpeningNewChatView,
         PasswordChangedUpdate,
         PendingSendBlockContent,
         QuestionBlockContent,
@@ -258,6 +259,10 @@ class ClientStore {
   /// sent; none for [defaultModel]. A pick sets the settings' model too,
   /// unless they haven't come yet, or fix their model.
   final ValueNotifier<String?> newChatModel = ValueNotifier(null);
+
+  /// A successful mail connection can send the first message itself.
+  /// Rust lists the request, opens it, then retires the opening.
+  String? _firstRequest;
 
   /// The block that the chat [openChat] opened goes to, or the message whose
   /// version the user switched to, until the chat's list takes it.
@@ -662,14 +667,25 @@ class ClientStore {
 
   /// Applies `update` to the views.
   void apply(Update update) {
+    final first = this._firstRequest;
+    this._firstRequest = null;
     switch (update) {
       case SessionUpdate(:final session):
         this._forgetAccountGone(session);
         this.session.value = session;
       case ChatsUpdate(:final chats):
+        if (this.chats.value.isEmpty &&
+            chats.length == 1 &&
+            !chats.single.held &&
+            this.selectedHome?.newChat is OpeningNewChatView) {
+          this._firstRequest = chats.single.id;
+        }
         this._forgetDropped(chats);
         this.chats.value = chats;
       case ChatUpdate(:final chat):
+        if (chat != null && !chat.held && chat.id == first) {
+          this.newChatModel.value = null;
+        }
         // Another chat's blocks are gone; all of the new one's follow.
         if (chat?.id != this.chat.value?.id) this.blocks.clear();
         // The client drops a switch asked for while the chat's turn is open.
@@ -827,7 +843,10 @@ class ClientStore {
       SignedOutSessionView() || RecoveryCodeSessionView() => true,
       _ => kept != null && this._account != kept,
     };
-    if (gone) this._forget({...this.drafts.keys, ...this._files.keys});
+    if (gone) {
+      this.newChatModel.value = null;
+      this._forget({...this.drafts.keys, ...this._files.keys});
+    }
   }
 
   /// Forgets the drafts under `keys` and their files, and the pictures kept,

@@ -1168,9 +1168,28 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await h.shoot("76-connections-none-connected");
     await shootConnections(t, "76-connections-none-settings-connected");
   },
+  // An account's first chat starts from the opening, whose connect line
+  // gives way to the steps, for mail alone.
+  "first_chat": (t) async {
+    final h = t.h;
+    await ready(t);
+    await h.until(find.textContaining("Nice to meet you."));
+    await h.shoot("123-first-chat");
+    await h.tap(find.textContaining("Or connect your mail"));
+    await h.until(find.text("Connect a new account"));
+    await h.shoot("123-first-chat-connect");
+  },
+  "first_chat_free": (t) async {
+    final h = t.h;
+    await ready(t);
+    await h.until(find.text("Plan a long weekend in Lisbon for two"));
+    await h.shoot("123-first-chat-free");
+  },
   "mail_connected": (t) async {
     final h = t.h;
     await ready(t);
+    // A new chat past the first, whose suggestions lead with mail's.
+    await h.shoot("123-second-chat");
     await shootConnections(
       t,
       "76-mail-connected-settings",

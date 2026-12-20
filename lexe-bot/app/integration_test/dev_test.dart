@@ -74,7 +74,8 @@ void main() {
     // --- The cloud home wakes, and this client provisions it --- //
 
     if (!h.wide) await h.tap(find.text("New chat"));
-    await h.until(find.text("What should we do?"), timeout: slow);
+    // A new account's first chat starts from the opening.
+    await h.until(find.textContaining("Nice to meet you."), timeout: slow);
     await h.shoot("dev-04-new-chat");
     // Focusing the composer wakes the cloud home, which this client then
     // provisions. A desktop's composer has focus already.

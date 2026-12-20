@@ -382,6 +382,14 @@ const ChatView chatView = ChatView(
   browser: false,
 );
 
+/// The plain page's suggestions, as the client gives them on a home that
+/// has connected nothing.
+const suggestions = [
+  "Help me understand my blood test results",
+  "What should I check before I sign a job offer?",
+  "Help me log my mood every night",
+];
+
 const List<HomeView> homes = [
   HomeView(
     id: "cloud",
@@ -391,7 +399,7 @@ const List<HomeView> homes = [
     connections: [],
     connectors: [],
     connect: HomeConnectView(),
-    newChat: PlainNewChatView(suggestions: []),
+    newChat: PlainNewChatView(suggestions: suggestions),
     files: HomeFilesView(changesFiles: false, hasTrash: false),
     memory: MemoryView(text: "", maxLen: 8000),
     secrets: HomeSecretsView(kept: [], setsUses: false),
@@ -405,7 +413,7 @@ const List<HomeView> homes = [
     connections: [],
     connectors: [],
     connect: HomeConnectView(),
-    newChat: PlainNewChatView(suggestions: []),
+    newChat: PlainNewChatView(suggestions: suggestions),
     files: HomeFilesView(changesFiles: false, hasTrash: false),
     memory: MemoryView(text: "", maxLen: 8000),
     secrets: HomeSecretsView(kept: [], setsUses: false),

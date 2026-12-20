@@ -31,6 +31,32 @@ import 'package:mime/mime.dart' show lookupMimeType;
 /// if they cancel.
 typedef PickFiles = Future<List<XFile>> Function();
 
+/// Tasks and typed messages use the opening drawn beside the composer.
+void sendMessage(
+  ClientStore store, {
+  required String? chat,
+  required rs.DrawnOpening? opening,
+  required String text,
+  List<rs.AttachmentView> attachments = const [],
+}) {
+  final model = chat == null ? store.takeNewChatModel() : null;
+  store.dispatch(
+    chat == null && opening != null
+        ? rs.SendFromOpeningIntent(
+            opening: opening,
+            text: text,
+            model: model,
+            attachments: attachments,
+          )
+        : rs.SendIntent(
+            chat: chat,
+            text: text,
+            model: model,
+            attachments: attachments,
+          ),
+  );
+}
+
 /// The composer for `chat`, or for a new chat. It grows with its text. On a
 /// desktop, Enter sends and Shift+Enter breaks the line; Escape stops a turn.
 /// While a turn runs and the composer is empty, its button stops the turn.
@@ -54,6 +80,7 @@ class Composer extends StatefulWidget {
     required this.store,
     required this.chat,
     required this.run,
+    this.opening,
     this.autofocus = false,
     this.onSend,
     this.pickFiles = openFiles,
@@ -63,6 +90,7 @@ class Composer extends StatefulWidget {
 
   /// None for a new chat.
   final String? chat;
+  final rs.DrawnOpening? opening;
 
   /// The turn's run, while the composer's button can stop it.
   final rs.RunView? run;
@@ -185,13 +213,12 @@ class ComposerState extends State<Composer> {
       for (final file in this.files)
         if (file.state case AttachedFile(:final attachment)) attachment,
     ];
-    this.widget.store.dispatch(
-      rs.SendIntent(
-        chat: chat,
-        text: this.controller.text.trim(),
-        model: chat == null ? this.widget.store.takeNewChatModel() : null,
-        attachments: attachments,
-      ),
+    sendMessage(
+      this.widget.store,
+      chat: chat,
+      opening: this.widget.opening,
+      text: this.controller.text.trim(),
+      attachments: attachments,
     );
     this.widget.store.clearFiles(this.draftKey);
     this.setState(() => this.refused = const []);

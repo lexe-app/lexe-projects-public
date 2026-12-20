@@ -23,6 +23,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         DisconnectIntent,
         DisconnectedConnectionState,
         DismissConnectionIntent,
+        DrawnOpening,
         ErrorView,
         FailedConnectState,
         Grant,
@@ -193,6 +194,7 @@ class ConnectSteps extends StatelessWidget {
     required this.show,
     required this.dispatch,
     this.connect,
+    this.firstChat,
     this.reveal = false,
   });
 
@@ -216,6 +218,10 @@ class ConnectSteps extends StatelessWidget {
   /// Sends an intent that starts the home's flow, with where its refusal
   /// goes, else `dispatch` does, and a refusal shows as any error does.
   final Connect? connect;
+
+  /// Only the opening's connect line supplies this. Read the pick at
+  /// approval, but keep it in the composer until a chat actually opens.
+  final ({DrawnOpening opening, ValueGetter<String?> model})? firstChat;
 
   /// Whether a step scrolls its buttons into view as it opens, as in a chat,
   /// where it may open below what shows, or under a phone's keyboard. Else it
@@ -326,6 +332,8 @@ class ConnectSteps extends StatelessWidget {
                 home: this.home,
                 provider: step.provider,
                 grants: asking,
+                opening: this.firstChat?.opening,
+                firstChatModel: this.firstChat?.model(),
               ),
               (why) => ProviderStep(
                 provider: step.provider,

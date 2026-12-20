@@ -513,7 +513,9 @@ void main() {
       expect(find.text("What should we do?"), findsOneWidget);
     });
 
-    testWidgets("waits for a first sync to list the chats", (tester) async {
+    testWidgets("waits, quiet, for a first sync to list the chats", (
+      tester,
+    ) async {
       tester.view.physicalSize =
           const Size(1280, 800) * tester.view.devicePixelRatio;
       addTearDown(tester.view.resetPhysicalSize);
@@ -525,11 +527,12 @@ void main() {
       await tester.pumpWidget(LexeBotApp(store: t.store));
       await tester.pump();
       final free = find.textContaining(RegExp(r"^lexe\.bot is free for you"));
-      expect(find.text("What should we do?"), findsOneWidget);
+      expect(find.text("What should we do?"), findsNothing);
       expect(free, findsNothing);
 
       t.apply(syncing(const LiveSyncState()));
       await tester.pump();
+      expect(find.text("What should we do?"), findsOneWidget);
       expect(free, findsOneWidget);
     });
 

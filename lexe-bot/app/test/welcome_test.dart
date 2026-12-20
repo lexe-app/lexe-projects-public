@@ -1,16 +1,42 @@
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
-    show AsleepHomeState, HaltedHomeState, HomesUpdate, SendIntent;
+    show
+        AsleepHomeState,
+        ConnectFlowView,
+        ConnectIntent,
+        ConnectState,
+        ConnectableProvider,
+        ConnectableView,
+        ConnectedConnectState,
+        ConnectionProvider,
+        DismissConnectionIntent,
+        DrawnOpening,
+        ErrorKind,
+        ErrorView,
+        FailedConnectState,
+        Grant,
+        HaltedHomeState,
+        HomeConnectView,
+        HomeView,
+        HomesUpdate,
+        NewChatView,
+        OpeningNewChatView,
+        ReadyConnectableView,
+        SendFromOpeningIntent,
+        SendIntent,
+        SessionUpdate,
+        SignedOutSessionView,
+        StartingConnectState,
+        WaitingNewChatView;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/app.dart' show LexeBotApp;
+import 'package:lexe_bot/style.dart' show LxTheme;
+import 'package:lexe_bot/widget/components.dart' show LxLogo;
+import 'package:lexe_bot/widget/composer.dart' show Composer;
+import 'package:lexe_bot/widget/ghost.dart' show LxGhost;
+import 'package:lexe_bot/widget/opening.dart' show ConnectLine, OpeningMessage;
 
 import 'fixtures.dart';
-
-const suggestions = [
-  "Help me understand my blood test results",
-  "What should I check before I sign a job offer?",
-  "Help me log my mood every night",
-];
 
 /// The app in a wide window, signed in as `t`, at a new chat.
 Future<void> pumpNewChat(WidgetTester tester, TestStore t) async {
@@ -19,6 +45,89 @@ Future<void> pumpNewChat(WidgetTester tester, TestStore t) async {
   addTearDown(tester.view.resetPhysicalSize);
   await tester.pumpWidget(LexeBotApp(store: t.store));
   await tester.pump();
+}
+
+const opening = OpeningNewChatView(
+  greeting: "Hi Sam, I'm your agent. Nice to meet you.",
+  paragraphs: [
+    "I have a computer of my own.",
+    "What would you rather not do yourself?",
+  ],
+  tasks: ["Compare robot vacuums", "Help me understand my blood tests"],
+  connect: "Or connect your mail.",
+);
+
+final drawn = DrawnOpening(
+  home: "cloud",
+  greeting: opening.greeting,
+  paragraphs: opening.paragraphs,
+);
+
+/// The fixtures' homes, where a new chat on the cloud home starts as
+/// `newChat` says, and it can connect as `can` says.
+List<HomeView> openingIn({
+  ConnectableView? can,
+  ConnectFlowView? flow,
+  String? id,
+  NewChatView newChat = opening,
+}) {
+  final [cloud, laptop] = homes;
+  final opened = HomeView(
+    id: id ?? cloud.id,
+    kind: cloud.kind,
+    name: cloud.name,
+    selected: true,
+    state: cloud.state,
+    connections: const [],
+    connectors: cloud.connectors,
+    connect: HomeConnectView(can: can, flow: flow),
+    newChat: newChat,
+    files: cloud.files,
+    memory: cloud.memory,
+    secrets: cloud.secrets,
+  );
+  return [opened, laptop];
+}
+
+const canMail = ReadyConnectableView(
+  providers: [
+    ConnectableProvider(
+      provider: ConnectionProvider.google,
+      grants: [Grant.mail],
+    ),
+  ],
+);
+
+HomesUpdate flowAt(ConnectState state, {Grant grant = Grant.calendar}) =>
+    HomesUpdate(
+      homes: openingIn(
+        can: canMail,
+        flow: ConnectFlowView(
+          provider: ConnectionProvider.google,
+          grants: [grant],
+          pasted: false,
+          state: state,
+        ),
+      ),
+    );
+
+Future<void> chooseMail(WidgetTester tester) async {
+  await tester.tap(find.text(opening.connect!));
+  await tester.pump();
+  final connect = find.widgetWithText(OutlinedButton, "Connect");
+  await tester.ensureVisible(connect);
+  await tester.tap(connect);
+  await tester.pumpAndSettle();
+}
+
+Future<void> sendText(WidgetTester tester, String text) async {
+  final box = find.descendant(
+    of: find.byType(Composer),
+    matching: find.byType(TextField),
+  );
+  await tester.enterText(box, text);
+  await tester.pump();
+  await tester.tap(find.byTooltip("Send"));
 }
 
 void main() {
@@ -68,5 +177,291 @@ void main() {
     for (final text in suggestions) {
       expect(find.text(text), findsNothing);
     }
+  });
+
+  testWidgets("an account's first chat starts from the agent's opening, "
+      "which sends a task as it reads", (tester) async {
+    final t = TestStore()..signIn();
+    t.apply(HomesUpdate(homes: openingIn()));
+    await pumpNewChat(tester, t);
+    // The greeting, after the ghost.
+    expect(find.textContaining(opening.greeting), findsOneWidget);
+    for (final paragraph in opening.paragraphs) {
+      expect(find.text(paragraph), findsOneWidget);
+    }
+    // It says what the plain page's lead would.
+    expect(find.text("What should we do?"), findsNothing);
+    expect(find.textContaining("Only you can read your chats"), findsNothing);
+
+    t.store.newChatModel.value = "fast";
+    await tester.tap(find.text(opening.tasks[1]));
+    expect(
+      t.dispatched.last,
+      SendFromOpeningIntent(
+        opening: drawn,
+        text: opening.tasks[1],
+        model: "fast",
+      ),
+    );
+    expect(t.store.newChatModel.value, isNull);
+  });
+
+  testWidgets("a typed first message carries the opening and model", (
+    tester,
+  ) async {
+    final t = TestStore()..signIn();
+    t.apply(HomesUpdate(homes: openingIn()));
+    await pumpNewChat(tester, t);
+    t.store.newChatModel.value = "fast";
+    await sendText(tester, "Hello");
+    expect(
+      t.dispatched,
+      contains(
+        SendFromOpeningIntent(opening: drawn, text: "Hello", model: "fast"),
+      ),
+    );
+  });
+
+  testWidgets("a new chat waits, quiet, while the sync can't yet say it is "
+      "the account's first", (tester) async {
+    final t = TestStore()..signIn();
+    t.apply(HomesUpdate(homes: openingIn(newChat: const WaitingNewChatView())));
+    await pumpNewChat(tester, t);
+    expect(find.bySemanticsLabel("Loading"), findsOneWidget);
+    expect(find.text("What should we do?"), findsNothing);
+    expect(find.byType(Composer), findsOneWidget);
+    await sendText(tester, "Meanwhile");
+    expect(t.dispatched, contains(const SendIntent(text: "Meanwhile")));
+
+    t.apply(HomesUpdate(homes: openingIn()));
+    await tester.pump();
+    expect(find.bySemanticsLabel("Loading"), findsNothing);
+    expect(find.textContaining(opening.greeting), findsOneWidget);
+  });
+
+  testWidgets("a narrow opening has one ghost and keeps the deployment tag", (
+    tester,
+  ) async {
+    tester.view.physicalSize =
+        const Size(320, 640) * tester.view.devicePixelRatio;
+    addTearDown(tester.view.resetPhysicalSize);
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    for (final (flavor, tag) in [
+      ("staging", "Staging"),
+      ("dev", "Dev"),
+      ("prod", null),
+      ("design", null),
+    ]) {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: LxTheme.light(),
+          home: Scaffold(
+            body: SingleChildScrollView(
+              padding: const EdgeInsets.all(24),
+              child: OpeningMessage(opening: opening, flavor: flavor),
+            ),
+          ),
+        ),
+      );
+      expect(tester.takeException(), isNull);
+      expect(find.byType(LxGhost), findsOneWidget);
+      expect(find.textContaining(opening.greeting), findsOneWidget);
+      final logo = find.byType(LxLogo);
+      if (tag == null) {
+        expect(logo, findsNothing);
+      } else {
+        expect(tester.getSemantics(logo).label, "lexe.bot $tag");
+        expect(tester.getRect(find.text(tag)).right, lessThanOrEqualTo(296));
+      }
+    }
+  });
+
+  testWidgets(
+    "the connection wait wraps on a narrow phone at twice the text size",
+    (tester) async {
+      tester.view.physicalSize =
+          const Size(320, 640) * tester.view.devicePixelRatio;
+      addTearDown(tester.view.resetPhysicalSize);
+      tester.platformDispatcher.textScaleFactorTestValue = 2;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: LxTheme.light(),
+          home: Scaffold(
+            body: Padding(
+              padding: const EdgeInsets.all(16),
+              child: ConnectLine(
+                home: openingIn().first,
+                line: opening.connect!,
+                opening: drawn,
+                model: () => null,
+                dispatch: (_) {},
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text(opening.connect!));
+      await tester.pump();
+      final waiting = find.text("Checking what you can connect…");
+      expect(waiting, findsOneWidget);
+      expect(tester.takeException(), isNull);
+      expect(tester.getRect(waiting).right, lessThanOrEqualTo(304));
+    },
+  );
+
+  testWidgets("the opening's quiet line waits for what the home can connect", (
+    tester,
+  ) async {
+    final t = TestStore()..signIn();
+    t.apply(HomesUpdate(homes: openingIn()));
+    await pumpNewChat(tester, t);
+    await tester.tap(find.text(opening.connect!));
+    await tester.pump();
+    expect(find.text("Checking what you can connect…"), findsOneWidget);
+
+    t.apply(HomesUpdate(homes: openingIn(can: canMail)));
+    await tester.pump();
+    expect(find.text("Checking what you can connect…"), findsNothing);
+    expect(find.text("Google"), findsOneWidget);
+  });
+
+  testWidgets("a completed Calendar flow still needs the mail invitation", (
+    tester,
+  ) async {
+    final t = TestStore()..signIn();
+    t.apply(flowAt(const ConnectedConnectState()));
+    await pumpNewChat(tester, t);
+    expect(find.text("Google"), findsNothing);
+    await chooseMail(tester);
+    await tester.tap(find.text("Agree and continue"));
+    expect(
+      t.dispatched.last,
+      ConnectIntent(
+        home: "cloud",
+        provider: ConnectionProvider.google,
+        grants: const [Grant.mail],
+        opening: drawn,
+      ),
+    );
+  });
+
+  testWidgets("the mail step stays open when an earlier error clears", (
+    tester,
+  ) async {
+    final t = TestStore()..signIn();
+    const error = ErrorView(kind: ErrorKind.other, message: "Google is down");
+    t.apply(flowAt(const FailedConnectState(error: error)));
+    await pumpNewChat(tester, t);
+    expect(find.text("Google"), findsNothing);
+    await chooseMail(tester);
+    expect(
+      t.dispatched,
+      contains(const DismissConnectionIntent(home: "cloud")),
+    );
+    t.apply(HomesUpdate(homes: openingIn(can: canMail)));
+    await tester.pumpAndSettle();
+    expect(find.text("Agree and continue"), findsOneWidget);
+    await tester.tap(find.text("Agree and continue"));
+    expect((t.dispatched.last as ConnectIntent).opening, drawn);
+  });
+
+  testWidgets("Calendar keeps Cancel, then gives way to the invitation", (
+    tester,
+  ) async {
+    final t = TestStore()..signIn();
+    t.apply(flowAt(const StartingConnectState()));
+    await pumpNewChat(tester, t);
+    expect(find.text("Opening the sign-in…"), findsOneWidget);
+    expect(find.text(opening.connect!), findsNothing);
+    t.store.newChatModel.value = "fast";
+    await tester.tap(find.text("Cancel"));
+    expect(t.store.newChatModel.value, "fast");
+    expect(t.dispatched.last, const DismissConnectionIntent(home: "cloud"));
+    t.apply(flowAt(const ConnectedConnectState()));
+    await tester.pump();
+    expect(find.text(opening.connect!), findsOneWidget);
+    expect(find.text("Google"), findsNothing);
+  });
+
+  testWidgets("a different home or greeting needs a new press", (tester) async {
+    final t = TestStore()..signIn();
+    t.apply(HomesUpdate(homes: openingIn(can: canMail)));
+    await pumpNewChat(tester, t);
+    final changed = OpeningNewChatView(
+      greeting: "Hi Jo",
+      paragraphs: opening.paragraphs,
+      tasks: opening.tasks,
+      connect: opening.connect,
+    );
+    for (final view in [opening, changed]) {
+      await chooseMail(tester);
+      t.apply(
+        HomesUpdate(
+          homes: openingIn(can: canMail, id: "other", newChat: view),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text(opening.connect!), findsOneWidget);
+      expect(find.text("Agree and continue"), findsNothing);
+    }
+  });
+
+  testWidgets("the opening's quiet line connects mail, for the first chat", (
+    tester,
+  ) async {
+    const can = ReadyConnectableView(
+      providers: [
+        ConnectableProvider(
+          provider: ConnectionProvider.google,
+          grants: [Grant.mail, Grant.calendar, Grant.files],
+        ),
+        ConnectableProvider(
+          provider: ConnectionProvider.dropbox,
+          grants: [Grant.files],
+        ),
+      ],
+    );
+    final t = TestStore()..signIn();
+    t.apply(HomesUpdate(homes: openingIn(can: can)));
+    await pumpNewChat(tester, t);
+    await tester.tap(find.text(opening.connect!));
+    await tester.pump();
+    // The providers that connect mail, for mail alone.
+    expect(find.text("Google"), findsOneWidget);
+    expect(find.text("Dropbox"), findsNothing);
+    await tester.tap(find.widgetWithText(OutlinedButton, "Connect"));
+    await tester.pumpAndSettle();
+    t.store.newChatModel.value = "fast";
+    await tester.tap(find.text("Agree and continue"));
+    expect(
+      t.dispatched.last,
+      ConnectIntent(
+        home: "cloud",
+        provider: ConnectionProvider.google,
+        grants: const [Grant.mail],
+        opening: drawn,
+        firstChatModel: "fast",
+      ),
+    );
+    // Agreeing alone (including a failed or cancelled flow) keeps the pick.
+    expect(t.store.newChatModel.value, "fast");
+    t.apply(
+      flowAt(
+        const FailedConnectState(
+          error: ErrorView(kind: ErrorKind.other, message: "Declined"),
+        ),
+        grant: Grant.mail,
+      ),
+    );
+    t.apply(HomesUpdate(homes: openingIn(can: can)));
+    expect(t.store.newChatModel.value, "fast");
+    t.apply(
+      const SessionUpdate(
+        session: SignedOutSessionView(signUpUnfinished: false),
+      ),
+    );
+    expect(t.store.newChatModel.value, isNull);
   });
 }
