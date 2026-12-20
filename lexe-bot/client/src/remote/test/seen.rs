@@ -5,14 +5,6 @@ use lexe_bot_core::{log::erase, mark::Mark, session::SeenMark};
 
 use super::*;
 
-/// A config that tells cloud homes how far the device read.
-fn seeing() -> Config {
-    Config {
-        sends_seen: true,
-        ..config()
-    }
-}
-
 /// What `received` holds of how far the device read.
 fn heard_seen(received: &Mutex<Vec<ToHome>>) -> Vec<Option<SeenMark>> {
     let received = received.lock().unwrap();
@@ -282,7 +274,7 @@ async fn the_server_cant_empty_a_replica() {
 /// again as the replica grows; a machine home's session hears none of it.
 #[tokio::test]
 async fn seen_goes_only_to_cloud_homes() {
-    let (client, platform) = client_with(seeing());
+    let (client, platform) = client_with(without_computer());
     let (client, platform, mut watch) = sign_up_shown(client, platform).await;
     let writer = Writer::of(&client);
     let cloud = cloud_home(&platform).await;

@@ -326,7 +326,9 @@ impl Ctx {
             {
                 continue;
             }
-            let state = match (home.kind, home.desktop) {
+            // A home woken without its computer has its desktop asleep.
+            let desktop = home.without_computer.or(home.desktop);
+            let state = match (home.kind, desktop) {
                 (HomeKind::Cloud, Some(DesktopState::Waking)) =>
                     HomeState::Waking {
                         step: WakeStep::Placing,
@@ -556,6 +558,11 @@ impl Ctx {
         if !read.is_ok_and(|desktop| desktop.is_none_or(|d| d.asleep())) {
             return false;
         }
+        // A home awake without its computer has its desktop asleep.
+        let without_computer = self.config.without_computer;
+        if without_computer && self.awake_without_computer().await {
+            return false;
+        }
         // A wake under way, or one that ran while the desktop was read,
         // expects the home to start.
         let mut shared = self.lock();
@@ -615,16 +622,19 @@ impl Ctx {
     }
 
     /// Whether this client tells `home` how far it read the log: a cloud
-    /// home, if [`Config::sends_seen`](crate::config::Config::sends_seen).
+    /// home, if [`Config::without_computer`] says it may start one without
+    /// its computer.
+    ///
+    /// [`Config::without_computer`]: crate::config::Config::without_computer
     fn sends_seen(&self, home: HomeId) -> bool {
-        self.config.sends_seen && self.is_cloud(home)
+        self.config.without_computer && self.is_cloud(home)
     }
 
     /// Tells each cloud home with a session how far this device read the
     /// log, once the replica grew. A session that isn't open drops it, and
     /// tells its home as it opens.
     pub(super) fn send_seen(&self) {
-        if !self.config.sends_seen {
+        if !self.config.without_computer {
             return;
         }
         let Ok(read) = self.read_account(|account| account.state.seen()) else {

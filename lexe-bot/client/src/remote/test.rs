@@ -28,14 +28,14 @@ use lexe_bot_core::{
         LexeStartRequest, LinkPurpose as WireLinkPurpose, LinkRequest,
         LinkResponse, LiveStart, LogEntry, LoginCodeRequest,
         LoginFinishRequest, LoginFinishResponse, LoginStartRequest,
-        LoginStartResponse, MailedCode, MethodPick, NwcCompleteRequest,
-        NwcPasteRequest, NwcStartRequest, NwcWallet as WireNwcWallet, Offer,
-        PasswordProof, PasswordResponse, PayMethod as WirePayMethod,
-        PayMethods, Payment, PaymentPurpose, PaymentState as WireState, Period,
-        PlacedDesktop, PlanCheckoutRequest, PlanMethodRequest, PlanState,
-        PlanStatus, PortalResponse, PurgeRequest, PurgeResponse,
-        PutDesktopRequest, PutHomeRequest, RELAY_WAITING, ReadResponse,
-        RecoverStartRequest, RecoverStartResponse, RecoveryPair,
+        LoginStartResponse, MailedCode, MethodPick, NextWake,
+        NwcCompleteRequest, NwcPasteRequest, NwcStartRequest,
+        NwcWallet as WireNwcWallet, Offer, PasswordProof, PasswordResponse,
+        PayMethod as WirePayMethod, PayMethods, Payment, PaymentPurpose,
+        PaymentState as WireState, Period, PlacedDesktop, PlanCheckoutRequest,
+        PlanMethodRequest, PlanState, PlanStatus, PortalResponse, PurgeRequest,
+        PurgeResponse, PutDesktopRequest, PutHomeRequest, RELAY_WAITING,
+        ReadResponse, RecoverStartRequest, RecoverStartResponse, RecoveryPair,
         RemoveEmailRequest, Renewal, RenewalRequest, ReportRequest,
         ResetResponse, ResetStartRequest, SaveCardRequest, SealedRecord,
         SetEmailRequest, SetPasswordRequest, SetRecoveryRequest, SignedPayload,
@@ -75,15 +75,16 @@ use lexe_byte_array::ByteArray;
 use lexe_cloud_core::{
     api::{
         AttestRequest, AuthResponse as CloudAuthResponse, Desktop,
-        DesktopState, Placement, SignedPayload as CloudPayload,
-        SignedRequest as CloudSignedRequest, SiteName, SiteNames, Tier,
-        WakeFailure,
+        DesktopState, Placement, ServiceOnlyHome, ServiceOnlyPlacement,
+        SignedPayload as CloudPayload, SignedRequest as CloudSignedRequest,
+        SiteName, SiteNames, Tier, WakeFailure,
     },
     hostd_api::{
         ContainerState, ContainerStatus, HostdErrorKind, ProvisionRequest,
+        ServiceOnlyRequest, ServiceOnlyState, ServiceOnlyStatus, ServiceStatus,
         StartSteps,
     },
-    ids::{ContainerId, DataDiskId, HostId, InstanceId},
+    ids::{ContainerId, DataDiskId, HostId, InstanceId, ServiceOnlyId},
     keys::UserPk,
     kms::{
         CachedKeyResponse, CachedKeyState, CertKey, HandoffLink, Handoffs,
@@ -98,7 +99,8 @@ use lexe_cloud_core::{
     measure::Sha256Digest,
     provision::{
         DataDiskState, ProvisionKey, ProvisionKeyRequest,
-        SealedProvisionRequest,
+        SealedProvisionRequest, SealedServiceOnlyRequest, ServiceOnlyKey,
+        ServiceOnlyKeyRequest,
     },
     release::ImageRelease,
     session::{HostSig, TrustPolicy},
@@ -181,6 +183,7 @@ mod tokens;
 mod unauthorized;
 mod update;
 mod user_secrets;
+mod without_computer;
 
 // --- The fake servers --- //
 
@@ -290,6 +293,17 @@ struct Servers {
     place_after: Option<u32>,
     /// The wake answers no placement, as a backend before it did.
     old_wake: bool,
+    /// Wakes the cloud home without its computer for each wake that asks
+    /// for that start, as lexe.bot's free tier may pick.
+    picks_without_computer: bool,
+    /// The cloud home as lexe.cloud has it awake without its computer, on
+    /// [`Servers::host`].
+    service_only: Option<FakeServiceOnly>,
+    /// The services that host was given for it, in order.
+    provisioned_without_computer: Vec<ServiceOnlyRequest>,
+    /// Fails the next service started without its computer, with this
+    /// message.
+    fail_service: Option<String>,
     /// The wakes' reports, by home.
     wake_timings: Vec<(HomeId, WakeTimings)>,
     /// The reports of replies, in order.
@@ -651,6 +665,35 @@ struct FakeHost {
     tenant: ContainerId,
 }
 
+/// The cloud home awake without its computer: its slot's id, the reads of
+/// it left before it is awake, the provision key its host issued, and its
+/// service's state there once it was provisioned.
+struct FakeServiceOnly {
+    id: ServiceOnlyId,
+    reads_left: u32,
+    key: Option<ServiceOnlyKey>,
+    service: Option<ServiceOnlyState>,
+}
+
+impl FakeServiceOnly {
+    fn new() -> Self {
+        Self {
+            id: ServiceOnlyId::from_array([9; 16]),
+            reads_left: 0,
+            key: None,
+            service: None,
+        }
+    }
+
+    /// Where it runs, as lexe.cloud says.
+    fn placement(&self) -> ServiceOnlyPlacement {
+        ServiceOnlyPlacement {
+            host_id: HostId::from_array([8; 16]),
+            id: self.id,
+        }
+    }
+}
+
 /// lexe.bot's sponsor key on lexe.cloud.
 fn sponsor_pk() -> UserPk {
     UserPk::new([0x5a; 32])
@@ -792,8 +835,10 @@ impl Servers {
                     "default": "kimi-k3",
                 })
             }),
-            (Method::Post, path) if path.ends_with("/wake") =>
-                self.wake(bearer, path),
+            (Method::Post, path) if path.ends_with("/wake") => {
+                let asks = request.url.ends_with("?without_computer=true");
+                self.wake(bearer, path, asks)
+            }
             (Method::Post, path) if path.ends_with("/wake/timings") =>
                 bot_account(bearer).and_then(|_| {
                     let home = path.split('/').nth(3).unwrap();
@@ -810,6 +855,14 @@ impl Servers {
                 bot_account(bearer).and_then(|_| self.apple_transactions(&body)),
             (Method::Post, "/api/v1/auth") => self.cloud_auth(&body, now),
             (Method::Get, "/api/v1/desktop") => self.desktop(bearer),
+            (Method::Get, "/api/v1/service-only") =>
+                self.read_service_only(bearer),
+            (Method::Post, "/api/v1/service-only/provision/key") =>
+                self.service_only_key(&body),
+            (Method::Post, "/api/v1/service-only/provision") =>
+                self.provision_service_only(&body),
+            (Method::Get, "/api/v1/service-only/status") =>
+                self.service_only_status(),
             (Method::Post, path)
                 if path.ends_with("/attest") && self.old_attest =>
                 Err(refused(405, BotErrorKind::Server, "Method Not Allowed")),
@@ -2454,7 +2507,14 @@ impl Servers {
         }))
     }
 
-    fn wake(&mut self, bearer: Option<Bearer>, path: &str) -> Answer {
+    /// Wakes the cloud home: without its computer if the wake `asks` for
+    /// that start and the server picks it.
+    fn wake(
+        &mut self,
+        bearer: Option<Bearer>,
+        path: &str,
+        asks: bool,
+    ) -> Answer {
         bot_account(bearer)?;
         if !self.fail_wakes.is_empty() {
             return Err(self.fail_wakes.remove(0));
@@ -2472,6 +2532,9 @@ impl Servers {
             .trim_end_matches("/wake")
             .parse::<HomeId>()
             .unwrap();
+        if asks && self.picks_without_computer {
+            return Ok(self.wake_without_computer(home));
+        }
         let put = &self.homes[&home];
         let host = self.host.get_or_insert_with(FakeHost::new);
         // A host this wake's first read finds ready is ready by its answer.
@@ -2507,6 +2570,118 @@ impl Servers {
             status,
             placed,
             placed_without_computer: None,
+        }))
+    }
+
+    /// Wakes the cloud home without its computer, on the desktop's host,
+    /// which is up: awake by the wake's answer, unless
+    /// [`Servers::place_after`] says it takes more reads.
+    fn wake_without_computer(&mut self, home: HomeId) -> Value {
+        self.host.get_or_insert_with(FakeHost::new);
+        let slot = self.service_only.get_or_insert_with(FakeServiceOnly::new);
+        slot.reads_left = self.place_after.unwrap_or(1);
+        let state = match slot.reads_left {
+            0 | 1 => DesktopState::Awake,
+            _ => DesktopState::Waking,
+        };
+        let placement = slot.placement();
+        self.wakes += 1;
+        let put = &self.homes[&home];
+        let status = HomeStatus {
+            home,
+            kind: put.kind,
+            name: put.name.clone(),
+            connected: false,
+            desktop: Some(DesktopState::Asleep.into()),
+            without_computer: Some(state.into()),
+            next_wake: Some(NextWake::WithoutComputer),
+            alarm: None,
+            deleted: None,
+            has_key: false,
+        };
+        json!(WakeResponse {
+            status,
+            placed: None,
+            placed_without_computer: Some(placement),
+        })
+    }
+
+    /// lexe.cloud's `GET /service-only`: the cloud home awake without its
+    /// computer from the read that leaves no more reads to it, or asleep so.
+    fn read_service_only(&mut self, bearer: Option<Bearer>) -> Answer {
+        let Some(Bearer::Cloud) = bearer else {
+            return Err(refused(401, BotErrorKind::Unauthorized, "token"));
+        };
+        let Some(slot) = &mut self.service_only else {
+            return Ok(json!(ServiceOnlyHome {
+                state: DesktopState::Asleep,
+                placement: None,
+                since: None,
+                sleeps_at: None,
+                wake_failure: None,
+            }));
+        };
+        slot.reads_left = slot.reads_left.saturating_sub(1);
+        let state = match slot.reads_left {
+            0 => DesktopState::Awake,
+            _ => DesktopState::Waking,
+        };
+        Ok(json!(ServiceOnlyHome {
+            state,
+            placement: Some(slot.placement()),
+            since: Some(0),
+            sleeps_at: None,
+            wake_failure: None,
+        }))
+    }
+
+    /// The host's `/service-only/provision/key`, as lexe.cloud passes it
+    /// on: a key for the home's slot, signed over its transcript.
+    fn service_only_key(&mut self, body: &[u8]) -> Answer {
+        let request = parse::<ServiceOnlyKeyRequest>(body)?;
+        let slot = self.service_only.as_mut().unwrap();
+        assert_eq!(request.id, slot.id);
+        let key = ServiceOnlyKey::new(&mut SysRng::new(), request);
+        let sig = self.host.as_ref().unwrap().sign(&key.transcript());
+        let response = key.response(sig);
+        slot.key = Some(key);
+        Ok(json!(response))
+    }
+
+    /// The host's `/service-only/provision`, as lexe.cloud passes it on:
+    /// opens what was sealed to its key, and starts the service, which
+    /// fails if [`Servers::fail_service`] says so.
+    fn provision_service_only(&mut self, body: &[u8]) -> Answer {
+        let sealed = parse::<SealedServiceOnlyRequest>(body)?;
+        let slot = self.service_only.as_mut().unwrap();
+        let key = slot.key.take().unwrap();
+        let request = key.open(&sealed).expect("Sealed to the key");
+        slot.service = Some(match self.fail_service.take() {
+            Some(message) => ServiceOnlyState::Failed { message },
+            None => ServiceOnlyState::Running,
+        });
+        self.provisioned_without_computer.push(request);
+        self.service_only_status()
+    }
+
+    /// The host's `/service-only/status`, as lexe.cloud passes it on: 404
+    /// until the home's slot was provisioned.
+    fn service_only_status(&self) -> Answer {
+        let slot = self.service_only.as_ref();
+        let found =
+            slot.and_then(|slot| Some((slot.id, slot.service.clone()?)));
+        let Some((id, state)) = found else {
+            return Err(refused(404, BotErrorKind::NotFound, "No such home"));
+        };
+        Ok(json!(ServiceOnlyStatus {
+            id,
+            slot: "service1".to_owned(),
+            service: ServiceStatus {
+                name: "lexe-bot".to_owned(),
+                running: state == ServiceOnlyState::Running,
+            },
+            state,
+            since: 0,
         }))
     }
 
@@ -4357,6 +4532,15 @@ fn config() -> Config {
 /// A client on a fresh device, and the servers it talks to.
 fn client() -> (Client, Arc<TestPlatform>) {
     client_with(config())
+}
+
+/// A config that may start a cloud home without its computer, and so tells
+/// cloud homes how far it read.
+fn without_computer() -> Config {
+    Config {
+        without_computer: true,
+        ..config()
+    }
 }
 
 /// [`client`], of `config`.

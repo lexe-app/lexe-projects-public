@@ -5,6 +5,12 @@
 //! lexe.cloud's relay with the host secret and the `lexe-bot` service, whose
 //! config it writes. hostd starts `lexebot` then, without waiting for the disk.
 //!
+//! A client whose config says so lets lexe.bot wake the home without its
+//! computer instead, on the day's free credits: `lexebot` alone, in a slot
+//! of a host's own, with no desktop and no disk. The client verifies that
+//! host as it does a desktop's, and provisions the same service there,
+//! with the secret the desktop's would get.
+//!
 //! The relay is untrusted: what it relays is verified here, and the host
 //! secret goes sealed to a key the attested host signed.
 
@@ -29,19 +35,23 @@ use lexe_byte_array::ByteArray;
 use lexe_cloud_attest::{Expect, ReleasePolicy};
 use lexe_cloud_core::{
     api::{
-        AttestRequest, AuthRequest, AuthResponse, Placement, SignedPayload,
-        SignedRequest, WakeFailure,
+        AttestRequest, AuthRequest, AuthResponse, Placement,
+        ServiceOnlyPlacement, SignedPayload, SignedRequest, WakeFailure,
     },
     attest::{AttestationDoc, Nonce},
     hostd_api::{
         ContainerService, HostdErrorKind, ProvisionRequest, ProvisionWait,
+        ServiceOnlyRequest,
     },
-    ids::{ContainerId, DataDiskId, InstanceId},
+    ids::{ContainerId, DataDiskId, InstanceId, ServiceOnlyId},
     keys::UserPk,
     kms::TargetPolicy,
     log::{Floor, LogPolicy},
     measure::Sha256Digest,
-    provision::{DataDiskState, ProvisionKeyRequest, ProvisionKeyResponse},
+    provision::{
+        DataDiskState, ProvisionKeyRequest, ProvisionKeyResponse,
+        ServiceOnlyKeyRequest, ServiceOnlyKeyResponse,
+    },
     session::TrustPolicy,
 };
 use lexe_crypto::rng::{RngExt, SysRng};
@@ -98,6 +108,75 @@ impl Desktop {
     }
 }
 
+/// lexe.cloud's `ServiceOnlyHome`, as `GET /api/v1/service-only` answers:
+/// the cloud home as it is awake without its desktop, with only the fields
+/// the client uses, and room for a state a later lexe.cloud adds.
+#[derive(Deserialize)]
+struct ServiceOnlyHome {
+    state: DesktopState,
+    placement: Option<ServiceOnlyPlacement>,
+    /// Why its last wake failed, while it is asleep after one that did.
+    #[serde(default)]
+    wake_failure: Option<WakeFailure>,
+}
+
+/// hostd's `ServiceOnlyStatus`, as lexe.cloud passes it: only the fields
+/// the client uses.
+#[derive(Deserialize)]
+struct ServiceOnlyStatus {
+    id: ServiceOnlyId,
+    #[serde(flatten)]
+    state: TenantState,
+}
+
+/// Where a woken cloud home runs, once its host is ready.
+enum Slot {
+    /// Its desktop's tenant.
+    Desktop(PlacedDesktop),
+    /// A slot of its own on a host, as it runs without its computer.
+    WithoutComputer(ServiceOnlyId),
+}
+
+/// A read of a woken cloud home, its desktop or it without its computer:
+/// its state, where it runs once its host is ready, and why lexe.cloud gave
+/// up on its last wake, if it did.
+struct Reading {
+    state: DesktopState,
+    ready: Option<Slot>,
+    wake_failure: Option<WakeFailure>,
+}
+
+impl From<Desktop> for Reading {
+    fn from(desktop: Desktop) -> Self {
+        let ready = desktop.placement.filter(|p| p.host_ready);
+        let ready = ready.map(|placement| {
+            Slot::Desktop(PlacedDesktop {
+                instance_id: desktop.instance_id,
+                data_disk_id: desktop.data_disk_id,
+                placement,
+            })
+        });
+        Self {
+            state: desktop.state,
+            ready,
+            wake_failure: desktop.wake_failure,
+        }
+    }
+}
+
+impl From<ServiceOnlyHome> for Reading {
+    /// Its slot is ready once it is awake.
+    fn from(home: ServiceOnlyHome) -> Self {
+        let awake = home.state == DesktopState::Awake;
+        let ready = home.placement.filter(|_| awake);
+        Self {
+            state: home.state,
+            ready: ready.map(|placed| Slot::WithoutComputer(placed.id)),
+            wake_failure: home.wake_failure,
+        }
+    }
+}
+
 /// How a wake that didn't fail ended.
 enum Woken {
     /// The home is starting, or its session is open.
@@ -106,10 +185,10 @@ enum Woken {
     Slept,
 }
 
-/// How a wake's wait for its desktop's host ended.
+/// How a wake's wait for its host ended.
 enum Placed {
     /// The host is ready to be provisioned.
-    Ready(PlacedDesktop),
+    Ready(Slot),
     /// The desktop was deleted after it was woken, or went to sleep before
     /// the wake knew its host boots.
     Slept,
@@ -134,7 +213,8 @@ struct TenantStatus {
     state: TenantState,
 }
 
-/// hostd's `TenantState`, with room for a state a later hostd adds.
+/// hostd's `TenantState`, or its `ServiceOnlyState`, which never waits for
+/// a disk, with room for a state a later hostd adds.
 #[derive(Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 enum TenantState {
@@ -507,7 +587,10 @@ impl Ctx {
         if make && self.read_account(|a| a.state.has_no_computer(&home))? {
             self.make_computer(home, &token).await?;
         }
-        let path = format!("/homes/{home}/wake");
+        let path = match self.config.without_computer {
+            true => format!("/homes/{home}/wake?without_computer=true"),
+            false => format!("/homes/{home}/wake"),
+        };
         let post = || {
             self.bot
                 .post::<_, WakeResponse>(&path, &Empty {}, Some(&token))
@@ -546,26 +629,33 @@ impl Ctx {
         let timeout = Self::PLACEMENT_TIMEOUT.as_millis() as u64;
         let until = self.platform.now_ms() + timeout;
 
-        // A wake that finds the desktop going to sleep wakes nothing, so it
-        // asks again once the desktop is asleep. A sleep after that came
-        // after this wake, so ends it.
-        let state = woken.status.desktop;
+        // A wake that answers the home's state without its computer woke it
+        // so, and its desktop reads asleep meanwhile.
+        let mut without_computer = woken.status.without_computer.is_some();
+        // A wake that finds the home going to sleep wakes nothing, so it
+        // asks again once the home is asleep. A sleep after that came after
+        // this wake, so ends it.
+        let state = woken.status.without_computer.or(woken.status.desktop);
         let mut woke = state != Some(DesktopState::Sleeping);
 
-        // A host ready by the wake's answer needs no read of the desktop.
-        let placing =
-            matches!(state, Some(DesktopState::Waking | DesktopState::Awake));
+        // A host ready by the wake's answer needs no read of the home.
         let mut booting = Self::boots(&woken);
-        let ready = woken.placed.filter(|p| placing && p.placement.host_ready);
-        let placed = match ready {
-            Some(placed) => placed,
+        let slot = match Self::ready_slot(woken) {
+            Some(slot) => slot,
             None => loop {
                 if booting {
                     step(WakeStep::Booting);
                 }
-                let placed = self.placed(woke_at, until, woke, booting, &step);
+                let placed = self.placed(
+                    without_computer,
+                    woke_at,
+                    until,
+                    woke,
+                    booting,
+                    &step,
+                );
                 match placed.await? {
-                    Placed::Ready(placed) => break placed,
+                    Placed::Ready(slot) => break slot,
                     Placed::Slept => return Ok(Woken::Slept),
                     Placed::GaveUp(failure) =>
                         return Err(Self::gave_up(failure)),
@@ -574,6 +664,8 @@ impl Ctx {
                         let (rewoken, at) = wake().await?;
                         self.expect_start(home);
                         (woke_at, woke) = (at, true);
+                        let status = &rewoken.status;
+                        without_computer = status.without_computer.is_some();
                         booting = Self::boots(&rewoken);
                     }
                 }
@@ -584,7 +676,12 @@ impl Ctx {
             return Ok(Woken::Up);
         }
 
-        self.start_tenant(home, placed, &step).await?;
+        match slot {
+            Slot::Desktop(placed) =>
+                self.start_tenant(home, placed, &step).await?,
+            Slot::WithoutComputer(id) =>
+                self.start_without_computer(home, id, &step).await?,
+        }
         self.expect_start(home);
 
         // `lexebot` starts now: its session follows once it is up.
@@ -629,6 +726,33 @@ impl Ctx {
         Ok(())
     }
 
+    /// Has the host of `home`, awake without its computer in slot `id`, run
+    /// `lexebot`, unless it runs there already. It has no disk to follow.
+    async fn start_without_computer(
+        &self,
+        home: HomeId,
+        id: ServiceOnlyId,
+        step: &impl Fn(WakeStep),
+    ) -> Result<(), TaskError> {
+        let key_request = ServiceOnlyKeyRequest {
+            id,
+            nonce: Nonce::new(SysRng::new().gen_bytes()),
+        };
+        self.provision_host(
+            home,
+            self.verify_host(home, "/service-only/attest", key_request.nonce),
+            self.service_only_key(&key_request),
+            self.runs_without_computer(id),
+            async |key, attested| {
+                let request = &key_request;
+                self.provision_without_computer(home, request, key, &attested)
+                    .await
+            },
+            step,
+        )
+        .await
+    }
+
     /// Has `home`'s host run `lexebot`, unless `running` finds it provisioned
     /// there already, by this device or another: once `verify` verified the
     /// host, `provision` seals what it needs to the key that `key` fetches.
@@ -666,6 +790,23 @@ impl Ctx {
         provision(key, attested).await?;
         self.time_wake(home, |t| &mut t.sealed_ms);
         self.check_current()
+    }
+
+    /// Where `woken`, a wake's answer, says the home runs, if its host is
+    /// ready by then.
+    fn ready_slot(woken: WakeResponse) -> Option<Slot> {
+        let status = woken.status;
+        if let Some(state) = status.without_computer {
+            let awake = state == DesktopState::Awake;
+            let placed = woken.placed_without_computer.filter(|_| awake);
+            return placed.map(|placed| Slot::WithoutComputer(placed.id));
+        }
+        let placing = matches!(
+            status.desktop,
+            Some(DesktopState::Waking | DesktopState::Awake)
+        );
+        let placed = woken.placed.filter(|p| placing && p.placement.host_ready);
+        placed.map(Slot::Desktop)
     }
 
     /// Whether `woken`, a wake's answer, says the desktop waits for a host
@@ -749,24 +890,26 @@ impl Ctx {
         Ok(())
     }
 
-    /// Waits until the desktop's host is ready to be provisioned, for a
-    /// wake asked for at `woke_at`, until `until`, in unix milliseconds. A
-    /// state this version doesn't know, as a later lexe.cloud may add, is
-    /// not ready. `booting` is whether the wake's answer said its host
-    /// boots. A host not ready by [`Self::PLACEMENT_EARLY`] after the wake
-    /// is one that boots too, so `step` shows [`WakeStep::Booting`] from the
-    /// read that finds it so.
+    /// Waits until the home's host is ready to be provisioned: its
+    /// desktop's host or, if `without_computer`, the host it runs on
+    /// without its computer. For a wake asked for at `woke_at`, until
+    /// `until`, in unix milliseconds. A state this version doesn't know, as
+    /// a later lexe.cloud may add, is not ready. `booting` is whether the
+    /// wake's answer said its host boots. A host not ready by
+    /// [`Self::PLACEMENT_EARLY`] after the wake is one that boots too, so
+    /// `step` shows [`WakeStep::Booting`] from the read that finds it so.
     ///
-    /// `woke` is whether the wake woke the desktop, and a read that finds
-    /// it waking or awake shows it was woken since. Once it was, no host
+    /// `woke` is whether the wake woke the home, and a read that finds it
+    /// waking or awake shows it was woken since. Once it was, no host
     /// follows a read that finds it asleep, going to sleep or deleted, so
-    /// that read ends the wait. A desktop asleep then says why lexe.cloud
-    /// gave up on the wake, if it did. lexe.cloud clears that reason as a
-    /// wake places the desktop, so a reason read once it was woken is never
-    /// an earlier wake's. A wake that found it going to sleep placed nothing,
+    /// that read ends the wait. A home asleep then says why lexe.cloud gave
+    /// up on the wake, if it did. lexe.cloud clears that reason as a wake
+    /// places the home, so a reason read once it was woken is never an
+    /// earlier wake's. A wake that found it going to sleep placed nothing,
     /// so its reads ignore a reason, and wake it again once it is asleep.
     async fn placed(
         &self,
+        without_computer: bool,
         woke_at: u64,
         until: u64,
         mut woke: bool,
@@ -776,28 +919,27 @@ impl Ctx {
         let early_until = woke_at + Self::PLACEMENT_EARLY.as_millis() as u64;
         let unknown = loop {
             self.check_current()?;
-            let Some(desktop) = self.read_desktop().await? else {
+            let Some(read) = self.read_home(without_computer).await? else {
                 return Ok(Placed::Slept);
             };
             let now = self.platform.now_ms();
-            match desktop.state {
+            let asleep = matches!(
+                read.state,
+                DesktopState::Asleep | DesktopState::Sleeping
+            );
+            match read.state {
                 DesktopState::ComingSoon =>
                     return Err(TaskError::other("No server can run Cloud yet")),
-                _ if desktop.asleep() && woke =>
-                    return Ok(match (desktop.wake_failure, booting) {
+                _ if asleep && woke =>
+                    return Ok(match (read.wake_failure, booting) {
                         (Some(failure), _) => Placed::GaveUp(failure),
                         (None, true) => Placed::Unbooted,
                         (None, false) => Placed::Slept,
                     }),
                 DesktopState::Asleep => return Ok(Placed::Unwoken),
                 DesktopState::Waking | DesktopState::Awake => {
-                    let ready = desktop.placement.filter(|p| p.host_ready);
-                    if let Some(placement) = ready {
-                        return Ok(Placed::Ready(PlacedDesktop {
-                            instance_id: desktop.instance_id,
-                            data_disk_id: desktop.data_disk_id,
-                            placement,
-                        }));
+                    if let Some(slot) = read.ready {
+                        return Ok(Placed::Ready(slot));
                     }
                     woke = true;
                     if now >= early_until && !booting {
@@ -808,7 +950,7 @@ impl Ctx {
                 DesktopState::Sleeping | DesktopState::Unknown => (),
             }
             if now >= until {
-                break desktop.state == DesktopState::Unknown;
+                break read.state == DesktopState::Unknown;
             }
             let poll = match booting || now >= early_until {
                 true => Self::PLACEMENT_POLL,
@@ -1232,6 +1374,107 @@ impl Ctx {
                 status: Some(404), ..
             }) => Ok(None),
             desktop => Ok(Some(desktop?)),
+        }
+    }
+
+    /// Reads the cloud home as its last wake woke it: its desktop or, if
+    /// `without_computer`, it without its computer. `None` once lexe.cloud
+    /// has no desktop for it, as once it is deleted.
+    async fn read_home(
+        &self,
+        without_computer: bool,
+    ) -> Result<Option<Reading>, TaskError> {
+        match without_computer {
+            true => Ok(self.read_without_computer().await?.map(Reading::from)),
+            false => Ok(self.read_desktop().await?.map(Reading::from)),
+        }
+    }
+
+    /// The cloud home as it is awake without its computer, or `None` if
+    /// lexe.cloud has no desktop for it, as once it is deleted.
+    async fn read_without_computer(
+        &self,
+    ) -> Result<Option<ServiceOnlyHome>, TaskError> {
+        let token = self.cloud_token().await?;
+        let path = "/service-only";
+        match self.cloud.get::<ServiceOnlyHome>(path, Some(&token)).await {
+            Err(ApiError::Refused {
+                status: Some(404), ..
+            }) => Ok(None),
+            home => Ok(Some(home?)),
+        }
+    }
+
+    /// Whether the cloud home is awake without its computer, or wakes so,
+    /// as lexe.cloud says; `false` if the read fails.
+    pub(super) async fn awake_without_computer(&self) -> bool {
+        let home = self.read_without_computer().await.ok().flatten();
+        let state = home.map(|home| home.state);
+        matches!(state, Some(DesktopState::Waking | DesktopState::Awake))
+    }
+
+    /// Asks the host of the cloud home awake without its computer, through
+    /// lexe.cloud, for the key to seal its provisioning to, signed for
+    /// `request`'s nonce.
+    async fn service_only_key(
+        &self,
+        request: &ServiceOnlyKeyRequest,
+    ) -> Result<ServiceOnlyKeyResponse, TaskError> {
+        let token = self.cloud_token().await?;
+        let path = "/service-only/provision/key";
+        let key = self.cloud.post(path, request, Some(&token)).await?;
+        Ok(key)
+    }
+
+    /// Whether the host of the cloud home awake without its computer runs
+    /// `lexebot` in slot `id`, or starts it, as lexe.cloud passes on.
+    async fn runs_without_computer(&self, id: ServiceOnlyId) -> bool {
+        let Ok(token) = self.cloud_token().await else {
+            return false;
+        };
+        let path = "/service-only/status";
+        let status = self.cloud.get::<ServiceOnlyStatus>(path, Some(&token));
+        status.await.is_ok_and(|status| {
+            status.id == id
+                && matches!(
+                    status.state,
+                    TenantState::Starting | TenantState::Running
+                )
+        })
+    }
+
+    /// Gives the attested host of the cloud home awake without its computer
+    /// the `lexe-bot` service, with the secret the desktop's service gets,
+    /// sealed to the `key` it gave for `key_request`, which its attested
+    /// key must have signed; and waits until the service starts.
+    async fn provision_without_computer(
+        &self,
+        home: HomeId,
+        key_request: &ServiceOnlyKeyRequest,
+        key: ServiceOnlyKeyResponse,
+        attested: &Attested,
+    ) -> Result<(), TaskError> {
+        let service = self.home_service(home)?;
+        let sealed = self.with_keys(|keys| {
+            let host_secret = keys.root.derive_host_secret();
+            let request =
+                ServiceOnlyRequest::new(key_request.id, service, &host_secret);
+            let rng = &mut SysRng::new();
+            key.seal(rng, key_request, &attested.host_pk, request)
+                .map_err(|e| {
+                    TaskError::other(&format!("Not sealing to the host: {e}"))
+                })
+        })??;
+        let token = self.cloud_token().await?;
+        let path = "/service-only/provision";
+        let status = self
+            .cloud
+            .post::<_, ServiceOnlyStatus>(path, &sealed, Some(&token))
+            .await?;
+        match status.state {
+            TenantState::Failed { message } =>
+                Err(TaskError::Other(ErrorView::start_failed(&message))),
+            _ => Ok(()),
         }
     }
 
