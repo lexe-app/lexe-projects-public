@@ -435,6 +435,8 @@ struct RequestState {
     seq: u64,
     /// The chat its answer must be about, which its acks are records of.
     chat: Option<ChatId>,
+    /// The routine whose run or try by hand it is, if either.
+    routine: Option<RoutineId>,
     /// Cancelled by a `delete` or a retirement, so that a late answer is
     /// no stray.
     cancelled: bool,
@@ -968,6 +970,7 @@ impl Model {
         let state = RequestState {
             seq,
             chat: pending.chat,
+            routine: pending.routine(),
             cancelled: false,
         };
         self.requests.insert(name, state);
@@ -1546,16 +1549,21 @@ impl Model {
         self.pending.values().filter(move |p| p.home == *home)
     }
 
-    /// The routine whose run or try by hand `record` is, if it is a request
-    /// that is either: what [`PendingRequest::routine`] says of it while it
-    /// waits. For a record that this model accepted.
-    pub fn routine_of(&self, record: &Record) -> Option<RoutineId> {
-        let Body::Request { run, trial, .. } = record.body else {
-            return None;
-        };
-        let by_home = self.home_of(record.writer).is_some();
-        let tried = Self::tried(by_home, run, trial);
-        run.map(|run| run.routine).or(tried)
+    /// The routine whose run or try by hand `request` is, if it is a routed
+    /// request that is either: what [`PendingRequest::routine`] said of it
+    /// while it waited.
+    pub fn run_of(&self, request: &RecordRef) -> Option<RoutineId> {
+        self.requests.get(request)?.routine
+    }
+
+    /// The chat of routine `routine`'s latest run or try by hand that the
+    /// model routed: the chat it was in, or the one it was to create.
+    pub fn last_run_chat(&self, routine: &RoutineId) -> Option<ChatId> {
+        self.requests
+            .values()
+            .filter(|state| state.routine == Some(*routine))
+            .max_by_key(|state| state.seq)?
+            .chat
     }
 
     /// The `n` of `writer`'s next record.
@@ -3320,31 +3328,32 @@ mod test {
         );
     }
 
-    /// A request's routine, by the rule a pending one's is: a run's, or a
-    /// home's try's, and none for a device's `trial` or an ordinary request.
+    /// A routed request's routine, by the rule a pending one's is: a run's,
+    /// or a home's try's, and none for a device's `trial` or an ordinary
+    /// request. The model keeps it once the request is answered, and knows
+    /// none for a request it rejected. The routine's latest run or try is
+    /// in the chat it created.
     #[test]
     fn a_request_is_of_the_routine_it_runs_or_its_home_tries() {
         let mut log = Log::new();
         let routine = routine_of(home());
         let id = routine.id;
         log.ok(home(), Body::Routine { routine, re: None });
-        let mut routine_in = |writer: WriterId, body| {
-            let (seq, _, result) = log.write(writer, body);
-            let accepted = result.unwrap_or_else(|e| panic!("seq {seq}: {e}"));
-            log.model.routine_of(&accepted.record)
-        };
+        let run = |at| RoutineRun { routine: id, at };
 
-        let run = RoutineRun {
-            routine: id,
-            at: 100,
-        };
-        let ran = routine_in(home().into(), with_run(new_chat(chat(1)), run));
-        assert_eq!(ran, Some(id));
-        let tried = with_trial(new_chat(chat(2)), id);
-        assert_eq!(routine_in(home().into(), tried), Some(id));
-        let asked = with_trial(new_chat(chat(3)), id);
-        assert_eq!(routine_in(device(), asked), None);
-        assert_eq!(routine_in(device(), new_chat(chat(4))), None);
+        let ran = log.ok(home(), with_run(new_chat(chat(1)), run(100)));
+        let tried = log.ok(home(), with_trial(new_chat(chat(2)), id));
+        let asked = log.request(with_trial(new_chat(chat(3)), id));
+        let plain = log.request(new_chat(chat(4)));
+        log.ok(home(), ack(ran));
+        let again = with_run(new_chat(chat(5)), run(100));
+        let (_, again, result) = log.write(home(), again);
+        assert!(result.is_err());
+
+        let runs =
+            [ran, tried, asked, plain, again].map(|re| log.model.run_of(&re));
+        assert_eq!(runs, [Some(id), Some(id), None, None, None]);
+        assert_eq!(log.model.last_run_chat(&id), Some(chat(2)));
     }
 
     /// A home's try of a routine the log doesn't show as its own, as one

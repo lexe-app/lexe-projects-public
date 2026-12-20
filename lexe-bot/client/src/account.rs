@@ -200,9 +200,6 @@ pub(crate) struct AccountState {
     /// The `n`s of this device's requests that the log took: a user node is
     /// this device's only if it names one of them.
     my_requests: BTreeSet<u64>,
-    /// The routine of each request the log took that is a run or a try: a
-    /// user node is a routine's if it names one of them.
-    run_requests: BTreeMap<RecordRef, RoutineId>,
     /// The approval nodes that answered this device's `approve` requests,
     /// as the model says, whatever the node itself names.
     pub my_approvals: BTreeSet<NodeId>,
@@ -772,7 +769,6 @@ impl AccountState {
             recent: VecDeque::new(),
             let_go: Vec::new(),
             my_requests: BTreeSet::new(),
-            run_requests: BTreeMap::new(),
             my_approvals: BTreeSet::new(),
             typing: TypingHint::Spent,
             unsigned: 0,
@@ -945,11 +941,6 @@ impl AccountState {
         match &record.body {
             Body::Request { .. } if record.writer == self.device => {
                 self.my_requests.insert(record.n);
-            }
-            Body::Request { .. } => {
-                if let Some(routine) = self.model.routine_of(&record) {
-                    self.run_requests.insert(record.as_ref(), routine);
-                }
             }
             Body::Node(node)
                 if matches!(node.payload, Payload::Approval { .. })
@@ -1884,8 +1875,8 @@ impl AccountState {
         else {
             return None;
         };
-        let routine = self.run_requests.get(from)?;
-        let name = self.model.routine(routine).and_then(|r| r.name.clone());
+        let routine = self.model.run_of(from)?;
+        let name = self.model.routine(&routine).and_then(|r| r.name.clone());
         Some(RoutineRef {
             id: routine.to_string(),
             name,
