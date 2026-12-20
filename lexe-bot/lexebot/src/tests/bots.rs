@@ -2,7 +2,7 @@
 
 use std::{collections::HashSet, iter};
 
-use lexe_bot_agent::test_utils::endpoint::Reply;
+use lexe_bot_agent::{harness::RunOf, test_utils::endpoint::Reply};
 use lexe_bot_core::{
     ghost::{Ghost, GhostColor, GhostShape},
     ids::{RoutineId, WriterId},
@@ -199,6 +199,46 @@ async fn a_routine_in_a_chat_makes_it_a_bot() {
         assert_eq!(model.routine(&routine.id), Some(routine));
         assert_eq!(routine_records(&world, routine.id), 1);
     }
+    world.assert_clean().await;
+}
+
+/// A one-off that ran stays while its run's turn runs, so the turn notes
+/// it by name, and is deleted once the turn ended (rule D).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_one_off_stays_until_its_run_ends() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    world.backend.set_bots(true);
+    let home = world.home;
+    auto_settings(&mut world);
+    let script = vec![say("Calling"), Step::Wait];
+    let (running, harness) = world.start(vec![script]).await;
+    let call = Routine {
+        name: Some("Call Ana".to_owned()),
+        ..routine(home, Schedule::At { at: time::now_ms() }, "Call Ana")
+    };
+    let re = world.request(None, Request::Routine(call.clone()));
+    world.answered(re).await;
+    let chat = world
+        .until("the run's chat", |model| chat_starting(model, "Call Ana"))
+        .await;
+    let calling = ["user: Call Ana", "assistant: Calling"];
+    world.path_is(chat, &calling).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(world.model().routine(&call.id).is_some());
+    let named = RunOf::Routine {
+        name: call.name.clone(),
+    };
+    let turns = harness.turns();
+    let runs = turns[0].runs.values().cloned().collect::<Vec<_>>();
+    assert_eq!(runs, [named]);
+
+    running.home.stop(chat);
+    world
+        .until("the one-off's delete", |model| {
+            model.routine(&call.id).is_none().then_some(())
+        })
+        .await;
+    running.stop().await;
     world.assert_clean().await;
 }
 
