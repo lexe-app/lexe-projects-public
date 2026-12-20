@@ -414,7 +414,7 @@ impl ChatLane {
                             let steered = &handed.steered;
                             let rng = &mut self.rng;
                             let more = plan::steers(
-                                model, &rules, chat, &opener, steered, rng,
+                                model, chat, &opener, steered, rng,
                             );
                             // A new chat is absent until its preparation
                             // shows, but only a deletion cancels its opener.

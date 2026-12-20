@@ -9,13 +9,15 @@
 //!   the step back of an edit or a regeneration, the user node. A chat keeps
 //!   the model it last used, so a chat that names none first records the model
 //!   its turn runs on.
-//! - A `send` that follows it, before any request that would move the head,
-//!   joins it as a steer, if the harness takes it before the turn ends. Other
-//!   turn requests wait for their own turn.
+//! - A `send` that follows it, before any other request that waits for the
+//!   turn's end, joins it as a steer, if the harness takes it before the turn
+//!   ends. Other turn requests wait for their own turn. A turn goes in its
+//!   opener's mode, attended or not as its opener is, so each routine's run or
+//!   try waits for a turn of its own, which takes no `send`.
 //! - A turn at a gated call waits for an `approve` of it, which continues it,
-//!   or a `send`, which it takes after finishing the call as not approved,
-//!   whichever comes first, and before any request that would move the head.
-//!   Any other `approve` is refused.
+//!   or a `send` that joins it, which it takes after finishing the call as not
+//!   approved, whichever comes first, and before any request that would move
+//!   the head. Any other `approve` is refused.
 //! - The home never writes a message under a call without a result. It hands
 //!   the message to the harness as a steer, which closes the call first.
 //! - `rename` and `set_model` are answered at once, even while a turn runs, as
@@ -452,63 +454,83 @@ pub fn goes_on(model: &Model, chat: &ChatId) -> bool {
     {
         return true;
     }
-    model.pending(&opener.home).any(|pending| {
-        let moves_on = match pending.request {
-            Request::Approve { .. } => true,
-            _ => pending.request.is_turn() && pending.user_node.is_none(),
-        };
-        moves_on && pending.chat == Some(*chat)
-    })
+    let approve = model.pending(&opener.home).any(|pending| {
+        matches!(pending.request, Request::Approve { .. })
+            && pending.chat == Some(*chat)
+    });
+    approve || joining(model, *chat, opener).any(|p| p.user_node.is_none())
 }
 
-/// The `send`s after `opener` that join its turn: those before any request
-/// that waits for the turn to end, whose user nodes aren't written, which
-/// aren't `taken` already, and which [`change`] doesn't refuse for their
-/// files. An `approve` waits too, so that it opens its gate before the
-/// sends after it reach the turn, as the log orders them.
+/// The steers of `opener`'s turn: the `send`s that may join it
+/// ([`joining`]) whose user nodes aren't written, which aren't `taken`
+/// already, and which [`change`] doesn't refuse for their files.
 pub fn steers(
     model: &Model,
-    rules: &Rules<'_>,
     chat: ChatId,
     opener: &PendingRequest,
     taken: &BTreeSet<RecordRef>,
     rng: &mut impl Crng,
 ) -> Vec<(RecordRef, Steer)> {
-    let later = model.pending(&rules.home).filter(|pending| {
-        pending.chat == Some(chat) && pending.seq > opener.seq
-    });
     let mut steers = Vec::new();
-    for pending in later {
-        match &pending.request {
-            Request::Send {
-                text,
-                attachments,
-                tz,
-            } => {
-                if pending.user_node.is_some()
-                    || taken.contains(&pending.re)
-                    || attachments.len() > MAX_ATTACHMENTS
-                {
-                    continue;
-                }
-                let steer = Steer {
-                    node: NodeId::from_rng(rng),
-                    text: text.clone(),
-                    attachments: attachments.clone(),
-                    author: pending.re.writer,
-                    from: Some(pending.re),
-                    tz: helpers::message_zone(model, pending, tz.as_deref()),
-                };
-                steers.push((pending.re, steer));
-            }
-            Request::Rename { .. }
-            | Request::SetModel { .. }
-            | Request::SetBot { .. }
-            | Request::Unknown => (),
-            _ => break,
+    for pending in joining(model, chat, opener) {
+        let Request::Send {
+            text,
+            attachments,
+            tz,
+        } = &pending.request
+        else {
+            continue;
+        };
+        if pending.user_node.is_some()
+            || taken.contains(&pending.re)
+            || attachments.len() > MAX_ATTACHMENTS
+        {
+            continue;
         }
+        let steer = Steer {
+            node: NodeId::from_rng(rng),
+            text: text.clone(),
+            attachments: attachments.clone(),
+            author: pending.re.writer,
+            from: Some(pending.re),
+            tz: helpers::message_zone(model, pending, tz.as_deref()),
+        };
+        steers.push((pending.re, steer));
     }
     steers
+}
+
+/// The `send`s after `opener` in `chat` that may join its turn: those
+/// before any request that waits for the turn to end. A `rename`, a
+/// `set_model`, a `set_bot` and a request of a kind the home doesn't know
+/// wait for no turn. An `approve` waits, so that it opens its gate before
+/// the sends after it reach the turn, as the log orders them. A turn goes
+/// in its opener's mode, attended or not as its opener is, so a routine's
+/// run or try waits for a turn of its own, which takes no `send`.
+fn joining<'a>(
+    model: &'a Model,
+    chat: ChatId,
+    opener: &'a PendingRequest,
+) -> impl Iterator<Item = &'a PendingRequest> {
+    let persons_turn = opener.routine().is_none();
+    model
+        .pending(&opener.home)
+        .filter(move |pending| {
+            pending.chat == Some(chat) && pending.seq > opener.seq
+        })
+        .filter(|pending| {
+            !matches!(
+                pending.request,
+                Request::Rename { .. }
+                    | Request::SetModel { .. }
+                    | Request::SetBot { .. }
+                    | Request::Unknown
+            )
+        })
+        .take_while(move |pending| {
+            let send = matches!(pending.request, Request::Send { .. });
+            persons_turn && send && pending.routine().is_none()
+        })
 }
 
 /// The requests a turn of `chat` that ends now with `outcome` answers: the
@@ -552,15 +574,16 @@ fn turn(
             Ok(prepared) => prepared,
             Err(why) => return Step::Now(helpers::refuse(opener, why)),
         };
-    let mut steers = steers(model, rules, chat, opener, &BTreeSet::new(), rng);
+    let mut steers = steers(model, chat, opener, &BTreeSet::new(), rng);
     steers.splice(0..0, message.map(|message| (opener.re, message)));
 
     // A turn at a gated call goes on at whichever comes first: an approval
-    // of the call, or a `send`, which the harness takes after finishing the
-    // call as not approved. A move of the head behind the turn cuts it off:
-    // `steers` stops there, and no approval read with the move counts, even
-    // one written before it, as the turn would run only to be stopped, its
-    // call begun or not as the stop found it. The plan refuses the approval.
+    // of the call, or a `send` that joins the turn, which the harness takes
+    // after finishing the call as not approved. A move of the head behind the
+    // turn cuts it off: `steers` stops there, and no approval read with the
+    // move counts, even one written before it, as the turn would run only to
+    // be stopped, its call begun or not as the stop found it. The plan
+    // refuses the approval.
     let mut approval = None;
     if prepare.is_empty()
         && let Some(call) = helpers::awaited(model, head)

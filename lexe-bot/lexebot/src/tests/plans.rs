@@ -1,10 +1,13 @@
 //! The turn a plan runs, worked out before its preparation is written, and
 //! the moves of a chat's head that stop its open turn.
 
-use lexe_bot_core::log::{Gate, HomeKind, Memory, Outcome};
+use lexe_bot_core::log::{Gate, HomeKind, Memory, Outcome, RoutineRun};
 use serde_json::Map;
 
-use super::*;
+use super::{
+    routines::{daily_far_off, routine},
+    *,
+};
 use crate::{
     home::Home,
     plan::{self, Plan, Rules, TurnPlan},
@@ -151,6 +154,75 @@ async fn only_a_head_move_behind_a_turn_stops_it() {
     assert!(!plan::goes_on(&world.model(), &g));
     world.request(Some(g), Request::SetHead { head: None });
     assert!(plan::goes_on(&world.model(), &g));
+}
+
+/// A turn at its gate goes on for a message only if the message joins the
+/// turn. Neither a routine's run nor a message after one moves a person's
+/// turn on, and no message moves a run's turn on.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_joining_message_moves_a_gate() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let home = world.home;
+    let [persons, runs] = std::array::from_fn(|_| chat_id());
+    let chats = [persons, runs].map(|chat| Body::Chat {
+        chat,
+        home,
+        title: "Chat".to_owned(),
+        model: None,
+        re: None,
+    });
+    world.write_as_home(chats.into());
+    let plants = routine(home, daily_far_off(), "Water the plants");
+    let saved = Body::Routine {
+        routine: plants.clone(),
+        re: None,
+    };
+    world.write_as_home(vec![saved]);
+    // Writes a run of `plants` in `chat`, as the home does: its request.
+    let run = |world: &World, chat, at| {
+        let request = Body::Request {
+            home,
+            chat: Some(chat),
+            request: Request::Send {
+                text: "Water the plants".to_owned(),
+                attachments: Vec::new(),
+                tz: None,
+            },
+            run: Some(RoutineRun {
+                routine: plants.id,
+                at,
+            }),
+            trial: None,
+        };
+        world.write_as_home(vec![request]);
+        let records = test_utils::records(&world.backend, &world.account);
+        records.last().unwrap().as_ref()
+    };
+    // Writes `chat`'s message of request `from`, and a gated call under it.
+    let at_gate = |world: &World, chat, from: RecordRef| {
+        let message = Payload::User {
+            text: "remove a.txt".to_owned(),
+            attachments: Vec::new(),
+            author: from.writer,
+            from: Some(from),
+            tz: None,
+        };
+        world.write_node(chat, message);
+        world.write_node(chat, call(Some(Gate::Approval)));
+    };
+
+    // A person's turn at its gate, with a run, then a message, behind it.
+    let send = world.send(persons, "remove a.txt");
+    at_gate(&world, persons, send);
+    run(&world, persons, 1);
+    world.send(persons, "and this");
+    assert!(!plan::goes_on(&world.model(), &persons));
+
+    // A run's turn at its gate, with a message behind it.
+    let ran = run(&world, runs, 2);
+    at_gate(&world, runs, ran);
+    world.send(runs, "and this");
+    assert!(!plan::goes_on(&world.model(), &runs));
 }
 
 /// A turn at its gate takes an approval only while no move of the chat's

@@ -2,7 +2,9 @@
 
 use std::iter;
 
-use lexe_bot_agent::{test_utils::endpoint::Reply, tools::ask::AskTool};
+use lexe_bot_agent::{
+    harness::RunOf, test_utils::endpoint::Reply, tools::ask::AskTool,
+};
 use lexe_bot_core::{
     browser::HandOver,
     ids::{RoutineId, WriterId},
@@ -1494,6 +1496,150 @@ async fn a_head_move_stops_a_run_as_a_stop_does() {
     tokio::time::sleep(Duration::from_millis(300)).await;
     running.stop().await;
     assert_eq!(world.backend.log().len(), records);
+}
+
+/// A routine's run into a chat whose turn a person opened joins none of
+/// that turn: the run waits, and so does a message the person sends after
+/// it, as the log orders them. Once the person's turn ends, the run opens a
+/// turn of its own, which nobody attends and whose note names its routine,
+/// and then the message opens one that the person attends.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_waits_for_a_persons_turn() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    auto_settings(&mut world);
+    let scripts = vec![
+        vec![say("Noted")],
+        vec![say("Thinking"), Step::Wait],
+        vec![say("Watered")],
+        vec![say("Planned")],
+    ];
+    let (running, scripted) = world.start(scripts).await;
+    let notes = notes(&mut world).await;
+    let (daily, prompt) = (daily_far_off(), "Water the plants");
+    let plants = save(&mut world, daily, Some(notes), prompt).await;
+    world.send(notes, "Plan the week");
+    let thinking = ["user: Plan the week", "assistant: Thinking"];
+    let thinking = [NOTES, thinking].concat();
+    world.path_is(notes, &thinking).await;
+
+    let watered = run_by_hand(&mut world, &plants).await;
+    world.send(notes, "And the weekend?");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(path(&world.model(), &notes), thinking);
+    assert_eq!(scripted.turns().len(), 2);
+
+    running.home.stop(notes);
+    let after = [
+        "user: Water the plants",
+        "assistant: Watered",
+        "user: And the weekend?",
+        "assistant: Planned",
+    ];
+    let all = [&thinking[..], &after[..]].concat();
+    world.path_is(notes, &all).await;
+    ended(&world, notes).await;
+    assert_eq!(ack(&world, watered.re), Some(Outcome::Done));
+    assert_eq!(attended(&scripted), [true, true, false, true]);
+    let turns = scripted.turns();
+    let run_notes = turns[2].runs.values().collect::<Vec<_>>();
+    assert_eq!(run_notes, [&RunOf::Routine { name: None }]);
+    world.assert_clean().await;
+    running.stop().await;
+}
+
+/// A message a person sends while a routine's run is open in its chat
+/// joins none of the run's turn, which goes in the routine's `auto` mode
+/// and which nobody attends. The message waits, and once the run's turn
+/// ends, it opens a turn of its own, which the person attends in the
+/// account's `ask` mode.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_persons_message_waits_for_a_runs_turn() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    ask_settings(&mut world);
+    let scripts = vec![
+        vec![say("Noted")],
+        vec![say("Watering"), Step::Wait],
+        vec![say("Planned")],
+    ];
+    let (running, scripted) = world.start(scripts).await;
+    let notes = notes(&mut world).await;
+    let plants = Routine {
+        chat: Some(notes),
+        auto: true,
+        ..routine(world.home, daily_far_off(), "Water the plants")
+    };
+    let re = world.request(None, Request::Routine(plants.clone()));
+    world.answered(re).await;
+    let ran = run_by_hand(&mut world, &plants).await;
+    let watering = ["user: Water the plants", "assistant: Watering"];
+    let watering = [NOTES, watering].concat();
+    world.path_is(notes, &watering).await;
+
+    world.send(notes, "Plan the week");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(path(&world.model(), &notes), watering);
+
+    running.home.stop(notes);
+    let planned = ["user: Plan the week", "assistant: Planned"];
+    let all = [&watering[..], &planned[..]].concat();
+    world.path_is(notes, &all).await;
+    ended(&world, notes).await;
+    assert_eq!(ack(&world, ran.re), Some(Outcome::Stopped));
+    assert_eq!(modes(&scripted), [Mode::Ask, Mode::Auto, Mode::Ask]);
+    assert_eq!(attended(&scripted), [true, false, true]);
+    world.assert_clean().await;
+    running.stop().await;
+}
+
+/// A message a person sends while a routine's run waits at its gate waits
+/// too, as the run's turn takes no message: the gate stays open and the
+/// message pending. Once the person approves the call, the run goes on, and
+/// then the message opens a turn of its own.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_behind_a_gated_run_waits() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let home = world.home;
+    ask_settings(&mut world);
+    let scripts = vec![
+        vec![say("Noted")],
+        vec![gated("c1", "pay")],
+        vec![say("Paid")],
+        vec![say("Planned")],
+    ];
+    let (running, scripted) = world.start(scripts).await;
+    let notes = notes(&mut world).await;
+    let (daily, prompt) = (daily_far_off(), "Pay the rent");
+    let rent = save(&mut world, daily, Some(notes), prompt).await;
+    let ran = run_by_hand(&mut world, &rent).await;
+    let call = world
+        .until("the run at its gate", |model| {
+            Some(model.awaited(&notes)?.id)
+        })
+        .await;
+
+    let send = world.send(notes, "Plan the week");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let model = world.model();
+    assert_eq!(model.awaited(&notes).map(|node| node.id), Some(call));
+    let waiting = model
+        .pending(&home)
+        .any(|pending| pending.re == send && pending.user_node.is_none());
+    assert!(waiting);
+
+    world.approve(notes, call, true);
+    ended(&world, notes).await;
+    let shown = path(&world.model(), &notes);
+    let tail = [
+        "assistant: Paid",
+        "user: Plan the week",
+        "assistant: Planned",
+    ];
+    assert_eq!(&shown[shown.len() - 3..], tail);
+    assert_eq!(ack(&world, ran.re), Some(Outcome::Done));
+    assert_eq!(ack(&world, send), Some(Outcome::Done));
+    assert_eq!(attended(&scripted), [true, false, false, true]);
+    world.assert_clean().await;
+    running.stop().await;
 }
 
 /// What the agent remembers in a turn that answers a run, which only a
