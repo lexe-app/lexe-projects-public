@@ -1100,8 +1100,9 @@ pub struct FreeStatus {
 pub struct TrialStatus {
     /// Where its trial is, once it asked for one.
     pub state: Option<TrialState>,
-    /// How it may ask for one now: no way once it asked, or while it may
-    /// have none, as an account that had a plan, or one whose address's
+    /// How it may ask for one now: the listed door alone while that is
+    /// open, else the $1 doors that are. No way once it asked, or while it
+    /// may have none, as an account that had a plan, or one whose address's
     /// mailbox had a trial.
     pub doors: Vec<TrialDoor>,
     /// USD micro-dollars: the credit a trial gives.
@@ -1131,16 +1132,21 @@ pub enum TrialDoor {
     /// For a confirmed address at a provider that asks a phone number or
     /// more of an account, without a payment.
     Listed,
-    /// For $1, by card.
+    /// For $1, by card, which a card buys once, ever, for a confirmed
+    /// address that reaches a mailbox of its own, as a relay's doesn't.
     Card,
-    /// For $1, over Lightning.
+    /// For $1, over Lightning, with or without an address.
     Lightning,
     /// A door this version doesn't know.
     #[serde(other)]
     Unknown,
 }
 
-/// `POST /v1/trial`: ask for the account's trial by `door`.
+/// `POST /v1/trial`: ask for the account's trial by `door`. 409 `NoTrial`,
+/// saying why, at a door closed to the account ([`TrialStatus::doors`]),
+/// or at a $1 door once the UTC day's trials are all given. At a $1 door,
+/// 409 `PaymentPending`, naming it, while the trial's payment is pending
+/// at the other.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct TrialRequest {
     pub door: TrialDoor,
@@ -1150,6 +1156,10 @@ pub struct TrialRequest {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct TrialResponse {
     pub trial: TrialStatus,
+    /// At a $1 door, the payment that buys the trial while it is pending,
+    /// as a top-up's is: its page or its invoice. Absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payment: Option<Payment>,
 }
 
 /// How a plan or a payment is paid.
@@ -6192,6 +6202,63 @@ mod test {
         );
         let door = serde_json::from_value::<TrialDoor>(json!("apple"));
         assert_eq!(door.unwrap(), TrialDoor::Unknown);
+        let trial = TrialStatus {
+            state: Some(TrialState::Pending),
+            doors: Vec::new(),
+            micro: 2_500_000,
+        };
+        let trial_json = json!({
+            "state": "pending",
+            "doors": [],
+            "micro": 2_500_000,
+        });
+        let payment = Payment {
+            id: 9,
+            purpose: PaymentPurpose::Trial,
+            method: PayMethod::Card,
+            state: PaymentState::Pending,
+            periods: 0,
+            cents: 100,
+            sats: None,
+            checkout_url: Some("https://checkout.stripe.com/c/1".to_owned()),
+            invoice: None,
+            expires_at: Some(NOW + 3_600),
+            period: None,
+            failure: None,
+            wallet: None,
+        };
+        assert_round_trips(
+            &TrialResponse {
+                trial: trial.clone(),
+                payment: Some(payment),
+            },
+            json!({
+                "trial": trial_json.clone(),
+                "payment": {
+                    "id": 9,
+                    "purpose": "trial",
+                    "method": "card",
+                    "state": "pending",
+                    "periods": 0,
+                    "cents": 100,
+                    "sats": null,
+                    "checkout_url": "https://checkout.stripe.com/c/1",
+                    "invoice": null,
+                    "expires_at": NOW + 3_600,
+                    "period": null,
+                    "failure": null,
+                    "wallet": null,
+                },
+            }),
+        );
+        // At the listed door, or from an older server: no payment.
+        assert_round_trips(
+            &TrialResponse {
+                trial,
+                payment: None,
+            },
+            json!({ "trial": trial_json }),
+        );
         let state = serde_json::from_value::<TrialState>(json!("refunded"));
         assert_eq!(state.unwrap(), TrialState::Unknown);
         // An older server's day's credits, without a trial.
