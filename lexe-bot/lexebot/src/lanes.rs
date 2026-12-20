@@ -147,7 +147,7 @@ async fn routine_lane(home: &Home) -> Result<(), AppendError> {
                 home.connections.disconnect(pending.re, connection).await,
             Request::RunRoutine { routine } =>
                 schedule::run_now(home, pending.re, routine).await,
-            Request::SetBot { .. } | Request::Unknown =>
+            Request::Unknown =>
                 Ok(Answers::refused([pending.re], home.too_old())),
             _ => Ok(home
                 .log

@@ -27,6 +27,7 @@ mod about;
 pub mod agent;
 mod agent_memory;
 mod backend;
+mod bots;
 mod browser;
 mod cards;
 mod checker;

@@ -6,6 +6,7 @@ mod approvals;
 mod attach;
 mod attachments;
 mod blips;
+mod bots;
 mod catch_up;
 mod chat_only;
 mod chats;

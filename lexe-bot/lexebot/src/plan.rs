@@ -46,8 +46,8 @@ use lexe_bot_core::{
 use lexe_crypto::{ed25519, rng::Crng};
 
 use crate::{
-    about, agent_memory, folders::Folders, home::Home, log::HeadMove, tap::Tap,
-    time, title, user_secrets,
+    about, agent_memory, bots, folders::Folders, home::Home, log::HeadMove,
+    tap::Tap, time, title, user_secrets,
 };
 
 /// What a chat's lane may need besides the model.
@@ -390,8 +390,9 @@ pub fn zone(tz: Option<&str>) -> Option<String> {
 }
 
 /// The answer to `chat`'s first request that a running turn doesn't hold
-/// up: a `rename`, a `set_model` or one of a kind the home doesn't know; or
-/// a message of more files than one may carry, which it refuses.
+/// up: a `rename`, a `set_model`, a `set_bot` or one of a kind the home
+/// doesn't know; or a message of more files than one may carry, which it
+/// refuses.
 pub fn change(
     model: &Model,
     rules: &Rules<'_>,
@@ -827,15 +828,15 @@ mod helpers {
         false
     }
 
-    /// The answer to `pending`, if it is a `rename` or `set_model` of a chat
-    /// that exists, or a refusal if it is of a kind the home doesn't know.
+    /// The answer to `pending`, if it is a `rename`, `set_model` or
+    /// `set_bot` of a chat that exists, or a refusal if it is of a kind the
+    /// home doesn't know.
     pub(super) fn change(
         model: &Model,
         rules: &Rules<'_>,
         pending: &PendingRequest,
     ) -> Option<Answers> {
-        if matches!(pending.request, Request::SetBot { .. } | Request::Unknown)
-        {
+        if matches!(pending.request, Request::Unknown) {
             return Some(Answers::refused([pending.re], rules.too_old));
         }
         let chat = model.chat(&pending.chat?)?;
@@ -850,6 +851,10 @@ mod helpers {
                     ));
                 }
                 (chat.title.clone(), Some(wanted.clone()))
+            }
+            Request::SetBot { name, ghost } => {
+                let (name, ghost) = (name.as_deref(), ghost.as_ref());
+                return Some(bots::set(model, chat, pending.re, name, ghost));
             }
             _ => return None,
         };
