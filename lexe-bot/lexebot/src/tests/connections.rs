@@ -36,7 +36,7 @@ use crate::{
     agent::{Site, Watch, Wiring},
     connections::{
         ConnectionSource, Connections, OAuthError, OAuthProvider, Redeemed,
-        Refreshed, SignIn, TokenError,
+        Refreshed, ResolveError, SignIn, TokenError,
     },
     home::Home,
     log::{AppendError, HomeLog},
@@ -57,6 +57,7 @@ use crate::{
 
 const MAIL: &str = "https://www.googleapis.com/auth/gmail.readonly";
 const SEND: &str = "https://www.googleapis.com/auth/gmail.send";
+const COMPOSE: &str = "https://www.googleapis.com/auth/gmail.compose";
 const CALENDAR: &str = "https://www.googleapis.com/auth/calendar.events";
 
 // --- The vault --- //
@@ -567,9 +568,8 @@ async fn a_flow_connects_google() {
 }
 
 /// Connecting an account the home has again keeps its connection, with the
-/// new token and the grants it covers, which Google's add to the old; and
-/// mends it if broken. A disconnected one stays so, and the account
-/// connects anew.
+/// new token, and the grant asked added to those it had; and mends it if
+/// broken. A disconnected one stays so, and the account connects anew.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_same_account_keeps_its_connection() {
     let (mut world, google) = world().await;
@@ -649,6 +649,80 @@ async fn a_flow_connects_the_grants_given() {
     assert_eq!(connected(client.connect(&[Grant::Calendar]).await), id);
     has(id, &[Grant::Mail, Grant::Calendar]).await;
     assert_eq!(world.model().connections().count(), 1);
+    running.stop().await;
+}
+
+/// A token covers what the account gave lexe.bot before, as at another
+/// home, but a connection grants only what its flows asked: with the mail
+/// given before, a flow for the calendar connects the calendar alone, which
+/// no mail tool finds. A later flow for the mail keeps both.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_connection_grants_only_what_was_asked() {
+    let (world, google) = world().await;
+    google.grant(&ada(), &[MAIL, COMPOSE]);
+    google.consent(give(ada()));
+    grants_only_what_was_asked(world, ConnectionProvider::Google, MAIL).await;
+
+    let (world, microsoft) = microsoft_world().await;
+    microsoft.grant(&carol(), &["Mail.ReadWrite", "Mail.Send"]);
+    microsoft.consent(MicrosoftConsent::Give(carol()));
+    let provider = ConnectionProvider::Microsoft;
+    grants_only_what_was_asked(world, provider, "Mail.ReadWrite").await;
+}
+
+/// Connects the calendar of `world`'s account at `provider`, which gave its
+/// mail, `mail_scope` among the rest, before; then its mail.
+async fn grants_only_what_was_asked(
+    world: World,
+    provider: ConnectionProvider,
+    mail_scope: &str,
+) {
+    let (running, _) = world.start(Vec::new()).await;
+    let mut client = Client::ready_at(&running, provider).await;
+
+    let id = connected(client.connect(&[Grant::Calendar]).await);
+    let connection = world.connection(id, |_| true).await;
+    assert_eq!(connection.grants, [Grant::Calendar]);
+    // The vault keeps the token's scopes as given.
+    let (_, vault) = world.vault();
+    assert!(entries(&vault)[0].scopes.iter().any(|s| s == mail_scope));
+    let mail = running.home.connections.resolve(Grant::Mail, None);
+    assert_eq!(mail.unwrap_err(), ResolveError::NotConnected);
+
+    assert_eq!(connected(client.connect(&[Grant::Mail]).await), id);
+    let both = [Grant::Mail, Grant::Calendar];
+    world
+        .until("both grants", |model| {
+            (model.connection(&id)?.grants == both).then_some(())
+        })
+        .await;
+    running.stop().await;
+}
+
+/// Connected again while broken, a connection keeps the grants it had that
+/// the new token covers, though the flow asked for one of them.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_mended_connection_keeps_its_grants() {
+    let (world, google) = world().await;
+    google.consent(give(ada()));
+    let (running, _) = world.start(Vec::new()).await;
+    let mut client = Client::ready(&running).await;
+    let both = [Grant::Mail, Grant::Calendar];
+    let id = connected(client.connect(&both).await);
+
+    // Its refresh token ends, though the account's grants stay.
+    let (_, vault) = world.vault();
+    google.expire(&entries(&vault)[0].refresh_token);
+    let connections = &running.home.connections;
+    connections.invalidate(&id);
+    assert!(connections.access_token(&id).await.is_err());
+    world.connection(id, is_broken).await;
+
+    assert_eq!(connected(client.connect(&[Grant::Mail]).await), id);
+    let connected_now =
+        |state: &ConnectionState| *state == ConnectionState::Connected;
+    let mended = world.connection(id, connected_now).await;
+    assert_eq!(mended.grants, both);
     running.stop().await;
 }
 

@@ -195,8 +195,10 @@ impl OAuthProvider for Google {
     }
 
     /// Asks for offline access, and for consent each time, so that a
-    /// refresh token always comes, for the account the user picks. A second
-    /// grant adds to the first (`include_granted_scopes`).
+    /// refresh token always comes, for the account the user picks. The token
+    /// covers all the account gave lexe.bot (`include_granted_scopes`), so
+    /// that a second grant's token covers the first's too; a connection
+    /// keeps only the grants its flows asked.
     fn authorize_url(
         &self,
         grants: &[Grant],

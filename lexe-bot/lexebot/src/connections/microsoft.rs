@@ -239,7 +239,7 @@ impl OAuthProvider for Microsoft {
 
     /// Has the user pick the account each time. What they consent to adds
     /// to what the account gave before, so a second grant's token grants
-    /// the first's too.
+    /// the first's too; a connection keeps only the grants its flows asked.
     fn authorize_url(
         &self,
         grants: &[Grant],

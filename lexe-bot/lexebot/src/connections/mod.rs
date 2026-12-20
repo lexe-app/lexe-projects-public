@@ -868,16 +868,20 @@ impl Connections {
         }
     }
 
-    /// Keeps the connection that `redeemed`, at `provider`, makes with
-    /// `grants`, those its token grants: as the connection this home already
-    /// has to the account, unless disconnected, which keeps its id, or as a
-    /// new one. Writes the vault, then the record. Another account at the
-    /// address of one the home has at the same provider is refused: a model
-    /// names a connection by its address and provider at most.
+    /// Keeps the connection that `redeemed`, at `provider`, makes: as the
+    /// connection this home already has to the account, unless
+    /// disconnected, which keeps its id, or as a new one. It grants those of
+    /// `covered`, the grants the token gives in full, that are `asked` or
+    /// that the connection had, as the token also covers what the account
+    /// gave lexe.bot elsewhere. Writes the vault, then the record. Another
+    /// account at the address of one the home has at the same provider is
+    /// refused: a model names a connection by its address and provider at
+    /// most.
     async fn add(
         &self,
         provider: ConnectionProvider,
-        grants: Vec<Grant>,
+        asked: &[Grant],
+        covered: Vec<Grant>,
         redeemed: Redeemed,
     ) -> Result<ConnectionId, String> {
         let failed = |why: String| {
@@ -896,9 +900,15 @@ impl Connections {
                 let connection = model.connection(&entry.connection)?;
                 let live = connection.home == self.home
                     && !connection.state.is_disconnected();
-                live.then_some(connection.id)
+                live.then(|| (connection.id, connection.grants.clone()))
             })
         });
+        let (existing, had) = existing.unzip();
+        let had = had.unwrap_or_default();
+        let grants = covered
+            .into_iter()
+            .filter(|grant| asked.contains(grant) || had.contains(grant))
+            .collect::<Vec<_>>();
 
         let address = redeemed.address.trim();
         let other = self.connections().into_iter().any(|connection| {

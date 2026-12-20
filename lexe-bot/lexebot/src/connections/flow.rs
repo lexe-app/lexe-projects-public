@@ -232,10 +232,9 @@ async fn connect(
     };
     home.secrets.add(&redeemed.refresh_token);
     home.secrets.add(redeemed.access.token.expose());
-    // What the token grants in full, which a second grant's adds to. A
-    // grant given in part isn't connected, and a flow that connects none
-    // of those asked fails.
-    let granted = offered
+    // What the token grants in full. A grant given in part isn't
+    // connected, and a flow that connects none of those asked fails.
+    let covered = offered
         .iter()
         .copied()
         .filter(|grant| {
@@ -244,13 +243,13 @@ async fn connect(
             provider.scopes(*grant).iter().all(given)
         })
         .collect::<Vec<_>>();
-    if !grants.iter().any(|grant| granted.contains(grant)) {
+    if !grants.iter().any(|grant| covered.contains(grant)) {
         let asked = grants.iter().map(|grant| yours(*grant));
         let asked = asked.collect::<Vec<_>>().join(" and ");
         return failed(&provider.ungranted_why(&asked));
     }
     match connections
-        .add(provider.provider(), granted, redeemed)
+        .add(provider.provider(), &grants, covered, redeemed)
         .await
     {
         Ok(connection) => Some(ConnectOutcome::Connected { connection }),
