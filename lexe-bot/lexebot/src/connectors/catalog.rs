@@ -1,0 +1,348 @@
+//! The services whose connectors the agent may offer: each one's official
+//! MCP server and the authorization server it must name.
+//!
+//! An entry names in a comment the page its server's address was taken
+//! from, the day its metadata was probed, and what the probe showed. A
+//! service is listed only if the probe showed its authorization server, a
+//! client document (CIMD) or registration (DCR), and PKCE with S256.
+
+use lexe_bot_core::deploy::Deployment;
+
+/// A listed service.
+pub(crate) struct Listed {
+    /// Names it to the agent and the clients.
+    pub key: &'static str,
+    pub name: &'static str,
+    /// Who runs its server.
+    pub run_by: &'static str,
+    /// What the agent reaches through it, for the clients' card.
+    pub what: &'static str,
+    /// Its server's address.
+    pub server: &'static str,
+    /// The authorization server its server must name, as the probe read it.
+    pub issuer: &'static str,
+    /// The domains its server and authorization server are under.
+    pub domains: &'static [&'static str],
+    /// Tools that ask whatever the server's annotations say.
+    pub always_ask: &'static [&'static str],
+    /// Its tools that reach other people, `None` until they are read.
+    pub sends: Option<&'static [&'static str]>,
+}
+
+impl Listed {
+    /// The listed service named `key`.
+    pub(crate) fn find(key: &str) -> Option<&'static Self> {
+        LIST.iter().find(|listed| listed.key == key)
+    }
+
+    /// Whether `deployment` offers it: prod, only once its tools that
+    /// reach other people are named.
+    pub(crate) fn offered(&self, deployment: Deployment) -> bool {
+        deployment != Deployment::Prod || self.sends.is_some()
+    }
+}
+
+/// The list, HEY and TickTick first.
+pub(crate) const LIST: &[Listed] = &[
+    // https://www.hey.com/ai/, probed 2026-12-20: CIMD and DCR, S256.
+    Listed {
+        key: "hey",
+        name: "HEY",
+        run_by: "37signals",
+        what: "mail, calendar and to-dos",
+        server: "https://mcp.hey.com/mcp",
+        issuer: "https://app.hey.com",
+        domains: &["hey.com"],
+        always_ask: &[],
+        sends: None,
+    },
+    // https://help.ticktick.com/articles/7438129581631995904, probed
+    // 2026-12-20: DCR, S256, no refresh tokens.
+    Listed {
+        key: "ticktick",
+        name: "TickTick",
+        run_by: "TickTick",
+        what: "tasks",
+        server: "https://mcp.ticktick.com",
+        issuer: "https://ticktick.com/",
+        domains: &["ticktick.com"],
+        always_ask: &[],
+        sends: None,
+    },
+    // https://airtable.com/developers/agents/mcp/getting-started, probed
+    // 2026-12-20: CIMD and DCR, S256.
+    Listed {
+        key: "airtable",
+        name: "Airtable",
+        run_by: "Airtable",
+        what: "bases and records",
+        server: "https://mcp.airtable.com/mcp",
+        issuer: "https://airtable.com/oauth2/v1",
+        domains: &["airtable.com"],
+        always_ask: &[],
+        sends: None,
+    },
+    // https://developer.calendly.com/docs/mcp/calendly-mcp-server, probed
+    // 2026-12-20: DCR, S256.
+    Listed {
+        key: "calendly",
+        name: "Calendly",
+        run_by: "Calendly",
+        what: "scheduling and meetings",
+        server: "https://mcp.calendly.com",
+        issuer: "https://calendly.com/",
+        domains: &["calendly.com"],
+        always_ask: &[],
+        sends: None,
+    },
+    // https://developer.clickup.com/docs/connect-an-ai-assistant-to-clickups-mcp-server,
+    // probed 2026-12-20: CIMD and DCR, S256.
+    Listed {
+        key: "clickup",
+        name: "ClickUp",
+        run_by: "ClickUp",
+        what: "tasks and docs",
+        server: "https://mcp.clickup.com/mcp",
+        issuer: "https://mcp.clickup.com",
+        domains: &["clickup.com"],
+        always_ask: &[],
+        sends: None,
+    },
+    // https://developers.cloudflare.com/agents/model-context-protocol/mcp-servers-for-cloudflare/,
+    // probed 2026-12-20: CIMD and DCR, S256.
+    Listed {
+        key: "cloudflare",
+        name: "Cloudflare",
+        run_by: "Cloudflare",
+        what: "domains, sites and their settings",
+        server: "https://mcp.cloudflare.com/mcp",
+        issuer: "https://mcp.cloudflare.com",
+        domains: &["cloudflare.com"],
+        always_ask: &[],
+        sends: None,
+    },
+    // https://dev.evernote.com/mcp, probed 2026-12-20: DCR, S256.
+    Listed {
+        key: "evernote",
+        name: "Evernote",
+        run_by: "Evernote",
+        what: "notes",
+        server: "https://mcp.evernote.com/mcp",
+        issuer: "https://accounts.evernote.com",
+        domains: &["evernote.com"],
+        always_ask: &[],
+        sends: None,
+    },
+    // https://www.fastmail.com/blog/an-mcp-server-for-fastmail/, probed
+    // 2026-12-20: CIMD and DCR, S256.
+    Listed {
+        key: "fastmail",
+        name: "Fastmail",
+        run_by: "Fastmail",
+        what: "mail, calendar and contacts",
+        server: "https://api.fastmail.com/mcp",
+        issuer: "https://api.fastmail.com",
+        domains: &["fastmail.com"],
+        always_ask: &[],
+        sends: None,
+    },
+    // https://docs.fireflies.ai/getting-started/mcp-configuration, probed
+    // 2026-12-20: CIMD and DCR, S256.
+    Listed {
+        key: "fireflies",
+        name: "Fireflies.ai",
+        run_by: "Fireflies",
+        what: "meeting transcripts",
+        server: "https://api.fireflies.ai/mcp",
+        issuer: "https://api.fireflies.ai/",
+        domains: &["fireflies.ai"],
+        always_ask: &[],
+        sends: None,
+    },
+    // https://www.granola.ai/blog/granola-mcp, probed 2026-12-20: CIMD and
+    // DCR, S256.
+    Listed {
+        key: "granola",
+        name: "Granola",
+        run_by: "Granola",
+        what: "meeting notes",
+        server: "https://mcp.granola.ai/mcp",
+        issuer: "https://mcp-auth.granola.ai",
+        domains: &["granola.ai"],
+        always_ask: &[],
+        sends: None,
+    },
+    // https://linear.app/docs/mcp, probed 2026-12-20: CIMD and DCR, S256.
+    Listed {
+        key: "linear",
+        name: "Linear",
+        run_by: "Linear",
+        what: "issues and projects",
+        server: "https://mcp.linear.app/mcp",
+        issuer: "https://mcp.linear.app",
+        domains: &["linear.app"],
+        always_ask: &[],
+        sends: None,
+    },
+    // https://docs.mercury.com/docs/connecting-mercury-mcp, probed
+    // 2026-12-20: CIMD and DCR, S256.
+    Listed {
+        key: "mercury",
+        name: "Mercury",
+        run_by: "Mercury",
+        what: "bank accounts and transactions",
+        server: "https://mcp.mercury.com/mcp",
+        issuer: "https://mcp.mercury.com/",
+        domains: &["mercury.com"],
+        always_ask: &[],
+        sends: None,
+    },
+    // https://developers.notion.com/guides/mcp/get-started-with-mcp, probed
+    // 2026-12-20: CIMD and DCR, S256.
+    Listed {
+        key: "notion",
+        name: "Notion",
+        run_by: "Notion",
+        what: "pages and databases",
+        server: "https://mcp.notion.com/mcp",
+        issuer: "https://mcp.notion.com",
+        domains: &["notion.com"],
+        always_ask: &[],
+        sends: None,
+    },
+    // https://docs.stripe.com/mcp, probed 2026-12-20: DCR, S256.
+    Listed {
+        key: "stripe",
+        name: "Stripe",
+        run_by: "Stripe",
+        what: "payments, customers and invoices",
+        server: "https://mcp.stripe.com",
+        issuer: "https://access.stripe.com/mcp",
+        domains: &["stripe.com"],
+        always_ask: &[],
+        sends: None,
+    },
+    // https://www.todoist.com/help/todoist/todoist-and-ai/connect-todoist-to-an-ai-assistant-xMSzFfHng,
+    // probed 2026-12-20: CIMD and DCR, S256.
+    Listed {
+        key: "todoist",
+        name: "Todoist",
+        run_by: "Doist",
+        what: "tasks and projects",
+        server: "https://ai.todoist.net/mcp",
+        issuer: "https://todoist.com",
+        domains: &["todoist.com", "todoist.net"],
+        always_ask: &[],
+        sends: None,
+    },
+    // https://github.com/atlassian/trello-mcp-server, probed 2026-12-20:
+    // CIMD and DCR, S256, at Atlassian's authorization server.
+    Listed {
+        key: "trello",
+        name: "Trello",
+        run_by: "Atlassian",
+        what: "boards and cards",
+        server: "https://mcp.trello.com/v1",
+        issuer: "https://auth.atlassian.com/VCeDsk8ZHncYF1g234fKtc4lNipbBhu3",
+        domains: &["trello.com", "atlassian.com"],
+        always_ask: &[],
+        sends: None,
+    },
+    // https://docs.wise.com/mcp/wise-mcp, probed 2026-12-20: CIMD alone,
+    // S256.
+    Listed {
+        key: "wise",
+        name: "Wise",
+        run_by: "Wise",
+        what: "balances, transfers and quotes",
+        server: "https://mcp.wise.com/mcp",
+        issuer: "https://mcp.wise.com",
+        domains: &["wise.com"],
+        always_ask: &[],
+        sends: None,
+    },
+    // https://dev.wix.com/docs/sdk/articles/use-the-wix-mcp/about-the-wix-mcp,
+    // probed 2026-12-20: DCR, S256.
+    Listed {
+        key: "wix",
+        name: "Wix",
+        run_by: "Wix",
+        what: "sites and stores",
+        server: "https://mcp.wix.com/mcp",
+        issuer: "https://mcp.wix.com",
+        domains: &["wix.com"],
+        always_ask: &[],
+        sends: None,
+    },
+    // https://wordpress.com/support/mcp/mcp-server/, probed 2026-12-20:
+    // DCR, S256.
+    Listed {
+        key: "wordpress",
+        name: "WordPress.com",
+        run_by: "Automattic",
+        what: "sites and posts",
+        server: "https://public-api.wordpress.com/wpcom/v2/mcp/v1",
+        issuer: "https://public-api.wordpress.com",
+        domains: &["wordpress.com"],
+        always_ask: &[],
+        sends: None,
+    },
+];
+
+#[cfg(test)]
+mod test {
+    use std::collections::HashSet;
+
+    use reqwest::Url;
+
+    use super::*;
+
+    /// Each entry's addresses are https and the service's own, and its key
+    /// and name are its alone.
+    #[test]
+    fn the_list_holds() {
+        let keys = LIST.iter().map(|listed| listed.key).collect::<Vec<_>>();
+        assert_eq!(keys[..2], ["hey", "ticktick"]);
+        assert_eq!(keys.iter().collect::<HashSet<_>>().len(), LIST.len());
+        let names = LIST.iter().map(|listed| listed.name);
+        assert_eq!(names.collect::<HashSet<_>>().len(), LIST.len());
+
+        for listed in LIST {
+            let key = listed.key;
+            let is_key = |byte: u8| byte.is_ascii_lowercase() || byte == b'-';
+            assert!(key.bytes().all(is_key), "{key}");
+            assert!(!listed.what.is_empty(), "{key}");
+            let ours = |address: &str| {
+                let url = Url::parse(address).unwrap();
+                let host = url.host_str().unwrap();
+                let under = |domain: &&str| {
+                    host == *domain || host.ends_with(&format!(".{domain}"))
+                };
+                url.scheme() == "https"
+                    && url.query().is_none()
+                    && listed.domains.iter().any(under)
+            };
+            assert!(ours(listed.server), "{key}");
+            assert!(ours(listed.issuer), "{key}");
+        }
+    }
+
+    /// Prod offers a service only once its tools that reach other people
+    /// are named.
+    #[test]
+    fn prod_waits_for_the_sending_tools() {
+        let hey = Listed::find("hey").unwrap();
+        assert!(Listed::find("nope").is_none());
+        let unread = Listed {
+            sends: None,
+            ..*hey
+        };
+        assert!(unread.offered(Deployment::Staging));
+        assert!(!unread.offered(Deployment::Prod));
+        let read = Listed {
+            sends: Some(&["send_email"]),
+            ..*hey
+        };
+        assert!(read.offered(Deployment::Prod));
+    }
+}

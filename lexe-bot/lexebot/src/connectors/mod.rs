@@ -2,4 +2,5 @@
 //! whose tools the agent calls.
 
 pub(crate) mod auth;
+pub(crate) mod catalog;
 pub(crate) mod mcp;
