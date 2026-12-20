@@ -584,12 +584,27 @@ impl Ctx {
             return Ok(Woken::Up);
         }
 
+        self.start_tenant(home, placed, &step).await?;
+        self.expect_start(home);
+
+        // `lexebot` starts now: its session follows once it is up.
+        step(WakeStep::Starting);
+        self.connect(home);
+        Ok(Woken::Up)
+    }
+
+    /// Has the host of `home`'s desktop, `placed`, run its tenant, unless
+    /// it is provisioned already, and follows the tenant.
+    async fn start_tenant(
+        &self,
+        home: HomeId,
+        placed: PlacedDesktop,
+        step: &impl Fn(WakeStep),
+    ) -> Result<(), TaskError> {
         // A tenant provisioned already, by this device or another, has the
         // host secret and starts by itself. Provisioning it again would find
         // its disk only as its start left it, blank if the start formatted
-        // it, which reads as the home's disk gone missing. Few wakes find
-        // one, so the host's attestation and its key, for one nonce, are
-        // fetched while the tenant is read, and dropped if it is provisioned.
+        // it, which reads as the home's disk gone missing.
         let (instance, tenant) =
             (placed.instance_id, placed.placement.container_id);
         let key_request = ProvisionKeyRequest {
@@ -598,40 +613,59 @@ impl Ctx {
             data_disk_id: placed.data_disk_id,
             nonce: Nonce::new(SysRng::new().gen_bytes()),
         };
-        let provision_key = self
-            .provision_key(&key_request)
+        let attest = format!("/relay/{instance}/attest");
+        self.provision_host(
+            home,
+            self.verify_host(home, &attest, key_request.nonce),
+            self.provision_key(&key_request),
+            self.provisioned(instance, tenant),
+            async |key, attested| {
+                self.provision(home, &key_request, key, &attested).await
+            },
+            step,
+        )
+        .await?;
+        self.follow_tenant(home, instance, tenant, placed.data_disk_id);
+        Ok(())
+    }
+
+    /// Has `home`'s host run `lexebot`, unless `running` finds it provisioned
+    /// there already, by this device or another: once `verify` verified the
+    /// host, `provision` seals what it needs to the key that `key` fetches.
+    /// Few wakes find it running, so the host is verified and its key
+    /// fetched while `running` reads, and both are dropped if it runs.
+    async fn provision_host<K>(
+        &self,
+        home: HomeId,
+        verify: impl Future<Output = Result<Attested, TaskError>>,
+        key: impl Future<Output = Result<K, TaskError>>,
+        running: impl Future<Output = bool>,
+        provision: impl AsyncFnOnce(K, Attested) -> Result<(), TaskError>,
+        step: &impl Fn(WakeStep),
+    ) -> Result<(), TaskError> {
+        let key = key
             .inspect_ok(|_| self.time_wake(home, |t| &mut t.provision_key_ms));
-        let (host_reads, dropper) = future::abortable(future::try_join(
-            self.verify_host(home, instance, key_request.nonce),
-            provision_key,
-        ));
-        let provisioned = async {
-            let provisioned = self.provisioned(instance, tenant).await;
-            match provisioned {
+        let (host_reads, dropper) =
+            future::abortable(future::try_join(verify, key));
+        let running = async {
+            let running = running.await;
+            match running {
                 true => dropper.abort(),
                 false => step(WakeStep::Verifying),
             }
-            provisioned
+            running
         };
-        let (provisioned, host_reads) =
-            future::join(provisioned, host_reads).await;
-        if !provisioned {
-            // Only a provisioned tenant drops the host's reads.
-            let (attested, key) =
-                host_reads.map_err(|_| TaskError::Stopped)??;
-
-            step(WakeStep::Provisioning);
-            self.provision(home, &key_request, key, &attested).await?;
-            self.time_wake(home, |t| &mut t.sealed_ms);
-            self.check_current()?;
+        let (running, host_reads) = future::join(running, host_reads).await;
+        if running {
+            return Ok(());
         }
-        self.follow_tenant(home, instance, tenant, placed.data_disk_id);
-        self.expect_start(home);
+        // Only a running `lexebot` drops the host's reads.
+        let (attested, key) = host_reads.map_err(|_| TaskError::Stopped)??;
 
-        // `lexebot` starts now: its session follows once it is up.
-        step(WakeStep::Starting);
-        self.connect(home);
-        Ok(Woken::Up)
+        step(WakeStep::Provisioning);
+        provision(key, attested).await?;
+        self.time_wake(home, |t| &mut t.sealed_ms);
+        self.check_current()
     }
 
     /// Whether `woken`, a wake's answer, says the desktop waits for a host
@@ -791,16 +825,15 @@ impl Ctx {
         Err(TaskError::other("Cloud's server took too long to start"))
     }
 
-    /// Verifies the host of `home`'s desktop `instance`, through the relay,
-    /// for `nonce`, against the pinned release log.
+    /// Verifies `home`'s host, whose attestation lexe.cloud relays at
+    /// `path`, for `nonce`, against the pinned release log.
     async fn verify_host(
         &self,
         home: HomeId,
-        instance: InstanceId,
+        path: &str,
         nonce: Nonce,
     ) -> Result<Attested, TaskError> {
-        let path = format!("/relay/{instance}/attest");
-        let relayed = self.relayed_attestation(&path, nonce).await?;
+        let relayed = self.relayed_attestation(path, nonce).await?;
         self.time_wake(home, |t| &mut t.attestation_ms);
         let host = Host::CloudHome;
         let attested = self
@@ -1089,11 +1122,7 @@ impl Ctx {
                         }
                     }
                     TenantState::Failed { message } => {
-                        let message = format!(
-                            "Cloud failed to start, with this error from \
-                             Cloud's server: {message}"
-                        );
-                        let error = ErrorView::new(ErrorKind::Other, message);
+                        let error = ErrorView::start_failed(&message);
                         ctx.fail_start(home, error);
                     }
                 }

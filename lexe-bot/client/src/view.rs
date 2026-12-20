@@ -940,6 +940,15 @@ impl ErrorView {
         Self::new(ErrorKind::Other, message)
     }
 
+    /// The cloud home's host failed to start `lexebot`, with `message`.
+    pub(crate) fn start_failed(message: &str) -> Self {
+        let message = format!(
+            "Cloud failed to start, with this error from Cloud's server: \
+             {message}"
+        );
+        Self::new(ErrorKind::Other, message)
+    }
+
     /// The account, whose credit is `balance_micro`, can spend nothing, for
     /// `why` if known, so its homes neither start nor answer. As
     /// [`WhyOut::message`] says it, by where the user `pays`.
