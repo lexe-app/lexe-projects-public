@@ -33,6 +33,11 @@ export function time(secs: number): string {
   });
 }
 
+/** A countdown's seconds left: `m:ss`. */
+export function clock(secs: number): string {
+  return `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}`;
+}
+
 /** How long ago `secs` was, coarsely: "5 min ago". */
 export function ago(secs: number, now = Date.now() / 1000): string {
   const elapsed = Math.max(0, now - secs);

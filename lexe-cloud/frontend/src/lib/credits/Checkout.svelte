@@ -1,5 +1,6 @@
 <script lang="ts">
 import { ApiError, ErrorCode, errorMessage } from "../api";
+import { clock } from "../format";
 import { bearer } from "../session.svelte";
 import * as credits from "./api";
 import { sats, usd } from "./money";
@@ -89,11 +90,6 @@ async function attempt(pay: (token: string) => Promise<credits.Topup>) {
 async function copy(invoice: string) {
   await navigator.clipboard.writeText(invoice);
   copied = true;
-}
-
-/** `m:ss`. */
-function clock(secs: number): string {
-  return `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}`;
 }
 </script>
 

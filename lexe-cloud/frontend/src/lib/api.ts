@@ -425,7 +425,7 @@ export function errorMessage(e: unknown, account?: Account | null): string {
 // --- Requests --- //
 
 export async function request<T>(
-  method: "GET" | "POST" | "PUT" | "DELETE",
+  method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE",
   path: string,
   { body, token }: { body?: unknown; token?: string } = {},
 ): Promise<T> {

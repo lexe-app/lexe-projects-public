@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
-import type { LedgerEntry } from "./api";
+import type { ConnectedWallet, LedgerEntry, TopupState } from "./api";
 import { label, when } from "./ledger";
 import { parseSignedUsd, parseUsd, priceList, sats, usd } from "./money";
+import { flowText, lastRefillText, refilling, refillRule } from "./refills";
 
 describe("money", () => {
   it("shows cents as dollars", () => {
@@ -72,5 +73,71 @@ describe("ledger labels", () => {
       /\b15\b.*, UTC$/,
     );
     expect(when({ ...entry("topup"), created_at: at })).not.toMatch(/UTC/);
+  });
+});
+
+describe("refills", () => {
+  const wallet = (over: Partial<ConnectedWallet> = {}): ConnectedWallet => ({
+    connected_at: 1_700_000_000,
+    target_cents: 1000,
+    refills_on: true,
+    failure: null,
+    last_refill: null,
+    ...over,
+  });
+  const refill = (state: TopupState) => ({
+    cents: 750,
+    state,
+    created_at: 1_700_000_000,
+  });
+
+  it("says when a refill is due, and to what", () => {
+    expect(refillRule(1000)).toBe(
+      "When your credit falls below $5.00, your Lexe wallet tops it up to $10.00.",
+    );
+    // Below half of an odd target: a balance of 500 is below 500.5.
+    expect(refillRule(1001)).toContain("below $5.01,");
+  });
+
+  it("follows a refill that is due or being paid", () => {
+    expect(refilling(wallet(), 499)).toBe(true);
+    expect(refilling(wallet(), 500)).toBe(false);
+    expect(refilling(wallet(), -200)).toBe(true);
+    const paying = wallet({ last_refill: refill("pending") });
+    expect(refilling(paying, 900)).toBe(true);
+    expect(refilling({ ...paying, refills_on: false }, 0)).toBe(false);
+  });
+
+  it("says how the last refill went", () => {
+    expect(lastRefillText(refill("pending"))).toBe(
+      "Refilling $7.50 from your wallet…",
+    );
+    expect(lastRefillText(refill("paid"))).toMatch(
+      /^Last refill: \$7\.50, on /,
+    );
+    expect(lastRefillText(refill("expired"))).toMatch(/, wasn't paid\.$/);
+  });
+
+  it("says why a flow didn't connect", () => {
+    expect(flowText({ state: "expired", detail: null })).toBe(
+      "This request expired.",
+    );
+    expect(flowText({ state: "rejected", detail: null })).toBe(
+      "You declined in the Lexe app.",
+    );
+    const says = 'Your wallet says: "No"';
+    expect(flowText({ state: "rejected", detail: says })).toBe(says);
+  });
+
+  it("labels a refill by its note", () => {
+    const entry: LedgerEntry = {
+      id: 1,
+      cents: 750,
+      kind: "topup",
+      provider: "lexe",
+      note: "Refill from your Lexe wallet",
+      created_at: 1_700_000_000,
+    };
+    expect(label(entry)).toBe("Refill from your Lexe wallet");
   });
 });

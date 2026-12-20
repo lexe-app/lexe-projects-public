@@ -7,12 +7,14 @@ import Checkout from "./Checkout.svelte";
 import ExpiryNotice from "./ExpiryNotice.svelte";
 import { label, when } from "./ledger";
 import { DATA_SENT_NOTE, priceList, usd } from "./money";
+import Refills from "./Refills.svelte";
 import { keepStripeTopup, resumeStripeTopup } from "./stripe";
 import TopUp from "./TopUp.svelte";
 
 /**
- * The credits card: the balance, a top-up, and the latest entries. Calls
- * `onpaid`, if given, once a top-up is paid.
+ * The credits card: the balance, a top-up, refills from a Lexe wallet where
+ * this deployment has them, and the latest entries. Calls `onpaid`, if
+ * given, once a top-up is paid.
  */
 let { onpaid }: { onpaid?: () => void } = $props();
 
@@ -100,6 +102,14 @@ function paid(topup: credits.Topup) {
       />
     {:else}
       <p class="notice">Top-ups are not open yet.</p>
+    {/if}
+
+    {#if data.refills}
+      <Refills
+        refills={data.refills}
+        balanceCents={data.balance_cents}
+        onchange={refresh}
+      />
     {/if}
 
     <h3>Latest</h3>

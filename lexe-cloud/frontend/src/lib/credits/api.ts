@@ -46,6 +46,8 @@ export interface Credits {
   topped_up: boolean;
   /** When the desktop's disk is deleted for want of credit, or when it was. */
   disk_expiry?: DiskExpiry;
+  /** Refills from a connected Lexe wallet, where this deployment has them. */
+  refills?: Refills;
 }
 
 /**
@@ -68,11 +70,13 @@ export type Checkout =
   | { kind: "stripe"; url: string }
   | { kind: "lightning"; invoice: string; sats: number };
 
+export type TopupState = "pending" | "paid" | "expired";
+
 export interface Topup {
   id: number;
   provider: TopupProvider;
   cents: number;
-  state: "pending" | "paid" | "expired";
+  state: TopupState;
   checkout: Checkout;
   created_at: Timestamp;
   /** When it can no longer be paid. */
@@ -118,4 +122,116 @@ export function payWithNwc(
 /** Pays a fake top-up, in dev and on staging. */
 export function fakePay(token: string, id: number): Promise<Topup> {
   return request("POST", `/credits/topup/${id}/fake-pay`, { token });
+}
+
+// --- Refills --- //
+
+export interface Refills {
+  wallet: ConnectedWallet | null;
+  /**
+   * Whether the money is fake: connecting asks a Lexe wallet only who it is,
+   * and a fake wallet connects by name.
+   */
+  fake: boolean;
+}
+
+/** A Lexe wallet, which refills credit while it is below half the target. */
+export interface ConnectedWallet {
+  /** When it was connected, or last connected again. */
+  connected_at: Timestamp;
+  /** What a refill brings credit back to. */
+  target_cents: number;
+  refills_on: boolean;
+  /** Why a refusal switched refills off, while they are off for it. */
+  failure: string | null;
+  last_refill: Refill | null;
+}
+
+/** A refill: a Lightning top-up the connected wallet pays. */
+export interface Refill {
+  cents: number;
+  state: TopupState;
+  created_at: Timestamp;
+}
+
+/** A flow for the Lexe app to approve within 10 minutes. */
+export interface ConnectStarted {
+  flow_id: string;
+  /** Shown as a QR code and a link. */
+  connection_string: string;
+  /** The monthly budget asked of the wallet; none with fake money. */
+  monthly_budget_usd: number | null;
+}
+
+export interface ConnectFlow {
+  state: "pending" | "granted" | "rejected" | "expired";
+  /** Why it was rejected. */
+  detail: string | null;
+}
+
+/** `WalletChange`'s target bounds and default, in cents. */
+export const MIN_TARGET_CENTS = 500;
+export const MAX_TARGET_CENTS = 50_000;
+export const DEFAULT_TARGET_CENTS = 1000;
+/** `ConnectRequest`'s monthly budget bounds and default, in dollars. */
+export const MIN_BUDGET_USD = 5;
+export const MAX_BUDGET_USD = 10_000;
+export const DEFAULT_BUDGET_USD = 50;
+
+/**
+ * Starts connecting a Lexe wallet that refills credit to `targetCents`,
+ * asking it for `budgetUsd` a month. On a phone, the wallet answers by
+ * opening `/connect/return` (`redirect`); else it posts its answer.
+ */
+export function startConnect(
+  token: string,
+  delivery: "post" | "redirect",
+  budgetUsd: number,
+  targetCents: number,
+): Promise<ConnectStarted> {
+  const body = { delivery, budget_usd: budgetUsd, target_cents: targetCents };
+  return request("POST", "/credits/wallet/lexe/start", { body, token });
+}
+
+export function getConnectFlow(
+  token: string,
+  flowId: string,
+): Promise<ConnectFlow> {
+  const path = `/credits/wallet/lexe/flows/${encodeURIComponent(flowId)}`;
+  return request("GET", path, { token });
+}
+
+/**
+ * Relays `url`, which the wallet opened with its answer, to the flow. Needs
+ * no token, as the phone may open it in a browser without the account.
+ */
+export function relayConnect(
+  flowId: string,
+  url: string,
+): Promise<ConnectFlow> {
+  const path = `/credits/wallet/lexe/redirect/${encodeURIComponent(flowId)}`;
+  return request("POST", path, { body: { url } });
+}
+
+/** Connects fake wallet `name`, with fake refills: dev and staging. */
+export function connectFake(
+  token: string,
+  name: string,
+  targetCents: number,
+): Promise<void> {
+  const body = { name, target_cents: targetCents };
+  return request("POST", "/credits/wallet/fake", { body, token });
+}
+
+/** Changes the target, or switches refills on or off. */
+export function changeWallet(
+  token: string,
+  change: { target_cents?: number; refills_on?: boolean },
+): Promise<ConnectedWallet> {
+  return request("PATCH", "/credits/wallet", { body: change, token });
+}
+
+/** Forgets the wallet. Credit stays. */
+export function disconnectWallet(token: string): Promise<void> {
+  return request("DELETE", "/credits/wallet", { token });
 }

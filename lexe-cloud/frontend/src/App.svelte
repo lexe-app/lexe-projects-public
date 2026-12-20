@@ -8,6 +8,7 @@ import Admin from "./routes/admin/Admin.svelte";
 import AppPage from "./routes/app/AppPage.svelte";
 import DesktopPage from "./routes/app/desktop/DesktopPage.svelte";
 import CodePage from "./routes/code/CodePage.svelte";
+import ConnectReturn from "./routes/connect/ConnectReturn.svelte";
 import Landing from "./routes/Landing.svelte";
 import NotFound from "./routes/NotFound.svelte";
 import Transparency from "./routes/transparency/Transparency.svelte";
@@ -24,6 +25,7 @@ const ROUTES: Record<string, Route> = {
   "/app/desktop": { page: DesktopPage, title: "Open your desktop" },
   "/admin": { page: Admin, title: "Admin" },
   "/code": { page: CodePage, title: "Your code" },
+  "/connect/return": { page: ConnectReturn, title: "Connect your Lexe wallet" },
   "/transparency": { page: Transparency, title: "Transparency" },
   "/verify": { page: Verify, title: "Verify" },
 };

@@ -15,6 +15,8 @@ export const PROVIDER_NAMES: Record<TopupProvider, string> = {
 export function label(entry: LedgerEntry): string {
   switch (entry.kind) {
     case "topup":
+      // A refill's says the connected wallet paid it.
+      if (entry.note) return entry.note;
       return entry.provider
         ? `Top-up (${PROVIDER_NAMES[entry.provider]})`
         : "Top-up";
