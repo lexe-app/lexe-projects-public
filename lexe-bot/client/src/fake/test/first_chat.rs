@@ -1,5 +1,7 @@
 //! An account's first chat, as a UI sees it.
 
+use lexe_bot_core::version;
+
 use super::*;
 use crate::view::NewChatView;
 
@@ -142,4 +144,33 @@ async fn the_connect_line_starts_the_first_chat() {
         _ => false,
     };
     ui.until("the answer", |m| has(m, answered)).await;
+}
+
+/// Settings name the build at their foot, which opens the Debug page. Its
+/// entry shows the opening again, in a free account's words if asked, on
+/// an account that has chats. The chat sent from it is marked as the
+/// account's first, and the plain page is back.
+#[tokio::test(start_paused = true)]
+async fn the_debug_page_shows_the_opening_again() {
+    let client = client(Scenario::SignedIn);
+    let mut ui = Ui::new(&client);
+    ui.until("ready", ready).await;
+    let settings = Mirror::snapshot(&client).settings.expect("Ready");
+    let build = version::VERSION;
+    assert_eq!(settings.version, format!("lexe.bot {build}"));
+    assert!(!opening(&ui.mirror));
+
+    client.dispatch(Intent::ShowOpening { free: true });
+    ui.until("the opening", opening).await;
+    let Some(NewChatView::Opening { tasks, .. }) =
+        new_chat(&ui.mirror).cloned()
+    else {
+        unreachable!("The opening");
+    };
+    assert_eq!(tasks[0], "Plan a long weekend in Lisbon for two");
+
+    client.dispatch(from_opening(&ui.mirror, &tasks[1]));
+    let next_step = |b: &BlockContent| finished_with(b, "Shall I connect");
+    ui.until("the next step", |m| has(m, next_step)).await;
+    assert!(!opening(&ui.mirror));
 }

@@ -10458,6 +10458,7 @@ class SettingsView {
   final DepositView deposit;
   final List<EarlierDepositView> earlierDeposits;
   final VerificationView verification;
+  final String version;
   const SettingsView({
     this.model,
     required this.modelFixed,
@@ -10469,6 +10470,7 @@ class SettingsView {
     required this.deposit,
     required this.earlierDeposits,
     required this.verification,
+    required this.version,
   });
   @override
   operator ==(other) =>
@@ -10483,7 +10485,8 @@ class SettingsView {
           about == other.about &&
           deposit == other.deposit &&
           _uniffiDeepEquals(earlierDeposits, other.earlierDeposits) &&
-          verification == other.verification;
+          verification == other.verification &&
+          version == other.version;
   @override
   get hashCode => (
     model,
@@ -10496,6 +10499,7 @@ class SettingsView {
     deposit,
     _uniffiDeepHash(earlierDeposits),
     verification,
+    version,
   ).hashCode;
 }
 
@@ -10556,6 +10560,11 @@ class FfiConverterSettingsView {
     );
     final verification = verification_lifted.value;
     new_offset += verification_lifted.bytesRead;
+    final version_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final version = version_lifted.value;
+    new_offset += version_lifted.bytesRead;
     return LiftRetVal(
       SettingsView(
         model: model,
@@ -10568,6 +10577,7 @@ class FfiConverterSettingsView {
         deposit: deposit,
         earlierDeposits: earlierDeposits,
         verification: verification,
+        version: version,
       ),
       new_offset - buf.offsetInBytes,
     );
@@ -10587,6 +10597,7 @@ class FfiConverterSettingsView {
           value.earlierDeposits,
         ) +
         FfiConverterVerificationView.allocationSize(value.verification) +
+        FfiConverterString.allocationSize(value.version) +
         0;
     final buf = Uint8List(total_length);
     write(value, buf);
@@ -10635,6 +10646,10 @@ class FfiConverterSettingsView {
       value.verification,
       Uint8List.view(buf.buffer, new_offset),
     );
+    new_offset += FfiConverterString.write(
+      value.version,
+      Uint8List.view(buf.buffer, new_offset),
+    );
     return new_offset - buf.offsetInBytes;
   }
 
@@ -10651,6 +10666,7 @@ class FfiConverterSettingsView {
           value.earlierDeposits,
         ) +
         FfiConverterVerificationView.allocationSize(value.verification) +
+        FfiConverterString.allocationSize(value.version) +
         0;
   }
 }
@@ -13514,6 +13530,12 @@ class FfiConverterIntent {
         );
       case 95:
         final lifted = DismissSecretChangeIntent.read(subview);
+        return LiftRetVal<Intent>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 96:
+        final lifted = ShowOpeningIntent.read(subview);
         return LiftRetVal<Intent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
@@ -18603,6 +18625,51 @@ class DismissSecretChangeIntent extends Intent {
       other is DismissSecretChangeIntent && home == other.home;
   @override
   get hashCode => home.hashCode;
+}
+
+class ShowOpeningIntent extends Intent {
+  final bool free;
+  const ShowOpeningIntent({required this.free});
+  ShowOpeningIntent._(bool this.free);
+  static LiftRetVal<ShowOpeningIntent> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final free_lifted = FfiConverterBool.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final free = free_lifted.value;
+    new_offset += free_lifted.bytesRead;
+    return LiftRetVal(ShowOpeningIntent._(free), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return FfiConverterBool.allocationSize(free) + 4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 96);
+    int new_offset = buf.offsetInBytes + 4;
+    new_offset += FfiConverterBool.write(
+      free,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is ShowOpeningIntent && free == other.free;
+  @override
+  get hashCode => free.hashCode;
 }
 
 enum LiveButton { left, middle, right }

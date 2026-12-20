@@ -172,6 +172,7 @@ void main() {
           deposit: const CheckingDepositView(),
           earlierDeposits: const [],
           verification: view,
+          version: "lexe.bot 0.1.2",
         ),
       ),
     );

@@ -15522,6 +15522,7 @@ mod test {
             },
             earlier_deposits: Vec::new(),
             verification: settings.verification,
+            version: settings.version,
         };
         let set = |settings: &SettingsView| Intent::SetSettings {
             model: settings.model.clone(),

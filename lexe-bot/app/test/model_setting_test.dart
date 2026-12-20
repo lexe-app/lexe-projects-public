@@ -52,6 +52,7 @@ Future<TestStore> pumpSettings(
         deposit: const CheckingDepositView(),
         earlierDeposits: const [],
         verification: unverified,
+        version: "lexe.bot 0.1.2",
       ),
     ),
   );

@@ -50,6 +50,7 @@ SettingsUpdate settings(HostCheckView check) => SettingsUpdate(
     deposit: const CheckingDepositView(),
     earlierDeposits: const [],
     verification: verification(cloudHome: check),
+    version: "lexe.bot 0.1.2",
   ),
 );
 

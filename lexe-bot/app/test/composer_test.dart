@@ -194,6 +194,7 @@ SettingsView settingsNaming(String? model, {bool fixed = false}) =>
       deposit: const CheckingDepositView(),
       earlierDeposits: const [],
       verification: unverified,
+      version: "lexe.bot 0.1.2",
     );
 
 void main() {
@@ -604,6 +605,7 @@ void main() {
       deposit: CheckingDepositView(),
       earlierDeposits: [],
       verification: unverified,
+      version: "lexe.bot 0.1.2",
     );
     await attach(tester);
     expect(find.byTooltip("Model: DeepSeek V4.1 Flash 1214"), findsOne);

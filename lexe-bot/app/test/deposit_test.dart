@@ -59,6 +59,7 @@ SettingsView settings(DepositView deposit, [List<int> earlier = const []]) =>
           EarlierDepositView(expiresAt: expiresAt),
       ],
       verification: unverified,
+      version: "lexe.bot 0.1.2",
     );
 
 NotKeptDepositView notKept(NotKeptReason reason) =>

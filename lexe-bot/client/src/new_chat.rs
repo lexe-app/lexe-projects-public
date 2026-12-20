@@ -66,6 +66,14 @@ const CONNECT: &str =
 const AFTER_CONNECT: &str = "Look through this week's mail and tell me what \
                              you could take off my hands.";
 
+/// The opening that the Debug page shows again on `home`'s new chat, in a
+/// free account's words if `free`.
+#[derive(Copy, Clone, Debug)]
+pub(crate) struct Replay {
+    pub home: HomeId,
+    pub free: bool,
+}
+
 impl NewChatView {
     #[cfg(test)]
     pub(crate) fn drawn(&self, home: String) -> DrawnOpening {
@@ -139,8 +147,8 @@ impl NewChatView {
 
 impl AccountState {
     /// What a new chat on `home` starts from: the opening while it would be
-    /// the account's first chat, the wait while the sync can't yet say, or
-    /// else the plain page.
+    /// the account's first chat or the Debug page shows it again, the wait
+    /// while the sync can't yet say, or else the plain page.
     pub fn new_chat_view(&self, home: HomeId) -> NewChatView {
         let connected = |grant| {
             self.model.connections().any(|c| {
@@ -150,16 +158,24 @@ impl AccountState {
             })
         };
         let mail = connected(Grant::Mail);
-        match self.opens_first_chat(home) {
-            Some(true) => (),
-            Some(false) =>
+        if self.first_sync {
+            return NewChatView::Waiting;
+        }
+        let replay = self.replay.filter(|replay| replay.home == home);
+        match (replay, self.opens_first_chat(home)) {
+            (Some(_), _) | (None, Some(true)) => (),
+            (None, Some(false)) =>
                 return NewChatView::plain(mail, connected(Grant::Calendar)),
-            None => return NewChatView::Waiting,
+            (None, None) => return NewChatView::Waiting,
         }
 
         let name = self.about().and_then(|entry| entry.about.shown_name());
-        let free = self.next_wakes.get(&home)
-            == Some(&Some(NextWake::WithoutComputer));
+        let free = match replay {
+            Some(replay) => replay.free,
+            None =>
+                self.next_wakes.get(&home)
+                    == Some(&Some(NextWake::WithoutComputer)),
+        };
         let connect = !mail && self.may_connect(home, Grant::Mail);
         NewChatView::opening(name.as_deref(), free, connect)
     }
@@ -439,6 +455,28 @@ mod test {
         assert_eq!(connect(&log), None);
     }
 
+    /// The Debug page shows the opening again on its home, whatever chats
+    /// the account has had, in a free account's words if asked.
+    #[test]
+    fn a_replay_shows_the_opening_again() {
+        let mut log = started();
+        let shown = |log: &Log| match log.state.new_chat_view(home()) {
+            NewChatView::Opening { paragraphs, .. } =>
+                Some(paragraphs[0].clone()),
+            NewChatView::Plain { .. } | NewChatView::Waiting => None,
+        };
+        assert_eq!(shown(&log), None);
+        let replay = |free| Some(Replay { home: home(), free });
+        log.state.replay = replay(false);
+        assert_eq!(shown(&log).as_deref(), Some(WITH_COMPUTER));
+        log.state.replay = replay(true);
+        assert_eq!(shown(&log).as_deref(), Some(FREE));
+        log.state.first_sync = true;
+        assert_eq!(log.state.new_chat_view(home()), NewChatView::Waiting);
+        log.state.first_sync = false;
+        assert_eq!(shown(&log).as_deref(), Some(FREE));
+    }
+
     /// Past the first chat, a new chat starts from the plain page, whose
     /// suggestions lead with those of the mail and the calendar that its
     /// home has connected.
@@ -490,9 +528,10 @@ mod test {
     }
 
     /// Mail that a flow from the connect line connected starts the first
-    /// chat, while a new chat would still start from the opening: not mail
+    /// chat, while a new chat would still be the account's first: not mail
     /// from a flow started elsewhere, a flow that connected no mail, nor
-    /// mail connected once the account has a chat.
+    /// mail connected once the account has a chat, even from the opening
+    /// that the Debug page shows again.
     #[test]
     fn mail_from_the_connect_line_starts_the_first_chat() {
         let drawn = Log::new()
@@ -539,6 +578,12 @@ mod test {
             .next_wakes
             .insert(home(), Some(NextWake::WithoutComputer));
         assert_eq!(connected(&mut log, true, mail()), None);
-        assert_eq!(connected(&mut started(), true, mail()), None);
+        let mut log = started();
+        assert_eq!(connected(&mut log, true, mail()), None);
+        log.state.replay = Some(Replay {
+            home: home(),
+            free: false,
+        });
+        assert_eq!(connected(&mut log, true, mail()), None);
     }
 }

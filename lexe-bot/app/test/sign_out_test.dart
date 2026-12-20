@@ -134,6 +134,7 @@ void main() {
       deposit: deposit,
       earlierDeposits: const [],
       verification: unverified,
+      version: "lexe.bot 0.1.2",
     );
     final kept = KeptDepositView(expiresAt: expiresAt);
     const ready = ReadySessionView(account: readyAccount);

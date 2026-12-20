@@ -56,6 +56,7 @@ use crate::{
     intent::{ConnectHow, Intent, Secret},
     keys::Keys,
     live_view::LiveView,
+    new_chat::Replay,
     picture::Kind,
     platform::{MaybeSendSync, Platform, SeedKept},
     update::Update,
@@ -2364,6 +2365,11 @@ impl Account {
                 state.dismiss_secret_change(state.known_home(&home)?);
                 return Ok(Vec::new());
             }
+            Intent::ShowOpening { free } => {
+                let home = state.new_chat_home();
+                state.replay = home.map(|home| Replay { home, free });
+                return Ok(Vec::new());
+            }
             Intent::Disconnect { home, connection } => {
                 let (home, connection) =
                     state.known_connection(&home, &connection)?;
@@ -2465,6 +2471,13 @@ impl Account {
             Request::Routine(_) | Request::Unknown => None,
         };
         let creates = request.creates();
+        let opened = matches!(
+            request,
+            Request::NewChat {
+                opening: Some(_),
+                ..
+            }
+        );
         state.made_here.extend(creates);
         let body = Body::Request {
             home,
@@ -2479,6 +2492,10 @@ impl Account {
             records.push(state.write(now, allow, &self.keys)?);
         }
         records.push(state.write(now, body, &self.keys)?);
+        // A new chat sent from the opening ends the Debug page's replay.
+        if opened && state.replay.is_some_and(|replay| replay.home == home) {
+            state.replay = None;
+        }
         if let Some(request) = set_bot {
             let body = Body::Request {
                 home,
@@ -2922,8 +2939,8 @@ mod test {
         keys::Device,
         markdown::{self, MarkdownStream, MdBlock},
         view::{
-            BlockContent, GhostColor, GhostShape, GhostView, NewBotView,
-            RunView, ToolStatus,
+            BlockContent, GhostColor, GhostShape, GhostView, HomeState,
+            NewBotView, PairingState, RunView, ToolStatus,
         },
     };
 
@@ -4451,23 +4468,18 @@ mod test {
 
     /// A new chat's `new_chat` carries the opening its page drew: none
     /// before the sync has caught up, nor as a bot, whose chat starts from
-    /// the bot's page.
+    /// the bot's page. The Debug page's replay, on a computer too, ends
+    /// only once a new chat sent from it is written.
     #[test]
     fn a_new_chat_carries_the_opening_drawn() {
         /// The `new_chat`'s opening that a send to a new chat on `log`
-        /// writes, as `bot` if given, or why it was refused.
+        /// writes or why it was refused, and whether
+        /// the replay still shows after.
         fn send(
             log: Log,
-            bot: Option<NewBotView>,
-        ) -> Result<Option<String>, ErrorView> {
+            intent: Intent,
+        ) -> (Result<Option<String>, ErrorView>, bool) {
             let mut account = account(log.state);
-            let intent = Intent::Send {
-                chat: None,
-                text: "Hi".to_owned(),
-                model: None,
-                attachments: Vec::new(),
-                bot,
-            };
             let sent = account.dispatch(intent, 0, None, &mut Vec::new());
             let opening = sent.map(|effects| {
                 let records = effects.into_iter().find_map(|e| match e {
@@ -4484,8 +4496,32 @@ mod test {
                     }
                 })
             });
-            opening.map(|opening| opening.expect("A new chat"))
+            let opening = opening.map(|opening| opening.expect("A new chat"));
+            (opening, account.state.replay.is_some())
         }
+        let replayed = |mut log: Log| {
+            log.state.replay = Some(Replay {
+                home: home(),
+                free: false,
+            });
+            log
+        };
+        let plain = |bot| Intent::Send {
+            chat: None,
+            text: "Hi".to_owned(),
+            model: None,
+            attachments: Vec::new(),
+            bot,
+        };
+        let drawn = || Intent::SendFromOpening {
+            opening: replayed(started())
+                .state
+                .new_chat_view(home())
+                .drawn(home().to_string()),
+            text: "Hi".to_owned(),
+            model: None,
+            attachments: Vec::new(),
+        };
         let bot = || {
             Some(NewBotView {
                 name: "Shopper".to_owned(),
@@ -4502,14 +4538,35 @@ mod test {
         assert_eq!(late.state.new_chat_view(home()).opening_text(), None);
         late.state.next_wakes.insert(home(), wake);
         assert!(late.state.new_chat_view(home()).opening_text().is_some());
-        assert_eq!(send(late, None), Ok(None));
+        assert_eq!(send(late, plain(None)), (Ok(None), false));
+
         let mut pending = Log::new();
         pending.state.next_wakes.clear();
-        assert_eq!(send(pending, None), Ok(None));
+        assert_eq!(send(pending, plain(None)), (Ok(None), false));
         let mut stale = Log::new();
         stale.state.caught_up = false;
-        assert_eq!(send(stale, None), Ok(None));
-        assert_eq!(send(Log::new(), bot()), Ok(None));
+        assert_eq!(send(stale, plain(None)), (Ok(None), false));
+        assert_eq!(send(Log::new(), plain(bot())), (Ok(None), false));
+
+        assert_eq!(send(replayed(started()), plain(bot())), (Ok(None), true));
+        assert_eq!(send(replayed(started()), plain(None)), (Ok(None), true));
+        let mut hidden = replayed(started());
+        hidden.state.first_sync = true;
+        assert_eq!(send(hidden, drawn()), (Ok(None), true));
+        let mut changed = replayed(started());
+        changed.state.replay.as_mut().unwrap().free = true;
+        assert_eq!(send(changed, drawn()), (Ok(None), true));
+        let (sent, shows) = send(replayed(started()), drawn());
+        assert!(sent.unwrap().is_some() && !shows);
+        let mut unpaired = replayed(Log::with_home(LogHomeKind::Machine));
+        let pairing = PairingState::NeedsCode { error: None };
+        let state = HomeState::Unpaired { pairing };
+        unpaired.state.home_states.insert(home(), state);
+        let (sent, shows) = send(unpaired, drawn());
+        assert!(sent.is_err() && shows);
+        let (sent, _) =
+            send(replayed(Log::with_home(LogHomeKind::Machine)), drawn());
+        assert!(sent.unwrap().is_some());
     }
 
     /// A message to a new chat as a bot writes the `new_chat`, then a

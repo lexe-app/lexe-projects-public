@@ -574,6 +574,9 @@ pub struct SettingsView {
     /// What this device checked of the hosts that the cloud home's key
     /// goes to.
     pub verification: VerificationView,
+    /// This build's version, which Settings show at their foot, as
+    /// `lexe.bot 0.1.2`.
+    pub version: String,
 }
 
 /// What the user set about themselves, which every home's agent goes by,

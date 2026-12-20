@@ -613,6 +613,15 @@ pub enum Intent {
     DismissSecretChange {
         home: String,
     },
+
+    // --- Debug --- //
+    /// Shows the opening again on a new chat on the home where new chats
+    /// go, whether the cloud home or a computer, in a free account's words
+    /// if `free`, until a new chat is sent from it. That chat is marked as
+    /// the account's first, as one sent from the opening is.
+    ShowOpening {
+        free: bool,
+    },
 }
 
 /// How `connect_wallet` connects a wallet, tagged by its `kind`.

@@ -56,6 +56,7 @@ const settings = {
   deposit: { kind: "not_kept", reason: { kind: "never_opened" } },
   earlier_deposits: [],
   verification: verificationView(),
+  version: "lexe.bot 0.1.2",
 } as SettingsView;
 
 const home = (id: string, name: string): HomeView => ({

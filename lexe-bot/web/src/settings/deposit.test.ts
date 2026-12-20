@@ -36,6 +36,7 @@ function settings(deposit: DepositView, earlier: number[] = []): SettingsView {
     deposit,
     earlier_deposits: earlier.map((expires_at) => ({ expires_at })),
     verification: verificationView(),
+    version: "lexe.bot 0.1.2",
   };
 }
 

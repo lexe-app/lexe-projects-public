@@ -408,6 +408,7 @@ void main() {
           deposit: CheckingDepositView(),
           earlierDeposits: [],
           verification: unverified,
+          version: "lexe.bot 0.1.2",
         ),
       ),
     );

@@ -53,6 +53,7 @@ function settings(deposit: DepositView): SettingsView {
     deposit,
     earlier_deposits: [],
     verification: verificationView(),
+    version: "lexe.bot 0.1.2",
   };
 }
 

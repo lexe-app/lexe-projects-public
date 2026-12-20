@@ -103,6 +103,7 @@ SettingsView settings({ApprovalMode mode = ApprovalMode.ask}) => SettingsView(
   deposit: const CheckingDepositView(),
   earlierDeposits: const [],
   verification: unverified,
+  version: "lexe.bot 0.1.2",
 );
 
 /// Cron expressions and their words in `en_GB`, or null for a custom one.

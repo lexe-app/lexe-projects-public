@@ -45,7 +45,7 @@ use lexe_bot_core::{
         SandboxState, SeenMark, ToClient, ToHome,
     },
     text,
-    version::Software,
+    version::{self, Software},
 };
 use lexe_byte_array::ByteArray;
 use lexe_crypto::rng::SysRng;
@@ -65,6 +65,7 @@ use crate::{
     live_output::LiveOutput,
     live_view::{LiveCalls, LiveView},
     markdown::{MarkdownStream, MdBlock},
+    new_chat::Replay,
     search::Search,
     secrets::SecretChanges,
     update::Update,
@@ -452,6 +453,9 @@ pub(crate) struct AccountState {
     /// The chats this device asked for since unlock, by a new chat or a
     /// fork: all that a first sync lists.
     pub made_here: BTreeSet<ChatId>,
+    /// The opening that the Debug page shows again, until a new chat is
+    /// sent from it.
+    pub replay: Option<Replay>,
     /// The last entry of the replica before it was rebuilt, until the
     /// rebuilt one holds it: what it holds up to there was checked when it
     /// was fresh.
@@ -949,6 +953,7 @@ impl AccountState {
             first_sync: false,
             caught_up: false,
             made_here: BTreeSet::new(),
+            replay: None,
             mark: None,
             markdown: HashMap::new(),
             titles: HashMap::new(),
@@ -3927,6 +3932,7 @@ impl AccountState {
         let mode = settings.map_or(Mode::default(), |s| *s.mode);
         let mode = helpers::approval_mode(mode);
         let send = settings.map_or(LogSendMode::default(), |s| *s.send);
+        let build = version::VERSION;
         SettingsView {
             model: model.map(|model| model.0.clone()),
             model_fixed: settings.is_some_and(|s| s.model_fixed),
@@ -3938,6 +3944,7 @@ impl AccountState {
             deposit,
             earlier_deposits,
             verification: self.verification_view(),
+            version: format!("lexe.bot {build}"),
         }
     }
 

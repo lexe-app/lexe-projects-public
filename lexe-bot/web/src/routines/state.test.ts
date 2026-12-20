@@ -91,6 +91,7 @@ const ask: SettingsView = {
   deposit: { kind: "checking" },
   earlier_deposits: [],
   verification: verificationView(),
+  version: "lexe.bot 0.1.2",
 };
 
 describe("switchLabel", () => {

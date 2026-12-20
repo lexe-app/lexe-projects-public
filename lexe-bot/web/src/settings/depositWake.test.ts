@@ -59,6 +59,7 @@ const neverOpened: SettingsView = {
   deposit: { kind: "not_kept", reason: { kind: "never_opened" } },
   earlier_deposits: [],
   verification: verificationView(),
+  version: "lexe.bot 0.1.2",
 };
 
 function cloud(state: HomeView["state"]): HomeView {
