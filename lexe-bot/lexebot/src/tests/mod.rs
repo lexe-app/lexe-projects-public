@@ -34,6 +34,7 @@ mod proxy;
 mod reads;
 mod real_model;
 mod refusals;
+mod replaced;
 mod restart;
 mod rollback;
 mod routines;

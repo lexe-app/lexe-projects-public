@@ -292,6 +292,7 @@ impl Home {
         let wanted = model.chat(chat).and_then(|chat| chat.model.as_ref());
         let prompt = model.prompt(&self.id()).unwrap_or(&self.prompt);
         let rules = Rules::of(self);
+        let sections = rules.sections(model, *chat, &path);
         Turn {
             chat: *chat,
             path,
@@ -304,7 +305,7 @@ impl Home {
             model: rules.turn_model(model, wanted),
             mode: Self::turn_mode(model, opener),
             unattended: Self::unattended(opener),
-            sections: rules.sections(model, *chat),
+            sections,
         }
     }
 

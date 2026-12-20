@@ -49,7 +49,7 @@ use lexe_crypto::{ed25519, rng::Crng};
 
 use crate::{
     about, agent_memory, bots, folders::Folders, home::Home, log::HeadMove,
-    tap::Tap, time, title, user_secrets,
+    replaced, tap::Tap, time, title, user_secrets,
 };
 
 /// What a chat's lane may need besides the model.
@@ -77,18 +77,23 @@ impl<'a> Rules<'a> {
     }
 
     /// The sections that end the system prompt of each request of a turn
-    /// in `chat`, read once as the turn starts: on a cloud home
-    /// `<secrets>`, on a machine home `<folders>`, and in a bot `<bot>`.
+    /// in `chat` from `path`, read once as the turn starts: on a cloud home
+    /// `<secrets>`, on a machine home `<folders>`, in a bot `<bot>`, and
+    /// `<replaced>` where the chat's nodes off `path` hold tool calls.
     pub fn sections(
         &self,
         model: &Model,
         chat: ChatId,
+        path: &[Node],
     ) -> Vec<(String, String)> {
         let mut sections = user_secrets::sections(model, &self.home);
         let folders = self.folders.map(|folders| folders.section());
         sections.extend(folders.map(|section| ("folders".to_owned(), section)));
         let bot = bots::section(model, chat);
         sections.extend(bot.map(|section| ("bot".to_owned(), section)));
+        let replaced = replaced::section(model, chat, path);
+        sections
+            .extend(replaced.map(|section| ("replaced".to_owned(), section)));
         sections
     }
 
@@ -205,6 +210,7 @@ impl TurnPlan {
         path.reverse();
 
         let runs = runs(model, &path);
+        let sections = rules.sections(model, chat, &path);
         Turn {
             chat,
             path,
@@ -217,7 +223,7 @@ impl TurnPlan {
             model: rules.turn_model(model, wanted.as_ref()),
             mode: Home::turn_mode(model, Some(&self.opener)),
             unattended: Home::unattended(Some(&self.opener)),
-            sections: rules.sections(model, chat),
+            sections,
         }
     }
 }
