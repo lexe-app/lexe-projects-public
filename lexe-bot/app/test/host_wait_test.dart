@@ -62,6 +62,7 @@ List<HomeView> homesIn(HomeState cloud, {HomeState? laptop}) => [
             connections: home.connections,
             connectors: home.connectors,
             connect: home.connect,
+            newChat: home.newChat,
             files: home.files,
             memory: home.memory,
             secrets: home.secrets,

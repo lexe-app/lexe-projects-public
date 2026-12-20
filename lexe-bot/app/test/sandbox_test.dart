@@ -13,6 +13,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         MemoryView,
         OffSandboxView,
         OnlineHomeState,
+        PlainNewChatView,
         SandboxView,
         UnknownSandboxView;
 import 'package:flutter_test/flutter_test.dart';
@@ -29,6 +30,7 @@ HomeView home(SandboxView? sandbox, [String name = "Work laptop"]) => HomeView(
   connections: const [],
   connectors: const [],
   connect: const HomeConnectView(),
+  newChat: const PlainNewChatView(suggestions: []),
   files: const HomeFilesView(changesFiles: false, hasTrash: false),
   memory: const MemoryView(text: "", maxLen: 8000),
   secrets: const HomeSecretsView(kept: [], setsUses: false),

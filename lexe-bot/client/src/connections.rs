@@ -22,8 +22,8 @@ use crate::{
     intent::Secret,
     view::{
         ConnectFlowView, ConnectState, ConnectableProvider, ConnectableView,
-        ConnectionProvider, ConnectionState, ConnectionView, ErrorKind,
-        ErrorView, Grant, HomeConnectView, HomeState,
+        ConnectionProvider, ConnectionState, ConnectionView, DrawnOpening,
+        ErrorKind, ErrorView, Grant, HomeConnectView, HomeState,
     },
 };
 
@@ -63,6 +63,14 @@ pub(crate) struct ConnectFlow {
     /// the flow is sent again. No key past the press is [`Self::PRESSED`],
     /// so a flow that opened reads as sent.
     deadline: u32,
+    /// Whether the opening's connect line started it.
+    first_chat: Option<FirstChat>,
+}
+
+/// A flow from the opening, with the model picked for its first message.
+pub(crate) struct FirstChat {
+    pub opening: DrawnOpening,
+    pub model: Option<String>,
 }
 
 /// What a flow connects.
@@ -86,13 +94,15 @@ impl ConnectFlow {
     /// The deadline its press arms.
     pub const PRESSED: u32 = 0;
 
-    /// A new flow to `to`, starting.
-    pub fn new(to: FlowTo) -> Self {
+    /// A new flow to `to`, starting, from the opening's connect line if
+    /// `first_chat`.
+    pub fn new(to: FlowTo, first_chat: Option<FirstChat>) -> Self {
         Self {
             id: ConnectFlowId::from_rng(&mut SysRng::new()),
             to,
             state: ConnectState::Starting,
             deadline: Self::PRESSED,
+            first_chat,
         }
     }
 
@@ -120,6 +130,7 @@ impl ConnectFlow {
             return false;
         }
         let error = ErrorView::new(ErrorKind::Other, why);
+        self.first_chat = None;
         self.set_state(ConnectState::Failed { error });
         true
     }
@@ -159,13 +170,15 @@ impl AccountState {
     // --- Intents --- //
 
     /// Starts connecting `grants` at `provider` on `home`, in the place of
-    /// the flow there, which it stops. A cloud home asleep wakes for it, and
-    /// is sent the flow once its session opens.
+    /// the flow there, which it stops, from the opening's connect line if
+    /// `first_chat`. A cloud home asleep wakes for it, and is sent the flow
+    /// once its session opens.
     pub fn connect_home(
         &mut self,
         home: HomeId,
         provider: ConnectionProvider,
         grants: Vec<Grant>,
+        first_chat: Option<FirstChat>,
     ) -> Result<Vec<Effect>, ErrorView> {
         let other = |message: &str| ErrorView::new(ErrorKind::Other, message);
         let provider = helpers::wire_provider(provider)
@@ -191,18 +204,20 @@ impl AccountState {
         }
 
         let grants = grants.into_iter().map(helpers::wire_grant).collect();
-        Ok(self.start_flow(home, FlowTo::Provider { provider, grants }))
+        let to = FlowTo::Provider { provider, grants };
+        Ok(self.start_flow(home, to, first_chat))
     }
 
     /// Starts a flow to `to` on `home`, in the place of the flow there,
-    /// which it stops.
+    /// which it stops, from the opening's connect line if `first_chat`.
     pub(crate) fn start_flow(
         &mut self,
         home: HomeId,
         to: FlowTo,
+        first_chat: Option<FirstChat>,
     ) -> Vec<Effect> {
         let mut effects = self.dismiss_home_flow(home);
-        let flow = ConnectFlow::new(to);
+        let flow = ConnectFlow::new(to, first_chat);
         let message = flow.start();
         self.connect_flows.insert(home, flow);
         effects.push(Effect::Session { home, message });
@@ -296,7 +311,8 @@ impl AccountState {
     /// Flow `flow` on `home` ended as `outcome`, so its cancel, if held, is
     /// sent no more. If this device runs it, it ends; one that failed
     /// unheard still takes a connect, which its home may have made before
-    /// the cancel reached it.
+    /// the cancel reached it. Mail that the opening's connect line connected
+    /// starts the first chat.
     pub fn home_flow_ended(
         &mut self,
         home: HomeId,
@@ -315,6 +331,13 @@ impl AccountState {
         let failed = matches!(shown.state, ConnectState::Failed { .. });
         if shown.running() || (failed && connected) {
             shown.set_state(helpers::ended(outcome));
+            if let Some(first) = shown.first_chat.take()
+                && shown.state == ConnectState::Connected
+                && let FlowTo::Provider { grants, .. } = &shown.to
+                && grants.contains(&log::Grant::Mail)
+            {
+                self.connected_mail = Some(first);
+            }
         }
     }
 
@@ -533,6 +556,19 @@ impl AccountState {
                 );
                 from_account().filter(|_| !open)
             }
+        }
+    }
+
+    /// Whether `home` may connect `grant`, which it may unless it is known
+    /// not to.
+    pub(crate) fn may_connect(&self, home: HomeId, grant: log::Grant) -> bool {
+        match self.can_connect(home) {
+            Some(Ok(connectable)) => connectable.iter().any(|c| {
+                c.provider != log::ConnectionProvider::Unknown
+                    && c.grants.contains(&grant)
+            }),
+            Some(Err(_)) => false,
+            None => true,
         }
     }
 
@@ -893,7 +929,7 @@ mod test {
                 name,
                 token: None,
             };
-            state.start_flow(home(), to);
+            state.start_flow(home(), to, None);
             state.connect_flows[&home()].id
         };
         let sent = |state: &mut AccountState| {

@@ -6,7 +6,7 @@ use std::iter;
 use lexe_bot_core::log::{BlobRef, erase, model::Rejection};
 
 use super::*;
-use crate::test_utils::Logged;
+use crate::{test_utils::Logged, view::NewChatView};
 
 /// Longer than a device waits, in tests, for the log to stand still before
 /// it plans a purge.
@@ -316,7 +316,9 @@ async fn the_account_says_whether_chats_are_erased() {
 
 /// A chat deleted on one device is erased on each: that device purges its
 /// records, once, another device live meanwhile puts the husks in place of
-/// what it holds, and one signed in later reads the husks as they are.
+/// what it holds, and one signed in later reads the husks as they are. An
+/// erased chat still counts as one the account had, so a new chat starts
+/// from the plain page there too.
 #[tokio::test]
 async fn a_deleted_chat_is_erased_on_every_device() {
     let (a, platform, mut watch) = signed_up().await;
@@ -355,6 +357,14 @@ async fn a_deleted_chat_is_erased_on_every_device() {
     assert!(holds_husks(&c_device, &writer, &erased).await);
     tokio::time::sleep(QUIET).await;
     assert_eq!(purges(&writer, &platform.servers()).len(), 1);
+    while let Some(Some(update)) = c_watch.updates.next().now_or_never() {
+        c_watch.apply(update);
+    }
+    let home = home.to_string();
+    let shown = c_watch.homes.iter().find(|h| h.id == home);
+    let new_chat = shown.map(|h| &h.new_chat);
+    let plain = matches!(new_chat, Some(NewChatView::Plain { .. }));
+    assert!(plain, "{new_chat:?}");
     for watch in [&watch, &b_watch, &c_watch] {
         assert_eq!(watch.errors, []);
     }

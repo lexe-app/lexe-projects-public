@@ -401,6 +401,8 @@ async fn refuses_new_acts_on_a_halted_home() {
             home: home.clone(),
             provider: ConnectionProvider::Google,
             grants: vec![Grant::Mail],
+            opening: None,
+            first_chat_model: None,
         },
         Intent::ConnectConnector {
             home: home.clone(),

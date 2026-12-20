@@ -16771,6 +16771,8 @@ async fn connects_a_home_by_its_own_flow() {
         home: cloud.to_string(),
         provider: ConnectionProvider::Google,
         grants: vec![Grant::Mail],
+        opening: None,
+        first_chat_model: None,
     };
     let flow = |w: &Watch| {
         let flow = home_connect(w, cloud)?.flow.as_ref()?;

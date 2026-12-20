@@ -47,6 +47,7 @@ use serde_json::Map;
 use crate::tape::TapedBody;
 use crate::{
     account::{AccountState, Asking, Changed, Paying, Purchase},
+    connections::FirstChat,
     copies::CopyJob,
     desktop_screen::DesktopScreen,
     desktop_view::{DesktopAnswer, DesktopHost, DesktopStream, DesktopView},
@@ -1029,7 +1030,6 @@ impl Inner {
         let mut state = self.lock();
         let result = change(&mut state);
         let now = self.platform.now_ms();
-        // What the user did while the client started runs once it has.
         let mut effects = match state.session {
             Session::Starting => Vec::new(),
             _ => {
@@ -1038,6 +1038,12 @@ impl Inner {
                     .collect::<Vec<_>>()
             }
         };
+        // Check the opening after any earlier sends, under the same lock.
+        if let Some(account) = state.session.account_mut()
+            && let Some(intent) = account.state.take_mail_chat()
+        {
+            effects.extend(state.dispatch(intent, now));
+        }
         if let Some(account) = state.session.account_mut() {
             effects.append(&mut account.state.effects);
         }
@@ -1337,6 +1343,13 @@ impl State {
                         ..
                     } => Some(Update::Unsent {
                         chat: chat.clone(),
+                        text: text.clone(),
+                        attachments: attachments.clone(),
+                    }),
+                    Intent::SendFromOpening {
+                        text, attachments, ..
+                    } => Some(Update::Unsent {
+                        chat: None,
                         text: text.clone(),
                         attachments: attachments.clone(),
                     }),
@@ -1688,12 +1701,26 @@ impl Account {
         once: &mut Vec<Update>,
     ) -> Result<Vec<Effect>, ErrorView> {
         let state = &mut self.state;
-        if matches!(intent, Intent::Focus { .. } | Intent::Send { .. }) {
+        if matches!(
+            intent,
+            Intent::Focus { .. }
+                | Intent::Send { .. }
+                | Intent::SendFromOpening { .. }
+        ) {
             state.arm_typing();
         }
-        if let Intent::Send { text, .. } | Intent::Edit { text, .. } = &intent {
+        if let Intent::Send { text, .. }
+        | Intent::SendFromOpening { text, .. }
+        | Intent::Edit { text, .. } = &intent
+        {
             AccountState::check_message(text)?;
         }
+        let (bot, drawn) = match intent {
+            Intent::Send { ref bot, .. } => (bot.as_ref(), None),
+            Intent::SendFromOpening { ref opening, .. } =>
+                (None, Some(opening)),
+            _ => (None, None),
+        };
         // A rewind's text and files for its composer, unless the rewind is
         // refused.
         let mut composer = None;
@@ -1713,8 +1740,28 @@ impl Account {
                 text,
                 model,
                 attachments,
-                bot,
+                ..
+            }
+            | Intent::SendFromOpening {
+                text,
+                model,
+                attachments,
+                ..
             } => {
+                let home = state.new_chat_home().ok_or_else(|| {
+                    ErrorView::new(
+                        ErrorKind::Other,
+                        "There is no home to chat with",
+                    )
+                })?;
+                if drawn.is_some_and(|drawn| drawn.home != home.to_string()) {
+                    return Err(ErrorView::new(
+                        ErrorKind::Other,
+                        "The home for new chats changed. Check where to send your message.",
+                    ));
+                }
+                let opening =
+                    drawn.and_then(|drawn| state.matching_opening(home, drawn));
                 if let Some(bot) = bot {
                     let name = Some(AccountState::bot_name(&bot.name)?);
                     let ghost = Some(bot.ghost.into());
@@ -1723,19 +1770,13 @@ impl Account {
                 }
                 let attachments = state.blob_refs(None, attachments)?;
                 let chat = ChatId::from_rng(&mut SysRng::new());
-                let home = state.new_chat_home().ok_or_else(|| {
-                    ErrorView::new(
-                        ErrorKind::Other,
-                        "There is no home to chat with",
-                    )
-                })?;
                 let request = Request::NewChat {
                     chat,
                     text,
                     attachments,
                     model: model.map(ModelId),
                     tz: tz.map(str::to_owned),
-                    opening: None,
+                    opening,
                 };
                 (home, None, request)
             }
@@ -2258,10 +2299,21 @@ impl Account {
                 home,
                 provider,
                 grants,
+                opening,
+                first_chat_model,
             } => {
                 let home = state.known_home(&home)?;
                 state.refuse_halted(&home)?;
-                return state.connect_home(home, provider, grants);
+                let first = opening
+                    .filter(|drawn| {
+                        state.new_chat_home() == Some(home)
+                            && state.matching_opening(home, drawn).is_some()
+                    })
+                    .map(|opening| FirstChat {
+                        opening,
+                        model: first_chat_model,
+                    });
+                return state.connect_home(home, provider, grants, first);
             }
             Intent::DismissConnection { home } => {
                 let home = state.known_home(&home)?;
@@ -2916,6 +2968,88 @@ mod test {
         }
     }
 
+    /// The account signed in on this device, its state `state`.
+    fn account(state: AccountState) -> Account {
+        Account {
+            number: AccountNumber::new(1_234_567_894).expect("10 digits"),
+            email: None,
+            email_refused: false,
+            changing_password: false,
+            deletion: None,
+            email_change: None,
+            no_recovery_code: false,
+            recovery_change: None,
+            keys: Arc::new(keys()),
+            epoch: 0,
+            state,
+        }
+    }
+
+    /// A new chat sent from the opening carries the opening as drawn, for
+    /// its home to quote to the agent. The next, sent while the first is
+    /// unanswered, starts from the plain page, and carries none.
+    #[test]
+    fn a_first_chat_carries_its_opening() {
+        let mut account = account(Log::new().state);
+        let view = account.state.new_chat_view(home());
+        let drawn = view.opening_text();
+        assert!(drawn.is_some());
+        let mut send = |text: &str| {
+            let intent = Intent::SendFromOpening {
+                opening: view.drawn(home().to_string()),
+                text: text.to_owned(),
+                model: Some("B".to_owned()),
+                attachments: Vec::new(),
+            };
+            let effects = account.dispatch(intent, 0, None, &mut Vec::new());
+            let records =
+                effects
+                    .unwrap()
+                    .into_iter()
+                    .find_map(|effect| match effect {
+                        Effect::Append(records) => Some(records),
+                        _ => None,
+                    });
+            match &records.expect("A record")[0].body {
+                Body::Request {
+                    request: Request::NewChat { opening, model, .. },
+                    ..
+                } => {
+                    assert_eq!(model.as_ref().unwrap().0, "B");
+                    opening.clone()
+                }
+                body => panic!("A new chat: {body:?}"),
+            }
+        };
+        assert_eq!(send("Help me plan a trip"), drawn);
+        assert_eq!(send("And another"), None);
+    }
+
+    #[test]
+    fn a_changed_home_returns_the_message_to_the_composer() {
+        let log = Log::new();
+        let view = log.state.new_chat_view(home());
+        let session = Session::Ready(Box::new(account(log.state)));
+        let mut state = State::new(session, SeedKept::Always, true);
+        let intent = Intent::SendFromOpening {
+            opening: view.drawn(HomeId::from_array([9; 16]).to_string()),
+            text: "Keep this".to_owned(),
+            model: None,
+            attachments: Vec::new(),
+        };
+        assert!(state.dispatch(intent, 0).is_empty());
+        let [
+            Update::Unsent {
+                chat: None, text, ..
+            },
+            Update::Error { .. },
+        ] = &state.once[..]
+        else {
+            panic!("Expected the unsent draft and an error");
+        };
+        assert_eq!(text, "Keep this");
+    }
+
     /// A client's state over a [`Log`], whose every change goes through an
     /// update that emits, and what its subscribers hold.
     struct Harness {
@@ -2994,20 +3128,7 @@ mod test {
                 &mut log.state,
                 AccountState::new(Device::with_writer(device()), model),
             );
-            let account = Account {
-                number: AccountNumber::new(1_234_567_894).expect("10 digits"),
-                email: None,
-                email_refused: false,
-                changing_password: false,
-                deletion: None,
-                email_change: None,
-                no_recovery_code: false,
-                recovery_change: None,
-                keys: Arc::new(keys()),
-                epoch: 0,
-                state,
-            };
-            let session = Session::Ready(Box::new(account));
+            let session = Session::Ready(Box::new(account(state)));
             let mut state = State::new(session, SeedKept::Always, true);
             state.emit(0);
             let mut harness = Self {
@@ -4288,6 +4409,107 @@ mod test {
         };
         let kept = [allowed(&hey.tools[0])];
         assert_eq!((allow.connector, &allow.tools[..]), (hey.id, &kept[..]));
+    }
+
+    #[test]
+    fn changed_words_never_replace_the_opening_drawn() {
+        let view = Log::new().state.new_chat_view(home());
+        for changed_name in [true, false] {
+            let mut opening = view.drawn(home().to_string());
+            if changed_name {
+                opening.greeting.push_str(" Sam");
+            } else {
+                opening.paragraphs[0] = "A different plan".to_owned();
+            }
+            let intent = Intent::SendFromOpening {
+                opening,
+                text: "Still send".to_owned(),
+                model: None,
+                attachments: Vec::new(),
+            };
+            let mut account = account(Log::new().state);
+            let effects =
+                account.dispatch(intent, 0, None, &mut Vec::new()).unwrap();
+            let records = effects
+                .into_iter()
+                .find_map(|effect| match effect {
+                    Effect::Append(records) => Some(records),
+                    _ => None,
+                })
+                .expect("A record");
+            let Body::Request {
+                request: Request::NewChat { opening, text, .. },
+                ..
+            } = &records[0].body
+            else {
+                panic!("Expected a new chat");
+            };
+            assert_eq!(text, "Still send");
+            assert!(opening.is_none());
+        }
+    }
+
+    /// A new chat's `new_chat` carries the opening its page drew: none
+    /// before the sync has caught up, nor as a bot, whose chat starts from
+    /// the bot's page.
+    #[test]
+    fn a_new_chat_carries_the_opening_drawn() {
+        /// The `new_chat`'s opening that a send to a new chat on `log`
+        /// writes, as `bot` if given, or why it was refused.
+        fn send(
+            log: Log,
+            bot: Option<NewBotView>,
+        ) -> Result<Option<String>, ErrorView> {
+            let mut account = account(log.state);
+            let intent = Intent::Send {
+                chat: None,
+                text: "Hi".to_owned(),
+                model: None,
+                attachments: Vec::new(),
+                bot,
+            };
+            let sent = account.dispatch(intent, 0, None, &mut Vec::new());
+            let opening = sent.map(|effects| {
+                let records = effects.into_iter().find_map(|e| match e {
+                    Effect::Append(records) => Some(records),
+                    _ => None,
+                });
+                records.expect("An append").into_iter().find_map(|record| {
+                    match record.body {
+                        Body::Request {
+                            request: Request::NewChat { opening, .. },
+                            ..
+                        } => Some(opening),
+                        _ => None,
+                    }
+                })
+            });
+            opening.map(|opening| opening.expect("A new chat"))
+        }
+        let bot = || {
+            Some(NewBotView {
+                name: "Shopper".to_owned(),
+                ghost: GhostView {
+                    color: GhostColor::Lime,
+                    shape: GhostShape::Round,
+                },
+            })
+        };
+
+        // The user pressed Send on the plain page before /homes arrived.
+        let mut late = Log::new();
+        let wake = late.state.next_wakes.remove(&home()).unwrap();
+        assert_eq!(late.state.new_chat_view(home()).opening_text(), None);
+        late.state.next_wakes.insert(home(), wake);
+        assert!(late.state.new_chat_view(home()).opening_text().is_some());
+        assert_eq!(send(late, None), Ok(None));
+        let mut pending = Log::new();
+        pending.state.next_wakes.clear();
+        assert_eq!(send(pending, None), Ok(None));
+        let mut stale = Log::new();
+        stale.state.caught_up = false;
+        assert_eq!(send(stale, None), Ok(None));
+        assert_eq!(send(Log::new(), bot()), Ok(None));
     }
 
     /// A message to a new chat as a bot writes the `new_chat`, then a

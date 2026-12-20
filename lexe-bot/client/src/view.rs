@@ -2500,6 +2500,8 @@ pub struct HomeView {
     pub connectors: Vec<ConnectorView>,
     /// What it can connect, and the flow this device runs on it.
     pub connect: HomeConnectView,
+    /// What a new chat on it starts from.
+    pub new_chat: NewChatView,
     /// What this device browses on its computer.
     pub files: HomeFilesView,
     /// What its agent keeps about the user, which a new chat on it starts
@@ -2517,6 +2519,42 @@ pub struct HomeView {
     /// home's as this device kept it, a machine home's as its last status
     /// said. `None` until it reports.
     pub enclave: Option<EnclaveCheckView>,
+}
+
+/// The part of an opening the page drew that a first chat quotes.
+/// Connecting mail can hide the link without changing these words.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct DrawnOpening {
+    pub home: String,
+    pub greeting: String,
+    pub paragraphs: Vec<String>,
+}
+
+/// What a new chat on a home starts from, tagged by its `kind`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum NewChatView {
+    /// The opening of the account's first chat, which the page draws as
+    /// the agent's message: a bold `greeting`, then `paragraphs`, then the
+    /// `tasks` to press, each sent as it reads. `connect` is the quiet line
+    /// under them, which starts `connect` for mail with the opening;
+    /// `None` once mail is connected, or where it can't be.
+    Opening {
+        greeting: String,
+        paragraphs: Vec<String>,
+        tasks: Vec<String>,
+        connect: Option<String>,
+    },
+    /// The plain page's `suggestions`, each sent as it reads, by what the
+    /// home has connected.
+    Plain { suggestions: Vec<String> },
+    /// The page waits, quiet but for its composer, until the sync can say
+    /// whether a chat on the home would be the account's first.
+    Waiting,
 }
 
 /// What a home's agent keeps about the user from one chat for the next:

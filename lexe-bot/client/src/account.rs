@@ -16,8 +16,9 @@ use lexe_bot_core::{
         self, Account as BotAccount, AlarmOutcome, Allowance, CardStatus,
         CreditEntry, CreditKind as CreditEntryKind, CreditsResponse,
         DeletedDesktop, FreeStatus, MethodPick, ModelPrice, ModelsResponse,
-        Offer, PayMethods, Payment, Period, PlanCheckoutRequest, PlanDue,
-        PlanStatus, ReportRequest, SaveCardRequest, TopUpRequest, WalletStatus,
+        NextWake, Offer, PayMethods, Payment, Period, PlanCheckoutRequest,
+        PlanDue, PlanStatus, ReportRequest, SaveCardRequest, TopUpRequest,
+        WalletStatus,
     },
     attach::{AttachFlow, DeviceAttach, MachineHello},
     enclave::{EnclaveCheck, PrivacyLevel},
@@ -55,7 +56,7 @@ use serde_json::Map;
 use crate::{
     client::Effect,
     config::Pays,
-    connections::ConnectFlow,
+    connections::{ConnectFlow, FirstChat},
     copies::Copies,
     credit,
     files::Files,
@@ -362,6 +363,9 @@ pub(crate) struct AccountState {
     /// What [`Self::files`] and [`Self::copies`] ask of the backend, which
     /// the client runs after each change.
     pub effects: Vec<Effect>,
+    /// A first chat to consider after the opening's connect line connected
+    /// mail.
+    pub connected_mail: Option<FirstChat>,
     /// What this device's live views ask of their homes' browsers.
     pub live_calls: LiveCalls,
     /// The change this device asked of each cloud home's secrets.
@@ -381,6 +385,10 @@ pub(crate) struct AccountState {
     pub alarms: BTreeMap<HomeId, AlarmOutcome>,
     /// Each cloud home's last desktop deleted, as the server last said.
     pub deleted_desktops: BTreeMap<HomeId, DeletedDesktop>,
+    /// What a wake of each cloud home would start now, as the server last
+    /// said. An absent home hasn't been listed. A listed home with no
+    /// field is on a server where all cloud wakes start a computer.
+    pub next_wakes: BTreeMap<HomeId, Option<NextWake>>,
     /// Each machine home's sandbox, as its `lexebot` last said.
     pub sandboxes: BTreeMap<HomeId, SandboxState>,
     /// What each machine home's checker last verified of its models'
@@ -438,6 +446,9 @@ pub(crate) struct AccountState {
     /// replica was empty at unlock or a first sync cut short kept it. So the
     /// model may not yet have a home's retirement or a chat's deletion.
     pub first_sync: bool,
+    /// This session's sync has reached the log's end, as going live does.
+    /// Until then the copy may lack a chat that another device made.
+    pub caught_up: bool,
     /// The chats this device asked for since unlock, by a new chat or a
     /// fork: all that a first sync lists.
     pub made_here: BTreeSet<ChatId>,
@@ -907,6 +918,7 @@ impl AccountState {
             files: Files::default(),
             copies: Copies::default(),
             effects: Vec::new(),
+            connected_mail: None,
             live_calls: LiveCalls::default(),
             secret_changes: SecretChanges::default(),
             credit_history: None,
@@ -916,6 +928,7 @@ impl AccountState {
             verification: Verification::default(),
             alarms: BTreeMap::new(),
             deleted_desktops: BTreeMap::new(),
+            next_wakes: BTreeMap::new(),
             refused_wake: None,
             credit_rechecked: None,
             read_wakes: BTreeMap::new(),
@@ -934,6 +947,7 @@ impl AccountState {
             sync: SyncState::Connecting,
             erases: false,
             first_sync: false,
+            caught_up: false,
             made_here: BTreeSet::new(),
             mark: None,
             markdown: HashMap::new(),
@@ -1032,6 +1046,7 @@ impl AccountState {
         let live = sync == SyncState::Live;
         let first_ended = self.first_sync && live;
         self.sync = sync;
+        self.caught_up |= live;
         let mut effects = Vec::new();
         if live {
             effects.extend(self.open_held_link());
@@ -4294,6 +4309,7 @@ impl AccountState {
                     connections: self.connection_views(home.home),
                     connectors: self.connector_views(home.home),
                     connect: self.home_connect_view(home.home),
+                    new_chat: self.new_chat_view(home.home),
                     files: self.home_files_view(home.home),
                     memory: self.memory_view(&home.home),
                     secrets: self.home_secrets_view(home.home),
@@ -5805,6 +5821,7 @@ mod test {
             cloud,
             ConnectionProvider::Microsoft,
             vec![Grant::Mail],
+            None,
         );
         let refused = asked.err().map(|error| error.message);
         let refused = refused.as_deref();
@@ -5880,6 +5897,7 @@ mod test {
             machine,
             ConnectionProvider::Google,
             vec![Grant::Mail, Grant::Files],
+            None,
         );
         let refused = files.err().map(|error| error.message);
         let refused = refused.as_deref();
@@ -5899,6 +5917,7 @@ mod test {
             machine,
             ConnectionProvider::Google,
             vec![Grant::Files],
+            None,
         );
         assert!(files.is_ok());
     }
@@ -5929,7 +5948,8 @@ mod test {
         assert_eq!(can(&state, machine), None);
 
         let microsoft = ConnectionProvider::Microsoft;
-        let effects = state.connect_home(cloud, microsoft, vec![Grant::Mail]);
+        let mail = vec![Grant::Mail];
+        let effects = state.connect_home(cloud, microsoft, mail, None);
         let sent = effects.unwrap().into_iter().any(|effect| {
             matches!(
                 effect,

@@ -70,6 +70,7 @@ mod feedback;
 mod folders;
 mod keys;
 mod live_output;
+mod new_chat;
 mod picture;
 mod preview;
 mod remote;

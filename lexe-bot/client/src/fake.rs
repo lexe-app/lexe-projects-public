@@ -49,6 +49,10 @@
 //!   the name to what follows, up to a comma, a stop or the line's end, and one
 //!   with "time zone" one that sets the time zone to the word after it. The
 //!   account starts with neither set.
+//! - An account's first chat, a new chat marked with the opening, gets a reply
+//!   that ends with one next step, and its next message one that asks the
+//!   user's name while the account has none, unless their words ask for another
+//!   reply.
 //! - A message with "choose" in it gets a question of a shirt's size, an
 //!   `ask_user` call that ends the turn; a message that is just one of the
 //!   sizes gets a short reply. One with "fumble" in it gets the same question
@@ -139,10 +143,10 @@ use lexe_bot_core::{
         AppleRenewal, CardStatus, Comeback, CreditEntry,
         CreditKind as CreditEntryKind, CreditsQuery, CreditsResponse,
         DeletedDesktop, FreePause, FreeStatus, HomeConfig, MethodPick,
-        NwcWallet, Offer, PayMethod, PayMethods, Payment, PaymentPurpose,
-        PaymentState, Period, PlanDue, PlanFailure, PlanMethodRequest,
-        PlanState, PlanStatus, TrialDoor, TrialState, TrialStatus, WalletKind,
-        WalletStanding, WalletStatus,
+        NextWake, NwcWallet, Offer, PayMethod, PayMethods, Payment,
+        PaymentPurpose, PaymentState, Period, PlanDue, PlanFailure,
+        PlanMethodRequest, PlanState, PlanStatus, TrialDoor, TrialState,
+        TrialStatus, WalletKind, WalletStanding, WalletStatus,
     },
     attach::{DeviceAttach, MachineAttach, MachineHello},
     browser::{self as agent_browser, HandOver},
@@ -288,6 +292,14 @@ const EARLIER_KEY_HOST: [u8; 65] = [5; 65];
 pub enum Scenario {
     SignedOut,
     SignedIn,
+    /// Signed in, to the seed's account without its chats: the cloud home
+    /// asleep, nothing connected and no name, so that a new chat on the
+    /// cloud home starts from the opening.
+    FirstChat,
+    /// As [`Scenario::FirstChat`], where the cloud home's next wake would
+    /// start it without its computer, as the free tier's does, so that the
+    /// opening is a free account's.
+    FirstChatFree,
     /// Signed out, where a sign-up needs an invite: one without fails with
     /// an `invite` error, while one with any invite goes on, and its code
     /// step says the invite comps a month. The waiting list is open.
@@ -647,7 +659,11 @@ impl Client {
         shows_connectors: bool,
     ) -> Self {
         let now = platform.now_ms();
-        let mut world = World::seed(now);
+        let mut world = match scenario {
+            Scenario::FirstChat | Scenario::FirstChatFree =>
+                World::seed_homes(now).world,
+            _ => World::seed(now),
+        };
         world.pays = pays;
         world.shows_connectors = shows_connectors;
         let day = 24 * 60 * 60;
@@ -1180,6 +1196,9 @@ struct FakeHome {
     files: files::Tree,
     /// Each chat's tab in its browser, once its agent opened one.
     tabs: BTreeMap<ChatId, browser::Tab>,
+    /// The account's first chat, until its agent's next reply after the
+    /// first.
+    first_chat: Option<ChatId>,
 }
 
 /// `stop` interrupted the turn.
@@ -2298,6 +2317,8 @@ impl Ctx {
                 world.code.as_ref().expect("The scenario's").session(error)
             }
             Scenario::SignedIn
+            | Scenario::FirstChat
+            | Scenario::FirstChatFree
             | Scenario::SyncOffline
             | Scenario::SyncRefused
             | Scenario::CloudStartFailed
@@ -2478,8 +2499,17 @@ impl Ctx {
                     state.home_states.insert(cloud.id, unreachable);
                 }
             }
+            Scenario::FirstChatFree => {
+                let clouds = world.homes.values();
+                let clouds = clouds.filter(|home| home.kind == HomeKind::Cloud);
+                for cloud in clouds {
+                    let free = NextWake::WithoutComputer;
+                    state.next_wakes.insert(cloud.id, Some(free));
+                }
+            }
             Scenario::SignedOut
             | Scenario::SignedIn
+            | Scenario::FirstChat
             | Scenario::InviteRequired
             | Scenario::SignUpUnfinished
             | Scenario::CodeSignUp
@@ -2586,10 +2616,11 @@ impl Ctx {
                     let link = Secret::new(Self::flow_url(id, provider));
                     let expires_at = now + Self::FLOW_SECS;
                     // Sent and opened as a home's would be.
-                    let mut flow = ConnectFlow::new(FlowTo::Provider {
+                    let to = FlowTo::Provider {
                         provider,
                         grants: vec![Grant::Mail],
-                    });
+                    };
+                    let mut flow = ConnectFlow::new(to, None);
                     flow.id = id;
                     state.connect_flows.insert(home, flow);
                     state.home_flow_sent(home, id);
@@ -3997,9 +4028,17 @@ impl Ctx {
                 connection: self.connected(home, provider, grants),
             },
         };
-        let mut world = self.lock();
-        world.home(home).flow = None;
-        self.send(&mut world, home, ToClient::ConnectEnded { flow, outcome });
+        // Taking the end, the client may start the account's first chat,
+        // whose effects take the world, so the end comes with the world free.
+        let session = {
+            let mut world = self.lock();
+            let fake = world.home(home);
+            fake.flow = None;
+            fake.session
+        };
+        if session {
+            self.deliver(home, ToClient::ConnectEnded { flow, outcome });
+        }
     }
 
     /// Starts flow `flow` to `target` on `home`, as [`Self::start_flow`]
@@ -4509,6 +4548,7 @@ impl Ctx {
             Request::Send { .. } => self.move_past(home, chat).await,
             _ => false,
         };
+        let first_chat = self.first_chat_reply(home, chat, &pending.request);
         let text = match pending.request {
             Request::NewChat {
                 text,
@@ -4581,7 +4621,7 @@ impl Ctx {
         };
 
         self.run(home, chat, RunState::Thinking);
-        match self.reply(home, chat, &text, moved).await {
+        match self.reply(home, chat, &text, moved, first_chat).await {
             Some(outcome) => self.end_turn(home, chat, outcome),
             // The turn goes on once the call is answered.
             None => self.run(home, chat, RunState::WaitingApproval),
@@ -4620,15 +4660,46 @@ impl Ctx {
         }
     }
 
+    /// The reply of the account's first chat, `chat`, that `request` asks
+    /// for, unless its words ask for another: one that ends with a next
+    /// step, to the new chat marked with the opening, then one that asks
+    /// the user's name, while the account has none.
+    fn first_chat_reply(
+        &self,
+        home: HomeId,
+        chat: ChatId,
+        request: &Request,
+    ) -> Option<&'static str> {
+        let mut world = self.lock();
+        let fake = world.home(home);
+        match request {
+            Request::NewChat {
+                opening: Some(_), ..
+            } => {
+                fake.first_chat = Some(chat);
+                Some(script::FIRST_CHAT_REPLY)
+            }
+            Request::Send { .. } if fake.first_chat == Some(chat) => {
+                fake.first_chat = None;
+                let about = fake.model.about();
+                let named = about.and_then(|entry| entry.about.shown_name());
+                named.is_none().then_some(script::NAME_REPLY)
+            }
+            _ => None,
+        }
+    }
+
     /// The agent's reply to `text`, as it decides from the words in it, or
-    /// a short one if it `moved` past a call: how the turn ended, or `None`
-    /// if it waits for an approval.
+    /// a short one if it `moved` past a call, or else `first_chat`'s, if
+    /// any, unless it asks to look at the notes: how the turn ended, or
+    /// `None` if it waits for an approval.
     async fn reply(
         &self,
         home: HomeId,
         chat: ChatId,
         text: &str,
         moved: bool,
+        first_chat: Option<&str>,
     ) -> Option<Outcome> {
         // A test's texts: see `script::render_cost`. Answered whatever the
         // credit.
@@ -4705,6 +4776,10 @@ impl Ctx {
             self.add_todo(home, chat).await
         } else if let Some(kind) = script::wants(&words) {
             self.offer(home, chat, kind).await
+        } else if let Some(reply) = first_chat
+            && !words.contains("notes")
+        {
+            self.say(home, chat, reply).await
         } else {
             self.look_at_notes(home, chat).await
         };
@@ -6049,9 +6124,13 @@ impl Ctx {
             ToClient::Delta { chat, .. } => fake.watching == Some(*chat),
             _ => true,
         };
-        if !fake.session || !watched {
-            return;
+        if fake.session && watched {
+            self.deliver(home, message);
         }
+    }
+
+    /// Gives the client `message` from `home`'s session.
+    fn deliver(&self, home: HomeId, message: ToClient) {
         let idle = matches!(
             &message,
             ToClient::Run(run) if run.state == RunState::Idle
@@ -6191,44 +6270,17 @@ impl World {
 
     /// The fake account, with two homes and three chats, as of `now`.
     fn seed(now: u64) -> Self {
-        let mut world = Self::new(Some(EMAIL.to_owned()), now);
-        world.balance_micro = 12_345_678;
-        world.history = Self::history(now / 1000);
-        // Paid by a Visa, which renews it, with 40% of the week's allowance
-        // used.
-        world.save_card();
-        let plan = world.plan.as_mut().expect("Every account's");
-        plan.paid_until = now / 1000 + 20 * 24 * 60 * 60;
-        plan.renews = true;
-        plan.method = PayMethod::Card;
-        let allowance = plan.allowance.as_mut().expect("Active");
-        allowance.used_micro = allowance.micro * 2 / 5;
-        world.account = AccountNumber::new(1_234_567_894).expect("10 digits");
-        let other = world.next_id::<WriterId>();
+        let Seeded {
+            mut world,
+            other,
+            cloud,
+            laptop,
+        } = Self::seed_homes(now);
         let device = world.device.writer;
-        let cloud = world.next_id::<HomeId>();
-        let laptop = world.next_id::<HomeId>();
         let hour = 60 * 60 * 1000;
 
-        let mut at = now - 50 * hour;
-        world.add_home(cloud, HomeKind::Cloud, "Cloud", at);
-        world.add_home(laptop, HomeKind::Machine, "Work laptop", at);
-        world.write(
-            other,
-            at,
-            Body::Settings(Settings {
-                model: None,
-                model_fixed: false,
-                mode: Mode::default().into(),
-                send: Default::default(),
-                unattended: true,
-                wallet_budget: None,
-                memory: true,
-                rest: Map::new(),
-            }),
-        );
-
         // A trip plan, in markdown, after a search for each thing to know.
+        let mut at = now - 50 * hour;
         let mut seed = Seeder::new(&mut world, cloud, at);
         seed.new_chat(
             other,
@@ -6319,6 +6371,52 @@ impl World {
             message: "Slack isn't connected on this computer.".to_owned(),
         });
         world
+    }
+
+    /// The fake account as [`World::seed`] has it before its chats: its
+    /// plan, its credit, another device, and two homes, as of `now`.
+    fn seed_homes(now: u64) -> Seeded {
+        let mut world = Self::new(Some(EMAIL.to_owned()), now);
+        world.balance_micro = 12_345_678;
+        world.history = Self::history(now / 1000);
+        // Paid by a Visa, which renews it, with 40% of the week's allowance
+        // used.
+        world.save_card();
+        let plan = world.plan.as_mut().expect("Every account's");
+        plan.paid_until = now / 1000 + 20 * 24 * 60 * 60;
+        plan.renews = true;
+        plan.method = PayMethod::Card;
+        let allowance = plan.allowance.as_mut().expect("Active");
+        allowance.used_micro = allowance.micro * 2 / 5;
+        world.account = AccountNumber::new(1_234_567_894).expect("10 digits");
+        let other = world.next_id::<WriterId>();
+        let cloud = world.next_id::<HomeId>();
+        let laptop = world.next_id::<HomeId>();
+        let hour = 60 * 60 * 1000;
+
+        let at = now - 50 * hour;
+        world.add_home(cloud, HomeKind::Cloud, "Cloud", at);
+        world.add_home(laptop, HomeKind::Machine, "Work laptop", at);
+        world.write(
+            other,
+            at,
+            Body::Settings(Settings {
+                model: None,
+                model_fixed: false,
+                mode: Mode::default().into(),
+                send: Default::default(),
+                unattended: true,
+                wallet_budget: None,
+                memory: true,
+                rest: Map::new(),
+            }),
+        );
+        Seeded {
+            world,
+            other,
+            cloud,
+            laptop,
+        }
     }
 
     fn add_home(&mut self, home: HomeId, kind: HomeKind, name: &str, at: u64) {
@@ -8137,6 +8235,7 @@ impl World {
         }
         for home in self.homes.values() {
             state.home_states.insert(home.id, home.home_state());
+            state.next_wakes.insert(home.id, None);
             if home.session {
                 state.on_message(home.id, home.status(), 0);
                 state.on_message(home.id, home.connections(), 0);
@@ -8155,6 +8254,7 @@ impl World {
         ]);
         state.set_models(script::models());
         state.sync = SyncState::Live;
+        state.caught_up = true;
         Account {
             number: self.account,
             email: self.email.clone(),
@@ -8228,6 +8328,7 @@ impl FakeHome {
                 _ => files::Tree::laptop(),
             },
             tabs: BTreeMap::new(),
+            first_chat: None,
         }
     }
 
@@ -8348,6 +8449,16 @@ impl FakeHome {
             }),
         }
     }
+}
+
+/// The fake account as [`World::seed_homes`] makes it, with the ids its
+/// chats are seeded by.
+struct Seeded {
+    world: World,
+    /// The account's other device.
+    other: WriterId,
+    cloud: HomeId,
+    laptop: HomeId,
 }
 
 /// Writes a seeded chat, one record after another, a few seconds apart.
@@ -9615,6 +9726,20 @@ Ask me any time to change it.";
                                              agent says this to any message \
                                              sent while a call waits.)";
 
+    /// The first reply in an account's first chat, which ends with one next
+    /// step.
+    pub(super) const FIRST_CHAT_REPLY: &str = "Done. (The fake agent says \
+                                               this in place of an answer.)\
+                                               \n\nShall I connect your \
+                                               mail? I'd tell you each \
+                                               morning what needs your \
+                                               reply.";
+
+    /// The next reply in an account's first chat, which asks the user's
+    /// name.
+    pub(super) const NAME_REPLY: &str = "Done again. What would you like me \
+                                         to call you?";
+
     pub(super) const OFFER_ASK: &str =
         "Find the invoice Acme mailed me last week";
 
@@ -10368,6 +10493,7 @@ mod test {
     mod cost;
     mod desktop;
     mod files;
+    mod first_chat;
     mod methods;
     mod render_cost;
     mod searches;
@@ -11583,6 +11709,8 @@ mod test {
             home: cloud.clone(),
             provider: view::ConnectionProvider::Google,
             grants: vec![view::Grant::Mail],
+            opening: None,
+            first_chat_model: None,
         });
         let google = "https://accounts.google.invalid/";
         let open = |m: &Mirror| match flow_state(m) {
@@ -11676,6 +11804,8 @@ mod test {
                 home: cloud.id.clone(),
                 provider: view::ConnectionProvider::Microsoft,
                 grants: vec![view::Grant::Calendar],
+                opening: None,
+                first_chat_model: None,
             });
         };
 
@@ -11767,6 +11897,8 @@ mod test {
             home: cloud,
             provider: view::ConnectionProvider::Google,
             grants: vec![view::Grant::Mail],
+            opening: None,
+            first_chat_model: None,
         });
         let address = EMAIL.to_owned();
         let on = Some(OfferState::Connected { address });
@@ -11865,6 +11997,8 @@ mod test {
                     home: cloud.id.clone(),
                     provider: view::ConnectionProvider::Microsoft,
                     grants: vec![view::Grant::Calendar],
+                    opening: None,
+                    first_chat_model: None,
                 });
                 let connected = Some(ConnectState::Connected);
                 ui.until("connected", |m| flow_state(m) == connected).await;

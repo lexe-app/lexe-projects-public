@@ -322,6 +322,7 @@ void main() {
             connections: cloud.connections,
             connectors: cloud.connectors,
             connect: cloud.connect,
+            newChat: cloud.newChat,
             files: cloud.files,
             memory: const MemoryView(text: cloudText, maxLen: 8000),
             secrets: cloud.secrets,

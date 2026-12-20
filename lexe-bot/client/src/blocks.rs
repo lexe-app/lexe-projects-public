@@ -1539,12 +1539,15 @@ pub(crate) mod test {
             log
         }
 
-        /// This device's state with nothing applied, the chat open.
+        /// This device's state with nothing applied, the chat open, as of a
+        /// session caught up with the log.
         fn empty() -> AccountState {
             let model = Model::new(*account_key().public_key(), 0);
             let mut state =
                 AccountState::new(Device::with_writer(device()), model);
             state.open = Some(chat());
+            state.caught_up = true;
+            state.next_wakes.insert(home(), None);
             state
         }
 
@@ -1835,7 +1838,7 @@ pub(crate) mod test {
     }
 
     /// `home`'s connection `n` to `address` at `provider`, granting `grants`.
-    fn connection(
+    pub(crate) fn connection(
         home: HomeId,
         n: u8,
         provider: ConnectionProvider,
@@ -1854,7 +1857,7 @@ pub(crate) mod test {
 
     impl Log {
         /// Writes `connection`, as its home.
-        fn connect(&mut self, connection: Connection) {
+        pub(crate) fn connect(&mut self, connection: Connection) {
             let home = connection.home;
             let body = Body::Connection {
                 connection,

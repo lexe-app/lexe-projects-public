@@ -142,6 +142,7 @@ HomeView home({
       listed: listed,
       flow: flow,
     ),
+    newChat: shown.newChat,
     files: const HomeFilesView(changesFiles: false, hasTrash: false),
     memory: const MemoryView(text: "", maxLen: 8000),
     secrets: const HomeSecretsView(kept: [], setsUses: false),

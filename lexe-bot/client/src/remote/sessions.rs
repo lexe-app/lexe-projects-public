@@ -297,6 +297,9 @@ impl Ctx {
             for (home, deleted) in account.state.deleted_desktops.clone() {
                 account.state.desktop_deleted(home, &deleted);
             }
+            let next_wakes =
+                homes.iter().map(|status| (status.home, status.next_wake));
+            account.state.next_wakes = next_wakes.collect();
         });
         // A machine home the log retired, which the server still lists, as
         // when the app closed before it was deleted, is deleted now. One this

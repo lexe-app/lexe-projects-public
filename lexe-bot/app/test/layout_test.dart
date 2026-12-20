@@ -12,6 +12,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         HomesUpdate,
         MemoryView,
         OpenChatIntent,
+        PlainNewChatView,
         SearchUpdate,
         WakeIntent;
 import 'package:flutter/material.dart' hide Intent;
@@ -150,6 +151,7 @@ void main() {
             connections: [],
             connectors: [],
             connect: HomeConnectView(),
+            newChat: PlainNewChatView(suggestions: []),
             files: HomeFilesView(changesFiles: false, hasTrash: false),
             memory: MemoryView(text: "", maxLen: 8000),
             secrets: HomeSecretsView(kept: [], setsUses: false),

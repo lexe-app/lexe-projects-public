@@ -13,8 +13,8 @@ use crate::{
     secrets::SecretUseView,
     view::{
         ApprovalMode, AttachmentView, CodeTask, ConnectTarget,
-        ConnectionProvider, GhostColor, GhostShape, Grant, NewBotView,
-        NwcWallet, PayWith, ScheduleView, SendMode,
+        ConnectionProvider, DrawnOpening, GhostColor, GhostShape, Grant,
+        NewBotView, NwcWallet, PayWith, ScheduleView, SendMode,
     },
 };
 
@@ -192,6 +192,16 @@ pub enum Intent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "uniffi", uniffi(default))]
         bot: Option<NewBotView>,
+    },
+    /// Sends from the opening on a new chat. A change of home refuses the
+    /// message. A change of words sends it without quoting an opening.
+    SendFromOpening {
+        opening: DrawnOpening,
+        text: String,
+        model: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[cfg_attr(feature = "uniffi", uniffi(default))]
+        attachments: Vec<AttachmentView>,
     },
     /// Tells the client this device's IANA time zone, such as
     /// `Europe/Berlin`, which each message it sends carries: at start, and
@@ -500,6 +510,15 @@ pub enum Intent {
         home: String,
         provider: ConnectionProvider,
         grants: Vec<Grant>,
+        /// The opening whose connect line started this flow, if any.
+        /// Connecting mail starts a first chat only while it still matches.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "uniffi", uniffi(default))]
+        opening: Option<DrawnOpening>,
+        /// The model picked for that chat alone, if any.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "uniffi", uniffi(default))]
+        first_chat_model: Option<String>,
     },
     /// Forgets the flow that `home`'s `connect` shows, which stops it.
     DismissConnection {

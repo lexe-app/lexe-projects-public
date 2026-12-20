@@ -109,7 +109,7 @@ impl AccountState {
             name,
             token,
         };
-        Ok(self.start_flow(home, to))
+        Ok(self.start_flow(home, to, None))
     }
 
     /// The `tool_allow` that allows the tool of `node`, a call of `home`'s
@@ -1260,7 +1260,9 @@ pub(crate) mod test {
         let mut log = started();
         let google = ConnectionProvider::Google;
         let grants = vec![Grant::Mail];
-        log.state.connect_home(home(), google, grants).unwrap();
+        log.state
+            .connect_home(home(), google, grants, None)
+            .unwrap();
         log.offers_connectors(None);
         let flow = log.state.home_connect_view(home()).flow.unwrap();
         assert_eq!(flow.state, ConnectState::Starting);

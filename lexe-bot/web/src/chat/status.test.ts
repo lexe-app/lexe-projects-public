@@ -35,6 +35,7 @@ const online: HomeView = {
   connections: [],
   connectors: [],
   connect: { can: null, flow: null, listed: null },
+  new_chat: { kind: "plain", suggestions: [] },
   files: {
     folder: null,
     file: null,

@@ -58,6 +58,7 @@ List<HomeView> laptopWith(
       connections: home.connections,
       connectors: home.connectors,
       connect: home.connect,
+      newChat: home.newChat,
       files: home.files,
       memory: home.memory,
       secrets: home.secrets,
