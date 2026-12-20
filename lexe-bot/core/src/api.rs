@@ -3812,6 +3812,10 @@ pub enum BotErrorKind {
     /// The account may have no trial of the free tier by the door it
     /// asked at; its `TrialStatus` names those it may.
     NoTrial = 133,
+    /// The account has no active plan, and lexe.cloud has room left only
+    /// for computers of accounts that have: wake it again in a few minutes,
+    /// or start a plan.
+    FreeHostsBusy = 134,
 }
 
 /// An empty body: `{}`.
@@ -3834,7 +3838,7 @@ impl ErrorResponse {
 }
 
 impl BotErrorKind {
-    const ALL: [Self; 44] = [
+    const ALL: [Self; 45] = [
         Self::UnknownReqwest,
         Self::Building,
         Self::Connect,
@@ -3879,6 +3883,7 @@ impl BotErrorKind {
         Self::NotEnabled,
         Self::AppleRenews,
         Self::NoTrial,
+        Self::FreeHostsBusy,
     ];
 
     pub const fn code(self) -> ErrorCode {
@@ -6901,6 +6906,7 @@ mod test {
         assert_eq!(BotErrorKind::from_code(131), None);
         assert_eq!(BotErrorKind::AppleRenews.code(), 132);
         assert_eq!(BotErrorKind::NoTrial.code(), 133);
+        assert_eq!(BotErrorKind::FreeHostsBusy.code(), 134);
         for kind in BotErrorKind::ALL {
             assert_eq!(BotErrorKind::from_code(kind.code()), Some(kind));
         }
