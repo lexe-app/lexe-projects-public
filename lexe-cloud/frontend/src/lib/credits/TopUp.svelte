@@ -31,7 +31,7 @@ const OPTIONS: Option[] = [
   { provider: "lexe", detail: "An invoice, from the Lexe app or any wallet" },
   { provider: "nwc", detail: "Your wallet pays, over Nostr Wallet Connect" },
 ];
-const FAKE: Option = { provider: "fake", detail: "Fake money: nothing is paid" };
+const FAKE: Option = { provider: "fake", detail: "Nothing is paid" };
 
 /** Fake money first, where there is any: dev and staging. */
 const options = $derived(

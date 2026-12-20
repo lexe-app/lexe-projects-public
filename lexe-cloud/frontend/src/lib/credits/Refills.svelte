@@ -5,7 +5,7 @@ import { bearer } from "../session.svelte";
 import * as credits from "./api";
 import ConnectWallet from "./ConnectWallet.svelte";
 import { parseUsd, usd } from "./money";
-import { lastRefillText, refilling, refillRule } from "./refills";
+import { lastRefillText, refilling, refillRule, sentence } from "./refills";
 
 /**
  * The credits card's refills: connecting a Lexe wallet, or the one
@@ -106,7 +106,7 @@ function connected() {
   {:else}
     {#if wallet.failure}
       <div class="notice" role="alert">
-        <p>Refills are off. {wallet.failure}</p>
+        <p>Refills are off. {sentence(wallet.failure)}</p>
         <p>Switch them back on once that's fixed, or connect your wallet again.</p>
       </div>
     {:else if wallet.refills_on}
@@ -124,7 +124,11 @@ function connected() {
         checked={wallet.refills_on}
         disabled={busy}
         onchange={(e) => {
+          // The box shows what the server says, which the reload brings.
+          // Left as clicked, it would stay on after the wallet refused at
+          // once, as the reload's `refills_on` would not have changed.
           const on = e.currentTarget.checked;
+          e.currentTarget.checked = wallet.refills_on;
           run((token) => credits.changeWallet(token, { refills_on: on }));
         }}
       />

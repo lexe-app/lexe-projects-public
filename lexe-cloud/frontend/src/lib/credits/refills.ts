@@ -54,8 +54,16 @@ export function lastRefillText(refill: Refill): string {
   }
 }
 
+/**
+ * `text` ended as a sentence, as a wallet's quoted words don't end one:
+ * `Your wallet says: "Wallet is empty"`.
+ */
+export function sentence(text: string): string {
+  return /[.!?]["”]?$/.test(text) ? text : `${text}.`;
+}
+
 /** Why a flow didn't connect. */
 export function flowText(flow: ConnectFlow): string {
   if (flow.state === "expired") return "This request expired.";
-  return flow.detail ?? "You declined in the Lexe app.";
+  return sentence(flow.detail ?? "You declined in the Lexe app.");
 }

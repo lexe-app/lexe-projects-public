@@ -2,7 +2,13 @@ import { describe, expect, it } from "vitest";
 import type { ConnectedWallet, LedgerEntry, TopupState } from "./api";
 import { label, when } from "./ledger";
 import { parseSignedUsd, parseUsd, priceList, sats, usd } from "./money";
-import { flowText, lastRefillText, refilling, refillRule } from "./refills";
+import {
+  flowText,
+  lastRefillText,
+  refilling,
+  refillRule,
+  sentence,
+} from "./refills";
 
 describe("money", () => {
   it("shows cents as dollars", () => {
@@ -126,7 +132,19 @@ describe("refills", () => {
       "You declined in the Lexe app.",
     );
     const says = 'Your wallet says: "No"';
-    expect(flowText({ state: "rejected", detail: says })).toBe(says);
+    expect(flowText({ state: "rejected", detail: says })).toBe(`${says}.`);
+  });
+
+  it("ends a wallet's words as a sentence", () => {
+    expect(sentence('Your wallet says: "Wallet is empty"')).toBe(
+      'Your wallet says: "Wallet is empty".',
+    );
+    expect(sentence('Your wallet says: "Try again."')).toBe(
+      'Your wallet says: "Try again."',
+    );
+    expect(sentence("Connect your wallet again.")).toBe(
+      "Connect your wallet again.",
+    );
   });
 
   it("labels a refill by its note", () => {
