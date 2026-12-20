@@ -2,6 +2,7 @@
 import { type Snippet, tick } from "svelte";
 import { dismissOnOutsidePointer } from "./dismiss";
 import Icon from "./Icon.svelte";
+import { shiftInside } from "./place";
 
 /**
  * A button that opens a menu of actions: a "⋯" icon, or the `trigger` snippet
@@ -10,7 +11,7 @@ import Icon from "./Icon.svelte";
  * destructive ones. A choice of one among several takes
  * `role="menuitemradio"` and `aria-checked` instead, and the menu opens on
  * the checked one. Choosing an item closes the menu. It opens downward, or
- * upward where only that fits.
+ * upward where only that fits, and moves sideways to stay inside the page.
  */
 let {
   label,
@@ -38,16 +39,32 @@ let root: HTMLElement;
 let button: HTMLButtonElement;
 let menu = $state<HTMLElement>();
 let up = $state(false);
+/** How far the menu moves sideways, in pixels, to stay inside the page. */
+let shift = $state(0);
 
 function items(): HTMLElement[] {
   return [...(menu?.querySelectorAll<HTMLElement>('[role^="menuitem"]') ?? [])];
 }
 
 async function show() {
+  shift = 0;
   open = true;
+  await tick();
+  keepInside();
   await place();
   const checked = menu?.querySelector<HTMLElement>('[aria-checked="true"]');
   (checked ?? items()[0])?.focus();
+}
+
+/**
+ * Moves the menu sideways where it would pass an edge of the page, to the
+ * 1rem margin that popups' widths leave (`calc(100vw - 2rem)`).
+ */
+function keepInside() {
+  if (!menu) return;
+  const page = document.documentElement;
+  const margin = parseFloat(getComputedStyle(page).fontSize);
+  shift = shiftInside(menu.getBoundingClientRect(), page.clientWidth, margin);
 }
 
 /**
@@ -137,6 +154,7 @@ $effect(() => {
     <div
       bind:this={menu}
       class={["menu items", align, up && "up"]}
+      style:translate={shift ? `${shift}px 0` : undefined}
       role="menu"
       tabindex="-1"
       aria-label={label}

@@ -141,10 +141,17 @@ let explaining = $state(false);
     color: var(--text-muted);
   }
 
-  /* As wide as its longest row, which never wraps, within the screen. */
+  /* As wide as its longest row, within the screen, where a long name wraps. */
   .picker :global(.items) {
     width: max-content;
     max-width: min(22rem, calc(100vw - 2rem));
+  }
+
+  /* Grows for a name on two lines. */
+  .picker :global(.items [role="menuitemradio"]) {
+    height: auto;
+    min-height: 2.25rem;
+    padding-block: var(--space-1);
   }
 
   /* Wraps within the rows' width, so the menu is no wider for it. */
@@ -167,8 +174,9 @@ let explaining = $state(false);
 
   .name {
     min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    line-height: 1.25;
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
 
   .cost {
@@ -178,5 +186,11 @@ let explaining = $state(false);
     color: var(--text-muted);
     font-size: var(--fs-xs);
     font-variant-numeric: tabular-nums;
+  }
+
+  @media (max-width: 639px) {
+    .picker :global(.items [role="menuitemradio"]) {
+      min-height: 2.75rem;
+    }
   }
 </style>
