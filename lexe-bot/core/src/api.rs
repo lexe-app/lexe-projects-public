@@ -1393,7 +1393,8 @@ pub struct CreditEntry {
     pub total_micro: i64,
     /// An adjustment's reason.
     pub note: Option<String>,
-    /// What a payment paid, in USD cents.
+    /// What a payment paid, in USD cents; `None` for Apple's, which Apple
+    /// charged in its store's currency.
     pub paid_cents: Option<i64>,
     /// The months a payment for the plan bought.
     pub period: Option<Period>,
@@ -2591,15 +2592,21 @@ pub struct PaymentRow {
     pub state: PaymentState,
     /// The months of the plan it buys.
     pub periods: u32,
-    /// What it costs, or once paid what was charged, in USD cents.
+    /// What it costs, or once paid what was charged, in USD cents; for
+    /// Apple's, what it buys ([`Self::apple_price`]).
     pub cents: i64,
     /// The tax charged on top, in USD cents.
     pub tax_cents: i64,
     /// A Lightning payment's cost in sats.
     pub sats: Option<u64>,
+    /// What Apple charged for an Apple payment, if Apple said.
+    // compat: Servers before Apple send none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub apple_price: Option<ApplePrice>,
     /// Its method's id for it: a Checkout Session's `cs_...` or an
-    /// invoice's `in_...` at Stripe, or our node's index of a Lightning
-    /// payment, which ends in its payment hash. `None` for a comp.
+    /// invoice's `in_...` at Stripe, our node's index of a Lightning
+    /// payment, which ends in its payment hash, or Apple's transaction id.
+    /// `None` for a comp.
     pub provider_ref: Option<String>,
     pub created_at: u64,
     pub paid_at: Option<u64>,
@@ -2618,6 +2625,15 @@ pub struct PaymentRow {
 }
 
 impl PaymentRow {
+    /// What it took in, tax included, in USD cents: none for Apple's, which
+    /// Apple charged in its store's currency and pays out later.
+    pub fn gross_cents(&self) -> i64 {
+        match self.method {
+            PayMethod::Apple => 0,
+            _ => self.cents + self.tax_cents,
+        }
+    }
+
     /// Whether it was paid for something and granted nothing, unrefunded.
     pub fn granted_nothing(&self) -> bool {
         self.state == PaymentState::Paid
@@ -2625,6 +2641,15 @@ impl PaymentRow {
             && self.cents != 0
             && self.refund.is_none()
     }
+}
+
+/// What Apple charged its user, in the currency of its store.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ApplePrice {
+    /// In thousandths of `currency`.
+    pub milli: i64,
+    /// As `EUR`.
+    pub currency: String,
 }
 
 /// What a paid payment granted.
@@ -2659,12 +2684,14 @@ impl ReversalKind {
         self == Self::Dispute && status.starts_with("warning_")
     }
 
-    /// Whether one of this kind with Stripe's `status` left the money where
-    /// it was, or gave it back: a refund that failed or was canceled, a
-    /// dispute won, or one prevented from becoming a chargeback.
+    /// Whether one of this kind with `status` left the money where it was,
+    /// or gave it back: a refund that failed or was canceled at Stripe, or
+    /// that Apple reversed; a dispute won, or one prevented from becoming a
+    /// chargeback.
     pub fn is_undone(self, status: &str) -> bool {
         match self {
-            Self::Refund => matches!(status, "failed" | "canceled"),
+            Self::Refund =>
+                matches!(status, "failed" | "canceled" | "reversed"),
             Self::Dispute => matches!(status, "won" | "prevented"),
             Self::Unknown => false,
         }
@@ -2688,13 +2715,17 @@ pub struct ReversalsResponse {
 }
 
 /// A refund or dispute of a card charge at Stripe, as Stripe last had it,
-/// as an admin sees it.
+/// or a refund by Apple, as an admin sees it.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ReversalRow {
     pub id: i64,
     pub kind: ReversalKind,
-    /// Stripe's id for it, `re_...` or `du_...`.
-    pub stripe_id: String,
+    /// Stripe's id for it, `re_...` or `du_...`; `None` for Apple's.
+    pub stripe_id: Option<String>,
+    /// Apple's refund's: the id of the transaction it refunded.
+    // compat: Servers before Apple send none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub apple_transaction_id: Option<String>,
     /// The charge it reverses, `ch_...` or `py_...`.
     pub charge: Option<String>,
     /// The payment its charge paid, and its account: `None` for a charge
@@ -2706,7 +2737,8 @@ pub struct ReversalRow {
     pub currency: String,
     /// Stripe's: as `succeeded` or `failed` for a refund, `needs_response`,
     /// `won` or `lost` for a chargeback, `warning_...` for an inquiry, and
-    /// `prevented` for a dispute that never became a chargeback.
+    /// `prevented` for a dispute that never became a chargeback. Apple's
+    /// refund's: `succeeded`, or `reversed` once Apple reverses it.
     pub status: String,
     pub reason: Option<String>,
     /// When Stripe made it, and when its row last changed.
@@ -2720,6 +2752,15 @@ pub struct ReversalRow {
 }
 
 impl ReversalRow {
+    /// Stripe's id for it, or for Apple's, the transaction it refunded.
+    pub fn reference(&self) -> &str {
+        let id = self
+            .stripe_id
+            .as_ref()
+            .or(self.apple_transaction_id.as_ref());
+        id.map_or("", String::as_str)
+    }
+
     /// Whether it took money back, or will: a refund or chargeback that
     /// wasn't undone, but not an inquiry.
     pub fn took_back(&self) -> bool {
@@ -3167,7 +3208,8 @@ pub struct Takings {
     pub method: PayMethod,
     pub purpose: PaymentPurpose,
     pub count: u64,
-    /// What they charged, tax included, and the tax, in USD cents.
+    /// What they charged, tax included, and the tax, in USD cents; none for
+    /// Apple's, which Apple charged and pays out by its own reports.
     pub gross_cents: i64,
     pub tax_cents: i64,
     /// What Lightning payments charged in sats; 0 for others.
@@ -6820,6 +6862,7 @@ mod test {
                 cents: 2_500,
                 tax_cents: 0,
                 sats: None,
+                apple_price: None,
                 provider_ref: Some("cs_1".to_owned()),
                 created_at: NOW - 86_400,
                 paid_at: Some(NOW - 86_340),
@@ -6834,7 +6877,8 @@ mod test {
             reversals: vec![ReversalRow {
                 id: 3,
                 kind: ReversalKind::Dispute,
-                stripe_id: "du_1".to_owned(),
+                stripe_id: Some("du_1".to_owned()),
+                apple_transaction_id: None,
                 charge: Some("ch_1".to_owned()),
                 payment_id: Some(1),
                 account: Some(account()),
