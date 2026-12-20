@@ -7,7 +7,9 @@ set -euo pipefail
 OWNER="tinfoilsh"
 REPO="tinfoil-proxy"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-SOURCE_FILE="$SCRIPT_DIR/source.json"
+# The search proxy's package, which follows upstream's releases; the other
+# stays at 0.2.3 (`default.nix`).
+SOURCE_FILE="$SCRIPT_DIR/search.json"
 
 # Latest release tag, e.g. "v0.2.3".
 tag="$(curl -fsSL \
@@ -40,8 +42,13 @@ write_source() {
 }
 write_source "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
 echo "Computing vendorHash..." >&2
-build_log="$(nix build "path:$SCRIPT_DIR/../../..#tinfoil-proxy" --no-link 2>&1 \
-  || true)"
+# Built for this machine from the flake's nixpkgs, as the vendor hash is
+# the same on every system and the flake packages Linux's alone.
+flake="$(cd "$SCRIPT_DIR/../../.." && pwd)"
+pkgs="(builtins.getFlake \"path:$flake\").inputs.nixpkgs.legacyPackages"
+build_log="$(nix build --impure --no-link --expr \
+  "$pkgs.\${builtins.currentSystem}.callPackage $SCRIPT_DIR/search.nix { }" \
+  2>&1 || true)"
 vendor="$(printf '%s\n' "$build_log" | awk '/got:/ { print $2; exit }')"
 [ -n "$vendor" ] || { echo "Could not determine vendorHash" >&2; exit 1; }
 write_source "$vendor"

@@ -10,4 +10,5 @@
   lexe-cloud-tenant = pkgs.callPackage ./lexe-cloud-tenant { };
   maple-proxy = pkgs.callPackage ./maple-proxy { };
   tinfoil-proxy = pkgs.callPackage ./tinfoil-proxy { };
+  tinfoil-proxy-search = pkgs.callPackage ./tinfoil-proxy/search.nix { };
 }
