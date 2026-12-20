@@ -197,6 +197,7 @@ impl TurnPlan {
         path.reverse();
 
         Turn {
+            chat,
             path,
             prompt: agent_memory::prompt(
                 model,

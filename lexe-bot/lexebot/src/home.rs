@@ -292,6 +292,7 @@ impl Home {
         let prompt = model.prompt(&self.id()).unwrap_or(&self.prompt);
         let rules = Rules::of(self);
         Turn {
+            chat: *chat,
             path,
             prompt: agent_memory::prompt(
                 model,

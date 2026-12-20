@@ -1057,6 +1057,7 @@ mod test {
 
     fn turn(path: Vec<Node>) -> Turn {
         Turn {
+            chat: ChatId::from_array([2; 16]),
             path,
             prompt: Prompt {
                 system: "You are helpful.".to_owned(),

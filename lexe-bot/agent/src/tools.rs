@@ -12,7 +12,7 @@ use std::{
 use async_trait::async_trait;
 use jiff::{Timestamp, tz::TimeZone};
 use lexe_bot_core::{
-    ids::NodeId,
+    ids::{ChatId, NodeId},
     log::{BlobRef, Gate, GateReason, Mode, RecordRef},
     session::DeltaField,
 };
@@ -147,6 +147,7 @@ pub struct ToolContext<'a> {
     out: &'a mut dyn TurnSink,
     item: NodeId,
     chat: Option<NodeId>,
+    chat_id: Option<ChatId>,
     unattended: bool,
     time_zone: Option<String>,
     /// The time zone the call set, for the turn's later calls.
@@ -204,6 +205,7 @@ impl<'a> ToolContext<'a> {
             out,
             item,
             chat: None,
+            chat_id: None,
             unattended: false,
             time_zone: None,
             set_time_zone: None,
@@ -233,6 +235,19 @@ impl<'a> ToolContext<'a> {
     /// share: `None` outside a chat.
     pub fn chat(&self) -> Option<NodeId> {
         self.chat
+    }
+
+    /// The context of a call in a turn of chat `chat_id`.
+    pub fn with_chat_id(self, chat_id: ChatId) -> Self {
+        Self {
+            chat_id: Some(chat_id),
+            ..self
+        }
+    }
+
+    /// The chat the call's turn runs in: `None` outside a chat.
+    pub fn chat_id(&self) -> Option<ChatId> {
+        self.chat_id
     }
 
     /// The context of a call in a turn nobody attends, if `unattended`.

@@ -524,6 +524,7 @@ async fn turn(
     approval: Option<Approval>,
 ) -> (TurnEnd, RecordingSink) {
     let turn = Turn {
+        chat: ChatId::from_array([2; 16]),
         path,
         prompt: harness.prompt(&[]),
         model: ModelId::from("glm-5-3"),

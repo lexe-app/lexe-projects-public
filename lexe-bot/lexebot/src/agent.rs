@@ -1106,6 +1106,7 @@ mod test {
                 harness: None,
             };
             let turn = Turn {
+                chat: ChatId::from_array([2; 16]),
                 path: vec![asked],
                 prompt: harness.prompt(&[]),
                 model: ModelId::from("glm-5-3"),

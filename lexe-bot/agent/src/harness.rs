@@ -17,7 +17,7 @@ use async_trait::async_trait;
 use futures_channel::mpsc;
 use futures_core::Stream;
 use lexe_bot_core::{
-    ids::{ModelId, NodeId, WriterId},
+    ids::{ChatId, ModelId, NodeId, WriterId},
     log::{BlobRef, Mode, Node, Payload, Prompt, RecordRef},
     session::DeltaField,
 };
@@ -91,6 +91,8 @@ pub trait Harness: Send + Sync {
 /// What a turn runs from.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Turn {
+    /// The chat the turn runs in, which a fork's path can't tell.
+    pub chat: ChatId,
     /// The chat's nodes from a root to its head, which the turn continues
     /// from. Each node carries the harness's own entry, for exact replay.
     pub path: Vec<Node>,

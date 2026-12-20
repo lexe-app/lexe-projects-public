@@ -50,7 +50,7 @@ use std::{collections::BTreeMap, sync::Arc};
 use async_trait::async_trait;
 use futures_util::FutureExt;
 use lexe_bot_core::{
-    ids::{ModelId, NodeId},
+    ids::{ChatId, ModelId, NodeId},
     log::{BlobRef, Gate, GateReason, Mode, Node, Part, Payload, Prompt},
     session::DeltaField,
     text,
@@ -439,6 +439,7 @@ impl Harness for AgentHarness {
             prompt: prompt.unwrap_or(turn.prompt),
             sections: self.sections(turn.sections),
             chat: helpers::chat(&turn.path),
+            chat_id: turn.chat,
             items,
             time_zone_set: None,
             call_items: Vec::new(),
@@ -495,6 +496,8 @@ struct Run<'a> {
     pin_prompt: bool,
     /// The chat, by its path's root ([`helpers::chat`]).
     chat: Option<NodeId>,
+    /// [`Turn::chat`].
+    chat_id: ChatId,
     /// The path so far, with what the turn has stored.
     items: Vec<Item>,
     /// The user's time zone as a call last set it, and how many items the
@@ -825,6 +828,7 @@ impl Run<'_> {
         let (outcome, parts) = {
             let mut cx = ToolContext::new(self.computer, &mut *self.out, item)
                 .with_chat(self.chat)
+                .with_chat_id(self.chat_id)
                 .with_unattended(self.unattended)
                 .with_time_zone(time_zone)
                 .with_message(history::message(&self.items));
