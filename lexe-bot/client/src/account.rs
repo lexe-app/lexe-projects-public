@@ -3836,7 +3836,8 @@ impl Paying {
                         PaymentPurpose::Card,
                     api::PaymentPurpose::Plan => PaymentPurpose::Plan,
                     api::PaymentPurpose::TopUp => PaymentPurpose::TopUp,
-                    api::PaymentPurpose::Unknown => asked.0,
+                    api::PaymentPurpose::Trial
+                    | api::PaymentPurpose::Unknown => asked.0,
                 };
                 (purpose, payment.method, Some(payment.cents))
             }

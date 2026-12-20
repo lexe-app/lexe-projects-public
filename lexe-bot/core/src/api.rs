@@ -1182,6 +1182,8 @@ pub enum PaymentPurpose {
     Plan,
     /// Credit.
     TopUp,
+    /// A trial of the free tier, bought for $1.
+    Trial,
     /// A purpose this version doesn't know.
     #[serde(other)]
     Unknown,
