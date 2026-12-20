@@ -42,6 +42,7 @@ fn fields_emptied(body: &Value) -> Vec<(Option<&'static str>, &'static str)> {
             match kind("request") {
                 "new_chat" | "send" | "edit" => &["text", "attachments", "tz"],
                 "rename" => &["title"],
+                "set_bot" => &["name"],
                 "approve" => &["sig"],
                 _ => &[],
             },
@@ -331,6 +332,47 @@ fn a_husk_of_a_try_reads_as_its_request() {
     assert_eq!(read.dropped().count, 0);
 }
 
+/// A `set_bot` is erased with its deleted chat, as any request: its husk,
+/// of this release's list, empties its name and keeps its ghost, and a
+/// reader of the log erased reads it as the reader who read along.
+#[test]
+fn a_set_bot_husk_keeps_its_ghost() {
+    let mut log = Log::new();
+    let c = chat(1);
+    let ghost = Some(Ghost::new(GhostColor::Sky, GhostShape::Tall));
+    let opened = log.request(new_chat(c));
+    let set_bot = Request::SetBot {
+        name: Some("Shopper".to_owned()),
+        ghost: ghost.clone(),
+    };
+    let (seq, asked, result) =
+        log.write(device(), request_to(home(), Some(c), set_bot));
+    result.unwrap();
+    log.ok(home(), chat_body(c, "Shopper", None));
+    log.ok(home(), bot_body(c, ghost.clone()));
+    log.ok(home(), ack(asked));
+    log.ok(home(), ack(opened));
+    log.ok(device(), Body::Delete { chat: c });
+    let owed = log.model.owed();
+    assert!(owed.seqs().contains(&seq));
+
+    let (mut records, _) = husked(&log, &owed);
+    let husk = records[seq as usize - 1].as_ref().unwrap();
+    let Body::Purged { v, was, .. } = &husk.record.body else {
+        panic!("Not a husk");
+    };
+    assert_eq!(*v, HUSK_VERSION);
+    let Body::Request { request, .. } = &**was else {
+        panic!("Not a request");
+    };
+    assert_eq!(*request, Request::SetBot { name: None, ghost });
+    log.ok(device(), owed.purge());
+    records.push(log.records.last().unwrap().clone());
+    let read = read(&records);
+    assert_eq!(format!("{read:?}"), format!("{:?}", log.model));
+    assert_eq!(read.dropped().count, 0);
+}
+
 /// A husk that doesn't hold, by H1 to H4, is dropped as a record with a
 /// bad signature is: it counts for nobody, and its entry hashes as its
 /// bytes do. One that holds hashes as what it replaced.
@@ -477,6 +519,10 @@ fn a_husk_of_a_known_list_is_wholly_known() {
     };
     let said = Body::Node(node(id(9), c, None, assistant_payload()));
     let called = Body::Node(node(id(9), c, None, tool_call_payload(None)));
+    let set_bot = Request::SetBot {
+        name: Some("Shopper".to_owned()),
+        ghost: Some(Ghost::new(GhostColor::Sky, GhostShape::Tall)),
+    };
     let unknown = |kind: &str| json!({ "kind": kind });
     let cases = [
         (
@@ -538,6 +584,13 @@ fn a_husk_of_a_known_list_is_wholly_known() {
             "/body/was/payload",
             "preview",
             json!("Pays"),
+        ),
+        (
+            "a ghost's color",
+            request_to(home(), Some(c), set_bot),
+            "/body/was/request/ghost",
+            "color",
+            json!("unknown_teal"),
         ),
     ];
     let sign = |json: &Value| {

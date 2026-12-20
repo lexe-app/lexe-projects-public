@@ -96,7 +96,9 @@ impl Ghost {
             )
         };
         let offered = GhostColor::OFFERED.iter().flat_map(|color| {
-            GhostShape::OFFERED.iter().map(move |shape| (*color, *shape))
+            GhostShape::OFFERED
+                .iter()
+                .map(move |shape| (*color, *shape))
         });
         let top = offered.clone().map(rank).max().expect("Ghosts are offered");
         offered.filter(|pair| rank(*pair) == top).collect()
@@ -163,7 +165,9 @@ mod test {
 
         // Every pair taken: any pair.
         let every = GhostColor::OFFERED.iter().flat_map(|color| {
-            GhostShape::OFFERED.iter().map(|shape| ghost(*color, *shape))
+            GhostShape::OFFERED
+                .iter()
+                .map(|shape| ghost(*color, *shape))
         });
         let every = every.collect::<Vec<_>>();
         assert_eq!(Ghost::suggest(&every), ghost(Lime, Round));
@@ -178,7 +182,7 @@ mod test {
     /// that changes the color alone.
     #[test]
     fn an_unknown_ghost_writes_back_as_read() {
-        let later = json!({ "color": "unknown_teal", "shape": "unknown_star" });
+        let later = json!({ "color": "unknown_teal", "shape": "unknown_moon" });
         let mut ghost = serde_json::from_value::<Ghost>(later.clone()).unwrap();
         assert_eq!(*ghost.color, GhostColor::Unknown);
         assert_eq!(*ghost.shape, GhostShape::Unknown);
@@ -188,7 +192,7 @@ mod test {
         ghost.color = Pink.into();
         assert!(ghost.holds_unknown());
         let json = serde_json::to_value(&ghost).unwrap();
-        assert_eq!(json, json!({ "color": "pink", "shape": "unknown_star" }));
+        assert_eq!(json, json!({ "color": "pink", "shape": "unknown_moon" }));
         assert!(!Ghost::new(Pink, Tall).holds_unknown());
     }
 }

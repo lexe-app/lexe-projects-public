@@ -3925,7 +3925,7 @@ impl Ctx {
                 self.run_routine(home, re, routine),
             Request::Disconnect { connection } =>
                 self.disconnect(home, Some(re), connection),
-            Request::Unknown => (),
+            Request::SetBot { .. } | Request::Unknown => (),
         }
     }
 

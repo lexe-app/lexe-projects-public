@@ -2790,7 +2790,7 @@ fn bots() -> Log {
         bot(b, ghost(GhostColor::Lime, GhostShape::Round)),
         |json| {
             json["body"]["ghost"] =
-                json!({ "color": "unknown_teal", "shape": "unknown_star" });
+                json!({ "color": "unknown_teal", "shape": "unknown_moon" });
         },
         Expect::Applied,
         "A bot of a color and a shape no release knows, which readers keep \
@@ -2835,6 +2835,43 @@ fn bots() -> Log {
         bot(chat_id(0xbf), ghost(GhostColor::Ink, GhostShape::Wide)),
         Rejection::UnknownChat,
         "and one of a chat not created.",
+    );
+
+    let set_bot = |name: &str, ghost| Request::SetBot {
+        name: Some(name.to_owned()),
+        ghost,
+    };
+    let blue = || ghost(GhostColor::Blue, GhostShape::Points);
+    let asked = log.write(
+        d1(),
+        request(cloud_home(), Some(c), set_bot("Travel", blue())),
+        "A device asks the home to make the chat that is a chat again a bot \
+         and rename it: a set_bot, a kind added after v1, routed by its \
+         record's chat.",
+    );
+    let body = chat(c, cloud_home(), "Travel", None, None);
+    log.write(cloud_home(), body, "The home renames the chat,");
+    log.write(cloud_home(), bot(c, blue()), "makes it a bot,");
+    log.write(
+        cloud_home(),
+        ack(asked, Outcome::Done),
+        "and acks the request, which only an ack answers.",
+    );
+    let e = chat_id(0xb5);
+    log.write(
+        d1(),
+        request(cloud_home(), None, new_chat(e, "Garden")),
+        "A new chat on the cloud home,",
+    );
+    log.edited(
+        d1(),
+        request(cloud_home(), Some(e), set_bot("Garden", blue())),
+        |json| {
+            json["body"]["request"]["ghost"]["shape"] = json!("unknown_moon")
+        },
+        Expect::Applied,
+        "and a set_bot naming it before its home creates it, of a shape no \
+         release knows: pending, as the new chat is.",
     );
     log
 }

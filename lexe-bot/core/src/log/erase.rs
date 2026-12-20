@@ -14,7 +14,7 @@
 //! - H2. It names the sequence number it stands at.
 //! - H3. It stands for a `chat`, `node`, `request`, `ack` or `memory`.
 //! - H4. Emptying what it stands for changes nothing. This release checks a
-//!   husk of any list against the one it writes, list 3 ([`HUSK_VERSION`]). A
+//!   husk of any list against the one it writes, list 4 ([`HUSK_VERSION`]). A
 //!   husk of that list or an earlier one must also hold nothing it doesn't
 //!   know, as a record it erases must; one of a later list may, as a later
 //!   release's.
@@ -48,6 +48,7 @@ use serde_json::Value;
 
 use crate::{
     api::PurgeRequest,
+    ghost::Ghost,
     ids::BlobHash,
     log::{
         BlobRef, Body, Node, Outcome, Part, Payload, Record, Request,
@@ -56,10 +57,12 @@ use crate::{
 };
 
 /// The list of content fields that [`Body::blanked`] empties, which a husk
-/// names as its `v`: list 3. List 2 empties what list 1 does and a tool
+/// names as its `v`: list 4. List 2 empties what list 1 does and a tool
 /// call's `preview`, and list 3 the same: it began with a request's `trial`,
-/// which a husk keeps, as the reducer reads it.
-pub const HUSK_VERSION: u8 = 3;
+/// which a husk keeps, as the reducer reads it. List 4 began with the
+/// `set_bot` request, and empties its `name` too, but not its ghost, which
+/// holds no words.
+pub const HUSK_VERSION: u8 = 4;
 
 /// What a device owes to erase ([`Model::owed`]): records, by sequence
 /// number, and the files that only they refer to.
@@ -281,6 +284,8 @@ impl Body {
                 | Request::Send { attachments, .. }
                 | Request::Edit { attachments, .. } =>
                     attachments.iter().any(unread),
+                Request::SetBot { ghost, .. } =>
+                    ghost.as_ref().is_some_and(Ghost::holds_unknown),
                 Request::Unknown => true,
                 _ => false,
             },
@@ -358,6 +363,7 @@ impl Request {
                 ..
             } => empty(text) | empty(attachments) | empty(tz),
             Self::Rename { title } => empty(title),
+            Self::SetBot { name, .. } => empty(name),
             Self::Approve { sig, .. } => empty(sig),
             Self::SetHead { .. }
             | Self::Regenerate { .. }
@@ -456,6 +462,7 @@ mod test {
 
     use super::*;
     use crate::{
+        ghost::{GhostColor, GhostShape},
         ids::{ChatId, HomeId, ModelId, NodeId, RoutineId, WriterId},
         log::{Gate, GateReason, Memory, RecordRef, Usage},
     };
@@ -717,6 +724,16 @@ mod test {
                 }),
             ),
             (
+                request(Request::SetBot {
+                    name: Some("Shopper".to_owned()),
+                    ghost: Some(Ghost::new(GhostColor::Sky, GhostShape::Tall)),
+                }),
+                request(Request::SetBot {
+                    name: None,
+                    ghost: Some(Ghost::new(GhostColor::Sky, GhostShape::Tall)),
+                }),
+            ),
+            (
                 request(Request::Approve {
                     call,
                     allow: false,
@@ -811,13 +828,13 @@ mod test {
                 },
             })
         };
-        // A husk of list 3, as this release writes.
+        // A husk of list 4, as this release writes.
         let record = memory("Likes tea");
         let mut emptied = memory("");
         let was = emptied["body"].take();
         emptied["body"] = json!({
             "kind": "purged",
-            "v": 3,
+            "v": 4,
             "seq": 7,
             "hash": "ab".repeat(32),
             "was": was,
@@ -1060,8 +1077,8 @@ mod test {
     }
 
     /// A husk of a try's request keeps the routine the try names, which
-    /// the reducer reads and isn't content: the husk, of list 3, holds, and
-    /// takes the request's place.
+    /// the reducer reads and isn't content: the husk, of this release's list,
+    /// holds, and takes the request's place.
     #[test]
     fn a_husk_of_a_try_keeps_its_routine() {
         let account = ed25519::KeyPair::from_seed(&[1; 32]);
@@ -1093,7 +1110,7 @@ mod test {
         let Body::Purged { v, was, .. } = &good.body else {
             panic!("Not a husk");
         };
-        assert_eq!((*v, &**was), (3, &tried("")));
+        assert_eq!((*v, &**was), (HUSK_VERSION, &tried("")));
         let good = sign(good);
         assert_eq!(good.husk_hash(&pk, 7), Some(held_hash));
         assert!(replaces(&pk, 7, &good, &held, held_hash));

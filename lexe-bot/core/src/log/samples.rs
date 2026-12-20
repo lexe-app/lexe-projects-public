@@ -794,7 +794,7 @@ mod test {
             "purged",
             "purge",
         ];
-        pub(super) const REQUESTS: [&str; 12] = [
+        pub(super) const REQUESTS: [&str; 13] = [
             "new_chat",
             "send",
             "set_head",
@@ -807,6 +807,7 @@ mod test {
             "routine",
             "run_routine",
             "disconnect",
+            "set_bot",
         ];
         pub(super) const PAYLOADS: [&str; 7] = [
             "user",
@@ -857,6 +858,7 @@ mod test {
                 Request::Routine(_) => "routine",
                 Request::RunRoutine { .. } => "run_routine",
                 Request::Disconnect { .. } => "disconnect",
+                Request::SetBot { .. } => "set_bot",
                 Request::Unknown => "unknown",
             }
         }

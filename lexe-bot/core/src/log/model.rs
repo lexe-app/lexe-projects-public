@@ -4136,6 +4136,68 @@ mod test {
         assert_eq!(bots, [c]);
     }
 
+    /// A `set_bot` is routed by its record's chat, as a kind added after v1
+    /// is, which may be one that a pending `new_chat` asks for, or none.
+    #[test]
+    fn set_bot_may_name_a_requested_chat() {
+        let mut log = Log::new();
+        log.ok(device(), home_body(other_home(), false));
+        let (c, d, gone) = (chat(1), chat(2), chat(3));
+        let set_bot = || Request::SetBot {
+            name: Some("Shopper".to_owned()),
+            ghost: Some(Ghost::new(GhostColor::Sky, GhostShape::Tall)),
+        };
+        let opened = log.request(new_chat(c));
+        let asked = log.request(request_to(home(), Some(c), set_bot()));
+        let about_none = log.request(request_to(home(), None, set_bot()));
+        let chats = log
+            .model
+            .pending(&home())
+            .map(|pending| pending.chat)
+            .collect::<Vec<_>>();
+        assert_eq!(chats, [Some(c), Some(c), None]);
+        assert_eq!(pending(&log.model, home()), [opened, asked, about_none]);
+
+        log.request(new_chat_on(other_home(), d));
+        log.request(new_chat(gone));
+        log.ok(device(), Body::Delete { chat: gone });
+        let cases = [
+            (d, Rejection::OtherHome),
+            (gone, Rejection::ChatDeleted),
+            (chat(9), Rejection::UnknownChat),
+        ];
+        for (chat, why) in cases {
+            let body = request_to(home(), Some(chat), set_bot());
+            assert_eq!(log.rejects(device(), body), why);
+        }
+    }
+
+    /// Only an `ack` answers a `set_bot`: the `chat` and `bot` records its
+    /// home writes before it answer nothing.
+    #[test]
+    fn set_bot_is_answered_by_an_ack_only() {
+        let mut log = Log::new();
+        let c = chat(1);
+        let ghost = Some(Ghost::new(GhostColor::Sky, GhostShape::Tall));
+        let opened = log.request(new_chat(c));
+        let set_bot = Request::SetBot {
+            name: Some("Shopper".to_owned()),
+            ghost: ghost.clone(),
+        };
+        let asked = log.request(request_to(home(), Some(c), set_bot));
+
+        log.ok(home(), chat_body(c, "Shopper", Some(asked)));
+        log.ok(home(), bot_body(c, ghost));
+        assert_eq!(pending(&log.model, home()), [opened, asked]);
+        let strays = log.model.stray_answers();
+        assert_eq!(
+            strays.last().map(|(_, s)| *s),
+            Some(StrayAnswer::WrongKind)
+        );
+        log.ok(home(), ack(asked));
+        assert_eq!(pending(&log.model, home()), [opened]);
+    }
+
     /// A deleted chat's bot is no bot, and no `bot` record changes it, but
     /// the model remembers it was one. A chat made a chat again before its
     /// delete was none.
@@ -4198,7 +4260,7 @@ mod test {
             chats.clone(),
             homes.clone(),
             nodes.clone(),
-            0u8..6,
+            0u8..7,
             any::<bool>(),
         )
             .prop_map(|(chat, home, node, kind, about)| {
@@ -4223,6 +4285,10 @@ mod test {
                     },
                     4 => Request::Disconnect {
                         connection: ConnectionId::from_array([1; 16]),
+                    },
+                    5 => Request::SetBot {
+                        name: None,
+                        ghost: None,
                     },
                     _ => Request::Unknown,
                 };

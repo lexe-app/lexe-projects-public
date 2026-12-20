@@ -691,6 +691,14 @@ pub enum Request {
     RunRoutine {
         routine: RoutineId,
     },
+    /// Makes the chat a bot drawn as `ghost`, or with `None` a chat again.
+    /// A bot's name is its chat's title, so `name` renames the chat. The
+    /// home answers with an `ack` only, after the `chat` and `bot` records
+    /// it writes. A kind added after v1, which names its chat.
+    SetBot {
+        name: Option<String>,
+        ghost: Option<Ghost>,
+    },
     /// Disconnects `connection`: its home revokes and forgets its token.
     Disconnect {
         connection: ConnectionId,
@@ -1012,7 +1020,8 @@ impl Request {
             | Self::Fork { .. }
             | Self::Routine(_)
             | Self::Disconnect { .. } => Some(false),
-            Self::RunRoutine { .. } | Self::Unknown => None,
+            Self::RunRoutine { .. } | Self::SetBot { .. } | Self::Unknown =>
+                None,
         }
     }
 
@@ -2771,6 +2780,24 @@ mod test {
                 },
                 json!({ "kind": "disconnect", "connection": "0d".repeat(16) }),
             ),
+            (
+                Request::SetBot {
+                    name: Some("Shopper".to_owned()),
+                    ghost: Some(Ghost::new(GhostColor::Sky, GhostShape::Tall)),
+                },
+                json!({
+                    "kind": "set_bot",
+                    "name": "Shopper",
+                    "ghost": { "color": "sky", "shape": "tall" },
+                }),
+            ),
+            (
+                Request::SetBot {
+                    name: None,
+                    ghost: None,
+                },
+                json!({ "kind": "set_bot", "name": null, "ghost": null }),
+            ),
         ];
         for (request, json) in cases {
             assert_round_trips(&request, json);
@@ -2808,6 +2835,11 @@ mod test {
             routine: RoutineId::from_array([8; 16]),
         };
         assert_eq!(chat_of(&run), (None, None));
+        let set_bot = Request::SetBot {
+            name: None,
+            ghost: None,
+        };
+        assert_eq!(chat_of(&set_bot), (None, None));
         assert_eq!(chat_of(&Request::Unknown), (None, None));
     }
 

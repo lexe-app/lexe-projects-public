@@ -2198,6 +2198,7 @@ impl Account {
             | Request::Fork { .. }
             | Request::Rename { .. }
             | Request::SetModel { .. }
+            | Request::SetBot { .. }
             | Request::Approve { .. }
             | Request::RunRoutine { .. } =>
                 Some(Effect::Ready { home, make: true }),

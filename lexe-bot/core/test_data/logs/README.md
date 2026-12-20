@@ -86,7 +86,9 @@ The keys are test keys, for these logs alone.
   a bot one since the record that made it one, a ghost of a color and a
   shape no release knows kept as written, and a bot made a chat again. A
   deleted chat's bot, remembered; and bot records from another writer, or
-  of a chat not created or deleted, rejected.
+  of a chat not created or deleted, rejected. A device's `set_bot`,
+  routed by its record's chat, one a pending `new_chat` asks for too, and
+  answered by an ack after the home's `chat` and `bot` records.
 
 ## Adding samples
 

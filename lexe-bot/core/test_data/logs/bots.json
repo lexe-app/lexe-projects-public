@@ -1,6 +1,6 @@
 {
   "epoch": 0,
-  "seq": 25,
+  "seq": 31,
   "homes": [
     {
       "home": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
@@ -40,7 +40,7 @@
     {
       "chat": "b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3",
       "home": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
-      "title": "Trips",
+      "title": "Travel",
       "model": null,
       "head": null,
       "nodes": []
@@ -59,21 +59,69 @@
       "chat": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
       "ghost": {
         "color": "unknown_teal",
-        "shape": "unknown_star"
+        "shape": "unknown_moon"
       },
       "since": 1800001020000
+    },
+    {
+      "chat": "b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3",
+      "ghost": {
+        "color": "blue",
+        "shape": "points"
+      },
+      "since": 1800001680000
     }
   ],
   "deleted_bots": [
     "b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4"
   ],
-  "pending": [],
+  "pending": [
+    {
+      "seq": 30,
+      "re": {
+        "writer": "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
+        "n": 9
+      },
+      "home": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "chat": "b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5",
+      "request": {
+        "kind": "new_chat",
+        "chat": "b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5",
+        "text": "Garden",
+        "attachments": [],
+        "model": null
+      },
+      "run": null,
+      "auto": false,
+      "user_node": null
+    },
+    {
+      "seq": 31,
+      "re": {
+        "writer": "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
+        "n": 10
+      },
+      "home": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "chat": "b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5",
+      "request": {
+        "kind": "set_bot",
+        "name": "Garden",
+        "ghost": {
+          "color": "blue",
+          "shape": "unknown_moon"
+        }
+      },
+      "run": null,
+      "auto": false,
+      "user_node": null
+    }
+  ],
   "routines": [],
   "connections": [],
   "writers": [
     {
       "writer": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
-      "next_n": 16
+      "next_n": 19
     },
     {
       "writer": "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2",
@@ -81,7 +129,7 @@
     },
     {
       "writer": "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
-      "next_n": 8
+      "next_n": 11
     }
   ],
   "skips": [],
