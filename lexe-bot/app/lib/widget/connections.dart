@@ -344,7 +344,8 @@ class _StepState extends State<_Step> {
       children: [
         _Box(
           rows: [
-            Text(grantsPrompt(step), style: _lineStyle(p)),
+            if (grantsPrompt(step) case final prompt?)
+              Text(prompt, style: _lineStyle(p)),
             for (final grant in step.grants)
               _GrantRow(
                 provider: step.provider,
@@ -356,8 +357,26 @@ class _StepState extends State<_Step> {
         ),
         for (final line in disclosed)
           Padding(
-            padding: const EdgeInsets.only(top: Space.s300),
-            child: Text(line, style: _lineStyle(p)),
+            padding: const EdgeInsets.only(top: Space.s200),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text("•", style: _lineStyle(p)),
+                const SizedBox(width: Space.s200),
+                Expanded(
+                  child: Text.rich(
+                    TextSpan(
+                      children: [
+                        TextSpan(text: line.before),
+                        TextSpan(text: line.bold, style: _boldStyle(p)),
+                        TextSpan(text: line.after),
+                      ],
+                    ),
+                    style: _lineStyle(p),
+                  ),
+                ),
+              ],
+            ),
           ),
         Align(
           alignment: Alignment.centerLeft,
@@ -489,6 +508,10 @@ TextStyle _lineStyle(LxPalette p) => Fonts.fontUI.copyWith(
   fontSize: Fonts.size200,
   height: 1.35,
 );
+
+/// The words that matter in a line under the step's box.
+TextStyle _boldStyle(LxPalette p) =>
+    TextStyle(color: p.foreground, fontVariations: [Fonts.weightSemiBold]);
 
 /// A home's connections, under it in Settings: each with what its state
 /// lets the user do, the home's flow, and the steps that connect a new

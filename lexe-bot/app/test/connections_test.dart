@@ -58,6 +58,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/connections.dart'
     show
         ConnectStep,
+        Disclosed,
         chooses,
         disclosed,
         grantsLine,
@@ -196,6 +197,9 @@ void tallView(WidgetTester tester) {
   addTearDown(tester.view.resetPhysicalSize);
 }
 
+/// What a line under the step's box says, bold part and all.
+String lineText(Disclosed line) => "${line.before}${line.bold}${line.after}";
+
 /// `provider`'s Connect, in Settings' list of providers.
 Finder connectAt(ConnectionProvider provider) => find.byWidgetPredicate(
   (widget) =>
@@ -261,16 +265,21 @@ void main() {
       expect(grantsPrompt(step()), "What can your agent use?");
     });
 
-    test("says what it can use for one grant, or an account again", () {
-      for (final fixed in [
+    test("says what it can use for an account again, and nothing over one "
+        "grant", () {
+      final again = step(
+        again: "user@example.com",
+        grants: const [Grant.mail, Grant.calendar],
+      );
+      expect(chooses(again), isFalse);
+      expect(grantsPrompt(again), "What your agent can use");
+
+      for (final one in [
         step(provider: dropbox, grants: const [Grant.files]),
-        step(
-          again: "user@example.com",
-          grants: const [Grant.mail, Grant.calendar],
-        ),
+        step(again: "user@example.com", grants: const [Grant.mail]),
       ]) {
-        expect(chooses(fixed), isFalse);
-        expect(grantsPrompt(fixed), "What your agent can use");
+        expect(chooses(one), isFalse);
+        expect(grantsPrompt(one), isNull);
       }
     });
 
@@ -406,12 +415,12 @@ void main() {
       final t = await show(tester);
       await tap(tester, "Continue with Google");
       expect(find.text("Connect a Google account"), findsOneWidget);
-      expect(find.text("What your agent can use"), findsOneWidget);
-      // Its one grant, which the user doesn't tick.
+      // Its one grant, which the user doesn't tick, under no heading.
       expect(find.text("Mail"), findsOneWidget);
       expect(find.byType(Checkbox), findsNothing);
+      expect(find.text("What your agent can use"), findsNothing);
       // The card's own line gives way to the step's, which says it first.
-      for (final line in [offerLine(Grant.mail), ...disclosed]) {
+      for (final line in [offerLine(Grant.mail), ...disclosed.map(lineText)]) {
         expect(find.text(line), findsOneWidget);
       }
       expect(find.text("Not now"), findsNothing);
@@ -922,7 +931,7 @@ void main() {
       for (final line in [
         offerLine(Grant.mail),
         offerLine(Grant.calendar),
-        ...disclosed,
+        ...disclosed.map(lineText),
       ]) {
         expect(find.text(line), findsOneWidget);
       }
@@ -1094,9 +1103,9 @@ void main() {
       await tap(tester, "Drive");
       await tap(tester, "Agree and continue");
 
-      // One grant needs no tick.
+      // One grant needs no tick, nor a heading.
       await open(tester, dropbox);
-      expect(find.text("What your agent can use"), findsOneWidget);
+      expect(find.text("What your agent can use"), findsNothing);
       expect(ticked(tester, ["Files"]), {"Files": null});
       await tap(tester, "Agree and continue");
 
@@ -1162,7 +1171,7 @@ void main() {
         offerLine(Grant.mail),
         offerLine(Grant.calendar),
         offerLine(Grant.files),
-        ...disclosed,
+        ...disclosed.map(lineText),
       ]) {
         expect(find.text(line), findsOneWidget);
       }
