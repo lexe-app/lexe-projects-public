@@ -933,22 +933,24 @@ pub struct SponsoredDesktopRequest {
     /// A [`SignedPayload::SponsorGrant`] that names the caller.
     pub grant: SignedRequest,
     /// The size of its data disk in GB, from [`Self::MIN_DISK_GB`] to the
-    /// fleet's own size, which it takes if `None`. Its first wake makes
-    /// the disk, as does its first wake after the disk expires.
+    /// fleet's own size ([`Site::fleet_disk_gb`]), which it takes if
+    /// `None`. Its first wake makes the disk, as does its first wake after
+    /// the disk expires.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disk_gb: Option<u32>,
 }
 
 impl SponsoredDesktopRequest {
-    pub const MIN_DISK_GB: u32 = 8;
+    /// Azure's smallest managed disk.
+    pub const MIN_DISK_GB: u32 = 4;
 }
 
 /// `PUT /api/v1/sponsor/desktops/{user_pk}/disk`: grows the desktop's data
-/// disk to `disk_gb`, from its size now up to the fleet's own, and has a
-/// disk made later, as after this one expires, made at that size. The
-/// fleet grows the disk while it is detached: at once if asleep, else once
-/// it sleeps, and a wake while it grows waits for it. Its size now changes
-/// nothing.
+/// disk to `disk_gb`, from its size now up to the fleet's own
+/// ([`Site::fleet_disk_gb`]), and has a disk made later, as after this one
+/// expires, made at that size. The fleet grows the disk while it is
+/// detached: at once if asleep, else once it sleeps, and a wake while it
+/// grows waits for it. Its size now changes nothing.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
 pub struct SponsoredDiskRequest {
     pub disk_gb: u32,
@@ -1146,6 +1148,12 @@ pub struct Site {
     /// the fleet and the money, `staging` runs the real fleet on fake money,
     /// and `prod` is real.
     pub deploy_env: String,
+    /// The size in GB a new data disk takes unless its desktop's
+    /// [`SponsoredDesktopRequest`] named another, and the most such a
+    /// request or a [`SponsoredDiskRequest`] may ask. `None` from an older
+    /// server.
+    #[serde(default)]
+    pub fleet_disk_gb: Option<u32>,
     /// Whether any key may sign up, rather than only those the server
     /// invited. True from an older server, where any key may.
     #[serde(default = "default_true")]
@@ -2100,12 +2108,13 @@ mod test {
     }
 
     /// A site names its source tree if it has one, and an older server's,
-    /// which names none, still reads.
+    /// which names neither it nor the fleet's disk size, still reads.
     #[test]
     fn site_names_its_source_tree() {
         let tree = "c869c34be1e2be4f2967c0af496b00bf56b2a59a";
         let site = Site {
             deploy_env: "staging".to_owned(),
+            fleet_disk_gb: Some(32),
             signup_open: false,
             source_tree: Some(tree.to_owned()),
             takes_email: false,
@@ -2125,6 +2134,7 @@ mod test {
         let older = serde_json::from_str::<Site>(older).unwrap();
         let expected = Site {
             deploy_env: "prod".to_owned(),
+            fleet_disk_gb: None,
             signup_open: true,
             source_tree: None,
             takes_email: true,
