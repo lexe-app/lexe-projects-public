@@ -384,6 +384,62 @@ describe("the plan's panel", () => {
     ).toBe(true);
   });
 
+  it("shows a plan Apple renews, which only Apple's subscriptions change", () => {
+    const plan = { ...activePlan(DEC_4), apple: "renews" };
+    const { target, lines, control } = render(PlanPanel, {
+      credits: subscribed(plan as CreditsView["plan"], {
+        methods: { card: VISA, wallets: [], plan: null, top_up: null },
+      }),
+    });
+    expect(lines()).toContain("Renews on Dec 4");
+    expect(lines()).toContain("App Store");
+    expect(lines()).toContain("Renews through the App Store.");
+    expect(target.querySelector("[role=switch]")).toBeNull();
+    expect(() => control("Change")).toThrow();
+    expect(() => control("Choose")).toThrow();
+    const manage = control("Manage") as HTMLAnchorElement;
+    expect(manage.href).toBe("https://apps.apple.com/account/subscriptions");
+    expect(manage.target).toBe("_blank");
+  });
+
+  it(
+    "says Apple retries its charge, with Apple's subscriptions and no " +
+      "Retry now",
+    () => {
+      const plan = {
+        ...planView({
+          kind: "retrying",
+          since: DEC_4 - 3 * 86_400,
+          breaks_at: DEC_4 + 42 * 86_400,
+        }),
+        apple: "retrying",
+      };
+      const { target, control } = render(PlanPanel, {
+        credits: subscribed(plan as CreditsView["plan"]),
+      });
+      expect(alert(target)[0]).toBe("The App Store couldn't renew your plan.");
+      expect(() => control("Retry now")).toThrow();
+      expect((control("Manage") as HTMLAnchorElement).href).toBe(
+        "https://apps.apple.com/account/subscriptions",
+      );
+      expect(target.querySelector("[role=switch]")).toBeNull();
+    },
+  );
+
+  it("with Apple's renewal off, lets a card or wallet renew it after", () => {
+    const plan = { ...activePlan(DEC_4, { renews: false }), apple: "ends" };
+    const { target, lines, control } = render(PlanPanel, {
+      credits: subscribed(plan as CreditsView["plan"]),
+    });
+    expect(lines()).toContain(
+      "Turn renewal back on in your App Store subscriptions.",
+    );
+    control("Manage");
+    const toggle = target.querySelector<HTMLInputElement>("[role=switch]")!;
+    toggle.click();
+    expect(sent).toEqual([{ kind: "set_renewal", renews: true }]);
+  });
+
   it("says to update for a plan it can't read", () => {
     const { lines } = render(PlanPanel, {
       credits: subscribed(planView({ kind: "unknown" })),

@@ -9,6 +9,14 @@ import { planPayer, renews } from "../credits/methods";
 import { day } from "../lib/format";
 
 /**
+ * What the delete dialog says while Apple renews the plan, as deleting the
+ * account doesn't cancel Apple's subscription.
+ */
+export const APPLE_KEEPS_CHARGING =
+  "Apple keeps charging for the plan until you cancel it in your App Store " +
+  "subscriptions.";
+
+/**
  * What deleting the account deletes, one line each, of those that apply:
  * by its homes, and by its credit, plan, card and wallets, once `credits`
  * is read.

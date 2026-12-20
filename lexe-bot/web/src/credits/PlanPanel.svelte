@@ -33,12 +33,17 @@ import {
   startPayment,
 } from "./places.svelte";
 import {
+  APP_STORE_METHOD,
+  APPLE_SUBSCRIPTIONS,
   allowanceLine,
+  appleRenews,
+  appleRetryCard,
   dueCard,
   END_NOW,
   endedWords,
   headline,
   lastPlanLine,
+  managesAtApple,
   methodHint,
   planKind,
   planOffer,
@@ -76,7 +81,11 @@ const canPay = $derived(chooserRows(credits, {}).length > 0);
 /** The plan's method as its row shows it, able to pay or not. */
 const method = $derived(methodOf(credits, credits.methods.plan));
 const payer = $derived(planPayer(credits));
-const card = $derived(due && dueCard(due, places.tried));
+const card = $derived(
+  due ? dueCard(due, places.tried) : appleRetryCard(credits),
+);
+/** Apple renews the plan, which only Apple's subscriptions change. */
+const atApple = $derived(appleRenews(credits));
 /** "Retry now"'s payment, which shows in its place. */
 const retrying = $derived(paymentIn("retry", credits));
 const renewal = $derived(renewalLine(credits));
@@ -170,6 +179,19 @@ async function switchRenewal(on: boolean) {
   />
 {/snippet}
 
+<!-- Apple's subscriptions, where the plan Apple renews is cancelled or
+  renewed, in a new tab. -->
+{#snippet manage()}
+  <a
+    class="button secondary sm"
+    href={APPLE_SUBSCRIPTIONS}
+    target="_blank"
+    rel="noopener noreferrer"
+  >
+    Manage
+  </a>
+{/snippet}
+
 {#snippet startButtonFor(label: string, wide: boolean)}
   {#if canPay}
     <button
@@ -255,7 +277,11 @@ async function switchRenewal(on: boolean) {
               </div>
             {/if}
             <p>{card.after}</p>
-            {#if retrying}
+            {#if standing?.kind === "retrying"}
+              <div class="retry">
+                {@render manage()}
+              </div>
+            {:else if retrying}
               <div class="payment" tabindex="-1" bind:this={retryPayment}>
                 <PaymentPanel
                   payment={retrying}
@@ -303,7 +329,9 @@ async function switchRenewal(on: boolean) {
         <div class="setting-head">
           <div class="setting-text">
             <p class="name" id="{id}-method">Payment method</p>
-            {#if !choosing}
+            {#if atApple}
+              <p class="value">{APP_STORE_METHOD}</p>
+            {:else if !choosing}
               {#if method}
                 {@const why = method.wallet && cantPay(method.wallet)}
                 <p class="value">
@@ -316,7 +344,7 @@ async function switchRenewal(on: boolean) {
               {/if}
             {/if}
           </div>
-          {#if !choosing && canPay}
+          {#if !choosing && canPay && !atApple}
             <button
               type="button"
               class="secondary sm"
@@ -353,18 +381,23 @@ async function switchRenewal(on: boolean) {
             {#if renewal}
               <p class="hint" id="{id}-renew-line">{renewal}</p>
             {/if}
+            {#if managesAtApple(credits)}
+              <div class="manage">{@render manage()}</div>
+            {/if}
           </div>
-          <div class="control">
-            {#if change?.kind === "renewal"}<Spinner size={14} />{/if}
-            <Switch
-              id="{id}-renew"
-              checked={renews(credits)}
-              disabled={!payer}
-              busy={change?.kind === "renewal"}
-              describedby={renewal ? `${id}-renew-line` : undefined}
-              onchange={switchRenewal}
-            />
-          </div>
+          {#if !atApple}
+            <div class="control">
+              {#if change?.kind === "renewal"}<Spinner size={14} />{/if}
+              <Switch
+                id="{id}-renew"
+                checked={renews(credits)}
+                disabled={!payer}
+                busy={change?.kind === "renewal"}
+                describedby={renewal ? `${id}-renew-line` : undefined}
+                onchange={switchRenewal}
+              />
+            </div>
+          {/if}
         </div>
       </div>
     </div>
@@ -496,7 +529,8 @@ async function switchRenewal(on: boolean) {
     margin-top: calc(-1 * var(--space-1));
   }
 
-  .retry {
+  .retry,
+  .manage {
     margin-top: var(--space-1);
   }
 

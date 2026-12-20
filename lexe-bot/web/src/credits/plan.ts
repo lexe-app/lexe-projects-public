@@ -143,9 +143,12 @@ export function restartHint(
   return `${pays}${firstMonths(offer)}`;
 }
 
-/** Where a plan stands, first: while paid for, or due. */
+/** Where a plan stands, first: while paid for, due, or retried by Apple. */
 export function headline(credits: CreditsView, now = Date.now()): string {
   const standing = credits.plan?.standing;
+  if (standing?.kind === "retrying") {
+    return `Paused since ${date(standing.since, now)}`;
+  }
   if (standing?.kind === "due") {
     const { due } = standing;
     if (due.paused) return `Paused since ${date(due.grace_until, now)}`;
@@ -155,6 +158,11 @@ export function headline(credits: CreditsView, now = Date.now()): string {
   }
   if (standing?.kind !== "active") return "";
   const until = date(standing.until, now);
+  if (appleRenews(credits)) return `Renews on ${until}`;
+  // Its renewal is off at Apple, and nothing else renews it.
+  if (credits.plan?.apple === "ends" && !renews(credits)) {
+    return `Ends on ${until}`;
+  }
   // Nothing to renew it with, it is paid, or free, until then.
   if (!planPayer(credits)) {
     return `${standing.free ? "Free" : "Paid"} until ${until}`;
@@ -264,12 +272,15 @@ export function methodHint(credits: CreditsView, now = Date.now()): string {
 
 /**
  * Under the renewal's switch: what pays and when, or when the plan ends;
- * while due, only a payment under way says what pays.
+ * while due, only a payment under way says what pays. While the plan has
+ * Apple's subscription, Apple's renewal: {@link appleRenewalLine}.
  */
 export function renewalLine(
   credits: CreditsView,
   now = Date.now(),
 ): string | null {
+  const apple = appleRenewalLine(credits, now);
+  if (apple) return apple;
   const standing = credits.plan?.standing;
   const payer = planPayer(credits);
   if (standing?.kind === "due") {
@@ -289,6 +300,82 @@ export function renewalLine(
       : " Cloud's computer and files are kept until " +
         `${date(standing.breaks_at, now)}.`;
   return `The plan ends on ${until}.${kept} Your chats won't be deleted.`;
+}
+
+// --- Apple --- //
+
+/**
+ * Apple's page of an Apple account's subscriptions, where a plan bought in
+ * the iPhone app is cancelled or renewed.
+ */
+export const APPLE_SUBSCRIPTIONS =
+  "https://apps.apple.com/account/subscriptions";
+
+/** What the plan's method says while Apple renews it. */
+export const APP_STORE_METHOD = "App Store";
+
+/**
+ * Whether Apple renews the plan: its subscription renews, or Apple tries
+ * again a charge that failed, or it stands in a way this version doesn't
+ * know. Nothing else may renew it meanwhile.
+ */
+export function appleRenews({ plan }: CreditsView): boolean {
+  const apple = plan?.apple;
+  return apple === "renews" || apple === "retrying" || apple === "unknown";
+}
+
+/**
+ * What the renewal says while the plan has Apple's subscription, null
+ * without one: that Apple renews it; or, its renewal off at Apple, that a
+ * card or a wallet renews it after, or where to turn Apple's back on.
+ */
+export function appleRenewalLine(
+  credits: CreditsView,
+  now = Date.now(),
+): string | null {
+  const { plan } = credits;
+  if (!plan?.apple) return null;
+  if (plan.apple !== "ends") return "Renews through the App Store.";
+  const payer = planPayer(credits);
+  if (plan.standing.kind === "active" && payer && renews(credits)) {
+    return (
+      `Paid through Apple until ${date(plan.standing.until, now)}. After ` +
+      `that ${payer.name} renews it.`
+    );
+  }
+  return "Turn renewal back on in your App Store subscriptions.";
+}
+
+/**
+ * Whether the renewal links to Apple's subscriptions, to cancel or renew
+ * the plan there: while the plan has Apple's subscription, but for a card
+ * or a wallet that renews it after, and Apple's retries, whose card links
+ * to them.
+ */
+export function managesAtApple(credits: CreditsView): boolean {
+  const apple = credits.plan?.apple;
+  if (!apple || apple === "retrying") return false;
+  return apple !== "ends" || !renews(credits);
+}
+
+/** The card of a plan whose charge Apple tries again; null otherwise. */
+export function appleRetryCard(
+  { plan }: CreditsView,
+  now = Date.now(),
+): DueCard | null {
+  if (plan?.standing.kind !== "retrying") return null;
+  const breaks = date(plan.standing.breaks_at, now);
+  return {
+    tone: "bad",
+    heading: "The App Store couldn't renew your plan.",
+    said: [
+      "It is trying again. Check the payment method in your Apple account.",
+    ],
+    after:
+      "Your agent can't run until the plan is renewed. If it isn't renewed " +
+      `by ${breaks}, Cloud's computer and files will be deleted, which ` +
+      "can't be undone. Your chats won't be deleted.",
+  };
 }
 
 /** Turning renewal off while due ends the plan at once, once confirmed. */

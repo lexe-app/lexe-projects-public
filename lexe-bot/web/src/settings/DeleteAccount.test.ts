@@ -16,6 +16,26 @@ vi.mock("../lib/views.svelte", () => ({
 
 const TYPED = "a made-up password";
 
+/** A plan paid until Dec 4, whose subscription at Apple stands as `apple`. */
+const byApple = (apple: string) =>
+  ({
+    balance_micro: 0,
+    balance: "0 credits",
+    plan: {
+      name: "lexe.bot",
+      allowance: null,
+      standing: {
+        kind: "active",
+        until: Date.UTC(2026, 11, 4, 12) / 1000,
+        renews: false,
+        free: false,
+        breaks_at: null,
+      },
+      apple,
+    },
+    methods: { card: null, wallets: [], plan: null, top_up: null },
+  }) as unknown as CreditsView;
+
 const account = (deletion: AccountView["deletion"] = null) =>
   ({ number: "1234 567 894", deletion, model_consent: true }) as AccountView;
 
@@ -54,6 +74,28 @@ describe("the account's deletion", () => {
     dialog.dispatchEvent(event);
     return !event.defaultPrevented;
   }
+
+  it(
+    "warns while Apple renews the plan that Apple keeps charging, with " +
+      "a link to cancel there",
+    () => {
+      views.credits = byApple("renews");
+      const { lines, control } = open();
+      expect(lines()).toContain(
+        "Apple keeps charging for the plan until you cancel it in your App " +
+          "Store subscriptions.",
+      );
+      const manage = control("Manage subscriptions") as HTMLAnchorElement;
+      expect(manage.href).toBe("https://apps.apple.com/account/subscriptions");
+      expect(manage.target).toBe("_blank");
+    },
+  );
+
+  it("doesn't warn once Apple's renewal is off", () => {
+    views.credits = byApple("ends");
+    const { text } = open();
+    expect(text()).not.toContain("Apple keeps charging");
+  });
 
   it("says what it deletes, then asks for the password", () => {
     views.homes = [{ kind: "machine", state: { kind: "online" } }];

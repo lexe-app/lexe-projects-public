@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
+  AppleRenewal,
   CreditsView,
   HomeView,
   MethodsView,
@@ -16,12 +17,15 @@ import {
 } from "../test/credits";
 import {
   allowanceLine,
+  appleRenews,
+  appleRetryCard,
   dueCard,
   endedWords,
   freeTimeEnding,
   freeTimeLine,
   headline,
   lastPlanLine,
+  managesAtApple,
   methodHint,
   planKind,
   planOffer,
@@ -393,6 +397,77 @@ describe("the plan's renewal", () => {
     expect(renewalLine(failed, now)).toBeNull();
     const paused = credits(duePlan(NOV_14, { paused: true }));
     expect(renewalLine(paused, now)).toBeNull();
+  });
+});
+
+describe("a plan bought through Apple", () => {
+  /**
+   * The plan paid until Dec 4, whose subscription at Apple stands as
+   * `apple`, and which Alby Hub renews after if `after`. While Apple renews
+   * it, the core says that it renews, with nothing picked here to pay.
+   */
+  const byApple = (apple: AppleRenewal, after = false) =>
+    credits(
+      { ...activePlan(DEC_4, { renews: after || apple !== "ends" }), apple },
+      { methods: methods({ plan: after ? { kind: "wallet", id: 1 } : null }) },
+    );
+
+  it("renews through the App Store, where it is managed", () => {
+    for (const apple of ["renews", "unknown"] as const) {
+      const renewing = byApple(apple);
+      expect(headline(renewing, now)).toBe(`Renews on ${kept("Dec 4")}`);
+      expect(renewalLine(renewing, now)).toBe("Renews through the App Store.");
+      expect(appleRenews(renewing)).toBe(true);
+      expect(managesAtApple(renewing)).toBe(true);
+    }
+  });
+
+  it("with its renewal off at Apple, ends, or what renews it after does", () => {
+    const ends = byApple("ends");
+    expect(headline(ends, now)).toBe(`Ends on ${kept("Dec 4")}`);
+    expect(renewalLine(ends, now)).toBe(
+      "Turn renewal back on in your App Store subscriptions.",
+    );
+    expect(appleRenews(ends)).toBe(false);
+    expect(managesAtApple(ends)).toBe(true);
+
+    const after = byApple("ends", true);
+    expect(headline(after, now)).toBe(`Renews on ${kept("Dec 4")}`);
+    expect(renewalLine(after, now)).toBe(
+      `Paid through Apple until ${kept("Dec 4")}. After that Alby Hub ` +
+        "renews it.",
+    );
+    expect(managesAtApple(after)).toBe(false);
+  });
+
+  it("is paused while Apple retries its charge, with a card that says so", () => {
+    const retrying = credits(
+      {
+        ...planView({ kind: "retrying", since: NOV_14, breaks_at: DEC_4 }),
+        apple: "retrying",
+      },
+      { methods: methods({ plan: null }) },
+    );
+    expect(planKind(retrying)).toBe("subscribed");
+    expect(headline(retrying, now)).toBe(`Paused since ${kept("Nov 14")}`);
+    expect(appleRetryCard(retrying, now)).toEqual({
+      tone: "bad",
+      heading: "The App Store couldn't renew your plan.",
+      said: [
+        "It is trying again. Check the payment method in your Apple account.",
+      ],
+      after:
+        "Your agent can't run until the plan is renewed. If it isn't " +
+        `renewed by ${kept("Dec 4")}, Cloud's computer and files will be ` +
+        "deleted, which can't be undone. Your chats won't be deleted.",
+    });
+    expect(appleRenews(retrying)).toBe(true);
+    expect(managesAtApple(retrying)).toBe(false);
+  });
+
+  it("has no card unless Apple retries its charge", () => {
+    expect(appleRetryCard(byApple("renews"), now)).toBeNull();
+    expect(appleRetryCard(credits(activePlan(DEC_4)), now)).toBeNull();
   });
 });
 

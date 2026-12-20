@@ -1,11 +1,17 @@
 <script lang="ts">
 import { flushSync, onMount } from "svelte";
 import type { AccountView } from "../../wasm/lexe_bot_wasm.js";
+import { APPLE_SUBSCRIPTIONS, appleRenews } from "../credits/plan";
 import { dispatch, views } from "../lib/views.svelte";
 import { signInName } from "../ui/accountNumber";
+import Icon from "../ui/Icon.svelte";
 import PasswordField from "../ui/PasswordField.svelte";
 import Spinner from "../ui/Spinner.svelte";
-import { deletedLines, deletingLine } from "./deletion";
+import {
+  APPLE_KEEPS_CHARGING,
+  deletedLines,
+  deletingLine,
+} from "./deletion";
 
 /**
  * A modal dialog that deletes the account for good, with its password: what
@@ -75,6 +81,22 @@ function leave() {
   <!-- Enter in the field sends nothing, so deleting takes the button. -->
   <form class="panel" onsubmit={(e) => e.preventDefault()}>
     <h2 id="{id}-title">Delete your account</h2>
+    {#if views.credits && appleRenews(views.credits)}
+      <div class="callout warn" role="note">
+        <Icon name="alert" size={16} />
+        <div class="apple">
+          <p>{APPLE_KEEPS_CHARGING}</p>
+          <a
+            class="button secondary sm"
+            href={APPLE_SUBSCRIPTIONS}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            Manage subscriptions
+          </a>
+        </div>
+      </div>
+    {/if}
     <p id="{id}-lead">
       Deleting your lexe.bot account happens now and can't be undone.
     </p>
@@ -144,6 +166,14 @@ function leave() {
 
   p {
     margin: 0;
+  }
+
+  /* Apple's warning: its line, then the way to Apple's subscriptions. */
+  .apple {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+    align-items: flex-start;
   }
 
   h3 {
