@@ -22,6 +22,7 @@ mod entries;
 mod erase;
 mod file_watch;
 mod files;
+mod first_chat;
 mod folders;
 mod forged;
 mod in_use;

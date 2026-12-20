@@ -34,6 +34,7 @@ use crate::{
         self, InFlight, Piece, Uploads, trash,
         watch::{self as file_watch, Watches},
     },
+    first_chat,
     folders::Folders,
     hub::{ClientId, Hub},
     in_use::InUse,
@@ -385,14 +386,20 @@ impl Home {
         let rules = Rules::of(self);
         let sections = rules.sections(model, *chat, &path);
         let memory = self.log.memory(model);
+        let prompt = agent_memory::prompt(
+            model,
+            memory.as_ref(),
+            &about::prompt(model, prompt),
+        );
         Turn {
             chat: *chat,
             path,
             runs,
-            prompt: agent_memory::prompt(
+            prompt: first_chat::prompt(
                 model,
-                memory.as_ref(),
-                &about::prompt(model, prompt),
+                opener,
+                rules.has_computer,
+                prompt,
             ),
             model: rules.turn_model(model, wanted),
             mode: Self::turn_mode(model, opener),

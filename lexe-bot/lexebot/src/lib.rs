@@ -38,6 +38,7 @@ pub mod connections;
 mod connectors;
 mod cron;
 mod files;
+mod first_chat;
 pub mod folders;
 mod home;
 mod html;

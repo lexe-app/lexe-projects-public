@@ -51,12 +51,16 @@ pub fn zone(model: &Model) -> Option<String> {
     plan::zone(model.about().and_then(|entry| entry.about.zone()))
 }
 
+/// The user's name as the agent is shown it; `None` if they set none.
+pub fn name(model: &Model) -> Option<String> {
+    model.about().and_then(|entry| entry.about.shown_name())
+}
+
 /// `prompt` with a section of the user's name before its memory, unless
 /// they set none.
 pub fn prompt(model: &Model, prompt: &Prompt) -> Prompt {
     let mut prompt = prompt.clone();
-    let name = model.about().and_then(|entry| entry.about.shown_name());
-    if let Some(name) = name {
+    if let Some(name) = name(model) {
         let section = format!("{PREFACE}\n\nName: {name}");
         AgentHarness::add_section(&mut prompt, "about", &section);
     }

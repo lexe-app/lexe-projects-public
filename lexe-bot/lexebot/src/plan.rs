@@ -60,7 +60,7 @@ use lexe_bot_core::{
 use lexe_crypto::{ed25519, rng::Crng};
 
 use crate::{
-    about, agent_memory, bots, connectors,
+    about, agent_memory, bots, connectors, first_chat,
     folders::Folders,
     home::Home,
     log::{HeadMove, HomeLog},
@@ -86,6 +86,9 @@ pub struct Rules<'a> {
     /// The home's log, which gives the memory that a new chat starts with
     /// and each chat's level, as the home trusts them.
     pub log: &'a HomeLog,
+    /// Whether the agent has a computer, which a cloud home on the free
+    /// plan may lack.
+    pub has_computer: bool,
 }
 
 impl<'a> Rules<'a> {
@@ -98,6 +101,7 @@ impl<'a> Rules<'a> {
             too_old: home.too_old(),
             folders: home.folders.as_deref(),
             log: &home.log,
+            has_computer: home.place.has_computer(),
         }
     }
 
@@ -242,14 +246,20 @@ impl TurnPlan {
         let runs = runs(model, &path);
         let sections = rules.sections(model, chat, &path);
         let memory = rules.log.memory(model);
+        let prompt = agent_memory::prompt(
+            model,
+            memory.as_ref(),
+            &about::prompt(model, prompt),
+        );
         Turn {
             chat,
             path,
             runs,
-            prompt: agent_memory::prompt(
+            prompt: first_chat::prompt(
                 model,
-                memory.as_ref(),
-                &about::prompt(model, prompt),
+                Some(&self.opener),
+                rules.has_computer,
+                prompt,
             ),
             model: self.model.clone(),
             mode: Home::turn_mode(model, Some(&self.opener)),
