@@ -24,6 +24,7 @@ import 'package:lexe_bot/widget/chats.dart' show CreditsLabel;
 import 'package:lexe_bot/widget/components.dart'
     show asksModelConsent, isDesktop;
 import 'package:lexe_bot/widget/composer.dart' show Composer;
+import 'package:lexe_bot/widget/menu.dart' show MoreMenu;
 
 import 'harness.dart';
 
@@ -184,7 +185,7 @@ class Tour {
   }
 
   /// Does a message's action: from its hover row on a desktop or its row
-  /// under a reply, else from a long press.
+  /// under a reply, or that row's menu, else from a long press.
   Future<void> messageAction(Finder message, String action) async {
     message = this.inChat(message);
     await this.reveal(message);
@@ -203,9 +204,18 @@ class Tour {
     );
     await mouse.addPointer(location: this.tester.getCenter(message.first));
     await this.h.settle(const Duration(milliseconds: 200));
-    await this.h.tap(
-      find.descendant(of: row.first, matching: find.byTooltip(action)),
+    final button = find.descendant(
+      of: row.first,
+      matching: find.byTooltip(action),
     );
+    if (button.evaluate().isEmpty) {
+      await this.h.tap(
+        find.descendant(of: row.first, matching: find.byType(MoreMenu)),
+      );
+      await this.h.tap(find.text(action));
+    } else {
+      await this.h.tap(button);
+    }
     await mouse.removePointer();
   }
 

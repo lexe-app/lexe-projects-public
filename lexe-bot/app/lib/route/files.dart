@@ -80,6 +80,7 @@ import 'package:lexe_bot/widget/drop.dart'
 import 'package:lexe_bot/widget/file_picture.dart' show FilePicture;
 import 'package:lexe_bot/widget/homes.dart' show showPairDialog;
 import 'package:lexe_bot/widget/markdown.dart' show Markdown;
+import 'package:lexe_bot/widget/menu.dart' show MoreMenu, MoreMenuItem;
 import 'package:lexe_bot/widget/pager.dart' show Pager;
 import 'package:lexe_bot/widget/transfers.dart' show TransferList;
 
@@ -713,9 +714,9 @@ class _FilesPageState extends State<FilesPage> {
 
     if (MediaQuery.sizeOf(context).width < LxBreakpoints.wide) {
       final items = [
-        if (refresh) _MenuItem(LxIcons.regenerate, "Refresh", this.refresh),
-        if (hidden > 0) _MenuItem(icon, label, toggle),
-        if (trash) _MenuItem(LxIcons.delete, "Trash", this.openTrash),
+        if (refresh) MoreMenuItem(LxIcons.regenerate, "Refresh", this.refresh),
+        if (hidden > 0) MoreMenuItem(icon, label, toggle),
+        if (trash) MoreMenuItem(LxIcons.delete, "Trash", this.openTrash),
       ];
       return switch (items) {
         [] => const [],
@@ -726,7 +727,7 @@ class _FilesPageState extends State<FilesPage> {
             icon: Icon(item.icon),
           ),
         ],
-        _ => [_Menu(tooltip: "More", items: items)],
+        _ => [MoreMenu(tooltip: "More", items: items)],
       };
     }
     // Closer than a button's usual, so a dialog's title keeps its room.
@@ -1459,23 +1460,23 @@ class _Entries extends StatelessWidget {
                     ),
                   if (this.callable &&
                       (this.changeable || entry.kind == FileKind.file))
-                    _Menu(
+                    MoreMenu(
                       tooltip: "More for ${entry.name}",
                       color: p.fgSecondary,
                       items: [
                         if (entry.kind == FileKind.file)
-                          _MenuItem(
+                          MoreMenuItem(
                             LxIcons.download,
                             "Download",
                             () => this.onDownload(entry),
                           ),
                         if (this.changeable) ...[
-                          _MenuItem(
+                          MoreMenuItem(
                             LxIcons.edit,
                             "Rename",
                             () => this.onRename(entry),
                           ),
-                          _MenuItem(
+                          MoreMenuItem(
                             LxIcons.delete,
                             "Delete",
                             () => this.onDelete(entry),
@@ -1547,16 +1548,16 @@ class _TrashEntries extends StatelessWidget {
                 when: "Deleted ${formatWhenAgo(entry.deletedAt)}",
                 style: detail,
               ),
-              trailing: _Menu(
+              trailing: MoreMenu(
                 tooltip: "More for ${entry.name}",
                 color: p.fgSecondary,
                 items: [
-                  _MenuItem(
+                  MoreMenuItem(
                     LxIcons.putBack,
                     "Put back",
                     () => this.onPutBack(entry),
                   ),
-                  _MenuItem(
+                  MoreMenuItem(
                     LxIcons.delete,
                     "Delete for good",
                     () => this.onDelete(entry),
@@ -1682,63 +1683,6 @@ class _RowBox extends StatelessWidget {
         ),
       ),
       child: Material(type: MaterialType.transparency, child: this.child),
-    );
-  }
-}
-
-/// What a menu does: `label`, by `icon`, in the error color if it's
-/// `destructive`.
-class _MenuItem {
-  const _MenuItem(
-    this.icon,
-    this.label,
-    this.onSelected, {
-    this.destructive = false,
-  });
-
-  final IconData icon;
-  final String label;
-  final VoidCallback onSelected;
-  final bool destructive;
-}
-
-/// A menu of `items`, behind a button of the `color` given, else of the
-/// icons' around it.
-class _Menu extends StatelessWidget {
-  const _Menu({required this.tooltip, required this.items, this.color});
-
-  final String tooltip;
-  final List<_MenuItem> items;
-  final Color? color;
-
-  @override
-  Widget build(BuildContext context) {
-    final p = LxPalette.of(context);
-    return PopupMenuButton<VoidCallback>(
-      tooltip: this.tooltip,
-      icon: Icon(LxIcons.more, color: this.color),
-      position: PopupMenuPosition.under,
-      onSelected: (selected) => selected(),
-      itemBuilder: (context) => [
-        for (final item in this.items)
-          PopupMenuItem(
-            value: item.onSelected,
-            child: Row(
-              children: [
-                Icon(
-                  item.icon,
-                  size: 18,
-                  color: item.destructive ? p.error : p.fgSecondary,
-                ),
-                const SizedBox(width: Space.s300),
-                Text(
-                  item.label,
-                  style: TextStyle(color: item.destructive ? p.error : null),
-                ),
-              ],
-            ),
-          ),
-      ],
     );
   }
 }

@@ -105,6 +105,7 @@ import 'package:lexe_bot/widget/connections.dart'
     show ConnectFlowStatus, ConnectSteps;
 import 'package:lexe_bot/widget/markdown.dart'
     show Markdown, PacedMarkdown, markdownText, openLink;
+import 'package:lexe_bot/widget/menu.dart' show MoreMenu, MoreMenuItem;
 import 'package:lexe_bot/widget/message_cap.dart' show OverCapPaste, maxMessage;
 import 'package:lexe_bot/widget/payment.dart' show Callout;
 import 'package:lexe_bot/widget/pictures.dart' show LoadPicture, PicturesCard;
@@ -776,7 +777,8 @@ class _OpenedRows extends StatelessWidget {
 
 // --- Messages --- //
 
-/// The user's message, on the right, with copy, edit and rewind.
+/// The user's message, on the right, with copy, edit and rewind, the last in
+/// a desktop row's menu.
 class UserMessage extends StatelessWidget {
   const UserMessage({
     super.key,
@@ -791,7 +793,8 @@ class UserMessage extends StatelessWidget {
   final BlockActions actions;
   final bool editing;
 
-  List<MessageAction> messageActions(BuildContext context) => [
+  /// Copy, if it has text, and Edit.
+  List<MessageAction> frequentActions(BuildContext context) => [
     if (this.user.text.isNotEmpty)
       MessageAction(
         label: "Copy message",
@@ -803,6 +806,10 @@ class UserMessage extends StatelessWidget {
       icon: LxIcons.edit,
       onPressed: () => this.actions.onEdit(this.blockKey),
     ),
+  ];
+
+  /// Go back.
+  List<MessageAction> rareActions(BuildContext context) => [
     MessageAction(
       label: "Go back to before this message",
       icon: LxIcons.rewind,
@@ -841,7 +848,9 @@ class UserMessage extends StatelessWidget {
       );
     }
 
-    final messageActions = this.messageActions(context);
+    final frequent = this.frequentActions(context);
+    final rare = this.rareActions(context);
+    final messageActions = [...frequent, ...rare];
     final branches = this.user.branches;
     final hasBranches = branches != null && branches.count > 1;
     Widget message({List<MessageAction>? selection}) => _SentMessage(
@@ -872,7 +881,8 @@ class UserMessage extends StatelessWidget {
 
     return HoverActions(
       alignment: CrossAxisAlignment.end,
-      actions: messageActions,
+      actions: frequent,
+      more: (tooltip: "More for this message", actions: rare),
       alwaysVisible: hasBranches,
       leading: [
         if (hasBranches)
@@ -1295,7 +1305,8 @@ class _EditMessageState extends State<EditMessage> {
   }
 }
 
-/// The agent's reply, with copy, regenerate, fork and report.
+/// The agent's reply, with copy, regenerate, fork and report, the last two in
+/// its row's menu. The row is under its turn's last reply alone.
 class AssistantMessage extends StatelessWidget {
   const AssistantMessage({
     super.key,
@@ -1308,7 +1319,8 @@ class AssistantMessage extends StatelessWidget {
   final AssistantBlockContent reply;
   final BlockActions actions;
 
-  List<MessageAction> messageActions(BuildContext context) => [
+  /// Copy and Regenerate.
+  List<MessageAction> frequentActions(BuildContext context) => [
     MessageAction(
       label: "Copy reply",
       icon: LxIcons.copy,
@@ -1328,6 +1340,10 @@ class AssistantMessage extends StatelessWidget {
         ),
       ),
     ),
+  ];
+
+  /// Fork and Report.
+  List<MessageAction> rareActions(BuildContext context) => [
     MessageAction(
       label: "New chat from here",
       icon: LxIcons.fork,
@@ -1357,15 +1373,17 @@ class AssistantMessage extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
     final streaming = this.reply.streaming;
-    final messageActions = streaming
-        ? const <MessageAction>[]
-        : this.messageActions(context);
+    const none = <MessageAction>[];
+    final frequent = streaming ? none : this.frequentActions(context);
+    final rare = streaming ? none : this.rareActions(context);
+    final endsTurn = this.actions.blocks.endsTurn(this.blockKey);
     final branches = this.reply.branches;
     // One shape, streaming or not, so that a stream's end updates the
     // reply's widgets rather than building them all again.
     return HoverActions(
       alignment: CrossAxisAlignment.start,
-      actions: messageActions,
+      actions: endsTurn ? frequent : none,
+      more: (tooltip: "More for this reply", actions: endsTurn ? rare : none),
       alwaysVisible:
           streaming ||
           this.actions.blocks.lastReply == this.blockKey ||
@@ -1380,7 +1398,8 @@ class AssistantMessage extends StatelessWidget {
           BranchSwitcher(branches: branches, actions: this.actions),
       ],
       trailing: [
-        if (this.reply.model.isNotEmpty &&
+        if (endsTurn &&
+            this.reply.model.isNotEmpty &&
             this.reply.model != this.actions.chatModel)
           Flexible(
             child: Padding(
@@ -1402,7 +1421,7 @@ class AssistantMessage extends StatelessWidget {
           ),
       ],
       child: MessageSelection(
-        actions: messageActions,
+        actions: [...frequent, ...rare],
         child: PacedMarkdown(
           blocks: this.reply.markdown,
           streaming: streaming,
@@ -1593,15 +1612,17 @@ class MessageSelection extends StatelessWidget {
   );
 }
 
-/// A message with a row of action buttons under it, which show on hover, on
-/// keyboard focus or, as a touch has no hover, on a tap of the message,
-/// unless `alwaysVisible`. Hidden, they keep their space, and still take the
-/// keys and a screen reader.
+/// A message with a row of action buttons under it, then a menu of the rarer
+/// ones, which show on hover, on keyboard focus, while the menu is open or,
+/// as a touch has no hover, on a tap of the message, unless `alwaysVisible`.
+/// Hidden, they keep their space, and still take the keys and a screen
+/// reader.
 class HoverActions extends StatefulWidget {
   const HoverActions({
     super.key,
     required this.alignment,
     required this.actions,
+    this.more,
     required this.alwaysVisible,
     this.leading = const [],
     this.trailing = const [],
@@ -1610,6 +1631,9 @@ class HoverActions extends StatefulWidget {
 
   final CrossAxisAlignment alignment;
   final List<MessageAction> actions;
+
+  /// The tooltip and actions of a menu after [actions], if it has any.
+  final ({String tooltip, List<MessageAction> actions})? more;
   final bool alwaysVisible;
   final List<Widget> leading;
   final List<Widget> trailing;
@@ -1620,9 +1644,12 @@ class HoverActions extends StatefulWidget {
 }
 
 class _HoverActionsState extends State<HoverActions> {
+  static const double iconSize = 17;
+
   bool hovered = false;
   bool focused = false;
   bool tapped = false;
+  bool menuOpen = false;
 
   /// Where and when a touch went down on the message, to tell a tap.
   (Offset, Duration)? touched;
@@ -1637,6 +1664,11 @@ class _HoverActionsState extends State<HoverActions> {
     this.setState(() => this.tapped = !this.tapped);
   }
 
+  /// A choice from the menu may close the message's view, as a fork does.
+  void setMenuOpen(bool open) {
+    if (this.mounted) this.setState(() => this.menuOpen = open);
+  }
+
   @override
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
@@ -1644,7 +1676,8 @@ class _HoverActionsState extends State<HoverActions> {
         this.widget.alwaysVisible ||
         this.hovered ||
         this.focused ||
-        this.tapped;
+        this.tapped ||
+        this.menuOpen;
     final row = Row(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -1654,9 +1687,25 @@ class _HoverActionsState extends State<HoverActions> {
             tooltip: action.label,
             onPressed: action.onPressed,
             visualDensity: VisualDensity.compact,
-            iconSize: 17,
+            iconSize: iconSize,
             color: p.fgSecondary,
             icon: Icon(action.icon),
+          ),
+        if (this.widget.more case (
+          :final tooltip,
+          :final actions,
+        ) when actions.isNotEmpty)
+          MoreMenu(
+            tooltip: tooltip,
+            items: [
+              for (final action in actions)
+                MoreMenuItem(action.icon, action.label, action.onPressed),
+            ],
+            color: p.fgSecondary,
+            iconSize: iconSize,
+            visualDensity: VisualDensity.compact,
+            onOpened: () => this.setMenuOpen(true),
+            onClosed: () => this.setMenuOpen(false),
           ),
         ...this.widget.trailing,
       ],

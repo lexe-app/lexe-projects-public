@@ -1,9 +1,12 @@
-// A reply's actions show under the chat's last reply, and under another on
-// hover, on keyboard focus or on a tap of the reply; hidden, they keep their
-// semantics. A reply names its model only where the chat is set to another.
+// A reply's actions are under its turn's last reply, a fork and a report in
+// a menu. They show under the chat's last reply, and under another on hover,
+// on keyboard focus, on a tap of the reply or while the menu is open; hidden,
+// they keep their semantics. A reply names its model only where the chat is
+// set to another.
 
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show Block, EffectBlockContent, RunView;
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/style.dart' show LxTheme;
@@ -69,6 +72,12 @@ Finder reply(String text) => find.ancestor(
 Finder copyOf(String text) =>
     find.descendant(of: reply(text), matching: find.byTooltip("Copy reply"));
 
+/// The menu button of the reply that says `text`.
+Finder moreOf(String text) => find.descendant(
+  of: reply(text),
+  matching: find.byTooltip("More for this reply"),
+);
+
 /// Whether the actions of the reply that says `text` show.
 bool shown(WidgetTester tester, String text) => tester
     .widget<Visibility>(
@@ -119,6 +128,44 @@ void main() {
     await tester.pumpAndSettle();
     expect(shown(tester, "Hello"), isTrue);
     semantics.dispose();
+  });
+
+  testWidgets("are under a turn's last reply alone", (tester) async {
+    await pump(tester, after: [replyBlock("r3", "One more thing")]);
+    expect(copyOf("That's all"), findsNothing);
+    expect(moreOf("That's all"), findsNothing);
+    expect(copyOf("One more thing"), findsOne);
+    expect(copyOf("Hello"), findsOne);
+  });
+
+  testWidgets("keep a fork and a report in a menu, and show while it is "
+      "open", (tester) async {
+    await pump(tester);
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(
+      location: tester.getCenter(find.text("Hello", findRichText: true)),
+    );
+    await tester.pumpAndSettle();
+    expect(shown(tester, "Hello"), isTrue);
+
+    await tester.tap(moreOf("Hello"), kind: PointerDeviceKind.mouse);
+    await tester.pumpAndSettle();
+    // In this order.
+    final tops = [
+      for (final item in ["New chat from here", "Report reply"])
+        tester.getTopLeft(find.text(item)).dy,
+    ];
+    expect(tops, [...tops]..sort());
+    await mouse.moveTo(Offset.zero);
+    await tester.pumpAndSettle();
+    expect(shown(tester, "Hello"), isTrue);
+
+    // Closed, they hide with the pointer gone.
+    await tester.tapAt(Offset.zero);
+    await tester.pumpAndSettle();
+    expect(find.text("Report reply"), findsNothing);
+    expect(shown(tester, "Hello"), isFalse);
+    await mouse.removePointer();
   });
 
   testWidgets("name the model only where the chat is set to another", (

@@ -10,6 +10,8 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         RunView,
         SendIntent,
         UserBlockContent;
+import 'package:flutter/foundation.dart' show listEquals;
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/route/chat.dart' show ChatPane;
@@ -63,6 +65,28 @@ bool canSend(WidgetTester tester) =>
 
 Iterable<EditIntent> edits(TestStore t) => t.dispatched.whereType();
 
+/// Chat `a`: the message "Hi", and the reply "Hello".
+Future<TestStore> pumpChat(WidgetTester tester) async {
+  final t = TestStore()..signIn();
+  t.openChat([userBlock("1", "Hi"), replyBlock("2", "Hello")]);
+  await tester.pumpWidget(
+    MaterialApp(
+      theme: LxTheme.light(),
+      home: Scaffold(body: ChatPane(store: t.store)),
+    ),
+  );
+  return t;
+}
+
+/// Whether the buttons with `tooltips` are left to right in a row.
+bool inOrder(WidgetTester tester, List<String> tooltips) {
+  final lefts = [
+    for (final tooltip in tooltips)
+      tester.getTopLeft(find.byTooltip(tooltip)).dx,
+  ];
+  return listEquals(lefts, [...lefts]..sort());
+}
+
 /// Chat `a`, its turn running.
 const ChatView thinking = ChatView(
   id: "a",
@@ -78,25 +102,17 @@ const ChatView thinking = ChatView(
 void main() {
   testWidgets("a message's actions are the web's, in its order, and a fork "
       "and a report are a reply's alone", (tester) async {
-    final t = TestStore()..signIn();
-    t.openChat([userBlock("1", "Hi"), replyBlock("2", "Hello")]);
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: LxTheme.light(),
-        home: Scaffold(body: ChatPane(store: t.store)),
-      ),
-    );
-    final lefts = [
-      for (final label in [
-        "Copy reply",
-        "Regenerate reply",
-        "New chat from here",
-        "Report reply",
-      ])
-        tester.getTopLeft(find.byTooltip(label)).dx,
-    ];
-    expect(lefts, [...lefts]..sort());
+    await pumpChat(tester);
+    final row = ["Copy reply", "Regenerate reply", "More for this reply"];
+    expect(inOrder(tester, row), isTrue);
+    await tester.tap(find.byTooltip("More for this reply"));
+    await tester.pumpAndSettle();
+    expect(find.text("New chat from here"), findsOne);
+    expect(find.text("Report reply"), findsOne);
+    await tester.tapAt(Offset.zero);
+    await tester.pumpAndSettle();
 
+    // A phone's long press offers them all.
     await tester.longPress(find.text("Hi"));
     await tester.pumpAndSettle();
     expect(menu(tester), [
@@ -105,6 +121,33 @@ void main() {
       "Go back to before this message",
     ]);
   });
+
+  testWidgets(
+    "a desktop's message offers Copy and Edit, and Go back in a menu",
+    (tester) async {
+      final t = await pumpChat(tester);
+      final row = ["Copy message", "Edit message", "More for this message"];
+      expect(inOrder(tester, row), isTrue);
+      expect(find.byTooltip("Go back to before this message"), findsNothing);
+
+      // The row shows on hover.
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer(location: tester.getCenter(find.text("Hi")));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byTooltip("More for this message"),
+        kind: PointerDeviceKind.mouse,
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text("Go back to before this message"));
+      await tester.pumpAndSettle();
+      expect(t.dispatched.whereType<RewindIntent>(), [
+        const RewindIntent(chat: "a", node: "node-1"),
+      ]);
+      await mouse.removePointer();
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.macOS),
+  );
 
   // The home stops the turn before each, so each goes at once.
   group("while a turn runs", () {
@@ -133,7 +176,7 @@ void main() {
         ),
       );
       expect(find.byTooltip("Regenerate reply"), findsOne);
-      expect(find.byTooltip("New chat from here"), findsOne);
+      expect(find.byTooltip("More for this reply"), findsOne);
       // The header's status may animate, which never settles.
       await tester.longPress(find.text("Hi"));
       await tester.pump(const Duration(seconds: 1));

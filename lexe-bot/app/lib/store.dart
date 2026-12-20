@@ -1028,6 +1028,21 @@ class BlockList extends ChangeNotifier {
     return null;
   }
 
+  /// Whether reply `key` is the last of its turn: no other reply follows it
+  /// before the next message.
+  bool endsTurn(String key) {
+    for (final later in this._keys.skip(this._keys.indexOf(key) + 1)) {
+      switch (this._blocks[later]?.value.content) {
+        case AssistantBlockContent():
+          return false;
+        case UserBlockContent() || PendingSendBlockContent():
+          return true;
+        default:
+      }
+    }
+    return true;
+  }
+
   /// The nearest user message at or before block `key`, which starts its
   /// turn.
   String? turnOf(String key) {

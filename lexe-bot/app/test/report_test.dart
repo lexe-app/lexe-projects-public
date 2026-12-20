@@ -24,7 +24,9 @@ Future<TestStore> openReport(WidgetTester tester) async {
       home: Scaffold(body: ChatPane(store: t.store)),
     ),
   );
-  await tester.tap(find.byTooltip("Report reply"));
+  await tester.tap(find.byTooltip("More for this reply"));
+  await tester.pumpAndSettle();
+  await tester.tap(find.text("Report reply"));
   await tester.pumpAndSettle();
   return t;
 }
