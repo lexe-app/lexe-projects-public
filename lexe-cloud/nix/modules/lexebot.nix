@@ -109,7 +109,8 @@ in
   systemd.services."lexe-cloud-service-lexe-bot@".after = [ "lexe-bot-provider-proxy.service" ];
   # Its web searches go through the search proxy, which it doesn't wait for:
   # a slow search enclave must never hold up a home's start. A search made
-  # before the proxy listens says it isn't ready yet.
+  # before the proxy listens waits for it, up to the search's time limit,
+  # and says search is down for now if it never does.
   systemd.services."lexe-cloud-service-lexe-bot@".environment.LEXE_BOT_SEARCH_URL =
     "http://${proxyAddress}:${toString searchPort}/mcp";
 
