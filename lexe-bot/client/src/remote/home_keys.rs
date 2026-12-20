@@ -255,6 +255,8 @@ mod test {
             name: LISTED.to_owned(),
             connected: false,
             desktop: None,
+            without_computer: None,
+            next_wake: None,
             alarm: None,
             deleted: None,
             has_key,

@@ -1861,6 +1861,8 @@ async fn put_home(
         name: put.name.clone(),
         connected: false,
         desktop: None,
+        without_computer: None,
+        next_wake: None,
         alarm: None,
         deleted: None,
         has_key: inner.registered(&home).is_some(),

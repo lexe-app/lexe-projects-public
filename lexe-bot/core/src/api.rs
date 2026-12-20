@@ -54,7 +54,8 @@
 //! - `PUT /v1/homes/{home}`, account: [`PutHomeRequest`] → [`HomeStatus`].
 //! - `DELETE /v1/homes/{home}`, account: → [`Empty`].
 //! - `GET /v1/homes`, account: → [`HomesResponse`].
-//! - `POST /v1/homes/{home}/wake`, account: → [`WakeResponse`].
+//! - `POST /v1/homes/{home}/wake?without_computer=true` ([`WakeQuery`]),
+//!   account: → [`WakeResponse`].
 //! - `POST /v1/homes/{home}/wake/timings`, account: [`WakeTimings`] →
 //!   [`Empty`].
 //! - `PUT /v1/homes/{home}/desktop`, account: [`PutDesktopRequest`] →
@@ -171,7 +172,7 @@ use std::{collections::BTreeMap, fmt};
 
 use lexe_cloud_core::{
     api::{
-        DesktopState as CloudDesktopState, Placement,
+        DesktopState as CloudDesktopState, Placement, ServiceOnlyPlacement,
         SignedRequest as CloudSignedRequest,
     },
     ids::{DataDiskId, InstanceId},
@@ -1919,6 +1920,17 @@ pub struct HomeStatus {
     /// The cloud home's desktop, as lexe.cloud reports it; `None` for a
     /// machine home, or a cloud home that has none.
     pub desktop: Option<DesktopState>,
+    /// The cloud home awake without its computer, as lexe.cloud reports
+    /// it, while its last wake was so; its desktop reads asleep meanwhile.
+    // compat: Absent from backends before homes woke without computers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub without_computer: Option<DesktopState>,
+    /// What a wake of the cloud home would start now, for a client that
+    /// can start it without its computer; `None` for a machine home, or
+    /// while no home wakes without its computer.
+    // compat: Absent from backends before homes woke without computers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_wake: Option<NextWake>,
     /// The cloud home's alarm, if it has one, and what came of it.
     #[serde(default)]
     pub alarm: Option<AlarmStatus>,
@@ -1932,8 +1944,35 @@ pub struct HomeStatus {
     pub has_key: bool,
 }
 
+/// What a wake of a cloud home would start now, by what its account may
+/// spend: the server's pick.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NextWake {
+    /// Its computer: the desktop, and the home on it.
+    Computer,
+    /// The home without its computer, on the day's credits.
+    WithoutComputer,
+    /// Nothing: the wake answers 409 `NoCredit`.
+    NoCredit,
+    /// A pick this version doesn't know.
+    #[serde(other)]
+    Unknown,
+}
+
+/// `POST /v1/homes/{home}/wake?without_computer=true`.
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct WakeQuery {
+    /// Whether the client can start the cloud home without its computer,
+    /// through lexe.cloud's service-only routes, which a wake then may
+    /// ([`NextWake::WithoutComputer`]).
+    #[serde(default)]
+    pub without_computer: bool,
+}
+
 /// `POST /v1/homes/{home}/wake`'s answer: the home's status, and where
-/// lexe.cloud placed the cloud home's desktop, if it says.
+/// lexe.cloud placed the cloud home's desktop, or the home without it, if
+/// it says.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct WakeResponse {
     #[serde(flatten)]
@@ -1941,6 +1980,12 @@ pub struct WakeResponse {
     // compat: Absent from backends before the wake answered it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placed: Option<PlacedDesktop>,
+    /// Where lexe.cloud placed the home awake without its computer, which
+    /// the client provisions through lexe.cloud's service-only routes.
+    /// Only a wake with [`WakeQuery::without_computer`] answers it.
+    // compat: Absent from backends before homes woke without computers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placed_without_computer: Option<ServiceOnlyPlacement>,
 }
 
 /// A cloud home's desktop and its placement, as lexe.cloud's `Desktop`
@@ -4601,6 +4646,8 @@ mod test {
             name: "Cloud".to_owned(),
             connected: true,
             desktop: Some(DesktopState::Awake),
+            without_computer: None,
+            next_wake: None,
             alarm: Some(AlarmStatus {
                 at: NOW,
                 outcome: Some(AlarmOutcome::Retrying { at: NOW + 60 }),
@@ -4771,6 +4818,67 @@ mod test {
             let ours = serde_json::from_value::<DesktopState>(json.clone());
             assert_eq!(ours.unwrap(), DesktopState::from(state), "{json}");
         }
+    }
+
+    /// A cloud home awake without its computer, the server's pick, and a
+    /// wake's placement of it, as JSON. A later server's pick reads as
+    /// unknown, and a wake's query without the flag is a client's that
+    /// can't start a home so.
+    #[test]
+    fn homes_without_computers_json_snapshots() {
+        use lexe_cloud_core::ids::{HostId, ServiceOnlyId};
+
+        let status = HomeStatus {
+            home: HomeId::from_array([1; 16]),
+            kind: HomeKind::Cloud,
+            name: "Cloud".to_owned(),
+            connected: true,
+            desktop: Some(DesktopState::Asleep),
+            without_computer: Some(DesktopState::Awake),
+            next_wake: Some(NextWake::WithoutComputer),
+            alarm: None,
+            deleted: None,
+            has_key: false,
+        };
+        let placement = ServiceOnlyPlacement {
+            host_id: HostId::from_array([2; 16]),
+            id: ServiceOnlyId::from_array([3; 16]),
+        };
+        let woken = WakeResponse {
+            status,
+            placed: None,
+            placed_without_computer: Some(placement),
+        };
+        let placement =
+            json!({ "host_id": "02".repeat(16), "id": "03".repeat(16) });
+        let json = json!({
+            "home": "01".repeat(16),
+            "kind": "cloud",
+            "name": "Cloud",
+            "connected": true,
+            "desktop": "asleep",
+            "without_computer": "awake",
+            "next_wake": "without_computer",
+            "alarm": null,
+            "deleted": null,
+            "has_key": false,
+            "placed_without_computer": placement,
+        });
+        assert_round_trips(&woken, json);
+
+        let picks = [
+            (NextWake::Computer, "computer"),
+            (NextWake::WithoutComputer, "without_computer"),
+            (NextWake::NoCredit, "no_credit"),
+        ];
+        for (pick, name) in picks {
+            assert_eq!(serde_json::to_value(pick).unwrap(), json!(name));
+        }
+        let later = serde_json::from_value::<NextWake>(json!("queued"));
+        assert_eq!(later.unwrap(), NextWake::Unknown);
+
+        let query = serde_json::from_value::<WakeQuery>(json!({})).unwrap();
+        assert!(!query.without_computer);
     }
 
     /// A client from before list prices reads models that carry them, and a

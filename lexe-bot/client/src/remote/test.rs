@@ -1561,6 +1561,8 @@ impl Servers {
             name: put.name.clone(),
             connected: self.lexebots.contains_key(home),
             desktop: None,
+            without_computer: None,
+            next_wake: None,
             alarm: self.alarm.clone(),
             deleted: self
                 .deleted
@@ -1736,6 +1738,8 @@ impl Servers {
             name: request.name.clone(),
             connected: false,
             desktop: None,
+            without_computer: None,
+            next_wake: None,
             alarm: None,
             deleted: None,
             has_key: self.home_keys.contains_key(&home),
@@ -1769,6 +1773,8 @@ impl Servers {
             name: put.name,
             connected: self.lexebots.contains_key(&home),
             desktop: None,
+            without_computer: None,
+            next_wake: None,
             alarm: None,
             deleted: None,
             has_key: true,
@@ -2484,6 +2490,8 @@ impl Servers {
             name: put.name.clone(),
             connected: false,
             desktop: Some(state.into()),
+            without_computer: None,
+            next_wake: None,
             alarm: None,
             deleted: None,
             has_key: false,
@@ -2494,7 +2502,11 @@ impl Servers {
             placement: host.placement(host_ready),
         };
         let placed = (!self.old_wake).then_some(placed);
-        Ok(json!(WakeResponse { status, placed }))
+        Ok(json!(WakeResponse {
+            status,
+            placed,
+            placed_without_computer: None,
+        }))
     }
 
     /// Makes the cloud home a computer, unless it has one: lexe.cloud signs
@@ -2556,6 +2568,8 @@ impl Servers {
             name: put.name.clone(),
             connected: false,
             desktop: None,
+            without_computer: None,
+            next_wake: None,
             alarm: None,
             deleted: self.deleted.clone(),
             has_key: false,
