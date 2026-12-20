@@ -1281,6 +1281,9 @@ pub struct Credits {
     /// it was, if either.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disk_expiry: Option<DiskExpiry>,
+    /// Refills from a connected Lexe wallet, where this deployment has them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refills: Option<Refills>,
 }
 
 /// When a desktop's data disk is deleted for want of credit, as the balance
@@ -1434,6 +1437,140 @@ pub struct NwcPayRequest {
     pub uri: String,
 }
 
+// --- Refills --- //
+
+/// The account's refills from a Lexe wallet it connected by LexeConnect: in
+/// [`Credits`], where this deployment has them.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Refills {
+    /// The connected wallet, if any.
+    pub wallet: Option<ConnectedWallet>,
+    /// Whether the money is fake: connecting asks a Lexe wallet only who it
+    /// is, and refills pay nothing from it.
+    pub fake: bool,
+}
+
+/// A connected Lexe wallet, which pays a refill while credit is below half
+/// its target.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ConnectedWallet {
+    /// When it was connected, or last connected again. Unix seconds.
+    pub connected_at: u64,
+    /// What a refill brings credit back to, from
+    /// [`WalletChange::MIN_TARGET_CENTS`] to
+    /// [`WalletChange::MAX_TARGET_CENTS`].
+    pub target_cents: u32,
+    pub refills_on: bool,
+    /// Why a refusal switched refills off, while they are off for it.
+    pub failure: Option<String>,
+    /// The latest refill, if any.
+    pub last_refill: Option<Refill>,
+}
+
+/// A refill: a Lightning top-up the connected wallet pays.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Refill {
+    pub cents: u32,
+    pub state: TopupState,
+    /// Unix seconds.
+    pub created_at: u64,
+}
+
+/// How a Lexe wallet delivers its answer to a LexeConnect flow.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConnectDelivery {
+    /// It posts it to the server: for a QR code scanned from another
+    /// device.
+    Post,
+    /// It opens `/connect/return` with it, which relays it: on a phone or
+    /// tablet, this brings its user back to the site.
+    Redirect,
+}
+
+/// `POST /api/v1/credits/wallet/lexe/start`: starts connecting a Lexe
+/// wallet, which refills credit to `target_cents` within a budget of
+/// `budget_usd` a month, which the wallet asks its user to approve.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ConnectRequest {
+    pub delivery: ConnectDelivery,
+    /// From [`Self::MIN_BUDGET_USD`] to [`Self::MAX_BUDGET_USD`], and at
+    /// least the target.
+    pub budget_usd: u32,
+    /// As [`WalletChange::target_cents`].
+    pub target_cents: u32,
+}
+
+impl ConnectRequest {
+    pub const DEFAULT_BUDGET_USD: u32 = 50;
+    pub const MIN_BUDGET_USD: u32 = 5;
+    pub const MAX_BUDGET_USD: u32 = 10_000;
+}
+
+/// The answer to [`ConnectRequest`]: a flow for the wallet to approve
+/// within 10 minutes.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ConnectStarted {
+    pub flow_id: String,
+    /// `https://lexe.app/connect?...`, shown as a QR code and a link.
+    pub connection_string: String,
+    /// The monthly budget asked of the wallet, which asks none with fake
+    /// money.
+    pub monthly_budget_usd: Option<u64>,
+}
+
+/// `GET /api/v1/credits/wallet/lexe/flows/{flow_id}`: where a flow stands.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ConnectFlow {
+    pub state: ConnectFlowState,
+    /// Why it was rejected.
+    pub detail: Option<String>,
+}
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConnectFlowState {
+    Pending,
+    Granted,
+    Rejected,
+    /// No answer came within its 10 minutes.
+    Expired,
+}
+
+/// `POST /api/v1/credits/wallet/lexe/redirect/{flow_id}`: the URL the
+/// wallet opened, with its answer, relayed by `/connect/return`.
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ConnectRedirect {
+    pub url: String,
+}
+
+/// `PATCH /api/v1/credits/wallet`: changes what is given.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct WalletChange {
+    /// What a refill brings credit back to, from [`Self::MIN_TARGET_CENTS`]
+    /// to [`Self::MAX_TARGET_CENTS`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_cents: Option<u32>,
+    /// On clears a refusal's reason.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refills_on: Option<bool>,
+}
+
+impl WalletChange {
+    pub const DEFAULT_TARGET_CENTS: u32 = 1_000;
+    pub const MIN_TARGET_CENTS: u32 = 500;
+    pub const MAX_TARGET_CENTS: u32 = 50_000;
+}
+
+/// `POST /api/v1/credits/wallet/fake`: in dev, connects the fake wallet
+/// `name`, which its name may make refuse.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct FakeWalletRequest {
+    pub name: String,
+    /// As [`WalletChange::target_cents`].
+    pub target_cents: u32,
+}
+
 /// Redacts the invite, whose code signs an account up.
 impl fmt::Debug for SignupRequest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -1470,6 +1607,13 @@ impl fmt::Debug for NewInvite {
 impl fmt::Debug for NwcPayRequest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("NwcPayRequest").finish_non_exhaustive()
+    }
+}
+
+/// Redacts the URL, which holds the wallet's answer.
+impl fmt::Debug for ConnectRedirect {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ConnectRedirect").finish_non_exhaustive()
     }
 }
 
