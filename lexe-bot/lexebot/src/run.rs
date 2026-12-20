@@ -905,6 +905,7 @@ impl Running {
             psk: session_psk,
             config,
             place,
+            bots: started.bots,
             backend,
             log,
             hub,
@@ -1836,6 +1837,7 @@ mod test {
             },
             alarm: None,
             connect: ConnectClients::default(),
+            bots: false,
         }
     }
 

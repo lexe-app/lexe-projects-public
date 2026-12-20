@@ -2106,6 +2106,11 @@ pub struct HomeStartResponse {
     // compat: Backends from before connections don't send it.
     #[serde(default)]
     pub connect: ConnectClients,
+    /// Whether the home keeps each routine that repeats in a bot, an
+    /// operator's switch.
+    // compat: Backends from before bots don't send it, and are off.
+    #[serde(default)]
+    pub bots: bool,
 }
 
 /// What a home is started with besides its keys, which the client
@@ -5625,6 +5630,7 @@ mod test {
             provider,
             alarm: Some(NOW),
             connect,
+            bots: true,
         };
         let provider_json = json!({
             "key": "sk-secret",
@@ -5644,12 +5650,14 @@ mod test {
                     "microsoft": null,
                     "dropbox": { "client_id": "dbx-id" },
                 },
+                "bots": true,
             }),
         );
-        // From a backend before connections.
+        // From a backend before connections and bots.
         let older = json!({ "provider": provider_json, "alarm": null });
         let older = serde_json::from_value::<HomeStartResponse>(older).unwrap();
         assert_eq!(older.connect, ConnectClients::default());
+        assert!(!older.bots);
         // From a backend before Dropbox, and from one with a provider this
         // version doesn't know.
         let clients = json!({ "google": null, "microsoft": null });

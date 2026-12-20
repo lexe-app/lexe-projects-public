@@ -53,6 +53,10 @@ use crate::{
 pub struct Home {
     pub config: HomeConfig,
     pub place: Place,
+    /// Whether the home keeps each routine that repeats in a bot, as the
+    /// backend said at its start
+    /// ([`HomeStartResponse::bots`](lexe_bot_core::api::HomeStartResponse::bots)).
+    pub bots: bool,
     pub backend: Arc<Backend>,
     pub log: Arc<HomeLog>,
     pub hub: Hub,

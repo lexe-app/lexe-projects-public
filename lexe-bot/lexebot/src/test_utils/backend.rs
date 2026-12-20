@@ -219,6 +219,8 @@ struct Fake {
     mix_up_accounts: AtomicBool,
     /// The OAuth clients `home/start` gives.
     connect: Mutex<ConnectClients>,
+    /// Whether `home/start` turns bots on.
+    bots: AtomicBool,
     /// How to refuse each of the next writes of a vault.
     vault_refusals: Mutex<VecDeque<(StatusCode, BotErrorKind)>>,
     /// How many writes of a vault to keep but answer 503.
@@ -394,6 +396,7 @@ impl FakeBackend {
             lack_deletes: AtomicBool::new(false),
             mix_up_accounts: AtomicBool::new(false),
             connect: Mutex::new(ConnectClients::default()),
+            bots: AtomicBool::new(false),
             vault_refusals: Mutex::default(),
             lose_vault_answers: AtomicUsize::new(0),
             vault_reads: AtomicUsize::new(0),
@@ -1020,6 +1023,11 @@ impl FakeBackend {
     /// Gives `clients` from `home/start`.
     pub fn set_connect(&self, clients: ConnectClients) {
         *self.state.connect.lock().unwrap() = clients;
+    }
+
+    /// Turns bots on or off from `home/start`, for homes that start later.
+    pub fn set_bots(&self, on: bool) {
+        self.state.bots.store(on, Ordering::SeqCst);
     }
 
     /// Refuses the next connect flow opened with `status` and `kind`.
@@ -1978,6 +1986,7 @@ async fn home_start(
         provider: fake.provider.lock().unwrap().clone(),
         alarm: alarm.flatten(),
         connect: fake.connect.lock().unwrap().clone(),
+        bots: fake.bots.load(Ordering::SeqCst),
     };
     Json(response).into_response()
 }
