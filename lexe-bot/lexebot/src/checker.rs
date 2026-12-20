@@ -2,8 +2,9 @@
 //! what each service's checker last verified. A checker is a
 //! `tinfoil-proxy` ([`crate::proxy`]), a machine home's own or one a cloud
 //! home's host runs, which serves what it last verified as its verification
-//! document. The home reads the document bounded, and checks the report in
-//! it as a client does ([`EnclaveReport::try_from`]).
+//! document: 0.2's, or 0.3's summary, which has no measurements. The home
+//! reads the document bounded, and checks the report in it as a client does
+//! ([`EnclaveReport::try_from`]).
 
 use std::{
     future,
@@ -180,7 +181,8 @@ impl Checker {
         }
     }
 
-    /// What the checker at `address` last verified, as its document says.
+    /// What the checker at `address` last verified, as its document or
+    /// summary says.
     async fn read(address: SocketAddr) -> EnclaveCheck {
         let document = Proxy::document(address).await.ok();
         match document.as_deref().and_then(helpers::report) {
@@ -199,7 +201,8 @@ impl Checker {
 mod helpers {
     use super::*;
 
-    /// A verification document, in the fields a report takes.
+    /// tinfoil-proxy 0.2's verification document, in the fields a report
+    /// takes.
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Document {
@@ -235,40 +238,93 @@ mod helpers {
         software: Program,
     }
 
+    /// tinfoil-proxy 0.3's verification summary, which the proxy serves
+    /// only once it has verified the enclave. Go writes every field, `""`
+    /// where the proxy has no value, so a summary must have all of them.
+    #[derive(Deserialize)]
+    struct Summary {
+        enclave: String,
+        repo: String,
+        /// Not shown, like `expires_at`.
+        #[serde(rename = "project")]
+        _project: String,
+        release_tag: String,
+        release_digest: String,
+        /// `sev-snp`, `tdx` or `""`.
+        platform: String,
+        tls_key_fingerprint: String,
+        verified_at: String,
+        #[serde(rename = "expires_at")]
+        _expires_at: String,
+    }
+
     impl From<Measured> for Measurement {
         fn from(Measured { kind, registers }: Measured) -> Self {
             Self { kind, registers }
         }
     }
 
-    /// The report in `document`, if a proxy wrote it and verified the
-    /// enclave.
-    pub(super) fn report(document: &[u8]) -> Option<EnclaveReport> {
-        let document = serde_json::from_slice::<Document>(document).ok()?;
-        let proxy = document.runtime.software;
-        if proxy.name != Proxy::PROGRAM || !document.security_verified {
-            return None;
+    impl Document {
+        /// The report, if a proxy wrote it and verified the enclave.
+        fn report(self) -> Option<UncheckedReport> {
+            let proxy = self.runtime.software;
+            if proxy.name != Proxy::PROGRAM || !self.security_verified {
+                return None;
+            }
+            Some(UncheckedReport {
+                host: self.enclave_host,
+                repo: self.config_repo,
+                release: self.release_tag,
+                digest: self.release_digest,
+                code: Some(self.code_measurement.into()),
+                enclave: Some(self.enclave_measurement.measurement.into()),
+                platform: None,
+                tls_key: self.tls_public_key,
+                hpke_key: Some(self.hpke_public_key),
+                verified_at: millis(&self.verified_at)?,
+                verifier: Some(self.verifier),
+                proxy: Some(proxy),
+            })
         }
-        let verified_at = document
-            .verified_at
-            .parse::<jiff::Timestamp>()
-            .ok()
-            .and_then(|at| u64::try_from(at.as_millisecond()).ok())?;
-        let report = UncheckedReport {
-            host: document.enclave_host,
-            repo: document.config_repo,
-            release: document.release_tag,
-            digest: document.release_digest,
-            code: Some(document.code_measurement.into()),
-            enclave: Some(document.enclave_measurement.measurement.into()),
-            platform: None,
-            tls_key: document.tls_public_key,
-            hpke_key: Some(document.hpke_public_key),
-            verified_at,
-            verifier: Some(document.verifier),
-            proxy: Some(proxy),
+    }
+
+    impl Summary {
+        /// The report, of the fields a summary has.
+        fn report(self) -> Option<UncheckedReport> {
+            let given = |s: String| (!s.is_empty()).then_some(s);
+            Some(UncheckedReport {
+                host: self.enclave,
+                repo: self.repo,
+                release: given(self.release_tag),
+                digest: self.release_digest,
+                code: None,
+                enclave: None,
+                platform: given(self.platform),
+                tls_key: self.tls_key_fingerprint,
+                hpke_key: None,
+                verified_at: millis(&self.verified_at)?,
+                verifier: None,
+                proxy: None,
+            })
+        }
+    }
+
+    /// The report in `document`: 0.2's document, if a proxy wrote it and
+    /// verified the enclave, or else 0.3's summary.
+    pub(super) fn report(document: &[u8]) -> Option<EnclaveReport> {
+        let report = match serde_json::from_slice::<Document>(document) {
+            Ok(document) => document.report(),
+            Err(_) => serde_json::from_slice::<Summary>(document)
+                .ok()
+                .and_then(Summary::report),
         };
-        EnclaveReport::try_from(report).ok()
+        EnclaveReport::try_from(report?).ok()
+    }
+
+    /// The RFC 3339 time `at`, in unix milliseconds.
+    fn millis(at: &str) -> Option<u64> {
+        let at = at.parse::<jiff::Timestamp>().ok()?;
+        u64::try_from(at.as_millisecond()).ok()
     }
 }
 
@@ -298,6 +354,10 @@ mod test {
     const DOCUMENT: &str = include_str!("checker/verification-document.json");
     /// When it says the proxy verified the enclave.
     const VERIFIED_AT: u64 = 1_796_774_114_566;
+    /// A summary a 0.3 proxy served, saved whole.
+    const SUMMARY: &str = include_str!("checker/verification-summary.json");
+    /// When it says the proxy verified the enclave.
+    const SUMMARY_VERIFIED_AT: u64 = 1_797_780_476_414;
 
     /// A checker on loopback, which answers each request with its
     /// `response`, and counts them.
@@ -391,6 +451,62 @@ mod test {
             "proxy": document["runtime"]["software"],
         });
         assert_eq!(serde_json::to_value(&*report).unwrap(), expected);
+    }
+
+    /// A 0.3 proxy's summary reads as a report of the fields the summary
+    /// has.
+    #[tokio::test]
+    async fn a_good_summary_is_verified() {
+        let checker = FakeChecker::ok(SUMMARY).await;
+        let EnclaveCheck::Verified(report) =
+            Checker::read(checker.address).await
+        else {
+            panic!("Not verified");
+        };
+
+        let summary = serde_json::from_str::<Value>(SUMMARY).unwrap();
+        let expected = json!({
+            "host": summary["enclave"],
+            "repo": summary["repo"],
+            "release": summary["release_tag"],
+            "digest": summary["release_digest"],
+            "platform": summary["platform"],
+            "tls_key": summary["tls_key_fingerprint"],
+            "verified_at": SUMMARY_VERIFIED_AT,
+        });
+        assert_eq!(serde_json::to_value(&*report).unwrap(), expected);
+    }
+
+    /// A summary missing a field, or with a field a report needs empty, is
+    /// no report; one with no tag or platform is a report without them.
+    #[test]
+    fn a_summary_needs_what_a_report_needs() {
+        let summary = serde_json::from_str::<Value>(SUMMARY).unwrap();
+        let with = |field: &str, value: Option<&str>| {
+            let mut changed = summary.clone();
+            let fields = changed.as_object_mut().unwrap();
+            match value {
+                Some(value) => fields.insert(field.to_owned(), json!(value)),
+                None => fields.remove(field),
+            };
+            helpers::report(changed.to_string().as_bytes())
+        };
+        let needed = [
+            "enclave",
+            "repo",
+            "release_digest",
+            "tls_key_fingerprint",
+            "verified_at",
+        ];
+        for field in needed {
+            assert_eq!(with(field, Some("")), None, "{field}");
+        }
+        assert_eq!(with("expires_at", None), None);
+
+        let report = with("release_tag", Some("")).unwrap();
+        assert_eq!(report.release, None);
+        let report = with("platform", Some("")).unwrap();
+        assert_eq!(report.platform, None);
     }
 
     /// Whatever isn't a proxy's good document, as it answers it, fails the
