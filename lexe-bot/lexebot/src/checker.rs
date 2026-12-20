@@ -259,13 +259,14 @@ mod helpers {
             repo: document.config_repo,
             release: document.release_tag,
             digest: document.release_digest,
-            code: document.code_measurement.into(),
-            enclave: document.enclave_measurement.measurement.into(),
+            code: Some(document.code_measurement.into()),
+            enclave: Some(document.enclave_measurement.measurement.into()),
+            platform: None,
             tls_key: document.tls_public_key,
-            hpke_key: document.hpke_public_key,
+            hpke_key: Some(document.hpke_public_key),
             verified_at,
-            verifier: document.verifier,
-            proxy,
+            verifier: Some(document.verifier),
+            proxy: Some(proxy),
         };
         EnclaveReport::try_from(report).ok()
     }

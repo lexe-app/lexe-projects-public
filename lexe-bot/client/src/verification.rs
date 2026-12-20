@@ -562,16 +562,24 @@ impl EnclaveReportView {
             name: name.to_owned(),
             value,
         };
-        let measurements = [
-            vec![row("Release digest", report.digest.clone())],
-            Self::rows("Code", &report.code),
-            Self::rows("Enclave", &report.enclave),
-            vec![
-                row("TLS key fingerprint", report.tls_key.clone()),
-                row("HPKE key", report.hpke_key.clone()),
-                row("Verifier", program(&report.verifier)),
-            ],
-        ];
+        let digest = row("Release digest", report.digest.clone());
+        let code = report.code.iter().flat_map(|m| Self::rows("Code", m));
+        let enclave =
+            report.enclave.iter().flat_map(|m| Self::rows("Enclave", m));
+        let tls_key = row("TLS key fingerprint", report.tls_key.clone());
+        let hpke_key = report.hpke_key.clone().map(|key| row("HPKE key", key));
+        let verifier = report
+            .verifier
+            .as_ref()
+            .map(|v| row("Verifier", program(v)));
+        let measurements = [digest]
+            .into_iter()
+            .chain(code)
+            .chain(enclave)
+            .chain([tls_key])
+            .chain(hpke_key)
+            .chain(verifier)
+            .collect();
         let release = report.release.as_deref();
         Self {
             host: report.host.clone(),
@@ -580,8 +588,8 @@ impl EnclaveReportView {
             release_link: release
                 .and_then(|tag| Self::release_link(&report.repo, tag)),
             verified_at: report.verified_at,
-            proxy: program(&report.proxy),
-            measurements: measurements.concat(),
+            proxy: report.proxy.as_ref().map(program).unwrap_or_default(),
+            measurements,
         }
     }
 
@@ -692,7 +700,7 @@ pub(crate) fn router_report(verified_at: u64) -> EnclaveReport {
         digest:
             "9377e043a4710799853e2ed0384b971f0f1b7af51ae9d5939242cd956c4b0279"
                 .to_owned(),
-        code: Measurement {
+        code: Some(Measurement {
             kind: "https://tinfoil.sh/predicate/snp-tdx-multiplatform/v1"
                 .to_owned(),
             registers: vec![
@@ -704,26 +712,28 @@ pub(crate) fn router_report(verified_at: u64) -> EnclaveReport {
                  1a5898e01e637fdf9084e63a5529b0e6321fe7"
                     .to_owned(),
             ],
-        },
-        enclave: Measurement {
+        }),
+        enclave: Some(Measurement {
             kind: "https://tinfoil.sh/predicate/sev-snp-guest/v2".to_owned(),
             registers: vec![snp.to_owned()],
-        },
+        }),
+        platform: None,
         tls_key:
             "cccfb2b8e7dd643ea0c6c7c28b6c28198ff95f79cc45c1eba88922e499b2c295"
                 .to_owned(),
-        hpke_key:
+        hpke_key: Some(
             "d0faa32ef9fe9fe6fb6a91c5f0c1203a651688daeb2e1afb6bcf087e96726154"
                 .to_owned(),
+        ),
         verified_at,
-        verifier: Program {
+        verifier: Some(Program {
             name: "tinfoil-go".to_owned(),
             version: "0.15.0".to_owned(),
-        },
-        proxy: Program {
+        }),
+        proxy: Some(Program {
             name: "tinfoil-proxy".to_owned(),
             version: "0.2.3".to_owned(),
-        },
+        }),
     };
     EnclaveReport::try_from(report).expect("in bounds")
 }

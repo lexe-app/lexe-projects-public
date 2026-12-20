@@ -1,11 +1,12 @@
 //! What a home's checkers verified of the enclaves it calls, as each status
 //! reports it. A checker is Tinfoil's `tinfoil-proxy`, which verifies an
 //! enclave before it passes any request on, and says what it verified in its
-//! verification document: the release the enclave runs, its measurements,
-//! and the keys the proxy pinned. Each is public, for a user to compare with
-//! what Tinfoil publishes. A home reads the document from a program it
-//! doesn't control, and a client reads the report from a home, so both
-//! check it alike ([`EnclaveReport::try_from`]).
+//! verification document: the release the enclave runs and the keys the
+//! proxy pinned, and in 0.2's document the enclave's measurements as well.
+//! Each is public, for a user to compare with what Tinfoil publishes. A home
+//! reads the document from a program it doesn't control, and a client reads
+//! the report from a home, so both check it alike
+//! ([`EnclaveReport::try_from`]).
 
 use std::ops::Deref;
 
@@ -65,22 +66,37 @@ pub struct UncheckedReport {
     /// the release.
     pub digest: String,
     /// The release's measurement, as its signed record gives it.
-    pub code: Measurement,
+    // compat: A report from tinfoil-proxy 0.3's summary has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<Measurement>,
     /// The measurement the enclave's hardware reported, which matched
     /// `code`.
-    pub enclave: Measurement,
+    // compat: A report from tinfoil-proxy 0.3's summary has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enclave: Option<Measurement>,
+    /// The enclave's hardware, as `sev-snp` or `tdx`, if the document
+    /// names it.
+    // compat: A report from tinfoil-proxy 0.2's document has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform: Option<String>,
     /// The fingerprint of the TLS key the enclave attested, which the
     /// checker pins its connection to.
     pub tls_key: String,
     /// The HPKE key the enclave attested, which the checker seals each
     /// request's body to.
-    pub hpke_key: String,
+    // compat: A report from tinfoil-proxy 0.3's summary has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hpke_key: Option<String>,
     /// When the checker verified the enclave, in unix milliseconds.
     pub verified_at: u64,
     /// The library that verified it, as `tinfoil-go` `0.15.0`.
-    pub verifier: Program,
+    // compat: A report from tinfoil-proxy 0.3's summary has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verifier: Option<Program>,
     /// The checker, as `tinfoil-proxy` `0.2.3`.
-    pub proxy: Program,
+    // compat: A report from tinfoil-proxy 0.3's summary has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy: Option<Program>,
 }
 
 /// An enclave's measurement: the registers of the platform `kind` names.
@@ -127,7 +143,7 @@ impl TryFrom<UncheckedReport> for EnclaveReport {
 
     /// `report`, unless a string in it is empty, over its bound, or holds a
     /// character outside its alphabet: hex, a host name's, or else
-    /// printable ASCII without spaces.
+    /// printable ASCII without spaces. An absent field passes.
     fn try_from(report: UncheckedReport) -> Result<Self, OutOfBounds> {
         use helpers::{hex, host, name};
         let UncheckedReport {
@@ -137,6 +153,7 @@ impl TryFrom<UncheckedReport> for EnclaveReport {
             digest,
             code,
             enclave,
+            platform,
             tls_key,
             hpke_key,
             verified_at: _,
@@ -145,17 +162,27 @@ impl TryFrom<UncheckedReport> for EnclaveReport {
         } = &report;
         host("host", host_name)?;
         name("repo", repo)?;
-        release
-            .as_deref()
-            .map_or(Ok(()), |tag| name("release", tag))?;
+        if let Some(tag) = release {
+            name("release", tag)?;
+        }
         hex("digest", digest)?;
-        helpers::measurement("code", code)?;
-        helpers::measurement("enclave", enclave)?;
+        for (field, measurement) in [("code", code), ("enclave", enclave)] {
+            if let Some(measurement) = measurement {
+                helpers::measurement(field, measurement)?;
+            }
+        }
+        if let Some(platform) = platform {
+            name("platform", platform)?;
+        }
         hex("tls_key", tls_key)?;
-        hex("hpke_key", hpke_key)?;
+        if let Some(key) = hpke_key {
+            hex("hpke_key", key)?;
+        }
         for (field, program) in [("verifier", verifier), ("proxy", proxy)] {
-            name(field, &program.name)?;
-            name(field, &program.version)?;
+            if let Some(program) = program {
+                name(field, &program.name)?;
+                name(field, &program.version)?;
+            }
         }
         Ok(Self(report))
     }
@@ -254,29 +281,54 @@ mod test {
             repo: "tinfoilsh/confidential-model-router".to_owned(),
             release: Some("v0.0.183".to_owned()),
             digest: "93".repeat(32),
-            code: Measurement {
+            code: Some(Measurement {
                 kind: MULTI.to_owned(),
                 registers: vec![snp.clone(), "75".repeat(48), "a7".repeat(48)],
-            },
-            enclave: Measurement {
+            }),
+            enclave: Some(Measurement {
                 kind: SNP.to_owned(),
                 registers: vec![snp],
-            },
+            }),
+            platform: None,
             tls_key: "cc".repeat(32),
-            hpke_key: "d0".repeat(32),
+            hpke_key: Some("d0".repeat(32)),
             verified_at: 1_796_774_114_566,
-            verifier: Program {
+            verifier: Some(Program {
                 name: "tinfoil-go".to_owned(),
                 version: "0.15.0".to_owned(),
-            },
-            proxy: Program {
+            }),
+            proxy: Some(Program {
                 name: "tinfoil-proxy".to_owned(),
                 version: "0.2.3".to_owned(),
-            },
+            }),
         }
     }
 
-    /// A verified check, as it goes over the wire and back.
+    /// A report of Tinfoil's web search enclave, from a tinfoil-proxy 0.3
+    /// summary.
+    fn summary() -> UncheckedReport {
+        UncheckedReport {
+            host: "websearch.tinfoil.sh".to_owned(),
+            repo: "tinfoilsh/confidential-websearch".to_owned(),
+            release: Some("v0.6.6".to_owned()),
+            digest: "99".repeat(32),
+            code: None,
+            enclave: None,
+            platform: Some("sev-snp".to_owned()),
+            tls_key: "6b".repeat(32),
+            hpke_key: None,
+            verified_at: 1_797_780_476_414,
+            verifier: None,
+            proxy: None,
+        }
+    }
+
+    /// The value of a field that [`report`] has.
+    fn some<T>(field: &mut Option<T>) -> &mut T {
+        field.as_mut().unwrap()
+    }
+
+    /// A verified check, as it goes over the wire, byte for byte, and back.
     #[test]
     fn a_verified_check_reads_as_it_was_sent() {
         let verified = EnclaveReport::try_from(report()).unwrap();
@@ -305,7 +357,9 @@ mod test {
             },
             "search": { "state": "checking" },
         });
-        assert_eq!(serde_json::to_value(&enclaves).unwrap(), json);
+        // With `preserve_order`, `json!` keeps its keys in the order given.
+        let sent = serde_json::to_string(&enclaves).unwrap();
+        assert_eq!(sent, json.to_string());
         assert_eq!(serde_json::from_value::<Enclaves>(json).unwrap(), enclaves);
 
         let direct = Enclaves {
@@ -315,6 +369,86 @@ mod test {
         let json = json!({ "models": { "state": "direct" } });
         assert_eq!(serde_json::to_value(&direct).unwrap(), json);
         assert_eq!(serde_json::from_value::<Enclaves>(json).unwrap(), direct);
+    }
+
+    /// A summary's report goes over the wire without the fields it lacks,
+    /// and back.
+    #[test]
+    fn a_summarys_report_reads_as_it_was_sent() {
+        let verified = EnclaveReport::try_from(summary()).unwrap();
+        let check = EnclaveCheck::Verified(Box::new(verified));
+        let json = json!({
+            "state": "verified",
+            "host": "websearch.tinfoil.sh",
+            "repo": "tinfoilsh/confidential-websearch",
+            "release": "v0.6.6",
+            "digest": "99".repeat(32),
+            "platform": "sev-snp",
+            "tls_key": "6b".repeat(32),
+            "verified_at": 1_797_780_476_414u64,
+        });
+        assert_eq!(serde_json::to_string(&check).unwrap(), json.to_string());
+        assert_eq!(
+            serde_json::from_value::<EnclaveCheck>(json).unwrap(),
+            check
+        );
+    }
+
+    /// A client from before a report could lack measurements reads a
+    /// summary's report as unknown, and still reads a full report beside
+    /// it.
+    #[test]
+    fn an_older_reader_reads_a_summarys_report_as_unknown() {
+        /// [`UncheckedReport`] before a report could lack measurements.
+        #[derive(Debug, PartialEq, Deserialize)]
+        struct OlderReport {
+            host: String,
+            repo: String,
+            #[serde(default)]
+            release: Option<String>,
+            digest: String,
+            code: Measurement,
+            enclave: Measurement,
+            tls_key: String,
+            hpke_key: String,
+            verified_at: u64,
+            verifier: Program,
+            proxy: Program,
+        }
+        /// [`EnclaveCheck`] with [`OlderReport`], in part.
+        #[derive(Debug, Default, PartialEq, Deserialize)]
+        #[serde(tag = "state", rename_all = "snake_case")]
+        enum OlderCheck {
+            Verified(Box<OlderReport>),
+            #[default]
+            #[serde(other)]
+            Unknown,
+        }
+        /// [`Enclaves`] with [`OlderCheck`].
+        #[serde_as]
+        #[derive(Debug, Deserialize)]
+        struct OlderEnclaves {
+            #[serde_as(as = "DefaultOnError")]
+            #[serde(default)]
+            models: OlderCheck,
+            #[serde_as(as = "Option<DefaultOnError>")]
+            #[serde(default)]
+            search: Option<OlderCheck>,
+        }
+
+        let summary = EnclaveReport::try_from(summary()).unwrap();
+        let json = serde_json::to_value(&summary).unwrap();
+        assert!(serde_json::from_value::<OlderReport>(json).is_err());
+
+        let full = EnclaveReport::try_from(report()).unwrap();
+        let enclaves = Enclaves {
+            models: EnclaveCheck::Verified(Box::new(full)),
+            search: Some(EnclaveCheck::Verified(Box::new(summary))),
+        };
+        let json = serde_json::to_value(&enclaves).unwrap();
+        let read = serde_json::from_value::<OlderEnclaves>(json).unwrap();
+        assert!(matches!(read.models, OlderCheck::Verified(_)));
+        assert_eq!(read.search, Some(OlderCheck::Unknown));
     }
 
     /// A state this version doesn't know, a check that isn't one, and a
@@ -352,7 +486,7 @@ mod test {
     fn a_report_out_of_bounds_is_refused() {
         type Change = fn(&mut UncheckedReport);
         let hex = |n| "a".repeat(n);
-        let cases: [(&str, Change); 19] = [
+        let cases: [(&str, Change); 20] = [
             ("host", |r| r.host = format!("{}.sh", "a".repeat(251))),
             ("host", |r| r.host = "router_0.tinfoil.sh".to_owned()),
             ("host", |r| r.host = String::new()),
@@ -361,17 +495,28 @@ mod test {
             ("release", |r| r.release = Some("v0.0.1\n".to_owned())),
             ("digest", |r| r.digest = "a".repeat(129)),
             ("digest", |r| r.digest = "0x93".to_owned()),
-            ("code", |r| r.code.kind = "a".repeat(201)),
-            ("code", |r| r.code.kind = "predicate\u{7}".to_owned()),
-            ("code", |r| r.code.kind = format!("{SNP}\u{202e}fdp")),
-            ("code", |r| r.code.registers = vec!["aa".to_owned(); 9]),
-            ("code", |r| r.code.registers.clear()),
-            ("enclave", |r| r.enclave.registers[0].push('g')),
+            ("code", |r| some(&mut r.code).kind = "a".repeat(201)),
+            ("code", |r| {
+                some(&mut r.code).kind = "predicate\u{7}".to_owned();
+            }),
+            ("code", |r| {
+                some(&mut r.code).kind = format!("{SNP}\u{202e}fdp");
+            }),
+            ("code", |r| {
+                some(&mut r.code).registers = vec!["aa".to_owned(); 9];
+            }),
+            ("code", |r| some(&mut r.code).registers.clear()),
+            ("enclave", |r| some(&mut r.enclave).registers[0].push('g')),
+            ("platform", |r| r.platform = Some("sev snp".to_owned())),
             ("tls_key", |r| r.tls_key = "cc:cc".to_owned()),
-            ("hpke_key", |r| r.hpke_key.push(' ')),
-            ("verifier", |r| r.verifier.name = "tinfoil go".to_owned()),
-            ("verifier", |r| r.verifier.version = "é".to_owned()),
-            ("proxy", |r| r.proxy.version = "a".repeat(101)),
+            ("hpke_key", |r| some(&mut r.hpke_key).push(' ')),
+            ("verifier", |r| {
+                some(&mut r.verifier).name = "tinfoil go".to_owned();
+            }),
+            ("verifier", |r| {
+                some(&mut r.verifier).version = "é".to_owned();
+            }),
+            ("proxy", |r| some(&mut r.proxy).version = "a".repeat(101)),
         ];
         for (field, change) in cases {
             let mut changed = report();
@@ -385,8 +530,10 @@ mod test {
         longest.repo = "a".repeat(100);
         longest.release = None;
         longest.digest = hex(128);
-        longest.code.kind = "a".repeat(200);
-        longest.code.registers = vec![hex(128); 8];
+        let code = some(&mut longest.code);
+        code.kind = "a".repeat(200);
+        code.registers = vec![hex(128); 8];
+        longest.platform = Some("a".repeat(100));
         EnclaveReport::try_from(longest).unwrap();
     }
 }
