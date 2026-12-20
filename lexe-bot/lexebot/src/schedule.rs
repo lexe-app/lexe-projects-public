@@ -38,7 +38,7 @@ use tokio::task::JoinSet;
 use crate::{
     cron::Cron,
     home::Home,
-    log::{AppendError, HomeLog},
+    log::{AppendError, Changed, HomeLog},
     plan::{self, Answers},
     start::Place,
     time,
@@ -104,8 +104,8 @@ pub fn next_fire(routine: &Routine, after: u64) -> Option<u64> {
 }
 
 /// After when `routine`'s occurrences count: its last run, and its latest
-/// change, so that a routine changed or turned back on starts afresh. A
-/// one-off counts from before its time until it runs.
+/// change of when it runs, so that a routine rescheduled or turned back on
+/// starts afresh. A one-off counts from before its time until it runs.
 fn counts_after(
     routine: &Routine,
     last_run: Option<u64>,
@@ -654,11 +654,11 @@ mod helpers {
     }
 
     /// The home's routines, each with after when its occurrences count.
-    /// `changed` says when each routine last changed, and `tried` which
-    /// occurrence of each the schedule last tried to run.
+    /// `changed` says when each routine last changed when it runs, and
+    /// `tried` which occurrence of each the schedule last tried to run.
     pub(super) fn routines(
         model: &Model,
-        changed: &BTreeMap<RoutineId, u64>,
+        changed: &BTreeMap<RoutineId, Changed>,
         home: HomeId,
         tried: &BTreeMap<RoutineId, u64>,
     ) -> Vec<(Routine, u64)> {
@@ -701,14 +701,15 @@ mod helpers {
     }
 
     /// After when `routine`'s occurrences count, from the model and when
-    /// each routine last changed.
+    /// each routine last changed when it runs.
     pub(super) fn after(
         model: &Model,
-        changed: &BTreeMap<RoutineId, u64>,
+        changed: &BTreeMap<RoutineId, Changed>,
         routine: &Routine,
     ) -> u64 {
         let last_run = model.last_run(&routine.id);
-        counts_after(routine, last_run, changed.get(&routine.id).copied())
+        let changed = changed.get(&routine.id).map(|changed| changed.at);
+        counts_after(routine, last_run, changed)
     }
 
     /// The nearest occurrence of `routine` after `from` if `later`, else at

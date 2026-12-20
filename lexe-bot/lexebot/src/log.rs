@@ -52,7 +52,8 @@ use lexe_bot_core::{
     ids::{BlobHash, ChatId, NodeId, RoutineId, WriterId},
     keys::HomeKey,
     log::{
-        Body, REPLICA_VERSION, Record, RecordRef, SignedRecord, erase,
+        Body, Lossless, REPLICA_VERSION, Record, RecordRef, Schedule,
+        SignedRecord, erase,
         model::{Model, NotApplied, Rejection},
     },
     mark::Mark,
@@ -162,9 +163,8 @@ struct Seen {
     model: Model,
     /// Each chat's latest `head` record that the model took.
     moves: BTreeMap<ChatId, HeadMove>,
-    /// When each routine's latest record that the model took was written,
-    /// in unix milliseconds by the home's clock, as only homes write them.
-    changed: BTreeMap<RoutineId, u64>,
+    /// Each routine's latest change of when it runs.
+    changed: BTreeMap<RoutineId, Changed>,
     /// The last record read: its sequence number and its entry's hash
     /// ([`erase::entry_hash`]), which a read again must match.
     last: Option<(u64, [u8; 32])>,
@@ -317,6 +317,17 @@ impl Unauthentic {
 pub struct HeadMove {
     pub seq: u64,
     pub head: Option<NodeId>,
+}
+
+/// A routine's latest change of when it runs: of its schedule, or of
+/// whether it is on. A rename, or a move to another chat, is none.
+pub struct Changed {
+    /// When the record that made it was written, in unix milliseconds by
+    /// the home's clock, as only homes write them.
+    pub at: u64,
+    /// The routine's schedule and whether it is on, as that record left
+    /// them.
+    runs: (Lossless<Schedule>, bool),
 }
 
 /// Why an append failed.
@@ -472,11 +483,11 @@ impl HomeLog {
         f(&seen.model, &seen.moves)
     }
 
-    /// Reads the model, and when each routine last changed. `f` must not
-    /// block.
+    /// Reads the model, and each routine's latest change of when it runs.
+    /// `f` must not block.
     pub fn read_routines<T>(
         &self,
-        f: impl FnOnce(&Model, &BTreeMap<RoutineId, u64>) -> T,
+        f: impl FnOnce(&Model, &BTreeMap<RoutineId, Changed>) -> T,
     ) -> T {
         let seen = self.seen.read().unwrap();
         f(&seen.model, &seen.changed)
@@ -1477,7 +1488,18 @@ impl HomeLog {
                         seen.moves.insert(*chat, HeadMove { seq, head });
                     }
                     Body::Routine { routine, .. } => {
-                        seen.changed.insert(routine.id, record.at);
+                        let runs = (routine.schedule.clone(), routine.enabled);
+                        let same = seen
+                            .changed
+                            .get(&routine.id)
+                            .is_some_and(|changed| changed.runs == runs);
+                        if !same {
+                            let changed = Changed {
+                                at: record.at,
+                                runs,
+                            };
+                            seen.changed.insert(routine.id, changed);
+                        }
                     }
                     Body::Purge { seqs, blobs } =>
                         self.note_purge(seq, seqs, blobs),
@@ -1961,9 +1983,14 @@ mod test {
     use std::{fs, slice};
 
     use futures_util::FutureExt;
-    use lexe_bot_core::{api::BotErrorKind, log::samples::Sample};
+    use lexe_bot_core::{
+        api::BotErrorKind,
+        ids::HomeId,
+        log::{HomeKind, Routine, samples::Sample},
+    };
     use proptest::{prelude::*, sample::Index};
     use reqwest::StatusCode;
+    use serde_json::Map;
 
     use super::*;
     use crate::test_utils::{self, Account, Device, backend::FakeBackend};
@@ -2306,6 +2333,61 @@ mod test {
             let chat = ChatId::from_rng(&mut SysRng::new());
             device.write(fake, Body::Delete { chat });
         }
+    }
+
+    /// The home notes a routine's change only when it changes when the
+    /// routine runs, so that a rename or a move to another chat keeps an
+    /// occurrence that came due before it.
+    #[tokio::test]
+    async fn a_routine_changes_only_with_when_it_runs() {
+        let fake = FakeBackend::start().await;
+        let account = Account::new();
+        let home = HomeId::from_rng(&mut SysRng::new());
+        let kind = HomeKind::Cloud;
+        Device::new(&account).add_home(&fake, home, kind, "Cloud");
+        let mut writer = Device::as_home_after(&account, home, kind, &fake);
+        let log = cloud_log(&fake, &account, Gate::Devices).await;
+
+        let daily = Routine {
+            id: RoutineId::from_rng(&mut SysRng::new()),
+            home,
+            schedule: Schedule::Cron {
+                expr: "0 9 * * *".to_owned(),
+                tz: "UTC".to_owned(),
+            }
+            .into(),
+            prompt: "Water the plants".to_owned(),
+            name: None,
+            chat: None,
+            enabled: true,
+            auto: false,
+            deleted: false,
+            rest: Map::new(),
+        };
+        let renamed = Routine {
+            name: Some("Plants".to_owned()),
+            chat: Some(ChatId::from_rng(&mut SysRng::new())),
+            ..daily.clone()
+        };
+        let off = Routine {
+            enabled: false,
+            ..renamed.clone()
+        };
+        let id = daily.id;
+        let mut changed = Vec::new();
+        for routine in [daily, renamed, off] {
+            // Each record is written at a later millisecond.
+            tokio::time::sleep(Duration::from_millis(2)).await;
+            writer.write(&fake, Body::Routine { routine, re: None });
+            log.catch_up().await.unwrap();
+            changed.push(log.read_routines(|_, changed| changed[&id].at));
+        }
+        let written = test_utils::records(&fake, &account)
+            .into_iter()
+            .filter(|record| matches!(record.body, Body::Routine { .. }))
+            .map(|record| record.at)
+            .collect::<Vec<_>>();
+        assert_eq!(changed, [written[0], written[0], written[2]]);
     }
 
     /// Under [`Gate::Devices`], a device's mark that matches what the home
