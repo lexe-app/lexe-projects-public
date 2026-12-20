@@ -261,7 +261,7 @@ describe("a new chat's page, on the fake", () => {
     timeout: 30_000,
   }, async () => {
     const { page, views } = await start("signed_in");
-    const chips = [
+    const chips = () => [
       ...page().querySelectorAll<HTMLElement>(".suggestions button"),
     ];
     const said = [
@@ -269,9 +269,25 @@ describe("a new chat's page, on the fake", () => {
       "What should I check before I sign a job offer?",
       "Help me log my mood every night",
     ];
-    expect(chips.map(words)).toEqual(said);
-    chips[2].click();
+    await until(() => expect(chips().map(words)).toEqual(said));
+    expect(page().querySelector(".opening")).toBeNull();
+    chips()[2].click();
     await until(() => expect(views.chat?.title).toBe(said[2]));
+  });
+
+  it("suggests first what the mail connected can do", {
+    timeout: 30_000,
+  }, async () => {
+    const { page } = await start("mail_connected");
+    const chips = () =>
+      [...page().querySelectorAll(".suggestions button")].map(words);
+    await until(() =>
+      expect(chips()).toEqual([
+        "What needs my reply in this week's mail?",
+        "Help me understand my blood test results",
+        "What should I check before I sign a job offer?",
+      ]),
+    );
   });
 
   it("says why a chat's message waits, in the core's words", {
@@ -308,6 +324,129 @@ describe("a new chat's page, on the fake", () => {
     dispatch({ kind: "open_chat", chat: views.chats[0].id });
     await until(() => expect(page().querySelector("textarea")).not.toBeNull());
     expect(page().querySelector(".plan-welcome")).toBeNull();
+  });
+});
+
+describe("an account's first chat, on the fake", () => {
+  /** The opening's words: its greeting, then each paragraph. */
+  const opening = (page: Element) =>
+    [...page.querySelectorAll(".opening h2, .opening p")].map(words);
+  const tasks = (page: Element) =>
+    [...page.querySelectorAll(".suggestions button")].map(words);
+  /** What the open chat's messages say, which the page lays out alone. */
+  const said = (views: { blocks: { items: readonly unknown[] } }) =>
+    JSON.stringify(views.blocks.items);
+  const GREETING = "Hi, I'm your agent. Nice to meet you.";
+  const QUESTION = "What would you rather not do yourself?";
+
+  it("starts from the opening, by name once the account has one", {
+    timeout: 30_000,
+  }, async () => {
+    const { page, control, dispatch } = await start("first_chat");
+    await until(() => expect(opening(page())[0]).toBe(GREETING));
+    expect(opening(page())).toEqual([
+      GREETING,
+      expect.stringMatching(/^I have a computer of my own, /),
+      QUESTION,
+    ]);
+    expect(tasks(page())).toEqual([
+      "Compare the three best-reviewed robot vacuums under $400",
+      "Help me understand my blood test results",
+      "What needs my reply in this week's mail?",
+    ]);
+    const line =
+      "Or connect your mail, and I'll find something to take off your hands.";
+    expect(control(line)).toBeDefined();
+
+    dispatch({ kind: "set_about", field: { kind: "name", name: "Sam" } });
+    await until(() =>
+      expect(opening(page())[0]).toBe(
+        "Hi Sam, I'm your agent. Nice to meet you.",
+      ),
+    );
+  });
+
+  async function picked() {
+    const app = await start("first_chat");
+    const { views, choose } = app;
+    await until(() => expect(views.settings).not.toBeNull());
+    const { setSettings } = await import("../lib/views.svelte");
+    setSettings(views.settings!, { model_fixed: true });
+    await until(() => expect(views.settings?.model_fixed).toBe(true));
+    expect(views.settings?.new_chat_model).not.toBe("glm-5.3");
+    await choose("GLM 5.3");
+    return app;
+  }
+
+  it("sends a task as it reads, whose answer ends with one next step", {
+    timeout: 30_000,
+  }, async () => {
+    const { page, views, sent } = await picked();
+    await until(() => expect(opening(page())[0]).toBe(GREETING));
+    const task = page().querySelectorAll<HTMLElement>(".suggestions button")[1];
+    task.click();
+    expect(sent("send_from_opening")).toMatchObject([
+      { opening: { greeting: GREETING }, text: words(task), model: "glm-5.3" },
+    ]);
+    await until(() => expect(views.chat?.title).toBe(words(task)));
+    expect(views.chat?.model).toBe("glm-5.3");
+    // The cloud home wakes first.
+    await until(
+      () => expect(said(views)).toContain("Shall I connect your mail?"),
+      20_000,
+    );
+    expect(page().querySelector(".opening")).toBeNull();
+  });
+
+  it("speaks of a free account's means, and its first task needs none", {
+    timeout: 30_000,
+  }, async () => {
+    const { page, sent, views } = await start("first_chat_free");
+    await until(() => expect(opening(page())[0]).toBe(GREETING));
+    expect(opening(page())).toEqual([
+      GREETING,
+      expect.stringMatching(/^I can search the web and read pages for you, /),
+      QUESTION,
+    ]);
+    expect(tasks(page())[0]).toBe("Plan a long weekend in Lisbon for two");
+    const [greeting, ...paragraphs] = opening(page());
+    const box = page().querySelector("textarea")!;
+    box.value = "Help me plan";
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+    box.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+    );
+    expect(sent("send_from_opening")).toMatchObject([
+      { text: "Help me plan", opening: { greeting, paragraphs } },
+    ]);
+    await until(() => expect(views.chat?.title).toBe("Help me plan"));
+  });
+
+  it("connects mail from its quiet line, then starts the chat it promised", {
+    timeout: 30_000,
+  }, async () => {
+    const { control, views, sent, flushSync, dispatch, picker } =
+      await picked();
+    const line =
+      "Or connect your mail, and I'll find something to take off your hands.";
+    await until(() => expect(control(line)).toBeDefined());
+    control(line)?.click();
+    control("Connect")?.click();
+    flushSync();
+    control("Agree and continue")?.click();
+    expect(sent("connect")).toMatchObject([
+      { opening: { greeting: GREETING }, first_chat_model: "glm-5.3" },
+    ]);
+
+    const asked =
+      "Look through this week's mail and tell me what you could take off " +
+      "my hands.";
+    await until(() => expect(said(views)).toContain(asked), 20_000);
+    expect(views.chats).toHaveLength(1);
+    expect(views.chat?.model).toBe("glm-5.3");
+    dispatch({ kind: "open_chat", chat: null });
+    await until(() => expect(views.chat).toBeNull());
+    expect(picker("Model")).not.toBe("Model: GLM 5.3");
   });
 });
 

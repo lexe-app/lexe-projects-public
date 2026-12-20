@@ -1,10 +1,11 @@
 // @vitest-environment happy-dom
-import { flushSync } from "svelte";
+import { flushSync, tick } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   ChatSummary,
   ChatView,
   Client,
+  ConnectState,
   HomeView,
   Intent,
   ModelView,
@@ -12,6 +13,7 @@ import type {
   SettingsView,
   WhyOut,
 } from "../../wasm/lexe_bot_wasm.js";
+import { newBot } from "../bots/newBot.svelte";
 import { connect, views } from "../lib/views.svelte";
 import { computerDeleted } from "../main/homes";
 import { activePlan, creditsView, freeView } from "../test/credits";
@@ -472,6 +474,325 @@ describe("the welcome on a computer", () => {
   });
 });
 
+describe("a new chat's words, as its home's view gives them", () => {
+  const opening: HomeView["new_chat"] = {
+    kind: "opening",
+    greeting: "Hi Sam, I'm your agent. Nice to meet you.",
+    paragraphs: [
+      "I have a computer of my own.",
+      "What would you rather not do yourself?",
+    ],
+    tasks: ["Compare robot vacuums", "Help me understand my blood tests"],
+    connect: "Or connect your mail.",
+  };
+  const drawn = {
+    home: cloud.id,
+    greeting: opening.greeting,
+    paragraphs: opening.paragraphs,
+  };
+  const sent: Intent[] = [];
+
+  beforeEach(() => {
+    const dispatch = (intent: Intent) => sent.push(intent);
+    connect({ subscribe() {}, dispatch } as unknown as Client);
+    // The sign-in's tab is `signIn`'s to test: here the browser blocks it.
+    vi.spyOn(window, "open").mockReturnValue(null);
+    views.credits = creditsView(null);
+  });
+  afterEach(() => {
+    sent.length = 0;
+    vi.restoreAllMocks();
+  });
+
+  const chips = (target: HTMLElement) =>
+    [...target.querySelectorAll(".suggestions button")].map((b) =>
+      b.textContent?.trim(),
+    );
+
+  it("suggests the plain page's words, under its lead", () => {
+    const suggestions = [
+      "What needs my reply in this week's mail?",
+      "Help me log my mood every night",
+    ];
+    views.homes = [{ ...cloud, new_chat: { kind: "plain", suggestions } }];
+    const { target, text } = render(ChatPage, {});
+    expect(target.querySelector("h2")?.textContent).toBe("What should we do?");
+    expect(text()).toContain("Only you can read your chats and files.");
+    expect(chips(target)).toEqual(suggestions);
+  });
+
+  it("draws the opening as the agent's, and sends a task as it reads", () => {
+    views.homes = [{ ...cloud, new_chat: opening }];
+    const { target, text, control } = render(ChatPage, {});
+    const heading = target.querySelector("h2");
+    expect(heading?.textContent?.trim()).toBe(opening.greeting);
+    expect(heading?.querySelector("svg")).not.toBeNull();
+    const paragraphs = target.querySelectorAll(".opening p");
+    expect([...paragraphs].map((p) => p.textContent)).toEqual(
+      opening.paragraphs,
+    );
+    // The opening says what the lead would.
+    expect(text()).not.toContain("Only you can read your chats and files.");
+    expect(chips(target)).toEqual(opening.tasks);
+
+    control(opening.tasks[1]).click();
+    expect(sent).toEqual([
+      {
+        kind: "send_from_opening",
+        opening: drawn,
+        text: opening.tasks[1],
+        model: null,
+      },
+    ]);
+  });
+
+  it("waits, quiet, while the sync can't yet say it is the first chat", () => {
+    views.homes = [{ ...cloud, new_chat: { kind: "waiting" } }];
+    const { target, text } = render(ChatPage, {});
+    const busy = () => target.querySelector("[aria-busy=true]");
+    expect(busy()?.textContent?.trim()).toBe("Loading");
+    expect(target.querySelector("h2")).toBeNull();
+    const box = target.querySelector("textarea")!;
+    box.value = "Hi";
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+    box.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+    );
+    expect(sent).toContainEqual(
+      expect.objectContaining({ kind: "send", text: "Hi" }),
+    );
+
+    views.homes = [{ ...cloud, new_chat: opening }];
+    flushSync();
+    expect(busy()).toBeNull();
+    expect(text()).toContain(opening.greeting);
+  });
+
+  it("is the bot's page for a chat started as a bot, never the opening", () => {
+    views.homes = [{ ...cloud, new_chat: opening }];
+    newBot.bot = { name: "Shopper", ghost: { color: "lime", shape: "round" } };
+    try {
+      const { target, text } = render(ChatPage, {});
+      expect(target.querySelector("h2")?.textContent).toBe(
+        "What should we do?",
+      );
+      expect(target.querySelector(".opening")).toBeNull();
+      expect(text()).not.toContain("Or connect your mail.");
+      expect(chips(target)).toEqual([]);
+    } finally {
+      newBot.bot = null;
+    }
+  });
+
+  const canMail: HomeView["connect"]["can"] = {
+    kind: "ready",
+    providers: [{ provider: "google", grants: ["mail"] }],
+  };
+
+  function calendar(state: ConnectState | null): HomeView {
+    return {
+      ...cloud,
+      new_chat: opening,
+      connect: {
+        can: canMail,
+        listed: null,
+        flow: state && {
+          provider: "google",
+          grants: ["calendar"],
+          connector: null,
+          pasted: false,
+          state,
+        },
+      },
+    };
+  }
+
+  it("a completed Calendar flow still needs the mail invitation", () => {
+    views.homes = [calendar({ kind: "connected" })];
+    const { target, click } = render(ChatPage, {});
+    expect(target.querySelector(".provider")).toBeNull();
+    click("Or connect your mail.");
+    click("Connect");
+    click("Agree and continue");
+    expect(sent).toEqual([
+      {
+        kind: "connect",
+        home: cloud.id,
+        provider: "google",
+        grants: ["mail"],
+        opening: drawn,
+      },
+    ]);
+    expect(document.activeElement).toBe(target.querySelector(".steps .status"));
+  });
+
+  it("keeps the chosen mail step when the earlier error clears", () => {
+    const error = { kind: "other", message: "Google is down" } as const;
+    views.homes = [calendar({ kind: "failed", error })];
+    const { target, click } = render(ChatPage, {});
+    expect(target.querySelector(".provider")).toBeNull();
+    click("Or connect your mail.");
+    click("Connect");
+    expect(sent).toEqual([{ kind: "dismiss_connection", home: cloud.id }]);
+    views.homes = [calendar(null)];
+    flushSync();
+    click("Agree and continue");
+    expect(sent.at(-1)).toMatchObject({ kind: "connect", opening: drawn });
+  });
+
+  it("keeps Cancel while Calendar connects, then returns to the invitation", () => {
+    views.homes = [calendar({ kind: "starting" })];
+    const { target, text, click } = render(ChatPage, {});
+    expect(text()).toContain("Opening the sign-in…");
+    click("Cancel");
+    expect(sent).toEqual([{ kind: "dismiss_connection", home: cloud.id }]);
+    views.homes = [calendar({ kind: "connected" })];
+    flushSync();
+    expect(target.querySelector(".provider")).toBeNull();
+    expect(text()).toContain("Or connect your mail.");
+  });
+
+  it("returns focus from Cancel to the mail invitation without opening it", async () => {
+    views.homes = [calendar({ kind: "starting" })];
+    const { target, control } = render(ChatPage, {});
+    const cancel = control("Cancel");
+    cancel.focus();
+    cancel.click();
+    expect(sent).toEqual([{ kind: "dismiss_connection", home: cloud.id }]);
+    views.homes = [calendar(null)];
+    flushSync();
+    await tick();
+    expect(document.activeElement).toBe(control("Or connect your mail."));
+    expect(target.querySelector(".provider")).toBeNull();
+  });
+
+  it("leaves focus where it moved after Cancel", async () => {
+    views.homes = [calendar({ kind: "starting" })];
+    const { target, control } = render(ChatPage, {});
+    const cancel = control("Cancel");
+    cancel.focus();
+    cancel.click();
+    const box = target.querySelector("textarea")!;
+    box.focus();
+    views.homes = [calendar(null)];
+    flushSync();
+    await tick();
+    expect(document.activeElement).toBe(box);
+  });
+
+  it("returns focus from Cancel to the heading when mail is connected", async () => {
+    views.homes = [calendar({ kind: "starting" })];
+    const { target, control } = render(ChatPage, {});
+    control("Cancel").focus();
+    views.homes = [{ ...cloud, new_chat: { ...opening, connect: null } }];
+    flushSync();
+    await tick();
+    expect(document.activeElement).toBe(target.querySelector(".opening h2"));
+  });
+
+  it("keeps neither the press nor the step on a different home or opening", () => {
+    const home = calendar(null);
+    views.homes = [home];
+    const { target, click } = render(ChatPage, {});
+    for (const next of [
+      { ...home, id: "other" },
+      { ...home, id: "other", new_chat: { ...opening, greeting: "Hi Jo" } },
+    ]) {
+      click("Or connect your mail.");
+      click("Connect");
+      views.homes = [next];
+      flushSync();
+      expect(target.querySelector(".connect")).toBeNull();
+    }
+    expect(sent).toEqual([]);
+  });
+
+  it("takes focus from the wait to a flow that starts", async () => {
+    views.homes = [{ ...cloud, new_chat: opening }];
+    const { target, click } = render(ChatPage, {});
+    click("Or connect your mail.");
+    views.homes = [calendar({ kind: "starting" })];
+    flushSync();
+    await tick();
+    expect(document.activeElement).toBe(target.querySelector(".steps .status"));
+  });
+
+  it("leaves focus in the composer if it moved during the provider wait", async () => {
+    views.homes = [{ ...cloud, new_chat: opening }];
+    const { target, click } = render(ChatPage, {});
+    click("Or connect your mail.");
+    const box = target.querySelector("textarea")!;
+    box.focus();
+    views.homes = [calendar(null)];
+    flushSync();
+    await tick();
+    expect(document.activeElement).toBe(box);
+  });
+
+  it("returns focus to the opening if the home cannot connect mail", async () => {
+    views.homes = [{ ...cloud, new_chat: opening }];
+    const { target, click } = render(ChatPage, {});
+    click("Or connect your mail.");
+    views.homes = [{ ...cloud, new_chat: { ...opening, connect: null } }];
+    flushSync();
+    await tick();
+    expect(document.activeElement).toBe(target.querySelector(".opening h2"));
+  });
+
+  it("waits, once its quiet line is pressed, for what the home connects", async () => {
+    views.homes = [{ ...cloud, new_chat: opening }];
+    const { target, control } = render(ChatPage, {});
+    control("Or connect your mail.").click();
+    const waits = target.querySelector("[aria-busy=true]");
+    expect(waits?.textContent?.trim()).toBe("Checking what you can connect…");
+    expect(document.activeElement).toBe(waits);
+
+    views.homes = [calendar(null)];
+    flushSync();
+    await tick();
+    expect(document.activeElement).toBe(target.querySelector(".connect"));
+    expect(target.querySelector("[aria-busy=true]")).toBeNull();
+    const names = target.querySelectorAll(".provider .name");
+    expect([...names].map((name) => name.textContent)).toEqual(["Google"]);
+  });
+
+  it("connects mail from its quiet line, for the first chat", () => {
+    const can: HomeView["connect"]["can"] = {
+      kind: "ready",
+      providers: [
+        { provider: "google", grants: ["mail", "calendar", "files"] },
+        { provider: "dropbox", grants: ["files"] },
+      ],
+    };
+    views.homes = [
+      {
+        ...cloud,
+        connect: { can, flow: null, listed: null },
+        new_chat: opening,
+      },
+    ];
+    const { target, control } = render(ChatPage, {});
+    control("Or connect your mail.").click();
+    // The providers that connect mail, for mail alone.
+    const names = target.querySelectorAll(".provider .name");
+    expect([...names].map((name) => name.textContent)).toEqual(["Google"]);
+    expect(document.activeElement?.classList).toContain("connect");
+    control("Connect").click();
+    flushSync();
+    expect(target.querySelector(".grant .name")?.textContent).toBe("Mail");
+    control("Agree and continue").click();
+    expect(sent).toEqual([
+      {
+        kind: "connect",
+        home: "h",
+        provider: "google",
+        grants: ["mail"],
+        opening: drawn,
+      },
+    ]);
+  });
+});
+
 describe("a plan Lexe gave", () => {
   /** Jan 5, noon UTC: the same day everywhere. */
   const JAN_5 = Date.UTC(2027, 0, 5, 12) / 1000;
@@ -514,7 +835,7 @@ describe("a plan Lexe gave", () => {
     expect(target.querySelector("h2")?.textContent).toBe("What should we do?");
   });
 
-  it("waits for a first sync to list the account's chats", () => {
+  it("waits, quiet, for a first sync to list the account's chats", () => {
     const session = (first_sync: boolean, kind: "connecting" | "live") =>
       ({
         kind: "ready",
@@ -523,12 +844,18 @@ describe("a plan Lexe gave", () => {
     views.session = session(true, "connecting");
     views.homes = [cloud];
     views.credits = creditsView(null, { plan: plan(true) });
-    const { text } = render(ChatPage, {});
-    expect(text()).toContain("What should we do?");
+    const { target, text } = render(ChatPage, {});
+    const busy = () => target.querySelector("[aria-busy=true]");
+    expect(busy()?.textContent?.trim()).toBe("Loading");
+    expect(text()).not.toContain("What should we do?");
     expect(text()).not.toContain("is free for you");
+    // A message can be typed meanwhile.
+    expect(target.querySelector("textarea")).not.toBeNull();
 
     views.session = session(false, "live");
     flushSync();
+    expect(busy()).toBeNull();
+    expect(text()).toContain("What should we do?");
     expect(text()).toMatch(/lexe\.bot is free for you until Jan 5\b/);
   });
 

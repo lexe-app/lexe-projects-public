@@ -80,6 +80,13 @@ const SCENARIOS = {
     await drawer(ctx);
     await signOut(ctx);
   },
+  // The opening's connect line gives way to the steps, for mail alone.
+  first_chat: async ({ page, shot }) => {
+    await page.getByRole("button", { name: /^Or connect your mail/ }).click();
+    await page.locator(".steps").waitFor();
+    await shot("connect");
+  },
+  first_chat_free: async () => {},
   sync_offline: (ctx) => sendUnsynced(ctx, "Offline, retrying"),
   sync_refused: (ctx) => sendUnsynced(ctx, "Not sent"),
   cloud_start_failed: async (ctx) => {
@@ -223,6 +230,8 @@ const PAGES = {
   free_models: { scenario: "free_day_left", path: "/", show: modelMenu },
   plan_portal: { scenario: "signed_in", path: "/credits", show: portal },
   search: { scenario: "signed_in", path: "/", show: search },
+  // A new chat past the first, whose suggestions lead with mail's.
+  second_chat: { scenario: "mail_connected", path: "/", show: () => {} },
   checkout_paid: {
     scenario: "checkout_paid",
     path: "/credits",

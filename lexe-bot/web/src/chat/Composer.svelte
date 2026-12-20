@@ -1,6 +1,6 @@
 <script lang="ts">
 import { untrack } from "svelte";
-import type { ChatView } from "../../wasm/lexe_bot_wasm.js";
+import type { ChatView, DrawnOpening } from "../../wasm/lexe_bot_wasm.js";
 import { newBot, sendMessage } from "../bots/newBot.svelte";
 import { dispatch, setSettings, views } from "../lib/views.svelte";
 import Icon from "../ui/Icon.svelte";
@@ -29,9 +29,11 @@ import StopButton from "./StopButton.svelte";
  */
 let {
   chat,
+  opening,
   onsend,
 }: {
   chat: ChatView | null;
+  opening?: DrawnOpening | null;
   /** Runs after each message it sends. */
   onsend?: () => void;
 } = $props();
@@ -63,6 +65,12 @@ const bot = $derived.by(() => {
 
 /** A new chat's model, once picked. */
 let picked = $state<string | null>(null);
+
+/** A task and the connect line start the same chat as the composer. */
+export function pickedModel() {
+  return picked;
+}
+
 /**
  * The model the chat runs on, or a new chat's: the one picked, else the one
  * the client has new chats run on.
@@ -104,7 +112,7 @@ function send() {
   if (!draft.sendable) return;
   const text = draft.text.trim();
   const attachments = draft.attachments;
-  sendMessage({ chat: id, text, model: picked, attachments });
+  sendMessage({ chat: id, text, model: picked, attachments }, opening);
   draft.clear();
   refused = [];
   onsend?.();

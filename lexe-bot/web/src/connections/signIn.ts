@@ -10,6 +10,7 @@
 import type {
   ConnectionProvider,
   ConnectTarget,
+  DrawnOpening,
   ErrorView,
   Grant,
   HomeView,
@@ -18,6 +19,8 @@ import type {
 } from "../../wasm/lexe_bot_wasm.js";
 import { BlankTab } from "../lib/tab";
 import { dispatch, taken } from "../lib/views.svelte";
+
+export type FirstChat = { opening: DrawnOpening; model: string | null };
 
 const signInTab = new BlankTab();
 /**
@@ -29,15 +32,24 @@ let waiting: { home: string; tab: boolean; started: boolean } | null = null;
 
 /**
  * On a click: connects `grants` at `provider` on `home`, with a tab, or
- * gives `refused` why not.
+ * gives `refused` why not. With `firstChat`, the opening's connect line
+ * asked, so mail connected starts the account's first chat.
  */
 export function connect(
   home: string,
   provider: ConnectionProvider,
   grants: Grant[],
   refused: (error: ErrorView) => void,
+  firstChat?: FirstChat,
 ): void {
-  const intent = { kind: "connect", home, provider, grants } as const;
+  const intent = {
+    kind: "connect",
+    home,
+    provider,
+    grants,
+    ...(firstChat && { opening: firstChat.opening }),
+    ...(firstChat?.model && { first_chat_model: firstChat.model }),
+  } as const;
   start(home, true, intent, refused);
 }
 

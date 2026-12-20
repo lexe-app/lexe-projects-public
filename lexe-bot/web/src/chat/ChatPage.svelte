@@ -4,6 +4,7 @@ import { MediaQuery } from "svelte/reactivity";
 import type { HomeView } from "../../wasm/lexe_bot_wasm.js";
 import { makeBot } from "../bots/makeBot";
 import { newBot, sendMessage } from "../bots/newBot.svelte";
+import ConnectLine from "../connections/ConnectLine.svelte";
 import { needsPlan, standing } from "../credits/out";
 import PlanWelcome from "../credits/PlanWelcome.svelte";
 import { places } from "../credits/places.svelte";
@@ -52,6 +53,7 @@ import HostFailedLine from "../settings/HostFailedLine.svelte";
 import { ADD_EMAIL } from "../settings/sections";
 import { hostFailed } from "../settings/verification";
 import BotGhost from "../ui/BotGhost.svelte";
+import Ghost from "../ui/Ghost.svelte";
 import Icon from "../ui/Icon.svelte";
 import Menu from "../ui/Menu.svelte";
 import Spinner from "../ui/Spinner.svelte";
@@ -135,12 +137,6 @@ const rowKey = (row: Row) => ("block" in row ? row.block.key : row.key);
  */
 const phone = new MediaQuery("max-width: 639px");
 
-const SUGGESTIONS = [
-  "Help me understand my blood test results",
-  "What should I check before I sign a job offer?",
-  "Help me log my mood every night",
-];
-
 /** The address names a chat that hasn't opened yet. */
 const awaited = $derived(routed !== null && routed !== views.chat?.id);
 /**
@@ -183,6 +179,10 @@ const credits = $derived(views.credits);
 const at = $derived(standing(credits));
 /** The plan, in a new chat's place, while the account needs it to run. */
 const plan = $derived(!chat && needsPlan(at));
+/** The sync can't yet say whether the account has had a chat. */
+const unsure = $derived(
+  account?.sync.first_sync || home?.new_chat.kind === "waiting",
+);
 /** A first sync lists only the chats made here until it ends. */
 const freeTime = $derived(
   account?.sync.first_sync
@@ -217,6 +217,22 @@ const composes = $derived(
   at !== "unread" && !plan && !halt && !awaited && !freeOut,
 );
 
+/** Only a visible opening can mark a send, even when the home has one. */
+const opening = $derived(
+  !chat && composes && !unsure && !newBot.bot && home?.new_chat.kind === "opening"
+    ? home.new_chat
+    : null,
+);
+const drawn = $derived(
+  opening && home
+    ? { home: home.id, greeting: opening.greeting, paragraphs: opening.paragraphs }
+    : null,
+);
+/** What a new chat's page offers to send: its tasks, or its suggestions. */
+const starts = $derived(
+  opening?.tasks ??
+    (home?.new_chat.kind === "plain" ? home.new_chat.suggestions : []),
+);
 /**
  * On Cloud, that it goes on without its computer, whose credits are spent,
  * unless the computer was deleted, which the welcome says.
@@ -804,23 +820,11 @@ $effect.pre(() => {
         <h2>{halt.title}</h2>
         <HaltNotice home={home.id} {halt} />
       </div>
-    {:else if !credits || awaited}
-      <!-- Quiet until the account's standing says what invites a message,
-           and until a chat the address names opens. -->
-      <div class="welcome" aria-busy="true">
-        {#if sync?.kind === "offline"}
-          <p class="muted">{sync.error.message}</p>
-        {:else if routed !== null && awaitsSync(routed)}
-          <p class="muted">Loading chats…</p>
-        {:else}
-          <span class="sr-only">Loading</span>
-        {/if}
-      </div>
-    {:else if needsPlan(at)}
+    {:else if credits && !awaited && needsPlan(at)}
       <div class="welcome">
         <PlanWelcome {credits} need={at} {deleted} />
       </div>
-    {:else if freeOut}
+    {:else if freeOut && !awaited}
       <!-- The free tier's limit stands in the welcome's place. -->
       <div class="welcome free-out" role="status">
         {#if deleted}
@@ -831,23 +835,46 @@ $effect.pre(() => {
         {/if}
         {@render freeLimit(freeOut, true)}
       </div>
+    {:else if !credits || awaited || unsure}
+      <!-- Quiet until the account's standing says what invites a message,
+           until a chat the address names opens, and while the sync can't
+           yet say whether the account has had a chat. -->
+      <div class="welcome" aria-busy="true">
+        {#if sync?.kind === "offline"}
+          <p class="muted">{sync.error.message}</p>
+        {:else if routed !== null && awaitsSync(routed)}
+          <p class="muted">Loading chats…</p>
+        {:else}
+          <span class="sr-only">Loading</span>
+        {/if}
+      </div>
     {:else}
       <div class="welcome">
-        <h2 tabindex="-1" bind:this={welcomeTitle}>What should we do?</h2>
-        <p class="muted">
-          {#if deleted}
-            {deleted}
-          {:else if at === "out"}
+        {#if opening}
+          <!-- The agent's opening message, which a first chat starts from. -->
+          <div class="opening">
+            <h2 tabindex="-1" bind:this={welcomeTitle}>
+              <Ghost />{opening.greeting}
+            </h2>
+            {#each opening.paragraphs as text (text)}<p>{text}</p>{/each}
+          </div>
+        {:else}
+          <h2 tabindex="-1" bind:this={welcomeTitle}>What should we do?</h2>
+        {/if}
+        {#if deleted}
+          <p class="muted">{deleted}</p>
+        {:else if at === "out"}
+          <p class="muted">
             {credits.why_out_message}
             <a href="/credits" onclick={(e) => followLink(e, "/credits")}>
               See your credit
             </a>
-          {:else if spent}
-            {spent.words}
-          {:else}
-            {newChatLead(home)}
-          {/if}
-        </p>
+          </p>
+        {:else if spent}
+          <p class="muted">{spent.words}</p>
+        {:else if !opening}
+          <p class="muted">{newChatLead(home)}</p>
+        {/if}
         {#if spent?.offers_plan}
           <div class="spent">
             <a class="button" href="/credits" onclick={startPlan}>
@@ -862,18 +889,29 @@ $effect.pre(() => {
           <p>{freeTime}</p>
         {/if}
         <ul class="suggestions">
-          {#each SUGGESTIONS as text (text)}
+          {#each starts as text (text)}
             <li>
               <button
                 type="button"
                 class="secondary"
-                onclick={() => sendMessage({ chat: null, text, model: null })}
+                onclick={() => sendMessage({ chat: null, text, model: composerView?.pickedModel() ?? null }, drawn)}
               >
                 {text}
               </button>
             </li>
           {/each}
         </ul>
+        {#if opening && home && drawn}
+          {#key JSON.stringify(drawn)}
+            <ConnectLine
+              {home}
+              opening={drawn}
+              line={opening.connect}
+              model={composerView?.pickedModel() ?? null}
+              onlost={() => welcomeTitle?.focus()}
+            />
+          {/key}
+        {/if}
       </div>
     {/if}
   </div>
@@ -912,7 +950,7 @@ $effect.pre(() => {
           {/if}
         </div>
       {/if}
-      <Composer {chat} bind:this={composerView} {onsend} />
+      <Composer {chat} opening={drawn} bind:this={composerView} {onsend} />
       <p class="fine">{finePrint(views.settings)}</p>
     </div>
   {/if}
@@ -1113,6 +1151,28 @@ $effect.pre(() => {
 
   .welcome p {
     max-width: 32rem;
+  }
+
+  /* As a reply of the agent's reads, its first line bold, with the ghost
+   * before it as in the wordmark (app.css). */
+  .opening {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+  }
+
+  .welcome .opening h2 {
+    color: var(--text-strong);
+    font-size: var(--fs-lg);
+    font-weight: var(--fw-strong);
+    letter-spacing: normal;
+  }
+
+  .welcome .opening h2 :global(svg) {
+    height: 1.167em;
+    margin-block: -0.25em;
+    margin-inline-end: var(--space-2);
+    vertical-align: -0.2em;
   }
 
   .suggestions {

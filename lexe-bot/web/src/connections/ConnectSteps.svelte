@@ -35,7 +35,7 @@ import {
   tokenAt,
   typedIn,
 } from "./connectors";
-import { connect, connectConnector } from "./signIn";
+import { connect, connectConnector, type FirstChat } from "./signIn";
 
 /**
  * Connecting an account in two steps, under one heading and in one box,
@@ -58,6 +58,7 @@ let {
   asked = (p) => firstAsked(p.grants),
   tick = () => {},
   onstart = () => {},
+  firstChat,
   step = $bindable(null),
 }: {
   home: string;
@@ -69,6 +70,8 @@ let {
   tick?: (p: ConnectableProvider, grant: Grant, on: boolean) => void;
   /** Called as Agree closes the step to start its flow. */
   onstart?: () => void;
+  /** The opening's connect line shows the steps: see `connect`. */
+  firstChat?: FirstChat;
   step?: Step | null;
 } = $props();
 
@@ -131,7 +134,7 @@ function agree(e: SubmitEvent, shown: Step) {
         : { ...shown, refused, typed };
   };
   if (shown.kind === "provider") {
-    connect(home, shown.provider, asking(shown), refuse);
+    connect(home, shown.provider, asking(shown), refuse, firstChat);
   } else {
     const target: ConnectTarget =
       shown.kind === "service"

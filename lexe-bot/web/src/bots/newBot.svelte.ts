@@ -1,6 +1,10 @@
 /** A new bot: the name and ghost a new chat starts as. */
 
-import type { Intent, NewBotView } from "../../wasm/lexe_bot_wasm.js";
+import type {
+  DrawnOpening,
+  Intent,
+  NewBotView,
+} from "../../wasm/lexe_bot_wasm.js";
 import { navigate } from "../lib/router.svelte";
 import { dispatch, onAccountGone } from "../lib/views.svelte";
 import { askForBot } from "./makeBot";
@@ -20,8 +24,19 @@ onAccountGone(() => (newBot.bot = null));
  */
 export function sendMessage(
   message: Omit<Extract<Intent, { kind: "send" }>, "kind" | "bot">,
+  opening?: DrawnOpening | null,
 ) {
   const bot = message.chat === null ? newBot.bot : null;
+  if (message.chat === null && !bot && opening) {
+    const { text, model, attachments } = message;
+    return dispatch({
+      kind: "send_from_opening",
+      opening,
+      text,
+      model,
+      attachments,
+    });
+  }
   dispatch({ kind: "send", ...message, ...(bot && { bot }) });
   if (bot) newBot.bot = null;
 }
