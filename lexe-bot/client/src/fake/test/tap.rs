@@ -20,6 +20,7 @@ async fn taps_a_turn() {
         text: "A quick one: will it rain tomorrow?".to_owned(),
         model: None,
         attachments: Vec::new(),
+        bot: None,
     });
 
     // What the tap streams up to the ack, which ends the turn.

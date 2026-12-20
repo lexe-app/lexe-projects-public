@@ -731,6 +731,15 @@ pub(crate) struct Unanswered<'a> {
     pub user_node: Option<NodeId>,
 }
 
+/// A `set_bot` not yet answered, and what it asks for.
+struct AskedBot<'a> {
+    /// When its writer wrote it.
+    at: u64,
+    name: Option<&'a str>,
+    ghost: Option<&'a Ghost>,
+    pin: Option<bool>,
+}
+
 /// Which of a node's texts is markdown.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
 pub(crate) enum MarkdownField {
@@ -2467,16 +2476,24 @@ impl AccountState {
             .model
             .chats()
             .filter(|chat| shown(&chat.id))
-            .map(|chat| ChatSummary {
-                id: chat.id.to_string(),
-                home: chat.home.to_string(),
-                title: chat.title.clone(),
-                updated_at: self.updated.get(&chat.id).copied().unwrap_or(0),
-                run: self.run(&chat.id),
-                pending: false,
-                held: true,
-                unread: self.unread(&chat.id),
-                bot: self.bot_view(&chat.id),
+            .map(|chat| {
+                let title = chat.title.clone();
+                let (title, bot) = self.titled_bot(chat.id, title);
+                ChatSummary {
+                    id: chat.id.to_string(),
+                    home: chat.home.to_string(),
+                    title,
+                    updated_at: self
+                        .updated
+                        .get(&chat.id)
+                        .copied()
+                        .unwrap_or(0),
+                    run: self.run(&chat.id),
+                    pending: false,
+                    held: true,
+                    unread: self.unread(&chat.id),
+                    bot,
+                }
             })
             .collect::<Vec<_>>();
         let requested = self.unanswered().filter_map(|asked| {
@@ -2493,6 +2510,7 @@ impl AccountState {
             if self.model.chat(chat).is_some() || !shown(chat) {
                 return None;
             }
+            let (title, bot) = self.titled_bot(*chat, title);
             Some(ChatSummary {
                 id: chat.to_string(),
                 home: asked.home.to_string(),
@@ -2506,7 +2524,7 @@ impl AccountState {
                 pending: self.pending(chat),
                 held: false,
                 unread: false,
-                bot: None,
+                bot,
             })
         });
         chats.extend(requested);
@@ -2545,10 +2563,11 @@ impl AccountState {
         let waiting_since =
             self.heard_at.get(&id).map(|heard| *woke.unwrap_or(heard));
         if let Some(chat) = self.model.chat(&id) {
+            let (title, bot) = self.titled_bot(id, chat.title.clone());
             return Some(ChatView {
                 id: id.to_string(),
                 home: chat.home.to_string(),
-                title: chat.title.clone(),
+                title,
                 model: self.turn_model(chat.model.as_ref()),
                 run,
                 waiting_since,
@@ -2556,7 +2575,7 @@ impl AccountState {
                 pending: false,
                 held: true,
                 browser: self.is_cloud(&chat.home) && self.called_browser(chat),
-                bot: self.bot_view(&id),
+                bot,
             });
         }
         let (title, model) =
@@ -2575,6 +2594,7 @@ impl AccountState {
                     Some(("New chat".to_owned(), None)),
                 _ => None,
             })?;
+        let (title, bot) = self.titled_bot(id, title);
         Some(ChatView {
             id: id.to_string(),
             home: self.chat_home(&id)?.to_string(),
@@ -2586,7 +2606,7 @@ impl AccountState {
             pending: self.pending(&id),
             held: false,
             browser: false,
-            bot: None,
+            bot,
         })
     }
 
@@ -3556,10 +3576,84 @@ impl AccountState {
             .unwrap_or_default()
     }
 
-    /// `chat`'s bot, as a view shows it.
-    fn bot_view(&self, chat: &ChatId) -> Option<BotView> {
-        let bot = self.model.bot(chat)?;
-        Some(BotView::of(&bot.ghost, bot.since, bot.pin))
+    /// `name`, cleaned for a bot's, or refused if nothing is left of it.
+    pub fn bot_name(name: &str) -> Result<String, ErrorView> {
+        text::label(name, Routine::MAX_NAME_CHARS).ok_or_else(|| {
+            ErrorView::new(ErrorKind::Other, "A bot's name can't be empty")
+        })
+    }
+
+    /// `chat`'s title and bot as a view shows them, given its logged
+    /// `title`. While `set_bot` requests about it wait, they show as they
+    /// ask, with the bot pending; otherwise they show as the log has them.
+    fn titled_bot(
+        &self,
+        chat: ChatId,
+        title: String,
+    ) -> (String, Option<BotView>) {
+        let bot = self.model.bot(&chat);
+        let mut name = None;
+        let mut pin = bot.and_then(|bot| bot.pin);
+        let mut last = None;
+        for asked in self.asked_bots(chat) {
+            name = asked.name.or(name);
+            // As the home does, a bot keeps its pin unless asked otherwise.
+            let pinned =
+                asked.ghost.is_some() && asked.pin.unwrap_or(pin.is_some());
+            pin = pinned.then(|| pin.unwrap_or(asked.at));
+            last = Some((asked.at, asked.ghost));
+        }
+        let Some((at, ghost)) = last else {
+            let bot = bot.map(|bot| BotView::of(&bot.ghost, bot.since, pin));
+            return (title, bot);
+        };
+        let named = name.and_then(|name| Self::bot_name(name).ok());
+        let since = bot.map_or(at, |bot| bot.since);
+        let bot = ghost.map(|ghost| BotView {
+            pending: true,
+            ..BotView::of(ghost, since, pin)
+        });
+        (named.unwrap_or(title), bot)
+    }
+
+    /// The ghost a `set_bot` for `chat` asks for: `color` and `shape` where
+    /// given, and otherwise the bot's, as last asked for or logged, or for a
+    /// chat that is no bot, the suggested ghost's.
+    pub fn asked_ghost(
+        &self,
+        chat: ChatId,
+        color: Option<GhostColor>,
+        shape: Option<GhostShape>,
+    ) -> Ghost {
+        let shown = match self.asked_bots(chat).last() {
+            Some(asked) => asked.ghost,
+            None => self.model.bot(&chat).map(|bot| &bot.ghost),
+        };
+        let mut asked = shown.cloned().unwrap_or_else(|| {
+            Ghost::suggest(self.model.bots().map(|bot| &bot.ghost))
+        });
+        if let Some(color) = color {
+            asked.color = ghost::GhostColor::from(color).into();
+        }
+        if let Some(shape) = shape {
+            asked.shape = ghost::GhostShape::from(shape).into();
+        }
+        asked
+    }
+
+    /// The `set_bot` requests about `chat` not yet answered, in order.
+    fn asked_bots(&self, chat: ChatId) -> impl Iterator<Item = AskedBot<'_>> {
+        self.unanswered()
+            .filter(move |asked| asked.chat == Some(chat))
+            .filter_map(|asked| match asked.request {
+                Request::SetBot { name, ghost, pin } => Some(AskedBot {
+                    at: asked.at,
+                    name: name.as_deref(),
+                    ghost: ghost.as_ref(),
+                    pin: *pin,
+                }),
+                _ => None,
+            })
     }
 
     /// What a UI offers for bots' ghosts.
@@ -4796,7 +4890,7 @@ mod test {
 
     use super::*;
     use crate::{
-        blocks::test::{Log, chat, home, keys, other_device, started},
+        blocks::test::{Log, asks, chat, home, keys, other_device, started},
         view::{
             ConnectableProvider, ConnectableView, ConnectionProvider, Grant,
         },
@@ -5307,6 +5401,64 @@ mod test {
         write_bot(&mut log, Some(first.into()));
         let free = log.state.bots_view().free_ghost;
         assert_eq!(free, pair(GhostColor::Aqua, GhostShape::Tall));
+    }
+
+    /// A `set_bot` of any device's shows at once, with the name, the ghost
+    /// and the pin it asks for and the bot pending, until the home answers.
+    /// One that ends the bot shows the chat as a chat at once.
+    #[test]
+    fn pending_set_bot_shows_at_once() {
+        let mut log = started();
+        let shown = |log: &Log| {
+            let header = log.state.chat_view().expect("Open");
+            (header.title, header.bot)
+        };
+        let plum = GhostView {
+            color: GhostColor::Plum,
+            shape: GhostShape::Tall,
+        };
+        let asked = Request::SetBot {
+            name: Some("Shopper".to_owned()),
+            ghost: Some(plum.into()),
+            pin: Some(true),
+        };
+        let re = log.write(other_device(), asks(Some(chat()), asked));
+        let (title, bot) = shown(&log);
+        let bot = bot.expect("A bot");
+        assert_eq!(title, "Shopper");
+        assert_eq!(bot.color, Some(GhostColor::Plum));
+        assert!(bot.pin.is_some() && bot.pending);
+
+        // The home renames the chat, makes it a bot, and answers.
+        let titled = Body::Chat {
+            chat: chat(),
+            home: home(),
+            title: "Shopper".to_owned(),
+            model: None,
+            re: None,
+        };
+        log.write(home().into(), titled);
+        let bot = Body::Bot {
+            chat: chat(),
+            ghost: Some(plum.into()),
+            pin: true,
+        };
+        log.write(home().into(), bot);
+        let outcome = Outcome::Done;
+        log.write(home().into(), Body::Ack { re, outcome });
+        let (title, bot) = shown(&log);
+        let bot = bot.expect("A bot");
+        assert_eq!(title, "Shopper");
+        assert!(bot.pin.is_some() && !bot.pending);
+
+        let end = Request::SetBot {
+            name: None,
+            ghost: None,
+            pin: None,
+        };
+        log.write(other_device(), asks(Some(chat()), end));
+        assert_eq!(shown(&log), ("Shopper".to_owned(), None));
+        assert_eq!(log.state.chat_summaries()[0].bot, None);
     }
 
     /// The home makes the open chat a bot drawn as `ghost`, or with `None`

@@ -191,6 +191,7 @@ impl Unseen {
             text: text.to_owned(),
             model: None,
             attachments: Vec::new(),
+            bot: None,
         });
         let (platform, writer, home) =
             (&self.platform, &self.writer, self.home);

@@ -237,6 +237,7 @@ mod fake {
             text: "A quick one".to_owned(),
             model: None,
             attachments: Vec::new(),
+            bot: None,
         });
         watch.until("quiet", quiet).await;
         assert!(sent.elapsed() >= QUIET, "{:?}", sent.elapsed());

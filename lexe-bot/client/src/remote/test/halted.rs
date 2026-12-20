@@ -75,6 +75,7 @@ fn send(chat: Option<ChatId>) -> Intent {
         text: "Waits".to_owned(),
         model: None,
         attachments: Vec::new(),
+        bot: None,
     }
 }
 

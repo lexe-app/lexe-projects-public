@@ -58,6 +58,7 @@ async fn a_refusal_of_an_older_token_leaves_the_newer() {
         text: "Written as the token runs out".to_owned(),
         model: None,
         attachments: Vec::new(),
+        bot: None,
     });
     let held = |s: &Servers| s.held.iter().any(|u| u.ends_with("/log/append"));
     servers_hold(&platform, "the append held", held).await;

@@ -12,8 +12,9 @@ use crate::{
     copies::FileCache,
     secrets::SecretUseView,
     view::{
-        ApprovalMode, AttachmentView, CodeTask, ConnectionProvider, Grant,
-        NwcWallet, PayWith, ScheduleView, SendMode,
+        ApprovalMode, AttachmentView, CodeTask, ConnectionProvider, GhostColor,
+        GhostShape, Grant, NewBotView, NwcWallet, PayWith, ScheduleView,
+        SendMode,
     },
 };
 
@@ -186,6 +187,11 @@ pub enum Intent {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         #[cfg_attr(feature = "uniffi", uniffi(default))]
         attachments: Vec<AttachmentView>,
+        /// The bot a new chat becomes at once; none for a chat. An existing
+        /// chat ignores it: `set_bot` makes it a bot.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "uniffi", uniffi(default))]
+        bot: Option<NewBotView>,
     },
     /// Tells the client this device's IANA time zone, such as
     /// `Europe/Berlin`, which each message it sends carries: at start, and
@@ -237,6 +243,22 @@ pub enum Intent {
     SetModel {
         chat: String,
         model: String,
+    },
+    /// Makes the chat a bot, or changes its bot: `name` renames it, `color`
+    /// and `shape` change its ghost, and `pin` pins or unpins it. What isn't
+    /// given stays as it is, a value this version doesn't know included. A
+    /// chat that becomes a bot takes the rest of its ghost from the ghost
+    /// `bots` suggests.
+    SetBot {
+        chat: String,
+        name: Option<String>,
+        color: Option<GhostColor>,
+        shape: Option<GhostShape>,
+        pin: Option<bool>,
+    },
+    /// Makes the bot a chat again, which deletes its routines.
+    EndBot {
+        chat: String,
     },
     /// Puts the pinned bots in this order, first to last, on every device.
     /// An id of no pinned bot is ignored, and a pinned bot left out comes

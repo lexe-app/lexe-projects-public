@@ -16,6 +16,7 @@ fn send(client: &Client, chat: Option<String>, text: &str) {
         text: text.to_owned(),
         model: None,
         attachments: Vec::new(),
+        bot: None,
     });
 }
 

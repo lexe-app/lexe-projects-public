@@ -120,6 +120,7 @@ use lexe_bot_core::{
     },
     attach::{DeviceAttach, MachineAttach, MachineHello},
     browser::{self as agent_browser, HandOver},
+    ghost::Ghost,
     ids::{
         AccountNumber, BlobHash, ChatId, ConnectFlowId, ConnectionId, HomeId,
         ModelId, NodeId, RoutineId, WriterId,
@@ -3932,7 +3933,9 @@ impl Ctx {
                 self.run_routine(home, re, routine),
             Request::Disconnect { connection } =>
                 self.disconnect(home, Some(re), connection),
-            Request::SetBot { .. } | Request::Unknown => (),
+            Request::SetBot { name, ghost, pin } =>
+                self.set_bot(home, re, chat(), name, ghost, pin),
+            Request::Unknown => (),
         }
     }
 
@@ -3970,6 +3973,57 @@ impl Ctx {
                 message: "That routine isn't on this home".to_owned(),
             },
         };
+        bodies.push(Body::Ack { re, outcome });
+        self.write_all_locked(&mut world, home.into(), bodies);
+    }
+
+    /// Answers `set_bot` `re`, as a home does: the chat's new title, then,
+    /// as a bot ends, its routines deleted, then its `bot` record, each if
+    /// it changes anything, and the ack last.
+    fn set_bot(
+        &self,
+        home: HomeId,
+        re: RecordRef,
+        chat: ChatId,
+        name: Option<String>,
+        ghost: Option<Ghost>,
+        pin: Option<bool>,
+    ) {
+        let mut world = self.lock();
+        let model = &world.home(home).model;
+        let mut bodies = Vec::new();
+        if let Some(found) = model.chat(&chat) {
+            let name = name
+                .and_then(|name| text::label(&name, Routine::MAX_NAME_CHARS));
+            if let Some(title) = name.filter(|title| *title != found.title) {
+                bodies.push(Body::Chat {
+                    chat,
+                    home,
+                    title,
+                    model: found.model.clone(),
+                    re: None,
+                });
+            }
+            let was = model.bot(&chat);
+            if was.is_some() && ghost.is_none() {
+                let routines =
+                    model.routines().filter(|r| r.chat == Some(chat));
+                bodies.extend(routines.map(|routine| Body::Routine {
+                    routine: Routine {
+                        deleted: true,
+                        ..routine.clone()
+                    },
+                    re: None,
+                }));
+            }
+            let pinned = was.is_some_and(|bot| bot.pin.is_some());
+            let pin = ghost.is_some() && pin.unwrap_or(pinned);
+            let was = was.map(|bot| (&bot.ghost, pinned));
+            if was != ghost.as_ref().map(|ghost| (ghost, pin)) {
+                bodies.push(Body::Bot { chat, ghost, pin });
+            }
+        }
+        let outcome = Outcome::Done;
         bodies.push(Body::Ack { re, outcome });
         self.write_all_locked(&mut world, home.into(), bodies);
     }
@@ -10120,6 +10174,7 @@ mod test {
             text: "Find Acme's invoice in my mail".to_owned(),
             model: None,
             attachments: Vec::new(),
+            bot: None,
         });
         let waiting = Some(OfferState::Waiting);
         ui.until("the offer", |m| offer_state(m) == waiting).await;
@@ -10153,6 +10208,7 @@ mod test {
             text: "Never mind that".to_owned(),
             model: None,
             attachments: Vec::new(),
+            bot: None,
         });
         let moved = Some(OfferState::MovedOn);
         ui.until("moved on", |m| offer_state(m) == moved).await;
@@ -10176,6 +10232,7 @@ mod test {
             text: "What's on my calendar tomorrow?".to_owned(),
             model: None,
             attachments: Vec::new(),
+            bot: None,
         });
         let calendar = |m: &Mirror| {
             m.blocks.iter().any(|block| {
@@ -10914,6 +10971,7 @@ mod test {
                 text: "Hi".to_owned(),
                 model: None,
                 attachments: Vec::new(),
+                bot: None,
             });
             let pending = |m: &Mirror| {
                 has(m, |b| matches!(b, BlockContent::PendingSend { .. }))
@@ -11062,6 +11120,7 @@ mod test {
             text: "Hi".to_owned(),
             model: None,
             attachments: Vec::new(),
+            bot: None,
         });
         ui.until("out of credit", |m| {
             has(m, |b| {
@@ -11428,6 +11487,7 @@ mod test {
             text: "Hi".to_owned(),
             model: None,
             attachments: Vec::new(),
+            bot: None,
         });
         let words =
             ErrorView::no_credit(Some(WhyOut::NoPlan), 0, Pays::Here).message;
@@ -11809,6 +11869,7 @@ mod test {
             text: "A quick one".to_owned(),
             model: None,
             attachments: Vec::new(),
+            bot: None,
         });
         ui.until("the new chat", |m| m.chat.is_some()).await;
         let chat = ui.mirror.chat.as_ref().unwrap().id.clone();
@@ -12158,6 +12219,52 @@ mod test {
         assert_eq!(loose, ["Plants", "Weekly review"]);
     }
 
+    /// The fake home makes a bot a chat again, which deletes its routine,
+    /// and makes a chat a bot, renamed and pinned, with the shape asked for
+    /// and the color of the ghost a picker suggests.
+    #[tokio::test(start_paused = true)]
+    async fn ends_and_makes_a_bot() {
+        let client = client(Scenario::Bots);
+        let mut ui = Ui::new(&client);
+        ui.until("the routines", |m| m.routines.len() >= 4).await;
+        let shopper = ui.mirror.chats.iter().find(|c| c.title == "Shopper");
+        let shopper = shopper.expect("A bot").id.clone();
+        let shown = |m: &Mirror| {
+            let chat = m.chats.iter().find(|chat| chat.id == shopper)?;
+            let bot = chat.bot.as_ref()?;
+            let pinned = bot.pin.is_some();
+            Some((
+                chat.title.clone(),
+                bot.color,
+                bot.shape,
+                pinned,
+                bot.pending,
+            ))
+        };
+
+        client.dispatch(Intent::EndBot {
+            chat: shopper.clone(),
+        });
+        let ended = |m: &Mirror| {
+            let mut routines = m.routines.iter();
+            shown(m).is_none()
+                && !routines.any(|r| r.chat.as_ref() == Some(&shopper))
+        };
+        ui.until("the bot ended", ended).await;
+
+        client.dispatch(Intent::SetBot {
+            chat: shopper.clone(),
+            name: Some("Groceries".to_owned()),
+            color: None,
+            shape: Some(GhostShape::Tall),
+            pin: Some(true),
+        });
+        let lime = Some(GhostColor::Lime);
+        let tall = Some(GhostShape::Tall);
+        let made = Some(("Groceries".to_owned(), lime, tall, true, false));
+        ui.until("the bot made", |m| shown(m) == made).await;
+    }
+
     /// A routine that was to run once and never did says, if it is off, that
     /// it won't run. One that is on says nothing, as its home runs it once
     /// it wakes.
@@ -12463,6 +12570,7 @@ mod test {
             text: text.to_owned(),
             model: None,
             attachments: Vec::new(),
+            bot: None,
         });
         // Its reply follows its history.
         ui.until("the reply", |m| {
@@ -12499,6 +12607,7 @@ mod test {
             text: "Look at my notes".to_owned(),
             model: None,
             attachments: Vec::new(),
+            bot: None,
         });
         ui.until("pending send", |m| {
             m.chat.as_ref().is_some_and(|chat| chat.pending)
@@ -12690,6 +12799,7 @@ mod test {
             text: text.to_owned(),
             model: None,
             attachments: Vec::new(),
+            bot: None,
         });
         ui.until("the reply", |m| {
             let replied = |b: &BlockContent| {
@@ -12841,6 +12951,7 @@ mod test {
                     text: text.to_owned(),
                     model: None,
                     attachments: files.iter().copied().cloned().collect(),
+                    bot: None,
                 });
             };
         // The node of the user's message of `text` and `files`, if shown.
@@ -12977,6 +13088,7 @@ mod test {
                 text: text.clone(),
                 model: None,
                 attachments: Vec::new(),
+                bot: None,
             });
             ui.drain();
             assert_eq!(ui.unsent.take(), Some((chat, text, Vec::new())));
@@ -12998,6 +13110,7 @@ mod test {
             text: text.clone(),
             model: None,
             attachments: Vec::new(),
+            bot: None,
         });
         let node = |m: &Mirror| {
             m.blocks.iter().find_map(|block| match &block.content {
@@ -13092,6 +13205,7 @@ mod test {
             text: "Write something long".to_owned(),
             model: None,
             attachments: Vec::new(),
+            bot: None,
         });
         ui.until("streaming", |m| {
             has(m, |b| {
@@ -13172,6 +13286,7 @@ mod test {
             text: text.to_owned(),
             model: None,
             attachments: Vec::new(),
+            bot: None,
         };
         client.dispatch(send("Please remember I like tea"));
         ui.until("remembered", |m| {
@@ -13226,6 +13341,7 @@ mod test {
             text: text.to_owned(),
             model: None,
             attachments: Vec::new(),
+            bot: None,
         };
         client.dispatch(send("Please call me Robert."));
         ui.until("named", |m| about(m).name.as_deref() == Some("Robert"))
@@ -13264,6 +13380,7 @@ mod test {
             text: text.to_owned(),
             model: None,
             attachments: Vec::new(),
+            bot: None,
         };
 
         client.dispatch(send(None, "Loop over my notes"));
@@ -13378,6 +13495,7 @@ mod test {
             text: "Look at my notes".to_owned(),
             model: None,
             attachments: Vec::new(),
+            bot: None,
         });
         ui.until("approval", |m| {
             m.chat
@@ -13428,6 +13546,7 @@ mod test {
             text: text.to_owned(),
             model: None,
             attachments: Vec::new(),
+            bot: None,
         };
         let idle = |m: &Mirror| {
             m.chat.as_ref().is_some_and(|c| c.run == RunView::Idle)
@@ -13547,6 +13666,7 @@ mod test {
             text: long.to_owned(),
             model: None,
             attachments: Vec::new(),
+            bot: None,
         });
         let taken = |m: &Mirror| {
             has(
@@ -13586,6 +13706,7 @@ mod test {
             text: "Look at my notes".to_owned(),
             model: None,
             attachments: Vec::new(),
+            bot: None,
         });
         ui.until("approval", |m| {
             m.chat

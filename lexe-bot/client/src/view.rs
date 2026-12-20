@@ -2021,6 +2021,15 @@ pub struct BotsView {
     pub free_ghost: GhostView,
 }
 
+/// A bot that a new chat becomes at once.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct NewBotView {
+    pub name: String,
+    pub ghost: GhostView,
+}
+
 /// A bot's ghost, of a color and a shape that this version knows.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]

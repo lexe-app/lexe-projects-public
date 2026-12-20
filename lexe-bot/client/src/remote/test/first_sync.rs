@@ -343,6 +343,7 @@ async fn a_chat_made_during_a_first_sync_is_listed_at_once() {
         text: "Plan a trip".to_owned(),
         model: None,
         attachments: Vec::new(),
+        bot: None,
     });
     watch.until("a chat", |w| !w.chats.is_empty()).await;
     let titles = |w: &Watch| {

@@ -120,6 +120,7 @@ fn send(client: &Client, chat: ChatId) {
         text: "After".to_owned(),
         model: None,
         attachments: Vec::new(),
+        bot: None,
     });
 }
 
@@ -629,6 +630,7 @@ async fn a_record_erased_before_its_writer_read_it_is_found_landed() {
         text: "Bye".to_owned(),
         model: None,
         attachments: Vec::new(),
+        bot: None,
     });
     let sent = |s: &Servers| writer.read(s).pending(&home).count() == 1;
     servers_hold(&platform, "the message", sent).await;

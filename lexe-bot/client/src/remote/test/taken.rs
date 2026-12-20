@@ -41,6 +41,7 @@ impl NewChat {
             text: TEXT.to_owned(),
             model: None,
             attachments: Vec::new(),
+            bot: None,
         });
         watch.until("the new chat", |w| w.chat.is_some()).await;
         let id = watch.chat.as_ref().unwrap().id.clone();
@@ -357,6 +358,7 @@ async fn a_sent_turn_works_until_its_session_ends() {
             text: TEXT.to_owned(),
             model: None,
             attachments: Vec::new(),
+            bot: None,
         });
 
         // Whether a view since the send showed a chat waiting for its home.

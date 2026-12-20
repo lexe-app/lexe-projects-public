@@ -137,6 +137,7 @@ async fn signs_in_through_a_hand_over() {
         text: HandOver::DONE.to_owned(),
         model: None,
         attachments: Vec::new(),
+        bot: None,
     });
     until_view(&view, "the agent waiting", |state| state.waiting).await;
     ui.until("the waiting title", |m| {
@@ -196,6 +197,7 @@ async fn a_message_gets_a_hand_over() {
         text: script::BROWSER_ASK.to_owned(),
         model: None,
         attachments: Vec::new(),
+        bot: None,
     });
     ui.until("the card", |m| {
         hand_over(m).is_some_and(|(.., state)| *state == QuestionState::Waiting)

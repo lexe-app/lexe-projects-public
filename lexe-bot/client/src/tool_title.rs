@@ -180,14 +180,20 @@ impl ToolTitle {
                 (words("Changing an event", "Changed an event"), arg("title")),
             "delete_event" =>
                 (words("Deleting an event", "Deleted an event"), None),
-            "create_routine" =>
-                (words("Setting up a routine", "Set up a routine"), None),
+            "create_routine" => (
+                words("Setting up a routine", "Set up a routine"),
+                arg("bot_name"),
+            ),
             "list_routines" => (
                 words("Checking your routines", "Checked your routines"),
                 None,
             ),
             "delete_routine" =>
                 (words("Deleting a routine", "Deleted a routine"), None),
+            "end_bot" => (
+                words("Making this a chat again", "Made this a chat again"),
+                None,
+            ),
             "ask_user" => (words("Asking", "Asked"), arg("question")),
             // The name is the model's, so only a built-in skill's shows.
             "read_skill" => (
@@ -542,9 +548,10 @@ mod test {
     create_event title: Adding an event | Added an event
     update_event title: Changing an event | Changed an event
     delete_event -: Deleting an event | Deleted an event
-    create_routine -: Setting up a routine | Set up a routine
+    create_routine bot_name: Setting up a routine | Set up a routine
     list_routines -: Checking your routines | Checked your routines
     delete_routine -: Deleting a routine | Deleted a routine
+    end_bot -: Making this a chat again | Made this a chat again
     ask_user question: Asking | Asked
     show_pictures -: Showing pictures | Showed pictures
     show_products -: Showing products | Showed products

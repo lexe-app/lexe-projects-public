@@ -1635,6 +1635,8 @@ impl Account {
         // A rewind's text and files for its composer, unless the rewind is
         // refused.
         let mut composer = None;
+        // A new bot's `set_bot`, which follows the `new_chat` of its chat.
+        let mut set_bot = None;
         let (home, chat, request) = match intent {
             Intent::OpenChat { chat } => {
                 let chat = chat.as_deref().map(|chat| state.listed_chat(chat));
@@ -1647,7 +1649,14 @@ impl Account {
                 text,
                 model,
                 attachments,
+                bot,
             } => {
+                if let Some(bot) = bot {
+                    let name = Some(AccountState::bot_name(&bot.name)?);
+                    let ghost = Some(bot.ghost.into());
+                    let pin = None;
+                    set_bot = Some(Request::SetBot { name, ghost, pin });
+                }
                 let attachments = state.blob_refs(None, attachments)?;
                 let chat = ChatId::from_rng(&mut SysRng::new());
                 let home = state.new_chat_home().ok_or_else(|| {
@@ -1766,6 +1775,28 @@ impl Account {
                 let (chat, home) = state.known_chat_home(&chat)?;
                 let model = ModelId(model);
                 (home, Some(chat), Request::SetModel { model })
+            }
+            Intent::SetBot {
+                chat,
+                name,
+                color,
+                shape,
+                pin,
+            } => {
+                let (chat, home) = state.known_chat_home(&chat)?;
+                let name = name.as_deref().map(AccountState::bot_name);
+                let name = name.transpose()?;
+                let ghost = Some(state.asked_ghost(chat, color, shape));
+                (home, Some(chat), Request::SetBot { name, ghost, pin })
+            }
+            Intent::EndBot { chat } => {
+                let (chat, home) = state.known_chat_home(&chat)?;
+                let request = Request::SetBot {
+                    name: None,
+                    ghost: None,
+                    pin: None,
+                };
+                (home, Some(chat), request)
             }
             Intent::Delete { chat } => {
                 let chat = state.known_chat(&chat)?;
@@ -2256,11 +2287,21 @@ impl Account {
             run: None,
             trial: None,
         };
-        let record = state.write(now, body, &self.keys)?;
+        let mut records = vec![state.write(now, body, &self.keys)?];
+        if let Some(request) = set_bot {
+            let body = Body::Request {
+                home,
+                chat: creates,
+                request,
+                run: None,
+                trial: None,
+            };
+            records.push(state.write(now, body, &self.keys)?);
+        }
         // A new chat or fork opens the chat it creates.
         let mut effects = creates
             .map_or_else(Vec::new, |chat| state.open_chat(Some(chat), now));
-        effects.push(Effect::Append(vec![record]));
+        effects.push(Effect::Append(records));
         effects.extend(ready);
         Ok(effects)
     }
@@ -2686,7 +2727,10 @@ mod test {
             Log, asks, chat, device, home, id, keys, other_device, started,
         },
         markdown::{self, MarkdownStream, MdBlock},
-        view::{BlockContent, RunView, ToolStatus},
+        view::{
+            BlockContent, GhostColor, GhostShape, GhostView, NewBotView,
+            RunView, ToolStatus,
+        },
     };
 
     /// What a delta may carry.
@@ -3898,12 +3942,14 @@ mod test {
                     text: "New".to_owned(),
                     model: None,
                     attachments: Vec::new(),
+                    bot: None,
                 },
                 Intent::Send {
                     chat: Some(chat().to_string()),
                     text: "More".to_owned(),
                     model: None,
                     attachments: Vec::new(),
+                    bot: None,
                 },
             ];
             intents
@@ -3931,5 +3977,60 @@ mod test {
             [berlin.clone(), berlin.clone(), berlin]
         );
         assert_eq!(zones(None), [None, None, None]);
+    }
+
+    /// A message to a new chat as a bot writes the `new_chat`, then a
+    /// `set_bot` that names the chat it creates, in one append, and the
+    /// chat shows at once as the bot asked for.
+    #[test]
+    fn new_bot_sends_new_chat_then_set_bot() {
+        let mut harness = Harness::new();
+        let ghost = GhostView {
+            color: GhostColor::Lime,
+            shape: GhostShape::Round,
+        };
+        let bot = NewBotView {
+            name: " Shopper ".to_owned(),
+            ghost,
+        };
+        let intent = Intent::Send {
+            chat: None,
+            text: "Find me a deal".to_owned(),
+            model: None,
+            attachments: Vec::new(),
+            bot: Some(bot),
+        };
+        let effects = harness.state.dispatch(intent, harness.now);
+        let appends = effects.into_iter().filter_map(|effect| match effect {
+            Effect::Append(records) => Some(records),
+            _ => None,
+        });
+        let appends = appends.collect::<Vec<_>>();
+        let [records] = &appends[..] else {
+            panic!("One append");
+        };
+        let requests = records.iter().map(|record| match &record.body {
+            Body::Request { chat, request, .. } => (*chat, request),
+            _ => panic!("A request"),
+        });
+        let requests = requests.collect::<Vec<_>>();
+        let [(None, new_chat), (Some(created), set_bot)] = requests[..] else {
+            panic!("A new chat, then its bot");
+        };
+        assert_eq!(new_chat.creates(), Some(created));
+        let asked = Request::SetBot {
+            name: Some("Shopper".to_owned()),
+            ghost: Some(ghost.into()),
+            pin: None,
+        };
+        assert_eq!(*set_bot, asked);
+
+        let views = harness.state.render(harness.now, false);
+        let id = created.to_string();
+        let shown = views.chats.iter().find(|summary| summary.id == id);
+        let shown = shown.expect("Shows at once");
+        assert_eq!(shown.title, "Shopper");
+        let bot = shown.bot.as_ref().expect("A bot");
+        assert_eq!((bot.color, bot.pending), (Some(GhostColor::Lime), true));
     }
 }

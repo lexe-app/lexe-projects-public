@@ -136,6 +136,7 @@ async fn a_change_keeps_the_token_it_spared() {
         text: "Written after the change".to_owned(),
         model: None,
         attachments: Vec::new(),
+        bot: None,
     });
     poll_until("appended", async || {
         platform.servers().logs[&number].len() > logged
@@ -387,6 +388,7 @@ async fn a_device_unlocked_with_the_old_password_sends_nothing() {
         text: "Written offline".to_owned(),
         model: None,
         attachments: Vec::new(),
+        bot: None,
     });
     poll_until("a refused append", async || appends() > appended).await;
     other.dispatch(Intent::Lock);
