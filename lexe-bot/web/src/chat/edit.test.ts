@@ -47,6 +47,7 @@ function editing() {
     running: false,
     endsTurn: true,
     effectsAfter: () => [],
+    effectsAfterMessage: () => [],
     turnMessage: null,
   });
   shown.target
@@ -73,6 +74,15 @@ function editing() {
 
 const until = (check: () => void) => vi.waitFor(check, { interval: 5 });
 
+/** Opens the menu labelled `label` in `target`; its items. */
+function openMenu(target: Element, label: string): HTMLElement[] {
+  target.querySelector<HTMLElement>(`[aria-label="${label}"]`)!.click();
+  flushSync();
+  return [...target.querySelectorAll<HTMLElement>("[role='menuitem']")];
+}
+
+const words = (e: Element) => e.textContent?.trim();
+
 /**
  * The message "Water the plants", which a run of `routine` sent, shown,
  * with `effects` after it.
@@ -97,6 +107,7 @@ function fromRoutine(routine: RoutineRef, effects: string[] = []) {
     running: false,
     endsTurn: true,
     effectsAfter: () => effects,
+    effectsAfterMessage: () => [],
     turnMessage: null,
   });
 }
@@ -183,6 +194,7 @@ describe("a message's actions", () => {
       running: false,
       endsTurn: true,
       effectsAfter: () => [],
+      effectsAfterMessage: () => [],
     });
     const actions = () => shown.target.querySelector(".actions")!;
     const tap = () => {
@@ -201,7 +213,7 @@ describe("a message's actions", () => {
 });
 
 describe("a message that a routine's run sent", () => {
-  it("names the routine, and offers Copy, Edit and Rewind", () => {
+  it("names the routine, and offers Copy, Edit and a menu of Rewind", () => {
     const shown = fromRoutine({ id: "r", name: "Plants" });
     expect(shown.lines()).toContain("Routine: Plants");
     const buttons = [...shown.target.querySelectorAll("button")];
@@ -209,8 +221,10 @@ describe("a message that a routine's run sent", () => {
     expect(named).toEqual([
       "Copy message",
       "Edit message",
-      "Go back to before this message",
+      "More for this message",
     ]);
+    const items = openMenu(shown.target, "More for this message");
+    expect(items.map(words)).toEqual(["Go back to before this message"]);
 
     const unnamed = fromRoutine({ id: "r", name: null });
     expect(unnamed.lines()).toContain("Routine");
@@ -236,11 +250,7 @@ describe("a message that a routine's run sent", () => {
   it("asks before a rewind past what the agent did, then rewinds", async () => {
     const effects = ["Sent an email to ana@example.com"];
     const shown = fromRoutine({ id: "r", name: "Plants" }, effects);
-    shown.target
-      .querySelector<HTMLElement>(
-        '[aria-label="Go back to before this message"]',
-      )!
-      .click();
+    openMenu(shown.target, "More for this message")[0].click();
     await until(() =>
       expect(dispatched).toEqual([{ kind: "rewind", chat: "c1", node: "n1" }]),
     );

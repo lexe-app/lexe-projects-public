@@ -61,6 +61,7 @@ function show(content: BlockContent, more: { running?: boolean } = {}) {
     running: more.running ?? false,
     endsTurn: true,
     effectsAfter: () => [],
+    effectsAfterMessage: () => [],
     turnMessage: content.kind === "turn_end" ? "n1" : null,
   });
   const chips = () =>

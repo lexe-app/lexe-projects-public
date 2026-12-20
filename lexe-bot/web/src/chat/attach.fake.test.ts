@@ -381,12 +381,13 @@ describe("attaching files, on the fake", () => {
       ]),
     );
     await until(() =>
-      expect(control("Go back to before this message", sent())?.disabled).toBe(
-        false,
-      ),
+      expect(control("More for this message", sent())?.disabled).toBe(false),
     );
 
-    // A rewind puts the text and the files back, uploaded.
+    // A rewind, from the message's menu, puts the text and the files back,
+    // uploaded.
+    control("More for this message", sent())!.click();
+    flushSync();
     control("Go back to before this message", sent())!.click();
     await until(() => expect(box().value).toBe("A quick fact about the first"));
     expect(chips()).toEqual(["notes.txt 5 bytes"]);

@@ -37,6 +37,7 @@ function show(content: BlockContent) {
     running: false,
     endsTurn: true,
     effectsAfter: () => [],
+    effectsAfterMessage: () => [],
     turnMessage: null,
   });
   const bubble = () => shown.target.querySelector(".bubble")?.textContent;

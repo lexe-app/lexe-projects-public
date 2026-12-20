@@ -23,6 +23,7 @@ describe("a turn that shows only a thought", () => {
       running: false,
       endsTurn: true,
       effectsAfter: () => [],
+      effectsAfterMessage: () => [],
     });
     const versions = target.querySelector(".block.reasoning > .branches");
     const words = versions?.textContent?.replace(/\s+/g, " ").trim();

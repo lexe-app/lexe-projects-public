@@ -152,6 +152,7 @@ onMount(() => {
           running={streaming}
           endsTurn={endsTurn(list.items, index)}
           effectsAfter={() => []}
+          effectsAfterMessage={() => []}
         />
       {/snippet}
     </VirtualList>

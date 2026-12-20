@@ -19,6 +19,7 @@ import {
   type Stack,
   type Steps,
   tryAgainFrom,
+  turnMessageAt,
   versionPlace,
 } from "../lib/blocks";
 import { now } from "../lib/clock.svelte";
@@ -480,6 +481,8 @@ $effect.pre(() => {
             endsTurn={endsTurn(blocks, at)}
             lastReply={at === lastReply}
             effectsAfter={() => effectsAfter(blocks, at)}
+            effectsAfterMessage={() =>
+              effectsAfter(blocks, turnMessageAt(blocks, at))}
             answer={block.content.kind === "tool_call"
               ? folded.answers.get(block.content.node)
               : undefined}

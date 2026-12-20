@@ -3,6 +3,7 @@ import type { BlockContent } from "../../wasm/lexe_bot_wasm.js";
 import { dispatch } from "../lib/views.svelte";
 import { copyWithToast } from "../ui/clipboard";
 import Icon from "../ui/Icon.svelte";
+import Menu from "../ui/Menu.svelte";
 import Branches from "./Branches.svelte";
 import Bubble from "./Bubble.svelte";
 import { composerKey, MAX_MESSAGE, pastesPastCap } from "./composer";
@@ -12,9 +13,10 @@ import { tapsActions } from "./reveal";
 
 /**
  * A message of the user's and its files, with its versions, Copy, Edit (in
- * place: a new version from here, with the same files) and Rewind (back to
- * before it, its text and files in the composer), which show on hover, focus
- * or a tap, and always with versions. One that a routine's run sent says so.
+ * place: a new version from here, with the same files) and a menu of Rewind
+ * (back to before it, its text and files in the composer), which show on
+ * hover, focus or a tap, while the menu is open, and always with versions.
+ * One that a routine's run sent says so.
  */
 let {
   key,
@@ -169,15 +171,12 @@ function onpaste(e: ClipboardEvent & { currentTarget: HTMLTextAreaElement }) {
       >
         <Icon name="pencil" size={15} />
       </button>
-      <button
-        type="button"
-        class="ghost icon sm"
-        aria-label="Go back to before this message"
-        title="Go back to before this message"
-        onclick={rewind}
-      >
-        <Icon name="rewind" size={15} />
-      </button>
+      <Menu label="More for this message" triggerClass="ghost icon sm">
+        {#snippet trigger()}<Icon name="more" size={15} />{/snippet}
+        <button type="button" role="menuitem" onclick={rewind}>
+          <Icon name="rewind" size={16} /> Go back to before this message
+        </button>
+      </Menu>
     </div>
   {/if}
 </div>
@@ -203,7 +202,7 @@ function onpaste(e: ClipboardEvent & { currentTarget: HTMLTextAreaElement }) {
   }
 
   /* Hidden, they still take the keys and a screen reader, but no taps. */
-  .actions:not(.shown, :focus-within) {
+  .actions:not(.shown, :focus-within, :has(:global([aria-expanded="true"]))) {
     opacity: 0;
     pointer-events: none;
   }
@@ -215,11 +214,13 @@ function onpaste(e: ClipboardEvent & { currentTarget: HTMLTextAreaElement }) {
     }
   }
 
-  .actions button {
+  .actions > button,
+  .actions :global(.menu-root > button) {
     color: var(--text-muted);
   }
 
-  .actions button:hover {
+  .actions > button:hover,
+  .actions :global(.menu-root > button:is(:hover, [aria-expanded="true"])) {
     color: var(--text-strong);
   }
 

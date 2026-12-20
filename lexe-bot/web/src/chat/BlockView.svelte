@@ -35,6 +35,7 @@ let {
   endsTurn,
   lastReply = false,
   effectsAfter,
+  effectsAfterMessage,
   answer,
   turnMessage = null,
   oncontinue = null,
@@ -51,6 +52,11 @@ let {
   lastReply?: boolean;
   /** What the agent did after this block, which a rewind can't undo. */
   effectsAfter: () => string[];
+  /**
+   * What the agent did after this block's turn's message, which running the
+   * turn again can't undo.
+   */
+  effectsAfterMessage: () => string[];
   /** For a tool call: the user's answer to its approval, once given. */
   answer?: Answer;
   /** For a turn's end that ends the chat: the message to run it again from. */
@@ -64,9 +70,8 @@ const content = $derived(block.content);
 /** Runs a failed turn again from its message, as a new branch. */
 async function tryAgain() {
   const node = turnMessage;
-  if (!node || !(await confirmPastEffects("Regenerate", effectsAfter()))) {
-    return;
-  }
+  if (!node) return;
+  if (!(await confirmPastEffects("Regenerate", effectsAfterMessage()))) return;
   dispatch({ kind: "regenerate", chat, node });
 }
 
@@ -107,6 +112,7 @@ function goOn() {
       {endsTurn}
       last={lastReply}
       {effectsAfter}
+      {effectsAfterMessage}
     />
   {:else if content.kind === "reasoning"}
     <Disclosure key={block.key}>

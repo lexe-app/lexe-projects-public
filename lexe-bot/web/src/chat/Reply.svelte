@@ -3,6 +3,7 @@ import type { BlockContent } from "../../wasm/lexe_bot_wasm.js";
 import { dispatch, views } from "../lib/views.svelte";
 import { copyWithToast } from "../ui/clipboard";
 import Icon from "../ui/Icon.svelte";
+import Menu from "../ui/Menu.svelte";
 import Branches from "./Branches.svelte";
 import Markdown from "./Markdown.svelte";
 import { markdownText } from "./markdown";
@@ -13,10 +14,10 @@ import { tapsActions } from "./reveal";
 
 /**
  * A reply of the agent's. The last of a turn has its versions, Copy,
- * Regenerate (a new version), Fork (a new chat from here), Report and the
- * model under it; while it streams, only its versions. The actions show on
- * hover, focus or a tap, and always under the chat's last reply or with
- * versions.
+ * Regenerate (a new version of the turn), a menu of Fork (a new chat from
+ * here) and Report, and the model under it; while it streams, only its
+ * versions. The actions show on hover, focus or a tap, while the menu is
+ * open, and always under the chat's last reply or with versions.
  */
 let {
   key,
@@ -25,6 +26,7 @@ let {
   endsTurn,
   last = false,
   effectsAfter,
+  effectsAfterMessage,
 }: {
   /** The chat block's key: see `Markdown`'s. */
   key: string;
@@ -33,8 +35,10 @@ let {
   endsTurn: boolean;
   /** It is the chat's last reply. */
   last?: boolean;
-  /** What the agent did after this, which these can't undo. */
+  /** What the agent did after this, which a fork leaves behind. */
   effectsAfter: () => string[];
+  /** What the agent did after its turn's message: Regenerate can't undo it. */
+  effectsAfterMessage: () => string[];
 } = $props();
 
 /**
@@ -58,7 +62,9 @@ function tap(e: MouseEvent) {
 }
 
 async function regenerate() {
-  if (!(await confirmPastEffects("Regenerate", effectsAfter()))) return;
+  if (!(await confirmPastEffects("Regenerate", effectsAfterMessage()))) {
+    return;
+  }
   dispatch({ kind: "regenerate", chat, node: content.node });
 }
 
@@ -111,24 +117,16 @@ async function fork() {
       >
         <Icon name="refresh" size={15} />
       </button>
-      <button
-        type="button"
-        class="ghost icon sm"
-        aria-label="New chat from here"
-        title="New chat from here"
-        onclick={fork}
-      >
-        <Icon name="branch" size={15} />
-      </button>
-      <button
-        type="button"
-        class="ghost icon sm"
-        aria-label={REPORT.action}
-        title="Report"
-        onclick={() => (reporting = true)}
-      >
-        <Icon name="flag" size={15} />
-      </button>
+      <Menu label="More for this reply" triggerClass="ghost icon sm" align="start">
+        {#snippet trigger()}<Icon name="more" size={15} />{/snippet}
+        <button type="button" role="menuitem" onclick={fork}>
+          <Icon name="branch" size={16} /> New chat from here
+        </button>
+        <button type="button" role="menuitem" onclick={() => (reporting = true)}>
+          <Icon name="flag" size={16} />
+          {REPORT.action}
+        </button>
+      </Menu>
       {#if model}<span class="model">{model}</span>{/if}
     </div>
   {/if}
@@ -169,7 +167,7 @@ async function fork() {
   }
 
   /* Hidden, they still take the keys and a screen reader, but no taps. */
-  .actions:not(.shown, :focus-within) {
+  .actions:not(.shown, :focus-within, :has(:global([aria-expanded="true"]))) {
     opacity: 0;
     pointer-events: none;
   }
@@ -181,11 +179,13 @@ async function fork() {
     }
   }
 
-  .actions button {
+  .actions > button,
+  .actions :global(.menu-root > button) {
     color: var(--text-muted);
   }
 
-  .actions button:hover {
+  .actions > button:hover,
+  .actions :global(.menu-root > button:is(:hover, [aria-expanded="true"])) {
     color: var(--text-strong);
   }
 

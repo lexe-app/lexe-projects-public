@@ -95,6 +95,17 @@ export function versionPlace(
 }
 
 /**
+ * The index of the message that began block `index`'s turn: the last message
+ * before it, or -1 if none shows.
+ */
+export function turnMessageAt(items: readonly Block[], index: number): number {
+  for (let i = index - 1; i >= 0; i--) {
+    if (items[i].content.kind === "user") return i;
+  }
+  return -1;
+}
+
+/**
  * The message to run the turn that ends at block `index` again from: the
  * turn's message, while the block ends the chat and the message shows.
  */
@@ -103,11 +114,8 @@ export function tryAgainFrom(
   index: number,
 ): string | null {
   if (index !== items.length - 1) return null;
-  for (let i = index - 1; i >= 0; i--) {
-    const content = items[i].content;
-    if (content.kind === "user") return content.node;
-  }
-  return null;
+  const content = items[turnMessageAt(items, index)]?.content;
+  return content?.kind === "user" ? content.node : null;
 }
 
 /** What the agent did after block `index` that can't be taken back. */

@@ -19,6 +19,14 @@ vi.mock("../lib/views.svelte", async (original) => ({
   ...(await original<typeof import("../lib/views.svelte")>()),
   connected: async () => client,
 }));
+// The confirmation before an action past what the agent did, turned down.
+const confirmDialog = vi.hoisted(() =>
+  vi.fn(async (_: { body: string }) => false),
+);
+vi.mock("../ui/confirm", () => ({ confirmDialog }));
+
+const until = (check: () => void) =>
+  vi.waitFor(check, { timeout: 5_000, interval: 5 });
 
 const reply = (
   model: string,
@@ -40,7 +48,19 @@ const show = (model: string, last = false) =>
     endsTurn: true,
     last,
     effectsAfter: () => [],
+    effectsAfterMessage: () => [],
   });
+
+/** Opens the menu under `target`'s reply; its items. */
+function openMenu(target: Element): HTMLElement[] {
+  target
+    .querySelector<HTMLElement>("[aria-label='More for this reply']")!
+    .click();
+  flushSync();
+  return [...target.querySelectorAll<HTMLElement>("[role='menuitem']")];
+}
+
+const label = (e: Element) => e.textContent?.trim();
 
 /** A touch screen, which has no hover, or a screen with a mouse. */
 function touch(touch: boolean) {
@@ -57,6 +77,7 @@ afterEach(() => {
   views.models = [];
   expanded.clear();
   client.reportReply.mockReset();
+  confirmDialog.mockClear();
   toasts.length = 0;
 });
 
@@ -133,8 +154,7 @@ describe("a reply's actions", () => {
     expect(buttons.map((b) => b.getAttribute("aria-label"))).toEqual([
       "Copy reply",
       "Regenerate reply",
-      "New chat from here",
-      "Report reply",
+      "More for this reply",
     ]);
     buttons[0].focus();
     expect(document.activeElement).toBe(buttons[0]);
@@ -158,6 +178,15 @@ describe("a reply's actions", () => {
     expect(shown(target)).toBe(true);
     tap(".reply");
     expect(shown(target)).toBe(false);
+  });
+
+  it("keep the rare ones in a menu", () => {
+    touch(false);
+    const { target } = show("m");
+    expect(openMenu(target).map(label)).toEqual([
+      "New chat from here",
+      "Report reply",
+    ]);
   });
 });
 
@@ -188,6 +217,7 @@ describe("a line the model wrote", () => {
       running: false,
       endsTurn: true,
       effectsAfter: () => [],
+      effectsAfterMessage: () => [],
     });
     expect(breaks(target)).toEqual([2]);
   });
@@ -211,6 +241,7 @@ describe("a line the model wrote", () => {
         running: false,
         endsTurn: false,
         effectsAfter: () => [],
+        effectsAfterMessage: () => [],
       });
       expect(breaks(target)).toEqual([2]);
     }
@@ -223,22 +254,20 @@ describe("reporting a reply", () => {
     [...target.querySelectorAll(".actions button")].map((button) =>
       button.getAttribute("aria-label"),
     );
-  /** Opens the dialog on reporting `target`'s reply. */
+  /** Opens the dialog on reporting `target`'s reply, from its menu. */
   const report = (target: Element) => {
-    target.querySelector<HTMLElement>("[aria-label='Report reply']")!.click();
+    openMenu(target)
+      .find((item) => label(item) === "Report reply")!
+      .click();
     flushSync();
     return target.querySelector("dialog")!;
   };
-  const until = (check: () => void) =>
-    vi.waitFor(check, { timeout: 5_000, interval: 5 });
   /** "Send report" is busy. */
   const busy = (shown: ReturnType<typeof show>) =>
     shown.control("Send report").getAttribute("aria-disabled") === "true";
 
-  it("is an action of a turn's last reply, after Fork", () => {
-    expect(actions(show("m").target)).toEqual([
-      "Copy reply",
-      "Regenerate reply",
+  it("is in the menu of a turn's last reply, after Fork", () => {
+    expect(openMenu(show("m").target).map(label)).toEqual([
       "New chat from here",
       "Report reply",
     ]);
@@ -256,6 +285,7 @@ describe("reporting a reply", () => {
         running: false,
         endsTurn,
         effectsAfter: () => [],
+        effectsAfterMessage: () => [],
       }),
     );
     for (const { target } of shown) expect(actions(target)).toEqual([]);
@@ -324,5 +354,49 @@ describe("reporting a reply", () => {
     shown.click("Cancel");
     expect(shown.target.querySelector("dialog")).toBeNull();
     expect(client.reportReply).not.toHaveBeenCalled();
+  });
+});
+
+describe("running a turn again", () => {
+  const effects = () => ["Sent an email"];
+  /** What the confirmation says, once asked. */
+  const asked = async () => {
+    await until(() => expect(confirmDialog).toHaveBeenCalledTimes(1));
+    return confirmDialog.mock.calls[0][0].body;
+  };
+  const said = "What the agent did after this point stays done: Sent an email.";
+
+  it("by Regenerate names what the agent did after the turn's message", async () => {
+    const { target } = render(Reply, {
+      key: "k",
+      chat: "c1",
+      content: reply("m"),
+      endsTurn: true,
+      effectsAfter: () => [],
+      effectsAfterMessage: effects,
+    });
+    target
+      .querySelector<HTMLElement>("[aria-label='Regenerate reply']")!
+      .click();
+    expect(await asked()).toBe(said);
+  });
+
+  it("by Try again names it too", async () => {
+    const content: BlockContent = {
+      kind: "turn_end",
+      outcome: { kind: "no_answer" },
+      branches: null,
+    };
+    const shown = render(BlockView, {
+      block: { key: "end", at: null, content },
+      chat: "c1",
+      running: false,
+      endsTurn: false,
+      effectsAfter: () => [],
+      effectsAfterMessage: effects,
+      turnMessage: "n0",
+    });
+    shown.click("Try again");
+    expect(await asked()).toBe(said);
   });
 });

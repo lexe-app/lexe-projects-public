@@ -116,6 +116,7 @@ const props = (block: Block) => ({
   running: false,
   endsTurn: true,
   effectsAfter: () => [],
+  effectsAfterMessage: () => [],
 });
 
 /** A control's name: its label, or else its text. */

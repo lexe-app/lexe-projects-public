@@ -13,6 +13,7 @@ import {
   NO_BLOCKS,
   openChat,
   tryAgainFrom,
+  turnMessageAt,
 } from "./blocks";
 
 function user(key: string, text = key): Block {
@@ -193,6 +194,16 @@ describe("a turn's blocks", () => {
     const mailed = call("m", { effects: [sent] }, null);
     expect(effectsAfter([user("u"), mailed, ...items], 0)).toEqual([
       "Sent a mail",
+      "Sent an email",
+    ]);
+  });
+
+  it("finds the message that began a block's turn", () => {
+    expect(turnMessageAt(items, 3)).toBe(0);
+    expect(turnMessageAt(items, 5)).toBe(4);
+    expect(turnMessageAt(items, 0)).toBe(-1);
+    // Running a reply's turn again leaves behind what came after its message.
+    expect(effectsAfter(items, turnMessageAt(items, 3))).toEqual([
       "Sent an email",
     ]);
   });
