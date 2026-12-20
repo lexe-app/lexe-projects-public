@@ -1,5 +1,5 @@
-//! What the providers' OAuth shares: a call to a token endpoint, and the
-//! claims of the ID token it answers.
+//! What the providers' OAuth shares, and connectors' sign-in reuses: a call
+//! to a token endpoint, and the claims of the ID token it answers.
 
 use std::time::Duration;
 
@@ -11,8 +11,8 @@ use serde::{Deserialize, de::DeserializeOwned};
 use super::OAuthError;
 use crate::backend::{Backend, BackendError};
 
-/// The most a token endpoint's answer may take.
-pub(super) const MAX_BODY: usize = 64 * 1024;
+/// The most an OAuth endpoint's answer may take.
+pub(crate) const MAX_BODY: usize = 64 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(30);
 
 /// A token endpoint's answer, to a code or a refresh token. Its tokens are
@@ -66,19 +66,24 @@ pub(super) fn http() -> reqwest::Client {
 
 /// Posts `form` to `url`, `name`'s, and takes its JSON, or the error that
 /// `refusal` reads in its answer.
-pub(super) async fn post<R: DeserializeOwned>(
+pub(crate) async fn post<R: DeserializeOwned, E: From<OAuthError>>(
     http: &reqwest::Client,
     name: &str,
     url: &str,
     form: &[(&str, &str)],
-    refusal: fn(StatusCode, &[u8]) -> OAuthError,
-) -> Result<R, OAuthError> {
-    let response = http
-        .post(url)
-        .form(form)
-        .send()
-        .await
-        .map_err(|e| unreached(name, e))?;
+    refusal: impl FnOnce(StatusCode, &[u8]) -> E,
+) -> Result<R, E> {
+    answer(name, http.post(url).form(form), refusal).await
+}
+
+/// Sends `request`, to `name`, and takes its JSON answer, or the error that
+/// `refusal` reads in its answer.
+pub(crate) async fn answer<R: DeserializeOwned, E: From<OAuthError>>(
+    name: &str,
+    request: reqwest::RequestBuilder,
+    refusal: impl FnOnce(StatusCode, &[u8]) -> E,
+) -> Result<R, E> {
+    let response = request.send().await.map_err(|e| unreached(name, e))?;
     let status = response.status();
     let body = Backend::body(response, MAX_BODY).await.map_err(|e| {
         let why = match e {
@@ -91,6 +96,7 @@ pub(super) async fn post<R: DeserializeOwned>(
         return serde_json::from_slice(&body).map_err(|e| {
             let why = json::error(&e);
             OAuthError::Failed(format!("{name}'s answer is malformed: {why}"))
+                .into()
         });
     }
     Err(refusal(status, &body))
@@ -98,7 +104,7 @@ pub(super) async fn post<R: DeserializeOwned>(
 
 /// The code of `body`, a token endpoint's error, if it is RFC 6749's or one
 /// of `also`. The answer may hold anything, so an error names no other.
-pub(super) fn token_error(
+pub(crate) fn token_error(
     body: &[u8],
     also: &[&'static str],
 ) -> Option<&'static str> {
@@ -125,7 +131,7 @@ pub(super) fn sign_in_error(
 
 /// Why a request to `name` got no answer. A `reqwest::Error`'s words carry
 /// the request's URL, so these are words of its own.
-pub(super) fn unreached(name: &str, e: reqwest::Error) -> OAuthError {
+pub(crate) fn unreached(name: &str, e: reqwest::Error) -> OAuthError {
     let why = match e.is_timeout() {
         true => format!("{name} didn't answer in time"),
         false => format!("Couldn't reach {name}"),
@@ -182,7 +188,7 @@ mod test {
 
         let refusal = |_, _: &[u8]| OAuthError::Failed(String::new());
         let http = http();
-        let posted = post::<Answer>(&http, "Google", &url, &[], refusal);
+        let posted = post::<Answer, _>(&http, "Google", &url, &[], refusal);
         let posted = posted.await.map(|answer| answer.expires_in);
         let error = format!("{:?}", posted.unwrap_err());
         assert!(error.contains("Google's answer is malformed"), "{error}");

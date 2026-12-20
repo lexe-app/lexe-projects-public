@@ -32,7 +32,7 @@ pub mod tools;
 mod api;
 mod kept;
 mod mime;
-mod oauth;
+pub(crate) mod oauth;
 
 use std::{
     collections::BTreeMap,
