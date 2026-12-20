@@ -29,3 +29,27 @@ pub fn chars(text: &str, max: usize) -> Value {
     let cut = format!("Only its first {max} of {total} characters are shown");
     json!({ "untrusted": kept, "cut": cut })
 }
+
+/// `text`, framed, and cut as the file tools cut theirs: to whole lines
+/// within [`truncate::MAX_LINES`] and [`truncate::MAX_BYTES`], or to the
+/// start of a first line longer than that, saying so.
+pub fn long(text: &str) -> Value {
+    let kept = truncate::head(text, truncate::MAX_LINES, truncate::MAX_BYTES);
+    let (content, cut) = match kept.cut_by {
+        None => return json!({ "untrusted": text }),
+        Some(_) if kept.first_line_exceeds_limit => {
+            let end = text.floor_char_boundary(truncate::MAX_BYTES);
+            let total = text.len();
+            let cut =
+                format!("Only its first {end} of {total} bytes are shown");
+            (text[..end].to_owned(), cut)
+        }
+        Some(_) => {
+            let (lines, total) = (kept.output_lines, kept.total_lines);
+            let cut =
+                format!("Only its first {lines} of {total} lines are shown");
+            (kept.content, cut)
+        }
+    };
+    json!({ "untrusted": content, "cut": cut })
+}

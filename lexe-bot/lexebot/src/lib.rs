@@ -33,6 +33,9 @@ mod cards;
 mod checker;
 pub mod cli;
 pub mod connections;
+// TODO(ai): Remove once the connector tools call the MCP client.
+#[allow(dead_code)]
+mod connectors;
 mod cron;
 mod files;
 pub mod folders;
