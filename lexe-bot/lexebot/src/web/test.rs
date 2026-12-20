@@ -363,7 +363,8 @@ async fn a_search_goes_only_to_loopback() {
 }
 
 /// A cloud home whose image names no search server says so, and one whose
-/// search proxy doesn't listen yet says to try again in a moment.
+/// search proxy never listens, once its wait is up, says search is down and
+/// not to search again.
 #[tokio::test]
 async fn a_search_without_its_proxy_says_so() {
     let computer = MemoryComputer::new(ComputerState::Ready);
@@ -377,10 +378,34 @@ async fn a_search_without_its_proxy_says_so() {
     let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/mcp", closed.local_addr().unwrap());
     drop(closed);
-    let closed = search_at(Server::Url(Some(url)), key);
+    let mut closed = search_at(Server::Url(Some(url)), key);
+    closed.timeout = Duration::from_secs(1);
     let why = run(&closed, &computer, query()).await.unwrap_err();
-    assert!(why.starts_with("Web search isn't ready yet"), "{why}");
-    assert!(why.ends_with("Try again in a moment."), "{why}");
+    assert!(why.starts_with("Web search is unavailable"), "{why}");
+    assert!(why.contains("Don't search again."), "{why}");
+    assert!(!why.contains("Try again"), "{why}");
+}
+
+/// A search made before its proxy listens, as just after the host starts
+/// it, waits for it and is answered.
+#[tokio::test]
+async fn a_search_waits_for_its_proxy_to_listen() {
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = free.local_addr().unwrap();
+    drop(free);
+    let starting = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        FakeSearch::start_on(addr).await
+    });
+    let url = format!("http://{addr}/mcp");
+    let tool = search_at(Server::Url(Some(url)), Arc::new(|| KEY.to_owned()));
+    let computer = MemoryComputer::new(ComputerState::Ready);
+    let input = json!({ "query": "quokkas", "count": 1 });
+    let found = run(&tool, &computer, input).await.unwrap();
+
+    assert_eq!(found["results"].as_array().unwrap().len(), 1);
+    let fake = starting.await.unwrap();
+    assert_eq!(fake.searches().len(), 1);
 }
 
 /// A page reads as its text, its title and its links' addresses, without

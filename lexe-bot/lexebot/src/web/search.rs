@@ -75,6 +75,8 @@ impl WebSearch {
     /// Tinfoil's server answers within 3 seconds, its injection filter's
     /// included.
     const TIMEOUT: Duration = Duration::from_secs(30);
+    /// How often a search tries its proxy again while nothing listens there.
+    const RETRY: Duration = Duration::from_millis(250);
     /// The most of an answer read, in bytes, many times what the most
     /// results take.
     const MAX_ANSWER: usize = 1 << 20;
@@ -122,7 +124,7 @@ impl WebSearch {
         let url = tokio::time::timeout_at(deadline, self.url())
             .await
             .unwrap_or_else(|_| Err(helpers::NOT_READY.to_owned()))?;
-        let asked = self.ask(&url, query, count);
+        let asked = self.ask(&url, query, count, deadline);
         let Ok(found) = tokio::time::timeout_at(deadline, asked).await else {
             let timeout = self.timeout;
             return Err(format!(
@@ -145,12 +147,14 @@ impl WebSearch {
         }
     }
 
-    /// Asks the server at `url` for `count` pages on `query`.
+    /// Asks the server at `url` for `count` pages on `query`, trying again
+    /// until `deadline` while nothing listens there.
     async fn ask(
         &self,
         url: &str,
         query: &str,
         count: u8,
+        deadline: Instant,
     ) -> Result<Vec<Found>, String> {
         let arguments = json!({
             "query": query,
@@ -164,27 +168,35 @@ impl WebSearch {
             "method": "tools/call",
             "params": { "name": "search", "arguments": arguments },
         });
-        let response = self
-            .client
-            .post(url)
-            .bearer_auth((self.key)())
-            .header(header::ACCEPT, "application/json, text/event-stream")
-            // Off: a search for a person or an address must work, and the
-            // filter would mask them.
-            .header("X-Tinfoil-Tool-PII-Check", "false")
-            // On, at about two seconds a search: the results reach a model
-            // that acts without asking.
-            .header("X-Tinfoil-Tool-Injection-Check", "true")
-            .json(&call)
-            .send()
-            .await
-            .map_err(|e| match e.is_connect() {
-                true => helpers::NOT_LISTENING.to_owned(),
-                false => {
+        let request = || {
+            self.client
+                .post(url)
+                .bearer_auth((self.key)())
+                .header(header::ACCEPT, "application/json, text/event-stream")
+                // Off: a search for a person or an address must work, and
+                // the filter would mask them.
+                .header("X-Tinfoil-Tool-PII-Check", "false")
+                // On, at about two seconds a search: the results reach a
+                // model that acts without asking.
+                .header("X-Tinfoil-Tool-Injection-Check", "true")
+                .json(&call)
+        };
+
+        // Nothing listens at a host's proxy for a few seconds after it
+        // starts, so a search waits for it until the next try would be past
+        // its deadline.
+        let response = loop {
+            match request().send().await {
+                Ok(response) => break response,
+                Err(e) if !e.is_connect() => {
                     let e = e.without_url();
-                    format!("The search's connection failed: {e}")
+                    return Err(format!("The search's connection failed: {e}"));
                 }
-            })?;
+                Err(_) if Instant::now() + Self::RETRY < deadline =>
+                    tokio::time::sleep(Self::RETRY).await,
+                Err(_) => return Err(helpers::NOT_LISTENING.to_owned()),
+            }
+        };
         let status = response.status();
         let content_type = response
             .headers()
@@ -288,11 +300,12 @@ mod helpers {
     pub(super) const NOT_READY: &str = "Web search isn't available for now: \
         its proxy is still checking Tinfoil's search enclave. Try again in a \
         minute.";
-    /// What a search says when nothing listens at the proxy's address, as
-    /// for a few seconds after a host starts its proxy.
-    pub(super) const NOT_LISTENING: &str = "Web search isn't ready yet: its \
-        proxy isn't listening, as for a few seconds after it starts. Try \
-        again in a moment.";
+    /// What a search says when nothing listened at the proxy's address for
+    /// all of its wait.
+    pub(super) const NOT_LISTENING: &str = "Web search is unavailable for \
+        now: its proxy isn't running, and waiting won't help during this \
+        task. Don't search again. Find what you need another way, such as at \
+        a site you know, or tell the user that web search is down.";
     /// What a search says of an answer it can't read.
     const UNREAD: &str = "Tinfoil's search server answered with something \
         other than a search's results.";
