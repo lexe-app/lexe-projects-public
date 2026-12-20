@@ -18,6 +18,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
 import 'package:flutter/material.dart';
 import 'package:lexe_bot/desktop_view.dart'
     show OpenDesktopView, desktopWaitWords;
+import 'package:lexe_bot/live_view.dart' show leaveKeys;
 import 'package:lexe_bot/route/credits.dart' show openCredits;
 import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/style.dart' show Fonts, LxIcons, LxPalette, Space;
@@ -335,7 +336,11 @@ class _DesktopViewPageState extends State<DesktopViewPage> {
                   Fonts.fontUI.copyWith(fontSize: Fonts.size200),
                 ),
                 line(
-                  "What you type goes to the desktop, including Escape.",
+                  isDesktop
+                      ? "What you type goes to the desktop, including "
+                            "Escape. Press $leaveKeys to come back here."
+                      // A phone has no Escape key to leave the desktop by.
+                      : "What you type goes to the desktop, including Escape.",
                   small,
                 ),
               ] else if (this.lapsed)

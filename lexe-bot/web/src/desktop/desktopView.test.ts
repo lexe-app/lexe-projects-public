@@ -68,7 +68,9 @@ class FakeDesktop implements Desktop {
 
 /** noVNC's screen over a stream's channel: what it heard, and how it ended. */
 class FakeScreen extends EventTarget implements Screen {
-  viewOnly = true;
+  /** Each time it stopped taking keys, which lets go of those held. */
+  ungrabs = 0;
+  #viewOnly = true;
   focused = 0;
   disconnected = false;
   received: number[][] = [];
@@ -80,6 +82,15 @@ class FakeScreen extends EventTarget implements Screen {
     channel.onclose = (e) => {
       this.closedWith = e.code;
     };
+  }
+
+  get viewOnly() {
+    return this.#viewOnly;
+  }
+
+  set viewOnly(viewOnly: boolean) {
+    if (viewOnly && !this.#viewOnly) this.ungrabs += 1;
+    this.#viewOnly = viewOnly;
   }
 
   focus() {
@@ -261,7 +272,8 @@ describe("DesktopView", () => {
     expect(shown.status()).toBe("You have control");
     expect(shown.lines()).toContain(waits);
     expect(shown.lines()).toContain(
-      "What you type goes to the desktop, including Escape.",
+      "What you type goes to the desktop, including Escape. Press " +
+        "Ctrl+Alt+Esc to come back here.",
     );
     expect(pressEscape(shown.dialog)).toBe(false);
     expect(shown.desktop().controls).toEqual([true]);
@@ -272,6 +284,42 @@ describe("DesktopView", () => {
     expect(shown.lines()).not.toContain(waits);
     expect(pressEscape(shown.dialog)).toBe(true);
     expect(shown.desktop().controls).toEqual([true, false]);
+  });
+
+  it("in control, brings the focus to the head on the leave keys", async () => {
+    const shown = await inControl();
+    const [screen] = shown.screens;
+    const target = shown.dialog.querySelector(".screen")!;
+    let heard = 0;
+    target.addEventListener("keydown", () => {
+      heard += 1;
+    });
+    /** Presses `key` on the screen: whether the page kept it from noVNC. */
+    const press = (key: KeyboardEventInit) => {
+      const event = new KeyboardEvent("keydown", {
+        bubbles: true,
+        cancelable: true,
+        ...key,
+      });
+      target.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    const leave = { key: "Escape", ctrlKey: true, altKey: true };
+
+    expect(press({ key: "Escape" })).toBe(false);
+    expect(heard).toBe(1);
+    expect(press(leave)).toBe(true);
+    expect(heard).toBe(1);
+    // noVNC let go of Ctrl and Alt, and still takes the keys.
+    expect(screen.ungrabs).toBe(1);
+    expect(screen.viewOnly).toBe(false);
+    expect(document.activeElement).toBe(shown.control("Stop controlling"));
+    expect(shown.status()).toBe("You have control");
+
+    // View only, the keys are the page's.
+    shown.click("Stop controlling");
+    expect(press(leave)).toBe(false);
+    expect(heard).toBe(2);
   });
 
   it("shows the person's own pointer view only, also once control ends", async () => {

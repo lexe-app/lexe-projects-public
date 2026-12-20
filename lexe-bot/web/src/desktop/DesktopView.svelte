@@ -6,6 +6,7 @@ import type {
   DesktopViewEvent,
   ErrorView,
 } from "../../wasm/lexe_bot_wasm.js";
+import { LEAVE_KEYS, leaves } from "../chat/live";
 import { followLink } from "../lib/router.svelte";
 import { connected, views } from "../lib/views.svelte";
 import { type HomeStatus, noWake, wakeNote } from "../main/homes";
@@ -19,7 +20,8 @@ import { type Screen, showScreen } from "./screen";
  * window when it is narrow, that opens on mount and calls `onclose` once
  * closed. It opens view only. In control, the pointer and the keys go to
  * the desktop, Escape too, so that only Close and Back close it, and the
- * agent's browser waits. Control ends after 2 minutes without input.
+ * agent's browser waits. The leave keys alone bring the focus back to the
+ * head. Control ends after 2 minutes without input.
  */
 let {
   home,
@@ -64,6 +66,7 @@ const UNSHOWN = "The desktop's screen couldn't be shown.";
 let dialog: HTMLDialogElement;
 let target: HTMLDivElement;
 let wakeButton = $state<HTMLButtonElement>();
+let controlButton = $state<HTMLButtonElement>();
 
 let view: Desktop | null = null;
 let ended = false;
@@ -97,6 +100,20 @@ onMount(() => {
     if (controlling) awaitInput();
   };
   for (const type of INPUTS) dialog.addEventListener(type, input, options);
+  // Ahead of noVNC, which would send the leave keys to the desktop.
+  const leave = (e: KeyboardEvent) => {
+    if (!controlling || !leaves(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    // noVNC lets go of the keys it holds down, Ctrl and Alt here, only as
+    // it stops taking keys or the window loses the focus.
+    if (stream) {
+      stream.screen.viewOnly = true;
+      stream.screen.viewOnly = false;
+    }
+    controlButton?.focus();
+  };
+  dialog.addEventListener("keydown", leave, { capture: true });
   void run();
   return end;
 });
@@ -269,7 +286,12 @@ function end() {
     <div class="buttons">
       <!-- Only while there is a desktop to control. -->
       {#if controlling || (step === "open" && !closed)}
-        <button type="button" class="sm" onclick={() => control(!controlling)}>
+        <button
+          type="button"
+          class="sm"
+          bind:this={controlButton}
+          onclick={() => control(!controlling)}
+        >
           {controlling ? "Stop controlling" : "Take control"}
         </button>
       {/if}
@@ -287,6 +309,9 @@ function end() {
     <p class="line">Your agent's browser waits while you have control.</p>
     <p class="line hint">
       What you type goes to the desktop, including Escape.
+      <span class="leave">
+        Press <kbd>{LEAVE_KEYS}</kbd> to come back here.
+      </span>
     </p>
   {:else if lapsed}
     <p class="line">Control ended after 2 minutes without input.</p>
@@ -446,6 +471,13 @@ function end() {
   .note {
     max-width: 26rem;
     font-size: var(--fs-sm);
+  }
+
+  /* A phone has no Escape key to leave the desktop by. */
+  @media (pointer: coarse) {
+    .leave {
+      display: none;
+    }
   }
 
   @media (max-width: 639px) {

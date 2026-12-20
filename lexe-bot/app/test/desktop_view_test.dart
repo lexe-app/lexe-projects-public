@@ -1,7 +1,7 @@
 // The view of a cloud home's desktop over a scripted view: its words on the
-// way to the screen, control and its lapse, the keys by their codes, a sleep
-// and a desktop that can't wake, hiding; and "Desktop" in a cloud chat's
-// header.
+// way to the screen, control and its lapse, the keys by their codes and
+// those that leave the screen, a sleep and a desktop that can't wake,
+// hiding; and "Desktop" in a cloud chat's header.
 
 import 'dart:async' show Completer, unawaited;
 import 'dart:typed_data' show Uint8List;
@@ -242,8 +242,8 @@ void main() {
   });
 
   testWidgets(
-    "takes control with the modifiers held, sends keys by their codes, and "
-    "says a lapse",
+    "takes control with the modifiers held, sends keys by their codes, "
+    "gives the focus back on Ctrl+Alt+Esc, and says a lapse",
     (tester) async {
       final [view] = await pumpDesktop(tester);
       await tell(tester, view, step(DesktopStep.open));
@@ -262,7 +262,10 @@ void main() {
         findsOne,
       );
       expect(
-        find.text("What you type goes to the desktop, including Escape."),
+        find.text(
+          "What you type goes to the desktop, including Escape. Press "
+          "Ctrl+Alt+Esc to come back here.",
+        ),
         findsOne,
       );
       expect(view.sent.where((events) => events.isNotEmpty).first, [
@@ -283,6 +286,31 @@ void main() {
         [keyed(LiveKeyAct.down, "Escape", "Escape")],
         [keyed(LiveKeyAct.up, "Escape", "Escape")],
       ]);
+
+      // Ctrl+Alt+Esc brings the focus to the head, letting go of the keys.
+      view.sent.clear();
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pump();
+      final stop = tester.widget<FilledButton>(
+        find.widgetWithText(FilledButton, "Stop controlling"),
+      );
+      expect(stop.focusNode!.hasPrimaryFocus, isTrue);
+      expect(
+        view.sent.expand((events) => events).map((e) {
+          final key = e as KeyLiveInput;
+          return (key.act, key.key);
+        }),
+        [
+          (LiveKeyAct.down, "Control"),
+          (LiveKeyAct.down, "Alt"),
+          (LiveKeyAct.up, "Control"),
+          (LiveKeyAct.up, "Alt"),
+        ],
+      );
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.altLeft);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
 
       await tell(tester, view, const ControlLapsedDesktopScreenEvent());
       expect(find.text("View only"), findsOne);
@@ -315,6 +343,10 @@ void main() {
     await tell(tester, view, frame);
     await tester.tap(find.text("Take control"));
     await tester.pump();
+    expect(
+      find.text("What you type goes to the desktop, including Escape."),
+      findsOne,
+    );
     await tester.tap(find.text("Keyboard"));
     await tester.pump();
     view.sent.clear();
