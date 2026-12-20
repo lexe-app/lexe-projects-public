@@ -1,6 +1,7 @@
 <script lang="ts">
 import { errorMessage } from "../../lib/api";
 import { grouped } from "../../lib/format";
+import { keptInvite } from "../../lib/invite";
 import {
   deriveUserKey,
   loadRootSecret,
@@ -18,7 +19,8 @@ import { site } from "../../lib/site.svelte";
  * whether this device held it (say, after staging was rebuilt) or the user
  * just pasted it, is an orphan: the user makes its account, or uses another.
  * While sign-up isn't open, no new root secret is shown, as the server
- * would refuse its account; only a root secret it admits makes one.
+ * would refuse its account, unless the tab keeps an invite; only a root
+ * secret it admits, or an invite, makes one.
  */
 
 type Step =
@@ -28,6 +30,11 @@ type Step =
 
 /** A new account's root secret, made once, so going back shows it again. */
 const newSecret = newRootSecret();
+/**
+ * Whether a new root secret may sign up: sign-up is open, or the tab keeps
+ * an invite.
+ */
+const admitsNew = $derived(site.signupOpen || keptInvite() !== null);
 const stored = session.key ? loadRootSecret() : null;
 let step = $state<Step>(
   stored ? { kind: "orphan", rootSecret: stored } : { kind: "save" },
@@ -75,7 +82,7 @@ function restore() {
     <p role="status">Your account was deleted.</p>
   {/if}
 
-  {#if step.kind === "save" && !site.signupOpen}
+  {#if step.kind === "save" && !admitsNew}
     <h1>Sign-up isn't open yet</h1>
     <p>
       lexe.cloud isn't taking new accounts yet. If you have an account, or
@@ -133,7 +140,7 @@ function restore() {
         again keeps the same account pubkey.
       </p>
     {/if}
-    {#if !site.signupOpen}
+    {#if !admitsNew}
       <p>
         Sign-up isn't open yet, so only an invited root secret can create its
         account.

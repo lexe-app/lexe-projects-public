@@ -255,6 +255,32 @@ export interface UserRow {
   disk_expiry?: DiskExpiry;
 }
 
+/** An invite, as an admin lists it, without its code. */
+export interface InviteRow {
+  /** The SHA-256 of its code, in hex, by which it is revoked. */
+  id: string;
+  created_at: Timestamp;
+  /** The admin who made it. */
+  created_by: string;
+  /** When it lapses unused. */
+  expires_at: Timestamp;
+  note: string | null;
+  /** The account its sign-up made, once used. */
+  used_by: string | null;
+  used_at: Timestamp | null;
+  revoked_at: Timestamp | null;
+}
+
+/** A new invite, with its code, which only this answer holds. */
+export interface NewInvite {
+  id: string;
+  /** 16 random bytes, base64url without padding. */
+  code: string;
+  created_at: Timestamp;
+  expires_at: Timestamp;
+  note: string | null;
+}
+
 export interface UsersResponse {
   counts: {
     total: number;
@@ -291,6 +317,7 @@ export const ErrorCode = {
   GateSignInRequired: 119,
   BadCode: 120,
   NoHostReady: 123,
+  InviteNotValid: 127,
   WrongRootSecret: 202,
   ContainerNotFound: 203,
   Conflict: 204,
@@ -338,6 +365,8 @@ function describe(
       return "That code is wrong or has expired.";
     case ErrorCode.NoHostReady:
       return "No host is ready to check right now. Try again in a minute.";
+    case ErrorCode.InviteNotValid:
+      return "This invite has been used, revoked or has lapsed. Ask for a new one.";
     case ErrorCode.AccountFrozen:
       return "This account is frozen. If that's a mistake, contact Lexe.";
     case ErrorCode.SleepingForBalance:
@@ -454,9 +483,18 @@ function site(): string {
   return location.host;
 }
 
-/** Creates the account for `key`. */
-export function signup(key: UserKey, email: string | null): Promise<Account> {
-  const fields = email ? { email } : {};
+/**
+ * Creates the account for `key`, with an invite's code, which signs up a
+ * key that sign-up's whitelist doesn't admit.
+ */
+export function signup(
+  key: UserKey,
+  email: string | null,
+  invite: string | null,
+): Promise<Account> {
+  const fields: Record<string, string> = {};
+  if (email) fields.email = email;
+  if (invite) fields.invite = invite;
   const body: SignedRequest = signRequest(key, "signup", now(), fields, site());
   return request("POST", "/signup", { body });
 }
@@ -536,6 +574,31 @@ export function getUsers(token: string): Promise<UsersResponse> {
  */
 export function getDisks(token: string): Promise<DisksResponse> {
   return request("GET", "/admin/disks", { token });
+}
+
+/** Every invite, newest first. */
+export function getInvites(token: string): Promise<{ invites: InviteRow[] }> {
+  return request("GET", "/admin/invites", { token });
+}
+
+/** `InviteRequest::MAX_NOTE_LEN`. */
+export const MAX_INVITE_NOTE_LEN = 200;
+
+/**
+ * A new invite, which signs up one key that sign-up's whitelist doesn't
+ * admit, for 7 days, with a note for the admin's own memory.
+ */
+export function createInvite(
+  token: string,
+  note: string | null,
+): Promise<NewInvite> {
+  const body = { note };
+  return request("POST", "/admin/invites", { body, token });
+}
+
+/** Revokes an unused invite, so that no sign-up uses it. */
+export function revokeInvite(token: string, id: string): Promise<void> {
+  return request("DELETE", `/admin/invites/${id}`, { token });
 }
 
 /** `AdjustRequest::MAX_CENTS` and `MAX_NOTE_LEN`. */

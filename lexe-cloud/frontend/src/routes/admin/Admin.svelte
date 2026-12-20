@@ -14,12 +14,13 @@ import {
   sortDisks,
   strayKind,
 } from "./disks";
+import Invites from "./Invites.svelte";
 import Tile from "./Tile.svelte";
 import { matchesUser } from "./users";
 
 /**
- * `/admin`: the live fleet, its disks and the users. Not found for other
- * accounts.
+ * `/admin`: the live fleet, its disks, the users and invites. Not found for
+ * other accounts.
  */
 
 /** How often the page refreshes, until the backend pushes updates. */
@@ -27,6 +28,7 @@ const POLL_MS = 2000;
 
 let fleet = $state<api.FleetResponse>();
 let users = $state<api.UsersResponse>();
+let invites = $state<api.InviteRow[]>();
 let updatedAt = $state(0);
 let error = $state("");
 /** Not polled, as listing them takes three calls to the cloud. */
@@ -47,12 +49,14 @@ $effect(() => {
   const refresh = async () => {
     try {
       const token = await bearer();
-      const [nextFleet, nextUsers] = await Promise.all([
+      const [nextFleet, nextUsers, nextInvites] = await Promise.all([
         api.getFleet(token),
         api.getUsers(token),
+        api.getInvites(token),
       ]);
       fleet = nextFleet;
       users = nextUsers;
+      invites = nextInvites.invites;
       updatedAt = Date.now() / 1000;
       error = "";
     } catch (e) {
@@ -179,6 +183,14 @@ async function deleted(done: boolean) {
   if (done) await Promise.all([reloadUsers(), loadDisks()]);
 }
 
+async function reloadInvites() {
+  try {
+    invites = (await api.getInvites(await bearer())).invites;
+  } catch (e) {
+    error = api.errorMessage(e);
+  }
+}
+
 async function reloadUsers() {
   try {
     users = await api.getUsers(await bearer());
@@ -207,7 +219,7 @@ async function reloadUsers() {
     </p>
   </div>
 
-  {#if fleet && users}
+  {#if fleet && users && invites}
     <div class="tiles">
       <Tile label="Hosts" value={fleet.hosts.length} detail={hostStates} />
       <Tile
@@ -459,6 +471,8 @@ async function reloadUsers() {
     {:else if !disksError}
       <p class="muted small" role="status">Loading…</p>
     {/if}
+
+    <Invites {invites} onchange={reloadInvites} />
 
     <div class="title-row users-title">
       <h2>Users</h2>

@@ -4,6 +4,7 @@
  */
 
 import * as api from "./api";
+import { dropInvite, keptInvite } from "./invite";
 import {
   deriveUserKey,
   forgetRootSecret,
@@ -47,16 +48,21 @@ let token: { userPk: string; auth: api.AuthResponse } | null = null;
  */
 let refused: { userPk: string; error: api.ApiError; at: number } | null = null;
 
-/** Loads this device's key and its account. */
+/**
+ * Loads this device's key and its account. A tab with an account drops any
+ * invite it kept.
+ */
 export async function loadSession(): Promise<void> {
   const rootSecret = loadRootSecret();
   session.key = rootSecret && deriveUserKey(rootSecret);
   session.account = session.key ? await accountOf(session.key) : null;
+  if (session.account) dropInvite();
 }
 
 /**
  * Signs in with a saved `rootSecret`, and keeps it on this device. `false`
- * if it has no account, which `signUp` then creates.
+ * if it has no account, which `signUp` then creates. Signed in, the tab
+ * drops any invite it kept.
  */
 export async function signIn(rootSecret: Uint8Array): Promise<boolean> {
   const key = deriveUserKey(rootSecret);
@@ -65,14 +71,16 @@ export async function signIn(rootSecret: Uint8Array): Promise<boolean> {
   saveRootSecret(rootSecret);
   session.key = key;
   session.account = account;
+  dropInvite();
   return true;
 }
 
 /**
  * Keeps `rootSecret` on this device, first, so a signup whose response is
- * lost still leaves the account reachable, then creates its account. The
- * caller gives the session the account, so it can change page in the same
- * step, before the page it leaves renders the account.
+ * lost still leaves the account reachable, then creates its account, with
+ * the invite the tab kept, if any, which it then drops. The caller gives
+ * the session the account, so it can change page in the same step, before
+ * the page it leaves renders the account.
  */
 export async function signUp(
   rootSecret: Uint8Array,
@@ -82,7 +90,9 @@ export async function signUp(
   saveRootSecret(rootSecret);
   session.key = key;
   try {
-    return await api.signup(key, email);
+    const account = await api.signup(key, email, keptInvite());
+    dropInvite();
+    return account;
   } finally {
     // The 404 of the sign-in before, which the account now answers.
     refused = null;
