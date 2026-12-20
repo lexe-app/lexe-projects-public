@@ -1099,6 +1099,7 @@ mod helpers {
                 attachments,
                 model: None,
                 tz,
+                opening: None,
             },
         }
     }

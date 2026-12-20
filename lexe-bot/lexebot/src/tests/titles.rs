@@ -100,6 +100,7 @@ async fn a_first_turn_cut_short_gets_no_title() {
             attachments: vec![file],
             model: None,
             tz: None,
+            opening: None,
         },
     );
     titled(&world, done, "Reading the report").await;
@@ -569,6 +570,7 @@ fn new_chat_on(
         attachments: Vec::new(),
         model,
         tz: None,
+        opening: None,
     };
     world.request(None, request);
     chat

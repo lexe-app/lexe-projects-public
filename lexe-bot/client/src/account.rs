@@ -6112,6 +6112,7 @@ mod test {
             attachments: Vec::new(),
             model: kimi(),
             tz: None,
+            opening: None,
         };
         log.write(other_device(), asks(None, new_chat));
         let fork = Request::Fork {

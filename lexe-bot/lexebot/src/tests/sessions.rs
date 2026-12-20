@@ -497,6 +497,7 @@ async fn the_local_socket() {
         attachments: Vec::new(),
         model: None,
         tz: None,
+        opening: None,
     };
     let submit = LocalRequest::Submit {
         chat: None,
@@ -576,6 +577,7 @@ async fn the_cli_asks_only_about_its_homes_chats() {
             attachments: Vec::new(),
             model: None,
             tz: None,
+            opening: None,
         },
         run: None,
         trial: None,
@@ -626,6 +628,7 @@ async fn the_cli_sends_to_a_chat_being_made() {
         attachments: Vec::new(),
         model: None,
         tz: None,
+        opening: None,
     };
     let send = Request::Send {
         text: "two".to_owned(),

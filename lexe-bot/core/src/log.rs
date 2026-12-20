@@ -97,6 +97,10 @@ pub const MAX_MEMORY_LEN: usize = 8_000;
 /// [`About`] record. IANA's longest name has 32.
 pub const MAX_ZONE_LEN: usize = 64;
 
+/// The most bytes of a first chat's opening that a home quotes to its agent:
+/// a longer one is cut to this, at a character's edge.
+pub const MAX_OPENING_LEN: usize = 2_000;
+
 /// A record's plaintext, as JSON.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Record {
@@ -737,6 +741,11 @@ pub enum Request {
         // compat: Requests from before zones lack it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tz: Option<String>,
+        /// The opening that the device drew above an account's first chat,
+        /// which the home quotes to its agent; `None` for any other chat.
+        // compat: Requests from before first chats lack it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        opening: Option<String>,
     },
     /// A message, and a turn. One sent while a turn runs steers it or
     /// follows it, as the harness allows.
@@ -3506,6 +3515,7 @@ mod test {
             attachments: vec![blob()],
             model: None,
             tz,
+            opening: None,
         };
         let older = Older::NewChat {
             chat: chat(),
@@ -3554,6 +3564,55 @@ mod test {
             from: Some(re()),
         };
         passes(user(zone.clone()), user(None), older);
+    }
+
+    /// A first chat's opening, which its request gained, passes both ways
+    /// between readers from before it and after: a reader from before
+    /// ignores it, one after reads its absence as none, and a request
+    /// without one reads the same to both.
+    #[test]
+    fn openings_pass_between_older_and_newer_readers() {
+        /// A new chat's request as it was before `opening`.
+        #[derive(Debug, PartialEq, Serialize, Deserialize)]
+        #[serde(tag = "kind", rename_all = "snake_case")]
+        enum Older {
+            NewChat {
+                chat: ChatId,
+                text: String,
+                attachments: Vec<BlobRef>,
+                model: Option<ModelId>,
+                tz: Option<String>,
+            },
+        }
+        let tz = Some("Asia/Tokyo".to_owned());
+        let new_chat = |opening: Option<&str>| Request::NewChat {
+            chat: chat(),
+            text: "Hi".to_owned(),
+            attachments: vec![blob()],
+            model: None,
+            tz: tz.clone(),
+            opening: opening.map(str::to_owned),
+        };
+        let older = Older::NewChat {
+            chat: chat(),
+            text: "Hi".to_owned(),
+            attachments: vec![blob()],
+            model: None,
+            tz: tz.clone(),
+        };
+
+        let opening = "Hi, I'm your agent. Nice to meet you.";
+        let json = serde_json::to_value(new_chat(Some(opening))).unwrap();
+        assert_eq!(json["opening"], opening);
+        let read = serde_json::from_value::<Older>(json).unwrap();
+        assert_eq!(read, older);
+        let back = serde_json::to_value(&read).unwrap();
+        let back = serde_json::from_value::<Request>(back).unwrap();
+        assert_eq!(back, new_chat(None));
+
+        let json = serde_json::to_value(new_chat(None)).unwrap();
+        assert!(json.get("opening").is_none());
+        assert_eq!(json, serde_json::to_value(&older).unwrap());
     }
 
     /// A try's routine passes both ways between readers from before it and
@@ -3614,6 +3673,7 @@ mod test {
                     attachments: vec![],
                     model: Some(ModelId::from("glm-5.3")),
                     tz: None,
+                    opening: None,
                 },
                 json!({
                     "kind": "new_chat",

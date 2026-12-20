@@ -292,6 +292,7 @@ async fn a_routine_takes_the_users_zone() {
             attachments: Vec::new(),
             model: None,
             tz: Some("Europe/Berlin".to_owned()),
+            opening: None,
         },
     );
     let shown = world

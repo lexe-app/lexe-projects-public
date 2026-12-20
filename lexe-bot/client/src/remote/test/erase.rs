@@ -211,6 +211,7 @@ fn new_chat(home: HomeId) -> Body {
         attachments: Vec::new(),
         model: None,
         tz: None,
+        opening: None,
     };
     Body::Request {
         home,
@@ -807,6 +808,7 @@ async fn a_record_that_cant_be_husked_is_set_aside() {
             attachments: vec![file.clone()],
             model: Some(ModelId("m".repeat(PurgeRequest::MAX_HUSK_LEN))),
             tz: None,
+            opening: None,
         };
         let asked = Body::Request {
             home,

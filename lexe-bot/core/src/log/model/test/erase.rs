@@ -40,7 +40,8 @@ fn fields_emptied(body: &Value) -> Vec<(Option<&'static str>, &'static str)> {
             &[],
             Some("request"),
             match kind("request") {
-                "new_chat" | "send" | "edit" => &["text", "attachments", "tz"],
+                "new_chat" => &["text", "attachments", "tz", "opening"],
+                "send" | "edit" => &["text", "attachments", "tz"],
                 "rename" => &["title"],
                 "set_bot" => &["name"],
                 "approve" => &["sig"],
@@ -602,6 +603,13 @@ fn a_husk_of_a_known_list_is_wholly_known() {
             json!("Pays"),
         ),
         (
+            "a new chat's opening, which list 4 doesn't name",
+            new_chat(c),
+            "/body/was/request",
+            "opening",
+            json!("Hi, I'm your agent."),
+        ),
+        (
             "a ghost's color",
             request_to(home(), Some(c), set_bot),
             "/body/was/request/ghost",
@@ -615,7 +623,7 @@ fn a_husk_of_a_known_list_is_wholly_known() {
         SignedRecord::parse(sig, json).unwrap()
     };
     for (why, body, at_path, field, value) in cases {
-        for v in [1, 2, HUSK_VERSION] {
+        for v in [1, 2, 3, 4, HUSK_VERSION] {
             let mut json = husk_of(&log, body.clone());
             json["body"]["v"] = json!(v);
             json.pointer_mut(at_path).unwrap()[field] = value.clone();
@@ -673,6 +681,7 @@ fn a_replay_is_erased_with_its_chat() {
         attachments: vec![file.clone()],
         model: None,
         tz: None,
+        opening: None,
     };
     let mut log = Log::new();
     let (asked, re, _) =
@@ -764,6 +773,7 @@ fn what_a_log_owes() {
             attachments,
             model: None,
             tz: None,
+            opening: None,
         };
         request_to(home(), None, new_chat)
     };

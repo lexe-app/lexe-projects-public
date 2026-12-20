@@ -225,6 +225,7 @@ impl Connection {
                 attachments,
                 model,
                 tz: None,
+                opening: None,
             };
             return (chat, request);
         };

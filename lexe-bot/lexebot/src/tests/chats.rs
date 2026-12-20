@@ -1054,6 +1054,7 @@ async fn a_stop_named_before_its_request_stops_the_turn() {
         attachments: Vec::new(),
         model: None,
         tz: None,
+        opening: None,
     };
     let body = world.asks(None, request);
     let (new, sealed) = world.device.seal(body);
@@ -1689,6 +1690,7 @@ async fn a_message_keeps_a_zone_the_home_knows() {
                 attachments: Vec::new(),
                 model: None,
                 tz: sent.map(str::to_owned),
+                opening: None,
             },
             _ => Request::Send {
                 text,

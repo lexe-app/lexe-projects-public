@@ -106,6 +106,7 @@ async fn withheld_and_reordered_records() {
             attachments: Vec::new(),
             model: None,
             tz: None,
+            opening: None,
         },
         run: None,
         trial: None,

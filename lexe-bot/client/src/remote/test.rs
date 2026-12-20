@@ -3729,6 +3729,7 @@ impl Writer {
             attachments: Vec::new(),
             model: None,
             tz: None,
+            opening: None,
         };
         let body = Body::Request {
             home,
@@ -8201,6 +8202,7 @@ async fn an_answered_chat(
         attachments: Vec::new(),
         model: None,
         tz: None,
+        opening: None,
     };
     let body = Body::Request {
         home,
@@ -12867,6 +12869,7 @@ async fn reads_on_from_what_the_model_read() {
         attachments: Vec::new(),
         model: None,
         tz: None,
+        opening: None,
     };
     let body = Body::Request {
         home,

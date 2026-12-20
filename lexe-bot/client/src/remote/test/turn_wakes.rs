@@ -476,6 +476,7 @@ async fn a_held_stop_of_a_refused_request_is_let_go() {
         attachments: Vec::new(),
         model: None,
         tz: None,
+        opening: None,
     };
     let hers = Body::Request {
         home,

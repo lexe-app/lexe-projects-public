@@ -1706,6 +1706,7 @@ pub(crate) mod test {
             attachments: Vec::new(),
             model: None,
             tz: None,
+            opening: None,
         };
         let re = log.write(device(), asks(None, request));
         log.write(
@@ -1779,6 +1780,7 @@ pub(crate) mod test {
                 attachments: Vec::new(),
                 model: None,
                 tz: None,
+                opening: None,
             };
             let body = Body::Request {
                 home: home(),
@@ -3133,6 +3135,7 @@ pub(crate) mod test {
             attachments: Vec::new(),
             model: None,
             tz: None,
+            opening: None,
         };
         let body = asks(None, request);
         let record = log.state.write(0, body, &keys()).unwrap();
@@ -3231,6 +3234,7 @@ pub(crate) mod test {
             attachments: Vec::new(),
             model: None,
             tz: None,
+            opening: None,
         };
         let new_chat = asks(None, request);
         let new_chat = log.state.write(0, new_chat, &keys()).unwrap();
@@ -3368,6 +3372,7 @@ pub(crate) mod test {
             attachments: Vec::new(),
             model: None,
             tz: None,
+            opening: None,
         };
         let at = 1_700_000_000_000;
         let body = asks(None, request);
@@ -4589,6 +4594,7 @@ pub(crate) mod test {
                 attachments: Vec::new(),
                 model: None,
                 tz: None,
+                opening: None,
             },
             run: None,
             trial: None,

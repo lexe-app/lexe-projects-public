@@ -38,6 +38,7 @@ async fn attachments_are_placed_where_the_model_reads() {
             attachments: vec![first.clone(), second.clone()],
             model: None,
             tz: None,
+            opening: None,
         },
     );
     world.answered(new).await;
@@ -87,6 +88,7 @@ async fn a_chat_of_files_alone_is_titled_by_its_first() {
             attachments: vec![first, second],
             model: None,
             tz: None,
+            opening: None,
         },
     );
     world.answered(new).await;
@@ -221,6 +223,7 @@ async fn an_attachment_without_a_computer_is_refused_with_words() {
             attachments: vec![notes],
             model: None,
             tz: None,
+            opening: None,
         },
     );
     world.answered(new).await;
@@ -284,6 +287,7 @@ async fn a_message_of_too_many_files_is_refused() {
             attachments: too_many.clone(),
             model: None,
             tz: None,
+            opening: None,
         },
     );
     world.answered(new).await;

@@ -2303,6 +2303,7 @@ mod test {
             attachments: vec![],
             model: None,
             tz: None,
+            opening: None,
         };
         request_to(home, None, new_chat)
     }
@@ -5012,6 +5013,7 @@ mod test {
                         attachments: vec![],
                         model: None,
                         tz: None,
+                        opening: None,
                     },
                     1 => Request::Send {
                         text: String::new(),
@@ -5337,6 +5339,7 @@ mod test {
                         attachments,
                         model: None,
                         tz,
+                        opening: None,
                     };
                     request_to(home(), None, new_chat)
                 }
@@ -5440,6 +5443,7 @@ mod test {
                                 attachments,
                                 model: None,
                                 tz,
+                                opening: None,
                             };
                             request_to(home(), None, new_chat)
                         }

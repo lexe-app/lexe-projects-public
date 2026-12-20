@@ -76,6 +76,7 @@ fn sent(text: &str, tz: Option<&str>, new: Option<ChatId>) -> Request {
             attachments,
             model: None,
             tz,
+            opening: None,
         },
         None => Request::Send {
             text,

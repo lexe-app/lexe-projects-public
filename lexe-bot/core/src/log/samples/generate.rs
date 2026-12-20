@@ -413,6 +413,7 @@ fn chats() -> Log {
         attachments: vec![invoice.clone()],
         model: None,
         tz: None,
+        opening: None,
     };
     let asked = log.write(
         d1(),
@@ -621,6 +622,7 @@ fn chats() -> Log {
         attachments: vec![],
         model: Some(ModelId::from("kimi-k3")),
         tz: None,
+        opening: None,
     };
     let later = log.write(
         d2(),
@@ -2114,6 +2116,7 @@ fn erasing() -> Log {
         attachments: vec![itinerary.clone()],
         model: None,
         tz: None,
+        opening: None,
     };
     let asked = log.write(
         d1(),
@@ -3692,6 +3695,7 @@ fn new_chat(chat: ChatId, text: &str) -> Request {
         attachments: vec![],
         model: None,
         tz: None,
+        opening: None,
     }
 }
 

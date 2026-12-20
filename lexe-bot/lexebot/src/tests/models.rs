@@ -445,6 +445,7 @@ async fn a_new_chat_on_a_model_gone_records_where_it_runs() {
             attachments: Vec::new(),
             model: Some(ModelId::from(DEEPSEEK)),
             tz: None,
+            opening: None,
         },
     );
     world.answered(new).await;

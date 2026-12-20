@@ -2775,6 +2775,7 @@ impl Ctx {
                 attachments: Vec::new(),
                 model: None,
                 tz: None,
+                opening: None,
             };
             let body = Body::Request {
                 home,
@@ -4423,6 +4424,7 @@ impl Ctx {
                     attachments: Vec::new(),
                     model: None,
                     tz: None,
+                    opening: None,
                 };
                 let at = self.platform.now_ms();
                 let (run, trial) = match found.enabled {
@@ -8426,6 +8428,7 @@ impl<'a> Seeder<'a> {
             attachments: Vec::new(),
             model: None,
             tz: None,
+            opening: None,
         };
         let re = self.request(writer, None, request);
         self.open_chat(re, text, title);
@@ -8441,6 +8444,7 @@ impl<'a> Seeder<'a> {
             attachments: Vec::new(),
             model: None,
             tz: None,
+            opening: None,
         };
         let body = Body::Request {
             home: self.home,

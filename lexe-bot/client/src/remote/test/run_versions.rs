@@ -121,6 +121,7 @@ fn answered_run(
         attachments: Vec::new(),
         model: None,
         tz: None,
+        opening: None,
     };
     writer.write(servers, home.into(), Body::Routine { routine, re: None });
     let run = Some(RoutineRun {

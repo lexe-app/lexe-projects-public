@@ -125,6 +125,7 @@ async fn the_device_that_saw_more_halts_the_home() {
             attachments: Vec::new(),
             model: None,
             tz: None,
+            opening: None,
         },
     );
     let new = phone_device.write(&world.backend, new);

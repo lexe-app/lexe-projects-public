@@ -805,6 +805,7 @@ mod test {
             attachments: Vec::new(),
             model: None,
             tz: None,
+            opening: None,
         };
         let re = log.write(device(), asks(None, request));
         log.state.models = vec![ModelView {

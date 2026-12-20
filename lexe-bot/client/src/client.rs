@@ -1735,6 +1735,7 @@ impl Account {
                     attachments,
                     model: model.map(ModelId),
                     tz: tz.map(str::to_owned),
+                    opening: None,
                 };
                 (home, None, request)
             }
@@ -2975,6 +2976,7 @@ mod test {
                 attachments: Vec::new(),
                 model: None,
                 tz: None,
+                opening: None,
             };
             log.write(other_device(), asks(None, request));
             let body = Body::Chat {
