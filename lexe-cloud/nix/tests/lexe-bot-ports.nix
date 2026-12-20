@@ -13,13 +13,13 @@ let
 
   # tinfoil-proxy verifies its enclave before it listens, which needs the
   # network. This build of the same source and patch skips that: its
-  # upstream is a port where nothing listens, so what answers is its guard
-  # and its own handlers.
+  # upstream is a port where nothing listens, and it holds no verification,
+  # so what answers is its guard and its own handlers.
   offlineTinfoilProxy = lexePkgs.tinfoil-proxy.overrideAttrs (old: {
     postPatch = (old.postPatch or "") + ''
-      substituteInPlace proxy.go --replace-fail \
-        'func buildUpstream(requestedEnclave, requestedRepo string) (*upstream, error) {' \
-        'func buildUpstream(requestedEnclave, requestedRepo string) (*upstream, error) { return &upstream{host: "127.0.0.1:9", transport: http.DefaultTransport}, nil'
+      build='func buildUpstream(requestedEnclave string, requestedPin pin, config []byte, mode tinfoil.Transport, cacheSecret string) (*upstream, error) {'
+      substituteInPlace proxy.go --replace-fail "$build" \
+        "$build return &upstream{host: \"127.0.0.1:9\", transport: http.DefaultTransport}, nil"
     '';
     doCheck = false;
   });
@@ -129,7 +129,9 @@ in
             502,
             "",
         )
-    expect(3301, "its verification document", "/verification-document", [], 503, "unavailable")
+    # With no verification, it isn't ready, and has no summary to give.
+    expect(3301, "its health", "/healthz", [], 503, "verified upstream unavailable")
+    expect(3301, "its verification", "/verification-document", [], 503, "verification unavailable")
     for host in loopback_hosts(3302):
         expect(3302, f"its health at {host}", "/health", ["-H", f"Host: {host}"], 200, '"ok"')
     expect(3302, "a chat completion without a key", "/v1/chat/completions", JSON, 401, "")

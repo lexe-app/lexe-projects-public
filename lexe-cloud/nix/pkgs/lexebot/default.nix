@@ -31,7 +31,7 @@ let
     commit ${tinfoil-proxy.src.rev}, with the Go modules its go.sum pins,
     and tinfoil-proxy.patch, which refuses requests from web pages.
     tinfoil-proxy.LICENSE holds its licence, Apache-2.0, then each module's.
-    Its verifier, github.com/tinfoilsh/tinfoil-go/verifier, is
+    Its verifier, github.com/tinfoilsh/tinfoil-go/verify, is
     AGPL-3.0-or-later.
   '';
 in

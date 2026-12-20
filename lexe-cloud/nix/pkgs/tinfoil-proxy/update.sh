@@ -7,11 +7,9 @@ set -euo pipefail
 OWNER="tinfoilsh"
 REPO="tinfoil-proxy"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# The search proxy's package, which follows upstream's releases; the other
-# stays at 0.2.3 (`default.nix`).
-SOURCE_FILE="$SCRIPT_DIR/search.json"
+SOURCE_FILE="$SCRIPT_DIR/source.json"
 
-# Latest release tag, e.g. "v0.2.3".
+# Latest release tag, e.g. "v0.3.0".
 tag="$(curl -fsSL \
   "https://api.github.com/repos/$OWNER/$REPO/releases/latest" \
   | jq -r '.tag_name')"
@@ -47,7 +45,7 @@ echo "Computing vendorHash..." >&2
 flake="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 pkgs="(builtins.getFlake \"path:$flake\").inputs.nixpkgs.legacyPackages"
 build_log="$(nix build --impure --no-link --expr \
-  "$pkgs.\${builtins.currentSystem}.callPackage $SCRIPT_DIR/search.nix { }" \
+  "$pkgs.\${builtins.currentSystem}.callPackage $SCRIPT_DIR { }" \
   2>&1 || true)"
 vendor="$(printf '%s\n' "$build_log" | awk '/got:/ { print $2; exit }')"
 [ -n "$vendor" ] || { echo "Could not determine vendorHash" >&2; exit 1; }

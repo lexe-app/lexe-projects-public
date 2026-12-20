@@ -4,13 +4,14 @@ A browser on the same machine reaches the proxy's port, and the proxy
 served any page that sent the right Host. It now also refuses, with a 403
 and a fixed text, any request with an Origin or a Sec-Fetch-Site header, and
 answers a Host it doesn't know with the same. Programs send neither header.
+--disable-host-check drops the Host check alone.
 
 --- a/main.go
 +++ b/main.go
-@@ -48,8 +48,8 @@
- 	rootCmd.Flags().StringVarP(&listenAddr, "bind", "b", defaultListenAddr, "Address to bind to")
- 	rootCmd.Flags().StringVar(&logFormat, "log-format", "text", "Log format: text or json")
+@@ -59,8 +59,8 @@
+ 	rootCmd.Flags().StringVar(&transportMode, "transport", transportTLS, "How traffic to the enclave is protected: tls pins every connection to the attested key; ehbp seals only request and response bodies, for networks that intercept TLS")
  	rootCmd.Flags().StringSliceVar(&allowedHostnames, "allowed-host", nil, "Additional Host header hostname to allow (values without a port also match portless Host headers)")
+ 	rootCmd.Flags().BoolVar(&disableHostCheck, disableHostCheckFlag, false, "Disable Host header validation and DNS-rebinding protection (trusted networks only; overrides --allowed-host)")
 -	rootCmd.Flags().StringSliceVar(&deprecatedAllowedOrigins, "allowed-origin", nil, "Deprecated; all Origin header values are allowed")
 -	_ = rootCmd.Flags().MarkDeprecated("allowed-origin", "all Origin header values are allowed by default")
 +	rootCmd.Flags().StringSliceVar(&deprecatedAllowedOrigins, "allowed-origin", nil, "Deprecated and ignored; a request with an Origin header is refused")
@@ -20,7 +21,7 @@ answers a Host it doesn't know with the same. Programs send neither header.
  	rootCmd.Flags().BoolVarP(&trace, "trace", "t", false, "Trace output")
 --- a/proxy.go
 +++ b/proxy.go
-@@ -593,11 +593,22 @@
+@@ -761,14 +761,24 @@
  	return ip != nil && ip.IsUnspecified()
  }
  
@@ -29,10 +30,15 @@ answers a Host it doesn't know with the same. Programs send neither header.
 +
 +// localOnlyGuard refuses, before anything else, every request a web page
 +// could make: one whose Host is not the listener's, as after DNS rebinding,
-+// and one with Origin or Sec-Fetch-Site, one of which a current browser adds
-+// to every request a page makes to loopback. Programs on the machine send
-+// neither, and are served. Nothing of a refused request is logged.
++// unless --disable-host-check, and one with Origin or Sec-Fetch-Site, one of
++// which a current browser adds to every request a page makes to loopback.
++// Programs on the machine send neither, and are served. Nothing of a refused
++// request is logged.
  func localOnlyGuard(addr string, next http.Handler) http.Handler {
+-	if disableHostCheck {
+-		return next
+-	}
++	checkHost := !disableHostCheck
  	hosts := allowedHosts(addr)
  	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 -		if _, ok := hosts[strings.ToLower(r.Host)]; !ok {
@@ -40,14 +46,26 @@ answers a Host it doesn't know with the same. Programs send neither header.
 +		_, hostAllowed := hosts[strings.ToLower(r.Host)]
 +		_, hasOrigin := r.Header["Origin"]
 +		_, hasFetchSite := r.Header["Sec-Fetch-Site"]
-+		if !hostAllowed || hasOrigin || hasFetchSite {
++		if (checkHost && !hostAllowed) || hasOrigin || hasFetchSite {
 +			http.Error(w, webPageRefusal, http.StatusForbidden)
  			return
  		}
  		next.ServeHTTP(w, r)
 --- a/proxy_test.go
 +++ b/proxy_test.go
-@@ -332,8 +332,8 @@
+@@ -461,9 +461,9 @@
+ 		args       []string
+ 		wantStatus int
+ 	}{
+-		{name: "default", wantStatus: http.StatusBadRequest},
++		{name: "default", wantStatus: http.StatusForbidden},
+ 		{name: "disabled", args: []string{"--" + disableHostCheckFlag}, wantStatus: http.StatusNoContent},
+-		{name: "explicitly enabled", args: []string{"--" + disableHostCheckFlag + "=false"}, wantStatus: http.StatusBadRequest},
++		{name: "explicitly enabled", args: []string{"--" + disableHostCheckFlag + "=false"}, wantStatus: http.StatusForbidden},
+ 	} {
+ 		t.Run(tc.name, func(t *testing.T) {
+ 			previous := disableHostCheck
+@@ -590,8 +590,8 @@
  
  	guard.ServeHTTP(rec, req)
  
@@ -58,7 +76,7 @@ answers a Host it doesn't know with the same. Programs send neither header.
  	}
  }
  
-@@ -347,8 +347,8 @@
+@@ -605,8 +605,8 @@
  
  	guard.ServeHTTP(rec, req)
  
@@ -69,7 +87,7 @@ answers a Host it doesn't know with the same. Programs send neither header.
  	}
  }
  
-@@ -366,8 +366,8 @@
+@@ -624,8 +624,8 @@
  
  	guard.ServeHTTP(rec, req)
  
@@ -80,7 +98,7 @@ answers a Host it doesn't know with the same. Programs send neither header.
  	}
  }
  
-@@ -402,8 +402,8 @@
+@@ -660,8 +660,8 @@
  
  	guard.ServeHTTP(rec, req)
  
@@ -91,7 +109,7 @@ answers a Host it doesn't know with the same. Programs send neither header.
  	}
  }
  
-@@ -417,21 +417,20 @@
+@@ -675,21 +675,20 @@
  
  	guard.ServeHTTP(rec, req)
  
@@ -119,12 +137,10 @@ answers a Host it doesn't know with the same. Programs send neither header.
  			rec := httptest.NewRecorder()
  
  			guard.ServeHTTP(rec, req)
-@@ -441,6 +440,35 @@
- 			}
- 			if !nextCalled {
+@@ -701,7 +700,42 @@
  				t.Fatal("expected next handler to be called")
-+			}
-+		})
+ 			}
+ 		})
 +	}
 +}
 +
@@ -135,23 +151,32 @@ answers a Host it doesn't know with the same. Programs send neither header.
 +		{"Origin", "tauri://localhost"},
 +		{"Sec-Fetch-Site", "cross-site"},
 +		{"Sec-Fetch-Site", "same-origin"},
-+	}
-+	for _, header := range headers {
-+		t.Run(header.name+"="+header.value, func(t *testing.T) {
-+			guard := localOnlyGuard("127.0.0.1:3301", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-+				t.Fatal("next handler should not be called")
-+			}))
-+			req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:3301/v1/chat/completions", nil)
-+			req.Header.Set(header.name, header.value)
-+			rec := httptest.NewRecorder()
-+
-+			guard.ServeHTTP(rec, req)
-+
-+			if rec.Code != http.StatusForbidden {
-+				t.Fatalf("expected %d, got %d", http.StatusForbidden, rec.Code)
-+			}
-+			if body := rec.Body.String(); body != webPageRefusal+"\n" {
-+				t.Fatalf("expected %q, got %q", webPageRefusal+"\n", body)
- 			}
- 		})
  	}
++	for _, disabled := range []bool{false, true} {
++		for _, header := range headers {
++			name := fmt.Sprintf("disable-host-check=%t/%s=%s", disabled, header.name, header.value)
++			t.Run(name, func(t *testing.T) {
++				previous := disableHostCheck
++				disableHostCheck = disabled
++				t.Cleanup(func() { disableHostCheck = previous })
++				guard := localOnlyGuard("127.0.0.1:3301", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++					t.Fatal("next handler should not be called")
++				}))
++				req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:3301/v1/chat/completions", nil)
++				req.Header.Set(header.name, header.value)
++				rec := httptest.NewRecorder()
++
++				guard.ServeHTTP(rec, req)
++
++				if rec.Code != http.StatusForbidden {
++					t.Fatalf("expected %d, got %d", http.StatusForbidden, rec.Code)
++				}
++				if body := rec.Body.String(); body != webPageRefusal+"\n" {
++					t.Fatalf("expected %q, got %q", webPageRefusal+"\n", body)
++				}
++			})
++		}
++	}
+ }
+ 
+ func TestAllowedOriginFlagRemainsAcceptedForCompatibility(t *testing.T) {

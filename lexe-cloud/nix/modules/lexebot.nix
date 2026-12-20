@@ -15,12 +15,12 @@ let
   searchPort = 7446;
   searchPin = "--host websearch.tinfoil.sh --repo tinfoilsh/confidential-websearch";
 
-  # `package`, a `tinfoil-proxy`, on the host's loopback, at `port`, which
-  # verifies its enclave and seals each request to it. `args` pin the enclave.
+  # A `tinfoil-proxy` on the host's loopback, at `port`, which verifies its
+  # enclave and sends each request over TLS pinned to the key the enclave
+  # attested. `args` pin the enclave.
   tinfoilProxy =
     {
       description,
-      package,
       port,
       args ? [ ],
     }:
@@ -32,7 +32,7 @@ let
       serviceConfig = {
         ExecStart = lib.concatStringsSep " " (
           [
-            (lib.getExe package)
+            (lib.getExe lexePkgs.tinfoil-proxy)
             "--bind ${proxyAddress}"
             "--port ${toString port}"
           ]
@@ -139,7 +139,6 @@ in
   systemd.services.lexe-bot-provider-proxy = lib.mkMerge [
     (tinfoilProxy {
       description = "lexe.bot's provider proxy (tinfoil-proxy)";
-      package = lexePkgs.tinfoil-proxy;
       port = proxyPort;
     })
     {
@@ -163,7 +162,6 @@ in
   # only hold up the boot on a slow enclave.
   systemd.services.lexe-bot-search-proxy = tinfoilProxy {
     description = "lexe.bot's search proxy (tinfoil-proxy)";
-    package = lexePkgs.tinfoil-proxy-search;
     port = searchPort;
     args = [ searchPin ];
   };
