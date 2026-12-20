@@ -3133,6 +3133,216 @@ class FfiConverterBlock {
   }
 }
 
+class BotView {
+  final GhostColor? color;
+  final GhostShape? shape;
+  final int since;
+  final int? pin;
+  final bool pending;
+  const BotView({
+    this.color,
+    this.shape,
+    required this.since,
+    this.pin,
+    required this.pending,
+  });
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is BotView &&
+          color == other.color &&
+          shape == other.shape &&
+          since == other.since &&
+          pin == other.pin &&
+          pending == other.pending;
+  @override
+  get hashCode => (color, shape, since, pin, pending).hashCode;
+}
+
+class FfiConverterBotView {
+  static BotView lift(RustBuffer buf) {
+    return FfiConverterBotView.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<BotView> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final color_lifted = FfiConverterOptionalGhostColor.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final color = color_lifted.value;
+    new_offset += color_lifted.bytesRead;
+    final shape_lifted = FfiConverterOptionalGhostShape.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final shape = shape_lifted.value;
+    new_offset += shape_lifted.bytesRead;
+    final since_lifted = FfiConverterUInt64.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final since = since_lifted.value;
+    new_offset += since_lifted.bytesRead;
+    final pin_lifted = FfiConverterOptionalUInt64.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final pin = pin_lifted.value;
+    new_offset += pin_lifted.bytesRead;
+    final pending_lifted = FfiConverterBool.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final pending = pending_lifted.value;
+    new_offset += pending_lifted.bytesRead;
+    return LiftRetVal(
+      BotView(
+        color: color,
+        shape: shape,
+        since: since,
+        pin: pin,
+        pending: pending,
+      ),
+      new_offset - buf.offsetInBytes,
+    );
+  }
+
+  static RustBuffer lower(BotView value) {
+    final total_length =
+        FfiConverterOptionalGhostColor.allocationSize(value.color) +
+        FfiConverterOptionalGhostShape.allocationSize(value.shape) +
+        FfiConverterUInt64.allocationSize(value.since) +
+        FfiConverterOptionalUInt64.allocationSize(value.pin) +
+        FfiConverterBool.allocationSize(value.pending) +
+        0;
+    final buf = Uint8List(total_length);
+    write(value, buf);
+    return toRustBuffer(buf);
+  }
+
+  static int write(BotView value, Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    new_offset += FfiConverterOptionalGhostColor.write(
+      value.color,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterOptionalGhostShape.write(
+      value.shape,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterUInt64.write(
+      value.since,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterOptionalUInt64.write(
+      value.pin,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterBool.write(
+      value.pending,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset - buf.offsetInBytes;
+  }
+
+  static int allocationSize(BotView value) {
+    return FfiConverterOptionalGhostColor.allocationSize(value.color) +
+        FfiConverterOptionalGhostShape.allocationSize(value.shape) +
+        FfiConverterUInt64.allocationSize(value.since) +
+        FfiConverterOptionalUInt64.allocationSize(value.pin) +
+        FfiConverterBool.allocationSize(value.pending) +
+        0;
+  }
+}
+
+class BotsView {
+  final List<GhostColor> offeredColors;
+  final List<GhostShape> offeredShapes;
+  final GhostView freeGhost;
+  const BotsView({
+    required this.offeredColors,
+    required this.offeredShapes,
+    required this.freeGhost,
+  });
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is BotsView &&
+          _uniffiDeepEquals(offeredColors, other.offeredColors) &&
+          _uniffiDeepEquals(offeredShapes, other.offeredShapes) &&
+          freeGhost == other.freeGhost;
+  @override
+  get hashCode => (
+    _uniffiDeepHash(offeredColors),
+    _uniffiDeepHash(offeredShapes),
+    freeGhost,
+  ).hashCode;
+}
+
+class FfiConverterBotsView {
+  static BotsView lift(RustBuffer buf) {
+    return FfiConverterBotsView.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<BotsView> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final offeredColors_lifted = FfiConverterSequenceGhostColor.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final offeredColors = offeredColors_lifted.value;
+    new_offset += offeredColors_lifted.bytesRead;
+    final offeredShapes_lifted = FfiConverterSequenceGhostShape.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final offeredShapes = offeredShapes_lifted.value;
+    new_offset += offeredShapes_lifted.bytesRead;
+    final freeGhost_lifted = FfiConverterGhostView.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final freeGhost = freeGhost_lifted.value;
+    new_offset += freeGhost_lifted.bytesRead;
+    return LiftRetVal(
+      BotsView(
+        offeredColors: offeredColors,
+        offeredShapes: offeredShapes,
+        freeGhost: freeGhost,
+      ),
+      new_offset - buf.offsetInBytes,
+    );
+  }
+
+  static RustBuffer lower(BotsView value) {
+    final total_length =
+        FfiConverterSequenceGhostColor.allocationSize(value.offeredColors) +
+        FfiConverterSequenceGhostShape.allocationSize(value.offeredShapes) +
+        FfiConverterGhostView.allocationSize(value.freeGhost) +
+        0;
+    final buf = Uint8List(total_length);
+    write(value, buf);
+    return toRustBuffer(buf);
+  }
+
+  static int write(BotsView value, Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    new_offset += FfiConverterSequenceGhostColor.write(
+      value.offeredColors,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterSequenceGhostShape.write(
+      value.offeredShapes,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterGhostView.write(
+      value.freeGhost,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset - buf.offsetInBytes;
+  }
+
+  static int allocationSize(BotsView value) {
+    return FfiConverterSequenceGhostColor.allocationSize(value.offeredColors) +
+        FfiConverterSequenceGhostShape.allocationSize(value.offeredShapes) +
+        FfiConverterGhostView.allocationSize(value.freeGhost) +
+        0;
+  }
+}
+
 class Branches {
   final int index;
   final int count;
@@ -3435,6 +3645,7 @@ class ChatSummary {
   final bool pending;
   final bool held;
   final bool unread;
+  final BotView? bot;
   const ChatSummary({
     required this.id,
     required this.home,
@@ -3444,6 +3655,7 @@ class ChatSummary {
     required this.pending,
     required this.held,
     required this.unread,
+    this.bot,
   });
   @override
   operator ==(other) =>
@@ -3456,10 +3668,11 @@ class ChatSummary {
           run == other.run &&
           pending == other.pending &&
           held == other.held &&
-          unread == other.unread;
+          unread == other.unread &&
+          bot == other.bot;
   @override
   get hashCode =>
-      (id, home, title, updatedAt, run, pending, held, unread).hashCode;
+      (id, home, title, updatedAt, run, pending, held, unread, bot).hashCode;
 }
 
 class FfiConverterChatSummary {
@@ -3509,6 +3722,11 @@ class FfiConverterChatSummary {
     );
     final unread = unread_lifted.value;
     new_offset += unread_lifted.bytesRead;
+    final bot_lifted = FfiConverterOptionalBotView.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final bot = bot_lifted.value;
+    new_offset += bot_lifted.bytesRead;
     return LiftRetVal(
       ChatSummary(
         id: id,
@@ -3519,6 +3737,7 @@ class FfiConverterChatSummary {
         pending: pending,
         held: held,
         unread: unread,
+        bot: bot,
       ),
       new_offset - buf.offsetInBytes,
     );
@@ -3534,6 +3753,7 @@ class FfiConverterChatSummary {
         FfiConverterBool.allocationSize(value.pending) +
         FfiConverterBool.allocationSize(value.held) +
         FfiConverterBool.allocationSize(value.unread) +
+        FfiConverterOptionalBotView.allocationSize(value.bot) +
         0;
     final buf = Uint8List(total_length);
     write(value, buf);
@@ -3574,6 +3794,10 @@ class FfiConverterChatSummary {
       value.unread,
       Uint8List.view(buf.buffer, new_offset),
     );
+    new_offset += FfiConverterOptionalBotView.write(
+      value.bot,
+      Uint8List.view(buf.buffer, new_offset),
+    );
     return new_offset - buf.offsetInBytes;
   }
 
@@ -3586,6 +3810,7 @@ class FfiConverterChatSummary {
         FfiConverterBool.allocationSize(value.pending) +
         FfiConverterBool.allocationSize(value.held) +
         FfiConverterBool.allocationSize(value.unread) +
+        FfiConverterOptionalBotView.allocationSize(value.bot) +
         0;
   }
 }
@@ -3601,6 +3826,7 @@ class ChatView {
   final bool pending;
   final bool held;
   final bool browser;
+  final BotView? bot;
   const ChatView({
     required this.id,
     required this.home,
@@ -3612,6 +3838,7 @@ class ChatView {
     required this.pending,
     required this.held,
     required this.browser,
+    this.bot,
   });
   @override
   operator ==(other) =>
@@ -3626,7 +3853,8 @@ class ChatView {
           modelQuiet == other.modelQuiet &&
           pending == other.pending &&
           held == other.held &&
-          browser == other.browser;
+          browser == other.browser &&
+          bot == other.bot;
   @override
   get hashCode => (
     id,
@@ -3639,6 +3867,7 @@ class ChatView {
     pending,
     held,
     browser,
+    bot,
   ).hashCode;
 }
 
@@ -3699,6 +3928,11 @@ class FfiConverterChatView {
     );
     final browser = browser_lifted.value;
     new_offset += browser_lifted.bytesRead;
+    final bot_lifted = FfiConverterOptionalBotView.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final bot = bot_lifted.value;
+    new_offset += bot_lifted.bytesRead;
     return LiftRetVal(
       ChatView(
         id: id,
@@ -3711,6 +3945,7 @@ class FfiConverterChatView {
         pending: pending,
         held: held,
         browser: browser,
+        bot: bot,
       ),
       new_offset - buf.offsetInBytes,
     );
@@ -3728,6 +3963,7 @@ class FfiConverterChatView {
         FfiConverterBool.allocationSize(value.pending) +
         FfiConverterBool.allocationSize(value.held) +
         FfiConverterBool.allocationSize(value.browser) +
+        FfiConverterOptionalBotView.allocationSize(value.bot) +
         0;
     final buf = Uint8List(total_length);
     write(value, buf);
@@ -3776,6 +4012,10 @@ class FfiConverterChatView {
       value.browser,
       Uint8List.view(buf.buffer, new_offset),
     );
+    new_offset += FfiConverterOptionalBotView.write(
+      value.bot,
+      Uint8List.view(buf.buffer, new_offset),
+    );
     return new_offset - buf.offsetInBytes;
   }
 
@@ -3790,6 +4030,7 @@ class FfiConverterChatView {
         FfiConverterBool.allocationSize(value.pending) +
         FfiConverterBool.allocationSize(value.held) +
         FfiConverterBool.allocationSize(value.browser) +
+        FfiConverterOptionalBotView.allocationSize(value.bot) +
         0;
   }
 }
@@ -5698,6 +5939,71 @@ class FfiConverterExcerptSpan {
   static int allocationSize(ExcerptSpan value) {
     return FfiConverterString.allocationSize(value.text) +
         FfiConverterBool.allocationSize(value.mark) +
+        0;
+  }
+}
+
+class GhostView {
+  final GhostColor color;
+  final GhostShape shape;
+  const GhostView({required this.color, required this.shape});
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is GhostView && color == other.color && shape == other.shape;
+  @override
+  get hashCode => (color, shape).hashCode;
+}
+
+class FfiConverterGhostView {
+  static GhostView lift(RustBuffer buf) {
+    return FfiConverterGhostView.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<GhostView> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final color_lifted = FfiConverterGhostColor.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final color = color_lifted.value;
+    new_offset += color_lifted.bytesRead;
+    final shape_lifted = FfiConverterGhostShape.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final shape = shape_lifted.value;
+    new_offset += shape_lifted.bytesRead;
+    return LiftRetVal(
+      GhostView(color: color, shape: shape),
+      new_offset - buf.offsetInBytes,
+    );
+  }
+
+  static RustBuffer lower(GhostView value) {
+    final total_length =
+        FfiConverterGhostColor.allocationSize(value.color) +
+        FfiConverterGhostShape.allocationSize(value.shape) +
+        0;
+    final buf = Uint8List(total_length);
+    write(value, buf);
+    return toRustBuffer(buf);
+  }
+
+  static int write(GhostView value, Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    new_offset += FfiConverterGhostColor.write(
+      value.color,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterGhostShape.write(
+      value.shape,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset - buf.offsetInBytes;
+  }
+
+  static int allocationSize(GhostView value) {
+    return FfiConverterGhostColor.allocationSize(value.color) +
+        FfiConverterGhostShape.allocationSize(value.shape) +
         0;
   }
 }
@@ -18215,30 +18521,36 @@ class FfiConverterUpdate {
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 11:
-        final lifted = SearchUpdate.read(subview);
+        final lifted = BotsUpdate.read(subview);
         return LiftRetVal<Update>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 12:
-        final lifted = ComposerUpdate.read(subview);
+        final lifted = SearchUpdate.read(subview);
         return LiftRetVal<Update>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 13:
-        final lifted = UnsentUpdate.read(subview);
+        final lifted = ComposerUpdate.read(subview);
         return LiftRetVal<Update>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 14:
-        final lifted = PasswordChangedUpdate.read(subview);
+        final lifted = UnsentUpdate.read(subview);
         return LiftRetVal<Update>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 15:
+        final lifted = PasswordChangedUpdate.read(subview);
+        return LiftRetVal<Update>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 16:
         final lifted = ErrorUpdate.read(subview);
         return LiftRetVal<Update>(
           lifted.value,
@@ -18745,6 +19057,50 @@ class RoutinesUpdate extends Update {
   get hashCode => _uniffiDeepHash(routines).hashCode;
 }
 
+class BotsUpdate extends Update {
+  final BotsView? bots;
+  const BotsUpdate({this.bots});
+  BotsUpdate._(BotsView? this.bots);
+  static LiftRetVal<BotsUpdate> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final bots_lifted = FfiConverterOptionalBotsView.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final bots = bots_lifted.value;
+    new_offset += bots_lifted.bytesRead;
+    return LiftRetVal(BotsUpdate._(bots), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return FfiConverterOptionalBotsView.allocationSize(bots) + 4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 11);
+    int new_offset = buf.offsetInBytes + 4;
+    new_offset += FfiConverterOptionalBotsView.write(
+      bots,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) || other is BotsUpdate && bots == other.bots;
+  @override
+  get hashCode => bots.hashCode;
+}
+
 class SearchUpdate extends Update {
   final SearchView search;
   const SearchUpdate({required this.search});
@@ -18773,7 +19129,7 @@ class SearchUpdate extends Update {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 11);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 12);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterSearchView.write(
       search,
@@ -18840,7 +19196,7 @@ class ComposerUpdate extends Update {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 12);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 13);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       chat,
@@ -18919,7 +19275,7 @@ class UnsentUpdate extends Update {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 13);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 14);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterOptionalString.write(
       chat,
@@ -18975,7 +19331,7 @@ class PasswordChangedUpdate extends Update {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 14);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 15);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterOptionalErrorView.write(
       error,
@@ -19020,7 +19376,7 @@ class ErrorUpdate extends Update {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 15);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 16);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterErrorView.write(
       error,
@@ -24617,6 +24973,98 @@ class NotNowFolderRequestState extends FolderRequestState {
       identical(this, other) || other is NotNowFolderRequestState;
   @override
   get hashCode => 0;
+}
+
+enum GhostColor { lime, aqua, sky, blue, ink, orchid, plum, pink }
+
+class FfiConverterGhostColor {
+  static LiftRetVal<GhostColor> read(Uint8List buf) {
+    final index = buf.buffer.asByteData(buf.offsetInBytes).getInt32(0);
+    switch (index) {
+      case 1:
+        return LiftRetVal(GhostColor.lime, 4);
+      case 2:
+        return LiftRetVal(GhostColor.aqua, 4);
+      case 3:
+        return LiftRetVal(GhostColor.sky, 4);
+      case 4:
+        return LiftRetVal(GhostColor.blue, 4);
+      case 5:
+        return LiftRetVal(GhostColor.ink, 4);
+      case 6:
+        return LiftRetVal(GhostColor.orchid, 4);
+      case 7:
+        return LiftRetVal(GhostColor.plum, 4);
+      case 8:
+        return LiftRetVal(GhostColor.pink, 4);
+      default:
+        throw UniffiInternalError(
+          UniffiInternalError.unexpectedEnumCase,
+          "Unable to determine enum variant",
+        );
+    }
+  }
+
+  static GhostColor lift(RustBuffer buffer) {
+    return FfiConverterGhostColor.read(buffer.asUint8List()).value;
+  }
+
+  static RustBuffer lower(GhostColor input) {
+    return toRustBuffer(createUint8ListFromInt(input.index + 1));
+  }
+
+  static int allocationSize(GhostColor _value) {
+    return 4;
+  }
+
+  static int write(GhostColor value, Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, value.index + 1);
+    return 4;
+  }
+}
+
+enum GhostShape { round, tall, wide, square, waves, points }
+
+class FfiConverterGhostShape {
+  static LiftRetVal<GhostShape> read(Uint8List buf) {
+    final index = buf.buffer.asByteData(buf.offsetInBytes).getInt32(0);
+    switch (index) {
+      case 1:
+        return LiftRetVal(GhostShape.round, 4);
+      case 2:
+        return LiftRetVal(GhostShape.tall, 4);
+      case 3:
+        return LiftRetVal(GhostShape.wide, 4);
+      case 4:
+        return LiftRetVal(GhostShape.square, 4);
+      case 5:
+        return LiftRetVal(GhostShape.waves, 4);
+      case 6:
+        return LiftRetVal(GhostShape.points, 4);
+      default:
+        throw UniffiInternalError(
+          UniffiInternalError.unexpectedEnumCase,
+          "Unable to determine enum variant",
+        );
+    }
+  }
+
+  static GhostShape lift(RustBuffer buffer) {
+    return FfiConverterGhostShape.read(buffer.asUint8List()).value;
+  }
+
+  static RustBuffer lower(GhostShape input) {
+    return toRustBuffer(createUint8ListFromInt(input.index + 1));
+  }
+
+  static int allocationSize(GhostShape _value) {
+    return 4;
+  }
+
+  static int write(GhostShape value, Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, value.index + 1);
+    return 4;
+  }
 }
 
 enum Grant { mail, calendar, files }
@@ -31379,6 +31827,98 @@ class FfiConverterOptionalBool {
   }
 }
 
+class FfiConverterOptionalBotView {
+  static BotView? lift(RustBuffer buf) {
+    return FfiConverterOptionalBotView.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<BotView?> read(Uint8List buf) {
+    if (ByteData.view(buf.buffer, buf.offsetInBytes).getInt8(0) == 0) {
+      return LiftRetVal(null, 1);
+    }
+    final result = FfiConverterBotView.read(
+      Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
+    );
+    return LiftRetVal<BotView?>(result.value, result.bytesRead + 1);
+  }
+
+  static int allocationSize([BotView? value]) {
+    if (value == null) {
+      return 1;
+    }
+    return FfiConverterBotView.allocationSize(value) + 1;
+  }
+
+  static RustBuffer lower(BotView? value) {
+    if (value == null) {
+      return toRustBuffer(Uint8List.fromList([0]));
+    }
+    final length = FfiConverterOptionalBotView.allocationSize(value);
+    final buf = Uint8List(length);
+    FfiConverterOptionalBotView.write(value, buf);
+    return toRustBuffer(buf);
+  }
+
+  static int write(BotView? value, Uint8List buf) {
+    if (value == null) {
+      buf[0] = 0;
+      return 1;
+    }
+    buf[0] = 1;
+    return FfiConverterBotView.write(
+          value,
+          Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
+        ) +
+        1;
+  }
+}
+
+class FfiConverterOptionalBotsView {
+  static BotsView? lift(RustBuffer buf) {
+    return FfiConverterOptionalBotsView.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<BotsView?> read(Uint8List buf) {
+    if (ByteData.view(buf.buffer, buf.offsetInBytes).getInt8(0) == 0) {
+      return LiftRetVal(null, 1);
+    }
+    final result = FfiConverterBotsView.read(
+      Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
+    );
+    return LiftRetVal<BotsView?>(result.value, result.bytesRead + 1);
+  }
+
+  static int allocationSize([BotsView? value]) {
+    if (value == null) {
+      return 1;
+    }
+    return FfiConverterBotsView.allocationSize(value) + 1;
+  }
+
+  static RustBuffer lower(BotsView? value) {
+    if (value == null) {
+      return toRustBuffer(Uint8List.fromList([0]));
+    }
+    final length = FfiConverterOptionalBotsView.allocationSize(value);
+    final buf = Uint8List(length);
+    FfiConverterOptionalBotsView.write(value, buf);
+    return toRustBuffer(buf);
+  }
+
+  static int write(BotsView? value, Uint8List buf) {
+    if (value == null) {
+      buf[0] = 0;
+      return 1;
+    }
+    buf[0] = 1;
+    return FfiConverterBotsView.write(
+          value,
+          Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
+        ) +
+        1;
+  }
+}
+
 class FfiConverterOptionalBranches {
   static Branches? lift(RustBuffer buf) {
     return FfiConverterOptionalBranches.read(buf.asUint8List()).value;
@@ -32522,6 +33062,98 @@ class FfiConverterOptionalFolderView {
     }
     buf[0] = 1;
     return FfiConverterFolderView.write(
+          value,
+          Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
+        ) +
+        1;
+  }
+}
+
+class FfiConverterOptionalGhostColor {
+  static GhostColor? lift(RustBuffer buf) {
+    return FfiConverterOptionalGhostColor.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<GhostColor?> read(Uint8List buf) {
+    if (ByteData.view(buf.buffer, buf.offsetInBytes).getInt8(0) == 0) {
+      return LiftRetVal(null, 1);
+    }
+    final result = FfiConverterGhostColor.read(
+      Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
+    );
+    return LiftRetVal<GhostColor?>(result.value, result.bytesRead + 1);
+  }
+
+  static int allocationSize([GhostColor? value]) {
+    if (value == null) {
+      return 1;
+    }
+    return FfiConverterGhostColor.allocationSize(value) + 1;
+  }
+
+  static RustBuffer lower(GhostColor? value) {
+    if (value == null) {
+      return toRustBuffer(Uint8List.fromList([0]));
+    }
+    final length = FfiConverterOptionalGhostColor.allocationSize(value);
+    final buf = Uint8List(length);
+    FfiConverterOptionalGhostColor.write(value, buf);
+    return toRustBuffer(buf);
+  }
+
+  static int write(GhostColor? value, Uint8List buf) {
+    if (value == null) {
+      buf[0] = 0;
+      return 1;
+    }
+    buf[0] = 1;
+    return FfiConverterGhostColor.write(
+          value,
+          Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
+        ) +
+        1;
+  }
+}
+
+class FfiConverterOptionalGhostShape {
+  static GhostShape? lift(RustBuffer buf) {
+    return FfiConverterOptionalGhostShape.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<GhostShape?> read(Uint8List buf) {
+    if (ByteData.view(buf.buffer, buf.offsetInBytes).getInt8(0) == 0) {
+      return LiftRetVal(null, 1);
+    }
+    final result = FfiConverterGhostShape.read(
+      Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
+    );
+    return LiftRetVal<GhostShape?>(result.value, result.bytesRead + 1);
+  }
+
+  static int allocationSize([GhostShape? value]) {
+    if (value == null) {
+      return 1;
+    }
+    return FfiConverterGhostShape.allocationSize(value) + 1;
+  }
+
+  static RustBuffer lower(GhostShape? value) {
+    if (value == null) {
+      return toRustBuffer(Uint8List.fromList([0]));
+    }
+    final length = FfiConverterOptionalGhostShape.allocationSize(value);
+    final buf = Uint8List(length);
+    FfiConverterOptionalGhostShape.write(value, buf);
+    return toRustBuffer(buf);
+  }
+
+  static int write(GhostShape? value, Uint8List buf) {
+    if (value == null) {
+      buf[0] = 0;
+      return 1;
+    }
+    buf[0] = 1;
+    return FfiConverterGhostShape.write(
           value,
           Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
         ) +
@@ -34812,6 +35444,96 @@ class FfiConverterSequenceFileEntryView {
   }
 
   static RustBuffer lower(List<FileEntryView> value) {
+    final buf = Uint8List(allocationSize(value));
+    write(value, buf);
+    return toRustBuffer(buf);
+  }
+}
+
+class FfiConverterSequenceGhostColor {
+  static List<GhostColor> lift(RustBuffer buf) {
+    return FfiConverterSequenceGhostColor.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<List<GhostColor>> read(Uint8List buf) {
+    List<GhostColor> res = [];
+    final length = buf.buffer.asByteData(buf.offsetInBytes).getInt32(0);
+    int offset = buf.offsetInBytes + 4;
+    for (var i = 0; i < length; i++) {
+      final ret = FfiConverterGhostColor.read(
+        Uint8List.view(buf.buffer, offset),
+      );
+      offset += ret.bytesRead;
+      res.add(ret.value);
+    }
+    return LiftRetVal(res, offset - buf.offsetInBytes);
+  }
+
+  static int write(List<GhostColor> value, Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, value.length);
+    int offset = buf.offsetInBytes + 4;
+    for (var i = 0; i < value.length; i++) {
+      offset += FfiConverterGhostColor.write(
+        value[i],
+        Uint8List.view(buf.buffer, offset),
+      );
+    }
+    return offset - buf.offsetInBytes;
+  }
+
+  static int allocationSize(List<GhostColor> value) {
+    return value
+            .map((l) => FfiConverterGhostColor.allocationSize(l))
+            .fold(0, (a, b) => a + b) +
+        4;
+  }
+
+  static RustBuffer lower(List<GhostColor> value) {
+    final buf = Uint8List(allocationSize(value));
+    write(value, buf);
+    return toRustBuffer(buf);
+  }
+}
+
+class FfiConverterSequenceGhostShape {
+  static List<GhostShape> lift(RustBuffer buf) {
+    return FfiConverterSequenceGhostShape.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<List<GhostShape>> read(Uint8List buf) {
+    List<GhostShape> res = [];
+    final length = buf.buffer.asByteData(buf.offsetInBytes).getInt32(0);
+    int offset = buf.offsetInBytes + 4;
+    for (var i = 0; i < length; i++) {
+      final ret = FfiConverterGhostShape.read(
+        Uint8List.view(buf.buffer, offset),
+      );
+      offset += ret.bytesRead;
+      res.add(ret.value);
+    }
+    return LiftRetVal(res, offset - buf.offsetInBytes);
+  }
+
+  static int write(List<GhostShape> value, Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, value.length);
+    int offset = buf.offsetInBytes + 4;
+    for (var i = 0; i < value.length; i++) {
+      offset += FfiConverterGhostShape.write(
+        value[i],
+        Uint8List.view(buf.buffer, offset),
+      );
+    }
+    return offset - buf.offsetInBytes;
+  }
+
+  static int allocationSize(List<GhostShape> value) {
+    return value
+            .map((l) => FfiConverterGhostShape.allocationSize(l))
+            .fold(0, (a, b) => a + b) +
+        4;
+  }
+
+  static RustBuffer lower(List<GhostShape> value) {
     final buf = Uint8List(allocationSize(value));
     write(value, buf);
     return toRustBuffer(buf);

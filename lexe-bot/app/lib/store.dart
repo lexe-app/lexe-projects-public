@@ -15,6 +15,8 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         AttachmentView,
         Block,
         BlocksUpdate,
+        BotsUpdate,
+        BotsView,
         ChatSummary,
         ChatUpdate,
         ChatView,
@@ -232,6 +234,9 @@ class ClientStore {
   /// None until the account is unlocked.
   final ValueNotifier<SettingsView?> settings = ValueNotifier(null);
   final ValueNotifier<List<RoutineView>> routines = ValueNotifier(const []);
+
+  /// None until the account is unlocked.
+  final ValueNotifier<BotsView?> bots = ValueNotifier(null);
   final ValueNotifier<SearchView> search = ValueNotifier(const OffSearchView());
 
   /// The model picked for the next new chat, until its first message is
@@ -559,6 +564,7 @@ class ClientStore {
       this.models,
       this.settings,
       this.routines,
+      this.bots,
       this.search,
       this.newChatModel,
       this.jump,
@@ -647,6 +653,8 @@ class ClientStore {
         this.settings.value = settings;
       case RoutinesUpdate(:final routines):
         this.routines.value = routines;
+      case BotsUpdate(:final bots):
+        this.bots.value = bots;
       case SearchUpdate(:final search):
         this.search.value = search;
       case PasswordChangedUpdate():

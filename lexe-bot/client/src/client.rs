@@ -59,13 +59,13 @@ use crate::{
     update::Update,
     view::{
         AccountDeletion, AccountView, AppleOutcome, ApprovalMode,
-        AttachmentView, Block, ChatExportView, ChatSummary, ChatView, CodeTask,
-        ConnectBy, ConnectState, CreditHistoryView, CreditsChange, CreditsView,
-        EmailChange, ErrorKind, ErrorView, ExportDetail, HomeView, LinkView,
-        ModelView, NwcWallet, PayWith, PaymentState, PictureView, PortalView,
-        RecoveryChange, RenewalView, RoutineView, ScheduleView, SearchView,
-        SendMode, SessionStep, SessionTask, SessionView, SettingsView,
-        SignupPolicy,
+        AttachmentView, Block, BotsView, ChatExportView, ChatSummary, ChatView,
+        CodeTask, ConnectBy, ConnectState, CreditHistoryView, CreditsChange,
+        CreditsView, EmailChange, ErrorKind, ErrorView, ExportDetail, HomeView,
+        LinkView, ModelView, NwcWallet, PayWith, PaymentState, PictureView,
+        PortalView, RecoveryChange, RenewalView, RoutineView, ScheduleView,
+        SearchView, SendMode, SessionStep, SessionTask, SessionView,
+        SettingsView, SignupPolicy,
     },
 };
 
@@ -448,6 +448,7 @@ struct Views {
     models: Vec<ModelView>,
     settings: Option<SettingsView>,
     routines: Vec<RoutineView>,
+    bots: Option<BotsView>,
     search: SearchView,
 }
 
@@ -1546,6 +1547,7 @@ impl State {
             models: state.models.clone(),
             settings: Some(state.settings_view()),
             routines: state.routine_views(now),
+            bots: Some(state.bots_view()),
         }
     }
 }
@@ -2495,6 +2497,11 @@ impl Views {
                 routines: next.routines.clone(),
             });
         }
+        if self.bots != next.bots {
+            updates.push(Update::Bots {
+                bots: next.bots.clone(),
+            });
+        }
         if self.search != next.search {
             updates.push(Update::Search {
                 search: next.search.clone(),
@@ -2536,6 +2543,9 @@ impl Views {
         });
         updates.push(Update::Routines {
             routines: self.routines.clone(),
+        });
+        updates.push(Update::Bots {
+            bots: self.bots.clone(),
         });
         updates.push(Update::Search {
             search: self.search.clone(),
@@ -3149,6 +3159,7 @@ mod test {
                 Update::Models { models } => self.models = models,
                 Update::Settings { settings } => self.settings = settings,
                 Update::Routines { routines } => self.routines = routines,
+                Update::Bots { bots } => self.bots = bots,
                 Update::Search { search } => self.search = search,
                 Update::Composer { .. }
                 | Update::Unsent { .. }

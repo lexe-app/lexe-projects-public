@@ -424,6 +424,54 @@ detail: string, } | { "kind": "turn_end", outcome: TurnOutcome,
 branches: Branches | null, };
 
 /**
+ * A chat that is a bot, which the person keeps and comes back to by name,
+ * drawn as its ghost. A bot's name is its chat's title.
+ */
+export type BotView = { 
+/**
+ * `None` for a color this version doesn't know, which a UI draws grey.
+ */
+color: GhostColor | null, 
+/**
+ * `None` for a shape this version doesn't know, which a UI draws as
+ * lexe.bot's own outline.
+ */
+shape: GhostShape | null, 
+/**
+ * When the chat became a bot, in unix milliseconds.
+ */
+since: number, 
+/**
+ * When the person pinned the bot, in unix milliseconds; `None` while
+ * it isn't pinned. Pinned bots show first.
+ */
+pin: number | null, 
+/**
+ * Changed by this or another device, and not yet by its home: the
+ * view shows the change asked for.
+ */
+pending: boolean, };
+
+/**
+ * What a UI offers for bots' ghosts.
+ */
+export type BotsView = { 
+/**
+ * The colors a picker offers, in order. A bot may have a color that is
+ * no longer offered.
+ */
+offered_colors: Array<GhostColor>, 
+/**
+ * The shapes a picker offers, in order. A bot may have a shape that is
+ * no longer offered.
+ */
+offered_shapes: Array<GhostShape>, 
+/**
+ * The ghost a picker suggests for a new bot ([`Ghost::suggest`]).
+ */
+free_ghost: GhostView, };
+
+/**
  * Which version shows, of a message (its edits) or of a turn (the replies
  * to its message, as Regenerate and "Try again" make). A message's block
  * shows its own versions; a turn's show on one block of the turn: its last
@@ -521,7 +569,11 @@ held: boolean,
  * they never saw, since the account's first read: a turn that ended
  * before then never counts.
  */
-unread: boolean, };
+unread: boolean, 
+/**
+ * The chat is a bot; `None` for a chat.
+ */
+bot: BotView | null, };
 
 /**
  * The open chat. Its blocks come in `blocks` updates.
@@ -562,7 +614,11 @@ held: boolean,
  * The chat runs on a cloud home and its agent has called the browser,
  * so the live view has its tab to show.
  */
-browser: boolean, };
+browser: boolean, 
+/**
+ * The chat is a bot; `None` for a chat.
+ */
+bot: BotView | null, };
 
 /**
  * What a mailed code is for, while the session is `awaiting_code`.
@@ -1178,7 +1234,7 @@ error: string, };
  * What a fake client starts as, by its name, such as `sync_offline`, so
  * that a UI can show screens that the fake's flows don't reach.
  */
-export type FakeScenario = "signed_out" | "signed_in" | "invite_required" | "sign_up_unfinished" | "code_sign_up" | "code_sign_in" | "code_wrong" | "code_spent" | "email_taken" | "sync_offline" | "sync_refused" | "cloud_start_failed" | "cloud_no_host" | "delete_fails" | "delete_payment_pending" | "deleted_elsewhere" | "reset_elsewhere" | "email_none" | "email_adding" | "email_changing" | "email_refused" | "email_undeliverable" | "no_credit" | "credits_fail" | "deposit_kept" | "deposit_earlier" | "deposit_failed" | "sandbox_in_force" | "sandbox_off" | "sandbox_off_waiting" | "update_ready" | "update_refused" | "plan_none" | "plan_used_up" | "plan_lapsed" | "plan_cancelled" | "plan_comped" | "resume_refused" | "checkout_paid" | "checkout_fails" | "checkout_expires" | "routine_waits" | "routine_missed" | "routine_replied" | "computer_deleted" | "computer_deleted_active" | "computer_new" | "wallet_connected" | "wallet_retrying" | "wallet_revoked" | "wallet_expired" | "connect_rejected" | "connect_expires" | "wallet_waits" | "wallet_charge_slow" | "wallet_charge_fails" | "invoice_paid" | "invoice_expires" | "connections_none" | "mail_connected" | "send_auto" | "files_connected" | "connection_broken" | "connection_flow_open" | "connections_unavailable" | "offer_waiting" | "event_change_waiting" | "connection_fails" | "connection_expires" | "home_halted" | "home_unreachable" | "disk_third_used" | "disk_almost_full" | "files_asleep" | "files_change" | "model_quiet" | "secrets_kept" | "secrets_full" | "browser_hand_over" | "browser_elsewhere" | "desktop_shown" | "methods_no_plan" | "methods" | "plan_extra_in_use" | "plan_renewal_off" | "plan_due" | "plan_due_card" | "plan_paused" | "plan_retry_fails" | "plan_ended" | "plan_apple" | "plan_apple_ends" | "plan_apple_then_card" | "plan_apple_retrying";
+export type FakeScenario = "signed_out" | "signed_in" | "invite_required" | "sign_up_unfinished" | "code_sign_up" | "code_sign_in" | "code_wrong" | "code_spent" | "email_taken" | "sync_offline" | "sync_refused" | "cloud_start_failed" | "cloud_no_host" | "delete_fails" | "delete_payment_pending" | "deleted_elsewhere" | "reset_elsewhere" | "email_none" | "email_adding" | "email_changing" | "email_refused" | "email_undeliverable" | "no_credit" | "credits_fail" | "deposit_kept" | "deposit_earlier" | "deposit_failed" | "sandbox_in_force" | "sandbox_off" | "sandbox_off_waiting" | "update_ready" | "update_refused" | "plan_none" | "plan_used_up" | "plan_lapsed" | "plan_cancelled" | "plan_comped" | "resume_refused" | "checkout_paid" | "checkout_fails" | "checkout_expires" | "routine_waits" | "routine_missed" | "routine_replied" | "bots" | "computer_deleted" | "computer_deleted_active" | "computer_new" | "wallet_connected" | "wallet_retrying" | "wallet_revoked" | "wallet_expired" | "connect_rejected" | "connect_expires" | "wallet_waits" | "wallet_charge_slow" | "wallet_charge_fails" | "invoice_paid" | "invoice_expires" | "connections_none" | "mail_connected" | "send_auto" | "files_connected" | "connection_broken" | "connection_flow_open" | "connections_unavailable" | "offer_waiting" | "event_change_waiting" | "connection_fails" | "connection_expires" | "home_halted" | "home_unreachable" | "disk_third_used" | "disk_almost_full" | "files_asleep" | "files_change" | "model_quiet" | "secrets_kept" | "secrets_full" | "browser_hand_over" | "browser_elsewhere" | "desktop_shown" | "methods_no_plan" | "methods" | "plan_extra_in_use" | "plan_renewal_off" | "plan_due" | "plan_due_card" | "plan_paused" | "plan_retry_fails" | "plan_ended" | "plan_apple" | "plan_apple_ends" | "plan_apple_then_card" | "plan_apple_retrying";
 
 /**
  * How a wallet or its user ends what waits on it: a flow that connects it,
@@ -1318,6 +1374,22 @@ copy: CopyView | null,
  * one. Elsewhere, a removal is for good.
  */
 trashes: boolean, };
+
+/**
+ * The color a bot's ghost is drawn in. A UI draws each, offered or not.
+ */
+export type GhostColor = "lime" | "aqua" | "sky" | "blue" | "ink" | "orchid" | "plum" | "pink";
+
+/**
+ * The outline a bot's ghost is drawn with. A UI draws each, offered or
+ * not.
+ */
+export type GhostShape = "round" | "tall" | "wide" | "square" | "waves" | "points";
+
+/**
+ * A bot's ghost, of a color and a shape that this version knows.
+ */
+export type GhostView = { color: GhostColor, shape: GhostShape, };
 
 /**
  * What a connection gives the agent.
@@ -2675,7 +2747,7 @@ keys: Array<string> | null,
 /**
  * The blocks that are new or changed, whole.
  */
-blocks: Array<Block>, } | { "kind": "homes", homes: Array<HomeView>, } | { "kind": "credits", credits: CreditsView | null, } | { "kind": "credit_history", history: CreditHistoryView | null, } | { "kind": "models", models: Array<ModelView>, } | { "kind": "settings", settings: SettingsView | null, } | { "kind": "routines", routines: Array<RoutineView>, } | { "kind": "search", search: SearchView, } | { "kind": "composer", 
+blocks: Array<Block>, } | { "kind": "homes", homes: Array<HomeView>, } | { "kind": "credits", credits: CreditsView | null, } | { "kind": "credit_history", history: CreditHistoryView | null, } | { "kind": "models", models: Array<ModelView>, } | { "kind": "settings", settings: SettingsView | null, } | { "kind": "routines", routines: Array<RoutineView>, } | { "kind": "bots", bots: BotsView | null, } | { "kind": "search", search: SearchView, } | { "kind": "composer", 
 /**
  * The chat whose composer it is.
  */

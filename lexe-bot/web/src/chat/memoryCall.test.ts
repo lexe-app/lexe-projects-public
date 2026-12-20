@@ -22,6 +22,7 @@ const notes: ChatView = {
   pending: false,
   held: true,
   browser: false,
+  bot: null,
 };
 
 const words = (e: Element | null) =>

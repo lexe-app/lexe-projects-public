@@ -90,6 +90,7 @@ export const FAKE_SCENARIOS: Record<FakeScenario, string> = {
   routine_waits: "Signed in, with a routine's run waiting for your approval",
   routine_missed: "Signed in, with routines that missed their one time",
   routine_replied: "Signed in, with a routine's reply you haven't seen",
+  bots: "Signed in, with two bots, a routine in no bot and a reminder",
   computer_deleted: "Signed in, with the plan broken and no cloud computer",
   computer_deleted_active: "Signed in, with no cloud computer, made when used",
   computer_new: "Signed in, with the cloud home on a new computer",

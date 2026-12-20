@@ -262,6 +262,7 @@ const chat: ChatView = {
   pending: false,
   held: true,
   browser: false,
+  bot: null,
 };
 const replies = Array.from(
   { length: 20 },

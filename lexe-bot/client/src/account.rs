@@ -20,6 +20,7 @@ use lexe_bot_core::{
         SaveCardRequest, TopUpRequest, WalletStatus,
     },
     attach::{AttachFlow, DeviceAttach, MachineHello},
+    ghost::{self, Ghost},
     ids::{
         BlobHash, ChatId, ConnectionId, HomeId, ModelId, NodeId, RoutineId,
         WriterId,
@@ -67,14 +68,15 @@ use crate::{
     verification::Verification,
     view::{
         AboutView, AllowanceView, AppleOfferView, ApplePackView, AppleRenewal,
-        ApprovalMode, AttachState, AttachmentView, CanView, CardView,
-        ChangeAuthor, ChangeView, ChatSummary, ChatView, ComebackView,
-        ComputerView, ConnectBy, ConnectState, ConnectView, CreditEntryView,
-        CreditHistoryView, CreditKind, CreditsChange, CreditsView,
-        DeletionState, DeletionView, DepositView, DiskView, DrawnFrom, DueView,
-        EarlierDepositView, ErrorKind, ErrorView, HaltView, HomeKind,
-        HomeState, HomeUpdate, HomeView, MemoryView, MethodsView, MissedView,
-        ModelView, NextComputer, NotKeptReason, OfferView, PayMethod, PayWith,
+        ApprovalMode, AttachState, AttachmentView, BotView, BotsView, CanView,
+        CardView, ChangeAuthor, ChangeView, ChatSummary, ChatView,
+        ComebackView, ComputerView, ConnectBy, ConnectState, ConnectView,
+        CreditEntryView, CreditHistoryView, CreditKind, CreditsChange,
+        CreditsView, DeletionState, DeletionView, DepositView, DiskView,
+        DrawnFrom, DueView, EarlierDepositView, ErrorKind, ErrorView,
+        GhostColor, GhostShape, GhostView, HaltView, HomeKind, HomeState,
+        HomeUpdate, HomeView, MemoryView, MethodsView, MissedView, ModelView,
+        NextComputer, NotKeptReason, OfferView, PayMethod, PayWith,
         PaymentPurpose, PaymentState, PaymentView, PeriodView, PlanFailureView,
         PlanStanding, PlanView, PortalView, RoutineRef, RoutineView, RunView,
         SandboxView, ScheduleView, SearchView, SendMode, SendView,
@@ -2455,8 +2457,10 @@ impl AccountState {
 
     // --- Views --- //
 
-    /// Every chat [`listed`](Self::listed), newest first: those created, and
-    /// those requested.
+    /// Every chat [`listed`](Self::listed): those created, and those
+    /// requested. Pinned bots come first, in the person's order
+    /// ([`Self::bot_order`]), and those it doesn't name after, the earliest
+    /// pinned first. The rest follow, newest first.
     pub fn chat_summaries(&self) -> Vec<ChatSummary> {
         let shown = |chat: &ChatId| self.listed(chat) && !self.deleting(chat);
         let mut chats = self
@@ -2472,6 +2476,7 @@ impl AccountState {
                 pending: false,
                 held: true,
                 unread: self.unread(&chat.id),
+                bot: self.bot_view(&chat.id),
             })
             .collect::<Vec<_>>();
         let requested = self.unanswered().filter_map(|asked| {
@@ -2501,12 +2506,27 @@ impl AccountState {
                 pending: self.pending(chat),
                 held: false,
                 unread: false,
+                bot: None,
             })
         });
         chats.extend(requested);
+        let places = self
+            .bot_order()
+            .iter()
+            .enumerate()
+            .map(|(place, bot)| (bot.to_string(), place))
+            .collect::<HashMap<_, _>>();
+        let rank = |chat: &ChatSummary| {
+            let Some(pin) = chat.bot.as_ref().and_then(|bot| bot.pin) else {
+                return (1, 0, 0);
+            };
+            let place = places.get(&chat.id).copied().unwrap_or(usize::MAX);
+            (0, place, pin)
+        };
         chats.sort_by(|a, b| {
-            b.updated_at
-                .cmp(&a.updated_at)
+            rank(a)
+                .cmp(&rank(b))
+                .then_with(|| b.updated_at.cmp(&a.updated_at))
                 .then_with(|| a.id.cmp(&b.id))
         });
         chats
@@ -2536,6 +2556,7 @@ impl AccountState {
                 pending: false,
                 held: true,
                 browser: self.is_cloud(&chat.home) && self.called_browser(chat),
+                bot: self.bot_view(&id),
             });
         }
         let (title, model) =
@@ -2565,6 +2586,7 @@ impl AccountState {
             pending: self.pending(&id),
             held: false,
             browser: false,
+            bot: None,
         })
     }
 
@@ -2629,6 +2651,17 @@ impl AccountState {
             _ => None,
         });
         written.or(self.model.settings())
+    }
+
+    /// The pinned bots in the person's order, with this device's change that
+    /// the log doesn't have yet.
+    fn bot_order(&self) -> &[ChatId] {
+        let mut mine = self.outbox.iter().rev().map(|mine| &mine.record.body);
+        let written = mine.find_map(|body| match body {
+            Body::BotOrder { bots } => Some(bots.as_slice()),
+            _ => None,
+        });
+        written.unwrap_or(self.model.bot_order())
     }
 
     /// The `settings` record that sets `model`, `model_fixed`, `mode`,
@@ -3521,6 +3554,24 @@ impl AccountState {
         credits
             .map(|credits| self.read_credit(credits))
             .unwrap_or_default()
+    }
+
+    /// `chat`'s bot, as a view shows it.
+    fn bot_view(&self, chat: &ChatId) -> Option<BotView> {
+        let bot = self.model.bot(chat)?;
+        Some(BotView::of(&bot.ghost, bot.since, bot.pin))
+    }
+
+    /// What a UI offers for bots' ghosts.
+    pub fn bots_view(&self) -> BotsView {
+        let free = Ghost::suggest(self.model.bots().map(|bot| &bot.ghost));
+        let colors = ghost::GhostColor::OFFERED.iter().copied();
+        let shapes = ghost::GhostShape::OFFERED.iter().copied();
+        BotsView {
+            offered_colors: colors.filter_map(GhostColor::of).collect(),
+            offered_shapes: shapes.filter_map(GhostShape::of).collect(),
+            free_ghost: GhostView::of(&free).expect("Suggests offered ghosts"),
+        }
     }
 
     /// Every routine not deleted, as last asked for or written, at `now` in
@@ -4745,7 +4796,7 @@ mod test {
 
     use super::*;
     use crate::{
-        blocks::test::{Log, chat, home, other_device, started},
+        blocks::test::{Log, chat, home, keys, other_device, started},
         view::{
             ConnectableProvider, ConnectableView, ConnectionProvider, Grant,
         },
@@ -5077,6 +5128,193 @@ mod test {
         assert_eq!(shown(&log), both("glm-5.3", "glm-5.3"));
         name(&mut log, "kimi-k3");
         assert_eq!(shown(&log), both("kimi-k3", "glm-5.3"));
+    }
+
+    /// A chat that its home makes a bot shows so in its summary and its
+    /// header, with its ghost and since when, until it is a chat again.
+    #[test]
+    fn a_bot_shows_in_its_summary() {
+        let mut log = started();
+        let shown = |log: &Log| {
+            let header = log.state.chat_view().expect("Open").bot;
+            assert_eq!(log.state.chat_summaries()[0].bot, header);
+            header
+        };
+        assert_eq!(shown(&log), None);
+
+        let tall = GhostView {
+            color: GhostColor::Plum,
+            shape: GhostShape::Tall,
+        };
+        write_bot(&mut log, Some(tall.into()));
+        let since = log.state.model.bot(&chat()).expect("A bot").since;
+        let view = BotView {
+            color: Some(tall.color),
+            shape: Some(tall.shape),
+            since,
+            pin: None,
+            pending: false,
+        };
+        assert_eq!(shown(&log), Some(view));
+
+        write_bot(&mut log, None);
+        assert_eq!(shown(&log), None);
+    }
+
+    /// No `bot` record moves its chat in the list: a ghost that changes
+    /// leaves an older bot below a newer chat.
+    #[test]
+    fn a_ghost_change_keeps_the_order() {
+        let mut log = started();
+        let newer = ChatId::from_array([0xc2; 16]);
+        let titled = Body::Chat {
+            chat: newer,
+            home: home(),
+            title: "Later".to_owned(),
+            model: None,
+            re: None,
+        };
+        log.write(home().into(), titled);
+        let order = |log: &Log| {
+            let chats = log.state.chat_summaries().into_iter();
+            chats.map(|chat| chat.id).collect::<Vec<_>>()
+        };
+        let before = order(&log);
+        assert_eq!(before, [newer.to_string(), chat().to_string()]);
+
+        for color in [GhostColor::Lime, GhostColor::Pink] {
+            let shape = GhostShape::Round;
+            write_bot(&mut log, Some(GhostView { color, shape }.into()));
+            assert_eq!(order(&log), before);
+        }
+    }
+
+    /// Pinned bots show first, the earliest pinned first, then the rest
+    /// by last activity.
+    #[test]
+    fn pinned_bots_show_first() {
+        let mut log = started();
+        let older = ChatId::from_array([0xc2; 16]);
+        let newer = ChatId::from_array([0xc3; 16]);
+        for (chat, title) in [(older, "Plants"), (newer, "Trips")] {
+            let titled = Body::Chat {
+                chat,
+                home: home(),
+                title: title.to_owned(),
+                model: None,
+                re: None,
+            };
+            log.write(home().into(), titled);
+        }
+        let lime = GhostView {
+            color: GhostColor::Lime,
+            shape: GhostShape::Round,
+        };
+        let pin = |log: &mut Log, chat, pin| {
+            let ghost = Some(lime.into());
+            log.write(home().into(), Body::Bot { chat, ghost, pin });
+            let chats = log.state.chat_summaries().into_iter();
+            chats.map(|chat| chat.id).collect::<Vec<_>>()
+        };
+        let ids = |chats: [ChatId; 3]| chats.map(|chat| chat.to_string());
+        assert_eq!(pin(&mut log, older, true), ids([older, newer, chat()]));
+        assert_eq!(pin(&mut log, chat(), true), ids([older, chat(), newer]));
+        assert_eq!(pin(&mut log, older, false), ids([chat(), newer, older]));
+    }
+
+    /// Pinned bots show in the order of the latest `bot_order` record,
+    /// whichever device wrote it, and this device's unsent one shows at once,
+    /// which an older record from another device arriving first doesn't
+    /// undo. A bot pinned after the order, or unpinned and pinned again,
+    /// comes after the bots it names.
+    #[test]
+    fn pinned_bots_show_in_the_persons_order() {
+        let mut log = started();
+        let [a, b, c] =
+            [0xc2, 0xc3, 0xc4].map(|byte| ChatId::from_array([byte; 16]));
+        for chat in [a, b, c] {
+            let titled = Body::Chat {
+                chat,
+                home: home(),
+                title: "Plants".to_owned(),
+                model: None,
+                re: None,
+            };
+            log.write(home().into(), titled);
+        }
+        let lime = GhostView {
+            color: GhostColor::Lime,
+            shape: GhostShape::Round,
+        };
+        let pin = |log: &mut Log, chat, pin| {
+            let ghost = Some(lime.into());
+            log.write(home().into(), Body::Bot { chat, ghost, pin });
+        };
+        let order = |bots: &[ChatId]| Body::BotOrder {
+            bots: bots.to_vec(),
+        };
+        let shown = |log: &Log| {
+            let chats = log.state.chat_summaries().into_iter();
+            chats.map(|chat| chat.id).collect::<Vec<_>>()
+        };
+        let ids = |chats: [ChatId; 4]| chats.map(|chat| chat.to_string());
+
+        pin(&mut log, a, true);
+        pin(&mut log, b, true);
+        assert_eq!(shown(&log), ids([a, b, c, chat()]));
+        log.write(other_device(), order(&[b, a]));
+        assert_eq!(shown(&log), ids([b, a, c, chat()]));
+
+        pin(&mut log, chat(), true);
+        assert_eq!(shown(&log), ids([b, a, chat(), c]));
+        pin(&mut log, b, false);
+        pin(&mut log, b, true);
+        assert_eq!(shown(&log), ids([a, chat(), b, c]));
+
+        let mine = order(&[chat(), b, a]);
+        log.state.write(0, mine, &keys()).unwrap();
+        assert_eq!(shown(&log), ids([chat(), b, a, c]));
+        log.write(other_device(), order(&[a, b, chat()]));
+        assert_eq!(shown(&log), ids([chat(), b, a, c]));
+    }
+
+    /// A ghost of a color or a shape this version doesn't know shows the
+    /// rest, for a UI to draw the fallback.
+    #[test]
+    fn an_unknown_ghost_is_none() {
+        let mut log = started();
+        let ghost = serde_json::json!({ "color": "gold", "shape": "waves" });
+        write_bot(&mut log, Some(serde_json::from_value(ghost).unwrap()));
+        let bot = log.state.chat_view().expect("Open").bot.expect("A bot");
+        assert_eq!((bot.color, bot.shape), (None, Some(GhostShape::Waves)));
+    }
+
+    /// A picker offers core's colors and shapes in core's order, and
+    /// suggests the first ghost whose color and shape no bot has.
+    #[test]
+    fn free_ghost_follows_offered_order() {
+        let mut log = started();
+        let view = log.state.bots_view();
+        let colors = ghost::GhostColor::OFFERED.len();
+        let shapes = ghost::GhostShape::OFFERED.len();
+        assert_eq!(view.offered_colors.len(), colors);
+        assert_eq!(view.offered_shapes.len(), shapes);
+        let pair = |color, shape| GhostView { color, shape };
+        let first = pair(view.offered_colors[0], view.offered_shapes[0]);
+        assert_eq!(first, pair(GhostColor::Lime, GhostShape::Round));
+        assert_eq!(view.free_ghost, first);
+
+        write_bot(&mut log, Some(first.into()));
+        let free = log.state.bots_view().free_ghost;
+        assert_eq!(free, pair(GhostColor::Aqua, GhostShape::Tall));
+    }
+
+    /// The home makes the open chat a bot drawn as `ghost`, or with `None`
+    /// a chat again.
+    fn write_bot(log: &mut Log, ghost: Option<Ghost>) {
+        let chat = chat();
+        let pin = false;
+        log.write(home().into(), Body::Bot { chat, ghost, pin });
     }
 
     /// The credit's view and a refusal for want of credit say why the

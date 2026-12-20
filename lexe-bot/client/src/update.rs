@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::view::{
-    AttachmentView, Block, ChatSummary, ChatView, CreditHistoryView,
+    AttachmentView, Block, BotsView, ChatSummary, ChatView, CreditHistoryView,
     CreditsView, ErrorView, HomeView, ModelView, RoutineView, SearchView,
     SessionView, SettingsView,
 };
@@ -69,6 +69,11 @@ pub enum Update {
     /// Every routine not deleted.
     Routines {
         routines: Vec<RoutineView>,
+    },
+    /// What a UI offers for bots' ghosts; none until the account is
+    /// unlocked.
+    Bots {
+        bots: Option<BotsView>,
     },
     /// The search of the chats: `off` until a `search` asks for one.
     Search {

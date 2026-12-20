@@ -47,6 +47,7 @@ const shop: ChatView = {
   pending: false,
   held: true,
   browser: false,
+  bot: null,
 };
 
 const ready = { kind: "ready", account: {} } as unknown as SessionView;

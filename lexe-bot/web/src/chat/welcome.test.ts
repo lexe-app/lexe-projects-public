@@ -111,6 +111,7 @@ describe("a chat's page, until the credit is read", () => {
       pending: false,
       held: true,
       browser: false,
+      bot: null,
     };
     views.chat = chat;
     views.homes = [cloud];
@@ -197,6 +198,7 @@ describe("a plan Lexe gave", () => {
     pending: false,
     held: true,
     unread: false,
+    bot: null,
   };
 
   it("says it is free by the greeting until the account has a chat", () => {
@@ -279,6 +281,7 @@ describe("a model picked in the composer", () => {
     pending: false,
     held: true,
     browser: false,
+    bot: null,
   };
   /** The intents sent, of `kind`. */
   let sent: (kind: Intent["kind"]) => Intent[];

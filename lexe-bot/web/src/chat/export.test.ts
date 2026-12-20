@@ -51,11 +51,22 @@ const taken: ChatView = {
   pending: false,
   held: false,
   browser: false,
+  bot: null,
 };
 
 const summary = (chat: ChatView): ChatSummary => {
-  const { id, home, title, run, pending, held } = chat;
-  return { id, home, title, updated_at: 0, run, pending, held, unread: false };
+  const { id, home, title, run, pending, held, bot } = chat;
+  return {
+    id,
+    home,
+    title,
+    updated_at: 0,
+    run,
+    pending,
+    held,
+    unread: false,
+    bot,
+  };
 };
 
 const words = (e: Element | null | undefined) =>

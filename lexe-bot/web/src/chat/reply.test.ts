@@ -128,6 +128,7 @@ describe("the model under a reply", () => {
       pending: false,
       held: false,
       browser: false,
+      bot: null,
     };
     views.chat = chat;
     expect(show("glm-5.3").target.querySelector(".model")).toBeNull();

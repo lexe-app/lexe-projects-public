@@ -48,6 +48,7 @@ function chat(home: string, run: RunView): ChatSummary {
     pending: false,
     held: true,
     unread: false,
+    bot: null,
   };
 }
 

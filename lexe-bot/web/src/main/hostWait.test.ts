@@ -61,6 +61,7 @@ const queued: ChatView = {
   pending: false,
   held: true,
   browser: false,
+  bot: null,
 };
 
 /** The client's homes: `h` in `state`, and any `others`. */

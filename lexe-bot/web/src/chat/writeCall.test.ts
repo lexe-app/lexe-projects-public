@@ -19,6 +19,7 @@ const notes: ChatView = {
   pending: false,
   held: true,
   browser: false,
+  bot: null,
 };
 
 afterEach(() => {

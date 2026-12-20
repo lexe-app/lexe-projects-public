@@ -46,6 +46,7 @@ const chat: ChatView = {
   pending: false,
   held: true,
   browser: false,
+  bot: null,
 };
 
 const message: Block = {

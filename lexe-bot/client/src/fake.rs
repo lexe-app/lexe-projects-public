@@ -182,9 +182,9 @@ use crate::{
     view::{
         self, AccountDeletion, AttachState, AttachmentView, CodeTask,
         ComputerView, ConnectState, DeletionState, EmailChange, ErrorKind,
-        ErrorView, HomeState, LinkPurpose, LinkView, PairingState, PortalView,
-        RecoveryChange, RenewalView, SessionStep, SessionTask, SignupPolicy,
-        SyncState, WakeStep,
+        ErrorView, GhostColor, GhostShape, GhostView, HomeState, LinkPurpose,
+        LinkView, PairingState, PortalView, RecoveryChange, RenewalView,
+        SessionStep, SessionTask, SignupPolicy, SyncState, WakeStep,
     },
 };
 
@@ -380,6 +380,10 @@ pub enum Scenario {
     /// replied in a chat the user hasn't seen since, so that it is
     /// `unread`.
     RoutineReplied,
+    /// Signed in, with two bots on the cloud home, each with a routine that
+    /// replied there a few hours ago, a routine that repeats in no bot, and
+    /// a reminder yet to run.
+    Bots,
     /// Signed in, with the plan broken and the cloud home's computer
     /// deleted three days ago, so that it gets a new one with the plan.
     ComputerDeleted,
@@ -667,6 +671,7 @@ impl Client {
             Scenario::SecretsFull =>
                 world.secrets_kept(now, secret::MAX_SECRETS),
             Scenario::RoutineMissed => world.routine_missed(now),
+            Scenario::Bots => world.bots(now),
             Scenario::ComputerDeleted => {
                 let paid_until = now / 1000 - 48 * day;
                 *plan = PlanStatus {
@@ -2171,6 +2176,7 @@ impl Ctx {
             | Scenario::RoutineWaits
             | Scenario::RoutineMissed
             | Scenario::RoutineReplied
+            | Scenario::Bots
             | Scenario::ComputerDeleted
             | Scenario::ComputerDeletedActive
             | Scenario::ComputerNew
@@ -2344,6 +2350,7 @@ impl Ctx {
             | Scenario::RoutineWaits
             | Scenario::RoutineMissed
             | Scenario::RoutineReplied
+            | Scenario::Bots
             | Scenario::ComputerDeleted
             | Scenario::ComputerDeletedActive
             | Scenario::ComputerNew
@@ -5672,6 +5679,102 @@ impl World {
         seed.ack(Outcome::Done);
     }
 
+    /// Two bots on the cloud home, the older pinned, each the chat of a
+    /// routine whose run, a few hours before `now`, in unix milliseconds,
+    /// replied there, as the home's sweep then left them. Beside them, a
+    /// routine that repeats in no bot, as a home without bots keeps it, and
+    /// a reminder yet to run.
+    fn bots(&mut self, now: u64) {
+        let cloud = self.homes.values().find(|h| h.kind == HomeKind::Cloud);
+        let cloud = cloud.expect("Seeded").id;
+        let hour = 60 * 60 * 1000;
+        let routine =
+            |id, name: &str, schedule: Schedule, prompt: &str| Routine {
+                id,
+                home: cloud,
+                schedule: schedule.into(),
+                prompt: prompt.to_owned(),
+                name: Some(name.to_owned()),
+                chat: None,
+                enabled: true,
+                auto: false,
+                deleted: false,
+                rest: Map::new(),
+            };
+        let cron = |expr: &str| Schedule::Cron {
+            expr: expr.to_owned(),
+            tz: "Europe/Lisbon".to_owned(),
+        };
+
+        let bots = [
+            (
+                routine(
+                    self.next_id(),
+                    "Shopper",
+                    cron("0 8 * * *"),
+                    "Check the price of a return flight to Lisbon in March.",
+                ),
+                "Return flights to Lisbon in March start at 182 euros, 14 \
+                 less than yesterday.",
+                GhostView {
+                    color: GhostColor::Lime,
+                    shape: GhostShape::Round,
+                },
+                3,
+                true,
+            ),
+            (
+                routine(
+                    self.next_id(),
+                    "Morning brief",
+                    cron("30 7 * * 1-5"),
+                    "Tell me what's on my calendar today.",
+                ),
+                "Two meetings today: the design review at 10:00, and lunch \
+                 with Sam at 12:30.",
+                GhostView {
+                    color: GhostColor::Orchid,
+                    shape: GhostShape::Waves,
+                },
+                2,
+                false,
+            ),
+        ];
+        for (routine, reply, ghost, hours, pin) in bots {
+            let at = now - hours * hour;
+            let name = routine.name.clone().expect("Named");
+            let mut seed = Seeder::new(self, cloud, at);
+            let chat = seed.chat;
+            seed.routine_run(routine.clone(), at, &name);
+            seed.assistant(None, reply);
+            seed.ack(Outcome::Done);
+            let ghost = Some(ghost.into());
+            seed.write(cloud.into(), Body::Bot { chat, ghost, pin });
+            let routine = Routine {
+                chat: Some(chat),
+                ..routine
+            };
+            seed.write(cloud.into(), Body::Routine { routine, re: None });
+        }
+
+        let weekly = routine(
+            self.next_id(),
+            "Weekly review",
+            cron("0 18 * * 0"),
+            "Sum up what I did this week.",
+        );
+        let reminder = routine(
+            self.next_id(),
+            "Plants",
+            Schedule::At { at: now + 5 * hour },
+            "Remind me to water the plants.",
+        );
+        for routine in [weekly, reminder] {
+            let body = Body::Routine { routine, re: None };
+            self.write(cloud.into(), now - hour, body);
+        }
+    }
+
     /// Turns the plan's switch `renews` off, or on, as the server does at
     /// `now`, in unix seconds. On needs an active plan whose pick can pay.
     fn set_renewal(&mut self, renews: bool, now: u64) -> Result<(), ErrorView> {
@@ -8702,12 +8805,12 @@ mod test {
         update::Update,
         view::{
             AccountView, AppleRenewal, ApprovalMode, ApprovalState, Block,
-            BlockContent, ChangeAuthor, ChangeView, ChatSummary, ChatView,
-            ConnectBy, ConnectState, ConnectableView, CreditEntryView,
-            CreditHistoryView, CreditKind, CreditsView, DeletionState,
-            DepositView, DrawnFrom, ErrorView, ExportDetail, HomeUpdate,
-            HomeView, MissedView, ModelView, NotKeptReason, NwcWallet,
-            OfferState, OrderStage, OrderView, PayMethod, PayWith,
+            BlockContent, BotsView, ChangeAuthor, ChangeView, ChatSummary,
+            ChatView, ConnectBy, ConnectState, ConnectableView,
+            CreditEntryView, CreditHistoryView, CreditKind, CreditsView,
+            DeletionState, DepositView, DrawnFrom, ErrorView, ExportDetail,
+            HomeUpdate, HomeView, MissedView, ModelView, NotKeptReason,
+            NwcWallet, OfferState, OrderStage, OrderView, PayMethod, PayWith,
             PaymentState, PaymentView, PictureView, PlanStanding, PortalView,
             PreviewRow, PreviewView, ProductView, RoutineView, RunView,
             SandboxView, ScheduleView, SearchView, SendMode, SendView,
@@ -8738,6 +8841,7 @@ mod test {
         models: Vec<ModelView>,
         settings: Option<SettingsView>,
         routines: Vec<RoutineView>,
+        bots: Option<BotsView>,
         search: SearchView,
     }
 
@@ -8791,6 +8895,7 @@ mod test {
                 Update::Models { models } => self.models = models,
                 Update::Settings { settings } => self.settings = settings,
                 Update::Routines { routines } => self.routines = routines,
+                Update::Bots { bots } => self.bots = bots,
                 Update::Search { search } => self.search = search,
                 Update::Composer { .. }
                 | Update::Unsent { .. }
@@ -10588,6 +10693,7 @@ mod test {
             ("routine_waits", Scenario::RoutineWaits),
             ("routine_missed", Scenario::RoutineMissed),
             ("routine_replied", Scenario::RoutineReplied),
+            ("bots", Scenario::Bots),
             ("computer_deleted", Scenario::ComputerDeleted),
             ("computer_deleted_active", Scenario::ComputerDeletedActive),
             ("computer_new", Scenario::ComputerNew),
@@ -12025,6 +12131,31 @@ mod test {
         let chats = ui.mirror.chats.iter().filter(|chat| chat.unread);
         let unread = chats.map(|chat| chat.title.as_str()).collect::<Vec<_>>();
         assert_eq!(unread, ["Morning note"]);
+    }
+
+    /// In `bots`, the two bots show among the chats, the pinned one first,
+    /// with their ghosts, and the routines in no bot show with no chat.
+    #[tokio::test(start_paused = true)]
+    async fn bots_show_among_the_chats() {
+        let client = client(Scenario::Bots);
+        let mut ui = Ui::new(&client);
+        ui.until("the routines", |m| m.routines.len() >= 4).await;
+        let bots = ui.mirror.chats.iter().filter_map(|chat| {
+            let bot = chat.bot.as_ref()?;
+            Some((chat.title.as_str(), bot.color, bot.pin.is_some()))
+        });
+        let lime = Some(GhostColor::Lime);
+        let orchid = Some(GhostColor::Orchid);
+        assert_eq!(
+            bots.collect::<Vec<_>>(),
+            [("Shopper", lime, true), ("Morning brief", orchid, false)],
+        );
+        let routines = ui.mirror.routines.iter();
+        let loose = routines.filter(|routine| routine.chat.is_none());
+        let mut loose =
+            loose.filter_map(|r| r.name.as_deref()).collect::<Vec<_>>();
+        loose.sort();
+        assert_eq!(loose, ["Plants", "Weekly review"]);
     }
 
     /// A routine that was to run once and never did says, if it is off, that

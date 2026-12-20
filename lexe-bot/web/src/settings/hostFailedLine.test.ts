@@ -191,6 +191,7 @@ describe("the failed-check line on a chat's page", () => {
     pending: false,
     held: true,
     browser: false,
+    bot: null,
   };
 
   const hello: Block = {

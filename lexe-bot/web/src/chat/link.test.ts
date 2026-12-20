@@ -32,6 +32,7 @@ const SUMMARY: ChatSummary = {
   pending: false,
   held: true,
   unread: false,
+  bot: null,
 };
 /** A chat the core has open from before. */
 const GROCERIES: ChatView = {
@@ -45,6 +46,7 @@ const GROCERIES: ChatView = {
   pending: false,
   held: true,
   browser: false,
+  bot: null,
 };
 
 /**

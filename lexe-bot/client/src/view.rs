@@ -7,6 +7,7 @@ use std::fmt;
 
 use lexe_bot_core::{
     api::{self, LinkResponse, ModelPrice, ModelsResponse, Renewal},
+    ghost::{self, Ghost},
     log::{self, BlobRef},
     order::{Order, Stage},
     pictures::Picture,
@@ -1188,6 +1189,8 @@ pub struct ChatSummary {
     /// they never saw, since the account's first read: a turn that ended
     /// before then never counts.
     pub unread: bool,
+    /// The chat is a bot; `None` for a chat.
+    pub bot: Option<BotView>,
 }
 
 /// The open chat. Its blocks come in `blocks` updates.
@@ -1223,6 +1226,8 @@ pub struct ChatView {
     /// The chat runs on a cloud home and its agent has called the browser,
     /// so the live view has its tab to show.
     pub browser: bool,
+    /// The chat is a bot; `None` for a chat.
+    pub bot: Option<BotView>,
 }
 
 /// The search of the chats, tagged by its `kind`. It runs on this device,
@@ -1962,6 +1967,174 @@ pub enum ExportDetail {
     /// call's input and result, reasoning, times, ids and token counts,
     /// and what the chat's home gives the model.
     Debug,
+}
+
+// --- Bots --- //
+
+/// A chat that is a bot, which the person keeps and comes back to by name,
+/// drawn as its ghost. A bot's name is its chat's title.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct BotView {
+    /// `None` for a color this version doesn't know, which a UI draws grey.
+    pub color: Option<GhostColor>,
+    /// `None` for a shape this version doesn't know, which a UI draws as
+    /// lexe.bot's own outline.
+    pub shape: Option<GhostShape>,
+    /// When the chat became a bot, in unix milliseconds.
+    pub since: u64,
+    /// When the person pinned the bot, in unix milliseconds; `None` while
+    /// it isn't pinned. Pinned bots show first.
+    pub pin: Option<u64>,
+    /// Changed by this or another device, and not yet by its home: the
+    /// view shows the change asked for.
+    pub pending: bool,
+}
+
+impl BotView {
+    /// A bot drawn as `ghost` since `since`, and pinned since `pin`, as
+    /// the log has it.
+    pub(crate) fn of(ghost: &Ghost, since: u64, pin: Option<u64>) -> Self {
+        Self {
+            color: GhostColor::of(*ghost.color),
+            shape: GhostShape::of(*ghost.shape),
+            since,
+            pin,
+            pending: false,
+        }
+    }
+}
+
+/// What a UI offers for bots' ghosts.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct BotsView {
+    /// The colors a picker offers, in order. A bot may have a color that is
+    /// no longer offered.
+    pub offered_colors: Vec<GhostColor>,
+    /// The shapes a picker offers, in order. A bot may have a shape that is
+    /// no longer offered.
+    pub offered_shapes: Vec<GhostShape>,
+    /// The ghost a picker suggests for a new bot ([`Ghost::suggest`]).
+    pub free_ghost: GhostView,
+}
+
+/// A bot's ghost, of a color and a shape that this version knows.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct GhostView {
+    pub color: GhostColor,
+    pub shape: GhostShape,
+}
+
+impl GhostView {
+    /// `ghost`, if this version knows its color and its shape.
+    pub(crate) fn of(ghost: &Ghost) -> Option<Self> {
+        Some(Self {
+            color: GhostColor::of(*ghost.color)?,
+            shape: GhostShape::of(*ghost.shape)?,
+        })
+    }
+}
+
+impl From<GhostView> for Ghost {
+    fn from(view: GhostView) -> Self {
+        Self::new(view.color.into(), view.shape.into())
+    }
+}
+
+/// The color a bot's ghost is drawn in. A UI draws each, offered or not.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(rename_all = "snake_case")]
+pub enum GhostColor {
+    Lime,
+    Aqua,
+    Sky,
+    Blue,
+    Ink,
+    Orchid,
+    Plum,
+    Pink,
+}
+
+impl GhostColor {
+    /// `color`, or `None` if this version doesn't know it.
+    pub(crate) fn of(color: ghost::GhostColor) -> Option<Self> {
+        match color {
+            ghost::GhostColor::Lime => Some(Self::Lime),
+            ghost::GhostColor::Aqua => Some(Self::Aqua),
+            ghost::GhostColor::Sky => Some(Self::Sky),
+            ghost::GhostColor::Blue => Some(Self::Blue),
+            ghost::GhostColor::Ink => Some(Self::Ink),
+            ghost::GhostColor::Orchid => Some(Self::Orchid),
+            ghost::GhostColor::Plum => Some(Self::Plum),
+            ghost::GhostColor::Pink => Some(Self::Pink),
+            ghost::GhostColor::Unknown => None,
+        }
+    }
+}
+
+impl From<GhostColor> for ghost::GhostColor {
+    fn from(color: GhostColor) -> Self {
+        match color {
+            GhostColor::Lime => Self::Lime,
+            GhostColor::Aqua => Self::Aqua,
+            GhostColor::Sky => Self::Sky,
+            GhostColor::Blue => Self::Blue,
+            GhostColor::Ink => Self::Ink,
+            GhostColor::Orchid => Self::Orchid,
+            GhostColor::Plum => Self::Plum,
+            GhostColor::Pink => Self::Pink,
+        }
+    }
+}
+
+/// The outline a bot's ghost is drawn with. A UI draws each, offered or
+/// not.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(rename_all = "snake_case")]
+pub enum GhostShape {
+    Round,
+    Tall,
+    Wide,
+    Square,
+    Waves,
+    Points,
+}
+
+impl GhostShape {
+    /// `shape`, or `None` if this version doesn't know it.
+    pub(crate) fn of(shape: ghost::GhostShape) -> Option<Self> {
+        match shape {
+            ghost::GhostShape::Round => Some(Self::Round),
+            ghost::GhostShape::Tall => Some(Self::Tall),
+            ghost::GhostShape::Wide => Some(Self::Wide),
+            ghost::GhostShape::Square => Some(Self::Square),
+            ghost::GhostShape::Waves => Some(Self::Waves),
+            ghost::GhostShape::Points => Some(Self::Points),
+            ghost::GhostShape::Unknown => None,
+        }
+    }
+}
+
+impl From<GhostShape> for ghost::GhostShape {
+    fn from(shape: GhostShape) -> Self {
+        match shape {
+            GhostShape::Round => Self::Round,
+            GhostShape::Tall => Self::Tall,
+            GhostShape::Wide => Self::Wide,
+            GhostShape::Square => Self::Square,
+            GhostShape::Waves => Self::Waves,
+            GhostShape::Points => Self::Points,
+        }
+    }
 }
 
 // --- Homes --- //

@@ -6,6 +6,7 @@
 
 import type {
   AttachmentView,
+  BotsView,
   ChatSummary,
   ChatView,
   Client,
@@ -40,6 +41,8 @@ class Views {
   /** Null until unlocked. */
   settings = $state.raw<SettingsView | null>(null);
   routines = $state.raw<RoutineView[]>([]);
+  /** Null until unlocked. */
+  bots = $state.raw<BotsView | null>(null);
   search = $state.raw<SearchView>({ kind: "off" });
   /**
    * A message for a composer to take once, its chat's or a new chat's (`chat`
@@ -160,6 +163,9 @@ function apply(update: Update): void {
       break;
     case "routines":
       views.routines = update.routines;
+      break;
+    case "bots":
+      views.bots = update.bots;
       break;
     case "search":
       views.search = update.search;

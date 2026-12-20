@@ -55,6 +55,7 @@ const thinking: ChatView = {
   pending: false,
   held: true,
   browser: false,
+  bot: null,
 };
 
 /** The answer so far, still streaming. */
