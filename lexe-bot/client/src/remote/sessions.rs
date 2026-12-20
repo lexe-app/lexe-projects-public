@@ -614,6 +614,28 @@ impl Ctx {
         });
     }
 
+    /// Whether this client tells `home` how far it read the log: a cloud
+    /// home, if [`Config::sends_seen`](crate::config::Config::sends_seen).
+    fn sends_seen(&self, home: HomeId) -> bool {
+        self.config.sends_seen && self.is_cloud(home)
+    }
+
+    /// Tells each cloud home with a session how far this device read the
+    /// log, once the replica grew. A session that isn't open drops it, and
+    /// tells its home as it opens.
+    pub(super) fn send_seen(&self) {
+        if !self.config.sends_seen {
+            return;
+        }
+        let Ok(read) = self.read_account(|account| account.state.seen()) else {
+            return;
+        };
+        let homes = self.lock().sessions.keys().copied().collect::<Vec<_>>();
+        for home in homes.into_iter().filter(|&home| self.is_cloud(home)) {
+            self.command(home, Command::Send(ToHome::Seen { read }));
+        }
+    }
+
     /// Hands `command` to `home`'s session; `false` if there is none.
     pub(super) fn command(&self, home: HomeId, command: Command) -> bool {
         let shared = self.lock();
@@ -789,13 +811,14 @@ impl Ctx {
 
         let device = self.lock().device.as_ref().map(|d| d.key_pair());
         let device = device.ok_or(TaskError::Stopped)?;
+        let sends_seen = self.sends_seen(home);
         let mut session = self.with_keys(|keys| {
             let psk = keys.agent.derive_session_psk(&home);
             let account = keys.seed.derive_account_key_pair();
             let software = self.config.software.clone();
             let rng = &mut SysRng::new();
             ClientSession::new(
-                rng, &psk, &home, account, device, software, false,
+                rng, &psk, &home, account, device, software, sends_seen,
             )
         })?;
         let send = |session: &mut ClientSession| {
@@ -1077,6 +1100,14 @@ impl Ctx {
                 });
                 if let Some(typing) = typing.flatten() {
                     let _ = session.send(&typing);
+                }
+                // How far this device read the log, which a cloud home
+                // started without its computer waits for before it writes.
+                if self.sends_seen(home)
+                    && let Ok(read) =
+                        self.read_account(|account| account.state.seen())
+                {
+                    let _ = session.send(&ToHome::Seen { read });
                 }
             }
             ClientEvent::Message(message) => {

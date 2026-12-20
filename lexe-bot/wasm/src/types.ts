@@ -702,7 +702,13 @@ pays: Pays,
  * past which the log is refused: [`Self::MAX_REPLICA_BYTES`] unless a
  * test sets it.
  */
-max_replica_bytes: number, };
+max_replica_bytes: number, 
+/**
+ * Whether this client tells each cloud home how far it read the log,
+ * which a cloud home started without its computer waits for before it
+ * writes. Off until cloud homes start without their computers.
+ */
+sends_seen: boolean, };
 
 /**
  * What a UI asks before an act that can't be undone.

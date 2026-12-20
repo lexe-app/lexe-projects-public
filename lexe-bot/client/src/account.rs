@@ -37,9 +37,10 @@ use lexe_bot_core::{
             PendingRequest, Rejection, Skip,
         },
     },
+    mark,
     session::{
         ComputerState, ConnectionsState, DeltaField, DiskUse, Run, RunState,
-        SandboxState, ToClient, ToHome,
+        SandboxState, SeenMark, ToClient, ToHome,
     },
     text,
     version::Software,
@@ -220,6 +221,10 @@ pub(crate) struct AccountState {
     forged_before: u64,
     /// What the replica takes, in bytes.
     pub replica_bytes: u64,
+    /// The chained hash through the replica's last entry, from the first,
+    /// of the entries the model judged: how far this device read the log,
+    /// as it tells a cloud home. Rebuilt at each unlock.
+    chain: mark::Mark,
     /// The entries that the replica holds as husks, and that no purge it
     /// read has named yet.
     pub husks: BTreeSet<u64>,
@@ -795,6 +800,10 @@ impl AccountState {
             unsigned: 0,
             forged_before: 0,
             replica_bytes: 0,
+            chain: mark::Mark {
+                seq: 0,
+                hash: mark::Mark::START,
+            },
             husks: BTreeSet::new(),
             unfetched: BTreeSet::new(),
             aside: BTreeSet::new(),
@@ -1135,6 +1144,26 @@ impl AccountState {
     /// holds every entry up to `replica`.
     pub fn settle_let_go(&mut self, replica: u64) {
         self.let_go.retain(|go| go.after >= replica);
+    }
+
+    /// Chains `hash`, the hash of the log's entry at `seq`
+    /// ([`erase::entry_hash`](lexe_bot_core::log::erase::entry_hash)), onto
+    /// how far this device read the log, if it is the next entry: one read
+    /// again, as one a client before this one appended to the replica,
+    /// counts once.
+    pub fn chain_on(&mut self, seq: u64, hash: &[u8; 32]) {
+        if seq == self.chain.seq + 1 {
+            let hash = mark::Mark::chain(&self.chain.hash, hash);
+            self.chain = mark::Mark { seq, hash };
+        }
+    }
+
+    /// How far this device read the log, as it tells a cloud home
+    /// ([`ToHome::Seen`]): `None` before it read any of it.
+    pub fn seen(&self) -> Option<SeenMark> {
+        let epoch = self.model.epoch()?;
+        let mark::Mark { seq, hash } = self.chain;
+        (seq > 0).then_some(SeenMark { epoch, seq, hash })
     }
 
     /// Notes a turn that ended early or with no answer, or a request of
@@ -6406,5 +6435,64 @@ mod test {
         let [cloud, machine] = homes.map(|(byte, _)| home(byte));
         state.selected = Some(machine);
         (state, cloud, machine)
+    }
+
+    /// A device that read none of the log has nothing to give, whatever
+    /// epoch it knows.
+    #[test]
+    fn an_empty_replica_has_nothing_to_give() {
+        let account = Keys::from_seed_bytes([1; 32]).account;
+        let model = Model::awaiting_epoch(*account.public_key());
+        let device = WriterId::from_array([2; 16]);
+        let mut state = AccountState::new(device, model);
+        assert_eq!(state.seen(), None);
+        assert!(state.model.adopt(3));
+        assert_eq!(state.seen(), None);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    mod chain {
+        use proptest::{collection::vec, prelude::*, sample::Index};
+
+        use super::*;
+
+        proptest! {
+            /// A device that takes the log a page at a time, the pages cut
+            /// anywhere and each reading again any of what came before it,
+            /// states the chain of the log read whole.
+            #[test]
+            fn the_chain_is_the_same_in_any_pages(
+                entries in vec(any::<[u8; 32]>(), 0..40),
+                pages in vec((any::<Index>(), any::<Index>()), 0..10),
+            ) {
+                let account = Keys::from_seed_bytes([1; 32]).account;
+                let model = Model::new(*account.public_key(), 3);
+                let device = WriterId::from_array([2; 16]);
+                let mut state = AccountState::new(device, model);
+
+                let len = entries.len();
+                let mut taken = 0;
+                for (again, more) in pages {
+                    let from = taken - again.index(taken + 1);
+                    let to = taken + more.index(len - taken + 1);
+                    for seq in from + 1..=to {
+                        state.chain_on(seq as u64, &entries[seq - 1]);
+                    }
+                    taken = to;
+                }
+                for seq in taken + 1..=len {
+                    state.chain_on(seq as u64, &entries[seq - 1]);
+                }
+
+                let chain = |chain, entry| mark::Mark::chain(&chain, entry);
+                let hash = entries.iter().fold(mark::Mark::START, chain);
+                let whole = (len > 0).then_some(SeenMark {
+                    epoch: 3,
+                    seq: len as u64,
+                    hash,
+                });
+                prop_assert_eq!(state.seen(), whole);
+            }
+        }
     }
 }

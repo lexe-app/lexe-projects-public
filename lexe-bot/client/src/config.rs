@@ -39,6 +39,10 @@ pub struct Config {
     /// past which the log is refused: [`Self::MAX_REPLICA_BYTES`] unless a
     /// test sets it.
     pub max_replica_bytes: u64,
+    /// Whether this client tells each cloud home how far it read the log,
+    /// which a cloud home started without its computer waits for before it
+    /// writes. Off until cloud homes start without their computers.
+    pub sends_seen: bool,
 }
 
 /// A deployment of lexe.bot and the lexe.cloud it uses.
@@ -93,6 +97,7 @@ impl Config {
             software,
             pays: Pays::Here,
             max_replica_bytes: Self::MAX_REPLICA_BYTES,
+            sends_seen: false,
         }
     }
 
@@ -130,6 +135,7 @@ impl Config {
             software,
             pays: Pays::Here,
             max_replica_bytes: Self::MAX_REPLICA_BYTES,
+            sends_seen: false,
         }
     }
 }

@@ -5,7 +5,10 @@
 
 use std::{cell::Cell, time::Instant};
 
-use super::*;
+use super::{
+    seen::{read_to, seen_is},
+    *,
+};
 
 /// An account whose log holds chats that its cloud home wrote, the first of
 /// which another device deleted last.
@@ -129,19 +132,6 @@ fn read_on(platform: &TestPlatform, page: usize) {
     servers.log_reads_left = None;
 }
 
-/// `client` started again on `device`, as after a restart, which unlocks as
-/// the device keeps the account's secrets.
-async fn restarted(
-    client: Client,
-    watch: Watch,
-    device: &Arc<TestPlatform>,
-) -> (Client, Watch) {
-    drop((client, watch));
-    let client = Client::new(config(), device.clone()).unwrap();
-    let watch = Watch::new(&client);
-    (client, watch)
-}
-
 /// Waits until the replica on `device` ends at `seq`.
 async fn kept_to(device: &TestPlatform, seq: usize) {
     poll_until("the replica", async || {
@@ -225,6 +215,26 @@ async fn a_first_sync_cut_short_goes_on_after_a_restart() {
         .until("the list, at once", |w| w.chats.len() == 19)
         .await;
     assert!(!live(&watch));
+}
+
+/// A first sync cut short says it read as far as it kept, across a restart
+/// too, and the whole log once it reads on.
+#[tokio::test]
+async fn a_first_sync_states_what_it_kept() {
+    let filled = Filled::new(20).await;
+    let (platform, writer) = (&filled.platform, &filled.writer);
+    let first_page = filled.before + 6;
+    filled.first_page_but(filled.len - first_page);
+    let (client, mut watch, device) = filled.sign_in().await;
+    watch.until("ready", Watch::ready).await;
+    kept_to(&device, first_page).await;
+    let read = read_to(platform, writer, first_page as u64);
+    seen_is(&client, read).await;
+
+    let (client, _watch) = restarted(client, watch, &device).await;
+    seen_is(&client, read).await;
+    read_on(platform, 100);
+    seen_is(&client, read_to(platform, writer, u64::MAX)).await;
 }
 
 /// A replica with entries and no mark, as one kept before the mark existed,

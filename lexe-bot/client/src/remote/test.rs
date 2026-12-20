@@ -174,6 +174,7 @@ mod refused;
 mod reports;
 mod run_versions;
 mod secrets;
+mod seen;
 mod sign_up;
 mod taken;
 mod tokens;
@@ -7357,6 +7358,19 @@ fn connected_wallet(kind: WireWalletKind, name: &str) -> WalletStatus {
         expires_at: None,
         standing: WireStanding::Ready,
     }
+}
+
+/// `client` started again on `device`, as after a restart, which unlocks as
+/// the device keeps the account's secrets.
+async fn restarted(
+    client: Client,
+    watch: Watch,
+    device: &Arc<TestPlatform>,
+) -> (Client, Watch) {
+    drop((client, watch));
+    let client = Client::new(config(), device.clone()).unwrap();
+    let watch = Watch::new(&client);
+    (client, watch)
 }
 
 /// A device signed up, on a dev stack, with the cloud home shown. Its

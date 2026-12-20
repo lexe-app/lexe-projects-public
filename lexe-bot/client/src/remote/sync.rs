@@ -197,10 +197,14 @@ impl Ctx {
                     state.replica_bytes += entry.data.size() as u64;
                     let sealed = match entry.data {
                         KeptData::Signed(sealed) => sealed,
-                        KeptData::Unsigned { dropped, .. } =>
-                            return state.apply_unsigned(entry.seq, dropped),
-                        KeptData::Uncounted { .. } =>
-                            return state.apply_uncounted(entry.seq),
+                        KeptData::Unsigned { hash, dropped } => {
+                            state.chain_on(entry.seq, &hash);
+                            return state.apply_unsigned(entry.seq, dropped);
+                        }
+                        KeptData::Uncounted { hash } => {
+                            state.chain_on(entry.seq, &hash);
+                            return state.apply_uncounted(entry.seq);
+                        }
                     };
                     let signed = log_key.open_record(&sealed).ok();
                     let (hash, husk) = helpers::hashed(
@@ -212,10 +216,9 @@ impl Ctx {
                     if husk {
                         state.husks.insert(entry.seq);
                     }
-                    if let Err(e) =
-                        state.apply(entry.seq, signed, Some(hash), false)
-                    {
-                        refused = Some(helpers::refused(&e.message));
+                    match state.apply(entry.seq, signed, Some(hash), false) {
+                        Ok(_) => state.chain_on(entry.seq, &hash),
+                        Err(e) => refused = Some(helpers::refused(&e.message)),
                     }
                 })
             })
@@ -777,7 +780,10 @@ impl Ctx {
                             state.husks.insert(seq);
                         }
                         match state.apply(seq, signed, Some(hash), fresh) {
-                            Ok(verdict) => verdicts.push((verdict, hash)),
+                            Ok(verdict) => {
+                                state.chain_on(seq, &hash);
+                                verdicts.push((verdict, hash));
+                            }
                             Err(error) => refused = Some(error),
                         }
                         if state.mark.is_some_and(|mark| seq >= mark.seq) {
@@ -840,6 +846,7 @@ impl Ctx {
             state.replica_bytes += bytes;
             state.settle_let_go(replica);
         });
+        self.send_seen();
         // The log may have taken records of the outbox, which the device then
         // keeps no more.
         self.outbox_changed();
