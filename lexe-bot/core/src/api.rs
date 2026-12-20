@@ -2534,17 +2534,23 @@ pub struct PaymentRow {
     pub expires_at: Option<u64>,
     /// Once failed: why, as the wallet or our node said.
     pub failure: Option<String>,
-    /// Once paid: what it granted as it was marked paid. `None` if nothing,
-    /// which is expected only of a payment of $0.
+    /// Once paid: what it granted as it was marked paid, or a trial's once
+    /// granted. `None` if nothing, which is expected only of a payment of
+    /// $0, or one refunded.
     pub granted: Option<Grant>,
+    /// A trial's that bought nothing, as its card had a trial: `owed` until
+    /// it is refunded whole, then Stripe's refund, `re_...`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refund: Option<String>,
 }
 
 impl PaymentRow {
-    /// Whether it was paid for something and granted nothing.
+    /// Whether it was paid for something and granted nothing, unrefunded.
     pub fn granted_nothing(&self) -> bool {
         self.state == PaymentState::Paid
             && self.granted.is_none()
             && self.cents != 0
+            && self.refund.is_none()
     }
 }
 
@@ -6559,6 +6565,7 @@ mod test {
                     from: NOW - 86_340,
                     to: NOW + 2_592_000,
                 })),
+                refund: None,
             }],
             reversals: vec![ReversalRow {
                 id: 3,
