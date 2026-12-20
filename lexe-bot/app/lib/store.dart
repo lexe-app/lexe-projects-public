@@ -70,6 +70,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         Update,
         UserBlockContent;
 import 'package:flutter/foundation.dart';
+import 'package:lexe_bot/desktop_view.dart' show OpenDesktopView;
 import 'package:lexe_bot/live_view.dart' show OpenLiveView;
 import 'package:lexe_bot/transfers.dart'
     show ClientFileCalls, FileCalls, PlatformSaver, Saver, Transfers, saveFile;
@@ -125,6 +126,7 @@ class ClientStore {
     this._loadPicture,
     this._fileCalls,
     this._liveView,
+    this._desktopView,
     this._saver = const PlatformSaver(),
     this.server = const FakeServer(),
     this._onClose,
@@ -166,6 +168,7 @@ class ClientStore {
     fileCalls: fileCalls ?? ClientFileCalls(client),
     liveView: (chat, maxWidth) =>
         client.liveView(chat: chat, maxWidth: maxWidth),
+    desktopView: (home) => client.desktopView(home: home),
     saver: saver,
     server: server,
     carried: carried,
@@ -196,6 +199,7 @@ class ClientStore {
   final Future<Uint8List> Function(AttachmentView file)? _loadPicture;
   final FileCalls? _fileCalls;
   final OpenLiveView? _liveView;
+  final OpenDesktopView? _desktopView;
   final Saver _saver;
   final VoidCallback? _onClose;
 
@@ -522,6 +526,10 @@ class ClientStore {
   /// Opens the client's view of a chat's tab. Only a store over a client
   /// can.
   OpenLiveView get liveView => this._liveView!;
+
+  /// Opens the client's view of a home's desktop. Only a store over a
+  /// client can.
+  OpenDesktopView get desktopView => this._desktopView!;
 
   /// The uploads and downloads of homes' files, which go on as the Files
   /// page closes. Only a store over a client has any.

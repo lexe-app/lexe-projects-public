@@ -24,7 +24,12 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
 import 'package:flutter/gestures.dart'
     show kMiddleMouseButton, kPrimaryMouseButton, kSecondaryMouseButton;
 import 'package:flutter/services.dart'
-    show KeyEvent, LogicalKeyboardKey, PhysicalKeyboardKey;
+    show
+        HardwareKeyboard,
+        KeyDownEvent,
+        KeyEvent,
+        LogicalKeyboardKey,
+        PhysicalKeyboardKey;
 import 'package:lexe_bot/widget/homes.dart' show unreachableWords, wakeRefused;
 
 /// Opens the client's view of chat `chat`'s tab, with frames at most
@@ -174,18 +179,80 @@ KeyLiveInput? keyDown(
   required bool meta,
 }) {
   final named = _keyNames[event.logicalKey];
-  final character = event.character;
-  final printable =
-      character != null && character.runes.every((c) => c >= 0x20);
-  if (named == null && printable && !ctrl && !alt && !meta) return null;
+  if (named == null && _printable(event) && !ctrl && !alt && !meta) {
+    return null;
+  }
+  return _down(
+    event,
+    domCode(event.physicalKey),
+    ctrl: ctrl,
+    shift: shift,
+    alt: alt,
+    meta: meta,
+  );
+}
+
+/// The desktop's key down of `event` with the modifiers held: a key goes by
+/// its code, a character's included. Null for a key with no code, whose
+/// character comes as text, as a phone's keyboard's does.
+KeyLiveInput? codeKeyDown(
+  KeyEvent event, {
+  required bool ctrl,
+  required bool shift,
+  required bool alt,
+  required bool meta,
+}) {
+  final code = domCode(event.physicalKey);
+  if (code.isEmpty) return null;
+  return _down(event, code, ctrl: ctrl, shift: shift, alt: alt, meta: meta);
+}
+
+/// The modifier keys held on the device now, each as its key down, for a
+/// desktop whose control was just taken.
+List<(PhysicalKeyboardKey, KeyLiveInput)> modifiersDown(
+  HardwareKeyboard keyboard,
+) => [
+  for (final physical in keyboard.physicalKeysPressed)
+    if (_modifiers[physical] case final logical?)
+      if (codeKeyDown(
+            KeyDownEvent(
+              physicalKey: physical,
+              logicalKey: logical,
+              timeStamp: Duration.zero,
+            ),
+            ctrl: keyboard.isControlPressed,
+            shift: keyboard.isShiftPressed,
+            alt: keyboard.isAltPressed,
+            meta: keyboard.isMetaPressed,
+          )
+          case final down?)
+        (physical, down),
+];
+
+/// Whether `event` types a character.
+bool _printable(KeyEvent event) =>
+    event.character?.runes.every((c) => c >= 0x20) ?? false;
+
+/// The key down of `event`, as a browser names it, with `code`.
+KeyLiveInput? _down(
+  KeyEvent event,
+  String code, {
+  required bool ctrl,
+  required bool shift,
+  required bool alt,
+  required bool meta,
+}) {
   final label = event.logicalKey.keyLabel;
   final key =
-      named ?? (printable ? character : (shift ? label : label.toLowerCase()));
+      _keyNames[event.logicalKey] ??
+      (_printable(event)
+          ? event.character!
+          : (shift ? label : label.toLowerCase()));
   if (key.isEmpty) return null;
   return KeyLiveInput(
     act: LiveKeyAct.down,
     key: key,
-    code: domCode(event.physicalKey),
+    code: code,
     ctrl: ctrl,
     shift: shift,
     alt: alt,
@@ -280,6 +347,19 @@ final _keyNames = <LogicalKeyboardKey, String>{
   LogicalKeyboardKey.f10: "F10",
   LogicalKeyboardKey.f11: "F11",
   LogicalKeyboardKey.f12: "F12",
+};
+
+/// The modifier keys, which a desktop hears as held when its control is
+/// taken.
+final _modifiers = {
+  PhysicalKeyboardKey.shiftLeft: LogicalKeyboardKey.shiftLeft,
+  PhysicalKeyboardKey.shiftRight: LogicalKeyboardKey.shiftRight,
+  PhysicalKeyboardKey.controlLeft: LogicalKeyboardKey.controlLeft,
+  PhysicalKeyboardKey.controlRight: LogicalKeyboardKey.controlRight,
+  PhysicalKeyboardKey.altLeft: LogicalKeyboardKey.altLeft,
+  PhysicalKeyboardKey.altRight: LogicalKeyboardKey.altRight,
+  PhysicalKeyboardKey.metaLeft: LogicalKeyboardKey.metaLeft,
+  PhysicalKeyboardKey.metaRight: LogicalKeyboardKey.metaRight,
 };
 
 /// The codes of the keys that are neither letters nor digits.

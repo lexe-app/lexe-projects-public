@@ -1,0 +1,464 @@
+// The view of a cloud home's desktop over a scripted view: its words on the
+// way to the screen, control and its lapse, the keys by their codes, a sleep
+// and a desktop that can't wake, hiding; and "Desktop" in a cloud chat's
+// header.
+
+import 'dart:async' show Completer, unawaited;
+import 'dart:typed_data' show Uint8List;
+
+import 'package:app_rs_dart/ffi/app_rs.dart'
+    show AppDesktopViewInterface, DesktopViewNext;
+import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
+    show
+        ChatView,
+        ClosedDesktopScreenEvent,
+        ControlLapsedDesktopScreenEvent,
+        CreditsUpdate,
+        CreditsView,
+        DesktopClosed,
+        DesktopScreenEvent,
+        DesktopStep,
+        FrameDesktopScreenEvent,
+        HomesUpdate,
+        KeyLiveInput,
+        LiveInput,
+        LiveKeyAct,
+        MethodsView,
+        RunView,
+        StepDesktopScreenEvent,
+        TextLiveInput,
+        WakeStep,
+        WakingHomeState,
+        WhyOut;
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart'
+    show KeyDownEvent, LogicalKeyboardKey, PhysicalKeyboardKey;
+import 'package:flutter_test/flutter_test.dart';
+import 'package:lexe_bot/live_view.dart' show codeKeyDown, keysSentinel;
+import 'package:lexe_bot/route/chat.dart' show ChatHeader;
+import 'package:lexe_bot/route/desktop_view.dart' show DesktopViewPage;
+import 'package:lexe_bot/style.dart' show LxTheme;
+
+import 'fixtures.dart';
+
+/// A view of the desktop whose events the test tells, and what it was asked.
+class ScriptedDesktop implements AppDesktopViewInterface {
+  final List<DesktopScreenEvent> told = [];
+  final List<Completer<DesktopViewNext>> waiting = [];
+  final List<List<LiveInput>> sent = [];
+  final List<String> calls = [];
+
+  void tell(DesktopScreenEvent event) {
+    if (this.waiting.isNotEmpty) {
+      this.waiting.removeAt(0).complete(DesktopViewNext(event: event));
+    } else {
+      this.told.add(event);
+    }
+  }
+
+  @override
+  Future<DesktopViewNext> next() async {
+    if (this.told.isNotEmpty) {
+      return DesktopViewNext(event: this.told.removeAt(0));
+    }
+    final next = Completer<DesktopViewNext>();
+    this.waiting.add(next);
+    return next.future;
+  }
+
+  @override
+  void input({required List<LiveInput> events}) => this.sent.add(events);
+
+  @override
+  void setControl({required bool take}) => this.calls.add("control $take");
+
+  @override
+  void setHidden({required bool hidden}) => this.calls.add("hidden $hidden");
+
+  @override
+  void close() => this.calls.add("close");
+}
+
+final frame = FrameDesktopScreenEvent(
+  width: 1280,
+  height: 800,
+  pixels: Uint8List(1280 * 800 * 4),
+);
+
+StepDesktopScreenEvent step(DesktopStep step) =>
+    StepDesktopScreenEvent(step: step);
+
+/// The page over the views that `opened` gathers, each scripted, at 640 by
+/// 800, whose frames decode to a test image.
+Future<List<ScriptedDesktop>> pumpDesktop(
+  WidgetTester tester, {
+  TestStore? store,
+}) async {
+  final image = (await tester.runAsync(
+    () => createTestImage(width: 4, height: 2),
+  ))!;
+  addTearDown(image.dispose);
+  final opened = <ScriptedDesktop>[];
+  final t = store ?? (TestStore()..signIn());
+  tester.view.physicalSize = const Size(640, 800);
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.reset);
+  await tester.pumpWidget(
+    MaterialApp(
+      theme: LxTheme.light(),
+      home: Builder(
+        builder: (context) => Scaffold(
+          body: Center(
+            child: TextButton(
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => DesktopViewPage(
+                    open: (home) {
+                      expect(home, "cloud");
+                      return opened.last;
+                    },
+                    store: t.store,
+                    home: "cloud",
+                    decode: (_, _, _) async => image.clone(),
+                  ),
+                ),
+              ),
+              child: const Text("Open"),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+  opened.add(ScriptedDesktop());
+  await tester.tap(find.text("Open"));
+  // The wait's spinner never settles: pump past the route's transition.
+  await tester.pump();
+  await tester.pump(const Duration(seconds: 1));
+  return opened;
+}
+
+/// Tells `event`, then shows what follows.
+Future<void> tell(
+  WidgetTester tester,
+  ScriptedDesktop view,
+  DesktopScreenEvent event,
+) async {
+  view.tell(event);
+  await tester.pump();
+  await tester.pump();
+}
+
+KeyLiveInput keyed(
+  LiveKeyAct act,
+  String key,
+  String code, {
+  bool shift = false,
+}) => KeyLiveInput(
+  act: act,
+  key: key,
+  code: code,
+  ctrl: false,
+  shift: shift,
+  alt: false,
+  meta: false,
+);
+
+void main() {
+  test("a key goes by its code, a character's too, and one with no code "
+      "as text", () {
+    KeyLiveInput? down(
+      PhysicalKeyboardKey physical,
+      LogicalKeyboardKey logical, [
+      String? character,
+    ]) => codeKeyDown(
+      KeyDownEvent(
+        physicalKey: physical,
+        logicalKey: logical,
+        character: character,
+        timeStamp: Duration.zero,
+      ),
+      ctrl: false,
+      shift: false,
+      alt: false,
+      meta: false,
+    );
+    expect(
+      down(PhysicalKeyboardKey.keyA, LogicalKeyboardKey.keyA, "a"),
+      keyed(LiveKeyAct.down, "a", "KeyA"),
+    );
+    expect(
+      down(PhysicalKeyboardKey.space, LogicalKeyboardKey.space, " "),
+      keyed(LiveKeyAct.down, " ", "Space"),
+    );
+    expect(
+      down(PhysicalKeyboardKey.numpad1, LogicalKeyboardKey.numpad1, "1"),
+      isNull,
+    );
+  });
+
+  testWidgets("says each step on the way to the screen, then draws it", (
+    tester,
+  ) async {
+    final t = TestStore()..signIn();
+    t.apply(
+      HomesUpdate(
+        homes: cloudIn(const WakingHomeState(step: WakeStep.placing)),
+      ),
+    );
+    final [view] = await pumpDesktop(tester, store: t);
+    expect(find.text("Desktop"), findsOne);
+    expect(find.text("Cloud"), findsOne);
+    expect(find.text("View only"), findsOne);
+
+    await tell(tester, view, step(DesktopStep.waking));
+    expect(find.text("Waking Cloud…"), findsOne);
+    expect(find.textContaining("usually takes under a minute"), findsOne);
+    expect(find.text("Take control"), findsNothing);
+    for (final (next, words) in [
+      (DesktopStep.checking, "Checking Cloud's server…"),
+      (DesktopStep.connecting, "Connecting to the desktop…"),
+      // Open, the screen waits for its server's first paint.
+      (DesktopStep.open, "Connecting to the desktop…"),
+    ]) {
+      await tell(tester, view, step(next));
+      expect(find.text(words), findsOne);
+    }
+    expect(find.text("Take control"), findsOne);
+
+    await tell(tester, view, frame);
+    expect(find.byType(RawImage), findsOne);
+    expect(find.text("Connecting to the desktop…"), findsNothing);
+    // The frame fills the box's width, its shape kept.
+    expect(tester.getSize(find.byType(RawImage)), const Size(640, 400));
+    // Watching, input only says the person is there.
+    await tester.tapAt(tester.getCenter(find.byType(RawImage)));
+    expect(view.sent, everyElement(isEmpty));
+
+    // A dropped stream draws its own screen once open again.
+    await tell(tester, view, step(DesktopStep.reconnecting));
+    expect(find.byType(RawImage), findsNothing);
+    expect(find.text("Reconnecting to the desktop…"), findsOne);
+  });
+
+  testWidgets(
+    "takes control with the modifiers held, sends keys by their codes, and "
+    "says a lapse",
+    (tester) async {
+      final [view] = await pumpDesktop(tester);
+      await tell(tester, view, step(DesktopStep.open));
+      await tell(tester, view, frame);
+
+      // Shift was down before the take, so the desktop hears it with it.
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.tap(find.text("Take control"));
+      await tester.pump();
+      await tester.pump();
+      expect(view.calls, contains("control true"));
+      expect(find.text("You have control"), findsOne);
+      expect(find.text("Stop controlling"), findsOne);
+      expect(
+        find.text("Your agent's browser waits while you have control."),
+        findsOne,
+      );
+      expect(
+        find.text("What you type goes to the desktop, including Escape."),
+        findsOne,
+      );
+      expect(view.sent.where((events) => events.isNotEmpty).first, [
+        keyed(LiveKeyAct.down, "Shift", "ShiftLeft", shift: true),
+      ]);
+
+      // A letter goes as its key, by its code, and Escape too.
+      view.sent.clear();
+      // With Shift held, the key types "A", as a Mac's does.
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.keyA, character: "A");
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.keyA);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      expect(view.sent, [
+        [keyed(LiveKeyAct.down, "A", "KeyA", shift: true)],
+        [keyed(LiveKeyAct.up, "A", "KeyA", shift: true)],
+        [keyed(LiveKeyAct.up, "Shift", "ShiftLeft")],
+        [keyed(LiveKeyAct.down, "Escape", "Escape")],
+        [keyed(LiveKeyAct.up, "Escape", "Escape")],
+      ]);
+
+      await tell(tester, view, const ControlLapsedDesktopScreenEvent());
+      expect(find.text("View only"), findsOne);
+      expect(
+        find.text("Control ended after 2 minutes without input."),
+        findsOne,
+      );
+      expect(find.text("Take control"), findsOne);
+
+      await tester.tap(find.text("Take control"));
+      await tester.pump();
+      await tester.tap(find.text("Stop controlling"));
+      await tester.pump();
+      expect(view.calls.where((call) => call.startsWith("control")), [
+        "control true",
+        "control true",
+        "control false",
+      ]);
+      expect(
+        find.text("Control ended after 2 minutes without input."),
+        findsNothing,
+      );
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.macOS),
+  );
+
+  testWidgets("a phone's keyboard types text", (tester) async {
+    final [view] = await pumpDesktop(tester);
+    await tell(tester, view, step(DesktopStep.open));
+    await tell(tester, view, frame);
+    await tester.tap(find.text("Take control"));
+    await tester.pump();
+    await tester.tap(find.text("Keyboard"));
+    await tester.pump();
+    view.sent.clear();
+    tester.testTextInput.updateEditingValue(
+      const TextEditingValue(text: "${keysSentinel}hé"),
+    );
+    await tester.pump();
+    expect(view.sent, [
+      [const TextLiveInput(text: "hé")],
+    ]);
+  });
+
+  testWidgets("wakes a desktop that slept from its close", (tester) async {
+    final opened = await pumpDesktop(tester);
+    await tell(tester, opened.first, step(DesktopStep.open));
+    await tell(tester, opened.first, frame);
+    await tell(
+      tester,
+      opened.first,
+      const ClosedDesktopScreenEvent(
+        cause: DesktopClosed.slept,
+        why: "The desktop went to sleep.",
+      ),
+    );
+    expect(find.text("Closed"), findsOne);
+    expect(find.text("The desktop went to sleep."), findsOne);
+    expect(find.text("Take control"), findsNothing);
+    expect(Focus.of(tester.element(find.text("Wake Cloud"))).hasFocus, isTrue);
+
+    opened.add(ScriptedDesktop());
+    await tester.tap(find.text("Wake Cloud"));
+    await tester.pump();
+    expect(opened.first.calls.last, "close");
+    await tell(tester, opened.last, step(DesktopStep.waking));
+    expect(find.text("Waking Cloud…"), findsOne);
+    expect(find.text("The desktop went to sleep."), findsNothing);
+  });
+
+  testWidgets("a desktop that can't wake for want of credit offers the "
+      "credit", (tester) async {
+    final t = TestStore()..signIn();
+    final credits = t.store.readCredit!;
+    t.apply(
+      CreditsUpdate(
+        credits: CreditsView(
+          balanceMicro: 0,
+          balance: "0 credits",
+          spendable: "0 credits",
+          outOfCredit: true,
+          whyOut: WhyOut.usedUp,
+          plan: credits.plan,
+          can: credits.can,
+          offer: credits.offer,
+          methods: const MethodsView(wallets: []),
+        ),
+      ),
+    );
+    final [view] = await pumpDesktop(tester, store: t);
+    await tell(
+      tester,
+      view,
+      const ClosedDesktopScreenEvent(
+        cause: DesktopClosed.cannotWake,
+        why: "Cloud can't wake.",
+      ),
+    );
+    expect(find.text("Cloud can't wake."), findsOne);
+    expect(find.text("See your credit"), findsOne);
+    expect(find.text("Wake Cloud"), findsNothing);
+  });
+
+  testWidgets("is hidden while the app is or a page covers it, and closes "
+      "the view as it closes", (tester) async {
+    final [view] = await pumpDesktop(tester);
+    view.calls.clear();
+    for (final state in [
+      AppLifecycleState.inactive,
+      AppLifecycleState.hidden,
+      AppLifecycleState.inactive,
+      AppLifecycleState.resumed,
+    ]) {
+      tester.binding.handleAppLifecycleStateChanged(state);
+    }
+    expect(view.calls, ["hidden true", "hidden false"]);
+
+    final navigator = tester.state<NavigatorState>(find.byType(Navigator));
+    unawaited(
+      navigator.push(
+        MaterialPageRoute<void>(builder: (_) => const Text("Over")),
+      ),
+    );
+    await tester.pumpAndSettle();
+    navigator.pop();
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    expect(view.calls, [
+      "hidden true",
+      "hidden false",
+      "hidden true",
+      "hidden false",
+    ]);
+
+    await tester.tap(find.byTooltip("Close"));
+    await tester.pumpAndSettle();
+    expect(find.byType(DesktopViewPage), findsNothing);
+    expect(view.calls, contains("close"));
+  });
+
+  testWidgets("a cloud chat's header offers its desktop", (tester) async {
+    final opened = <String>[];
+    final t = TestStore(
+      desktopView: (home) {
+        opened.add(home);
+        return ScriptedDesktop();
+      },
+    )..signIn();
+    Future<void> pumpHeader(String home) => tester.pumpWidget(
+      MaterialApp(
+        theme: LxTheme.light(),
+        home: Scaffold(
+          body: ChatHeader(
+            store: t.store,
+            chat: ChatView(
+              id: "a",
+              home: home,
+              title: "A mug from the shop",
+              run: RunView.idle,
+              modelQuiet: false,
+              pending: false,
+              held: true,
+              browser: false,
+            ),
+          ),
+        ),
+      ),
+    );
+    await pumpHeader("laptop");
+    expect(find.text("Desktop"), findsNothing);
+    await pumpHeader("cloud");
+    await tester.tap(find.text("Desktop"));
+    // The wait's spinner never settles: pump past the route's transition.
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.byType(DesktopViewPage), findsOneWidget);
+    expect(opened, ["cloud"]);
+  });
+}

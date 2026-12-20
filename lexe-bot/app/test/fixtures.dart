@@ -62,6 +62,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         ViewingIntent;
 import 'package:flutter/services.dart' show SystemChannels;
 import 'package:flutter_test/flutter_test.dart' show WidgetTester;
+import 'package:lexe_bot/desktop_view.dart' show OpenDesktopView;
 import 'package:lexe_bot/live_view.dart' show OpenLiveView;
 import 'package:lexe_bot/store.dart'
     show
@@ -83,6 +84,7 @@ class TestStore {
     Server server = const FakeServer(),
     Saver saver = const PlatformSaver(),
     OpenLiveView? liveView,
+    OpenDesktopView? desktopView,
     CarriedDrafts? carried,
   }) {
     this.store = ClientStore(
@@ -121,6 +123,7 @@ class TestStore {
       },
       fileCalls: const _NoFileCalls(),
       liveView: liveView,
+      desktopView: desktopView,
       saver: saver,
       server: server,
       carried: carried,

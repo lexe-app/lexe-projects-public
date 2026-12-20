@@ -29,6 +29,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
 import 'package:flutter/material.dart';
 import 'package:lexe_bot/credits.dart' show freeTimeLine, needsPlan, standing;
 import 'package:lexe_bot/route/credits.dart' show openCredits;
+import 'package:lexe_bot/route/desktop_view.dart' show openDesktopView;
 import 'package:lexe_bot/route/files.dart' show openFilesPage;
 import 'package:lexe_bot/route/live_view.dart' show openLiveView;
 import 'package:lexe_bot/route/settings.dart' show openSettings;
@@ -747,6 +748,11 @@ class ChatHeader extends StatelessWidget {
                     control: false,
                   ),
                 ),
+              if (chat != null && home?.kind == HomeKind.cloud)
+                _DesktopButton(
+                  onPressed: () =>
+                      openDesktopView(context, store, home: chat.home),
+                ),
               if (chat != null)
                 _ChatMenu(
                   chat: chat,
@@ -805,6 +811,20 @@ class _BrowserButton extends StatelessWidget {
       icon: const Icon(LxIcons.visibility, size: 18),
       label: const Text("Browser"),
     ),
+  );
+}
+
+/// "Desktop", which opens the view of the chat's cloud home's desktop.
+class _DesktopButton extends StatelessWidget {
+  const _DesktopButton({required this.onPressed});
+
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) => TextButton.icon(
+    onPressed: this.onPressed,
+    icon: const Icon(LxIcons.monitor, size: 18),
+    label: const Text("Desktop"),
   );
 }
 

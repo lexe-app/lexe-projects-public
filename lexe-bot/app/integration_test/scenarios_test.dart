@@ -7,8 +7,9 @@
 // sent offline or to a refused log, a cloud home whose wake fails, a halted
 // home started over from a chat whose send waits on it, a cloud home that
 // can't be reached, with a message sent to it, a cloud home's disk
-// with room or almost full, whose warning opens it in Settings, a turn whose
-// model says nothing for a while, then answers, mail sent without asking
+// with room or almost full, whose warning opens it in Settings, a cloud
+// home's desktop, viewed and then under control, a turn whose model says
+// nothing for a while, then answers, mail sent without asking
 // switched off and on again, then a message the agent remembers, linked to
 // what the home remembers in Settings, what lexe.cloud holds while you're
 // away and what this device checked of its hosts, a routine that waits for
@@ -656,6 +657,21 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await h.shoot("94-remove-home-working", settle: Duration.zero);
     await h.until(within<AlertDialog>(find.byType(ErrorLine)));
     await h.shoot("95-remove-home-failed");
+  },
+  "desktop_shown": (t) async {
+    final h = t.h;
+    await ready(t);
+    await t.back();
+    await t.openChat("Three days in Lisbon");
+
+    // The chat's Desktop opens its cloud home's desktop, drawn once open.
+    await h.tap(within<ChatHeader>(find.text("Desktop")));
+    await h.until(find.text("Take control"));
+    await h.shoot("122-desktop-shown");
+
+    await h.tap(find.text("Take control"));
+    await h.until(find.text("You have control"));
+    await h.shoot("122-desktop-control");
   },
   "no_credit": (t) async {
     final h = t.h;

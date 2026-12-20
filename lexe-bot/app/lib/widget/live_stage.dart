@@ -39,9 +39,11 @@ import 'package:lexe_bot/live_view.dart'
         Pinch,
         Press,
         Zoom,
+        codeKeyDown,
         keyDown,
         keysSentinel,
         liveButton,
+        modifiersDown,
         noZoom,
         pagePoint,
         pinch,
@@ -94,12 +96,17 @@ typedef _Touch = ({
 /// frame here and send nothing, and watching, one finger moves the zoomed
 /// frame. Watching, input goes to `onInput` as none, so that the person
 /// still counts as there.
+///
+/// With `keysByCode`, as a desktop takes them, a key goes by its code, a
+/// character's included, and only a phone's keyboard and an input method
+/// type text. The modifiers held as control starts go down then.
 class LiveStage extends StatefulWidget {
   const LiveStage({
     super.key,
     required this.frame,
     required this.cover,
     required this.control,
+    this.keysByCode = false,
     required this.keys,
     required this.onInput,
     required this.onLeave,
@@ -114,6 +121,7 @@ class LiveStage extends StatefulWidget {
   /// frame.
   final Widget? cover;
   final bool control;
+  final bool keysByCode;
   final StageKeys keys;
   final void Function(List<LiveInput> events) onInput;
 
@@ -154,13 +162,15 @@ class _LiveStageState extends State<LiveStage> {
     this.lifecycle = AppLifecycleListener(onStateChange: this.lifecycleChanged);
     this.keys.text.addListener(this.textChanged);
     this.keys.focus.addListener(this.focusChanged);
-    if (this.widget.control) this.focusKeys();
+    if (this.widget.control) this.controlStarts();
   }
 
   @override
   void didUpdateWidget(LiveStage old) {
     super.didUpdateWidget(old);
-    if (this.widget.control && !old.control) this.focusKeys();
+    if (this.widget.control && !old.control) this.controlStarts();
+    // The screen lets go of what was held as its control ends.
+    if (!this.widget.control) this.held.clear();
   }
 
   @override
@@ -182,9 +192,17 @@ class _LiveStageState extends State<LiveStage> {
     if (hidden != null) this.widget.onHidden(hidden);
   }
 
-  /// Gives the keys the focus once control shows: a keyboard's person types
-  /// to the screen next, and a phone's taps first.
-  void focusKeys() {
+  /// Presses the modifiers held, by their codes, and gives the keys the
+  /// focus once control shows: a keyboard's person types to the screen
+  /// next, and a phone's taps first.
+  void controlStarts() {
+    if (this.widget.keysByCode) {
+      final downs = modifiersDown(HardwareKeyboard.instance);
+      for (final (physical, down) in downs) {
+        this.held[physical] = down;
+      }
+      if (downs.isNotEmpty) this.send([for (final (_, down) in downs) down]);
+    }
     if (!isDesktop) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (this.mounted) this.keys.focus.requestFocus();
@@ -374,7 +392,7 @@ class _LiveStageState extends State<LiveStage> {
     if (!this.keys.text.value.composing.isCollapsed) {
       return KeyEventResult.ignored;
     }
-    final down = keyDown(
+    final down = (this.widget.keysByCode ? codeKeyDown : keyDown)(
       e,
       ctrl: keyboard.isControlPressed,
       shift: keyboard.isShiftPressed,
