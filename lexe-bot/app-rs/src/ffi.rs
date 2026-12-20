@@ -55,8 +55,8 @@ use lexe_bot_client::{
     platform::native::NativePlatform,
     update::Update,
     view::{
-        AttachmentView, ChatExportView, ErrorKind, ErrorView, ExportDetail,
-        SignupPolicy,
+        AppleOutcome, AttachmentView, ChatExportView, ErrorKind, ErrorView,
+        ExportDetail, SignupPolicy,
     },
 };
 use lexe_bot_core::{
@@ -506,6 +506,20 @@ impl AppClient {
         note: String,
     ) -> Option<ErrorView> {
         self.client.report_reply(node, note).await.err()
+    }
+
+    // --- Apple --- //
+
+    /// Sends `transactions`, the JWSs of the purchases that StoreKit gave
+    /// the app, to lexe.bot: what became of each, in order. Throws
+    /// `CallException` with why it failed, in which case none is finished
+    /// at Apple. See `Client::apple_transactions`.
+    pub async fn apple_transactions(
+        &self,
+        transactions: Vec<String>,
+    ) -> Result<Vec<AppleOutcome>, CallError> {
+        let sent = self.client.apple_transactions(transactions).await;
+        sent.map_err(call_failed)
     }
 }
 

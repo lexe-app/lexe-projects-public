@@ -72,6 +72,7 @@ use crate::{
 };
 
 mod accounts;
+mod apple;
 mod attach;
 mod blobs;
 mod cloud;
@@ -471,6 +472,16 @@ impl Backend for Remote {
                 let ctx = ctx.clone();
                 Box::pin(async move {
                     let sent = ctx.report(report).await;
+                    let _ = answer.send(sent.map_err(|e| e.view()));
+                })
+            }
+            Effect::AppleTransactions {
+                transactions,
+                answer,
+            } => {
+                let ctx = ctx.clone();
+                Box::pin(async move {
+                    let sent = ctx.apple_transactions(transactions).await;
                     let _ = answer.send(sent.map_err(|e| e.view()));
                 })
             }

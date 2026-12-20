@@ -37,8 +37,8 @@ export function dateTime(at: number, now = Date.now()): string {
 
 /**
  * Which of its views the panel shows: the plan on offer, without one or
- * once it broke; where it stands while paid for or due; that it ended, to
- * restart it; or that this version can't read it.
+ * once it broke; where it stands while paid for, due, or retried by Apple;
+ * that it ended, to restart it; or that this version can't read it.
  */
 export type PlanKind = "none" | "subscribed" | "ended" | "unknown";
 
@@ -49,6 +49,7 @@ export function planKind({ plan }: CreditsView): PlanKind {
       return "none";
     case "active":
     case "due":
+    case "retrying":
       return "subscribed";
     case "ended":
       return "ended";

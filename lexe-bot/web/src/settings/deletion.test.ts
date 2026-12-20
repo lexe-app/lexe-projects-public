@@ -25,6 +25,7 @@ const plan = (standing: PlanView["standing"]): PlanView => ({
   name: "lexe.bot",
   allowance: null,
   standing,
+  apple: null,
 });
 
 /** A plan paid until Dec 4, whose switch is `renews`. */

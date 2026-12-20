@@ -24,6 +24,7 @@ const offer: OfferView = {
   lexe_read_only: false,
   plan_free_months: 0,
   search_price: null,
+  apple: null,
 };
 
 describe("a top-up's amount", () => {

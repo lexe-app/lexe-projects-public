@@ -2608,6 +2608,8 @@ pub enum WhyOut {
     Ended,
     /// Its plan lapsed 45 days ago or more: the next payment starts afresh.
     Broken,
+    /// Its plan is paused while Apple tries again to charge for it.
+    Retrying,
     /// Its plan is active, but this week's allowance and the credit are
     /// spent.
     UsedUp,
@@ -2654,6 +2656,9 @@ impl WhyOut {
                 };
                 return format!("Your balance is {below} below zero.{ask}");
             }
+            (Self::Retrying, _) =>
+                "Your plan is paused, as the App Store couldn't renew it. \
+                 Check the payment method in your Apple account.",
             (Self::Unknown, _) => "Your account is out of credit.",
         };
         message.to_owned()
@@ -2669,6 +2674,40 @@ pub struct PlanView {
     /// While active, this week's credits.
     pub allowance: Option<AllowanceView>,
     pub standing: PlanStanding,
+    /// Where Apple's subscription for it stands, while it has one that Apple
+    /// hasn't ended.
+    pub apple: Option<AppleRenewal>,
+}
+
+/// Where Apple's subscription for a plan stands. Its user turns its renewal
+/// on and off at Apple.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(rename_all = "snake_case")]
+pub enum AppleRenewal {
+    /// Apple renews it.
+    Renews,
+    /// Its renewal is off at Apple, which charges nothing more unless its
+    /// user turns it back on there. The plan's standing says whether a card
+    /// or a wallet renews it.
+    Ends,
+    /// Apple's charge failed, and Apple tries again: the plan's standing is
+    /// `retrying`.
+    Retrying,
+    /// A state this version doesn't know.
+    Unknown,
+}
+
+impl From<api::AppleRenewal> for AppleRenewal {
+    fn from(renewal: api::AppleRenewal) -> Self {
+        match renewal {
+            api::AppleRenewal::Renews => Self::Renews,
+            api::AppleRenewal::Ends => Self::Ends,
+            api::AppleRenewal::Retrying => Self::Retrying,
+            api::AppleRenewal::Unknown => Self::Unknown,
+        }
+    }
 }
 
 /// Where a plan stands, and what its user may do about it, tagged by its
@@ -2700,6 +2739,10 @@ pub enum PlanStanding {
     /// It ended at `on`, long enough ago that the next payment starts
     /// afresh.
     Broken { on: u64 },
+    /// Apple's charge for the month from `since` failed, and Apple tries
+    /// again. The account spends nothing meanwhile, and its computer is
+    /// deleted on or after `breaks_at`, unless a charge succeeds.
+    Retrying { since: u64, breaks_at: u64 },
     /// A standing this version doesn't know.
     Unknown,
 }
@@ -2996,6 +3039,68 @@ pub struct OfferView {
     /// What a web search is charged: `75 credits`. `None` if the server
     /// gives no price.
     pub search_price: Option<String>,
+    /// What the iPhone app sells through Apple, where the server takes
+    /// Apple's payments.
+    pub apple: Option<AppleOfferView>,
+}
+
+/// What the iPhone app sells through Apple's In-App Purchase, as the ids of
+/// its products at Apple, whose prices StoreKit gives.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct AppleOfferView {
+    /// The account's UUID, which the app starts each purchase with, as
+    /// StoreKit's `appAccountToken`.
+    pub account_token: String,
+    /// The plan, as a subscription that renews monthly.
+    pub plan_product: String,
+    /// Packs of credit, smallest first.
+    pub packs: Vec<ApplePackView>,
+}
+
+/// A pack of credit that Apple sells.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct ApplePackView {
+    pub product: String,
+    /// The credit it adds, in words: `10,000 credits`.
+    pub credit: String,
+}
+
+/// What became of a purchase that the iPhone app sent to lexe.bot.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[serde(rename_all = "snake_case")]
+pub enum AppleOutcome {
+    /// Added to this account now.
+    Credited,
+    /// Added already: the app sent it before, or lexe.bot heard of it from
+    /// Apple.
+    Already,
+    /// It belongs to another lexe.bot account, which it was added to.
+    OtherAccount,
+    /// Bought in Apple's sandbox, as a test build buys: nothing was charged,
+    /// and nothing was added.
+    Sandbox,
+    /// lexe.bot refused it, so nothing was added.
+    Refused,
+    /// An outcome this version doesn't know.
+    Unknown,
+}
+
+impl From<api::AppleOutcome> for AppleOutcome {
+    fn from(outcome: api::AppleOutcome) -> Self {
+        match outcome {
+            api::AppleOutcome::Credited => Self::Credited,
+            api::AppleOutcome::Already => Self::Already,
+            api::AppleOutcome::OtherAccount => Self::OtherAccount,
+            api::AppleOutcome::Sandbox => Self::Sandbox,
+            api::AppleOutcome::Refused => Self::Refused,
+            api::AppleOutcome::Unknown => Self::Unknown,
+        }
+    }
 }
 
 /// A payment this device started: on Stripe's page, or by the connected

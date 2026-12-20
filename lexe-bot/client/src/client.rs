@@ -54,9 +54,9 @@ use crate::{
     platform::{MaybeSendSync, Platform, SeedKept},
     update::Update,
     view::{
-        AccountDeletion, AccountView, ApprovalMode, AttachmentView, Block,
-        ChatExportView, ChatSummary, ChatView, CodeTask, ConnectBy,
-        ConnectState, CreditHistoryView, CreditsChange, CreditsView,
+        AccountDeletion, AccountView, AppleOutcome, ApprovalMode,
+        AttachmentView, Block, ChatExportView, ChatSummary, ChatView, CodeTask,
+        ConnectBy, ConnectState, CreditHistoryView, CreditsChange, CreditsView,
         EmailChange, ErrorKind, ErrorView, ExportDetail, HomeView, LinkView,
         ModelView, NwcWallet, PayWith, PaymentState, PictureView, PortalView,
         RecoveryChange, RenewalView, RoutineView, ScheduleView, SearchView,
@@ -262,6 +262,12 @@ pub(crate) enum Effect {
     Report {
         report: ReportRequest,
         answer: Answer<()>,
+    },
+    // The iPhone app's purchases, as `Client::apple_transactions` asks: it
+    // answers.
+    AppleTransactions {
+        transactions: Vec<String>,
+        answer: Answer<Vec<AppleOutcome>>,
     },
     // A desktop view's steps to the screen, as `DesktopView` asks: each
     // answers.
@@ -883,6 +889,24 @@ impl Client {
                 None => Err(ErrorView::locked()),
             })?;
         self.ask(|answer| Effect::Report { report, answer }).await
+    }
+
+    /// Sends `transactions`, the purchases that StoreKit gave the iPhone
+    /// app, each the JWS that Apple signed, to lexe.bot, which applies each
+    /// once; then reads the account again, whose plan and credit they may
+    /// change. Answers what became of each, in order. Or it fails as a
+    /// whole, though some may have been applied, and the app sends them all
+    /// again later, when those come back `already`.
+    pub async fn apple_transactions(
+        &self,
+        transactions: Vec<String>,
+    ) -> Result<Vec<AppleOutcome>, ErrorView> {
+        self.check_unlocked()?;
+        self.ask(|answer| Effect::AppleTransactions {
+            transactions,
+            answer,
+        })
+        .await
     }
 
     /// Fails unless an account is unlocked here.

@@ -151,6 +151,13 @@ export const FAKE_SCENARIOS: Record<FakeScenario, string> = {
   plan_paused: "Signed in, with the plan due and paused past its grace",
   plan_retry_fails: "Signed in, with the plan due, where each retry fails",
   plan_ended: "Signed in, with the plan ended as renewal was off",
+  plan_apple: "Signed in, with the plan bought through Apple, which renews it",
+  plan_apple_ends:
+    "Signed in, with the plan bought through Apple, its renewal off there",
+  plan_apple_then_card:
+    "Signed in, with the plan paid through Apple, then the Visa renews it",
+  plan_apple_retrying:
+    "Signed in, with the plan paused while Apple retries its charge",
 };
 
 /** `?fake=<name>` named a scenario the fake doesn't have. */

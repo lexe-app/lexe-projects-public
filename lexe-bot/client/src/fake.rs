@@ -90,6 +90,15 @@
 //!   are fixed. [`WAITLIST_CONFIRM_LINK`] confirms the address, as often as it
 //!   is followed, and [`WAITLIST_LEAVE_LINK`] takes it off the list, once until
 //!   the client starts again. Every other token is a dead link.
+//! - The offer sells through Apple, the account's token being [`APPLE_TOKEN`].
+//!   `apple_transactions` reads a purchase written as `fake-jws:` and the JSON
+//!   of an object with its `id`, `product` and `token`, and `"sandbox": true`
+//!   for Apple's sandbox, as the server reads Apple's JWS. The plan's purchase
+//!   makes Apple renew it, until a month past the later of now and its months'
+//!   end; a pack's adds its credit. Each applies once, then answers `already`;
+//!   another token answers `other_account`, the sandbox `sandbox`, and anything
+//!   else `refused`. While Apple renews the plan, or retries its charge, a card
+//!   or a wallet can't renew it or pay for it.
 //! - A [`Scenario`] starts it in a state that these flows don't reach.
 
 use std::{
@@ -101,7 +110,8 @@ use std::{
 
 use lexe_bot_core::{
     api::{
-        AlarmOutcome, Allowance, CardStatus, Comeback, CreditEntry,
+        AlarmOutcome, Allowance, AppleOffer, AppleOutcome, ApplePack,
+        AppleRenewal, CardStatus, Comeback, CreditEntry,
         CreditKind as CreditEntryKind, CreditsQuery, CreditsResponse,
         DeletedDesktop, HomeConfig, MethodPick, NwcWallet, Offer, PayMethod,
         PayMethods, Payment, PaymentPurpose, PaymentState, Period, PlanDue,
@@ -194,8 +204,20 @@ static OFFER: LazyLock<Offer> = LazyLock::new(|| Offer {
     lexe_read_only: false,
     plan_free_months: 0,
     search_micro: Some(75_000),
-    apple: None,
+    apple: Some(AppleOffer {
+        account_token: APPLE_TOKEN.to_owned(),
+        plan_product: "bot.lexe.plan.monthly".to_owned(),
+        packs: [10_000, 25_000, 50_000, 100_000]
+            .map(|credits| ApplePack {
+                product: format!("bot.lexe.credit.{}k", credits / 1_000),
+                credit_micro: credits * credit::CREDIT_MICRO,
+            })
+            .to_vec(),
+    }),
 });
+
+/// The fake account's token for Apple's purchases.
+pub const APPLE_TOKEN: &str = "5b6f3f0e-0c1f-4d5e-9a5f-3c1d2e4f6a7b";
 
 /// The password that the fake treats as wrong.
 pub const WRONG_PASSWORD: &str = "wrong password";
@@ -515,6 +537,16 @@ pub enum Scenario {
     /// As [`Scenario::Methods`], with the plan ended 10 days ago as its
     /// renewal was off, and the Alby Hub's connection revoked.
     PlanEnded,
+    /// Signed in, with the plan bought through Apple, which renews it.
+    PlanApple,
+    /// As [`Scenario::PlanApple`], with its renewal turned off at Apple.
+    PlanAppleEnds,
+    /// As [`Scenario::PlanAppleEnds`], with the Visa renewing it once
+    /// Apple's months end.
+    PlanAppleThenCard,
+    /// As [`Scenario::PlanApple`], with Apple's charge 3 days ago failed:
+    /// Apple tries again, and the plan is paused meanwhile.
+    PlanAppleRetrying,
 }
 
 impl FromStr for Scenario {
@@ -604,6 +636,11 @@ impl Client {
             | Scenario::PlanPaused
             | Scenario::PlanRetryFails
             | Scenario::PlanEnded => world.methods_scenario(scenario, now),
+            Scenario::PlanApple
+            | Scenario::PlanAppleEnds
+            | Scenario::PlanAppleThenCard
+            | Scenario::PlanAppleRetrying =>
+                world.apple_scenario(scenario, now),
             Scenario::PlanLapsed => {
                 let paid_until = now / 1000 - 40 * day;
                 *plan = PlanStatus {
@@ -888,6 +925,8 @@ struct World {
     used_links: BTreeSet<String>,
     /// The files attached, sealed, by their hash.
     blobs: BTreeMap<BlobHash, Vec<u8>>,
+    /// The ids of Apple's transactions applied.
+    apple_applied: BTreeSet<String>,
 }
 
 /// A sign-up or a sign-in by email, awaiting the code mailed to `email`.
@@ -1194,6 +1233,12 @@ impl Backend for FakeBackend {
             Effect::Report { answer, .. } => Box::pin(async move {
                 ctx.platform.sleep(Ctx::LATENCY).await;
                 let _ = answer.send(Ok(()));
+            }),
+            Effect::AppleTransactions {
+                transactions,
+                answer,
+            } => Box::pin(async move {
+                let _ = answer.send(Ok(ctx.apple(transactions).await));
             }),
             Effect::DesktopHost { answer }
                 if ctx.scenario == Scenario::DesktopShown =>
@@ -2114,6 +2159,10 @@ impl Ctx {
             | Scenario::PlanUsedUp
             | Scenario::PlanLapsed
             | Scenario::PlanCancelled
+            | Scenario::PlanApple
+            | Scenario::PlanAppleEnds
+            | Scenario::PlanAppleThenCard
+            | Scenario::PlanAppleRetrying
             | Scenario::PlanComped
             | Scenario::ResumeRefused
             | Scenario::CheckoutPaid
@@ -2283,6 +2332,10 @@ impl Ctx {
             | Scenario::PlanUsedUp
             | Scenario::PlanLapsed
             | Scenario::PlanCancelled
+            | Scenario::PlanApple
+            | Scenario::PlanAppleEnds
+            | Scenario::PlanAppleThenCard
+            | Scenario::PlanAppleRetrying
             | Scenario::PlanComped
             | Scenario::ResumeRefused
             | Scenario::CheckoutPaid
@@ -2818,6 +2871,29 @@ impl Ctx {
         let set = world.set_plan_method(pick, now);
         drop(world);
         self.change_made(set);
+    }
+
+    /// Applies the iPhone app's `transactions` as the server does, a while
+    /// later, then reads the credit, which they may change.
+    async fn apple(
+        &self,
+        transactions: Vec<String>,
+    ) -> Vec<view::AppleOutcome> {
+        self.platform.sleep(Self::LATENCY).await;
+        let now = self.platform.now_ms() / 1000;
+        let mut world = self.lock();
+        let outcomes = transactions
+            .iter()
+            .map(|jws| world.apple_transaction(jws, now).into())
+            .collect::<Vec<_>>();
+        let credits = world.credits(now);
+        drop(world);
+        if let Some(client) = self.client.upgrade() {
+            client.update_account(|account| {
+                self.read_credit(&mut account.state, credits);
+            });
+        }
+        outcomes
     }
 
     /// Removes the wallet whose id is `id` as the server does, a while
@@ -5286,6 +5362,7 @@ impl World {
             reset_lost: false,
             used_links: BTreeSet::new(),
             blobs: BTreeMap::new(),
+            apple_applied: BTreeSet::new(),
         }
     }
 
@@ -5602,6 +5679,9 @@ impl World {
             self.switch_off(now);
             return Ok(());
         }
+        if self.apple_renews() {
+            return Err(Self::apple_renews_refusal());
+        }
         let plan = self.plan.as_ref();
         let active = plan.is_some_and(|plan| plan.state == PlanState::Active);
         let pick = self.methods.plan.as_ref();
@@ -5642,6 +5722,9 @@ impl World {
         pick: MethodPick,
         now: u64,
     ) -> Result<(), ErrorView> {
+        if self.apple_renews() {
+            return Err(Self::apple_renews_refusal());
+        }
         let refused = |message: &str| ErrorView::new(ErrorKind::Other, message);
         let paid_for = self.plan.as_ref().is_some_and(|plan| {
             plan.state == PlanState::Active && plan.paid_until > now
@@ -6321,7 +6404,7 @@ impl World {
             PlanState::Lapsed => plan.comeback.or(Some(owed)),
             _ => None,
         };
-        Some(PlanStatus {
+        let status = PlanStatus {
             renews,
             renews_by: pick.map(|pick| pick.method),
             card_saved: card,
@@ -6329,6 +6412,17 @@ impl World {
             breaks_at: Some(owed.breaks_at),
             due,
             ..plan.clone()
+        };
+        if !self.apple_renews() {
+            return Some(status);
+        }
+        // Apple charges for it, so it owes lexe.bot nothing.
+        Some(PlanStatus {
+            renews: true,
+            renews_by: Some(PayMethod::Apple),
+            comeback: None,
+            due: None,
+            ..status
         })
     }
 
@@ -6372,9 +6466,9 @@ impl World {
     /// `now`, in unix seconds, with the wallet it charges, if any. A card's
     /// page closes, or an invoice expires, at `closes_at`. Refused, as the
     /// server refuses it: a wallet that isn't the account's; a card saved
-    /// alone while one is; a retry with nothing due; and a card's checkout
+    /// alone while one is; a retry with nothing due; a card's checkout
     /// while the card's subscription renews the plan, until its months
-    /// ended and a try failed.
+    /// ended and a try failed; and the plan's while Apple renews it.
     fn start_payment(
         &mut self,
         purchase: &Purchase,
@@ -6395,6 +6489,9 @@ impl World {
             }
             _ => None,
         };
+        if purchase.for_plan() && self.apple_renews() {
+            return Err(Self::apple_renews_refusal());
+        }
         let plan = self.plan_status(now);
         let due = plan.as_ref().and_then(|plan| plan.due.as_ref());
         let (purpose, periods) = match (purchase, &plan) {
@@ -6576,11 +6673,7 @@ impl World {
                 _ => settled.method,
             },
             card_saved: false,
-            allowance: allowance.or(Some(Allowance {
-                micro: OFFER.allowance_micro,
-                used_micro: 0,
-                resets_at: now + Self::WEEK_SECS,
-            })),
+            allowance: allowance.or(Some(Self::new_allowance(now))),
             comeback: None,
             breaks_at: None,
             due: None,
@@ -6597,6 +6690,140 @@ impl World {
             self.history.insert(0, entry);
         }
         settled
+    }
+
+    /// A week's allowance, unused, from `now` in unix seconds.
+    fn new_allowance(now: u64) -> Allowance {
+        Allowance {
+            micro: OFFER.allowance_micro,
+            used_micro: 0,
+            resets_at: now + Self::WEEK_SECS,
+        }
+    }
+
+    /// Whether Apple renews the plan, or retries its charge.
+    fn apple_renews(&self) -> bool {
+        let apple = self.plan.as_ref().and_then(|plan| plan.apple);
+        matches!(apple, Some(AppleRenewal::Renews | AppleRenewal::Retrying))
+    }
+
+    /// The server's 409 for a card or a wallet while Apple renews the plan.
+    fn apple_renews_refusal() -> ErrorView {
+        let message =
+            "Apple renews this plan, so turn its renewal off there first";
+        ErrorView::new(ErrorKind::Other, message)
+    }
+
+    /// Applies the iPhone app's purchase `jws` at `now`, in unix seconds,
+    /// as the [module docs](self) say.
+    fn apple_transaction(&mut self, jws: &str, now: u64) -> AppleOutcome {
+        /// A purchase, as the fake writes it.
+        #[derive(Deserialize)]
+        struct Bought {
+            id: String,
+            product: String,
+            token: String,
+            #[serde(default)]
+            sandbox: bool,
+        }
+
+        let bought = jws
+            .strip_prefix("fake-jws:")
+            .and_then(|json| serde_json::from_str::<Bought>(json).ok());
+        let (Some(bought), Some(apple)) = (bought, self.offer.apple.clone())
+        else {
+            return AppleOutcome::Refused;
+        };
+        if bought.sandbox {
+            return AppleOutcome::Sandbox;
+        }
+        if bought.token != apple.account_token {
+            return AppleOutcome::OtherAccount;
+        }
+        if self.apple_applied.contains(&bought.id) {
+            return AppleOutcome::Already;
+        }
+        let pack = apple
+            .packs
+            .iter()
+            .find(|pack| pack.product == bought.product);
+        match pack {
+            _ if bought.product == apple.plan_product => self.apple_plan(now),
+            Some(pack) => {
+                let micro = pack.credit_micro;
+                self.balance_micro += micro;
+                let entry = CreditEntry {
+                    kind: CreditEntryKind::TopUp,
+                    at: now,
+                    micro,
+                    total_micro: micro,
+                    note: None,
+                    paid_cents: None,
+                    period: None,
+                };
+                self.history.insert(0, entry);
+            }
+            None => return AppleOutcome::Refused,
+        }
+        self.apple_applied.insert(bought.id);
+        AppleOutcome::Credited
+    }
+
+    /// Apple's purchase of the plan at `now`, in unix seconds: it is active
+    /// until a month past the later of `now` and its months' end, and Apple
+    /// renews it, so its own switch goes off.
+    fn apple_plan(&mut self, now: u64) {
+        let plan = self.plan.as_ref();
+        let plan = plan.filter(|plan| plan.state != PlanState::Broken);
+        let from = plan.map_or(now, |plan| plan.paid_until.max(now));
+        let to = from + Self::MONTH_SECS;
+        let active = plan.filter(|plan| plan.state == PlanState::Active);
+        let allowance = active.and_then(|plan| plan.allowance);
+        self.plan = Some(PlanStatus {
+            name: Self::PLAN_NAME.to_owned(),
+            paid_until: to,
+            renews: false,
+            renews_by: None,
+            state: PlanState::Active,
+            method: PayMethod::Apple,
+            card_saved: false,
+            allowance: allowance.or(Some(Self::new_allowance(now))),
+            comeback: None,
+            breaks_at: None,
+            due: None,
+            apple: Some(AppleRenewal::Renews),
+        });
+        self.failure = None;
+        let entry = CreditEntry {
+            kind: CreditEntryKind::Payment,
+            at: now,
+            micro: 0,
+            total_micro: 0,
+            note: None,
+            paid_cents: None,
+            period: Some(Period { from, to }),
+        };
+        self.history.insert(0, entry);
+    }
+
+    /// The plan as an Apple scenario has it, at `now`, in unix
+    /// milliseconds: bought through Apple, its own switch off unless the
+    /// Visa renews it after Apple.
+    fn apple_scenario(&mut self, scenario: Scenario, now: u64) {
+        let plan = self.plan.as_mut().expect("Seeded");
+        plan.method = PayMethod::Apple;
+        plan.renews = scenario == Scenario::PlanAppleThenCard;
+        plan.apple = Some(match scenario {
+            Scenario::PlanAppleEnds | Scenario::PlanAppleThenCard =>
+                AppleRenewal::Ends,
+            Scenario::PlanAppleRetrying => AppleRenewal::Retrying,
+            _ => AppleRenewal::Renews,
+        });
+        if scenario == Scenario::PlanAppleRetrying {
+            plan.paid_until = now / 1000 - 3 * 24 * 60 * 60;
+            plan.state = PlanState::Lapsed;
+            plan.allowance = None;
+        }
     }
 
     /// What the account may spend, as the server decides it: nothing
@@ -8474,18 +8701,18 @@ mod test {
         },
         update::Update,
         view::{
-            AccountView, ApprovalMode, ApprovalState, Block, BlockContent,
-            ChangeAuthor, ChangeView, ChatSummary, ChatView, ConnectBy,
-            ConnectState, ConnectableView, CreditEntryView, CreditHistoryView,
-            CreditKind, CreditsView, DeletionState, DepositView, DrawnFrom,
-            ErrorView, ExportDetail, HomeUpdate, HomeView, MissedView,
-            ModelView, NotKeptReason, NwcWallet, OfferState, OrderStage,
-            OrderView, PayMethod, PayWith, PaymentState, PaymentView,
-            PictureView, PlanStanding, PortalView, PreviewRow, PreviewView,
-            ProductView, RoutineView, RunView, SandboxView, ScheduleView,
-            SearchView, SendMode, SendView, SessionView, SettingsView,
-            ToolStatus, TurnOutcome, WaitingView, WalletKind, WalletStanding,
-            WhyOut,
+            AccountView, AppleRenewal, ApprovalMode, ApprovalState, Block,
+            BlockContent, ChangeAuthor, ChangeView, ChatSummary, ChatView,
+            ConnectBy, ConnectState, ConnectableView, CreditEntryView,
+            CreditHistoryView, CreditKind, CreditsView, DeletionState,
+            DepositView, DrawnFrom, ErrorView, ExportDetail, HomeUpdate,
+            HomeView, MissedView, ModelView, NotKeptReason, NwcWallet,
+            OfferState, OrderStage, OrderView, PayMethod, PayWith,
+            PaymentState, PaymentView, PictureView, PlanStanding, PortalView,
+            PreviewRow, PreviewView, ProductView, RoutineView, RunView,
+            SandboxView, ScheduleView, SearchView, SendMode, SendView,
+            SessionView, SettingsView, ToolStatus, TurnOutcome, WaitingView,
+            WalletKind, WalletStanding, WhyOut,
         },
     };
 
@@ -10405,6 +10632,10 @@ mod test {
             ("plan_paused", Scenario::PlanPaused),
             ("plan_retry_fails", Scenario::PlanRetryFails),
             ("plan_ended", Scenario::PlanEnded),
+            ("plan_apple", Scenario::PlanApple),
+            ("plan_apple_ends", Scenario::PlanAppleEnds),
+            ("plan_apple_then_card", Scenario::PlanAppleThenCard),
+            ("plan_apple_retrying", Scenario::PlanAppleRetrying),
         ];
         for (name, scenario) in names {
             assert_eq!(name.parse::<Scenario>(), Ok(scenario));
@@ -10741,7 +10972,9 @@ mod test {
 
     /// Each plan scenario shows its plan, and why nothing can be spent if it
     /// can't; and the default renews by card, with some of the week's
-    /// subscription credits used.
+    /// subscription credits used. Apple's say where Apple's subscription
+    /// stands, and while Apple renews the plan or retries its charge, Apple
+    /// is what renews it.
     #[tokio::test(start_paused = true)]
     async fn shows_each_plan() {
         let cases = [
@@ -10751,6 +10984,10 @@ mod test {
             (Scenario::PlanLapsed, Some(WhyOut::Ended)),
             (Scenario::PlanCancelled, None),
             (Scenario::PlanComped, None),
+            (Scenario::PlanApple, None),
+            (Scenario::PlanAppleEnds, None),
+            (Scenario::PlanAppleThenCard, None),
+            (Scenario::PlanAppleRetrying, Some(WhyOut::Retrying)),
         ];
         for (scenario, why_out) in cases {
             let client = client(scenario);
@@ -10810,6 +11047,27 @@ mod test {
                     assert_eq!(active, Some((false, false))),
                 Scenario::PlanComped =>
                     assert_eq!(active.map(|a| a.1), Some(true)),
+                Scenario::PlanApple => {
+                    assert_eq!(active, Some((true, false)));
+                    assert_eq!(plan.apple, Some(AppleRenewal::Renews));
+                }
+                Scenario::PlanAppleEnds => {
+                    assert_eq!(active, Some((false, false)));
+                    assert_eq!(plan.apple, Some(AppleRenewal::Ends));
+                }
+                Scenario::PlanAppleThenCard => {
+                    assert_eq!(active, Some((true, false)));
+                    assert_eq!(plan.apple, Some(AppleRenewal::Ends));
+                    assert_eq!(credits.methods.plan, Some(PayWith::Card));
+                }
+                Scenario::PlanAppleRetrying => {
+                    assert_eq!(plan.apple, Some(AppleRenewal::Retrying));
+                    assert!(
+                        matches!(plan.standing, PlanStanding::Retrying { .. }),
+                        "{:?}",
+                        plan.standing,
+                    );
+                }
                 _ => unreachable!("Not a case"),
             }
         }
@@ -11517,6 +11775,74 @@ mod test {
         let portal = |m: &Mirror| m.credits.as_ref().unwrap().portal.clone();
         ui.until("the portal", |m| portal(m) == ready).await;
         assert!(Ctx::PORTAL_URL.starts_with("https://portal.invalid/"));
+    }
+
+    /// The iPhone app's purchases apply once each: the plan's, which Apple
+    /// then renews, and a pack's, whose credit shows. Another account's, a
+    /// sandbox's and one the fake can't read apply nothing. While Apple
+    /// renews the plan, a card's renewal is refused.
+    #[tokio::test(start_paused = true)]
+    async fn applies_apples_purchases() {
+        /// Where Apple's subscription for the plan stands, and the plan.
+        fn renews(m: &Mirror) -> Option<(AppleRenewal, &PlanStanding)> {
+            let plan = m.credits.as_ref()?.plan.as_ref()?;
+            Some((plan.apple?, &plan.standing))
+        }
+
+        let client = client(Scenario::PlanNone);
+        let mut ui = Ui::new(&client);
+        ui.until("the credit", |m| m.credits.is_some()).await;
+        let balance = ui.mirror.credits.as_ref().unwrap().balance_micro;
+
+        let apple = OFFER.apple.clone().unwrap();
+        let (plan, pack) = (&apple.plan_product, &apple.packs[0].product);
+        let jws = |id: &str, product: &str, token: &str, sandbox: bool| {
+            let bought = json!({
+                "id": id,
+                "product": product,
+                "token": token,
+                "sandbox": sandbox,
+            });
+            format!("fake-jws:{bought}")
+        };
+        let other = "0f6e5d4c-3b2a-4190-8f7e-6d5c4b3a2918";
+        let sent = vec![
+            jws("1", plan, APPLE_TOKEN, false),
+            jws("2", pack, APPLE_TOKEN, false),
+            jws("3", plan, other, false),
+            jws("4", pack, APPLE_TOKEN, true),
+            jws("5", "bot.lexe.mug", APPLE_TOKEN, false),
+            "eyJh.eyJi.c2ln".to_owned(),
+        ];
+        let outcomes = client.apple_transactions(sent).await.unwrap();
+        let expected = [
+            view::AppleOutcome::Credited,
+            view::AppleOutcome::Credited,
+            view::AppleOutcome::OtherAccount,
+            view::AppleOutcome::Sandbox,
+            view::AppleOutcome::Refused,
+            view::AppleOutcome::Refused,
+        ];
+        assert_eq!(outcomes, expected);
+        ui.until("Apple's plan", |m| renews(m).is_some()).await;
+        let credits = ui.mirror.credits.clone().unwrap();
+        assert_eq!(credits.why_out, None);
+        assert_eq!(credits.balance_micro, balance + 10_000_000);
+        let (renewal, standing) = renews(&ui.mirror).unwrap();
+        assert_eq!(renewal, AppleRenewal::Renews);
+        assert!(matches!(
+            standing,
+            PlanStanding::Active { renews: true, .. }
+        ));
+
+        let again = vec![jws("1", plan, APPLE_TOKEN, false)];
+        let outcomes = client.apple_transactions(again).await;
+        assert_eq!(outcomes, Ok(vec![view::AppleOutcome::Already]));
+
+        client.dispatch(Intent::SetRenewal { renews: true });
+        tokio::time::sleep(Ctx::LATENCY * 2).await;
+        ui.drain();
+        assert_eq!(ui.errors, [World::apple_renews_refusal()]);
     }
 
     /// A renewing plan's renewal stops and resumes by its card. In

@@ -59,6 +59,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         ReadyPortalView,
         RejectedConnectState,
         RetryPlanIntent,
+        RetryingPlanStanding,
         RetryingWalletStanding,
         RevokedWalletStanding,
         SetPlanMethodIntent,
@@ -93,7 +94,10 @@ Standing standing(CreditsView? credits) => switch (credits) {
   null => Standing.unread,
   CreditsView(outOfCredit: false) => Standing.ready,
   CreditsView(whyOut: WhyOut.noPlan || WhyOut.broken) => Standing.start,
-  CreditsView(whyOut: WhyOut.lapsed || WhyOut.ended) => Standing.comeBack,
+  CreditsView(
+    whyOut: WhyOut.lapsed || WhyOut.ended || WhyOut.retrying,
+  ) =>
+    Standing.comeBack,
   _ => Standing.out,
 };
 
@@ -107,6 +111,7 @@ String? outWords(CreditsView credits) {
   return switch (credits.whyOut) {
     WhyOut.noPlan || WhyOut.broken => "No plan",
     WhyOut.lapsed || WhyOut.ended => "Plan lapsed",
+    WhyOut.retrying => "Plan paused",
     WhyOut.usedUp => "Out of credits",
     WhyOut.belowZero => "Credit below zero",
     WhyOut.unknown || null => null,
@@ -172,13 +177,15 @@ String _dateTime(int at, DateTime? now) =>
     date_format.formatDayAndTimeOnOneLine(at * 1000, now: now);
 
 /// Which of its views the Plan panel shows: the plan on offer, without one
-/// or once it broke; where it stands while paid for or due; that it ended,
-/// to restart it; or that this version can't read it.
+/// or once it broke; where it stands while paid for, due, or retried by
+/// Apple; that it ended, to restart it; or that this version can't read it.
 enum PlanKind { none, subscribed, ended, unknown }
 
 PlanKind planKind(CreditsView credits) => switch (credits.plan?.standing) {
   null || BrokenPlanStanding() => PlanKind.none,
-  ActivePlanStanding() || DuePlanStanding() => PlanKind.subscribed,
+  ActivePlanStanding() ||
+  DuePlanStanding() ||
+  RetryingPlanStanding() => PlanKind.subscribed,
   EndedPlanStanding() => PlanKind.ended,
   UnknownPlanStanding() => PlanKind.unknown,
 };
@@ -635,6 +642,7 @@ String noMethodsLine(CreditsView credits) => switch (credits.plan?.standing) {
   _ when !takesPayment => "None yet.",
   ActivePlanStanding() ||
   DuePlanStanding() ||
+  RetryingPlanStanding() ||
   UnknownPlanStanding() => "None yet.",
   EndedPlanStanding() =>
     "None yet. You can add a payment method now, or when you restart the "

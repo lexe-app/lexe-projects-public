@@ -48,6 +48,7 @@ export function creditsView(
       lexe_read_only: false,
       plan_free_months: 0,
       search_price: "75 credits",
+      apple: null,
     },
     payment: null,
     portal: null,
@@ -58,7 +59,7 @@ export function creditsView(
 
 /** A plan that stands as `standing`. */
 export function planView(standing: PlanStanding): PlanView {
-  return { name: "lexe.bot", allowance: null, standing };
+  return { name: "lexe.bot", allowance: null, standing, apple: null };
 }
 
 /** A plan paid for until `until`, which renews, but as `change` says. */

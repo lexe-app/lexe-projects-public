@@ -19,21 +19,23 @@ use futures_util::{FutureExt, StreamExt};
 use lexe_bot_core::{
     api::{
         Account as BotAccount, AlarmOutcome, AlarmStatus, Allowance,
-        AppendRequest, AppendResponse, AttachRead, AttachWrite, AuthResponse,
-        BotErrorKind, ConnectFlow, ConnectStarted, ConnectState as FlowState,
-        CreditEntry, CreditKind as CreditEntryKind, CreditsResponse,
-        DeleteAccountRequest, DeletedDesktop, EmailRequest, ErrorData,
-        ErrorResponse, FlowResponse, HomeConfig, HomeStatus, LexeStartRequest,
-        LinkPurpose as WireLinkPurpose, LinkRequest, LinkResponse, LiveStart,
-        LogEntry, LoginCodeRequest, LoginFinishRequest, LoginFinishResponse,
-        LoginStartRequest, LoginStartResponse, MailedCode, MethodPick,
-        NwcCompleteRequest, NwcPasteRequest, NwcStartRequest,
-        NwcWallet as WireNwcWallet, Offer, PasswordProof, PasswordResponse,
-        PayMethod as WirePayMethod, PayMethods, Payment, PaymentPurpose,
-        PaymentState as WireState, Period, PlacedDesktop, PlanCheckoutRequest,
-        PlanMethodRequest, PlanState, PlanStatus, PortalResponse, PurgeRequest,
-        PurgeResponse, PutDesktopRequest, PutHomeRequest, RELAY_WAITING,
-        ReadResponse, RecoverStartRequest, RecoverStartResponse, RecoveryPair,
+        AppendRequest, AppendResponse, AppleOutcome as WireAppleOutcome,
+        AppleTransactionsRequest, AppleTransactionsResponse, AttachRead,
+        AttachWrite, AuthResponse, BotErrorKind, ConnectFlow, ConnectStarted,
+        ConnectState as FlowState, CreditEntry, CreditKind as CreditEntryKind,
+        CreditsResponse, DeleteAccountRequest, DeletedDesktop, EmailRequest,
+        ErrorData, ErrorResponse, FlowResponse, HomeConfig, HomeStatus,
+        LexeStartRequest, LinkPurpose as WireLinkPurpose, LinkRequest,
+        LinkResponse, LiveStart, LogEntry, LoginCodeRequest,
+        LoginFinishRequest, LoginFinishResponse, LoginStartRequest,
+        LoginStartResponse, MailedCode, MethodPick, NwcCompleteRequest,
+        NwcPasteRequest, NwcStartRequest, NwcWallet as WireNwcWallet, Offer,
+        PasswordProof, PasswordResponse, PayMethod as WirePayMethod,
+        PayMethods, Payment, PaymentPurpose, PaymentState as WireState, Period,
+        PlacedDesktop, PlanCheckoutRequest, PlanMethodRequest, PlanState,
+        PlanStatus, PortalResponse, PurgeRequest, PurgeResponse,
+        PutDesktopRequest, PutHomeRequest, RELAY_WAITING, ReadResponse,
+        RecoverStartRequest, RecoverStartResponse, RecoveryPair,
         RemoveEmailRequest, Renewal, RenewalRequest, ReportRequest,
         ResetResponse, ResetStartRequest, SaveCardRequest, SealedRecord,
         SetEmailRequest, SetPasswordRequest, SetRecoveryRequest, SignedPayload,
@@ -133,20 +135,21 @@ use crate::{
     update::Update,
     verification::HostCheckView,
     view::{
-        AccountDeletion, ApprovalMode, Block, BlockContent, ChangeAuthor,
-        ChangeView, ChatSummary, CodeTask, ComputerView, ConnectBy,
-        ConnectState, ConnectView, ConnectableView, ConnectionProvider,
-        ConnectionState, CreditKind, DeletionState, DepositView, EmailChange,
-        ErrorKind, ErrorView, Grant, HomeConnectView, HomeState, LinkPurpose,
-        MissedView, NextComputer, NotKeptReason, NwcWallet, PairingState,
-        PayMethod, PayWith, PaymentState, PlanStanding, PortalView,
-        RecoveryChange, RenewalView, RunView, ScheduleView, SendMode,
-        SessionStep, SessionTask, SessionView, SignupPolicy, SyncState,
-        TurnOutcome, WaitingView, WakeStep, WalletKind, WalletStanding,
-        WalletView, WhyOut,
+        AccountDeletion, AppleOutcome, ApprovalMode, Block, BlockContent,
+        ChangeAuthor, ChangeView, ChatSummary, CodeTask, ComputerView,
+        ConnectBy, ConnectState, ConnectView, ConnectableView,
+        ConnectionProvider, ConnectionState, CreditKind, DeletionState,
+        DepositView, EmailChange, ErrorKind, ErrorView, Grant, HomeConnectView,
+        HomeState, LinkPurpose, MissedView, NextComputer, NotKeptReason,
+        NwcWallet, PairingState, PayMethod, PayWith, PaymentState,
+        PlanStanding, PortalView, RecoveryChange, RenewalView, RunView,
+        ScheduleView, SendMode, SessionStep, SessionTask, SessionView,
+        SignupPolicy, SyncState, TurnOutcome, WaitingView, WakeStep,
+        WalletKind, WalletStanding, WalletView, WhyOut,
     },
 };
 
+mod apple;
 mod attach;
 mod blobs;
 mod browser;
@@ -290,6 +293,11 @@ struct Servers {
     wake_timings: Vec<(HomeId, WakeTimings)>,
     /// The reports of replies, in order.
     reports: Vec<ReportRequest>,
+    /// The iPhone app's purchases, by call, in order.
+    apple_calls: Vec<Vec<String>>,
+    /// Answers a call with the iPhone app's purchases with an outcome too
+    /// few.
+    apple_short: bool,
     /// lexe.cloud refuses an attestation's POST with 405, as before it took
     /// one, so the nonce goes only in a GET's query.
     old_attest: bool,
@@ -797,6 +805,8 @@ impl Servers {
                     self.reports.push(parse::<ReportRequest>(&body)?);
                     Ok(json!({}))
                 }),
+            (Method::Post, "/v1/apple/transactions") =>
+                bot_account(bearer).and_then(|_| self.apple_transactions(&body)),
             (Method::Post, "/api/v1/auth") => self.cloud_auth(&body, now),
             (Method::Get, "/api/v1/desktop") => self.desktop(bearer),
             (Method::Post, path)
@@ -1574,6 +1584,30 @@ impl Servers {
             methods: self.methods.clone(),
             connect: vec![WireProvider::Google, WireProvider::Microsoft],
         }))
+    }
+
+    /// Answers the iPhone app's purchases each by its text up to a `:`, an
+    /// outcome's name, adding 1,000 credits for each `credited`.
+    fn apple_transactions(&mut self, body: &[u8]) -> Answer {
+        let request = parse::<AppleTransactionsRequest>(body)?;
+        let mut outcomes = request
+            .transactions
+            .iter()
+            .map(|jws| {
+                let name = jws.split(':').next().unwrap_or_default();
+                serde_json::from_value::<WireAppleOutcome>(json!(name)).unwrap()
+            })
+            .collect::<Vec<_>>();
+        for outcome in &outcomes {
+            if *outcome == WireAppleOutcome::Credited {
+                self.balance_micro += 1_000_000;
+            }
+        }
+        if self.apple_short {
+            outcomes.pop();
+        }
+        self.apple_calls.push(request.transactions);
+        Ok(json!(AppleTransactionsResponse { outcomes }))
     }
 
     /// Changes the password of the account of `token`, once the request

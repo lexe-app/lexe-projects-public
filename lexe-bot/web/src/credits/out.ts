@@ -23,6 +23,7 @@ export function standing(credits: CreditsView | null): Standing {
       return "start";
     case "lapsed":
     case "ended":
+    case "retrying":
       return "come_back";
     default:
       return "out";
@@ -44,6 +45,8 @@ export function outWords({ out_of_credit, why_out }: CreditsView) {
     case "lapsed":
     case "ended":
       return "Plan lapsed";
+    case "retrying":
+      return "Plan paused";
     case "used_up":
       return "Out of credits";
     case "below_zero":

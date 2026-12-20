@@ -2800,6 +2800,161 @@ class FfiConverterAllowanceView {
   }
 }
 
+class AppleOfferView {
+  final String accountToken;
+  final String planProduct;
+  final List<ApplePackView> packs;
+  const AppleOfferView({
+    required this.accountToken,
+    required this.planProduct,
+    required this.packs,
+  });
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is AppleOfferView &&
+          accountToken == other.accountToken &&
+          planProduct == other.planProduct &&
+          _uniffiDeepEquals(packs, other.packs);
+  @override
+  get hashCode => (accountToken, planProduct, _uniffiDeepHash(packs)).hashCode;
+}
+
+class FfiConverterAppleOfferView {
+  static AppleOfferView lift(RustBuffer buf) {
+    return FfiConverterAppleOfferView.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<AppleOfferView> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final accountToken_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final accountToken = accountToken_lifted.value;
+    new_offset += accountToken_lifted.bytesRead;
+    final planProduct_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final planProduct = planProduct_lifted.value;
+    new_offset += planProduct_lifted.bytesRead;
+    final packs_lifted = FfiConverterSequenceApplePackView.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final packs = packs_lifted.value;
+    new_offset += packs_lifted.bytesRead;
+    return LiftRetVal(
+      AppleOfferView(
+        accountToken: accountToken,
+        planProduct: planProduct,
+        packs: packs,
+      ),
+      new_offset - buf.offsetInBytes,
+    );
+  }
+
+  static RustBuffer lower(AppleOfferView value) {
+    final total_length =
+        FfiConverterString.allocationSize(value.accountToken) +
+        FfiConverterString.allocationSize(value.planProduct) +
+        FfiConverterSequenceApplePackView.allocationSize(value.packs) +
+        0;
+    final buf = Uint8List(total_length);
+    write(value, buf);
+    return toRustBuffer(buf);
+  }
+
+  static int write(AppleOfferView value, Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    new_offset += FfiConverterString.write(
+      value.accountToken,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterString.write(
+      value.planProduct,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterSequenceApplePackView.write(
+      value.packs,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset - buf.offsetInBytes;
+  }
+
+  static int allocationSize(AppleOfferView value) {
+    return FfiConverterString.allocationSize(value.accountToken) +
+        FfiConverterString.allocationSize(value.planProduct) +
+        FfiConverterSequenceApplePackView.allocationSize(value.packs) +
+        0;
+  }
+}
+
+class ApplePackView {
+  final String product;
+  final String credit;
+  const ApplePackView({required this.product, required this.credit});
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is ApplePackView &&
+          product == other.product &&
+          credit == other.credit;
+  @override
+  get hashCode => (product, credit).hashCode;
+}
+
+class FfiConverterApplePackView {
+  static ApplePackView lift(RustBuffer buf) {
+    return FfiConverterApplePackView.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<ApplePackView> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final product_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final product = product_lifted.value;
+    new_offset += product_lifted.bytesRead;
+    final credit_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final credit = credit_lifted.value;
+    new_offset += credit_lifted.bytesRead;
+    return LiftRetVal(
+      ApplePackView(product: product, credit: credit),
+      new_offset - buf.offsetInBytes,
+    );
+  }
+
+  static RustBuffer lower(ApplePackView value) {
+    final total_length =
+        FfiConverterString.allocationSize(value.product) +
+        FfiConverterString.allocationSize(value.credit) +
+        0;
+    final buf = Uint8List(total_length);
+    write(value, buf);
+    return toRustBuffer(buf);
+  }
+
+  static int write(ApplePackView value, Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    new_offset += FfiConverterString.write(
+      value.product,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterString.write(
+      value.credit,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset - buf.offsetInBytes;
+  }
+
+  static int allocationSize(ApplePackView value) {
+    return FfiConverterString.allocationSize(value.product) +
+        FfiConverterString.allocationSize(value.credit) +
+        0;
+  }
+}
+
 class AttachmentView {
   final String hash;
   final String? name;
@@ -6465,6 +6620,7 @@ class OfferView {
   final bool lexeReadOnly;
   final int planFreeMonths;
   final String? searchPrice;
+  final AppleOfferView? apple;
   const OfferView({
     required this.planPrice,
     required this.allowance,
@@ -6478,6 +6634,7 @@ class OfferView {
     required this.lexeReadOnly,
     required this.planFreeMonths,
     this.searchPrice,
+    this.apple,
   });
   @override
   operator ==(other) =>
@@ -6494,7 +6651,8 @@ class OfferView {
           topUpMax == other.topUpMax &&
           lexeReadOnly == other.lexeReadOnly &&
           planFreeMonths == other.planFreeMonths &&
-          searchPrice == other.searchPrice;
+          searchPrice == other.searchPrice &&
+          apple == other.apple;
   @override
   get hashCode => (
     planPrice,
@@ -6509,6 +6667,7 @@ class OfferView {
     lexeReadOnly,
     planFreeMonths,
     searchPrice,
+    apple,
   ).hashCode;
 }
 
@@ -6579,6 +6738,11 @@ class FfiConverterOfferView {
     );
     final searchPrice = searchPrice_lifted.value;
     new_offset += searchPrice_lifted.bytesRead;
+    final apple_lifted = FfiConverterOptionalAppleOfferView.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final apple = apple_lifted.value;
+    new_offset += apple_lifted.bytesRead;
     return LiftRetVal(
       OfferView(
         planPrice: planPrice,
@@ -6593,6 +6757,7 @@ class FfiConverterOfferView {
         lexeReadOnly: lexeReadOnly,
         planFreeMonths: planFreeMonths,
         searchPrice: searchPrice,
+        apple: apple,
       ),
       new_offset - buf.offsetInBytes,
     );
@@ -6612,6 +6777,7 @@ class FfiConverterOfferView {
         FfiConverterBool.allocationSize(value.lexeReadOnly) +
         FfiConverterUInt32.allocationSize(value.planFreeMonths) +
         FfiConverterOptionalString.allocationSize(value.searchPrice) +
+        FfiConverterOptionalAppleOfferView.allocationSize(value.apple) +
         0;
     final buf = Uint8List(total_length);
     write(value, buf);
@@ -6668,6 +6834,10 @@ class FfiConverterOfferView {
       value.searchPrice,
       Uint8List.view(buf.buffer, new_offset),
     );
+    new_offset += FfiConverterOptionalAppleOfferView.write(
+      value.apple,
+      Uint8List.view(buf.buffer, new_offset),
+    );
     return new_offset - buf.offsetInBytes;
   }
 
@@ -6684,6 +6854,7 @@ class FfiConverterOfferView {
         FfiConverterBool.allocationSize(value.lexeReadOnly) +
         FfiConverterUInt32.allocationSize(value.planFreeMonths) +
         FfiConverterOptionalString.allocationSize(value.searchPrice) +
+        FfiConverterOptionalAppleOfferView.allocationSize(value.apple) +
         0;
   }
 }
@@ -7323,16 +7494,23 @@ class PlanView {
   final String name;
   final AllowanceView? allowance;
   final PlanStanding standing;
-  const PlanView({required this.name, this.allowance, required this.standing});
+  final AppleRenewal? apple;
+  const PlanView({
+    required this.name,
+    this.allowance,
+    required this.standing,
+    this.apple,
+  });
   @override
   operator ==(other) =>
       identical(this, other) ||
       other is PlanView &&
           name == other.name &&
           allowance == other.allowance &&
-          standing == other.standing;
+          standing == other.standing &&
+          apple == other.apple;
   @override
-  get hashCode => (name, allowance, standing).hashCode;
+  get hashCode => (name, allowance, standing, apple).hashCode;
 }
 
 class FfiConverterPlanView {
@@ -7357,8 +7535,18 @@ class FfiConverterPlanView {
     );
     final standing = standing_lifted.value;
     new_offset += standing_lifted.bytesRead;
+    final apple_lifted = FfiConverterOptionalAppleRenewal.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final apple = apple_lifted.value;
+    new_offset += apple_lifted.bytesRead;
     return LiftRetVal(
-      PlanView(name: name, allowance: allowance, standing: standing),
+      PlanView(
+        name: name,
+        allowance: allowance,
+        standing: standing,
+        apple: apple,
+      ),
       new_offset - buf.offsetInBytes,
     );
   }
@@ -7368,6 +7556,7 @@ class FfiConverterPlanView {
         FfiConverterString.allocationSize(value.name) +
         FfiConverterOptionalAllowanceView.allocationSize(value.allowance) +
         FfiConverterPlanStanding.allocationSize(value.standing) +
+        FfiConverterOptionalAppleRenewal.allocationSize(value.apple) +
         0;
     final buf = Uint8List(total_length);
     write(value, buf);
@@ -7388,6 +7577,10 @@ class FfiConverterPlanView {
       value.standing,
       Uint8List.view(buf.buffer, new_offset),
     );
+    new_offset += FfiConverterOptionalAppleRenewal.write(
+      value.apple,
+      Uint8List.view(buf.buffer, new_offset),
+    );
     return new_offset - buf.offsetInBytes;
   }
 
@@ -7395,6 +7588,7 @@ class FfiConverterPlanView {
     return FfiConverterString.allocationSize(value.name) +
         FfiConverterOptionalAllowanceView.allocationSize(value.allowance) +
         FfiConverterPlanStanding.allocationSize(value.standing) +
+        FfiConverterOptionalAppleRenewal.allocationSize(value.apple) +
         0;
   }
 }
@@ -19382,6 +19576,90 @@ class RefusedAccountDeletion extends AccountDeletion {
   get hashCode => error.hashCode;
 }
 
+enum AppleOutcome { credited, already, otherAccount, sandbox, refused, unknown }
+
+class FfiConverterAppleOutcome {
+  static LiftRetVal<AppleOutcome> read(Uint8List buf) {
+    final index = buf.buffer.asByteData(buf.offsetInBytes).getInt32(0);
+    switch (index) {
+      case 1:
+        return LiftRetVal(AppleOutcome.credited, 4);
+      case 2:
+        return LiftRetVal(AppleOutcome.already, 4);
+      case 3:
+        return LiftRetVal(AppleOutcome.otherAccount, 4);
+      case 4:
+        return LiftRetVal(AppleOutcome.sandbox, 4);
+      case 5:
+        return LiftRetVal(AppleOutcome.refused, 4);
+      case 6:
+        return LiftRetVal(AppleOutcome.unknown, 4);
+      default:
+        throw UniffiInternalError(
+          UniffiInternalError.unexpectedEnumCase,
+          "Unable to determine enum variant",
+        );
+    }
+  }
+
+  static AppleOutcome lift(RustBuffer buffer) {
+    return FfiConverterAppleOutcome.read(buffer.asUint8List()).value;
+  }
+
+  static RustBuffer lower(AppleOutcome input) {
+    return toRustBuffer(createUint8ListFromInt(input.index + 1));
+  }
+
+  static int allocationSize(AppleOutcome _value) {
+    return 4;
+  }
+
+  static int write(AppleOutcome value, Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, value.index + 1);
+    return 4;
+  }
+}
+
+enum AppleRenewal { renews, ends, retrying, unknown }
+
+class FfiConverterAppleRenewal {
+  static LiftRetVal<AppleRenewal> read(Uint8List buf) {
+    final index = buf.buffer.asByteData(buf.offsetInBytes).getInt32(0);
+    switch (index) {
+      case 1:
+        return LiftRetVal(AppleRenewal.renews, 4);
+      case 2:
+        return LiftRetVal(AppleRenewal.ends, 4);
+      case 3:
+        return LiftRetVal(AppleRenewal.retrying, 4);
+      case 4:
+        return LiftRetVal(AppleRenewal.unknown, 4);
+      default:
+        throw UniffiInternalError(
+          UniffiInternalError.unexpectedEnumCase,
+          "Unable to determine enum variant",
+        );
+    }
+  }
+
+  static AppleRenewal lift(RustBuffer buffer) {
+    return FfiConverterAppleRenewal.read(buffer.asUint8List()).value;
+  }
+
+  static RustBuffer lower(AppleRenewal input) {
+    return toRustBuffer(createUint8ListFromInt(input.index + 1));
+  }
+
+  static int allocationSize(AppleRenewal _value) {
+    return 4;
+  }
+
+  static int write(AppleRenewal value, Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, value.index + 1);
+    return 4;
+  }
+}
+
 enum ApprovalMode { ask, auto }
 
 class FfiConverterApprovalMode {
@@ -26513,6 +26791,12 @@ class FfiConverterPlanStanding {
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 5:
+        final lifted = RetryingPlanStanding.read(subview);
+        return LiftRetVal<PlanStanding>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 6:
         final lifted = UnknownPlanStanding.read(subview);
         return LiftRetVal<PlanStanding>(
           lifted.value,
@@ -26798,6 +27082,65 @@ class BrokenPlanStanding extends PlanStanding {
   get hashCode => on_.hashCode;
 }
 
+class RetryingPlanStanding extends PlanStanding {
+  final int since;
+  final int breaksAt;
+  const RetryingPlanStanding({required this.since, required this.breaksAt});
+  RetryingPlanStanding._(int this.since, int this.breaksAt);
+  static LiftRetVal<RetryingPlanStanding> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final since_lifted = FfiConverterUInt64.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final since = since_lifted.value;
+    new_offset += since_lifted.bytesRead;
+    final breaksAt_lifted = FfiConverterUInt64.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final breaksAt = breaksAt_lifted.value;
+    new_offset += breaksAt_lifted.bytesRead;
+    return LiftRetVal(RetryingPlanStanding._(since, breaksAt), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return FfiConverterUInt64.allocationSize(since) +
+        FfiConverterUInt64.allocationSize(breaksAt) +
+        4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 5);
+    int new_offset = buf.offsetInBytes + 4;
+    new_offset += FfiConverterUInt64.write(
+      since,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterUInt64.write(
+      breaksAt,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is RetryingPlanStanding &&
+          since == other.since &&
+          breaksAt == other.breaksAt;
+  @override
+  get hashCode => (since, breaksAt).hashCode;
+}
+
 class UnknownPlanStanding extends PlanStanding {
   const UnknownPlanStanding();
   UnknownPlanStanding._();
@@ -26820,7 +27163,7 @@ class UnknownPlanStanding extends PlanStanding {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 5);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 6);
     int new_offset = buf.offsetInBytes + 4;
     return new_offset;
   }
@@ -30114,7 +30457,16 @@ class UnknownWalletStanding extends WalletStanding {
   get hashCode => 0;
 }
 
-enum WhyOut { noPlan, lapsed, ended, broken, usedUp, belowZero, unknown }
+enum WhyOut {
+  noPlan,
+  lapsed,
+  ended,
+  broken,
+  retrying,
+  usedUp,
+  belowZero,
+  unknown,
+}
 
 class FfiConverterWhyOut {
   static LiftRetVal<WhyOut> read(Uint8List buf) {
@@ -30129,10 +30481,12 @@ class FfiConverterWhyOut {
       case 4:
         return LiftRetVal(WhyOut.broken, 4);
       case 5:
-        return LiftRetVal(WhyOut.usedUp, 4);
+        return LiftRetVal(WhyOut.retrying, 4);
       case 6:
-        return LiftRetVal(WhyOut.belowZero, 4);
+        return LiftRetVal(WhyOut.usedUp, 4);
       case 7:
+        return LiftRetVal(WhyOut.belowZero, 4);
+      case 8:
         return LiftRetVal(WhyOut.unknown, 4);
       default:
         throw UniffiInternalError(
@@ -30738,6 +31092,106 @@ class FfiConverterOptionalAllowanceView {
     }
     buf[0] = 1;
     return FfiConverterAllowanceView.write(
+          value,
+          Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
+        ) +
+        1;
+  }
+}
+
+class FfiConverterOptionalAppleOfferView {
+  static AppleOfferView? lift(RustBuffer buf) {
+    return FfiConverterOptionalAppleOfferView.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<AppleOfferView?> read(Uint8List buf) {
+    if (ByteData.view(buf.buffer, buf.offsetInBytes).getInt8(0) == 0) {
+      return LiftRetVal(null, 1);
+    }
+    final result = FfiConverterAppleOfferView.read(
+      Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
+    );
+    return LiftRetVal<AppleOfferView?>(result.value, result.bytesRead + 1);
+  }
+
+  static int allocationSize([AppleOfferView? value]) {
+    if (value == null) {
+      return 1;
+    }
+    return FfiConverterAppleOfferView.allocationSize(value) + 1;
+  }
+
+  static RustBuffer lower(AppleOfferView? value) {
+    if (value == null) {
+      return toRustBuffer(Uint8List.fromList([0]));
+    }
+    final length = FfiConverterOptionalAppleOfferView.allocationSize(value);
+    final Pointer<Uint8> frameData = calloc<Uint8>(length);
+    final buf = frameData.asTypedList(length);
+    FfiConverterOptionalAppleOfferView.write(value, buf);
+    final bytes = calloc<ForeignBytes>();
+    bytes.ref.len = length;
+    bytes.ref.data = frameData;
+    return RustBuffer.fromBytes(bytes.ref);
+  }
+
+  static int write(AppleOfferView? value, Uint8List buf) {
+    if (value == null) {
+      buf[0] = 0;
+      return 1;
+    }
+    buf[0] = 1;
+    return FfiConverterAppleOfferView.write(
+          value,
+          Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
+        ) +
+        1;
+  }
+}
+
+class FfiConverterOptionalAppleRenewal {
+  static AppleRenewal? lift(RustBuffer buf) {
+    return FfiConverterOptionalAppleRenewal.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<AppleRenewal?> read(Uint8List buf) {
+    if (ByteData.view(buf.buffer, buf.offsetInBytes).getInt8(0) == 0) {
+      return LiftRetVal(null, 1);
+    }
+    final result = FfiConverterAppleRenewal.read(
+      Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
+    );
+    return LiftRetVal<AppleRenewal?>(result.value, result.bytesRead + 1);
+  }
+
+  static int allocationSize([AppleRenewal? value]) {
+    if (value == null) {
+      return 1;
+    }
+    return FfiConverterAppleRenewal.allocationSize(value) + 1;
+  }
+
+  static RustBuffer lower(AppleRenewal? value) {
+    if (value == null) {
+      return toRustBuffer(Uint8List.fromList([0]));
+    }
+    final length = FfiConverterOptionalAppleRenewal.allocationSize(value);
+    final Pointer<Uint8> frameData = calloc<Uint8>(length);
+    final buf = frameData.asTypedList(length);
+    FfiConverterOptionalAppleRenewal.write(value, buf);
+    final bytes = calloc<ForeignBytes>();
+    bytes.ref.len = length;
+    bytes.ref.data = frameData;
+    return RustBuffer.fromBytes(bytes.ref);
+  }
+
+  static int write(AppleRenewal? value, Uint8List buf) {
+    if (value == null) {
+      buf[0] = 0;
+      return 1;
+    }
+    buf[0] = 1;
+    return FfiConverterAppleRenewal.write(
           value,
           Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
         ) +
@@ -33989,6 +34443,51 @@ class FfiConverterSequenceAlign {
   }
 
   static RustBuffer lower(List<Align> value) {
+    final buf = Uint8List(allocationSize(value));
+    write(value, buf);
+    return toRustBuffer(buf);
+  }
+}
+
+class FfiConverterSequenceApplePackView {
+  static List<ApplePackView> lift(RustBuffer buf) {
+    return FfiConverterSequenceApplePackView.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<List<ApplePackView>> read(Uint8List buf) {
+    List<ApplePackView> res = [];
+    final length = buf.buffer.asByteData(buf.offsetInBytes).getInt32(0);
+    int offset = buf.offsetInBytes + 4;
+    for (var i = 0; i < length; i++) {
+      final ret = FfiConverterApplePackView.read(
+        Uint8List.view(buf.buffer, offset),
+      );
+      offset += ret.bytesRead;
+      res.add(ret.value);
+    }
+    return LiftRetVal(res, offset - buf.offsetInBytes);
+  }
+
+  static int write(List<ApplePackView> value, Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, value.length);
+    int offset = buf.offsetInBytes + 4;
+    for (var i = 0; i < value.length; i++) {
+      offset += FfiConverterApplePackView.write(
+        value[i],
+        Uint8List.view(buf.buffer, offset),
+      );
+    }
+    return offset - buf.offsetInBytes;
+  }
+
+  static int allocationSize(List<ApplePackView> value) {
+    return value
+            .map((l) => FfiConverterApplePackView.allocationSize(l))
+            .fold(0, (a, b) => a + b) +
+        4;
+  }
+
+  static RustBuffer lower(List<ApplePackView> value) {
     final buf = Uint8List(allocationSize(value));
     write(value, buf);
     return toRustBuffer(buf);

@@ -634,6 +634,9 @@ final OpenExceptionErrorHandler openExceptionErrorHandler =
     OpenExceptionErrorHandler();
 
 abstract class AppClientInterface {
+  Future<List<AppleOutcome>> appleTransactions({
+    required List<String> transactions,
+  });
   Future<ErrorView?> askReset({required String email});
   Future<Attached> attach({
     required String name,
@@ -798,6 +801,22 @@ class AppClient implements AppClientInterface {
     _AppClientFinalizer.detach(this);
     rustCall(
       (status) => uniffi_lexe_bot_app_rs_fn_free_appclient(_ptr, status),
+    );
+  }
+
+  Future<List<AppleOutcome>> appleTransactions({
+    required List<String> transactions,
+  }) {
+    return uniffiRustCallAsync(
+      () => uniffi_lexe_bot_app_rs_fn_method_appclient_apple_transactions(
+        uniffiClonePointer(),
+        FfiConverterSequenceString.lower(transactions),
+      ),
+      ffi_lexe_bot_app_rs_rust_future_poll_rust_buffer,
+      ffi_lexe_bot_app_rs_rust_future_complete_rust_buffer,
+      ffi_lexe_bot_app_rs_rust_future_free_rust_buffer,
+      FfiConverterSequenceAppleOutcome.lift,
+      callExceptionErrorHandler,
     );
   }
 
@@ -1911,6 +1930,51 @@ class FfiConverterOptionalString {
   }
 }
 
+class FfiConverterSequenceAppleOutcome {
+  static List<AppleOutcome> lift(RustBuffer buf) {
+    return FfiConverterSequenceAppleOutcome.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<List<AppleOutcome>> read(Uint8List buf) {
+    List<AppleOutcome> res = [];
+    final length = buf.buffer.asByteData(buf.offsetInBytes).getInt32(0);
+    int offset = buf.offsetInBytes + 4;
+    for (var i = 0; i < length; i++) {
+      final ret = FfiConverterAppleOutcome.read(
+        Uint8List.view(buf.buffer, offset),
+      );
+      offset += ret.bytesRead;
+      res.add(ret.value);
+    }
+    return LiftRetVal(res, offset - buf.offsetInBytes);
+  }
+
+  static int write(List<AppleOutcome> value, Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, value.length);
+    int offset = buf.offsetInBytes + 4;
+    for (var i = 0; i < value.length; i++) {
+      offset += FfiConverterAppleOutcome.write(
+        value[i],
+        Uint8List.view(buf.buffer, offset),
+      );
+    }
+    return offset - buf.offsetInBytes;
+  }
+
+  static int allocationSize(List<AppleOutcome> value) {
+    return value
+            .map((l) => FfiConverterAppleOutcome.allocationSize(l))
+            .fold(0, (a, b) => a + b) +
+        4;
+  }
+
+  static RustBuffer lower(List<AppleOutcome> value) {
+    final buf = Uint8List(allocationSize(value));
+    write(value, buf);
+    return toRustBuffer(buf);
+  }
+}
+
 class FfiConverterSequenceLiveInput {
   static List<LiveInput> lift(RustBuffer buf) {
     return FfiConverterSequenceLiveInput.read(buf.asUint8List()).value;
@@ -2482,6 +2546,15 @@ external Pointer<Void> uniffi_lexe_bot_app_rs_fn_constructor_appclient_staging(
   int mac_keychain,
   lexe_bot_client.RustBuffer pays,
   Pointer<RustCallStatus> uniffiStatus,
+);
+
+@Native<Pointer<Void> Function(Pointer<Void>, RustBuffer)>(
+  assetId: _uniffiAssetId,
+)
+external Pointer<Void>
+uniffi_lexe_bot_app_rs_fn_method_appclient_apple_transactions(
+  Pointer<Void> ptr,
+  RustBuffer transactions,
 );
 
 @Native<Pointer<Void> Function(Pointer<Void>, RustBuffer)>(
@@ -3277,6 +3350,10 @@ external int uniffi_lexe_bot_app_rs_checksum_func_time_zone_offset();
 external int uniffi_lexe_bot_app_rs_checksum_func_trash_note();
 
 @Native<Uint16 Function()>(assetId: _uniffiAssetId)
+external int
+uniffi_lexe_bot_app_rs_checksum_method_appclient_apple_transactions();
+
+@Native<Uint16 Function()>(assetId: _uniffiAssetId)
 external int uniffi_lexe_bot_app_rs_checksum_method_appclient_ask_reset();
 
 @Native<Uint16 Function()>(assetId: _uniffiAssetId)
@@ -3436,6 +3513,10 @@ void _checkApiChecksums() {
     throw UniffiInternalError.panicked("UniFFI API checksum mismatch");
   }
   if (uniffi_lexe_bot_app_rs_checksum_func_trash_note() != 25282) {
+    throw UniffiInternalError.panicked("UniFFI API checksum mismatch");
+  }
+  if (uniffi_lexe_bot_app_rs_checksum_method_appclient_apple_transactions() !=
+      51870) {
     throw UniffiInternalError.panicked("UniFFI API checksum mismatch");
   }
   if (uniffi_lexe_bot_app_rs_checksum_method_appclient_ask_reset() != 63486) {

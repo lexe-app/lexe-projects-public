@@ -64,20 +64,20 @@ use crate::{
     update::Update,
     verification::Verification,
     view::{
-        AboutView, AllowanceView, ApprovalMode, AttachState, AttachmentView,
-        CanView, CardView, ChangeAuthor, ChangeView, ChatSummary, ChatView,
-        ComebackView, ComputerView, ConnectBy, ConnectState, ConnectView,
-        CreditEntryView, CreditHistoryView, CreditKind, CreditsChange,
-        CreditsView, DeletionState, DeletionView, DepositView, DiskView,
-        DrawnFrom, DueView, EarlierDepositView, ErrorKind, ErrorView, HaltView,
-        HomeKind, HomeState, HomeUpdate, HomeView, MemoryView, MethodsView,
-        MissedView, ModelView, NextComputer, NotKeptReason, OfferView,
-        PayMethod, PayWith, PaymentPurpose, PaymentState, PaymentView,
-        PeriodView, PlanFailureView, PlanStanding, PlanView, PortalView,
-        RoutineRef, RoutineView, RunView, SandboxView, ScheduleView,
-        SearchView, SendMode, SendView, SettingsView, SyncState, SyncView,
-        ToolTitle, TurnOutcome, WaitingView, WalletKind, WalletStanding,
-        WalletView, WhyOut,
+        AboutView, AllowanceView, AppleOfferView, ApplePackView, AppleRenewal,
+        ApprovalMode, AttachState, AttachmentView, CanView, CardView,
+        ChangeAuthor, ChangeView, ChatSummary, ChatView, ComebackView,
+        ComputerView, ConnectBy, ConnectState, ConnectView, CreditEntryView,
+        CreditHistoryView, CreditKind, CreditsChange, CreditsView,
+        DeletionState, DeletionView, DepositView, DiskView, DrawnFrom, DueView,
+        EarlierDepositView, ErrorKind, ErrorView, HaltView, HomeKind,
+        HomeState, HomeUpdate, HomeView, MemoryView, MethodsView, MissedView,
+        ModelView, NextComputer, NotKeptReason, OfferView, PayMethod, PayWith,
+        PaymentPurpose, PaymentState, PaymentView, PeriodView, PlanFailureView,
+        PlanStanding, PlanView, PortalView, RoutineRef, RoutineView, RunView,
+        SandboxView, ScheduleView, SearchView, SendMode, SendView,
+        SettingsView, SyncState, SyncView, ToolTitle, TurnOutcome, WaitingView,
+        WalletKind, WalletStanding, WalletView, WhyOut,
     },
 };
 
@@ -3989,6 +3989,8 @@ impl Credits {
             Some(api::PlanState::Active) => WhyOut::UsedUp,
             Some(api::PlanState::Lapsed) if self.due().is_some() =>
                 WhyOut::Lapsed,
+            Some(api::PlanState::Lapsed) if self.apple_retries() =>
+                WhyOut::Retrying,
             Some(api::PlanState::Lapsed) => WhyOut::Ended,
             Some(api::PlanState::Broken) => WhyOut::Broken,
             Some(api::PlanState::Unknown) => WhyOut::Unknown,
@@ -4004,6 +4006,12 @@ impl Credits {
     /// What the plan owes, while it is due.
     fn due(&self) -> Option<&PlanDue> {
         self.plan.as_ref().and_then(|plan| plan.due.as_ref())
+    }
+
+    /// Whether Apple tries again to charge for the plan.
+    fn apple_retries(&self) -> bool {
+        let apple = self.plan.as_ref().and_then(|plan| plan.apple);
+        apple == Some(api::AppleRenewal::Retrying)
     }
 
     /// Whether the plan is paid for: active, with nothing due.
@@ -4245,13 +4253,14 @@ mod helpers {
                 .as_ref()
                 .map(|allowance| allowance_view(allowance, balance_micro)),
             standing: plan_standing(plan),
+            apple: plan.apple.map(AppleRenewal::from),
         }
     }
 
     /// Where `plan` stands: see [`PlanStanding`]. It is due while the
     /// server says what it owes, paused once lapsed; lapsed without, it
-    /// ended, which a `comeback` restarts. Its last month free is one paid
-    /// by `comp`.
+    /// ended, which a `comeback` restarts, or Apple retries its charge. Its
+    /// last month free is one paid by `comp`.
     fn plan_standing(plan: &PlanStatus) -> PlanStanding {
         let free = plan.method == api::PayMethod::Comp;
         let on = plan.paid_until;
@@ -4296,7 +4305,15 @@ mod helpers {
                     free,
                     comeback: comeback_view(&comeback),
                 },
-            (api::PlanState::Lapsed, None, None) => PlanStanding::Unknown,
+            (api::PlanState::Lapsed, None, None) =>
+                match (plan.apple, plan.breaks_at) {
+                    (Some(api::AppleRenewal::Retrying), Some(breaks_at)) =>
+                        PlanStanding::Retrying {
+                            since: on,
+                            breaks_at,
+                        },
+                    _ => PlanStanding::Unknown,
+                },
         }
     }
 
@@ -4474,6 +4491,18 @@ mod helpers {
             lexe_read_only: offer.lexe_read_only,
             plan_free_months: offer.plan_free_months,
             search_price: offer.search_micro.map(credit::price_words),
+            apple: offer.apple.as_ref().map(|apple| AppleOfferView {
+                account_token: apple.account_token.clone(),
+                plan_product: apple.plan_product.clone(),
+                packs: apple
+                    .packs
+                    .iter()
+                    .map(|pack| ApplePackView {
+                        product: pack.product.clone(),
+                        credit: credit::words(pack.credit_micro),
+                    })
+                    .collect(),
+            }),
         }
     }
 
@@ -5015,7 +5044,8 @@ mod test {
     /// The credit's view and a refusal for want of credit say why the
     /// account is out, and ask for a payment where the user pays here, or
     /// through Apple while the offer sells through Apple. Apple sells no
-    /// months owed, so a plan due asks for nothing there.
+    /// months owed, so a plan due asks for nothing there. A plan whose
+    /// charge Apple retries says so alike everywhere.
     #[test]
     fn asks_for_a_payment_where_the_user_pays() {
         const CREDIT: i64 = credit::CREDIT_MICRO;
@@ -5108,6 +5138,57 @@ mod test {
         );
         says(&mut state, Pays::ThroughApple, stating);
         says(&mut state, Pays::Elsewhere, stating);
+
+        let mut retrying = planned(lapsed, 0, 0);
+        let plan = retrying.plan.as_mut().unwrap();
+        plan.apple = Some(api::AppleRenewal::Retrying);
+        state.credits = Some(retrying);
+        let paused = "Your plan is paused, as the App Store couldn't renew \
+                      it. Check the payment method in your Apple account.";
+        for pays in [Pays::Here, Pays::ThroughApple, Pays::Elsewhere] {
+            says(&mut state, pays, paused);
+        }
+    }
+
+    /// An offer that sells through Apple names its products, each pack's
+    /// credit in words; a plan says where Apple's subscription stands.
+    #[test]
+    fn shows_what_apple_sells_and_renews() {
+        let offer = api::Offer {
+            apple: Some(apple_offer()),
+            ..planned(None, 0, 0).offer
+        };
+        let apple = AppleOfferView {
+            account_token: "5b6f3f0e-0c1f-4d5e-9a5f-3c1d2e4f6a7b".to_owned(),
+            plan_product: "bot.lexe.plan.monthly".to_owned(),
+            packs: vec![ApplePackView {
+                product: "bot.lexe.credit.10k".to_owned(),
+                credit: "10,000 credits".to_owned(),
+            }],
+        };
+        assert_eq!(helpers::offer_view(&offer).apple, Some(apple));
+
+        let cases = [
+            (None, None),
+            (Some(api::AppleRenewal::Renews), Some(AppleRenewal::Renews)),
+            (Some(api::AppleRenewal::Ends), Some(AppleRenewal::Ends)),
+            (
+                Some(api::AppleRenewal::Retrying),
+                Some(AppleRenewal::Retrying),
+            ),
+            (
+                Some(api::AppleRenewal::Unknown),
+                Some(AppleRenewal::Unknown),
+            ),
+        ];
+        let active = planned(Some(api::PlanState::Active), 0, 0);
+        for (renewal, shown) in cases {
+            let plan = PlanStatus {
+                apple: renewal,
+                ..active.plan.clone().unwrap()
+            };
+            assert_eq!(helpers::plan_view(&plan, 0).apple, shown);
+        }
     }
 
     /// Each way to pay shows as its own, and one this version doesn't know
@@ -5436,8 +5517,9 @@ mod test {
 
     /// A plan's standing: active, or free, until its months end; due, and
     /// paused once it lapsed, with what it owes and its last try; ended,
-    /// with what restarting it costs; broken; or, lapsed without either,
-    /// unknown.
+    /// with what restarting it costs; broken; retrying, while Apple tries
+    /// its charge again, with when the computer goes; or, lapsed without
+    /// any of these, unknown.
     #[test]
     fn says_the_plans_standing() {
         const PAID_UNTIL: u64 = 1_794_614_400;
@@ -5495,6 +5577,12 @@ mod test {
             breaks_at: Some(PAID_UNTIL + 45 * 86_400),
         };
 
+        let retrying = |breaks_at| PlanStatus {
+            breaks_at,
+            apple: Some(api::AppleRenewal::Retrying),
+            ..plan(lapsed, api::PayMethod::Apple, None, None)
+        };
+
         let owes = |failure| Some(due(PAID_UNTIL, failure));
         let cases = [
             (plan(active, card, None, None), active_view(false)),
@@ -5528,6 +5616,14 @@ mod test {
                 plan(api::PlanState::Broken, card, None, None),
                 PlanStanding::Broken { on: PAID_UNTIL },
             ),
+            (
+                retrying(Some(PAID_UNTIL + 45 * 86_400)),
+                PlanStanding::Retrying {
+                    since: PAID_UNTIL,
+                    breaks_at: PAID_UNTIL + 45 * 86_400,
+                },
+            ),
+            (retrying(None), PlanStanding::Unknown),
             (plan(lapsed, card, None, None), PlanStanding::Unknown),
             (
                 plan(api::PlanState::Unknown, card, owes(None), None),

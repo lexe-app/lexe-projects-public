@@ -155,6 +155,40 @@ over: string | null,
 resets_at: number, };
 
 /**
+ * What the iPhone app sells through Apple's In-App Purchase, as the ids of
+ * its products at Apple, whose prices StoreKit gives.
+ */
+export type AppleOfferView = { 
+/**
+ * The account's UUID, which the app starts each purchase with, as
+ * StoreKit's `appAccountToken`.
+ */
+account_token: string, 
+/**
+ * The plan, as a subscription that renews monthly.
+ */
+plan_product: string, 
+/**
+ * Packs of credit, smallest first.
+ */
+packs: Array<ApplePackView>, };
+
+/**
+ * A pack of credit that Apple sells.
+ */
+export type ApplePackView = { product: string, 
+/**
+ * The credit it adds, in words: `10,000 credits`.
+ */
+credit: string, };
+
+/**
+ * Where Apple's subscription for a plan stands. Its user turns its renewal
+ * on and off at Apple.
+ */
+export type AppleRenewal = "renews" | "ends" | "retrying" | "unknown";
+
+/**
  * Which tool calls wait for the user's approval.
  */
 export type ApprovalMode = "ask" | "auto";
@@ -1144,7 +1178,7 @@ error: string, };
  * What a fake client starts as, by its name, such as `sync_offline`, so
  * that a UI can show screens that the fake's flows don't reach.
  */
-export type FakeScenario = "signed_out" | "signed_in" | "invite_required" | "sign_up_unfinished" | "code_sign_up" | "code_sign_in" | "code_wrong" | "code_spent" | "email_taken" | "sync_offline" | "sync_refused" | "cloud_start_failed" | "cloud_no_host" | "delete_fails" | "delete_payment_pending" | "deleted_elsewhere" | "reset_elsewhere" | "email_none" | "email_adding" | "email_changing" | "email_refused" | "email_undeliverable" | "no_credit" | "credits_fail" | "deposit_kept" | "deposit_earlier" | "deposit_failed" | "sandbox_in_force" | "sandbox_off" | "sandbox_off_waiting" | "update_ready" | "update_refused" | "plan_none" | "plan_used_up" | "plan_lapsed" | "plan_cancelled" | "plan_comped" | "resume_refused" | "checkout_paid" | "checkout_fails" | "checkout_expires" | "routine_waits" | "routine_missed" | "routine_replied" | "computer_deleted" | "computer_deleted_active" | "computer_new" | "wallet_connected" | "wallet_retrying" | "wallet_revoked" | "wallet_expired" | "connect_rejected" | "connect_expires" | "wallet_waits" | "wallet_charge_slow" | "wallet_charge_fails" | "invoice_paid" | "invoice_expires" | "connections_none" | "mail_connected" | "send_auto" | "files_connected" | "connection_broken" | "connection_flow_open" | "connections_unavailable" | "offer_waiting" | "event_change_waiting" | "connection_fails" | "connection_expires" | "home_halted" | "home_unreachable" | "disk_third_used" | "disk_almost_full" | "files_asleep" | "files_change" | "model_quiet" | "secrets_kept" | "secrets_full" | "browser_hand_over" | "browser_elsewhere" | "desktop_shown" | "methods_no_plan" | "methods" | "plan_extra_in_use" | "plan_renewal_off" | "plan_due" | "plan_due_card" | "plan_paused" | "plan_retry_fails" | "plan_ended";
+export type FakeScenario = "signed_out" | "signed_in" | "invite_required" | "sign_up_unfinished" | "code_sign_up" | "code_sign_in" | "code_wrong" | "code_spent" | "email_taken" | "sync_offline" | "sync_refused" | "cloud_start_failed" | "cloud_no_host" | "delete_fails" | "delete_payment_pending" | "deleted_elsewhere" | "reset_elsewhere" | "email_none" | "email_adding" | "email_changing" | "email_refused" | "email_undeliverable" | "no_credit" | "credits_fail" | "deposit_kept" | "deposit_earlier" | "deposit_failed" | "sandbox_in_force" | "sandbox_off" | "sandbox_off_waiting" | "update_ready" | "update_refused" | "plan_none" | "plan_used_up" | "plan_lapsed" | "plan_cancelled" | "plan_comped" | "resume_refused" | "checkout_paid" | "checkout_fails" | "checkout_expires" | "routine_waits" | "routine_missed" | "routine_replied" | "computer_deleted" | "computer_deleted_active" | "computer_new" | "wallet_connected" | "wallet_retrying" | "wallet_revoked" | "wallet_expired" | "connect_rejected" | "connect_expires" | "wallet_waits" | "wallet_charge_slow" | "wallet_charge_fails" | "invoice_paid" | "invoice_expires" | "connections_none" | "mail_connected" | "send_auto" | "files_connected" | "connection_broken" | "connection_flow_open" | "connections_unavailable" | "offer_waiting" | "event_change_waiting" | "connection_fails" | "connection_expires" | "home_halted" | "home_unreachable" | "disk_third_used" | "disk_almost_full" | "files_asleep" | "files_change" | "model_quiet" | "secrets_kept" | "secrets_full" | "browser_hand_over" | "browser_elsewhere" | "desktop_shown" | "methods_no_plan" | "methods" | "plan_extra_in_use" | "plan_renewal_off" | "plan_due" | "plan_due_card" | "plan_paused" | "plan_retry_fails" | "plan_ended" | "plan_apple" | "plan_apple_ends" | "plan_apple_then_card" | "plan_apple_retrying";
 
 /**
  * How a wallet or its user ends what waits on it: a flow that connects it,
@@ -1818,7 +1852,12 @@ plan_free_months: number,
  * What a web search is charged: `75 credits`. `None` if the server
  * gives no price.
  */
-search_price: string | null, };
+search_price: string | null, 
+/**
+ * What the iPhone app sells through Apple, where the server takes
+ * Apple's payments.
+ */
+apple: AppleOfferView | null, };
 
 /**
  * Where an order stands. A UI shows the first four as steps of a row,
@@ -2019,7 +2058,7 @@ next_attempt_at: number | null, };
  * Where a plan stands, and what its user may do about it, tagged by its
  * `kind`. Times are in unix seconds.
  */
-export type PlanStanding = { "kind": "active", until: number, renews: boolean, free: boolean, breaks_at: number | null, } | { "kind": "due", due: DueView, } | { "kind": "ended", on: number, free: boolean, comeback: ComebackView, } | { "kind": "broken", on: number, } | { "kind": "unknown" };
+export type PlanStanding = { "kind": "active", until: number, renews: boolean, free: boolean, breaks_at: number | null, } | { "kind": "due", due: DueView, } | { "kind": "ended", on: number, free: boolean, comeback: ComebackView, } | { "kind": "broken", on: number, } | { "kind": "retrying", since: number, breaks_at: number, } | { "kind": "unknown" };
 
 /**
  * An account's monthly plan.
@@ -2028,7 +2067,12 @@ export type PlanView = { name: string,
 /**
  * While active, this week's credits.
  */
-allowance: AllowanceView | null, standing: PlanStanding, };
+allowance: AllowanceView | null, standing: PlanStanding, 
+/**
+ * Where Apple's subscription for it stands, while it has one that Apple
+ * hasn't ended.
+ */
+apple: AppleRenewal | null, };
 
 /**
  * Stripe's page for the card and the renewal, tagged by its `kind`.
@@ -2730,7 +2774,7 @@ pays: boolean, };
 /**
  * Why an account can spend nothing.
  */
-export type WhyOut = "no_plan" | "lapsed" | "ended" | "broken" | "used_up" | "below_zero" | "unknown";
+export type WhyOut = "no_plan" | "lapsed" | "ended" | "broken" | "retrying" | "used_up" | "below_zero" | "unknown";
 
 /**
  * Where an IANA time zone is.

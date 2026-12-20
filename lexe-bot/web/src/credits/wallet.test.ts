@@ -65,6 +65,7 @@ function credits(change: Partial<CreditsView> = {}): CreditsView {
       lexe_read_only: false,
       plan_free_months: 0,
       search_price: null,
+      apple: null,
     },
     payment: null,
     portal: null,
