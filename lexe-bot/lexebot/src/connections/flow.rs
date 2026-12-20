@@ -207,7 +207,7 @@ async fn connect(
         }
         match home.backend.connect_return(home.id(), &state).await {
             Ok(None) => unreachable.reached(),
-            Ok(Some(ConnectReturn::Code { code })) => break code,
+            Ok(Some(ConnectReturn::Code { code, .. })) => break code,
             Ok(Some(ConnectReturn::Error { error, .. })) =>
                 return failed(&provider.refusal_why(&error)),
             Ok(Some(ConnectReturn::Unknown)) =>

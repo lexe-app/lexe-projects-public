@@ -2126,17 +2126,22 @@ async fn flow_return(
     }
 }
 
-/// The providers' redirect: keeps the code, or the error, of an open flow,
-/// and answers the same page whatever it took.
+/// The providers' redirect: keeps the code or the error, with `iss`, of an
+/// open flow, and answers the same page whatever it took.
 async fn connect_return(
     State(fake): State<Arc<Fake>>,
     Query(query): Query<BTreeMap<String, String>>,
 ) -> Response {
+    let iss = query.get("iss").cloned();
     let returned = match (query.get("code"), query.get("error")) {
-        (Some(code), _) => Some(ConnectReturn::Code { code: code.clone() }),
+        (Some(code), _) => Some(ConnectReturn::Code {
+            code: code.clone(),
+            iss,
+        }),
         (None, Some(error)) => Some(ConnectReturn::Error {
             error: error.clone(),
             description: query.get("error_description").cloned(),
+            iss,
         }),
         (None, None) => None,
     };

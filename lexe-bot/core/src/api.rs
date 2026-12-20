@@ -74,6 +74,8 @@
 //!   redirect.
 //! - `GET /v1/connect/return`, public: a provider's redirect → a redirect to
 //!   `/open`, a page.
+//! - `GET /v1/connect/client`, public: → lexe.bot's OAuth client metadata
+//!   document, whose URL is its client id at an MCP server.
 //! - `GET /v1/home/vault?home=<id>` ([`HomeQuery`]), agent or home: →
 //!   [`VaultResponse`].
 //! - `PUT /v1/home/vault`, agent or home: [`PutVaultRequest`] → [`Empty`].
@@ -3590,16 +3592,25 @@ pub struct HomeConnectQuery {
 }
 
 /// `GET /v1/home/connect`: what the provider's redirect brought, tagged by
-/// its `kind`.
+/// its `kind`. Each kind carries the redirect's `iss` (RFC 9207), if any,
+/// which names the authorization server that sent it.
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ConnectReturn {
     /// Redeems nothing without the home's verifier.
-    Code { code: String },
+    Code {
+        code: String,
+        // compat: Absent from backends before it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        iss: Option<String>,
+    },
     /// The provider's OAuth `error`, and its `error_description`.
     Error {
         error: String,
         description: Option<String>,
+        // compat: Absent from backends before it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        iss: Option<String>,
     },
     /// A kind this version doesn't know.
     #[serde(other)]
@@ -4131,11 +4142,19 @@ impl fmt::Debug for HomeConnectQuery {
 impl fmt::Debug for ConnectReturn {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Code { .. } => f.debug_struct("Code").finish_non_exhaustive(),
-            Self::Error { error, description } => f
+            Self::Code { code: _, iss } => f
+                .debug_struct("Code")
+                .field("iss", iss)
+                .finish_non_exhaustive(),
+            Self::Error {
+                error,
+                description,
+                iss,
+            } => f
                 .debug_struct("Error")
                 .field("error", error)
                 .field("description", description)
+                .field("iss", iss)
                 .finish(),
             Self::Unknown => f.write_str("Unknown"),
         }
@@ -5926,23 +5945,51 @@ mod test {
             &poll,
             json!({ "home": "01".repeat(16), "state": "ab".repeat(32) }),
         );
+        // Without `iss`, as backends before it sent, and with it.
         let code = ConnectReturn::Code {
             code: "4/0Ab-code".to_owned(),
+            iss: None,
         };
         assert!(!format!("{code:?}").contains("4/0Ab-code"));
         assert_round_trips(
             &code,
             json!({ "kind": "code", "code": "4/0Ab-code" }),
         );
+        let iss = Some("https://app.hey.com".to_owned());
+        assert_round_trips(
+            &ConnectReturn::Code {
+                code: "4/0Ab-code".to_owned(),
+                iss: iss.clone(),
+            },
+            json!({
+                "kind": "code",
+                "code": "4/0Ab-code",
+                "iss": "https://app.hey.com",
+            }),
+        );
         assert_round_trips(
             &ConnectReturn::Error {
                 error: "access_denied".to_owned(),
                 description: None,
+                iss: None,
             },
             json!({
                 "kind": "error",
                 "error": "access_denied",
                 "description": null,
+            }),
+        );
+        assert_round_trips(
+            &ConnectReturn::Error {
+                error: "access_denied".to_owned(),
+                description: None,
+                iss,
+            },
+            json!({
+                "kind": "error",
+                "error": "access_denied",
+                "description": null,
+                "iss": "https://app.hey.com",
             }),
         );
         let later = json!({ "kind": "device_code", "user_code": "ABCD" });
