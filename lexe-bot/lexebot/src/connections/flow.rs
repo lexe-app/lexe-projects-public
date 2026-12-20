@@ -53,15 +53,30 @@ pub(super) struct OpenFlow {
 }
 
 /// Starts flow `flow` for client `client`: connecting `grants` at
-/// `provider`, unless the home halted. A device sends a flow again when its
-/// session opens, so a flow already open becomes `client`'s, and `client`
-/// gets its URL if it is out.
+/// `provider`.
 pub(crate) fn begin(
     home: &Arc<Home>,
     client: ClientId,
     flow: ConnectFlowId,
     provider: ConnectionProvider,
     grants: Vec<Grant>,
+) {
+    let connecting = {
+        let home = home.clone();
+        async move { connect(&home, flow, provider, grants).await }
+    };
+    open(home, client, flow, connecting);
+}
+
+/// Opens flow `flow` for client `client`, which `connect` runs, unless the
+/// home halted. A device sends a flow again when its session opens, so a
+/// flow already open becomes `client`'s, and `client` gets its URL if it is
+/// out.
+fn open(
+    home: &Arc<Home>,
+    client: ClientId,
+    flow: ConnectFlowId,
+    connect: impl Future<Output = Option<ConnectOutcome>> + Send + 'static,
 ) {
     if let Some(outcome) = halted(home) {
         home.hub.connect_ended(flow, outcome);
@@ -84,7 +99,7 @@ pub(crate) fn begin(
         home.hub.connect_ended(flow, outcome);
         return;
     }
-    let task = tokio::spawn(run(home.clone(), flow, provider, grants));
+    let task = tokio::spawn(run(home.clone(), flow, connect));
     let open = OpenFlow {
         task: task.abort_handle(),
         client,
@@ -93,27 +108,24 @@ pub(crate) fn begin(
     flows.insert(flow, open);
 }
 
-/// Runs flow `flow` to its end, which every client hears of, unless the
-/// home stops first, keeping the home in use meanwhile. If the home
-/// halts, the flow ends there, failed. If it panics, it fails with
+/// Runs flow `flow`'s `connect` to its end, which every client hears of,
+/// unless the home stops first, keeping the home in use meanwhile. If the
+/// home halts, the flow ends there, failed. If it panics, it fails with
 /// [`PANICKED`].
 async fn run(
     home: Arc<Home>,
     flow: ConnectFlowId,
-    provider: ConnectionProvider,
-    grants: Vec<Grant>,
+    connect: impl Future<Output = Option<ConnectOutcome>>,
 ) {
     let outcome = {
         let _open = home.in_use.flow();
         let connected =
-            AssertUnwindSafe(connect(&home, flow, provider, grants))
-                .catch_unwind()
-                .map(|connected| {
-                    connected.unwrap_or_else(|_| {
-                        home.end_if_poisoned();
-                        failed(PANICKED)
-                    })
-                });
+            AssertUnwindSafe(connect).catch_unwind().map(|connected| {
+                connected.unwrap_or_else(|_| {
+                    home.end_if_poisoned();
+                    failed(PANICKED)
+                })
+            });
         tokio::select! {
             // In order, so that a halted home's flow goes no further.
             biased;
@@ -164,63 +176,19 @@ async fn connect(
         return failed(&why);
     }
 
-    // The state names the flow at the backend; the verifier, which only the
-    // home holds, redeems its code.
-    let mut rng = SysRng::new();
-    let state = hex::encode(&rng.gen_bytes::<32>());
-    let verifier = URL_SAFE_NO_PAD.encode(rng.gen_bytes::<32>());
-    home.secrets.add(&verifier);
-    let challenge = sha256::digest(verifier.as_bytes());
-    let challenge = URL_SAFE_NO_PAD.encode(challenge.as_slice());
-    let expires_at = match home.backend.home_connect(home.id(), &state).await {
-        Ok(registered) => registered.expires_at,
-        Err(e) => {
-            tracing::warn!("Failed to open a connect flow: {e}");
-            return failed(match e {
-                e if e.kind() == Some(BotErrorKind::AtCapacity) =>
-                    "lexe.bot's server is busy, so try again in a few minutes",
-                BackendError::Api { .. } =>
-                    "lexe.bot's server refused the sign-in",
-                _ => "Couldn't reach lexe.bot's server. Try again",
-            });
-        }
+    let url = |state: &str, challenge: &str| {
+        let sign_in = home.log.read(|model| {
+            let kind = provider.provider();
+            tools::offer_sign_in(model, &home.id(), kind, &grants)
+        });
+        provider.authorize_url(&grants, state, challenge, &sign_in)
     };
-    let sign_in = home.log.read(|model| {
-        tools::offer_sign_in(model, &home.id(), provider.provider(), &grants)
-    });
-    let url = provider.authorize_url(&grants, &state, &challenge, &sign_in);
-    let open = ToClient::ConnectOpen {
-        flow,
-        url: ConnectUrl::new(url),
-        expires_at,
-    };
-    if !send_url(home, flow, open) {
-        return None;
-    }
-
-    // Wait for the provider's redirect.
-    let mut unreachable = Unreachable::new("a connect flow", &home.backend);
-    let code = loop {
-        tokio::time::sleep(POLL).await;
-        if time::now_secs() >= expires_at {
-            return Some(ConnectOutcome::Expired);
-        }
-        match home.backend.connect_return(home.id(), &state).await {
-            Ok(None) => unreachable.reached(),
-            Ok(Some(ConnectReturn::Code { code, .. })) => break code,
-            Ok(Some(ConnectReturn::Error { error, .. })) =>
-                return failed(&provider.refusal_why(&error)),
-            Ok(Some(ConnectReturn::Unknown)) =>
-                return failed(
-                    "lexe.bot's server sent an answer that this lexebot \
-                     can't read, so update lexebot",
-                ),
-            Err(e) if e.kind() == Some(BotErrorKind::NotFound) =>
-                return Some(ConnectOutcome::Expired),
-            Err(e) => unreachable.failed(&e),
-        }
-    };
-    home.secrets.add(&code);
+    let refusal_why = |error: &str| provider.refusal_why(error);
+    let Authorized { code, verifier } =
+        match authorize(home, flow, url, refusal_why).await {
+            Ok(authorized) => authorized,
+            Err(ended) => return ended,
+        };
 
     // Redeem the code, for the grants asked.
     let redeemed = match provider.redeem(&code, &verifier).await {
@@ -257,6 +225,80 @@ async fn connect(
     }
 }
 
+/// A sign-in's code, which the provider's redirect carried, and the PKCE
+/// verifier that redeems it. Both are secret.
+struct Authorized {
+    code: String,
+    verifier: String,
+}
+
+/// Steps 2 and 3 of the SPEC's flow, which every sign-in takes: opens flow
+/// `flow` at the backend, sends its client the URL that `url` makes of the
+/// flow's state and PKCE challenge, and waits for the redirect. A redirect
+/// with an error fails in `refusal_why`'s words for it. `Err` holds how the
+/// flow ends otherwise: `None` if its client left before it got the URL.
+async fn authorize(
+    home: &Home,
+    flow: ConnectFlowId,
+    url: impl FnOnce(&str, &str) -> String,
+    refusal_why: impl FnOnce(&str) -> String,
+) -> Result<Authorized, Option<ConnectOutcome>> {
+    // The state names the flow at the backend; the verifier, which only the
+    // home holds, redeems its code.
+    let mut rng = SysRng::new();
+    let state = hex::encode(&rng.gen_bytes::<32>());
+    let verifier = URL_SAFE_NO_PAD.encode(rng.gen_bytes::<32>());
+    home.secrets.add(&verifier);
+    let challenge = sha256::digest(verifier.as_bytes());
+    let challenge = URL_SAFE_NO_PAD.encode(challenge.as_slice());
+    let expires_at = match home.backend.home_connect(home.id(), &state).await {
+        Ok(registered) => registered.expires_at,
+        Err(e) => {
+            tracing::warn!("Failed to open a connect flow: {e}");
+            return Err(failed(match e {
+                e if e.kind() == Some(BotErrorKind::AtCapacity) =>
+                    "lexe.bot's server is busy, so try again in a few minutes",
+                BackendError::Api { .. } =>
+                    "lexe.bot's server refused the sign-in",
+                _ => "Couldn't reach lexe.bot's server. Try again",
+            }));
+        }
+    };
+    let open = ToClient::ConnectOpen {
+        flow,
+        url: ConnectUrl::new(url(&state, &challenge)),
+        expires_at,
+    };
+    if !send_url(home, flow, open) {
+        return Err(None);
+    }
+
+    // Wait for the provider's redirect.
+    let mut unreachable = Unreachable::new("a connect flow", &home.backend);
+    let code = loop {
+        tokio::time::sleep(POLL).await;
+        if time::now_secs() >= expires_at {
+            return Err(Some(ConnectOutcome::Expired));
+        }
+        match home.backend.connect_return(home.id(), &state).await {
+            Ok(None) => unreachable.reached(),
+            Ok(Some(ConnectReturn::Code { code, .. })) => break code,
+            Ok(Some(ConnectReturn::Error { error, .. })) =>
+                return Err(failed(&refusal_why(&error))),
+            Ok(Some(ConnectReturn::Unknown)) =>
+                return Err(failed(
+                    "lexe.bot's server sent an answer that this lexebot \
+                     can't read, so update lexebot",
+                )),
+            Err(e) if e.kind() == Some(BotErrorKind::NotFound) =>
+                return Err(Some(ConnectOutcome::Expired)),
+            Err(e) => unreachable.failed(&e),
+        }
+    };
+    home.secrets.add(&code);
+    Ok(Authorized { code, verifier })
+}
+
 /// Sends open flow `flow`'s client `message`, which has the flow's URL, and
 /// keeps it for a client that sends the flow again. Returns whether the
 /// client was there to take it.
@@ -276,7 +318,6 @@ fn halted(home: &Home) -> Option<ConnectOutcome> {
     Some(ConnectOutcome::Failed { why })
 }
 
-/// How a flow that fails for `why` ends.
 /// `grant` in the user's words.
 fn yours(grant: Grant) -> &'static str {
     match grant {
@@ -287,6 +328,7 @@ fn yours(grant: Grant) -> &'static str {
     }
 }
 
+/// How a flow that fails for `why` ends.
 fn failed(why: &str) -> Option<ConnectOutcome> {
     Some(ConnectOutcome::Failed {
         why: why.to_owned(),
