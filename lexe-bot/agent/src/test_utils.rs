@@ -1059,6 +1059,7 @@ mod test {
         Turn {
             chat: ChatId::from_array([2; 16]),
             path,
+            runs: BTreeMap::new(),
             prompt: Prompt {
                 system: "You are helpful.".to_owned(),
                 tools: Vec::new(),

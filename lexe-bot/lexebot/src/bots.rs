@@ -237,6 +237,33 @@ pub fn ended<'a>(
         })
 }
 
+/// The `<bot>` section of a turn in `chat`, if it is a live bot: its name,
+/// and the routines that post in it, each with its schedule.
+pub fn section(model: &Model, chat: ChatId) -> Option<String> {
+    model.bot(&chat)?;
+    let name = &model.chat(&chat)?.title;
+    let routines = in_chat(model, chat)
+        .map(|routine| {
+            let label = called(routine);
+            match &*routine.schedule {
+                Schedule::Cron { expr, tz } =>
+                    format!("\"{label}\" ({expr}, {tz})"),
+                Schedule::At { .. } => format!("\"{label}\" (once)"),
+                Schedule::Unknown => format!("\"{label}\""),
+            }
+        })
+        .collect::<Vec<_>>();
+    let posts = if routines.is_empty() {
+        "It has no routines now.".to_owned()
+    } else {
+        format!("Its routines post here: {}.", routines.join(", "))
+    };
+    Some(format!(
+        "This chat is the bot \"{name}\", which the person keeps and comes \
+         back to by name. {posts}"
+    ))
+}
+
 /// The routines that post in `chat`.
 pub fn in_chat(
     model: &Model,

@@ -856,7 +856,7 @@ mod helpers {
 
 #[cfg(test)]
 mod test {
-    use std::fs;
+    use std::{collections::BTreeMap, fs};
 
     use lexe_bot_agent::{
         computer::local::{
@@ -1108,6 +1108,7 @@ mod test {
             let turn = Turn {
                 chat: ChatId::from_array([2; 16]),
                 path: vec![asked],
+                runs: BTreeMap::new(),
                 prompt: harness.prompt(&[]),
                 model: ModelId::from("glm-5-3"),
                 mode,

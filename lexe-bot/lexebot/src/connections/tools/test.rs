@@ -526,6 +526,7 @@ async fn turn(
     let turn = Turn {
         chat: ChatId::from_array([2; 16]),
         path,
+        runs: BTreeMap::new(),
         prompt: harness.prompt(&[]),
         model: ModelId::from("glm-5-3"),
         mode,

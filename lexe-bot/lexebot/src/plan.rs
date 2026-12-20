@@ -34,7 +34,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::tz::TimeZone;
-use lexe_bot_agent::harness::{Approval, Steer, Turn};
+use lexe_bot_agent::harness::{Approval, RunOf, Steer, Turn};
 use lexe_bot_core::{
     ids::{ChatId, HomeId, ModelId, NodeId},
     log::{
@@ -74,13 +74,19 @@ impl<'a> Rules<'a> {
         }
     }
 
-    /// The sections that end the system prompt of each request of a turn,
-    /// read once as the turn starts: on a cloud home `<secrets>`, and on a
-    /// machine home `<folders>`.
-    pub fn sections(&self, model: &Model) -> Vec<(String, String)> {
+    /// The sections that end the system prompt of each request of a turn
+    /// in `chat`, read once as the turn starts: on a cloud home
+    /// `<secrets>`, on a machine home `<folders>`, and in a bot `<bot>`.
+    pub fn sections(
+        &self,
+        model: &Model,
+        chat: ChatId,
+    ) -> Vec<(String, String)> {
         let mut sections = user_secrets::sections(model, &self.home);
         let folders = self.folders.map(|folders| folders.section());
         sections.extend(folders.map(|section| ("folders".to_owned(), section)));
+        let bot = bots::section(model, chat);
+        sections.extend(bot.map(|section| ("bot".to_owned(), section)));
         sections
     }
 
@@ -196,9 +202,11 @@ impl TurnPlan {
         }
         path.reverse();
 
+        let runs = runs(model, &path);
         Turn {
             chat,
             path,
+            runs,
             prompt: agent_memory::prompt(
                 model,
                 rules.home,
@@ -207,9 +215,32 @@ impl TurnPlan {
             model: rules.turn_model(model, wanted.as_ref()),
             mode: Home::turn_mode(model, Some(&self.opener)),
             unattended: Home::unattended(Some(&self.opener)),
-            sections: rules.sections(model),
+            sections: rules.sections(model, chat),
         }
     }
+}
+
+/// The routine of each message of `path` that a routine's run or try sent:
+/// [`Turn::runs`].
+pub fn runs(model: &Model, path: &[Node]) -> BTreeMap<NodeId, RunOf> {
+    path.iter()
+        .filter_map(|node| {
+            let Payload::User {
+                from: Some(from), ..
+            } = &node.payload
+            else {
+                return None;
+            };
+            let routine = model.run_of(from)?;
+            let run_of = match model.routine(&routine) {
+                Some(routine) => RunOf::Routine {
+                    name: routine.name.clone(),
+                },
+                None => RunOf::Deleted,
+            };
+            Some((node.id, run_of))
+        })
+        .collect()
 }
 
 impl Answers {

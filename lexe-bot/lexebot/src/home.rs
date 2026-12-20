@@ -40,7 +40,7 @@ use crate::{
     log::{Append, AppendError, HomeLog},
     mark::Marks,
     pairing::Pairing,
-    plan::{Answers, Rules},
+    plan::{self, Answers, Rules},
     proxy::Proxied,
     secrets::Secrets,
     start::Place,
@@ -287,13 +287,15 @@ impl Home {
         chat: &ChatId,
         opener: Option<&PendingRequest>,
     ) -> Turn {
-        let path = model.path(chat).into_iter().cloned().collect();
+        let path = model.path(chat).into_iter().cloned().collect::<Vec<_>>();
+        let runs = plan::runs(model, &path);
         let wanted = model.chat(chat).and_then(|chat| chat.model.as_ref());
         let prompt = model.prompt(&self.id()).unwrap_or(&self.prompt);
         let rules = Rules::of(self);
         Turn {
             chat: *chat,
             path,
+            runs,
             prompt: agent_memory::prompt(
                 model,
                 self.id(),
@@ -302,7 +304,7 @@ impl Home {
             model: rules.turn_model(model, wanted),
             mode: Self::turn_mode(model, opener),
             unattended: Self::unattended(opener),
-            sections: rules.sections(model),
+            sections: rules.sections(model, *chat),
         }
     }
 

@@ -580,6 +580,7 @@ mod test {
             at: 0,
             payload,
             entry: None,
+            run_of: None,
         }
     }
 

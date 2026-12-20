@@ -11,6 +11,7 @@ use lexe_bot_core::{
 use serde_json::json;
 
 use super::{
+    memory::{last, system},
     refusals::{ack, refused},
     routines::{
         ask_settings, auto_settings, chat_starting, daily_far_off, ended,
@@ -528,5 +529,58 @@ async fn deleting_the_last_routine_offers_once() {
         "{offer}"
     );
     assert!(world.model().bot(&bot).is_some());
+    world.assert_clean().await;
+}
+
+/// A run's message ends with a note that names its routine, and once the
+/// routine is deleted, says so. A bot's turns end their system prompt with
+/// a `<bot>` section: its name and its routines.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_runs_message_names_its_routine() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    world.backend.set_bots(true);
+    auto_settings(&mut world);
+    let replies = ["Checked", "You're welcome"].map(Reply::text);
+    let endpoint = ScriptedEndpoint::start(replies).await;
+    let running = world.start_agent(&endpoint).await;
+    let (daily, bot) = bot_of(&mut world, "Prices", "Check the prices").await;
+    let re = world.request(None, Request::RunRoutine { routine: daily.id });
+    world.answered(re).await;
+    answered_with(&world, bot, "Checked").await;
+    ended(&world, bot).await;
+
+    let deleted = Routine {
+        deleted: true,
+        ..daily.clone()
+    };
+    let re = world.request(None, Request::Routine(deleted));
+    world.answered(re).await;
+    world.send(bot, "Thanks");
+    answered_with(&world, bot, "You're welcome").await;
+    running.stop().await;
+
+    let requests = endpoint.requests();
+    let Schedule::Cron { expr, .. } = &*daily.schedule else {
+        unreachable!("A daily routine runs by cron");
+    };
+    let is_bot = "This chat is the bot \"Prices\", which the person keeps \
+                  and comes back to by name.";
+    let section = format!(
+        "<bot>\n{is_bot} Its routines post here: \"Prices\" ({expr}, \
+         UTC).\n</bot>"
+    );
+    assert!(system(&requests[0]).ends_with(&section));
+    let ran = last(&requests[0]);
+    assert!(ran.starts_with("Check the prices"), "{ran}");
+    let named = "\n\n[Sent by the routine \"Prices\", ";
+    assert!(ran.contains(named), "{ran}");
+    let not_written = "; the person didn't write it just now]";
+    assert!(ran.ends_with(not_written), "{ran}");
+
+    let none = format!("<bot>\n{is_bot} It has no routines now.\n</bot>");
+    assert!(system(&requests[1]).ends_with(&none));
+    let ran = requests[1]["messages"][1]["content"].as_str().unwrap();
+    let gone = "\n\n[Sent by a routine since deleted, ";
+    assert!(ran.contains(gone) && ran.ends_with(not_written), "{ran}");
     world.assert_clean().await;
 }

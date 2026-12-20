@@ -14,7 +14,7 @@
 //! of the model's context ([`helpers::drops`]): the model reads a line that
 //! says so in place of each, and the path keeps them whole.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 
 use lexe_bot_core::{
     ids::NodeId,
@@ -25,7 +25,7 @@ use serde_json::{Value, json};
 
 use crate::{
     agent::images::{NotShown, Shown},
-    harness::HarnessError,
+    harness::{HarnessError, RunOf},
     provider::{Message, ToolCall},
     tools, uploads,
 };
@@ -57,6 +57,8 @@ pub(super) struct Item {
     pub at: u64,
     pub payload: Payload,
     pub entry: Option<Entry>,
+    /// On a user message: the routine whose run or try sent it, if one did.
+    pub run_of: Option<RunOf>,
 }
 
 /// This harness's own entry on a node, as JSON. A field this version
@@ -285,8 +287,12 @@ impl Batch {
     }
 }
 
-/// The path's nodes, with their entries read.
-pub(super) fn items(path: &[Node]) -> Result<Vec<Item>, HarnessError> {
+/// The path's nodes, with their entries read, and the routine of each
+/// message a run sent, as `runs` gives it.
+pub(super) fn items(
+    path: &[Node],
+    runs: &BTreeMap<NodeId, RunOf>,
+) -> Result<Vec<Item>, HarnessError> {
     path.iter()
         .map(|node| {
             let entry = node
@@ -299,6 +305,7 @@ pub(super) fn items(path: &[Node]) -> Result<Vec<Item>, HarnessError> {
                 at: node.at,
                 payload: node.payload.clone(),
                 entry,
+                run_of: runs.get(&node.id).cloned(),
             })
         })
         .collect()
@@ -683,17 +690,32 @@ fn user_text(
 }
 
 /// The note that ends user message `item` as the model reads it: when the
-/// home stored it, in the sender's time zone if the node keeps one.
+/// home stored it, in the sender's time zone if the node keeps one, and
+/// for a routine's message, which routine sent it.
 fn sent(item: &Item) -> String {
     let tz = match &item.payload {
         Payload::User { tz, .. } => tz.as_deref(),
         _ => None,
     };
     let when = tools::when(item.at, tz);
-    match tz {
-        Some(_) => format!("[Sent {when}]"),
-        None => format!("[Sent {when}, the person's time zone is not known]"),
-    }
+    let by = match &item.run_of {
+        None => String::new(),
+        Some(RunOf::Routine { name: Some(name) }) =>
+            format!(" by the routine \"{name}\","),
+        Some(RunOf::Routine { name: None }) => " by a routine,".to_owned(),
+        Some(RunOf::Deleted) => " by a routine since deleted,".to_owned(),
+    };
+    let zone = if tz.is_some() {
+        ""
+    } else {
+        ", the person's time zone is not known"
+    };
+    let not_written = if item.run_of.is_some() {
+        "; the person didn't write it just now"
+    } else {
+        ""
+    };
+    format!("[Sent{by} {when}{zone}{not_written}]")
 }
 
 /// A result's text. A blob in it isn't on the computer, so only its name
@@ -931,6 +953,7 @@ mod test {
             at: 0,
             payload,
             entry,
+            run_of: None,
         }
     }
 
@@ -1637,6 +1660,43 @@ mod test {
             sent(&unknown),
             "[Sent Thursday 2026-12-03 09:03 UTC, the person's time zone is \
              not known]"
+        );
+
+        // A routine's message says which routine sent it.
+        let ran = |run_of| Item {
+            run_of: Some(run_of),
+            ..sent_from(1, DEC_3, Some("America/Los_Angeles"))
+        };
+        let named = RunOf::Routine {
+            name: Some("Prices".to_owned()),
+        };
+        let unnamed = RunOf::Routine { name: None };
+        let (when, not_written) = (
+            "Thursday 2026-12-03 01:03, America/Los_Angeles (UTC-08:00)",
+            "the person didn't write it just now",
+        );
+        assert_eq!(
+            sent(&ran(named)),
+            format!("[Sent by the routine \"Prices\", {when}; {not_written}]")
+        );
+        assert_eq!(
+            sent(&ran(unnamed)),
+            format!("[Sent by a routine, {when}; {not_written}]")
+        );
+        assert_eq!(
+            sent(&ran(RunOf::Deleted)),
+            format!("[Sent by a routine since deleted, {when}; {not_written}]")
+        );
+        let unknown = Item {
+            run_of: Some(RunOf::Deleted),
+            ..sent_from(1, DEC_3, None)
+        };
+        assert_eq!(
+            sent(&unknown),
+            format!(
+                "[Sent by a routine since deleted, Thursday 2026-12-03 09:03 \
+                 UTC, the person's time zone is not known; {not_written}]"
+            )
         );
 
         // The same local time on either side of the change to standard

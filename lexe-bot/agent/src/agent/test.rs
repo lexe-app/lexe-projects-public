@@ -152,6 +152,7 @@ fn turn(harness: &AgentHarness, path: Vec<Node>, mode: Mode) -> Turn {
     Turn {
         chat: ChatId::from_array([2; 16]),
         path,
+        runs: BTreeMap::new(),
         prompt: harness.prompt(&[]),
         model: ModelId::from(MODEL),
         mode,

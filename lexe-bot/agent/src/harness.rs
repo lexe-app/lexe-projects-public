@@ -8,7 +8,7 @@
 //! hand it the answer to a gated tool call ([`TurnControl`]).
 
 use std::{
-    collections::VecDeque,
+    collections::{BTreeMap, VecDeque},
     future,
     pin::{self, Pin},
 };
@@ -96,6 +96,9 @@ pub struct Turn {
     /// The chat's nodes from a root to its head, which the turn continues
     /// from. Each node carries the harness's own entry, for exact replay.
     pub path: Vec<Node>,
+    /// The routine of each user message of the path that a routine's run or
+    /// try sent, which the person didn't write.
+    pub runs: BTreeMap<NodeId, RunOf>,
     /// What a chat starts from while its path has no entries of the
     /// harness's.
     pub prompt: Prompt,
@@ -110,6 +113,15 @@ pub struct Turn {
     /// prompt the chat runs on, as `(name, content)`: what may change while
     /// a chat goes on, which the prompt it pinned can't hold.
     pub sections: Vec<(String, String)>,
+}
+
+/// The routine whose run or try sent a user message.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum RunOf {
+    /// A routine the home keeps, with its name if it has one.
+    Routine { name: Option<String> },
+    /// A routine since deleted.
+    Deleted,
 }
 
 /// How a turn ended.

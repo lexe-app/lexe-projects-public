@@ -314,7 +314,7 @@ impl AgentHarness {
         turn: &Turn,
         computer: &dyn Computer,
     ) -> Result<Request, HarnessError> {
-        let items = history::items(&turn.path)?;
+        let items = history::items(&turn.path, &turn.runs)?;
         let prompt = self.pinned(&items).unwrap_or(&turn.prompt);
         let config = self.models.get(&turn.model);
         let sees = config.sees_images;
@@ -427,7 +427,7 @@ impl Harness for AgentHarness {
         out: &mut dyn TurnSink,
         ctl: &mut TurnControl,
     ) -> Result<TurnEnd, HarnessError> {
-        let items = history::items(&turn.path)?;
+        let items = history::items(&turn.path, &turn.runs)?;
         let prompt = self.pinned(&items).cloned();
         let run = Run {
             harness: self,
@@ -454,7 +454,7 @@ impl Harness for AgentHarness {
     /// A summary would stand for any call still to run, so this refuses a
     /// path whose last response has calls without results, as at a gate.
     async fn compact(&self, turn: Turn) -> Result<Payload, HarnessError> {
-        let items = history::items(&turn.path)?;
+        let items = history::items(&turn.path, &turn.runs)?;
         if history::open_batch(&items).is_some() {
             let msg = "The path ends among a response's calls";
             return Err(HarnessError::Invalid(msg.to_owned()));
@@ -1174,6 +1174,7 @@ impl Run<'_> {
             at,
             payload,
             entry,
+            run_of: None,
         });
         Ok(())
     }
