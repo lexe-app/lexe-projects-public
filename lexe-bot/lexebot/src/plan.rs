@@ -884,9 +884,10 @@ mod helpers {
                 }
                 (chat.title.clone(), Some(wanted.clone()))
             }
-            Request::SetBot { name, ghost } => {
+            Request::SetBot { name, ghost, pin } => {
                 let (name, ghost) = (name.as_deref(), ghost.as_ref());
-                return Some(bots::set(model, chat, pending.re, name, ghost));
+                let re = pending.re;
+                return Some(bots::set(model, chat, re, name, ghost, *pin));
             }
             _ => return None,
         };

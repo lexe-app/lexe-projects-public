@@ -149,6 +149,9 @@ struct BotSummary {
     /// Its latest `bot` record's.
     ghost: Value,
     since: u64,
+    /// Absent while it isn't pinned.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pin: Option<u64>,
 }
 
 #[derive(Serialize)]
@@ -351,6 +354,7 @@ impl Sample {
                     chat: bot.chat,
                     ghost: helpers::json(&bot.ghost),
                     since: bot.since,
+                    pin: bot.pin,
                 })
                 .collect(),
             deleted_bots: model

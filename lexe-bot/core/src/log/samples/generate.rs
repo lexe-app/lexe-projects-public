@@ -2748,13 +2748,18 @@ fn bots() -> Log {
          one since the record that made it one, a ghost of a color and a \
          shape no release knows kept as written, and a bot made a chat again. \
          A deleted chat's bot, remembered; and bot records from another \
-         writer, or of a chat not created or deleted, rejected.",
+         writer, or of a chat not created or deleted, rejected. A bot \
+         pinned since the record that pinned it.",
         0x10,
     );
     let cloud = log.cloud(cloud_home());
     let mac = log.machine(machine_home(), 0x2c);
     let [a, b, c, d] = std::array::from_fn(|i| chat_id(0xb1 + i as u8));
-    let bot = |chat, ghost| Body::Bot { chat, ghost };
+    let bot = |chat, ghost| Body::Bot {
+        chat,
+        ghost,
+        pin: false,
+    };
     let ghost = |color, shape| Some(Ghost::new(color, shape));
 
     let body = home(cloud_home(), HomeKind::Cloud, "Cloud", cloud, false);
@@ -2840,6 +2845,7 @@ fn bots() -> Log {
     let set_bot = |name: &str, ghost| Request::SetBot {
         name: Some(name.to_owned()),
         ghost,
+        pin: None,
     };
     let blue = || ghost(GhostColor::Blue, GhostShape::Points);
     let asked = log.write(
@@ -2872,6 +2878,30 @@ fn bots() -> Log {
         Expect::Applied,
         "and a set_bot naming it before its home creates it, of a shape no \
          release knows: pending, as the new chat is.",
+    );
+    let pink = || ghost(GhostColor::Pink, GhostShape::Tall);
+    let pin = Request::SetBot {
+        name: None,
+        ghost: pink(),
+        pin: Some(true),
+    };
+    let asked = log.write(
+        d1(),
+        request(cloud_home(), Some(a), pin),
+        "A device asks the home to pin the first bot,",
+    );
+    let pinned = |ghost| Body::Bot {
+        chat: a,
+        ghost,
+        pin: true,
+    };
+    log.write(cloud_home(), pinned(pink()), "which pins it, since now,");
+    log.write(cloud_home(), ack(asked, Outcome::Done), "and acks it.");
+    log.write(
+        cloud_home(),
+        pinned(ghost(GhostColor::Plum, GhostShape::Tall)),
+        "A later record of it that keeps the pin changes the ghost alone: \
+         the bot is pinned since the first.",
     );
     log
 }

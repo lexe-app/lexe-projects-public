@@ -29,8 +29,8 @@ fn set_bot(
     name: Option<&str>,
     ghost: Option<Ghost>,
 ) -> RecordRef {
-    let name = name.map(str::to_owned);
-    world.request(Some(chat), Request::SetBot { name, ghost })
+    let (name, pin) = (name.map(str::to_owned), None);
+    world.request(Some(chat), Request::SetBot { name, ghost, pin })
 }
 
 /// A daily schedule at 09:00 UTC.
@@ -42,9 +42,10 @@ fn daily() -> Schedule {
 }
 
 /// A `set_bot` makes a chat a bot and renames it, answered by an ack
-/// alone. One that changes the ghost alone keeps the title, and one whose
-/// name cleans to nothing is refused. One with no ghost makes the bot a
-/// chat again, which keeps its title, and deletes its routines.
+/// alone. One that pins the bot keeps its ghost, one that changes the
+/// ghost alone keeps the title and the pin, and one whose name cleans to
+/// nothing is refused. One with no ghost makes the bot a chat again, which
+/// keeps its title, and deletes its routines.
 #[tokio::test(flavor = "multi_thread")]
 async fn set_bot_names_and_ends_a_bot() {
     let mut world = World::new(HomeKind::Cloud).await;
@@ -62,16 +63,23 @@ async fn set_bot_names_and_ends_a_bot() {
     assert_eq!(model.bot(&chat).map(|bot| &bot.ghost), Some(&sky));
     assert_eq!(ack(&world, made), Some(Outcome::Done));
 
+    let pin = Request::SetBot {
+        name: None,
+        ghost: Some(sky),
+        pin: Some(true),
+    };
+    let pinned = world.request(Some(chat), pin);
     let pink = Ghost::new(GhostColor::Pink, GhostShape::Tall);
     let changed = set_bot(&mut world, chat, None, Some(pink.clone()));
     let empty = set_bot(&mut world, chat, Some(" \n"), None);
-    for re in [changed, empty] {
+    for re in [pinned, changed, empty] {
         world.answered(re).await;
     }
     assert!(refused(&world, empty));
     let model = world.model();
     assert_eq!(model.chat(&chat).unwrap().title, "Shopper");
-    assert_eq!(model.bot(&chat).map(|bot| &bot.ghost), Some(&pink));
+    let bot = model.bot(&chat).map(|bot| (&bot.ghost, bot.pin.is_some()));
+    assert_eq!(bot, Some((&pink, true)));
 
     let checks = Routine {
         chat: Some(chat),

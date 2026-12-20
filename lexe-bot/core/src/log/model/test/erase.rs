@@ -344,6 +344,7 @@ fn a_set_bot_husk_keeps_its_ghost() {
     let set_bot = Request::SetBot {
         name: Some("Shopper".to_owned()),
         ghost: ghost.clone(),
+        pin: None,
     };
     let (seq, asked, result) =
         log.write(device(), request_to(home(), Some(c), set_bot));
@@ -365,7 +366,14 @@ fn a_set_bot_husk_keeps_its_ghost() {
     let Body::Request { request, .. } = &**was else {
         panic!("Not a request");
     };
-    assert_eq!(*request, Request::SetBot { name: None, ghost });
+    assert_eq!(
+        *request,
+        Request::SetBot {
+            name: None,
+            ghost,
+            pin: None,
+        }
+    );
     log.ok(device(), owed.purge());
     records.push(log.records.last().unwrap().clone());
     let read = read(&records);
@@ -522,6 +530,7 @@ fn a_husk_of_a_known_list_is_wholly_known() {
     let set_bot = Request::SetBot {
         name: Some("Shopper".to_owned()),
         ghost: Some(Ghost::new(GhostColor::Sky, GhostShape::Tall)),
+        pin: None,
     };
     let unknown = |kind: &str| json!({ "kind": kind });
     let cases = [

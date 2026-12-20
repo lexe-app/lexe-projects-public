@@ -779,7 +779,11 @@ impl EndBot {
             1 => "1 routine was".to_owned(),
             n => format!("{n} routines were"),
         };
-        let bot = Body::Bot { chat, ghost: None };
+        let bot = Body::Bot {
+            chat,
+            ghost: None,
+            pin: false,
+        };
         self.0
             .append(ended.into_iter().chain([bot]).collect())
             .await?;

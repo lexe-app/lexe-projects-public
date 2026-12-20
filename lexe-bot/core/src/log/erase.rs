@@ -727,10 +727,12 @@ mod test {
                 request(Request::SetBot {
                     name: Some("Shopper".to_owned()),
                     ghost: Some(Ghost::new(GhostColor::Sky, GhostShape::Tall)),
+                    pin: Some(true),
                 }),
                 request(Request::SetBot {
                     name: None,
                     ghost: Some(Ghost::new(GhostColor::Sky, GhostShape::Tall)),
+                    pin: Some(true),
                 }),
             ),
             (

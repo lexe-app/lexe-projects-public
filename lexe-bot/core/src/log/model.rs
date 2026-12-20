@@ -44,8 +44,8 @@
 //!   pending requests are cancelled. A `delete` frees nothing.
 //! - A `bot` record makes its chat, created and not deleted, a bot, or with no
 //!   ghost a chat again, and the latest wins. The model keeps when the chat
-//!   last became a bot ([`Bot::since`]), and a deleted chat's bot
-//!   ([`Model::was_bot`]).
+//!   last became a bot ([`Bot::since`]), when the person pinned it
+//!   ([`Bot::pin`]), and a deleted chat's bot ([`Model::was_bot`]).
 //! - A `read` names a number below its own. Of each chat, the model keeps the
 //!   largest number its `read`s name ([`Model::seen`]), so one written late
 //!   changes nothing. A `read` of a chat not created, or deleted, keeps
@@ -234,6 +234,10 @@ pub struct Bot {
     /// When the chat last became a bot, in unix milliseconds by its home's
     /// clock. A record that only changes the ghost keeps `since`.
     pub since: u64,
+    /// When the person pinned the bot, in unix milliseconds by its home's
+    /// clock, or `None` while it isn't pinned. A record that keeps the pin
+    /// keeps `pin`, so that pinned bots keep their order.
+    pub pin: Option<u64>,
 }
 
 /// A node, where the log put it, and the nodes under it.
@@ -753,12 +757,20 @@ impl Model {
                 self.chats.get_mut(&chat).expect("Checked").head = head;
                 answered
             }
-            Body::Bot { chat, ghost } => {
+            Body::Bot { chat, ghost, pin } => {
                 self.check_chats_home(writer, chat)?;
                 let was = self.bots.remove(&chat);
                 if let Some(ghost) = ghost {
-                    let since = was.map_or(record.at, |bot| bot.since);
-                    self.bots.insert(chat, Bot { chat, ghost, since });
+                    let since = was.as_ref().map_or(record.at, |bot| bot.since);
+                    let pinned = was.and_then(|bot| bot.pin);
+                    let pin = pin.then(|| pinned.unwrap_or(record.at));
+                    let bot = Bot {
+                        chat,
+                        ghost,
+                        since,
+                        pin,
+                    };
+                    self.bots.insert(chat, bot);
                 }
                 None
             }
@@ -4117,7 +4129,11 @@ mod test {
     }
 
     fn bot_body(chat: ChatId, ghost: Option<Ghost>) -> Body {
-        Body::Bot { chat, ghost }
+        Body::Bot {
+            chat,
+            ghost,
+            pin: false,
+        }
     }
 
     /// A chat's latest `bot` record wins. A bot is one since the record that
@@ -4145,6 +4161,37 @@ mod test {
         assert_eq!(bots, [c]);
     }
 
+    /// A bot is pinned since the record that pinned it, whatever ghost a
+    /// later one that keeps the pin gives it, until one unpins it or makes
+    /// it a chat again.
+    #[test]
+    fn a_pin_keeps_its_time() {
+        let mut log = Log::new();
+        let c = chat(1);
+        log.request(new_chat(c));
+        log.ok(home(), chat_body(c, "Plants", None));
+        let sky = Ghost::new(GhostColor::Sky, GhostShape::Tall);
+        let pink = Ghost::new(GhostColor::Pink, GhostShape::Waves);
+        let mut pin_at = |at, ghost: Option<&Ghost>, pin| {
+            let ghost = ghost.cloned();
+            let body = Body::Bot {
+                chat: c,
+                ghost,
+                pin,
+            };
+            let (seq, _, result) = log.write_at(home(), at, body);
+            result.unwrap_or_else(|e| panic!("seq {seq}: {e}"));
+            log.model.bot(&c).and_then(|bot| bot.pin)
+        };
+        assert_eq!(pin_at(100, Some(&sky), false), None);
+        assert_eq!(pin_at(200, Some(&sky), true), Some(200));
+        assert_eq!(pin_at(300, Some(&pink), true), Some(200));
+        assert_eq!(pin_at(400, Some(&pink), false), None);
+        assert_eq!(pin_at(500, Some(&pink), true), Some(500));
+        assert_eq!(pin_at(600, None, true), None);
+        assert_eq!(pin_at(700, Some(&sky), true), Some(700));
+    }
+
     /// A `set_bot` is routed by its record's chat, as a kind added after v1
     /// is, which may be one that a pending `new_chat` asks for, or none.
     #[test]
@@ -4155,6 +4202,7 @@ mod test {
         let set_bot = || Request::SetBot {
             name: Some("Shopper".to_owned()),
             ghost: Some(Ghost::new(GhostColor::Sky, GhostShape::Tall)),
+            pin: None,
         };
         let opened = log.request(new_chat(c));
         let asked = log.request(request_to(home(), Some(c), set_bot()));
@@ -4192,6 +4240,7 @@ mod test {
         let set_bot = Request::SetBot {
             name: Some("Shopper".to_owned()),
             ghost: ghost.clone(),
+            pin: None,
         };
         let asked = log.request(request_to(home(), Some(c), set_bot));
 
@@ -4298,6 +4347,7 @@ mod test {
                     5 => Request::SetBot {
                         name: None,
                         ghost: None,
+                        pin: None,
                     },
                     _ => Request::Unknown,
                 };

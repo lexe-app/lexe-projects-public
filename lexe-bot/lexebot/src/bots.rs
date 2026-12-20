@@ -99,7 +99,11 @@ pub fn make(
     }
     let taken = model.bots().map(|bot| &bot.ghost);
     let ghost = Some(Ghost::pick(taken, rng));
-    bodies.push(Body::Bot { chat, ghost });
+    bodies.push(Body::Bot {
+        chat,
+        ghost,
+        pin: false,
+    });
     bodies
 }
 
@@ -176,16 +180,18 @@ pub fn records(
 }
 
 /// The answer to `set_bot` `re`, which makes `chat` a bot drawn as
-/// `ghost`, or with `None` a chat again, and with `name` renames it: the
-/// chat's new title, then, as a bot ends, each of its routines deleted,
-/// then its `bot` record, each if it changes anything, and the ack last.
-/// A name that cleans to nothing is refused.
+/// `ghost`, or with `None` a chat again, with `name` renames it, and with
+/// `pin` pins or unpins it: the chat's new title, then, as a bot ends,
+/// each of its routines deleted, then its `bot` record, each if it
+/// changes anything, and the ack last. A name that cleans to nothing is
+/// refused.
 pub fn set(
     model: &Model,
     chat: &Chat,
     re: RecordRef,
     name: Option<&str>,
     ghost: Option<&Ghost>,
+    pin: Option<bool>,
 ) -> Answers {
     let mut bodies = Vec::new();
     if let Some(name) = name {
@@ -202,16 +208,21 @@ pub fn set(
             });
         }
     }
-    let was = model.bot(&chat.id).map(|bot| &bot.ghost);
+    let was = model.bot(&chat.id);
     // Its routines go before the bot, so that no reader sees a chat with
     // routines that is no bot, which the home would make a bot again.
     if was.is_some() && ghost.is_none() {
         bodies.extend(ended(model, chat));
     }
-    if was != ghost {
+    // A bot keeps its pin unless `pin` changes it.
+    let pinned = was.is_some_and(|bot| bot.pin.is_some());
+    let pin = ghost.is_some() && pin.unwrap_or(pinned);
+    let was = was.map(|bot| (&bot.ghost, pinned));
+    if was != ghost.map(|ghost| (ghost, pin)) {
         bodies.push(Body::Bot {
             chat: chat.id,
             ghost: ghost.cloned(),
+            pin,
         });
     }
     bodies.push(Body::Ack {

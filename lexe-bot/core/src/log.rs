@@ -187,7 +187,14 @@ pub enum Body {
     /// From the chat's home: that `chat` is a bot, drawn as `ghost`, or with
     /// `None` a chat again. The latest for a chat wins. The record holds no
     /// content, so erasing the chat keeps it.
-    Bot { chat: ChatId, ghost: Option<Ghost> },
+    Bot {
+        chat: ChatId,
+        ghost: Option<Ghost>,
+        /// Whether the person pinned the bot, to show it first. Ignored with
+        /// no ghost.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        pin: bool,
+    },
     /// From a home: ends a turn whose request it names, or answers or
     /// refuses any other request.
     Ack { re: RecordRef, outcome: Outcome },
@@ -692,12 +699,15 @@ pub enum Request {
         routine: RoutineId,
     },
     /// Makes the chat a bot drawn as `ghost`, or with `None` a chat again.
-    /// A bot's name is its chat's title, so `name` renames the chat. The
-    /// home answers with an `ack` only, after the `chat` and `bot` records
-    /// it writes. A kind added after v1, which names its chat.
+    /// A bot's name is its chat's title, so `name` renames the chat. `pin`
+    /// pins or unpins the bot, and with `None` leaves it as it is. The home
+    /// answers with an `ack` only, after the `chat` and `bot` records it
+    /// writes. A kind added after v1, which names its chat.
     SetBot {
         name: Option<String>,
         ghost: Option<Ghost>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pin: Option<bool>,
     },
     /// Disconnects `connection`: its home revokes and forgets its token.
     Disconnect {
@@ -1609,6 +1619,7 @@ mod test {
                 Body::Bot {
                     chat: chat(),
                     ghost: Some(Ghost::new(GhostColor::Sky, GhostShape::Tall)),
+                    pin: false,
                 },
                 json!({
                     "kind": "bot",
@@ -1619,7 +1630,21 @@ mod test {
             (
                 Body::Bot {
                     chat: chat(),
+                    ghost: Some(Ghost::new(GhostColor::Sky, GhostShape::Tall)),
+                    pin: true,
+                },
+                json!({
+                    "kind": "bot",
+                    "chat": "02".repeat(16),
+                    "ghost": { "color": "sky", "shape": "tall" },
+                    "pin": true,
+                }),
+            ),
+            (
+                Body::Bot {
+                    chat: chat(),
                     ghost: None,
+                    pin: false,
                 },
                 json!({ "kind": "bot", "chat": "02".repeat(16), "ghost": null }),
             ),
@@ -2382,11 +2407,43 @@ mod test {
             let bot = Body::Bot {
                 chat: chat(),
                 ghost,
+                pin: false,
             };
             let json = serde_json::to_value(bot).unwrap();
             let read = serde_json::from_value::<Older>(json).unwrap();
             assert_eq!(read, Older::Unknown);
         }
+    }
+
+    /// A reader from before pins reads a pinned bot as a bot.
+    #[test]
+    fn an_older_reader_ignores_a_pin() {
+        /// [`Body`] before pins, in part.
+        #[derive(Debug, PartialEq, Deserialize)]
+        #[serde(tag = "kind", rename_all = "snake_case")]
+        enum Older {
+            Bot {
+                chat: ChatId,
+                ghost: Option<Ghost>,
+            },
+            #[serde(other)]
+            Unknown,
+        }
+        let ghost = Some(Ghost::new(GhostColor::Lime, GhostShape::Round));
+        let bot = Body::Bot {
+            chat: chat(),
+            ghost: ghost.clone(),
+            pin: true,
+        };
+        let json = serde_json::to_value(bot).unwrap();
+        let read = serde_json::from_value::<Older>(json).unwrap();
+        assert_eq!(
+            read,
+            Older::Bot {
+                chat: chat(),
+                ghost
+            }
+        );
     }
 
     /// A reader takes a name as a label, and a time zone only if it may be
@@ -2784,17 +2841,20 @@ mod test {
                 Request::SetBot {
                     name: Some("Shopper".to_owned()),
                     ghost: Some(Ghost::new(GhostColor::Sky, GhostShape::Tall)),
+                    pin: Some(true),
                 },
                 json!({
                     "kind": "set_bot",
                     "name": "Shopper",
                     "ghost": { "color": "sky", "shape": "tall" },
+                    "pin": true,
                 }),
             ),
             (
                 Request::SetBot {
                     name: None,
                     ghost: None,
+                    pin: None,
                 },
                 json!({ "kind": "set_bot", "name": null, "ghost": null }),
             ),
@@ -2838,6 +2898,7 @@ mod test {
         let set_bot = Request::SetBot {
             name: None,
             ghost: None,
+            pin: None,
         };
         assert_eq!(chat_of(&set_bot), (None, None));
         assert_eq!(chat_of(&Request::Unknown), (None, None));
