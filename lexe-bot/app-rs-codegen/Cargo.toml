@@ -26,4 +26,4 @@ cargo_metadata = "0.18"
 # named `…Exception` only if it is thrown, an enum with data has a sealed
 # base, a variant with named fields takes named parameters, and records and
 # enum variants compare by value.
-uniffi-dart = { git = "https://github.com/lexe-app/uniffi-dart", rev = "64c1ca8a97e67bd463cb2f0a7a4793ea6d19be36" }
+uniffi-dart = { git = "https://github.com/lexe-app/uniffi-dart", rev = "632d40c0e67957150af3f4d64838b060f8bf0253" }

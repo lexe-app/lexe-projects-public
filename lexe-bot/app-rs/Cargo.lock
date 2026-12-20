@@ -3492,7 +3492,7 @@ dependencies = [
 [[package]]
 name = "uniffi-dart"
 version = "0.2.1+v0.31.2"
-source = "git+https://github.com/lexe-app/uniffi-dart?rev=64c1ca8a97e67bd463cb2f0a7a4793ea6d19be36#64c1ca8a97e67bd463cb2f0a7a4793ea6d19be36"
+source = "git+https://github.com/lexe-app/uniffi-dart?rev=632d40c0e67957150af3f4d64838b060f8bf0253#632d40c0e67957150af3f4d64838b060f8bf0253"
 dependencies = [
  "anyhow",
  "camino",
@@ -3563,7 +3563,7 @@ dependencies = [
 [[package]]
 name = "uniffi_dart_macro"
 version = "0.2.1+v0.31.2"
-source = "git+https://github.com/lexe-app/uniffi-dart?rev=64c1ca8a97e67bd463cb2f0a7a4793ea6d19be36#64c1ca8a97e67bd463cb2f0a7a4793ea6d19be36"
+source = "git+https://github.com/lexe-app/uniffi-dart?rev=632d40c0e67957150af3f4d64838b060f8bf0253#632d40c0e67957150af3f4d64838b060f8bf0253"
 dependencies = [
  "futures",
  "proc-macro2",

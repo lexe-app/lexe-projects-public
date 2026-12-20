@@ -1499,15 +1499,13 @@ void checkCallStatus(
   if (status.ref.code == CALL_SUCCESS) {
     return;
   } else if (status.ref.code == CALL_ERROR) {
-    throw errorHandler.lift(status.ref.errorBuf);
+    throw uniffiLiftOwnedRustBuffer(status.ref.errorBuf, errorHandler.lift);
   } else if (status.ref.code == CALL_UNEXPECTED_ERROR) {
-    if (status.ref.errorBuf.len > 0) {
-      throw UniffiInternalError.panicked(
-        FfiConverterString.lift(status.ref.errorBuf),
+    throw uniffiLiftOwnedRustBuffer(status.ref.errorBuf, (buf) {
+      return UniffiInternalError.panicked(
+        buf.len > 0 ? FfiConverterString.lift(buf) : "Rust panic",
       );
-    } else {
-      throw UniffiInternalError.panicked("Rust panic");
-    }
+    });
   } else {
     throw UniffiInternalError.panicked(
       "Unexpected RustCallStatus code: \${status.ref.code}",
@@ -1538,16 +1536,29 @@ T rustCallWithLifter<T, F>(
   try {
     final rawResult = ffiCall(status);
     checkCallStatus(errorHandler ?? NullRustCallStatusErrorHandler(), status);
-    return lifter(rawResult);
+    return uniffiLiftOwnedRustBuffer(rawResult, lifter);
   } finally {
     calloc.free(status);
+  }
+}
+
+T uniffiLiftOwnedRustBuffer<T, F>(F value, T Function(F) lift) {
+  try {
+    return lift(value);
+  } finally {
+    uniffiFreeRustBuffer(value);
+  }
+}
+
+void uniffiFreeRustBuffer<F>(F value) {
+  if (value is RustBuffer) {
+    value.free();
   }
 }
 
 class NullRustCallStatusErrorHandler extends UniffiRustCallStatusErrorHandler {
   @override
   Exception lift(RustBuffer errorBuf) {
-    errorBuf.free();
     return UniffiInternalError.panicked("Unexpected CALL_ERROR");
   }
 }
@@ -1602,13 +1613,20 @@ final class RustBuffer extends Struct {
 
 RustBuffer toRustBuffer(Uint8List data) {
   final length = data.length;
-  final Pointer<Uint8> frameData = calloc<Uint8>(length);
-  final pointerList = frameData.asTypedList(length);
-  pointerList.setAll(0, data);
-  final bytes = calloc<ForeignBytes>();
-  bytes.ref.len = length;
-  bytes.ref.data = frameData;
-  return RustBuffer.fromBytes(bytes.ref);
+  final frameData = calloc<Uint8>(length);
+  try {
+    frameData.asTypedList(length).setAll(0, data);
+    final bytes = calloc<ForeignBytes>();
+    try {
+      bytes.ref.len = length;
+      bytes.ref.data = frameData;
+      return RustBuffer.fromBytes(bytes.ref);
+    } finally {
+      calloc.free(bytes);
+    }
+  } finally {
+    calloc.free(frameData);
+  }
 }
 
 final class ForeignBytes extends Struct {
@@ -1757,13 +1775,9 @@ class FfiConverterOptionalErrorView {
       return toRustBuffer(Uint8List.fromList([0]));
     }
     final length = FfiConverterOptionalErrorView.allocationSize(value);
-    final Pointer<Uint8> frameData = calloc<Uint8>(length);
-    final buf = frameData.asTypedList(length);
+    final buf = Uint8List(length);
     FfiConverterOptionalErrorView.write(value, buf);
-    final bytes = calloc<ForeignBytes>();
-    bytes.ref.len = length;
-    bytes.ref.data = frameData;
-    return RustBuffer.fromBytes(bytes.ref);
+    return toRustBuffer(buf);
   }
 
   static int write(ErrorView? value, Uint8List buf) {
@@ -1807,13 +1821,9 @@ class FfiConverterOptionalInt32 {
       return toRustBuffer(Uint8List.fromList([0]));
     }
     final length = FfiConverterOptionalInt32.allocationSize(value);
-    final Pointer<Uint8> frameData = calloc<Uint8>(length);
-    final buf = frameData.asTypedList(length);
+    final buf = Uint8List(length);
     FfiConverterOptionalInt32.write(value, buf);
-    final bytes = calloc<ForeignBytes>();
-    bytes.ref.len = length;
-    bytes.ref.data = frameData;
-    return RustBuffer.fromBytes(bytes.ref);
+    return toRustBuffer(buf);
   }
 
   static int write(int? value, Uint8List buf) {
@@ -1857,13 +1867,9 @@ class FfiConverterOptionalSignupPolicy {
       return toRustBuffer(Uint8List.fromList([0]));
     }
     final length = FfiConverterOptionalSignupPolicy.allocationSize(value);
-    final Pointer<Uint8> frameData = calloc<Uint8>(length);
-    final buf = frameData.asTypedList(length);
+    final buf = Uint8List(length);
     FfiConverterOptionalSignupPolicy.write(value, buf);
-    final bytes = calloc<ForeignBytes>();
-    bytes.ref.len = length;
-    bytes.ref.data = frameData;
-    return RustBuffer.fromBytes(bytes.ref);
+    return toRustBuffer(buf);
   }
 
   static int write(SignupPolicy? value, Uint8List buf) {
@@ -1907,13 +1913,9 @@ class FfiConverterOptionalString {
       return toRustBuffer(Uint8List.fromList([0]));
     }
     final length = FfiConverterOptionalString.allocationSize(value);
-    final Pointer<Uint8> frameData = calloc<Uint8>(length);
-    final buf = frameData.asTypedList(length);
+    final buf = Uint8List(length);
     FfiConverterOptionalString.write(value, buf);
-    final bytes = calloc<ForeignBytes>();
-    bytes.ref.len = length;
-    bytes.ref.data = frameData;
-    return RustBuffer.fromBytes(bytes.ref);
+    return toRustBuffer(buf);
   }
 
   static int write(String? value, Uint8List buf) {
@@ -2185,7 +2187,9 @@ class FfiConverterUint8List {
 
   static LiftRetVal<Uint8List> read(Uint8List buf) {
     final length = buf.buffer.asByteData(buf.offsetInBytes).getInt32(0);
-    final bytes = Uint8List.view(buf.buffer, buf.offsetInBytes + 4, length);
+    final bytes = Uint8List.fromList(
+      Uint8List.view(buf.buffer, buf.offsetInBytes + 4, length),
+    );
     return LiftRetVal(bytes, length + 4);
   }
 
@@ -2306,7 +2310,7 @@ Future<T> uniffiRustCallAsync<T, F>(
     try {
       final result = completeFunc(rustFuture, status);
       checkCallStatus(errorHandler ?? NullRustCallStatusErrorHandler(), status);
-      return liftFunc(result);
+      return uniffiLiftOwnedRustBuffer(result, liftFunc);
     } finally {
       calloc.free(status);
     }

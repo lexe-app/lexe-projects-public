@@ -9405,11 +9405,11 @@ class StepDesktopScreenEvent extends DesktopScreenEvent {
   StepDesktopScreenEvent._(DesktopStep this.step);
   static LiftRetVal<StepDesktopScreenEvent> read(Uint8List buf) {
     int new_offset = buf.offsetInBytes;
-    final step_int = buf.buffer.asByteData(new_offset).getInt32(0);
-    final step = FfiConverterDesktopStep.lift(
-      toRustBuffer(createUint8ListFromInt(step_int)),
+    final step_lifted = FfiConverterDesktopStep.read(
+      Uint8List.view(buf.buffer, new_offset),
     );
-    new_offset += 4;
+    final step = step_lifted.value;
+    new_offset += step_lifted.bytesRead;
     return LiftRetVal(StepDesktopScreenEvent._(step), new_offset);
   }
 
@@ -9422,17 +9422,17 @@ class StepDesktopScreenEvent extends DesktopScreenEvent {
 
   @override
   int allocationSize() {
-    return 4 + 4;
+    return FfiConverterDesktopStep.allocationSize(step) + 4;
   }
 
   @override
   int write(Uint8List buf) {
     buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 1);
     int new_offset = buf.offsetInBytes + 4;
-    final step_buffer = FfiConverterDesktopStep.lower(step);
-    final step_int = step_buffer.asUint8List().buffer.asByteData().getInt32(0);
-    buf.buffer.asByteData(new_offset).setInt32(0, step_int);
-    new_offset += 4;
+    new_offset += FfiConverterDesktopStep.write(
+      step,
+      Uint8List.view(buf.buffer, new_offset),
+    );
     return new_offset;
   }
 
@@ -9567,11 +9567,11 @@ class ClosedDesktopScreenEvent extends DesktopScreenEvent {
   ClosedDesktopScreenEvent._(DesktopClosed this.cause, String this.why);
   static LiftRetVal<ClosedDesktopScreenEvent> read(Uint8List buf) {
     int new_offset = buf.offsetInBytes;
-    final cause_int = buf.buffer.asByteData(new_offset).getInt32(0);
-    final cause = FfiConverterDesktopClosed.lift(
-      toRustBuffer(createUint8ListFromInt(cause_int)),
+    final cause_lifted = FfiConverterDesktopClosed.read(
+      Uint8List.view(buf.buffer, new_offset),
     );
-    new_offset += 4;
+    final cause = cause_lifted.value;
+    new_offset += cause_lifted.bytesRead;
     final why_lifted = FfiConverterString.read(
       Uint8List.view(buf.buffer, new_offset),
     );
@@ -9589,19 +9589,19 @@ class ClosedDesktopScreenEvent extends DesktopScreenEvent {
 
   @override
   int allocationSize() {
-    return 4 + FfiConverterString.allocationSize(why) + 4;
+    return FfiConverterDesktopClosed.allocationSize(cause) +
+        FfiConverterString.allocationSize(why) +
+        4;
   }
 
   @override
   int write(Uint8List buf) {
     buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 4);
     int new_offset = buf.offsetInBytes + 4;
-    final cause_buffer = FfiConverterDesktopClosed.lower(cause);
-    final cause_int = cause_buffer.asUint8List().buffer.asByteData().getInt32(
-      0,
+    new_offset += FfiConverterDesktopClosed.write(
+      cause,
+      Uint8List.view(buf.buffer, new_offset),
     );
-    buf.buffer.asByteData(new_offset).setInt32(0, cause_int);
-    new_offset += 4;
     new_offset += FfiConverterString.write(
       why,
       Uint8List.view(buf.buffer, new_offset),
@@ -10746,11 +10746,11 @@ class NwcConnectHow extends ConnectHow {
   NwcConnectHow._(NwcWallet this.wallet);
   static LiftRetVal<NwcConnectHow> read(Uint8List buf) {
     int new_offset = buf.offsetInBytes;
-    final wallet_int = buf.buffer.asByteData(new_offset).getInt32(0);
-    final wallet = FfiConverterNwcWallet.lift(
-      toRustBuffer(createUint8ListFromInt(wallet_int)),
+    final wallet_lifted = FfiConverterNwcWallet.read(
+      Uint8List.view(buf.buffer, new_offset),
     );
-    new_offset += 4;
+    final wallet = wallet_lifted.value;
+    new_offset += wallet_lifted.bytesRead;
     return LiftRetVal(NwcConnectHow._(wallet), new_offset);
   }
 
@@ -10763,19 +10763,17 @@ class NwcConnectHow extends ConnectHow {
 
   @override
   int allocationSize() {
-    return 4 + 4;
+    return FfiConverterNwcWallet.allocationSize(wallet) + 4;
   }
 
   @override
   int write(Uint8List buf) {
     buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 2);
     int new_offset = buf.offsetInBytes + 4;
-    final wallet_buffer = FfiConverterNwcWallet.lower(wallet);
-    final wallet_int = wallet_buffer.asUint8List().buffer.asByteData().getInt32(
-      0,
+    new_offset += FfiConverterNwcWallet.write(
+      wallet,
+      Uint8List.view(buf.buffer, new_offset),
     );
-    buf.buffer.asByteData(new_offset).setInt32(0, wallet_int);
-    new_offset += 4;
     return new_offset;
   }
 
@@ -11821,11 +11819,11 @@ class ResumeCodeIntent extends Intent {
   );
   static LiftRetVal<ResumeCodeIntent> read(Uint8List buf) {
     int new_offset = buf.offsetInBytes;
-    final task_int = buf.buffer.asByteData(new_offset).getInt32(0);
-    final task = FfiConverterCodeTask.lift(
-      toRustBuffer(createUint8ListFromInt(task_int)),
+    final task_lifted = FfiConverterCodeTask.read(
+      Uint8List.view(buf.buffer, new_offset),
     );
-    new_offset += 4;
+    final task = task_lifted.value;
+    new_offset += task_lifted.bytesRead;
     final flow_lifted = FfiConverterSecret.read(
       Uint8List.view(buf.buffer, new_offset),
     );
@@ -11879,7 +11877,7 @@ class ResumeCodeIntent extends Intent {
 
   @override
   int allocationSize() {
-    return 4 +
+    return FfiConverterCodeTask.allocationSize(task) +
         FfiConverterSecret.allocationSize(flow) +
         FfiConverterString.allocationSize(email) +
         FfiConverterBool.allocationSize(mailKept) +
@@ -11893,10 +11891,10 @@ class ResumeCodeIntent extends Intent {
   int write(Uint8List buf) {
     buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 9);
     int new_offset = buf.offsetInBytes + 4;
-    final task_buffer = FfiConverterCodeTask.lower(task);
-    final task_int = task_buffer.asUint8List().buffer.asByteData().getInt32(0);
-    buf.buffer.asByteData(new_offset).setInt32(0, task_int);
-    new_offset += 4;
+    new_offset += FfiConverterCodeTask.write(
+      task,
+      Uint8List.view(buf.buffer, new_offset),
+    );
     new_offset += FfiConverterSecret.write(
       flow,
       Uint8List.view(buf.buffer, new_offset),
@@ -12136,11 +12134,11 @@ class SetFileCacheIntent extends Intent {
   SetFileCacheIntent._(FileCache this.size);
   static LiftRetVal<SetFileCacheIntent> read(Uint8List buf) {
     int new_offset = buf.offsetInBytes;
-    final size_int = buf.buffer.asByteData(new_offset).getInt32(0);
-    final size = FfiConverterFileCache.lift(
-      toRustBuffer(createUint8ListFromInt(size_int)),
+    final size_lifted = FfiConverterFileCache.read(
+      Uint8List.view(buf.buffer, new_offset),
     );
-    new_offset += 4;
+    final size = size_lifted.value;
+    new_offset += size_lifted.bytesRead;
     return LiftRetVal(SetFileCacheIntent._(size), new_offset);
   }
 
@@ -12153,17 +12151,17 @@ class SetFileCacheIntent extends Intent {
 
   @override
   int allocationSize() {
-    return 4 + 4;
+    return FfiConverterFileCache.allocationSize(size) + 4;
   }
 
   @override
   int write(Uint8List buf) {
     buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 15);
     int new_offset = buf.offsetInBytes + 4;
-    final size_buffer = FfiConverterFileCache.lower(size);
-    final size_int = size_buffer.asUint8List().buffer.asByteData().getInt32(0);
-    buf.buffer.asByteData(new_offset).setInt32(0, size_int);
-    new_offset += 4;
+    new_offset += FfiConverterFileCache.write(
+      size,
+      Uint8List.view(buf.buffer, new_offset),
+    );
     return new_offset;
   }
 
@@ -14724,16 +14722,16 @@ class SetSettingsIntent extends Intent {
     );
     final modelFixed = modelFixed_lifted.value;
     new_offset += modelFixed_lifted.bytesRead;
-    final mode_int = buf.buffer.asByteData(new_offset).getInt32(0);
-    final mode = FfiConverterApprovalMode.lift(
-      toRustBuffer(createUint8ListFromInt(mode_int)),
+    final mode_lifted = FfiConverterApprovalMode.read(
+      Uint8List.view(buf.buffer, new_offset),
     );
-    new_offset += 4;
-    final send_int = buf.buffer.asByteData(new_offset).getInt32(0);
-    final send = FfiConverterSendMode.lift(
-      toRustBuffer(createUint8ListFromInt(send_int)),
+    final mode = mode_lifted.value;
+    new_offset += mode_lifted.bytesRead;
+    final send_lifted = FfiConverterSendMode.read(
+      Uint8List.view(buf.buffer, new_offset),
     );
-    new_offset += 4;
+    final send = send_lifted.value;
+    new_offset += send_lifted.bytesRead;
     final memory_lifted = FfiConverterBool.read(
       Uint8List.view(buf.buffer, new_offset),
     );
@@ -14756,8 +14754,8 @@ class SetSettingsIntent extends Intent {
   int allocationSize() {
     return FfiConverterOptionalString.allocationSize(model) +
         FfiConverterBool.allocationSize(modelFixed) +
-        4 +
-        4 +
+        FfiConverterApprovalMode.allocationSize(mode) +
+        FfiConverterSendMode.allocationSize(send) +
         FfiConverterBool.allocationSize(memory) +
         4;
   }
@@ -14774,14 +14772,14 @@ class SetSettingsIntent extends Intent {
       modelFixed,
       Uint8List.view(buf.buffer, new_offset),
     );
-    final mode_buffer = FfiConverterApprovalMode.lower(mode);
-    final mode_int = mode_buffer.asUint8List().buffer.asByteData().getInt32(0);
-    buf.buffer.asByteData(new_offset).setInt32(0, mode_int);
-    new_offset += 4;
-    final send_buffer = FfiConverterSendMode.lower(send);
-    final send_int = send_buffer.asUint8List().buffer.asByteData().getInt32(0);
-    buf.buffer.asByteData(new_offset).setInt32(0, send_int);
-    new_offset += 4;
+    new_offset += FfiConverterApprovalMode.write(
+      mode,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterSendMode.write(
+      send,
+      Uint8List.view(buf.buffer, new_offset),
+    );
     new_offset += FfiConverterBool.write(
       memory,
       Uint8List.view(buf.buffer, new_offset),
@@ -15174,11 +15172,11 @@ class ConnectIntent extends Intent {
     );
     final home = home_lifted.value;
     new_offset += home_lifted.bytesRead;
-    final provider_int = buf.buffer.asByteData(new_offset).getInt32(0);
-    final provider = FfiConverterConnectionProvider.lift(
-      toRustBuffer(createUint8ListFromInt(provider_int)),
+    final provider_lifted = FfiConverterConnectionProvider.read(
+      Uint8List.view(buf.buffer, new_offset),
     );
-    new_offset += 4;
+    final provider = provider_lifted.value;
+    new_offset += provider_lifted.bytesRead;
     final grants_lifted = FfiConverterSequenceGrant.read(
       Uint8List.view(buf.buffer, new_offset),
     );
@@ -15197,7 +15195,7 @@ class ConnectIntent extends Intent {
   @override
   int allocationSize() {
     return FfiConverterString.allocationSize(home) +
-        4 +
+        FfiConverterConnectionProvider.allocationSize(provider) +
         FfiConverterSequenceGrant.allocationSize(grants) +
         4;
   }
@@ -15210,14 +15208,10 @@ class ConnectIntent extends Intent {
       home,
       Uint8List.view(buf.buffer, new_offset),
     );
-    final provider_buffer = FfiConverterConnectionProvider.lower(provider);
-    final provider_int = provider_buffer
-        .asUint8List()
-        .buffer
-        .asByteData()
-        .getInt32(0);
-    buf.buffer.asByteData(new_offset).setInt32(0, provider_int);
-    new_offset += 4;
+    new_offset += FfiConverterConnectionProvider.write(
+      provider,
+      Uint8List.view(buf.buffer, new_offset),
+    );
     new_offset += FfiConverterSequenceGrant.write(
       grants,
       Uint8List.view(buf.buffer, new_offset),
@@ -16009,11 +16003,11 @@ class PointerLiveInput extends LiveInput {
   );
   static LiftRetVal<PointerLiveInput> read(Uint8List buf) {
     int new_offset = buf.offsetInBytes;
-    final act_int = buf.buffer.asByteData(new_offset).getInt32(0);
-    final act = FfiConverterLivePointerAct.lift(
-      toRustBuffer(createUint8ListFromInt(act_int)),
+    final act_lifted = FfiConverterLivePointerAct.read(
+      Uint8List.view(buf.buffer, new_offset),
     );
-    new_offset += 4;
+    final act = act_lifted.value;
+    new_offset += act_lifted.bytesRead;
     final x_lifted = FfiConverterInt32.read(
       Uint8List.view(buf.buffer, new_offset),
     );
@@ -16024,11 +16018,11 @@ class PointerLiveInput extends LiveInput {
     );
     final y = y_lifted.value;
     new_offset += y_lifted.bytesRead;
-    final button_int = buf.buffer.asByteData(new_offset).getInt32(0);
-    final button = FfiConverterLiveButton.lift(
-      toRustBuffer(createUint8ListFromInt(button_int)),
+    final button_lifted = FfiConverterLiveButton.read(
+      Uint8List.view(buf.buffer, new_offset),
     );
-    new_offset += 4;
+    final button = button_lifted.value;
+    new_offset += button_lifted.bytesRead;
     final clicks_lifted = FfiConverterUInt8.read(
       Uint8List.view(buf.buffer, new_offset),
     );
@@ -16049,10 +16043,10 @@ class PointerLiveInput extends LiveInput {
 
   @override
   int allocationSize() {
-    return 4 +
+    return FfiConverterLivePointerAct.allocationSize(act) +
         FfiConverterInt32.allocationSize(x) +
         FfiConverterInt32.allocationSize(y) +
-        4 +
+        FfiConverterLiveButton.allocationSize(button) +
         FfiConverterUInt8.allocationSize(clicks) +
         4;
   }
@@ -16061,10 +16055,10 @@ class PointerLiveInput extends LiveInput {
   int write(Uint8List buf) {
     buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 1);
     int new_offset = buf.offsetInBytes + 4;
-    final act_buffer = FfiConverterLivePointerAct.lower(act);
-    final act_int = act_buffer.asUint8List().buffer.asByteData().getInt32(0);
-    buf.buffer.asByteData(new_offset).setInt32(0, act_int);
-    new_offset += 4;
+    new_offset += FfiConverterLivePointerAct.write(
+      act,
+      Uint8List.view(buf.buffer, new_offset),
+    );
     new_offset += FfiConverterInt32.write(
       x,
       Uint8List.view(buf.buffer, new_offset),
@@ -16073,12 +16067,10 @@ class PointerLiveInput extends LiveInput {
       y,
       Uint8List.view(buf.buffer, new_offset),
     );
-    final button_buffer = FfiConverterLiveButton.lower(button);
-    final button_int = button_buffer.asUint8List().buffer.asByteData().getInt32(
-      0,
+    new_offset += FfiConverterLiveButton.write(
+      button,
+      Uint8List.view(buf.buffer, new_offset),
     );
-    buf.buffer.asByteData(new_offset).setInt32(0, button_int);
-    new_offset += 4;
     new_offset += FfiConverterUInt8.write(
       clicks,
       Uint8List.view(buf.buffer, new_offset),
@@ -16215,11 +16207,11 @@ class KeyLiveInput extends LiveInput {
   );
   static LiftRetVal<KeyLiveInput> read(Uint8List buf) {
     int new_offset = buf.offsetInBytes;
-    final act_int = buf.buffer.asByteData(new_offset).getInt32(0);
-    final act = FfiConverterLiveKeyAct.lift(
-      toRustBuffer(createUint8ListFromInt(act_int)),
+    final act_lifted = FfiConverterLiveKeyAct.read(
+      Uint8List.view(buf.buffer, new_offset),
     );
-    new_offset += 4;
+    final act = act_lifted.value;
+    new_offset += act_lifted.bytesRead;
     final key_lifted = FfiConverterString.read(
       Uint8List.view(buf.buffer, new_offset),
     );
@@ -16265,7 +16257,7 @@ class KeyLiveInput extends LiveInput {
 
   @override
   int allocationSize() {
-    return 4 +
+    return FfiConverterLiveKeyAct.allocationSize(act) +
         FfiConverterString.allocationSize(key) +
         FfiConverterString.allocationSize(code) +
         FfiConverterBool.allocationSize(ctrl) +
@@ -16279,10 +16271,10 @@ class KeyLiveInput extends LiveInput {
   int write(Uint8List buf) {
     buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 3);
     int new_offset = buf.offsetInBytes + 4;
-    final act_buffer = FfiConverterLiveKeyAct.lower(act);
-    final act_int = act_buffer.asUint8List().buffer.asByteData().getInt32(0);
-    buf.buffer.asByteData(new_offset).setInt32(0, act_int);
-    new_offset += 4;
+    new_offset += FfiConverterLiveKeyAct.write(
+      act,
+      Uint8List.view(buf.buffer, new_offset),
+    );
     new_offset += FfiConverterString.write(
       key,
       Uint8List.view(buf.buffer, new_offset),
@@ -20911,11 +20903,11 @@ class ToolCallBlockContent extends BlockContent {
     );
     final input = input_lifted.value;
     new_offset += input_lifted.bytesRead;
-    final status_int = buf.buffer.asByteData(new_offset).getInt32(0);
-    final status = FfiConverterToolStatus.lift(
-      toRustBuffer(createUint8ListFromInt(status_int)),
+    final status_lifted = FfiConverterToolStatus.read(
+      Uint8List.view(buf.buffer, new_offset),
     );
-    new_offset += 4;
+    final status = status_lifted.value;
+    new_offset += status_lifted.bytesRead;
     final exitCode_lifted = FfiConverterOptionalInt32.read(
       Uint8List.view(buf.buffer, new_offset),
     );
@@ -20979,7 +20971,7 @@ class ToolCallBlockContent extends BlockContent {
         FfiConverterToolTitle.allocationSize(title) +
         FfiConverterOptionalString.allocationSize(repeats) +
         FfiConverterString.allocationSize(input) +
-        4 +
+        FfiConverterToolStatus.allocationSize(status) +
         FfiConverterOptionalInt32.allocationSize(exitCode) +
         FfiConverterOptionalUInt64.allocationSize(workingSince) +
         FfiConverterSequenceOutputPart.allocationSize(output) +
@@ -21013,12 +21005,10 @@ class ToolCallBlockContent extends BlockContent {
       input,
       Uint8List.view(buf.buffer, new_offset),
     );
-    final status_buffer = FfiConverterToolStatus.lower(status);
-    final status_int = status_buffer.asUint8List().buffer.asByteData().getInt32(
-      0,
+    new_offset += FfiConverterToolStatus.write(
+      status,
+      Uint8List.view(buf.buffer, new_offset),
     );
-    buf.buffer.asByteData(new_offset).setInt32(0, status_int);
-    new_offset += 4;
     new_offset += FfiConverterOptionalInt32.write(
       exitCode,
       Uint8List.view(buf.buffer, new_offset),
@@ -21249,11 +21239,11 @@ class OfferBlockContent extends BlockContent {
     );
     final home = home_lifted.value;
     new_offset += home_lifted.bytesRead;
-    final grant_int = buf.buffer.asByteData(new_offset).getInt32(0);
-    final grant = FfiConverterGrant.lift(
-      toRustBuffer(createUint8ListFromInt(grant_int)),
+    final grant_lifted = FfiConverterGrant.read(
+      Uint8List.view(buf.buffer, new_offset),
     );
-    new_offset += 4;
+    final grant = grant_lifted.value;
+    new_offset += grant_lifted.bytesRead;
     final provider_lifted = FfiConverterOptionalConnectionProvider.read(
       Uint8List.view(buf.buffer, new_offset),
     );
@@ -21281,7 +21271,7 @@ class OfferBlockContent extends BlockContent {
   int allocationSize() {
     return FfiConverterString.allocationSize(call) +
         FfiConverterString.allocationSize(home) +
-        4 +
+        FfiConverterGrant.allocationSize(grant) +
         FfiConverterOptionalConnectionProvider.allocationSize(provider) +
         FfiConverterOfferState.allocationSize(state) +
         4;
@@ -21299,12 +21289,10 @@ class OfferBlockContent extends BlockContent {
       home,
       Uint8List.view(buf.buffer, new_offset),
     );
-    final grant_buffer = FfiConverterGrant.lower(grant);
-    final grant_int = grant_buffer.asUint8List().buffer.asByteData().getInt32(
-      0,
+    new_offset += FfiConverterGrant.write(
+      grant,
+      Uint8List.view(buf.buffer, new_offset),
     );
-    buf.buffer.asByteData(new_offset).setInt32(0, grant_int);
-    new_offset += 4;
     new_offset += FfiConverterOptionalConnectionProvider.write(
       provider,
       Uint8List.view(buf.buffer, new_offset),
@@ -24796,11 +24784,11 @@ class NoComputerHomeState extends HomeState {
     );
     final deletedAt = deletedAt_lifted.value;
     new_offset += deletedAt_lifted.bytesRead;
-    final next_int = buf.buffer.asByteData(new_offset).getInt32(0);
-    final next = FfiConverterNextComputer.lift(
-      toRustBuffer(createUint8ListFromInt(next_int)),
+    final next_lifted = FfiConverterNextComputer.read(
+      Uint8List.view(buf.buffer, new_offset),
     );
-    new_offset += 4;
+    final next = next_lifted.value;
+    new_offset += next_lifted.bytesRead;
     return LiftRetVal(NoComputerHomeState._(deletedAt, next), new_offset);
   }
 
@@ -24813,7 +24801,9 @@ class NoComputerHomeState extends HomeState {
 
   @override
   int allocationSize() {
-    return FfiConverterUInt64.allocationSize(deletedAt) + 4 + 4;
+    return FfiConverterUInt64.allocationSize(deletedAt) +
+        FfiConverterNextComputer.allocationSize(next) +
+        4;
   }
 
   @override
@@ -24824,10 +24814,10 @@ class NoComputerHomeState extends HomeState {
       deletedAt,
       Uint8List.view(buf.buffer, new_offset),
     );
-    final next_buffer = FfiConverterNextComputer.lower(next);
-    final next_int = next_buffer.asUint8List().buffer.asByteData().getInt32(0);
-    buf.buffer.asByteData(new_offset).setInt32(0, next_int);
-    new_offset += 4;
+    new_offset += FfiConverterNextComputer.write(
+      next,
+      Uint8List.view(buf.buffer, new_offset),
+    );
     return new_offset;
   }
 
@@ -24847,11 +24837,11 @@ class WakingHomeState extends HomeState {
   WakingHomeState._(WakeStep this.step);
   static LiftRetVal<WakingHomeState> read(Uint8List buf) {
     int new_offset = buf.offsetInBytes;
-    final step_int = buf.buffer.asByteData(new_offset).getInt32(0);
-    final step = FfiConverterWakeStep.lift(
-      toRustBuffer(createUint8ListFromInt(step_int)),
+    final step_lifted = FfiConverterWakeStep.read(
+      Uint8List.view(buf.buffer, new_offset),
     );
-    new_offset += 4;
+    final step = step_lifted.value;
+    new_offset += step_lifted.bytesRead;
     return LiftRetVal(WakingHomeState._(step), new_offset);
   }
 
@@ -24864,17 +24854,17 @@ class WakingHomeState extends HomeState {
 
   @override
   int allocationSize() {
-    return 4 + 4;
+    return FfiConverterWakeStep.allocationSize(step) + 4;
   }
 
   @override
   int write(Uint8List buf) {
     buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 3);
     int new_offset = buf.offsetInBytes + 4;
-    final step_buffer = FfiConverterWakeStep.lower(step);
-    final step_int = step_buffer.asUint8List().buffer.asByteData().getInt32(0);
-    buf.buffer.asByteData(new_offset).setInt32(0, step_int);
-    new_offset += 4;
+    new_offset += FfiConverterWakeStep.write(
+      step,
+      Uint8List.view(buf.buffer, new_offset),
+    );
     return new_offset;
   }
 
@@ -25047,11 +25037,11 @@ class OnlineHomeState extends HomeState {
   OnlineHomeState._(ComputerView this.computer);
   static LiftRetVal<OnlineHomeState> read(Uint8List buf) {
     int new_offset = buf.offsetInBytes;
-    final computer_int = buf.buffer.asByteData(new_offset).getInt32(0);
-    final computer = FfiConverterComputerView.lift(
-      toRustBuffer(createUint8ListFromInt(computer_int)),
+    final computer_lifted = FfiConverterComputerView.read(
+      Uint8List.view(buf.buffer, new_offset),
     );
-    new_offset += 4;
+    final computer = computer_lifted.value;
+    new_offset += computer_lifted.bytesRead;
     return LiftRetVal(OnlineHomeState._(computer), new_offset);
   }
 
@@ -25064,21 +25054,17 @@ class OnlineHomeState extends HomeState {
 
   @override
   int allocationSize() {
-    return 4 + 4;
+    return FfiConverterComputerView.allocationSize(computer) + 4;
   }
 
   @override
   int write(Uint8List buf) {
     buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 8);
     int new_offset = buf.offsetInBytes + 4;
-    final computer_buffer = FfiConverterComputerView.lower(computer);
-    final computer_int = computer_buffer
-        .asUint8List()
-        .buffer
-        .asByteData()
-        .getInt32(0);
-    buf.buffer.asByteData(new_offset).setInt32(0, computer_int);
-    new_offset += 4;
+    new_offset += FfiConverterComputerView.write(
+      computer,
+      Uint8List.view(buf.buffer, new_offset),
+    );
     return new_offset;
   }
 
@@ -28898,16 +28884,16 @@ class WorkingSessionView extends SessionView {
   );
   static LiftRetVal<WorkingSessionView> read(Uint8List buf) {
     int new_offset = buf.offsetInBytes;
-    final task_int = buf.buffer.asByteData(new_offset).getInt32(0);
-    final task = FfiConverterSessionTask.lift(
-      toRustBuffer(createUint8ListFromInt(task_int)),
+    final task_lifted = FfiConverterSessionTask.read(
+      Uint8List.view(buf.buffer, new_offset),
     );
-    new_offset += 4;
-    final step_int = buf.buffer.asByteData(new_offset).getInt32(0);
-    final step = FfiConverterSessionStep.lift(
-      toRustBuffer(createUint8ListFromInt(step_int)),
+    final task = task_lifted.value;
+    new_offset += task_lifted.bytesRead;
+    final step_lifted = FfiConverterSessionStep.read(
+      Uint8List.view(buf.buffer, new_offset),
     );
-    new_offset += 4;
+    final step = step_lifted.value;
+    new_offset += step_lifted.bytesRead;
     final steps_lifted = FfiConverterSequenceSessionStep.read(
       Uint8List.view(buf.buffer, new_offset),
     );
@@ -28925,21 +28911,24 @@ class WorkingSessionView extends SessionView {
 
   @override
   int allocationSize() {
-    return 4 + 4 + FfiConverterSequenceSessionStep.allocationSize(steps) + 4;
+    return FfiConverterSessionTask.allocationSize(task) +
+        FfiConverterSessionStep.allocationSize(step) +
+        FfiConverterSequenceSessionStep.allocationSize(steps) +
+        4;
   }
 
   @override
   int write(Uint8List buf) {
     buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 3);
     int new_offset = buf.offsetInBytes + 4;
-    final task_buffer = FfiConverterSessionTask.lower(task);
-    final task_int = task_buffer.asUint8List().buffer.asByteData().getInt32(0);
-    buf.buffer.asByteData(new_offset).setInt32(0, task_int);
-    new_offset += 4;
-    final step_buffer = FfiConverterSessionStep.lower(step);
-    final step_int = step_buffer.asUint8List().buffer.asByteData().getInt32(0);
-    buf.buffer.asByteData(new_offset).setInt32(0, step_int);
-    new_offset += 4;
+    new_offset += FfiConverterSessionTask.write(
+      task,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterSessionStep.write(
+      step,
+      Uint8List.view(buf.buffer, new_offset),
+    );
     new_offset += FfiConverterSequenceSessionStep.write(
       steps,
       Uint8List.view(buf.buffer, new_offset),
@@ -28992,11 +28981,11 @@ class AwaitingCodeSessionView extends SessionView {
   );
   static LiftRetVal<AwaitingCodeSessionView> read(Uint8List buf) {
     int new_offset = buf.offsetInBytes;
-    final task_int = buf.buffer.asByteData(new_offset).getInt32(0);
-    final task = FfiConverterCodeTask.lift(
-      toRustBuffer(createUint8ListFromInt(task_int)),
+    final task_lifted = FfiConverterCodeTask.read(
+      Uint8List.view(buf.buffer, new_offset),
     );
-    new_offset += 4;
+    final task = task_lifted.value;
+    new_offset += task_lifted.bytesRead;
     final email_lifted = FfiConverterString.read(
       Uint8List.view(buf.buffer, new_offset),
     );
@@ -29062,7 +29051,7 @@ class AwaitingCodeSessionView extends SessionView {
 
   @override
   int allocationSize() {
-    return 4 +
+    return FfiConverterCodeTask.allocationSize(task) +
         FfiConverterString.allocationSize(email) +
         FfiConverterBool.allocationSize(mailKept) +
         FfiConverterOptionalErrorView.allocationSize(error) +
@@ -29078,10 +29067,10 @@ class AwaitingCodeSessionView extends SessionView {
   int write(Uint8List buf) {
     buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 4);
     int new_offset = buf.offsetInBytes + 4;
-    final task_buffer = FfiConverterCodeTask.lower(task);
-    final task_int = task_buffer.asUint8List().buffer.asByteData().getInt32(0);
-    buf.buffer.asByteData(new_offset).setInt32(0, task_int);
-    new_offset += 4;
+    new_offset += FfiConverterCodeTask.write(
+      task,
+      Uint8List.view(buf.buffer, new_offset),
+    );
     new_offset += FfiConverterString.write(
       email,
       Uint8List.view(buf.buffer, new_offset),
@@ -30748,15 +30737,13 @@ void checkCallStatus(
   if (status.ref.code == CALL_SUCCESS) {
     return;
   } else if (status.ref.code == CALL_ERROR) {
-    throw errorHandler.lift(status.ref.errorBuf);
+    throw uniffiLiftOwnedRustBuffer(status.ref.errorBuf, errorHandler.lift);
   } else if (status.ref.code == CALL_UNEXPECTED_ERROR) {
-    if (status.ref.errorBuf.len > 0) {
-      throw UniffiInternalError.panicked(
-        FfiConverterString.lift(status.ref.errorBuf),
+    throw uniffiLiftOwnedRustBuffer(status.ref.errorBuf, (buf) {
+      return UniffiInternalError.panicked(
+        buf.len > 0 ? FfiConverterString.lift(buf) : "Rust panic",
       );
-    } else {
-      throw UniffiInternalError.panicked("Rust panic");
-    }
+    });
   } else {
     throw UniffiInternalError.panicked(
       "Unexpected RustCallStatus code: \${status.ref.code}",
@@ -30787,16 +30774,29 @@ T rustCallWithLifter<T, F>(
   try {
     final rawResult = ffiCall(status);
     checkCallStatus(errorHandler ?? NullRustCallStatusErrorHandler(), status);
-    return lifter(rawResult);
+    return uniffiLiftOwnedRustBuffer(rawResult, lifter);
   } finally {
     calloc.free(status);
+  }
+}
+
+T uniffiLiftOwnedRustBuffer<T, F>(F value, T Function(F) lift) {
+  try {
+    return lift(value);
+  } finally {
+    uniffiFreeRustBuffer(value);
+  }
+}
+
+void uniffiFreeRustBuffer<F>(F value) {
+  if (value is RustBuffer) {
+    value.free();
   }
 }
 
 class NullRustCallStatusErrorHandler extends UniffiRustCallStatusErrorHandler {
   @override
   Exception lift(RustBuffer errorBuf) {
-    errorBuf.free();
     return UniffiInternalError.panicked("Unexpected CALL_ERROR");
   }
 }
@@ -30851,13 +30851,20 @@ final class RustBuffer extends Struct {
 
 RustBuffer toRustBuffer(Uint8List data) {
   final length = data.length;
-  final Pointer<Uint8> frameData = calloc<Uint8>(length);
-  final pointerList = frameData.asTypedList(length);
-  pointerList.setAll(0, data);
-  final bytes = calloc<ForeignBytes>();
-  bytes.ref.len = length;
-  bytes.ref.data = frameData;
-  return RustBuffer.fromBytes(bytes.ref);
+  final frameData = calloc<Uint8>(length);
+  try {
+    frameData.asTypedList(length).setAll(0, data);
+    final bytes = calloc<ForeignBytes>();
+    try {
+      bytes.ref.len = length;
+      bytes.ref.data = frameData;
+      return RustBuffer.fromBytes(bytes.ref);
+    } finally {
+      calloc.free(bytes);
+    }
+  } finally {
+    calloc.free(frameData);
+  }
 }
 
 final class ForeignBytes extends Struct {
@@ -31026,13 +31033,9 @@ class FfiConverterOptionalAccountDeletion {
       return toRustBuffer(Uint8List.fromList([0]));
     }
     final length = FfiConverterOptionalAccountDeletion.allocationSize(value);
-    final Pointer<Uint8> frameData = calloc<Uint8>(length);
-    final buf = frameData.asTypedList(length);
+    final buf = Uint8List(length);
     FfiConverterOptionalAccountDeletion.write(value, buf);
-    final bytes = calloc<ForeignBytes>();
-    bytes.ref.len = length;
-    bytes.ref.data = frameData;
-    return RustBuffer.fromBytes(bytes.ref);
+    return toRustBuffer(buf);
   }
 
   static int write(AccountDeletion? value, Uint8List buf) {
@@ -31076,13 +31079,9 @@ class FfiConverterOptionalAllowanceView {
       return toRustBuffer(Uint8List.fromList([0]));
     }
     final length = FfiConverterOptionalAllowanceView.allocationSize(value);
-    final Pointer<Uint8> frameData = calloc<Uint8>(length);
-    final buf = frameData.asTypedList(length);
+    final buf = Uint8List(length);
     FfiConverterOptionalAllowanceView.write(value, buf);
-    final bytes = calloc<ForeignBytes>();
-    bytes.ref.len = length;
-    bytes.ref.data = frameData;
-    return RustBuffer.fromBytes(bytes.ref);
+    return toRustBuffer(buf);
   }
 
   static int write(AllowanceView? value, Uint8List buf) {
@@ -31126,13 +31125,9 @@ class FfiConverterOptionalAppleOfferView {
       return toRustBuffer(Uint8List.fromList([0]));
     }
     final length = FfiConverterOptionalAppleOfferView.allocationSize(value);
-    final Pointer<Uint8> frameData = calloc<Uint8>(length);
-    final buf = frameData.asTypedList(length);
+    final buf = Uint8List(length);
     FfiConverterOptionalAppleOfferView.write(value, buf);
-    final bytes = calloc<ForeignBytes>();
-    bytes.ref.len = length;
-    bytes.ref.data = frameData;
-    return RustBuffer.fromBytes(bytes.ref);
+    return toRustBuffer(buf);
   }
 
   static int write(AppleOfferView? value, Uint8List buf) {
@@ -31176,13 +31171,9 @@ class FfiConverterOptionalAppleRenewal {
       return toRustBuffer(Uint8List.fromList([0]));
     }
     final length = FfiConverterOptionalAppleRenewal.allocationSize(value);
-    final Pointer<Uint8> frameData = calloc<Uint8>(length);
-    final buf = frameData.asTypedList(length);
+    final buf = Uint8List(length);
     FfiConverterOptionalAppleRenewal.write(value, buf);
-    final bytes = calloc<ForeignBytes>();
-    bytes.ref.len = length;
-    bytes.ref.data = frameData;
-    return RustBuffer.fromBytes(bytes.ref);
+    return toRustBuffer(buf);
   }
 
   static int write(AppleRenewal? value, Uint8List buf) {
@@ -31226,13 +31217,9 @@ class FfiConverterOptionalAttachState {
       return toRustBuffer(Uint8List.fromList([0]));
     }
     final length = FfiConverterOptionalAttachState.allocationSize(value);
-    final Pointer<Uint8> frameData = calloc<Uint8>(length);
-    final buf = frameData.asTypedList(length);
+    final buf = Uint8List(length);
     FfiConverterOptionalAttachState.write(value, buf);
-    final bytes = calloc<ForeignBytes>();
-    bytes.ref.len = length;
-    bytes.ref.data = frameData;
-    return RustBuffer.fromBytes(bytes.ref);
+    return toRustBuffer(buf);
   }
 
   static int write(AttachState? value, Uint8List buf) {
@@ -31276,13 +31263,9 @@ class FfiConverterOptionalAttachmentView {
       return toRustBuffer(Uint8List.fromList([0]));
     }
     final length = FfiConverterOptionalAttachmentView.allocationSize(value);
-    final Pointer<Uint8> frameData = calloc<Uint8>(length);
-    final buf = frameData.asTypedList(length);
+    final buf = Uint8List(length);
     FfiConverterOptionalAttachmentView.write(value, buf);
-    final bytes = calloc<ForeignBytes>();
-    bytes.ref.len = length;
-    bytes.ref.data = frameData;
-    return RustBuffer.fromBytes(bytes.ref);
+    return toRustBuffer(buf);
   }
 
   static int write(AttachmentView? value, Uint8List buf) {
@@ -31326,13 +31309,9 @@ class FfiConverterOptionalBool {
       return toRustBuffer(Uint8List.fromList([0]));
     }
     final length = FfiConverterOptionalBool.allocationSize(value);
-    final Pointer<Uint8> frameData = calloc<Uint8>(length);
-    final buf = frameData.asTypedList(length);
+    final buf = Uint8List(length);
     FfiConverterOptionalBool.write(value, buf);
-    final bytes = calloc<ForeignBytes>();
-    bytes.ref.len = length;
-    bytes.ref.data = frameData;
-    return RustBuffer.fromBytes(bytes.ref);
+    return toRustBuffer(buf);
   }
 
   static int write(bool? value, Uint8List buf) {
@@ -31376,13 +31355,9 @@ class FfiConverterOptionalBranches {
       return toRustBuffer(Uint8List.fromList([0]));
     }
     final length = FfiConverterOptionalBranches.allocationSize(value);
-    final Pointer<Uint8> frameData = calloc<Uint8>(length);
-    final buf = frameData.asTypedList(length);
+    final buf = Uint8List(length);
     FfiConverterOptionalBranches.write(value, buf);
-    final bytes = calloc<ForeignBytes>();
-    bytes.ref.len = length;
-    bytes.ref.data = frameData;
-    return RustBuffer.fromBytes(bytes.ref);
+    return toRustBuffer(buf);
   }
 
   static int write(Branches? value, Uint8List buf) {
@@ -31426,13 +31401,9 @@ class FfiConverterOptionalCardView {
       return toRustBuffer(Uint8List.fromList([0]));
     }
     final length = FfiConverterOptionalCardView.allocationSize(value);
-    final Pointer<Uint8> frameData = calloc<Uint8>(length);
-    final buf = frameData.asTypedList(length);
+    final buf = Uint8List(length);
     FfiConverterOptionalCardView.write(value, buf);
-    final bytes = calloc<ForeignBytes>();
-    bytes.ref.len = length;
-    bytes.ref.data = frameData;
-    return RustBuffer.fromBytes(bytes.ref);
+    return toRustBuffer(buf);
   }
 
   static int write(CardView? value, Uint8List buf) {
@@ -31476,13 +31447,9 @@ class FfiConverterOptionalChangeView {
       return toRustBuffer(Uint8List.fromList([0]));
     }
     final length = FfiConverterOptionalChangeView.allocationSize(value);
-    final Pointer<Uint8> frameData = calloc<Uint8>(length);
-    final buf = frameData.asTypedList(length);
+    final buf = Uint8List(length);
     FfiConverterOptionalChangeView.write(value, buf);
-    final bytes = calloc<ForeignBytes>();
-    bytes.ref.len = length;
-    bytes.ref.data = frameData;
-    return RustBuffer.fromBytes(bytes.ref);
+    return toRustBuffer(buf);
   }
 
   static int write(ChangeView? value, Uint8List buf) {
@@ -31526,13 +31493,9 @@ class FfiConverterOptionalChatView {
       return toRustBuffer(Uint8List.fromList([0]));
     }
     final length = FfiConverterOptionalChatView.allocationSize(value);
-    final Pointer<Uint8> frameData = calloc<Uint8>(length);
-    final buf = frameData.asTypedList(length);
+    final buf = Uint8List(length);
     FfiConverterOptionalChatView.write(value, buf);
-    final bytes = calloc<ForeignBytes>();
-    bytes.ref.len = length;
-    bytes.ref.data = frameData;
-    return RustBuffer.fromBytes(bytes.ref);
+    return toRustBuffer(buf);
   }
 
   static int write(ChatView? value, Uint8List buf) {
@@ -31576,13 +31539,9 @@ class FfiConverterOptionalConnectFlowView {
       return toRustBuffer(Uint8List.fromList([0]));
     }
     final length = FfiConverterOptionalConnectFlowView.allocationSize(value);
-    final Pointer<Uint8> frameData = calloc<Uint8>(length);
-    final buf = frameData.asTypedList(length);
+    final buf = Uint8List(length);
     FfiConverterOptionalConnectFlowView.write(value, buf);
-    final bytes = calloc<ForeignBytes>();
-    bytes.ref.len = length;
-    bytes.ref.data = frameData;
-    return RustBuffer.fromBytes(bytes.ref);
+    return toRustBuffer(buf);
   }
 
   static int write(ConnectFlowView? value, Uint8List buf) {
@@ -31626,13 +31585,9 @@ class FfiConverterOptionalConnectView {
       return toRustBuffer(Uint8List.fromList([0]));
     }
     final length = FfiConverterOptionalConnectView.allocationSize(value);
-    final Pointer<Uint8> frameData = calloc<Uint8>(length);
-    final buf = frameData.asTypedList(length);
+    final buf = Uint8List(length);
     FfiConverterOptionalConnectView.write(value, buf);
-    final bytes = calloc<ForeignBytes>();
-    bytes.ref.len = length;
-    bytes.ref.data = frameData;
-    return RustBuffer.fromBytes(bytes.ref);
+    return toRustBuffer(buf);
   }
 
   static int write(ConnectView? value, Uint8List buf) {
@@ -31676,13 +31631,9 @@ class FfiConverterOptionalConnectableView {
       return toRustBuffer(Uint8List.fromList([0]));
     }
     final length = FfiConverterOptionalConnectableView.allocationSize(value);
-    final Pointer<Uint8> frameData = calloc<Uint8>(length);
-    final buf = frameData.asTypedList(length);
+    final buf = Uint8List(length);
     FfiConverterOptionalConnectableView.write(value, buf);
-    final bytes = calloc<ForeignBytes>();
-    bytes.ref.len = length;
-    bytes.ref.data = frameData;
-    return RustBuffer.fromBytes(bytes.ref);
+    return toRustBuffer(buf);
   }
 
   static int write(ConnectableView? value, Uint8List buf) {
@@ -31726,13 +31677,9 @@ class FfiConverterOptionalConnectionProvider {
       return toRustBuffer(Uint8List.fromList([0]));
     }
     final length = FfiConverterOptionalConnectionProvider.allocationSize(value);
-    final Pointer<Uint8> frameData = calloc<Uint8>(length);
-    final buf = frameData.asTypedList(length);
+    final buf = Uint8List(length);
     FfiConverterOptionalConnectionProvider.write(value, buf);
-    final bytes = calloc<ForeignBytes>();
-    bytes.ref.len = length;
-    bytes.ref.data = frameData;
-    return RustBuffer.fromBytes(bytes.ref);
+    return toRustBuffer(buf);
   }
 
   static int write(ConnectionProvider? value, Uint8List buf) {
@@ -31776,13 +31723,9 @@ class FfiConverterOptionalCopyView {
       return toRustBuffer(Uint8List.fromList([0]));
     }
     final length = FfiConverterOptionalCopyView.allocationSize(value);
-    final Pointer<Uint8> frameData = calloc<Uint8>(length);
-    final buf = frameData.asTypedList(length);
+    final buf = Uint8List(length);
     FfiConverterOptionalCopyView.write(value, buf);
-    final bytes = calloc<ForeignBytes>();
-    bytes.ref.len = length;
-    bytes.ref.data = frameData;
-    return RustBuffer.fromBytes(bytes.ref);
+    return toRustBuffer(buf);
   }
 
   static int write(CopyView? value, Uint8List buf) {
@@ -31826,13 +31769,9 @@ class FfiConverterOptionalCreditHistoryView {
       return toRustBuffer(Uint8List.fromList([0]));
     }
     final length = FfiConverterOptionalCreditHistoryView.allocationSize(value);
-    final Pointer<Uint8> frameData = calloc<Uint8>(length);
-    final buf = frameData.asTypedList(length);
+    final buf = Uint8List(length);
     FfiConverterOptionalCreditHistoryView.write(value, buf);
-    final bytes = calloc<ForeignBytes>();
-    bytes.ref.len = length;
-    bytes.ref.data = frameData;
-    return RustBuffer.fromBytes(bytes.ref);
+    return toRustBuffer(buf);
   }
 
   static int write(CreditHistoryView? value, Uint8List buf) {
@@ -31876,13 +31815,9 @@ class FfiConverterOptionalCreditsChange {
       return toRustBuffer(Uint8List.fromList([0]));
     }
     final length = FfiConverterOptionalCreditsChange.allocationSize(value);
-    final Pointer<Uint8> frameData = calloc<Uint8>(length);
-    final buf = frameData.asTypedList(length);
+    final buf = Uint8List(length);
     FfiConverterOptionalCreditsChange.write(value, buf);
-    final bytes = calloc<ForeignBytes>();
-    bytes.ref.len = length;
-    bytes.ref.data = frameData;
-    return RustBuffer.fromBytes(bytes.ref);
+    return toRustBuffer(buf);
   }
 
   static int write(CreditsChange? value, Uint8List buf) {
@@ -31926,13 +31861,9 @@ class FfiConverterOptionalCreditsView {
       return toRustBuffer(Uint8List.fromList([0]));
     }
     final length = FfiConverterOptionalCreditsView.allocationSize(value);
-    final Pointer<Uint8> frameData = calloc<Uint8>(length);
-    final buf = frameData.asTypedList(length);
+    final buf = Uint8List(length);
     FfiConverterOptionalCreditsView.write(value, buf);
-    final bytes = calloc<ForeignBytes>();
-    bytes.ref.len = length;
-    bytes.ref.data = frameData;
-    return RustBuffer.fromBytes(bytes.ref);
+    return toRustBuffer(buf);
   }
 
   static int write(CreditsView? value, Uint8List buf) {
@@ -31976,13 +31907,9 @@ class FfiConverterOptionalDeletionState {
       return toRustBuffer(Uint8List.fromList([0]));
     }
     final length = FfiConverterOptionalDeletionState.allocationSize(value);
-    final Pointer<Uint8> frameData = calloc<Uint8>(length);
-    final buf = frameData.asTypedList(length);
+    final buf = Uint8List(length);
     FfiConverterOptionalDeletionState.write(value, buf);
-    final bytes = calloc<ForeignBytes>();
-    bytes.ref.len = length;
-    bytes.ref.data = frameData;
-    return RustBuffer.fromBytes(bytes.ref);
+    return toRustBuffer(buf);
   }
 
   static int write(DeletionState? value, Uint8List buf) {
@@ -32026,13 +31953,9 @@ class FfiConverterOptionalDeletionView {
       return toRustBuffer(Uint8List.fromList([0]));
     }
     final length = FfiConverterOptionalDeletionView.allocationSize(value);
-    final Pointer<Uint8> frameData = calloc<Uint8>(length);
-    final buf = frameData.asTypedList(length);
+    final buf = Uint8List(length);
     FfiConverterOptionalDeletionView.write(value, buf);
-    final bytes = calloc<ForeignBytes>();
-    bytes.ref.len = length;
-    bytes.ref.data = frameData;
-    return RustBuffer.fromBytes(bytes.ref);
+    return toRustBuffer(buf);
   }
 
   static int write(DeletionView? value, Uint8List buf) {
@@ -32076,13 +31999,9 @@ class FfiConverterOptionalDiskView {
       return toRustBuffer(Uint8List.fromList([0]));
     }
     final length = FfiConverterOptionalDiskView.allocationSize(value);
-    final Pointer<Uint8> frameData = calloc<Uint8>(length);
-    final buf = frameData.asTypedList(length);
+    final buf = Uint8List(length);
     FfiConverterOptionalDiskView.write(value, buf);
-    final bytes = calloc<ForeignBytes>();
-    bytes.ref.len = length;
-    bytes.ref.data = frameData;
-    return RustBuffer.fromBytes(bytes.ref);
+    return toRustBuffer(buf);
   }
 
   static int write(DiskView? value, Uint8List buf) {
@@ -32126,13 +32045,9 @@ class FfiConverterOptionalDiskWarningView {
       return toRustBuffer(Uint8List.fromList([0]));
     }
     final length = FfiConverterOptionalDiskWarningView.allocationSize(value);
-    final Pointer<Uint8> frameData = calloc<Uint8>(length);
-    final buf = frameData.asTypedList(length);
+    final buf = Uint8List(length);
     FfiConverterOptionalDiskWarningView.write(value, buf);
-    final bytes = calloc<ForeignBytes>();
-    bytes.ref.len = length;
-    bytes.ref.data = frameData;
-    return RustBuffer.fromBytes(bytes.ref);
+    return toRustBuffer(buf);
   }
 
   static int write(DiskWarningView? value, Uint8List buf) {
@@ -32176,13 +32091,9 @@ class FfiConverterOptionalDouble64 {
       return toRustBuffer(Uint8List.fromList([0]));
     }
     final length = FfiConverterOptionalDouble64.allocationSize(value);
-    final Pointer<Uint8> frameData = calloc<Uint8>(length);
-    final buf = frameData.asTypedList(length);
+    final buf = Uint8List(length);
     FfiConverterOptionalDouble64.write(value, buf);
-    final bytes = calloc<ForeignBytes>();
-    bytes.ref.len = length;
-    bytes.ref.data = frameData;
-    return RustBuffer.fromBytes(bytes.ref);
+    return toRustBuffer(buf);
   }
 
   static int write(double? value, Uint8List buf) {
@@ -32226,13 +32137,9 @@ class FfiConverterOptionalDrawnFrom {
       return toRustBuffer(Uint8List.fromList([0]));
     }
     final length = FfiConverterOptionalDrawnFrom.allocationSize(value);
-    final Pointer<Uint8> frameData = calloc<Uint8>(length);
-    final buf = frameData.asTypedList(length);
+    final buf = Uint8List(length);
     FfiConverterOptionalDrawnFrom.write(value, buf);
-    final bytes = calloc<ForeignBytes>();
-    bytes.ref.len = length;
-    bytes.ref.data = frameData;
-    return RustBuffer.fromBytes(bytes.ref);
+    return toRustBuffer(buf);
   }
 
   static int write(DrawnFrom? value, Uint8List buf) {
@@ -32276,13 +32183,9 @@ class FfiConverterOptionalEmailChange {
       return toRustBuffer(Uint8List.fromList([0]));
     }
     final length = FfiConverterOptionalEmailChange.allocationSize(value);
-    final Pointer<Uint8> frameData = calloc<Uint8>(length);
-    final buf = frameData.asTypedList(length);
+    final buf = Uint8List(length);
     FfiConverterOptionalEmailChange.write(value, buf);
-    final bytes = calloc<ForeignBytes>();
-    bytes.ref.len = length;
-    bytes.ref.data = frameData;
-    return RustBuffer.fromBytes(bytes.ref);
+    return toRustBuffer(buf);
   }
 
   static int write(EmailChange? value, Uint8List buf) {
@@ -32326,13 +32229,9 @@ class FfiConverterOptionalEnclaveCheckView {
       return toRustBuffer(Uint8List.fromList([0]));
     }
     final length = FfiConverterOptionalEnclaveCheckView.allocationSize(value);
-    final Pointer<Uint8> frameData = calloc<Uint8>(length);
-    final buf = frameData.asTypedList(length);
+    final buf = Uint8List(length);
     FfiConverterOptionalEnclaveCheckView.write(value, buf);
-    final bytes = calloc<ForeignBytes>();
-    bytes.ref.len = length;
-    bytes.ref.data = frameData;
-    return RustBuffer.fromBytes(bytes.ref);
+    return toRustBuffer(buf);
   }
 
   static int write(EnclaveCheckView? value, Uint8List buf) {
@@ -32376,13 +32275,9 @@ class FfiConverterOptionalEnclavesView {
       return toRustBuffer(Uint8List.fromList([0]));
     }
     final length = FfiConverterOptionalEnclavesView.allocationSize(value);
-    final Pointer<Uint8> frameData = calloc<Uint8>(length);
-    final buf = frameData.asTypedList(length);
+    final buf = Uint8List(length);
     FfiConverterOptionalEnclavesView.write(value, buf);
-    final bytes = calloc<ForeignBytes>();
-    bytes.ref.len = length;
-    bytes.ref.data = frameData;
-    return RustBuffer.fromBytes(bytes.ref);
+    return toRustBuffer(buf);
   }
 
   static int write(EnclavesView? value, Uint8List buf) {
@@ -32426,13 +32321,9 @@ class FfiConverterOptionalErrorView {
       return toRustBuffer(Uint8List.fromList([0]));
     }
     final length = FfiConverterOptionalErrorView.allocationSize(value);
-    final Pointer<Uint8> frameData = calloc<Uint8>(length);
-    final buf = frameData.asTypedList(length);
+    final buf = Uint8List(length);
     FfiConverterOptionalErrorView.write(value, buf);
-    final bytes = calloc<ForeignBytes>();
-    bytes.ref.len = length;
-    bytes.ref.data = frameData;
-    return RustBuffer.fromBytes(bytes.ref);
+    return toRustBuffer(buf);
   }
 
   static int write(ErrorView? value, Uint8List buf) {
@@ -32476,13 +32367,9 @@ class FfiConverterOptionalFailedCheckView {
       return toRustBuffer(Uint8List.fromList([0]));
     }
     final length = FfiConverterOptionalFailedCheckView.allocationSize(value);
-    final Pointer<Uint8> frameData = calloc<Uint8>(length);
-    final buf = frameData.asTypedList(length);
+    final buf = Uint8List(length);
     FfiConverterOptionalFailedCheckView.write(value, buf);
-    final bytes = calloc<ForeignBytes>();
-    bytes.ref.len = length;
-    bytes.ref.data = frameData;
-    return RustBuffer.fromBytes(bytes.ref);
+    return toRustBuffer(buf);
   }
 
   static int write(FailedCheckView? value, Uint8List buf) {
@@ -32526,13 +32413,9 @@ class FfiConverterOptionalFileView {
       return toRustBuffer(Uint8List.fromList([0]));
     }
     final length = FfiConverterOptionalFileView.allocationSize(value);
-    final Pointer<Uint8> frameData = calloc<Uint8>(length);
-    final buf = frameData.asTypedList(length);
+    final buf = Uint8List(length);
     FfiConverterOptionalFileView.write(value, buf);
-    final bytes = calloc<ForeignBytes>();
-    bytes.ref.len = length;
-    bytes.ref.data = frameData;
-    return RustBuffer.fromBytes(bytes.ref);
+    return toRustBuffer(buf);
   }
 
   static int write(FileView? value, Uint8List buf) {
@@ -32576,13 +32459,9 @@ class FfiConverterOptionalFolderView {
       return toRustBuffer(Uint8List.fromList([0]));
     }
     final length = FfiConverterOptionalFolderView.allocationSize(value);
-    final Pointer<Uint8> frameData = calloc<Uint8>(length);
-    final buf = frameData.asTypedList(length);
+    final buf = Uint8List(length);
     FfiConverterOptionalFolderView.write(value, buf);
-    final bytes = calloc<ForeignBytes>();
-    bytes.ref.len = length;
-    bytes.ref.data = frameData;
-    return RustBuffer.fromBytes(bytes.ref);
+    return toRustBuffer(buf);
   }
 
   static int write(FolderView? value, Uint8List buf) {
@@ -32626,13 +32505,9 @@ class FfiConverterOptionalHomeUpdate {
       return toRustBuffer(Uint8List.fromList([0]));
     }
     final length = FfiConverterOptionalHomeUpdate.allocationSize(value);
-    final Pointer<Uint8> frameData = calloc<Uint8>(length);
-    final buf = frameData.asTypedList(length);
+    final buf = Uint8List(length);
     FfiConverterOptionalHomeUpdate.write(value, buf);
-    final bytes = calloc<ForeignBytes>();
-    bytes.ref.len = length;
-    bytes.ref.data = frameData;
-    return RustBuffer.fromBytes(bytes.ref);
+    return toRustBuffer(buf);
   }
 
   static int write(HomeUpdate? value, Uint8List buf) {
@@ -32676,13 +32551,9 @@ class FfiConverterOptionalInt32 {
       return toRustBuffer(Uint8List.fromList([0]));
     }
     final length = FfiConverterOptionalInt32.allocationSize(value);
-    final Pointer<Uint8> frameData = calloc<Uint8>(length);
-    final buf = frameData.asTypedList(length);
+    final buf = Uint8List(length);
     FfiConverterOptionalInt32.write(value, buf);
-    final bytes = calloc<ForeignBytes>();
-    bytes.ref.len = length;
-    bytes.ref.data = frameData;
-    return RustBuffer.fromBytes(bytes.ref);
+    return toRustBuffer(buf);
   }
 
   static int write(int? value, Uint8List buf) {
@@ -32726,13 +32597,9 @@ class FfiConverterOptionalInt64 {
       return toRustBuffer(Uint8List.fromList([0]));
     }
     final length = FfiConverterOptionalInt64.allocationSize(value);
-    final Pointer<Uint8> frameData = calloc<Uint8>(length);
-    final buf = frameData.asTypedList(length);
+    final buf = Uint8List(length);
     FfiConverterOptionalInt64.write(value, buf);
-    final bytes = calloc<ForeignBytes>();
-    bytes.ref.len = length;
-    bytes.ref.data = frameData;
-    return RustBuffer.fromBytes(bytes.ref);
+    return toRustBuffer(buf);
   }
 
   static int write(int? value, Uint8List buf) {
@@ -32776,13 +32643,9 @@ class FfiConverterOptionalMissedView {
       return toRustBuffer(Uint8List.fromList([0]));
     }
     final length = FfiConverterOptionalMissedView.allocationSize(value);
-    final Pointer<Uint8> frameData = calloc<Uint8>(length);
-    final buf = frameData.asTypedList(length);
+    final buf = Uint8List(length);
     FfiConverterOptionalMissedView.write(value, buf);
-    final bytes = calloc<ForeignBytes>();
-    bytes.ref.len = length;
-    bytes.ref.data = frameData;
-    return RustBuffer.fromBytes(bytes.ref);
+    return toRustBuffer(buf);
   }
 
   static int write(MissedView? value, Uint8List buf) {
@@ -32826,13 +32689,9 @@ class FfiConverterOptionalModelPriceView {
       return toRustBuffer(Uint8List.fromList([0]));
     }
     final length = FfiConverterOptionalModelPriceView.allocationSize(value);
-    final Pointer<Uint8> frameData = calloc<Uint8>(length);
-    final buf = frameData.asTypedList(length);
+    final buf = Uint8List(length);
     FfiConverterOptionalModelPriceView.write(value, buf);
-    final bytes = calloc<ForeignBytes>();
-    bytes.ref.len = length;
-    bytes.ref.data = frameData;
-    return RustBuffer.fromBytes(bytes.ref);
+    return toRustBuffer(buf);
   }
 
   static int write(ModelPriceView? value, Uint8List buf) {
@@ -32876,13 +32735,9 @@ class FfiConverterOptionalNewer {
       return toRustBuffer(Uint8List.fromList([0]));
     }
     final length = FfiConverterOptionalNewer.allocationSize(value);
-    final Pointer<Uint8> frameData = calloc<Uint8>(length);
-    final buf = frameData.asTypedList(length);
+    final buf = Uint8List(length);
     FfiConverterOptionalNewer.write(value, buf);
-    final bytes = calloc<ForeignBytes>();
-    bytes.ref.len = length;
-    bytes.ref.data = frameData;
-    return RustBuffer.fromBytes(bytes.ref);
+    return toRustBuffer(buf);
   }
 
   static int write(Newer? value, Uint8List buf) {
@@ -32926,13 +32781,9 @@ class FfiConverterOptionalNwcWallet {
       return toRustBuffer(Uint8List.fromList([0]));
     }
     final length = FfiConverterOptionalNwcWallet.allocationSize(value);
-    final Pointer<Uint8> frameData = calloc<Uint8>(length);
-    final buf = frameData.asTypedList(length);
+    final buf = Uint8List(length);
     FfiConverterOptionalNwcWallet.write(value, buf);
-    final bytes = calloc<ForeignBytes>();
-    bytes.ref.len = length;
-    bytes.ref.data = frameData;
-    return RustBuffer.fromBytes(bytes.ref);
+    return toRustBuffer(buf);
   }
 
   static int write(NwcWallet? value, Uint8List buf) {
@@ -32976,13 +32827,9 @@ class FfiConverterOptionalPassedCheckView {
       return toRustBuffer(Uint8List.fromList([0]));
     }
     final length = FfiConverterOptionalPassedCheckView.allocationSize(value);
-    final Pointer<Uint8> frameData = calloc<Uint8>(length);
-    final buf = frameData.asTypedList(length);
+    final buf = Uint8List(length);
     FfiConverterOptionalPassedCheckView.write(value, buf);
-    final bytes = calloc<ForeignBytes>();
-    bytes.ref.len = length;
-    bytes.ref.data = frameData;
-    return RustBuffer.fromBytes(bytes.ref);
+    return toRustBuffer(buf);
   }
 
   static int write(PassedCheckView? value, Uint8List buf) {
@@ -33026,13 +32873,9 @@ class FfiConverterOptionalPayWith {
       return toRustBuffer(Uint8List.fromList([0]));
     }
     final length = FfiConverterOptionalPayWith.allocationSize(value);
-    final Pointer<Uint8> frameData = calloc<Uint8>(length);
-    final buf = frameData.asTypedList(length);
+    final buf = Uint8List(length);
     FfiConverterOptionalPayWith.write(value, buf);
-    final bytes = calloc<ForeignBytes>();
-    bytes.ref.len = length;
-    bytes.ref.data = frameData;
-    return RustBuffer.fromBytes(bytes.ref);
+    return toRustBuffer(buf);
   }
 
   static int write(PayWith? value, Uint8List buf) {
@@ -33076,13 +32919,9 @@ class FfiConverterOptionalPaymentView {
       return toRustBuffer(Uint8List.fromList([0]));
     }
     final length = FfiConverterOptionalPaymentView.allocationSize(value);
-    final Pointer<Uint8> frameData = calloc<Uint8>(length);
-    final buf = frameData.asTypedList(length);
+    final buf = Uint8List(length);
     FfiConverterOptionalPaymentView.write(value, buf);
-    final bytes = calloc<ForeignBytes>();
-    bytes.ref.len = length;
-    bytes.ref.data = frameData;
-    return RustBuffer.fromBytes(bytes.ref);
+    return toRustBuffer(buf);
   }
 
   static int write(PaymentView? value, Uint8List buf) {
@@ -33126,13 +32965,9 @@ class FfiConverterOptionalPeriodView {
       return toRustBuffer(Uint8List.fromList([0]));
     }
     final length = FfiConverterOptionalPeriodView.allocationSize(value);
-    final Pointer<Uint8> frameData = calloc<Uint8>(length);
-    final buf = frameData.asTypedList(length);
+    final buf = Uint8List(length);
     FfiConverterOptionalPeriodView.write(value, buf);
-    final bytes = calloc<ForeignBytes>();
-    bytes.ref.len = length;
-    bytes.ref.data = frameData;
-    return RustBuffer.fromBytes(bytes.ref);
+    return toRustBuffer(buf);
   }
 
   static int write(PeriodView? value, Uint8List buf) {
@@ -33176,13 +33011,9 @@ class FfiConverterOptionalPlanFailureView {
       return toRustBuffer(Uint8List.fromList([0]));
     }
     final length = FfiConverterOptionalPlanFailureView.allocationSize(value);
-    final Pointer<Uint8> frameData = calloc<Uint8>(length);
-    final buf = frameData.asTypedList(length);
+    final buf = Uint8List(length);
     FfiConverterOptionalPlanFailureView.write(value, buf);
-    final bytes = calloc<ForeignBytes>();
-    bytes.ref.len = length;
-    bytes.ref.data = frameData;
-    return RustBuffer.fromBytes(bytes.ref);
+    return toRustBuffer(buf);
   }
 
   static int write(PlanFailureView? value, Uint8List buf) {
@@ -33226,13 +33057,9 @@ class FfiConverterOptionalPlanView {
       return toRustBuffer(Uint8List.fromList([0]));
     }
     final length = FfiConverterOptionalPlanView.allocationSize(value);
-    final Pointer<Uint8> frameData = calloc<Uint8>(length);
-    final buf = frameData.asTypedList(length);
+    final buf = Uint8List(length);
     FfiConverterOptionalPlanView.write(value, buf);
-    final bytes = calloc<ForeignBytes>();
-    bytes.ref.len = length;
-    bytes.ref.data = frameData;
-    return RustBuffer.fromBytes(bytes.ref);
+    return toRustBuffer(buf);
   }
 
   static int write(PlanView? value, Uint8List buf) {
@@ -33276,13 +33103,9 @@ class FfiConverterOptionalPortalView {
       return toRustBuffer(Uint8List.fromList([0]));
     }
     final length = FfiConverterOptionalPortalView.allocationSize(value);
-    final Pointer<Uint8> frameData = calloc<Uint8>(length);
-    final buf = frameData.asTypedList(length);
+    final buf = Uint8List(length);
     FfiConverterOptionalPortalView.write(value, buf);
-    final bytes = calloc<ForeignBytes>();
-    bytes.ref.len = length;
-    bytes.ref.data = frameData;
-    return RustBuffer.fromBytes(bytes.ref);
+    return toRustBuffer(buf);
   }
 
   static int write(PortalView? value, Uint8List buf) {
@@ -33326,13 +33149,9 @@ class FfiConverterOptionalPreviewView {
       return toRustBuffer(Uint8List.fromList([0]));
     }
     final length = FfiConverterOptionalPreviewView.allocationSize(value);
-    final Pointer<Uint8> frameData = calloc<Uint8>(length);
-    final buf = frameData.asTypedList(length);
+    final buf = Uint8List(length);
     FfiConverterOptionalPreviewView.write(value, buf);
-    final bytes = calloc<ForeignBytes>();
-    bytes.ref.len = length;
-    bytes.ref.data = frameData;
-    return RustBuffer.fromBytes(bytes.ref);
+    return toRustBuffer(buf);
   }
 
   static int write(PreviewView? value, Uint8List buf) {
@@ -33376,13 +33195,9 @@ class FfiConverterOptionalProofView {
       return toRustBuffer(Uint8List.fromList([0]));
     }
     final length = FfiConverterOptionalProofView.allocationSize(value);
-    final Pointer<Uint8> frameData = calloc<Uint8>(length);
-    final buf = frameData.asTypedList(length);
+    final buf = Uint8List(length);
     FfiConverterOptionalProofView.write(value, buf);
-    final bytes = calloc<ForeignBytes>();
-    bytes.ref.len = length;
-    bytes.ref.data = frameData;
-    return RustBuffer.fromBytes(bytes.ref);
+    return toRustBuffer(buf);
   }
 
   static int write(ProofView? value, Uint8List buf) {
@@ -33426,13 +33241,9 @@ class FfiConverterOptionalQrCode {
       return toRustBuffer(Uint8List.fromList([0]));
     }
     final length = FfiConverterOptionalQrCode.allocationSize(value);
-    final Pointer<Uint8> frameData = calloc<Uint8>(length);
-    final buf = frameData.asTypedList(length);
+    final buf = Uint8List(length);
     FfiConverterOptionalQrCode.write(value, buf);
-    final bytes = calloc<ForeignBytes>();
-    bytes.ref.len = length;
-    bytes.ref.data = frameData;
-    return RustBuffer.fromBytes(bytes.ref);
+    return toRustBuffer(buf);
   }
 
   static int write(QrCode? value, Uint8List buf) {
@@ -33476,13 +33287,9 @@ class FfiConverterOptionalRecoveryChange {
       return toRustBuffer(Uint8List.fromList([0]));
     }
     final length = FfiConverterOptionalRecoveryChange.allocationSize(value);
-    final Pointer<Uint8> frameData = calloc<Uint8>(length);
-    final buf = frameData.asTypedList(length);
+    final buf = Uint8List(length);
     FfiConverterOptionalRecoveryChange.write(value, buf);
-    final bytes = calloc<ForeignBytes>();
-    bytes.ref.len = length;
-    bytes.ref.data = frameData;
-    return RustBuffer.fromBytes(bytes.ref);
+    return toRustBuffer(buf);
   }
 
   static int write(RecoveryChange? value, Uint8List buf) {
@@ -33526,13 +33333,9 @@ class FfiConverterOptionalReleaseLogView {
       return toRustBuffer(Uint8List.fromList([0]));
     }
     final length = FfiConverterOptionalReleaseLogView.allocationSize(value);
-    final Pointer<Uint8> frameData = calloc<Uint8>(length);
-    final buf = frameData.asTypedList(length);
+    final buf = Uint8List(length);
     FfiConverterOptionalReleaseLogView.write(value, buf);
-    final bytes = calloc<ForeignBytes>();
-    bytes.ref.len = length;
-    bytes.ref.data = frameData;
-    return RustBuffer.fromBytes(bytes.ref);
+    return toRustBuffer(buf);
   }
 
   static int write(ReleaseLogView? value, Uint8List buf) {
@@ -33576,13 +33379,9 @@ class FfiConverterOptionalReleaseView {
       return toRustBuffer(Uint8List.fromList([0]));
     }
     final length = FfiConverterOptionalReleaseView.allocationSize(value);
-    final Pointer<Uint8> frameData = calloc<Uint8>(length);
-    final buf = frameData.asTypedList(length);
+    final buf = Uint8List(length);
     FfiConverterOptionalReleaseView.write(value, buf);
-    final bytes = calloc<ForeignBytes>();
-    bytes.ref.len = length;
-    bytes.ref.data = frameData;
-    return RustBuffer.fromBytes(bytes.ref);
+    return toRustBuffer(buf);
   }
 
   static int write(ReleaseView? value, Uint8List buf) {
@@ -33626,13 +33425,9 @@ class FfiConverterOptionalRoutineRef {
       return toRustBuffer(Uint8List.fromList([0]));
     }
     final length = FfiConverterOptionalRoutineRef.allocationSize(value);
-    final Pointer<Uint8> frameData = calloc<Uint8>(length);
-    final buf = frameData.asTypedList(length);
+    final buf = Uint8List(length);
     FfiConverterOptionalRoutineRef.write(value, buf);
-    final bytes = calloc<ForeignBytes>();
-    bytes.ref.len = length;
-    bytes.ref.data = frameData;
-    return RustBuffer.fromBytes(bytes.ref);
+    return toRustBuffer(buf);
   }
 
   static int write(RoutineRef? value, Uint8List buf) {
@@ -33676,13 +33471,9 @@ class FfiConverterOptionalSandboxView {
       return toRustBuffer(Uint8List.fromList([0]));
     }
     final length = FfiConverterOptionalSandboxView.allocationSize(value);
-    final Pointer<Uint8> frameData = calloc<Uint8>(length);
-    final buf = frameData.asTypedList(length);
+    final buf = Uint8List(length);
     FfiConverterOptionalSandboxView.write(value, buf);
-    final bytes = calloc<ForeignBytes>();
-    bytes.ref.len = length;
-    bytes.ref.data = frameData;
-    return RustBuffer.fromBytes(bytes.ref);
+    return toRustBuffer(buf);
   }
 
   static int write(SandboxView? value, Uint8List buf) {
@@ -33726,13 +33517,9 @@ class FfiConverterOptionalSecret {
       return toRustBuffer(Uint8List.fromList([0]));
     }
     final length = FfiConverterOptionalSecret.allocationSize(value);
-    final Pointer<Uint8> frameData = calloc<Uint8>(length);
-    final buf = frameData.asTypedList(length);
+    final buf = Uint8List(length);
     FfiConverterOptionalSecret.write(value, buf);
-    final bytes = calloc<ForeignBytes>();
-    bytes.ref.len = length;
-    bytes.ref.data = frameData;
-    return RustBuffer.fromBytes(bytes.ref);
+    return toRustBuffer(buf);
   }
 
   static int write(Secret? value, Uint8List buf) {
@@ -33776,13 +33563,9 @@ class FfiConverterOptionalSecretChangeView {
       return toRustBuffer(Uint8List.fromList([0]));
     }
     final length = FfiConverterOptionalSecretChangeView.allocationSize(value);
-    final Pointer<Uint8> frameData = calloc<Uint8>(length);
-    final buf = frameData.asTypedList(length);
+    final buf = Uint8List(length);
     FfiConverterOptionalSecretChangeView.write(value, buf);
-    final bytes = calloc<ForeignBytes>();
-    bytes.ref.len = length;
-    bytes.ref.data = frameData;
-    return RustBuffer.fromBytes(bytes.ref);
+    return toRustBuffer(buf);
   }
 
   static int write(SecretChangeView? value, Uint8List buf) {
@@ -33826,13 +33609,9 @@ class FfiConverterOptionalSecretFieldView {
       return toRustBuffer(Uint8List.fromList([0]));
     }
     final length = FfiConverterOptionalSecretFieldView.allocationSize(value);
-    final Pointer<Uint8> frameData = calloc<Uint8>(length);
-    final buf = frameData.asTypedList(length);
+    final buf = Uint8List(length);
     FfiConverterOptionalSecretFieldView.write(value, buf);
-    final bytes = calloc<ForeignBytes>();
-    bytes.ref.len = length;
-    bytes.ref.data = frameData;
-    return RustBuffer.fromBytes(bytes.ref);
+    return toRustBuffer(buf);
   }
 
   static int write(SecretFieldView? value, Uint8List buf) {
@@ -33880,13 +33659,9 @@ class FfiConverterOptionalSequenceExcerptSpan {
     final length = FfiConverterOptionalSequenceExcerptSpan.allocationSize(
       value,
     );
-    final Pointer<Uint8> frameData = calloc<Uint8>(length);
-    final buf = frameData.asTypedList(length);
+    final buf = Uint8List(length);
     FfiConverterOptionalSequenceExcerptSpan.write(value, buf);
-    final bytes = calloc<ForeignBytes>();
-    bytes.ref.len = length;
-    bytes.ref.data = frameData;
-    return RustBuffer.fromBytes(bytes.ref);
+    return toRustBuffer(buf);
   }
 
   static int write(List<ExcerptSpan>? value, Uint8List buf) {
@@ -33930,13 +33705,9 @@ class FfiConverterOptionalSequenceMdBlock {
       return toRustBuffer(Uint8List.fromList([0]));
     }
     final length = FfiConverterOptionalSequenceMdBlock.allocationSize(value);
-    final Pointer<Uint8> frameData = calloc<Uint8>(length);
-    final buf = frameData.asTypedList(length);
+    final buf = Uint8List(length);
     FfiConverterOptionalSequenceMdBlock.write(value, buf);
-    final bytes = calloc<ForeignBytes>();
-    bytes.ref.len = length;
-    bytes.ref.data = frameData;
-    return RustBuffer.fromBytes(bytes.ref);
+    return toRustBuffer(buf);
   }
 
   static int write(List<MdBlock>? value, Uint8List buf) {
@@ -33980,13 +33751,9 @@ class FfiConverterOptionalSequenceString {
       return toRustBuffer(Uint8List.fromList([0]));
     }
     final length = FfiConverterOptionalSequenceString.allocationSize(value);
-    final Pointer<Uint8> frameData = calloc<Uint8>(length);
-    final buf = frameData.asTypedList(length);
+    final buf = Uint8List(length);
     FfiConverterOptionalSequenceString.write(value, buf);
-    final bytes = calloc<ForeignBytes>();
-    bytes.ref.len = length;
-    bytes.ref.data = frameData;
-    return RustBuffer.fromBytes(bytes.ref);
+    return toRustBuffer(buf);
   }
 
   static int write(List<String>? value, Uint8List buf) {
@@ -34030,13 +33797,9 @@ class FfiConverterOptionalSettingsView {
       return toRustBuffer(Uint8List.fromList([0]));
     }
     final length = FfiConverterOptionalSettingsView.allocationSize(value);
-    final Pointer<Uint8> frameData = calloc<Uint8>(length);
-    final buf = frameData.asTypedList(length);
+    final buf = Uint8List(length);
     FfiConverterOptionalSettingsView.write(value, buf);
-    final bytes = calloc<ForeignBytes>();
-    bytes.ref.len = length;
-    bytes.ref.data = frameData;
-    return RustBuffer.fromBytes(bytes.ref);
+    return toRustBuffer(buf);
   }
 
   static int write(SettingsView? value, Uint8List buf) {
@@ -34080,13 +33843,9 @@ class FfiConverterOptionalString {
       return toRustBuffer(Uint8List.fromList([0]));
     }
     final length = FfiConverterOptionalString.allocationSize(value);
-    final Pointer<Uint8> frameData = calloc<Uint8>(length);
-    final buf = frameData.asTypedList(length);
+    final buf = Uint8List(length);
     FfiConverterOptionalString.write(value, buf);
-    final bytes = calloc<ForeignBytes>();
-    bytes.ref.len = length;
-    bytes.ref.data = frameData;
-    return RustBuffer.fromBytes(bytes.ref);
+    return toRustBuffer(buf);
   }
 
   static int write(String? value, Uint8List buf) {
@@ -34130,13 +33889,9 @@ class FfiConverterOptionalTrashState {
       return toRustBuffer(Uint8List.fromList([0]));
     }
     final length = FfiConverterOptionalTrashState.allocationSize(value);
-    final Pointer<Uint8> frameData = calloc<Uint8>(length);
-    final buf = frameData.asTypedList(length);
+    final buf = Uint8List(length);
     FfiConverterOptionalTrashState.write(value, buf);
-    final bytes = calloc<ForeignBytes>();
-    bytes.ref.len = length;
-    bytes.ref.data = frameData;
-    return RustBuffer.fromBytes(bytes.ref);
+    return toRustBuffer(buf);
   }
 
   static int write(TrashState? value, Uint8List buf) {
@@ -34180,13 +33935,9 @@ class FfiConverterOptionalUInt32 {
       return toRustBuffer(Uint8List.fromList([0]));
     }
     final length = FfiConverterOptionalUInt32.allocationSize(value);
-    final Pointer<Uint8> frameData = calloc<Uint8>(length);
-    final buf = frameData.asTypedList(length);
+    final buf = Uint8List(length);
     FfiConverterOptionalUInt32.write(value, buf);
-    final bytes = calloc<ForeignBytes>();
-    bytes.ref.len = length;
-    bytes.ref.data = frameData;
-    return RustBuffer.fromBytes(bytes.ref);
+    return toRustBuffer(buf);
   }
 
   static int write(int? value, Uint8List buf) {
@@ -34230,13 +33981,9 @@ class FfiConverterOptionalUInt64 {
       return toRustBuffer(Uint8List.fromList([0]));
     }
     final length = FfiConverterOptionalUInt64.allocationSize(value);
-    final Pointer<Uint8> frameData = calloc<Uint8>(length);
-    final buf = frameData.asTypedList(length);
+    final buf = Uint8List(length);
     FfiConverterOptionalUInt64.write(value, buf);
-    final bytes = calloc<ForeignBytes>();
-    bytes.ref.len = length;
-    bytes.ref.data = frameData;
-    return RustBuffer.fromBytes(bytes.ref);
+    return toRustBuffer(buf);
   }
 
   static int write(int? value, Uint8List buf) {
@@ -34280,13 +34027,9 @@ class FfiConverterOptionalWaitingView {
       return toRustBuffer(Uint8List.fromList([0]));
     }
     final length = FfiConverterOptionalWaitingView.allocationSize(value);
-    final Pointer<Uint8> frameData = calloc<Uint8>(length);
-    final buf = frameData.asTypedList(length);
+    final buf = Uint8List(length);
     FfiConverterOptionalWaitingView.write(value, buf);
-    final bytes = calloc<ForeignBytes>();
-    bytes.ref.len = length;
-    bytes.ref.data = frameData;
-    return RustBuffer.fromBytes(bytes.ref);
+    return toRustBuffer(buf);
   }
 
   static int write(WaitingView? value, Uint8List buf) {
@@ -34330,13 +34073,9 @@ class FfiConverterOptionalWhyOut {
       return toRustBuffer(Uint8List.fromList([0]));
     }
     final length = FfiConverterOptionalWhyOut.allocationSize(value);
-    final Pointer<Uint8> frameData = calloc<Uint8>(length);
-    final buf = frameData.asTypedList(length);
+    final buf = Uint8List(length);
     FfiConverterOptionalWhyOut.write(value, buf);
-    final bytes = calloc<ForeignBytes>();
-    bytes.ref.len = length;
-    bytes.ref.data = frameData;
-    return RustBuffer.fromBytes(bytes.ref);
+    return toRustBuffer(buf);
   }
 
   static int write(WhyOut? value, Uint8List buf) {
@@ -34380,13 +34119,9 @@ class FfiConverterOptionalZoneView {
       return toRustBuffer(Uint8List.fromList([0]));
     }
     final length = FfiConverterOptionalZoneView.allocationSize(value);
-    final Pointer<Uint8> frameData = calloc<Uint8>(length);
-    final buf = frameData.asTypedList(length);
+    final buf = Uint8List(length);
     FfiConverterOptionalZoneView.write(value, buf);
-    final bytes = calloc<ForeignBytes>();
-    bytes.ref.len = length;
-    bytes.ref.data = frameData;
-    return RustBuffer.fromBytes(bytes.ref);
+    return toRustBuffer(buf);
   }
 
   static int write(ZoneView? value, Uint8List buf) {
@@ -36182,7 +35917,9 @@ class FfiConverterUint8List {
 
   static LiftRetVal<Uint8List> read(Uint8List buf) {
     final length = buf.buffer.asByteData(buf.offsetInBytes).getInt32(0);
-    final bytes = Uint8List.view(buf.buffer, buf.offsetInBytes + 4, length);
+    final bytes = Uint8List.fromList(
+      Uint8List.view(buf.buffer, buf.offsetInBytes + 4, length),
+    );
     return LiftRetVal(bytes, length + 4);
   }
 
@@ -36303,7 +36040,7 @@ Future<T> uniffiRustCallAsync<T, F>(
     try {
       final result = completeFunc(rustFuture, status);
       checkCallStatus(errorHandler ?? NullRustCallStatusErrorHandler(), status);
-      return liftFunc(result);
+      return uniffiLiftOwnedRustBuffer(result, liftFunc);
     } finally {
       calloc.free(status);
     }

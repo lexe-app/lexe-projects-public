@@ -16,6 +16,10 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
         BlocksUpdate,
         ChatsUpdate,
+        ClosedDesktopScreenEvent,
+        FrameDesktopScreenEvent,
+        HomeKind,
+        HomesUpdate,
         OpenChatIntent,
         Pays,
         ReadySessionView,
@@ -23,6 +27,8 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         SettingsUpdate,
         Update;
 import 'package:flutter_test/flutter_test.dart';
+
+import 'native_heap.dart' show nativeHeapInUse;
 
 void main() {
   /// The client's batches of updates, in order, until `done` holds of one.
@@ -101,6 +107,65 @@ void main() {
       throwsA(isA<FailedCallException>()),
     );
   });
+
+  // uniffi-dart's returned-buffers fixture, which counts the bytes Rust
+  // holds, proves that returned buffers are freed, and this test shows that
+  // the app's bindings come from a generator with that fix.
+  test(
+    "a desktop's frames free their buffers once Dart has them",
+    () async {
+      final client = AppClient.fake(scenario: "desktop_shown", pays: Pays.here);
+      addTearDown(client.dispose);
+      final homes = await until(
+        client,
+        (update) =>
+            update is HomesUpdate &&
+            update.homes.any((home) => home.kind == HomeKind.cloud),
+      );
+      final home = homes
+          .whereType<HomesUpdate>()
+          .last
+          .homes
+          .firstWhere((home) => home.kind == HomeKind.cloud)
+          .id;
+
+      /// Opens the desktop, takes its first frame, and closes it.
+      Future<Uint8List> frame() async {
+        final view = client.desktopView(home: home);
+        try {
+          while (true) {
+            switch ((await view.next()).event) {
+              case FrameDesktopScreenEvent(:final pixels):
+                return pixels;
+              case ClosedDesktopScreenEvent(:final why):
+                fail("Closed: $why");
+              case _:
+            }
+          }
+        } finally {
+          view.close();
+          view.dispose();
+        }
+      }
+
+      // A frame is a whole screen, about 5 MB, so keeping each frame's buffer
+      // would hold over 80 MB more of the native heap after these frames.
+      // Dart's copies of the pixels live on Dart's heap, outside that count.
+      const frames = 16;
+      const bound = 8 << 20;
+      final first = await frame();
+      final pixels = Uint8List.fromList(first);
+      await frame();
+      final before = nativeHeapInUse();
+      for (var i = 0; i < frames; i++) {
+        await frame();
+      }
+      expect(nativeHeapInUse() - before, lessThan(bound));
+      // The pixels are Dart's own, unchanged by the frames since.
+      expect(first, pixels);
+    },
+    timeout: const Timeout(Duration(minutes: 2)),
+  );
 
   test("a client of no such scenario fails to open", () {
     expect(
