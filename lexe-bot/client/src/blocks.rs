@@ -4334,6 +4334,7 @@ pub(crate) mod test {
             seq: 10,
             at: 0,
             hash: [0; 32],
+            chain: None,
         });
         state.write(0, request(), &keys()).unwrap_err();
         assert!(state.outbox.is_empty());

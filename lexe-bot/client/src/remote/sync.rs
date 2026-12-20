@@ -9,8 +9,9 @@
 //! The replica is a cache, stamped with its reader's [`REPLICA_VERSION`]. A
 //! reader that finds another stamp drops it, and reads the log again from
 //! the start, keeping what the server can't give back: the old replica's
-//! last entry, which the server must still hold, and up to which this
-//! device's records count as checked. The outbox is kept apart, so it stays.
+//! last entry, which the server must still hold with the same entries
+//! before it, and up to which this device's records count as checked. The
+//! outbox is kept apart, so it stays.
 //!
 //! A refusal lasts: the device keeps why, and what made it refuse never
 //! enters the replica, so that a restart comes back up refused.
@@ -32,6 +33,7 @@ use lexe_bot_core::{
         LiveStart, LogEntry, ReadResponse, SealedRecord,
     },
     log::{REPLICA_VERSION, SignedRecord, erase},
+    mark,
     seal::{self, LogKey},
 };
 use lexe_crypto::ed25519;
@@ -275,9 +277,16 @@ impl Ctx {
 
         // The mark is kept before the replica goes, so that a rebuild cut
         // short keeps it. A replica this build can't read, as a newer build
-        // may lay out, gives none.
+        // may lay out, gives none, and one it can't read whole no chain.
         let last = self.platform.last_log().await.ok().flatten();
-        let last = last.map(|last| helpers::mark(log_key, account_pk, &last));
+        let mut last =
+            last.map(|last| helpers::mark(log_key, account_pk, &last));
+        if let Some(last) = &mut last {
+            let chain = self.replica_chain(log_key, account_pk).await;
+            last.chain = chain
+                .filter(|chain| chain.seq == last.seq)
+                .map(|chain| chain.hash);
+        }
         let mark = stamp.mark.into_iter().chain(last).max_by_key(|m| m.seq);
         // compat: Of epoch 0, as above, if it held anything.
         let epoch = stamp.epoch.or(mark.is_some().then_some(0));
@@ -302,6 +311,39 @@ impl Ctx {
         };
         self.keep_json(Self::REPLICA, Some(&stamp)).await?;
         Ok(stamp)
+    }
+
+    /// The chained hash through the replica's last entry, as a rebuild must
+    /// reach it again; `None` if an entry won't read.
+    async fn replica_chain(
+        &self,
+        log_key: &LogKey,
+        account_pk: &ed25519::PublicKey,
+    ) -> Option<mark::Mark> {
+        let mut chain = mark::Mark {
+            seq: 0,
+            hash: mark::Mark::START,
+        };
+        loop {
+            let page = self.platform.load_log(
+                chain.seq,
+                Self::REPLICA_PAGE,
+                Self::REPLICA_PAGE_BYTES,
+            );
+            let page = page.await.ok()?;
+            if page.is_empty() {
+                return Some(chain);
+            }
+            for kept in &page {
+                if kept.seq != chain.seq + 1 {
+                    return None;
+                }
+                let entry = helpers::mark(log_key, account_pk, kept);
+                chain.hash = mark::Mark::chain(&chain.hash, &entry.hash);
+                chain.seq = kept.seq;
+            }
+            self.platform.yield_now().await;
+        }
     }
 
     /// Makes this device the first writer of `account`'s log, which names
@@ -776,6 +818,10 @@ impl Ctx {
                         let state = &mut account.state;
                         let fresh =
                             state.mark.is_none_or(|mark| seq > mark.seq);
+                        if state.rebuilt_differs(seq, &hash) {
+                            refused = Some(helpers::refused(Self::DIFFERS));
+                            return;
+                        }
                         if husk {
                             state.husks.insert(seq);
                         }
@@ -784,7 +830,10 @@ impl Ctx {
                                 state.chain_on(seq, &hash);
                                 verdicts.push((verdict, hash));
                             }
-                            Err(error) => refused = Some(error),
+                            Err(error) => {
+                                let message = &error.message;
+                                refused = Some(helpers::refused(message));
+                            }
                         }
                         if state.mark.is_some_and(|mark| seq >= mark.seq) {
                             state.mark = None;
@@ -851,7 +900,7 @@ impl Ctx {
         // keeps no more.
         self.outbox_changed();
         if let Some(error) = refused {
-            return Ok(Took::Refused(helpers::refused(&error.message)));
+            return Ok(Took::Refused(error));
         }
         if let Some(error) = self.too_unsigned() {
             return Ok(Took::Refused(error));
@@ -1056,6 +1105,7 @@ mod helpers {
             seq: kept.seq,
             at: kept.at,
             hash,
+            chain: None,
         }
     }
 

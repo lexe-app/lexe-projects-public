@@ -140,6 +140,87 @@ async fn refused_entries_never_enter_the_chain() {
     seen_is(&client, before).await;
 }
 
+/// A rebuilt replica states the old one's chain while it reads short of
+/// it, across a restart too, and its own once it reads on, unrefused. The
+/// old one holds an entry of each kind it keeps: signed records, husks, an
+/// unsigned entry that opened, one that didn't, and an uncounted one, so
+/// the rebuild must chain each as the old one did.
+#[tokio::test]
+async fn a_rebuild_states_the_old_chain() {
+    let (client, platform, mut watch) = signed_up().await;
+    super::erase::start_erasing(&platform, &mut watch).await;
+    let writer = Writer::of(&client);
+    let home = *platform.servers().homes.keys().next().unwrap();
+    // Written unheard, so that the device reads the husks in place.
+    let purged = {
+        let mut servers = platform.servers();
+        servers.mute_live = true;
+        let chat = ChatId::from_rng(&mut SysRng::new());
+        for body in super::erase::long_chat(chat, home, 1) {
+            writer.write(&mut servers, Writer::device(), body);
+        }
+        writer.write(&mut servers, Writer::device(), Body::Delete { chat });
+        let replayed = servers.logs[&writer.account].last().unwrap().clone();
+        let owed = writer.read(&servers).owed();
+        let purged = owed.seqs().iter().copied().collect::<Vec<_>>();
+        writer.purge(&mut servers, &purged, false);
+        writer.forge(&mut servers);
+        let junk = SealedRecord(vec![7; 100]);
+        servers.push(writer.account, vec![junk], Writer::now());
+        servers.push(writer.account, vec![replayed.data], Writer::now());
+        servers.mute_live = false;
+        servers.live.clear();
+        purged
+    };
+    let read = read_to(&platform, &writer, u64::MAX);
+    seen_is(&client, read).await;
+    let latest = platform.servers().logs[&writer.account].len() as u64;
+    poll_until("the replica", async || {
+        let last = platform.native.last_log().await.unwrap();
+        last.is_some_and(|last| last.seq == latest)
+    })
+    .await;
+    assert!(super::erase::holds_husks(&platform, &writer, &purged).await);
+    let replica = platform.native.load_log(0, u32::MAX, usize::MAX);
+    let replica = replica.await.unwrap();
+    let holds = |kind: fn(&KeptData) -> bool| {
+        replica.iter().filter(|kept| kind(&kept.data)).count()
+    };
+    assert_eq!(holds(|data| matches!(data, KeptData::Unsigned { .. })), 2);
+    assert_eq!(holds(|data| matches!(data, KeptData::Uncounted { .. })), 1);
+    drop((client, watch));
+
+    // The rebuild's probe and its first read, of one entry, go through,
+    // and its next read waits.
+    rebuilds(&platform).await;
+    {
+        let mut servers = platform.servers();
+        servers.read_page = Some(1);
+        servers.log_reads_left = Some(2);
+    }
+    let client = Client::new(config(), platform.clone()).unwrap();
+    let watch = Watch::new(&client);
+    poll_until("one entry", async || {
+        let last = platform.native.last_log().await.unwrap();
+        last.is_some_and(|last| last.seq == 1)
+    })
+    .await;
+    assert_eq!(seen(&client), read);
+    let (client, watch) = restarted(client, watch, &platform).await;
+    seen_is(&client, read).await;
+
+    platform.servers().log_reads_left = None;
+    let mut watch = watch;
+    watch
+        .until("live", |w| w.sync() == Some(&SyncState::Live))
+        .await;
+    seen_is(&client, read).await;
+    let chat = ChatId::from_rng(&mut SysRng::new());
+    let body = Body::Delete { chat };
+    writer.write(&mut platform.servers(), Writer::device(), body);
+    seen_is(&client, read_to(&platform, &writer, u64::MAX)).await;
+}
+
 /// Neither a shorter log, one that changed an entry, one of another epoch
 /// nor a server that fails takes away how far the device read, across a
 /// restart too.

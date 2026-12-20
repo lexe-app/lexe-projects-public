@@ -422,6 +422,11 @@ pub(crate) struct Mark {
     pub seq: u64,
     pub at: u64,
     pub hash: [u8; 32],
+    /// The chained hash through it ([`mark::Mark::chain`]), if the replica
+    /// that ended there read whole.
+    // compat: A stamp kept before this field has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chain: Option<[u8; 32]>,
 }
 
 /// Where a chat's records are in the log, by sequence number.
@@ -1159,11 +1164,34 @@ impl AccountState {
     }
 
     /// How far this device read the log, as it tells a cloud home
-    /// ([`ToHome::Seen`]): `None` before it read any of it.
+    /// ([`ToHome::Seen`]): through the replica's last entry, or, while a
+    /// rebuilt replica is short of the old one's, through the old one's;
+    /// `None` before it read any of it.
     pub fn seen(&self) -> Option<SeenMark> {
         let epoch = self.model.epoch()?;
-        let mark::Mark { seq, hash } = self.chain;
+        let mark::Mark { seq, hash } = self.old_chain().unwrap_or(self.chain);
         (seq > 0).then_some(SeenMark { epoch, seq, hash })
+    }
+
+    /// Whether `hash`, the hash of the log's entry at `seq`, takes a
+    /// rebuilt replica to the old one's last entry with another chain than
+    /// the old one had there: the server changed an entry before it.
+    pub fn rebuilt_differs(&self, seq: u64, hash: &[u8; 32]) -> bool {
+        self.old_chain().is_some_and(|old| {
+            seq == old.seq
+                && seq == self.chain.seq + 1
+                && mark::Mark::chain(&self.chain.hash, hash) != old.hash
+        })
+    }
+
+    /// The replica's chain through its last entry before it was rebuilt,
+    /// until the rebuilt one reaches it, if that one read whole.
+    fn old_chain(&self) -> Option<mark::Mark> {
+        let mark = self.mark?;
+        Some(mark::Mark {
+            seq: mark.seq,
+            hash: mark.chain?,
+        })
     }
 
     /// Notes a turn that ended early or with no answer, or a request of

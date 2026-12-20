@@ -12824,10 +12824,7 @@ async fn rebuilds_a_replica_a_newer_build_stamped() {
     watch.until("offline", offline).await;
     drop(client);
 
-    let stamp = json!({ "version": REPLICA_VERSION + 1, "mark": null });
-    let stamp = serde_json::to_vec(&stamp).unwrap();
-    let native = &platform.native;
-    native.store("replica".into(), Some(stamp)).await.unwrap();
+    rebuilds(&platform).await;
     let reads_before = platform.servers().urls.len();
     platform.servers().refuse_appends = false;
     let client = Client::new(config(), platform.clone()).unwrap();
@@ -12886,10 +12883,7 @@ async fn holds_a_rebuild_to_the_old_replicas_end() {
     .await;
     drop(client);
 
-    let stamp = json!({ "version": REPLICA_VERSION + 1, "mark": null });
-    let stamp = serde_json::to_vec(&stamp).unwrap();
-    let native = &platform.native;
-    native.store("replica".into(), Some(stamp)).await.unwrap();
+    rebuilds(&platform).await;
     {
         let mut servers = platform.servers();
         servers.logs.get_mut(&number).unwrap().pop();
@@ -12903,6 +12897,62 @@ async fn holds_a_rebuild_to_the_old_replicas_end() {
         _ => false,
     };
     watch.until("refused", refused).await;
+}
+
+/// A rebuilt replica holds the server to the entries before the old one's
+/// last too: a log that changed one of them meanwhile is refused, in the
+/// words a log that changed the last one gets.
+#[tokio::test]
+async fn a_rebuild_refuses_a_changed_prefix() {
+    let mut refusals = Vec::new();
+    // The old replica's last entry, then one before it.
+    for changed in [2, 1] {
+        let (client, platform, watch) = signed_up().await;
+        let writer = Writer::of(&client);
+        for _ in 0..2 {
+            let chat = ChatId::from_rng(&mut SysRng::new());
+            let body = Body::Delete { chat };
+            writer.write(&mut platform.servers(), Writer::device(), body);
+        }
+        poll_until("the replica", async || {
+            let last = platform.native.last_log().await.unwrap();
+            last.is_some_and(|last| last.seq == 3)
+        })
+        .await;
+        drop((client, watch));
+
+        rebuilds(&platform).await;
+        {
+            let mut servers = platform.servers();
+            let log = servers.logs.get_mut(&writer.account).unwrap();
+            log[changed].data.0[40] ^= 1;
+            servers.live.clear();
+        }
+        let client = Client::new(config(), platform.clone()).unwrap();
+        let mut watch = Watch::new(&client);
+        let refused =
+            |w: &Watch| matches!(w.sync(), Some(SyncState::Refused { .. }));
+        watch.until("refused", refused).await;
+        let Some(SyncState::Refused { error }) = watch.sync() else {
+            unreachable!()
+        };
+        refusals.push(error.message.clone());
+    }
+    let different = "a different copy of your chats";
+    assert!(refusals[0].contains(different), "{refusals:?}");
+    assert_eq!(refusals[0], refusals[1]);
+}
+
+/// Has the next client on `device` rebuild its replica, as a build of
+/// another [`REPLICA_VERSION`] would.
+async fn rebuilds(device: &TestPlatform) {
+    let stamp = json!({ "version": REPLICA_VERSION + 1, "mark": null });
+    let stamp = serde_json::to_vec(&stamp).unwrap();
+    device
+        .native
+        .store("replica".into(), Some(stamp))
+        .await
+        .unwrap();
 }
 
 /// A client dropped while it unlocks keeps nothing after: the replica it

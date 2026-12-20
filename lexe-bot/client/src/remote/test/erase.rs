@@ -22,7 +22,7 @@ fn erases(w: &Watch) -> Option<bool> {
 
 /// Has lexe.bot erase deleted chats from each device's next connection,
 /// and waits until `watch`'s device knows it.
-async fn start_erasing(platform: &TestPlatform, watch: &mut Watch) {
+pub(super) async fn start_erasing(platform: &TestPlatform, watch: &mut Watch) {
     {
         let mut servers = platform.servers();
         servers.erases = true;
@@ -184,7 +184,7 @@ async fn restart(
 }
 
 /// Whether `device`'s replica holds husks at each of `seqs`.
-async fn holds_husks(
+pub(super) async fn holds_husks(
     device: &TestPlatform,
     writer: &Writer,
     seqs: &[u64],
@@ -222,7 +222,7 @@ fn new_chat(home: HomeId) -> Body {
 }
 
 /// A chat of `home`'s, `nodes` messages long.
-fn long_chat(chat: ChatId, home: HomeId, nodes: usize) -> Vec<Body> {
+pub(super) fn long_chat(chat: ChatId, home: HomeId, nodes: usize) -> Vec<Body> {
     let title = Body::Chat {
         chat,
         home,
@@ -257,7 +257,12 @@ impl Writer {
     /// Purges the records at `seqs` as another device does: puts their husks
     /// in their places, each naming its record's hash, or a wrong one if
     /// `spoiled`, and appends the purge.
-    fn purge(&self, servers: &mut Servers, seqs: &[u64], spoiled: bool) {
+    pub(super) fn purge(
+        &self,
+        servers: &mut Servers,
+        seqs: &[u64],
+        spoiled: bool,
+    ) {
         let pk = self.account_key.public_key();
         let log = servers.logs.get_mut(&self.account).unwrap();
         for &seq in seqs {
