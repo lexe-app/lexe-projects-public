@@ -82,6 +82,11 @@ pub(super) struct Entry {
     /// On a result: its response's calls after it are not run.
     #[serde(default, skip_serializing_if = "is_false")]
     pub halt: bool,
+    /// On a result: its call was interrupted, as its home restarted while it
+    /// ran. An older harness's interrupted results lack it, and aren't
+    /// counted.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub interrupted: bool,
     /// On a result: its call ends the turn, once the response's other calls
     /// have run.
     #[serde(default, skip_serializing_if = "is_false")]
@@ -199,6 +204,16 @@ impl Entry {
     pub(super) fn halt() -> Self {
         Self {
             halt: true,
+            ..Self::default()
+        }
+    }
+
+    /// An interrupted call's result's entry, which halts its response's
+    /// calls too.
+    pub(super) fn interrupted() -> Self {
+        Self {
+            halt: true,
+            interrupted: true,
             ..Self::default()
         }
     }
@@ -427,12 +442,16 @@ pub(super) fn unreported(
 
 /// The model's responses since the user's last message.
 pub(super) fn responses(items: &[Item]) -> usize {
-    let since = items
-        .iter()
-        .rev()
-        .take_while(|item| !matches!(item.payload, Payload::User { .. }));
-    since
+    helpers::since_message(items)
         .filter(|item| matches!(item.payload, Payload::Assistant { .. }))
+        .count()
+}
+
+/// The calls interrupted since the user's last message.
+pub(super) fn interrupted(items: &[Item]) -> usize {
+    helpers::since_message(items)
+        .filter_map(|item| item.entry.as_ref())
+        .filter(|entry| entry.interrupted)
         .count()
 }
 
@@ -794,6 +813,14 @@ mod helpers {
         items
             .iter()
             .rposition(|item| matches!(item.payload, Payload::Assistant { .. }))
+    }
+
+    /// The items since the user's last message, the last first.
+    pub(super) fn since_message(items: &[Item]) -> impl Iterator<Item = &Item> {
+        items
+            .iter()
+            .rev()
+            .take_while(|item| !matches!(item.payload, Payload::User { .. }))
     }
 
     /// The index of the item after the last summary: where the model's context

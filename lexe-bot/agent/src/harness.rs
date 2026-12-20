@@ -47,7 +47,9 @@ pub trait Harness: Send + Sync {
     /// started, with no result after it, was interrupted: an ungated call
     /// as the head, or a gated one under an approval that allows it. `run`
     /// finishes such a call with an error result that says so, and never
-    /// runs it.
+    /// runs it. Once three of the turn's calls were interrupted since the
+    /// user's last message, it ends with [`HarnessError::Restarts`] before
+    /// its next model call.
     ///
     /// At a gated call, the harness takes the call's [`Approval`] from
     /// `ctl` and finishes it as the approval node, under the id `lexebot`
@@ -266,6 +268,13 @@ pub enum HarnessError {
     /// the most a turn takes.
     #[error("This turn was stopped after {0} steps. Say continue to go on.")]
     Steps(usize),
+    /// Three of the turn's calls since the user's last message were
+    /// interrupted, each by a restart of its home: the most a turn takes.
+    #[error(
+        "The agent's home restarted three times during this turn, so the \
+         turn was stopped."
+    )]
+    Restarts,
     /// The path's summary failed, for the reason given, which is for logs.
     #[error(
         "This chat got too long and couldn't be summarized. Try again, or \

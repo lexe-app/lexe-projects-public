@@ -2535,6 +2535,53 @@ async fn a_looping_model_is_stopped_after_a_turns_most_responses() {
     }
 }
 
+/// A turn whose home restarts while each of its calls runs ends, failed,
+/// once three of its calls were interrupted, without asking the model
+/// again; with two it goes on. The count is the path's, so the user's next
+/// message starts it again.
+#[tokio::test]
+async fn a_turn_that_keeps_restarting_its_home_ends() {
+    let endpoint = ScriptedEndpoint::start(Vec::new()).await;
+    let harness = harness(&endpoint);
+    let computer = computer();
+    let mut path = asked("Go");
+    let mut sink = RecordingSink::default();
+    for interrupted in 0..AgentHarness::MAX_INTERRUPTED {
+        endpoint.push([reading(), Reply::text("Done")]);
+        let again = turn(&harness, path.clone(), Mode::Auto);
+        let after = RecordingSink::after(&sink);
+        let (end, after, _) =
+            run(&harness, again, &computer, after, nothing).await;
+        assert_eq!(end.unwrap(), TurnEnd::Done, "{interrupted} interrupted");
+        assert_eq!(endpoint.requests().len(), 2 * (interrupted + 1));
+        // Restarted while its call ran: the path ends at the call's node,
+        // after the interrupted call's result, if any.
+        let cut = path.len() + 2 + usize::from(interrupted > 0);
+        path = after.path(&path)[..cut].to_vec();
+        sink = after;
+    }
+
+    let last = turn(&harness, path.clone(), Mode::Auto);
+    let after = RecordingSink::after(&sink);
+    let (end, after, _) = run(&harness, last, &computer, after, nothing).await;
+    let error = end.unwrap_err();
+    assert!(matches!(error, HarnessError::Restarts));
+    let line = "The agent's home restarted three times during this turn, so \
+                the turn was stopped.";
+    assert_eq!(error.to_string(), line);
+    assert_eq!(payloads(&after), [result("c1", reason::INTERRUPTED, true)]);
+    assert_eq!(endpoint.requests().len(), 6);
+
+    // The user's next message goes on from the path.
+    endpoint.push([Reply::text("Done")]);
+    let next = asked_after(&after.path(&path), 0, "Try again");
+    let next = turn(&harness, next, Mode::Auto);
+    let after = RecordingSink::after(&after);
+    let (end, after, _) = run(&harness, next, &computer, after, nothing).await;
+    assert_eq!(end.unwrap(), TurnEnd::Done);
+    assert_eq!(payloads(&after), [assistant("Done")]);
+}
+
 /// A turn whose model answers in the last response a turn takes is done.
 #[tokio::test]
 async fn a_turn_that_answers_in_its_last_response_is_done() {

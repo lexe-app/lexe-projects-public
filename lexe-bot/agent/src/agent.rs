@@ -45,6 +45,11 @@
 //!   them, it ends before its next model call, with [`HarnessError::Steps`].
 //!   The count is read from the path, so a restart or an approval keeps it, and
 //!   a message starts it again.
+//! - A turn ends before its next model call, with [`HarnessError::Restarts`],
+//!   once `AgentHarness::MAX_INTERRUPTED` of its calls since the user's last
+//!   message were interrupted, as a restart of the home interrupts the call
+//!   that runs: a call that takes the home down doesn't run over and over. The
+//!   count is read from the path, as the responses' is.
 
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -152,6 +157,10 @@ impl AgentHarness {
     /// As [`Self::MAX_RESPONSES`], for a turn nobody attends, such as a
     /// routine's run, where nobody is there to stop a loop.
     const MAX_UNATTENDED_RESPONSES: usize = 100;
+    /// The most of a turn's calls since the user's last message that may be
+    /// interrupted. A deploy or a sleep may interrupt one; this many means
+    /// the turn itself takes its home down.
+    const MAX_INTERRUPTED: usize = 3;
     /// The most tool calls one response makes.
     pub const MAX_CALLS: usize = 64;
     /// The tool calls after which the model is asked to tell the user what
@@ -496,6 +505,9 @@ enum Ended {
     Failed,
     /// Failed, and the response's calls after it don't run.
     Halted,
+    /// Halted, as its home restarted while it ran: counted against
+    /// [`AgentHarness::MAX_INTERRUPTED`].
+    Interrupted,
 }
 
 /// A turn being run.
@@ -577,7 +589,7 @@ impl Run<'_> {
             let Some((node, gate)) = call.node else {
                 continue;
             };
-            let why = match (gate, call.allowed) {
+            let (why, ended) = match (gate, call.allowed) {
                 (Some(gate), None) if Some(node) == head =>
                     return match self.tool(&call.call) {
                         Ok((tool, input)) =>
@@ -589,11 +601,12 @@ impl Run<'_> {
                             Ok(None)
                         }
                     },
-                (Some(_), None) => reason::NEVER_APPROVED,
-                (_, Some(false)) => reason::DENIED,
-                (_, Some(true)) | (None, None) => reason::INTERRUPTED,
+                (Some(_), None) => (reason::NEVER_APPROVED, Ended::Halted),
+                (_, Some(false)) => (reason::DENIED, Ended::Halted),
+                (_, Some(true)) | (None, None) =>
+                    (reason::INTERRUPTED, Ended::Interrupted),
             };
-            self.result(None, &call.call, why, Ended::Halted).await?;
+            self.result(None, &call.call, why, ended).await?;
         }
         Ok(None)
     }
@@ -896,7 +909,7 @@ impl Run<'_> {
         };
         let blobs = match ended {
             Ended::Ran | Ended::EndsTurn => blobs,
-            Ended::Failed | Ended::Halted => Vec::new(),
+            Ended::Failed | Ended::Halted | Ended::Interrupted => Vec::new(),
         };
         self.result_with(Some(item), call, &text, blobs, ended)
             .await?;
@@ -946,7 +959,8 @@ impl Run<'_> {
     /// A model call: compacts the path if it is due, then streams the
     /// response and stores it. If the model refuses the request as too long,
     /// compacts the path and asks once more. Fails instead once the model has
-    /// responded as many times as the turn takes.
+    /// responded as many times as the turn takes, or as many of its calls
+    /// were interrupted.
     async fn step(&mut self) -> Result<Option<TurnEnd>, HarnessError> {
         let most = match self.unattended {
             false => AgentHarness::MAX_RESPONSES,
@@ -955,6 +969,9 @@ impl Run<'_> {
         let responses = history::responses(&self.items);
         if responses >= most {
             return Err(HarnessError::Steps(responses));
+        }
+        if history::interrupted(&self.items) >= AgentHarness::MAX_INTERRUPTED {
+            return Err(HarnessError::Restarts);
         }
         if let Some(end) = self.compact_if_due().await? {
             return Ok(Some(end));
@@ -1261,10 +1278,14 @@ impl Run<'_> {
         let payload = Payload::ToolResult {
             call: call.id.clone(),
             output: [text].into_iter().chain(blobs).collect(),
-            is_error: matches!(ended, Ended::Failed | Ended::Halted),
+            is_error: matches!(
+                ended,
+                Ended::Failed | Ended::Halted | Ended::Interrupted
+            ),
         };
         let entry = match ended {
             Ended::Halted => Some(Entry::halt()),
+            Ended::Interrupted => Some(Entry::interrupted()),
             Ended::EndsTurn => Some(Entry::end_turn()),
             Ended::Ran | Ended::Failed => self.report_due().then(Entry::report),
         };
@@ -1291,8 +1312,9 @@ impl Run<'_> {
 
 /// What a call's result says when it didn't run to its end, or at all.
 mod reason {
-    pub(super) const INTERRUPTED: &str =
-        "Interrupted: it may have run in part, and isn't run again.";
+    pub(super) const INTERRUPTED: &str = "Interrupted: it may have run in \
+        part, and isn't run again. lexe.bot restarted while it ran, and the \
+        same call with the same input may make lexe.bot restart again.";
     pub(super) const DENIED: &str = "Denied by the user.";
     pub(super) const NEVER_APPROVED: &str = "Not run: it was never approved.";
     pub(super) const STOPPED: &str = "Stopped by the user before it finished.";
