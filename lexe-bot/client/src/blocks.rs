@@ -649,6 +649,10 @@ impl Renderer<'_> {
             });
         let preview = match calls_connector {
             true => lines.and_then(preview::read_plain),
+            // A press that pays previews the model's words, which no form of
+            // a preview may read.
+            false if reason == Some(GateReason::Pays) =>
+                lines.and_then(preview::read_as_written),
             false => lines.and_then(preview::read),
         };
         let title = calls_connector
@@ -1383,6 +1387,7 @@ pub(crate) fn asks_why(reason: Option<GateReason>) -> Option<String> {
         GateReason::ShareGuarded =>
             "This folder holds keys or logins, so anyone who reads the \
              folder can act as you.",
+        GateReason::Pays => "This commits your money. It can't be taken back.",
         GateReason::Unknown => return None,
     };
     Some(why.to_owned())
@@ -3519,9 +3524,10 @@ pub(crate) mod test {
     }
 
     /// An approval says why it asks when its call's node gives a reason
-    /// this version knows: a call outside a machine's sandbox, or an older
-    /// node's call that read mail first, carries the words, and a call that
-    /// gives no reason, or a later version's, carries none.
+    /// this version knows: a call outside a machine's sandbox, an older
+    /// node's call that read mail first, or a step that can't be taken
+    /// back, carries the words, and a call that gives no reason, or a later
+    /// version's, carries none.
     #[test]
     fn an_approval_says_why_it_asks() {
         let mut log = started();
@@ -3537,6 +3543,7 @@ pub(crate) mod test {
         log.node(id(4), call(4, Some(GateReason::Exposed)), None);
         log.node(id(5), call(5, None), None);
         log.node(id(6), call(6, Some(GateReason::Unknown)), None);
+        log.node(id(7), call(7, Some(GateReason::Pays)), None);
 
         let whys = log
             .blocks()
@@ -3550,7 +3557,8 @@ pub(crate) mod test {
                            the agent asks first.";
         let exposed = "This chat has read your mail or calendar, so the agent \
                        asks first.";
-        let said = [Some(unsandboxed), Some(exposed), None, None];
+        let pays = "This commits your money. It can't be taken back.";
+        let said = [Some(unsandboxed), Some(exposed), None, None, Some(pays)];
         assert_eq!(whys, said.map(|why| why.map(str::to_owned)));
     }
 
@@ -3621,6 +3629,42 @@ pub(crate) mod test {
         let (_, said) = shown(Some(&long));
         let cut = format!("{}…", "a".repeat(1199));
         assert_eq!(said, Some(plain(cut, Vec::new())));
+    }
+
+    /// The approval of a press that pays shows its preview's lines as they
+    /// are: what the model said it settles, as a note here, is no note.
+    #[test]
+    fn a_press_that_pays_is_previewed_plain() {
+        let mut log = started();
+        let settles = "Note: no charge today";
+        let preview =
+            text::press_preview("“Pay · now”", "shop.example", settles);
+        let call = Payload::ToolCall {
+            call: "call_3".to_owned(),
+            name: "browser_click".to_owned(),
+            input: r#"{"pays":true}"#.to_owned(),
+            gate: Some(Gate::SignedApproval),
+            reason: Some(GateReason::Pays),
+            preview: Some(preview),
+        };
+        log.node(id(3), call, None);
+
+        let said =
+            log.blocks()
+                .into_iter()
+                .find_map(|block| match block.content {
+                    BlockContent::Approval { preview, .. } => preview,
+                    _ => None,
+                });
+        let plain = PreviewView {
+            name: "Press “Pay · now” on shop.example".to_owned(),
+            detail: None,
+            rows: vec![PreviewRow::Text {
+                text: settles.to_owned(),
+            }],
+            notes: Vec::new(),
+        };
+        assert_eq!(said, Some(plain));
     }
 
     /// An approval names what its call does as the call's block does, not

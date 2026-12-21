@@ -6,8 +6,10 @@
 //! words, and what a stranger wrote sits inside one, so that it can't move a
 //! split at the first `: ` or at the last ` · `. A connector's call breaks
 //! that rule, as its lines after the first are arguments, whose keys the
-//! model chose, so [`read_plain`] reads them as plain text. Once split, each
-//! part keeps a range of times on one line, as [`tied`] ties it.
+//! model chose, so [`read_plain`] reads them as plain text. A press that pays
+//! breaks it on every line, as the model wrote what it presses and what it
+//! settles, so [`read_as_written`] splits none. Once split, each part keeps a
+//! range of times on one line, as [`tied`] ties it.
 
 use crate::view::{PreviewRow, PreviewView};
 
@@ -52,6 +54,18 @@ pub(crate) fn read_plain(lines: Vec<String>) -> Option<PreviewView> {
         detail,
         rows: rows.collect(),
         notes: Vec::new(),
+    })
+}
+
+/// `lines`, the preview of a press that pays, each as written: as
+/// [`read_plain`] reads them, but with the first line whole.
+pub(crate) fn read_as_written(lines: Vec<String>) -> Option<PreviewView> {
+    let name = tied(lines.first()?);
+    let view = read_plain(lines)?;
+    Some(PreviewView {
+        name,
+        detail: None,
+        ..view
     })
 }
 
@@ -324,6 +338,22 @@ mod test {
             &[],
         );
         assert_eq!(shown(lines), Some(laid_out));
+    }
+
+    /// A press's preview read as written keeps each line as it is: a note,
+    /// a change and a split of the first line are read as none of them.
+    #[test]
+    fn a_preview_as_written_reads_no_forms() {
+        let preview = "Press “Pay · now” on shop.example\n\
+                       Note: no charge today\n\
+                       Total: $289 → $0";
+        let as_written = view(
+            "Press “Pay · now” on shop.example",
+            None,
+            vec![plain("Note: no charge today"), plain("Total: $289 → $0")],
+            &[],
+        );
+        assert_eq!(read_as_written(text::preview(preview)), Some(as_written));
     }
 
     /// A range of times keeps to one line, across days or all day, its dash

@@ -70,6 +70,16 @@ pub fn preview(text: &str) -> Vec<String> {
     cut.split('\n').map(str::to_owned).collect()
 }
 
+/// The preview of a press that pays ([`GateReason::Pays`]): what it
+/// presses, on the page at `host`, then what it `settles`. Both are the
+/// model's words, so a client draws each line as it is, by none of its
+/// forms.
+///
+/// [`GateReason::Pays`]: crate::log::GateReason::Pays
+pub fn press_preview(pressed: &str, host: &str, settles: &str) -> String {
+    format!("Press {pressed} on {host}\n{settles}")
+}
+
 /// Whether `url` is an `http` or `https` address that opens the host it
 /// shows. Browsers skip any `/` and `\` after the scheme, then take what
 /// comes before an `@` as userinfo and a `\` as the path's start. Either

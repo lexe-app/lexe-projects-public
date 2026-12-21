@@ -600,6 +600,10 @@ pub enum GateReason {
     Share,
     /// As [`Self::Share`], for a folder that holds keys or logins.
     ShareGuarded,
+    /// The call pays: a press that charges the user or commits them to
+    /// pay, such as the one that places an order, which asks in every mode
+    /// for a signed approval.
+    Pays,
     /// A reason this version doesn't know.
     #[serde(other)]
     Unknown,
@@ -2617,6 +2621,24 @@ mod test {
                 }),
             ),
             (
+                Payload::ToolCall {
+                    call: "call_6".to_owned(),
+                    name: "browser_click".to_owned(),
+                    input: "{\"pays\": true}".to_owned(),
+                    gate: Some(Gate::SignedApproval),
+                    reason: Some(GateReason::Pays),
+                    preview: None,
+                },
+                json!({
+                    "kind": "tool_call",
+                    "call": "call_6",
+                    "name": "browser_click",
+                    "input": "{\"pays\": true}",
+                    "gate": "signed_approval",
+                    "reason": "pays",
+                }),
+            ),
+            (
                 Payload::Approval {
                     call: node_id(),
                     allow: true,
@@ -2947,6 +2969,45 @@ mod test {
         let json = serde_json::to_value(read).unwrap();
         let read = serde_json::from_value::<Older>(json).unwrap();
         assert_eq!(read, Older::Unknown);
+    }
+
+    /// A reader from before `pays` takes a call's reason as one it
+    /// doesn't know, which it gives no words, and still has the call's
+    /// gate, so that it shows the approval.
+    #[test]
+    fn an_older_reader_reads_pays_as_unknown() {
+        /// [`GateReason`] before `pays`.
+        #[derive(Debug, PartialEq, Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        enum OlderReason {
+            Exposed,
+            Unsandboxed,
+            Share,
+            ShareGuarded,
+            #[serde(other)]
+            Unknown,
+        }
+        /// [`Payload::ToolCall`] before it, in part.
+        #[derive(Debug, PartialEq, Deserialize)]
+        struct Older {
+            gate: Option<Gate>,
+            reason: Option<OlderReason>,
+        }
+        let call = Payload::ToolCall {
+            call: "call_1".to_owned(),
+            name: "browser_click".to_owned(),
+            input: "{}".to_owned(),
+            gate: Some(Gate::SignedApproval),
+            reason: Some(GateReason::Pays),
+            preview: None,
+        };
+        let json = serde_json::to_value(call).unwrap();
+        let read = serde_json::from_value::<Older>(json).unwrap();
+        let unknown = Older {
+            gate: Some(Gate::SignedApproval),
+            reason: Some(OlderReason::Unknown),
+        };
+        assert_eq!(read, unknown);
     }
 
     /// A reader from before `bot` takes the record as a kind it doesn't
