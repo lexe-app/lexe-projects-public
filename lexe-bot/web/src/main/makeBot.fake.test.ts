@@ -71,8 +71,13 @@ describe("a chat made a bot, on the fake", () => {
     expect(dialog.querySelector("h2")?.textContent).toBe("Make this a bot");
     const name = dialog.querySelector<HTMLInputElement>("input:not([type])")!;
     expect(name.value).toBe(chat.title);
-    // The ghost no other bot has, as a picker suggests it.
+    // The ghost no other bot has, in color or shape, as a picker suggests
+    // it.
     const free = views.bots!.free_ghost;
+    const others = views.chats.flatMap((c) => (c.bot ? [c.bot] : []));
+    expect(others).toHaveLength(2);
+    expect(others.map((b) => b.color)).not.toContain(free.color);
+    expect(others.map((b) => b.shape)).not.toContain(free.shape);
     const checked = [...dialog.querySelectorAll("input:checked")].map((e) =>
       e.getAttribute("aria-label")?.toLowerCase(),
     );

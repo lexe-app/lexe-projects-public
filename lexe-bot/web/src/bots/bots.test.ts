@@ -23,7 +23,7 @@ import {
   routineLine,
   routinesDeleted,
 } from "./bots";
-import { makeBot } from "./makeBot";
+import { endBot, makeBot } from "./makeBot";
 
 const sent: Record<string, unknown>[] = [];
 connect({
@@ -203,6 +203,7 @@ describe("the Bots page", () => {
 
 describe("a bot's end", () => {
   afterEach(() => {
+    sent.length = 0;
     views.bots = null;
     views.chats = [];
     views.routines = [];
@@ -245,6 +246,54 @@ describe("a bot's end", () => {
     await answered;
     expect(sent).toEqual([]);
   });
+
+  it("with the switch off, by its delete names no routines", async () => {
+    views.chats = [summary("a", "Shopper", bot())];
+    views.routines = [routine({ chat: "a" })];
+    const answered = deleteChat(views.chats[0]);
+    flushSync();
+    const body = document.querySelector("dialog p")?.textContent;
+    expect(body).toMatch(/^The chat is /);
+    expect(body).not.toMatch(/routine/i);
+    document.querySelector<HTMLElement>("dialog .ghost")?.click();
+    await answered;
+  });
+
+  it("sends nothing when Escape closes its dialog", async () => {
+    views.bots = {
+      offered_colors: ["lime"],
+      offered_shapes: ["round"],
+      free_ghost: { color: "lime", shape: "round" },
+      max_name_chars: 60,
+    };
+    views.chats = [summary("a", "Shopper", bot()), summary("b", "Notes")];
+    views.routines = [routine({ chat: "a" })];
+    // Escape cancels the dialog, which then closes unless the cancel is
+    // prevented, as a browser does.
+    const pressEscape = () => {
+      const dialog = document.querySelector("dialog")!;
+      const cancel = new Event("cancel", { cancelable: true });
+      dialog.dispatchEvent(cancel);
+      if (!cancel.defaultPrevented) dialog.close();
+    };
+
+    const made = makeBot(views.chats[1]);
+    flushSync();
+    const name = document.querySelector<HTMLInputElement>("dialog input")!;
+    name.value = "Groceries";
+    name.dispatchEvent(new Event("input", { bubbles: true }));
+    pressEscape();
+    expect(await made).toBe(false);
+
+    const ended = endBot(views.chats[0]);
+    flushSync();
+    expect(document.querySelector("dialog h2")?.textContent).toBe(
+      "Make “Shopper” a chat again?",
+    );
+    pressEscape();
+    await ended;
+    expect(sent).toEqual([]);
+  });
 });
 
 describe("a bot's page", () => {
@@ -270,20 +319,38 @@ describe("a bot's page", () => {
   });
 
   it("asks for what changes alone", () => {
+    views.bots = {
+      offered_colors: ["lime"],
+      offered_shapes: ["round", "tall"],
+      free_ghost: { color: "lime", shape: "round" },
+      max_name_chars: 60,
+    };
     views.chats = [summary("a", "Shopper", bot())];
-    const { click } = render(BotPage, { chat: "a" });
+    const { target, click, leave } = render(BotPage, { chat: "a" });
     click("Pin to top");
     flushSync();
+
+    // A name, which the chat's rename asks for.
+    target.querySelector<HTMLElement>("[aria-label='Rename bot']")?.click();
+    flushSync();
+    const rename = target.querySelector<HTMLInputElement>("input.rename")!;
+    rename.value = "Groceries";
+    const enter = { key: "Enter", bubbles: true };
+    rename.dispatchEvent(new KeyboardEvent("keydown", enter));
+    flushSync();
+
+    // A shape, picked alone and asked for as the page goes.
+    target.querySelector<HTMLInputElement>("[aria-label='Tall']")?.click();
+    flushSync();
+    leave();
+
+    const kept = { kind: "set_bot", chat: "a", name: null, color: null };
     expect(sent).toEqual([
-      {
-        kind: "set_bot",
-        chat: "a",
-        name: null,
-        color: null,
-        shape: null,
-        pin: true,
-      },
+      { ...kept, shape: null, pin: true },
+      { kind: "rename", chat: "a", title: "Groceries" },
+      { ...kept, shape: "tall", pin: null },
     ]);
+    views.bots = null;
   });
 
   it("takes as long a name as a bot's holds", async () => {

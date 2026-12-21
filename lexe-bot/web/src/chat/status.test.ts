@@ -3,6 +3,7 @@ import { flushSync } from "svelte";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   Block,
+  BotView,
   ChatView,
   HomeView,
   SessionView,
@@ -250,6 +251,70 @@ describe("a message waiting to be sent", () => {
     flushSync();
     expect(words(status())).toBe("Sending");
     expect(status()?.querySelector(".spinner")).not.toBeNull();
+  });
+});
+
+describe("a message behind a routine's run, in a bot", () => {
+  const ran: Block = {
+    key: "u",
+    at: null,
+    content: {
+      kind: "user",
+      node: "u",
+      text: "Check the price",
+      attachments: [],
+      mine: false,
+      routine: { id: "r", name: "Prices" },
+      branches: null,
+      cost: null,
+    },
+  };
+  const pending: Block = {
+    key: "p",
+    at: null,
+    content: { kind: "pending_send", text: "And in April?", attachments: [] },
+  };
+  const bot: BotView = {
+    color: "lime",
+    shape: "round",
+    since: 0,
+    pin: null,
+    pending: false,
+  };
+  const status = () => document.querySelector(".pending .status");
+  const head = () => document.querySelector(".chat-head .bot");
+
+  afterEach(() => {
+    views.bots = null;
+  });
+
+  it("says it waits for the run, then for the person's answer", () => {
+    views.bots = {
+      offered_colors: ["lime"],
+      offered_shapes: ["round"],
+      free_ghost: { color: "lime", shape: "round" },
+      max_name_chars: 60,
+    };
+    const { setChat } = show([ran, pending]);
+    setChat({ bot, pending: true });
+    expect(head()?.getAttribute("href")).toBe("/bot/c");
+    expect(words(status())).toBe("Waits for Notes's run to finish");
+    expect(status()?.querySelector(".spinner")).not.toBeNull();
+
+    setChat({ bot, pending: true, run: "waiting_approval" });
+    expect(words(status())).toBe("Answer the request above, or stop the run");
+    expect(status()?.querySelector(".spinner")).toBeNull();
+
+    setChat({ bot, pending: true, run: "idle" });
+    expect(words(status())).toBe("Sending");
+  });
+
+  it("with the switch off, shows no bot and waits as in any chat", () => {
+    const { setChat } = show([ran, pending]);
+    setChat({ bot, pending: true });
+    expect(head()).toBeNull();
+    expect(words(document.querySelector(".chat-head h1"))).toBe("Notes");
+    expect(words(status())).toBe("Sending");
   });
 });
 

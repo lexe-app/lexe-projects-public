@@ -127,14 +127,37 @@ describe("bots' rows, in the sidebar", () => {
   });
 
   it("show nothing without bots, nor where the client shows none", () => {
-    views.bots = BOTS;
-    expect(show([chat("a")]).text()).not.toContain("Bots");
+    const ghosts = (e: Element) => e.querySelectorAll("svg[style*='--ghost-']");
 
+    // With no bots, no list of them, but a chat can become one.
+    views.bots = BOTS;
+    const none = show([chat("a")]);
+    expect(none.target.querySelector("#bots-label")).toBeNull();
+    expect(none.rows("chats")).toEqual(["Chat a"]);
+    expect(none.text()).toContain("New bot");
+    none.menu("a");
+    expect(none.text()).toContain("Make this a bot");
+
+    // With the switch off, a bot is a chat like the rest, and nothing makes
+    // one.
     document.body.replaceChildren();
     views.bots = null;
-    const { rows, text } = show([chat("a", {}), chat("b")]);
-    expect(text()).not.toContain("Bots");
+    const { target, rows, text, menu } = show([
+      chat("a", { pin: 1 }),
+      chat("b"),
+    ]);
+    expect(target.querySelector("#bots-label")).toBeNull();
     expect(rows("chats")).toEqual(["Chat a", "Chat b"]);
+    expect(ghosts(target)).toHaveLength(0);
+    expect(text()).not.toContain("New bot");
+    menu("a");
+    expect(text()).toContain("Rename");
+    expect(text()).not.toContain("Make this a bot");
+
+    // Where the client shows bots, the same bot has its ghost.
+    document.body.replaceChildren();
+    views.bots = BOTS;
+    expect(ghosts(show([chat("a", { pin: 1 })]).target)).toHaveLength(1);
   });
 
   it("move a pinned bot up and down, and pin and unpin", () => {

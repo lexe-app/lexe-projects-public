@@ -68,6 +68,18 @@ describe("a bot's page, on the fake", () => {
     expect(list?.querySelector(".when")?.textContent).not.toContain(" · on ");
   });
 
+  it("says a deleted bot isn't here, and shows nothing of it", {
+    timeout: 30_000,
+  }, async () => {
+    const { views, dispatch, chat, target, text } = await shopper();
+    dispatch({ kind: "delete", chat: chat.id });
+    await until(() =>
+      expect(text()).toContain("This bot isn't here. It may be deleted."),
+    );
+    expect(views.chats.some((c) => c.id === chat.id)).toBe(false);
+    expect(target.querySelector(".back, .hero, ul")).toBeNull();
+  });
+
   it("changes the ghost and the pin", { timeout: 30_000 }, async () => {
     const { target, text, control, bot, flushSync } = await shopper();
     expect(bot()).toMatchObject({ color: "lime", shape: "round" });
