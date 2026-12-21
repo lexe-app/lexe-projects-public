@@ -481,10 +481,12 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await h.tap(within<SettingsPage>(t.button("Close")));
     await h.untilGone(find.byType(SettingsPage));
 
-    // A message the fake's agent keeps, its call, and the call's link to
-    // what the home remembers in Settings.
+    // A message the fake's agent keeps, its call, opened from the turn's one
+    // step, and the call's link to what the home remembers in Settings.
     await ready(t);
     await t.send("Please remember I like tea");
+    await h.untilThat("the end", () => h.store.chat.value?.run == RunView.idle);
+    await h.tap(find.text("1 step"));
     await h.until(find.textContaining("Remembered:"));
     await h.shoot("108-memory-chat");
     await h.tap(find.text("What your agent remembers"));
