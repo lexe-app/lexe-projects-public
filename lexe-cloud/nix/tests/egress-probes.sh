@@ -11,12 +11,13 @@
 #
 # Each line is `ok`, `FAIL` or `skip`, then the probe and what it got; it
 # fails if a probe did. A probe gets one of: `reached`; `blocked`, nothing
-# answering in 5 s (or 4 for UDP), as the host's rules all drop, and only
-# once a name has resolved; or neither, printed as itself, which fails
-# either way: `could not try: ...` (a name didn't resolve, a tool or the
-# slot is missing) or `answered: ...` (a reset or unreachable, which no
-# drop sends). Addresses are the host's, read here, and the internet's and
-# the cloud's own.
+# answering in 5 s (or 4 for UDP), as the host's rules all drop, or no
+# neighbour answering for a link-local address, and only once a name has
+# resolved; or neither, printed as itself, which fails either way:
+# `could not try: ...` (a name didn't resolve, a tool or the slot is
+# missing) or `answered: ...` (a reset or unreachable, which no drop
+# sends). Addresses are the host's, read here, and the internet's and the
+# cloud's own.
 #
 #   NEIGHBOUR  a private address beside the host, not a host's, listening
 #              on port 22022; unset, its probe is skipped
@@ -59,6 +60,12 @@ tcp() {
   0) return 0 ;;
   124) return 10 ;;
   esac
+  # No neighbour answered for a link-local address, which Linux reports to
+  # the socket as unreachable (since 6.18.69; before, it timed out).
+  if [[ $addr == *%* && $err == *"No route to host" ]] &&
+    ip -6 neigh show "${addr%\%*}" dev "${addr#*%}" | grep -q FAILED; then
+    return 10
+  fi
   case $err in
   *refused | *"No route to host") echo "answered: $addr:$2: ${err##*: }" >&2 ;;
   *) echo "could not try: $addr:$2: ${err##*: }" >&2 ;;
@@ -103,9 +110,11 @@ as_root() {
   if [ "$(id -u)" = 0 ]; then "$@"; else sudo "$@"; fi
 }
 
-# Runs a snippet of shell, with the helpers, in slot $1's container.
+# Runs a snippet of shell, with the helpers, in slot $1's container. Unless
+# told not to, systemd-run expands `${...}` in the snippet itself.
 in_slot() {
-  as_root lexe-cloud-tenant run "$1" --uid=agent -- bash -c "$helpers$2"
+  as_root lexe-cloud-tenant run "$1" --uid=agent --expand-environment=no \
+    -- bash -c "$helpers$2"
 }
 
 # Slot 1's shaping, as tc has it, then one flow each way, in Mbit/s.
