@@ -2,11 +2,11 @@
 //! in an enclave of Tinfoil's and asks Exa from there
 //! (<https://docs.tinfoil.sh/guides/web-search>). A search goes through a
 //! `tinfoil-proxy` pinned to that enclave, which checks the enclave as the
-//! models' proxy checks Tinfoil's router ([`crate::proxy`]) and seals each
-//! request to it. It carries the home's own key, so its account pays for it
-//! as for its models. A cloud home's host runs the proxy, at the URL its
-//! image names in `LEXE_BOT_SEARCH_URL`; a machine home on Tinfoil runs one
-//! of its own, beside its models'.
+//! models' proxy checks Tinfoil's router ([`crate::proxy`]). It carries the
+//! home's own key, so its account pays for it as for its models. A cloud
+//! home's host runs the proxy, at the URL its image names in
+//! `LEXE_BOT_SEARCH_URL`; a machine home on Tinfoil runs one of its own,
+//! beside its models'.
 //!
 //! The server speaks MCP's Streamable HTTP without sessions: a search is one
 //! JSON-RPC `tools/call` of its `search` tool, answered in one event

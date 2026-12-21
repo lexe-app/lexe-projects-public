@@ -43,7 +43,7 @@ export const MODELS =
   "What you send a model leaves Cloud only through a checker that is part " +
   "of the lexe.cloud release on Cloud's host. Before sending anything, the " +
   "checker verifies that Tinfoil's enclave runs Tinfoil's published code on " +
-  "confidential hardware. Then the checker seals your request to that " +
+  "confidential hardware. Then the checker encrypts your request to that " +
   "enclave, and that enclave verifies the model's enclave before passing " +
   "your request on. Inside those enclaves your prompt is in the clear, and " +
   "nobody outside the enclaves sees your prompt. This device checked " +

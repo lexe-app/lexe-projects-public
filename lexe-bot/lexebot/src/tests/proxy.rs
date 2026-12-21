@@ -1,7 +1,7 @@
 //! A machine home on Tinfoil sends its turns, and its searches, through
-//! `tinfoil-proxy`, here a script that says it checked the enclave, as the
-//! proxy logs it, and gives the address of a [`Listener`] as the one it
-//! listens at.
+//! `tinfoil-proxy`, here a script that says its version, then prints the
+//! ready line the proxy prints once it has checked the enclave, with the
+//! address of a [`Listener`] as the one it listens at.
 
 use std::{
     env, fs, io,
@@ -28,7 +28,8 @@ use crate::{
 
 /// What the fake proxy does once started.
 enum Acts {
-    /// Says it listens at this address, and runs until killed.
+    /// Says it listens at this address, waits for `go`, and runs until
+    /// killed.
     Ready(SocketAddr),
     /// Says why its checks failed, and exits.
     Fails,
@@ -45,7 +46,13 @@ struct FakeProxy {
 }
 
 impl FakeProxy {
+    /// A fake that says it is [`Proxy::VERSION`] and `acts` once started.
     fn new(acts: Acts) -> Self {
+        Self::saying(Proxy::VERSION, acts)
+    }
+
+    /// A fake that says it is `version` and `acts` once started.
+    fn saying(version: &str, acts: Acts) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let shown = dir.path().display();
         let sleep = env::split_paths(&env::var_os("PATH").unwrap())
@@ -55,8 +62,9 @@ impl FakeProxy {
         let sleep = sleep.display();
         let ready = |address: SocketAddr| {
             format!(
-                "echo '{{\"address\":\"{address}\",\"level\":\"info\",\
-                 \"msg\":\"starting HTTP proxy server\"}}' >&2\n\
+                "echo '{{\"event\":\"ready\",\"listen\":\"{address}\"}}'\n\
+                 read go\n\
+                 [ \"$go\" = go ] || exit 1\n\
                  exec '{sleep}' 3600"
             )
         };
@@ -78,6 +86,10 @@ impl FakeProxy {
         };
         let script = format!(
             "#!/bin/sh\n\
+             if [ \"$1\" = --version ]; then\n\
+             echo 'tinfoil-proxy version {version}'\n\
+             exit 0\n\
+             fi\n\
              echo $$ >> '{shown}/pids'\n\
              printf '%s\\n' \"$@\" > '{shown}/args'\n\
              /usr/bin/env > '{shown}/env'\n\
@@ -137,48 +149,40 @@ impl FakeProxy {
     }
 }
 
-/// The fake proxy's listener. As the real one's, it answers
-/// `GET /verification-document` with a document that gives its version, and
-/// passes every other request on, here to a scripted endpoint.
+/// The fake proxy's listener. It answers the checker's
+/// `GET /verification-document` with a 404, and passes every other request
+/// on, here to a scripted endpoint.
 struct Listener {
     address: SocketAddr,
-    version: String,
     endpoint: ScriptedEndpoint,
     server: JoinHandle<()>,
 }
 
 impl Listener {
-    /// Starts a listener that says it is `version`, in front of an endpoint
-    /// that answers with `replies`, and sets title requests aside.
-    async fn start(
-        version: &str,
-        replies: impl IntoIterator<Item = Reply>,
-    ) -> Self {
+    /// Starts a listener in front of an endpoint that answers with
+    /// `replies`, and sets title requests aside.
+    async fn start(replies: impl IntoIterator<Item = Reply>) -> Self {
         let endpoint = ScriptedEndpoint::start(replies).await;
         endpoint.set_aside(test_utils::is_title);
-        let (address, server) = Self::serve(version, endpoint.url()).await;
+        let (address, server) = Self::serve(endpoint.url()).await;
         Self {
             address,
-            version: version.to_owned(),
             endpoint,
             server,
         }
     }
 
-    /// Serves, at a port of its own, as a proxy of `version` would in front
-    /// of the server at `url`, until the task is aborted.
-    async fn serve(version: &str, url: &str) -> (SocketAddr, JoinHandle<()>) {
+    /// Serves, at a port of its own, as a proxy would in front of the server
+    /// at `url`, until the task is aborted.
+    async fn serve(url: &str) -> (SocketAddr, JoinHandle<()>) {
         let to = url.split('/').nth(2).unwrap();
         let to = to.parse::<SocketAddr>().unwrap();
         let listener =
             tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        let software = json!({ "name": "tinfoil-proxy", "version": version });
-        let document = json!({ "runtime": { "software": software } });
-        let document = Arc::<str>::from(document.to_string());
         let server = tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
-                tokio::spawn(Self::answer(stream, document.clone(), to));
+                tokio::spawn(Self::answer(stream, to));
             }
         });
         (address, server)
@@ -188,13 +192,13 @@ impl Listener {
     fn ready(&self) -> State {
         State::Ready {
             address: self.address,
-            version: self.version.clone(),
+            version: Proxy::VERSION.to_owned(),
         }
     }
 
-    /// Answers the request on `stream` with `document`, or passes it on to
-    /// the endpoint at `to`.
-    async fn answer(mut stream: TcpStream, document: Arc<str>, to: SocketAddr) {
+    /// Answers the request on `stream`, or passes it on to the endpoint at
+    /// `to`.
+    async fn answer(mut stream: TcpStream, to: SocketAddr) {
         // Up to the end of the request line.
         let mut read = Vec::new();
         let mut buf = [0; 4096];
@@ -206,12 +210,8 @@ impl Listener {
         }
 
         if read.starts_with(b"GET /verification-document ") {
-            let len = document.len();
-            let response = format!(
-                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n\
-                 content-length: {len}\r\nconnection: close\r\n\r\n\
-                 {document}"
-            );
+            let response = "HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\n\
+                            connection: close\r\n\r\n";
             let _ = stream.write_all(response.as_bytes()).await;
             return;
         }
@@ -330,7 +330,7 @@ async fn gone(pid: i32) {
 #[tokio::test(flavor = "multi_thread")]
 async fn turns_go_through_the_proxy_alone() {
     let mut world = World::new(HomeKind::Machine).await;
-    let listener = Listener::start(Proxy::VERSION, [Reply::text("Hi")]).await;
+    let listener = Listener::start([Reply::text("Hi")]).await;
     let fake = FakeProxy::new(Acts::Ready(listener.address));
     let tinfoil = Tinfoil::new();
     let proxy = FakeProxy::proxy(fake.program(), PATIENCE);
@@ -343,7 +343,17 @@ async fn turns_go_through_the_proxy_alone() {
     assert_eq!(settled(&running).await, listener.ready());
     let (args, env) = fake.started_with();
     let args = args.lines().collect::<Vec<_>>();
-    let want = ["--bind", "127.0.0.1", "--port", "0", "--log-format", "json"];
+    let want = [
+        "--bind",
+        "127.0.0.1",
+        "--port",
+        "0",
+        "--log-format",
+        "json",
+        "--transport",
+        "tls",
+        "--handshake",
+    ];
     assert_eq!(args, want);
     assert!(!env.lines().any(|line| line.starts_with("HOME=")), "{env}");
     // The key went in the request, as `home/start` gave it.
@@ -367,10 +377,8 @@ async fn a_proxy_that_cant_check_fails_each_turn() {
         .unwrap();
     let open_shown = open.program().display().to_string();
     let quick = Duration::from_millis(500);
-    let older = Listener::start("0.2.2", []).await;
-    let older_fake = FakeProxy::new(Acts::Ready(older.address));
-    let devel = Listener::start("devel", []).await;
-    let devel_fake = FakeProxy::new(Acts::Ready(devel.address));
+    let older = FakeProxy::saying("0.2.2", Acts::Hangs);
+    let devel = FakeProxy::saying("devel", Acts::Hangs);
     let other_version = |fake: &FakeProxy, is: &str| {
         let expected = Proxy::VERSION;
         let shown = fake.program().display().to_string();
@@ -410,15 +418,13 @@ async fn a_proxy_that_cant_check_fails_each_turn() {
             PATIENCE,
             format!("{open_shown} is writable by others"),
         ),
-        other_version(&older_fake, "is 0.2.2"),
-        other_version(&devel_fake, "was built without a version"),
+        other_version(&older, "is 0.2.2"),
+        other_version(&devel, "was built without a version"),
     ];
     for (program, ready_within, said) in cases {
         let mut world = World::new(HomeKind::Machine).await;
         let tinfoil = Tinfoil::new();
-        let killed = [&hangs, &older_fake, &devel_fake]
-            .into_iter()
-            .find(|fake| fake.program() == program);
+        let hung = program == hangs.program();
         let proxy = FakeProxy::proxy(program, ready_within);
         let running = world.start_proxied(proxy, &tinfoil).await;
 
@@ -434,16 +440,16 @@ async fn a_proxy_that_cant_check_fails_each_turn() {
         let state = settled(&running).await;
         assert!(matches!(state, State::Failed(why) if why.contains(&said)));
         tinfoil.assert_undialed();
-        if let Some(fake) = killed {
+        if hung {
             // Killed, and started again.
-            let pids = fake.started(2).await;
+            let pids = hangs.started(2).await;
             gone(pids[0]).await;
         }
         running.stop().await;
     }
-    // No turn went through a proxy of another version.
-    assert!(older.endpoint.requests().is_empty());
-    assert!(devel.endpoint.requests().is_empty());
+    // A proxy of another version was never started.
+    assert!(older.pids().is_empty());
+    assert!(devel.pids().is_empty());
 }
 
 /// A proxy that dies is started again, and the next turn goes through it.
@@ -451,7 +457,7 @@ async fn a_proxy_that_cant_check_fails_each_turn() {
 async fn a_proxy_that_dies_is_started_again() {
     let mut world = World::new(HomeKind::Machine).await;
     let replies = [Reply::text("One"), Reply::text("Two")];
-    let listener = Listener::start(Proxy::VERSION, replies).await;
+    let listener = Listener::start(replies).await;
     let fake = FakeProxy::new(Acts::Ready(listener.address));
     let tinfoil = Tinfoil::new();
     let proxy = FakeProxy::proxy(fake.program(), PATIENCE);
@@ -487,7 +493,7 @@ async fn a_proxy_that_dies_is_started_again() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_proxy_that_was_ready_starts_the_backoff_over() {
     let world = World::new(HomeKind::Machine).await;
-    let listener = Listener::start(Proxy::VERSION, []).await;
+    let listener = Listener::start([]).await;
     // Five failed starts double the backoff's step from 250 ms to 8 s, whose
     // waits last at least 4 s.
     let fake = FakeProxy::new(Acts::FailsThenReady(5, listener.address));
@@ -511,7 +517,7 @@ async fn a_proxy_that_was_ready_starts_the_backoff_over() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_home_that_stops_kills_its_proxy() {
     let world = World::new(HomeKind::Machine).await;
-    let listener = Listener::start(Proxy::VERSION, []).await;
+    let listener = Listener::start([]).await;
     let fake = FakeProxy::new(Acts::Ready(listener.address));
     let tinfoil = Tinfoil::new();
     let proxy = FakeProxy::proxy(fake.program(), PATIENCE);
@@ -536,11 +542,10 @@ async fn searches_go_through_a_pinned_proxy() {
         Reply::calls("", &[("c1", "web_search", &search)]),
         Reply::text("Found it"),
     ];
-    let listener = Listener::start(Proxy::VERSION, replies).await;
+    let listener = Listener::start(replies).await;
     let fake = FakeProxy::new(Acts::Ready(listener.address));
     let server = FakeSearch::start().await;
-    let (search_at, search_server) =
-        Listener::serve(Proxy::VERSION, &server.url).await;
+    let (search_at, search_server) = Listener::serve(&server.url).await;
     let search_fake = FakeProxy::new(Acts::Ready(search_at));
     let tinfoil = Tinfoil::new();
     let proxy = FakeProxy::proxy(fake.program(), PATIENCE);
@@ -562,6 +567,9 @@ async fn searches_go_through_a_pinned_proxy() {
         "0",
         "--log-format",
         "json",
+        "--transport",
+        "tls",
+        "--handshake",
         "--host",
         "websearch.tinfoil.sh",
         "--repo",
@@ -595,7 +603,7 @@ async fn a_failed_search_proxy_holds_up_no_turn() {
         Reply::calls("", &[("c1", "web_search", &search)]),
         Reply::text("Couldn't search"),
     ];
-    let listener = Listener::start(Proxy::VERSION, replies).await;
+    let listener = Listener::start(replies).await;
     let fake = FakeProxy::new(Acts::Ready(listener.address));
     let fails = FakeProxy::new(Acts::Fails);
     let tinfoil = Tinfoil::new();

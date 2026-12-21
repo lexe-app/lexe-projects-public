@@ -2,16 +2,16 @@
 //! refuse requests from web pages, which checks Tinfoil's enclave before a
 //! turn reaches it. For the models, that is the enclave of Tinfoil's router,
 //! which, Tinfoil says, checks the model's enclave in turn before passing a
-//! request on to it. The proxy checks the enclave's hardware evidence, that
-//! its code is Tinfoil's signed release, and that the TLS key it answers with
-//! is the attested one, then listens on loopback and passes each request on,
-//! sealed to the enclave.
+//! request on to it. The proxy checks the enclave's hardware evidence and
+//! that its code is Tinfoil's signed release, then listens on loopback and
+//! passes each request on over TLS pinned to the key the enclave attested.
 //!
-//! A home whose provider is Tinfoil's runs it as a child process, and sends
-//! every turn through it, none until it has checked the enclave and said it
-//! is the version `lexebot` runs. It runs a second one for its searches,
-//! pinned to Tinfoil's search enclave ([`Serves::Search`]). A cloud home's
-//! host runs the same program, of the same version, as two services.
+//! A home whose provider is Tinfoil's runs it as a child process, once it
+//! has said it is the version `lexebot` runs, and sends every turn through
+//! it, none until it has checked the enclave. It runs a second one for its
+//! searches, pinned to Tinfoil's search enclave ([`Serves::Search`]). A
+//! cloud home's host runs the same program, of the same version, as two
+//! services.
 
 use std::{
     convert::Infallible,
@@ -34,9 +34,9 @@ use lexe_bot_core::api;
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
 use tokio::{
-    io::{AsyncBufReadExt, BufReader},
-    process::{Child, Command},
-    sync::watch,
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
+    process::{Child, ChildStderr, ChildStdin, ChildStdout, Command},
+    sync::{oneshot, watch},
     time::Instant,
 };
 
@@ -109,7 +109,7 @@ impl Proxy {
     /// lexe.cloud's image pins in
     /// `public/lexe-cloud/nix/pkgs/tinfoil-proxy/source.json`, so that a
     /// cloud home and a machine home check the enclave alike.
-    pub const VERSION: &str = "0.2.3";
+    pub const VERSION: &str = "0.3.0";
     /// The program's name, beside `lexebot`'s.
     pub const PROGRAM: &str = "tinfoil-proxy";
     /// Names the program, in place of the one beside `lexebot`.
@@ -212,31 +212,44 @@ impl Proxy {
         (proxied, running)
     }
 
-    /// Runs the program once: until it has checked the enclave and said its
-    /// version, as it tells `state`, then until it exits, returning how.
+    /// Runs the program once: until it has said its version and checked the
+    /// enclave, as it tells `state`, then until it exits, returning how.
     /// Fails with why it didn't get that far.
+    ///
+    /// Once the proxy has checked the enclave, it prints a ready line and
+    /// waits up to 60 s for `go` on stdin before it serves. `lexebot`
+    /// writes `go` as soon as it reads that line, waiting on nothing between.
     async fn once(
         &self,
         state: &watch::Sender<State>,
     ) -> Result<ExitStatus, String> {
         let program = self.program.as_deref().map_err(String::clone)?;
         helpers::ensure_ours(program)?;
+        let deadline = Instant::now() + self.ready_within;
+        let version = self.version(program, deadline).await?;
         let shown = program.display();
         let mut child = helpers::command(program, self.serves)
             .spawn()
             .map_err(|e| format!("{shown} doesn't run: {e}"))?;
+        let stdin = child.stdin.take().expect("Piped");
+        let stdout = child.stdout.take().expect("Piped");
         let stderr = child.stderr.take().expect("Piped");
+        let (ready, listening) = oneshot::channel();
+        tokio::spawn(helpers::read_events(stdout, ready));
         let mut lines = BufReader::new(stderr).lines();
-        let deadline = Instant::now() + self.ready_within;
 
-        // Until it says it listens, keeping its first error.
+        // Until it says it listens and reads `go`, keeping its first error.
         let mut error = None;
         let ready = async {
-            while let Ok(Some(line)) = lines.next_line().await {
-                tracing::debug!("tinfoil-proxy: {line}");
-                if let Some(address) = helpers::read(&line, &mut error) {
-                    return Ok(address);
+            tokio::select! {
+                Ok(address) = listening => {
+                    if helpers::go(stdin).await.is_ok() {
+                        return Ok(address);
+                    }
+                    // It exited before reading `go`.
+                    helpers::read_errors(&mut lines, &mut error).await;
                 }
+                () = helpers::read_errors(&mut lines, &mut error) => (),
             }
             Err(child.wait().await)
         };
@@ -256,13 +269,6 @@ impl Proxy {
             }
         };
 
-        let version = match self.version(address, program, deadline).await {
-            Ok(version) => version,
-            Err(why) => {
-                helpers::kill(&mut child).await;
-                return Err(why);
-            }
-        };
         let enclave = self.serves.enclave();
         tracing::info!(
             "tinfoil-proxy {version} checked {enclave}, and listens at \
@@ -276,16 +282,14 @@ impl Proxy {
         child.wait().await.map_err(|e| e.to_string())
     }
 
-    /// The version of `program`'s proxy at `address`, which must say it is
-    /// [`Self::VERSION`] by `deadline`. Fails with why it doesn't, saying
-    /// what to do.
+    /// The version `program` says it is, which must be [`Self::VERSION`],
+    /// by `deadline`. Fails with why it isn't, saying what to do.
     async fn version(
         &self,
-        address: SocketAddr,
         program: &Path,
         deadline: Instant,
     ) -> Result<String, String> {
-        let said = tokio::time::timeout_at(deadline, helpers::version(address));
+        let said = tokio::time::timeout_at(deadline, helpers::version(program));
         let version = said
             .await
             .unwrap_or_else(|_| Err(Self::not_ready(self.ready_within)))?;
@@ -474,11 +478,12 @@ mod helpers {
     use super::*;
 
     /// The command of a proxy that `serves`: on loopback, at a port the
-    /// system picks, logging JSON lines to stderr, with nothing of the
-    /// user's in its environment. It holds no credential, as the key goes in
-    /// each request. Killed when dropped, and on Linux when `lexebot` exits.
+    /// system picks, logging JSON lines to stderr, and printing its events
+    /// to stdout, the first once it is ready. It holds no credential, as the
+    /// key goes in each request. With no `HOME`, it keeps its cache secret
+    /// in memory and writes no file.
     pub(super) fn command(program: &Path, serves: Serves) -> Command {
-        let mut command = Command::new(program);
+        let mut command = base(program);
         command
             .args([
                 "--bind",
@@ -487,13 +492,22 @@ mod helpers {
                 "0",
                 "--log-format",
                 "json",
+                "--transport",
+                "tls",
+                "--handshake",
             ])
             .args(serves.pin())
-            .env_clear()
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        command
+    }
+
+    /// A command of `program` with nothing of the user's in its
+    /// environment. Killed when dropped, and on Linux when `lexebot` exits.
+    fn base(program: &Path) -> Command {
+        let mut command = Command::new(program);
+        command.env_clear().kill_on_drop(true);
         #[cfg(target_os = "linux")]
         die_with_parent(&mut command);
         command
@@ -581,13 +595,96 @@ mod helpers {
         None
     }
 
-    /// Reads a `line` of the proxy's log: the address it listens at, if it
-    /// says that, as it does once it has checked the enclave. Keeps its
-    /// first error in `error`.
-    pub(super) fn read(
-        line: &str,
+    /// The version `program --version` says.
+    pub(super) async fn version(program: &Path) -> Result<String, String> {
+        let shown = program.display();
+        let output = base(program)
+            .arg("--version")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .output()
+            .await
+            .map_err(|e| format!("{shown} doesn't run: {e}"))?;
+        let unsaid = "tinfoil-proxy didn't say its version";
+        let status = output.status;
+        if !status.success() {
+            return Err(format!("{unsaid} ({status})"));
+        }
+        said_version(&output.stdout).ok_or_else(|| unsaid.to_owned())
+    }
+
+    /// The version in `output`, which `--version` prints as
+    /// `tinfoil-proxy version 0.3.0` and a newline.
+    pub(super) fn said_version(output: &[u8]) -> Option<String> {
+        let output = str::from_utf8(output).ok()?.strip_suffix('\n')?;
+        let version = output.strip_prefix("tinfoil-proxy version ")?;
+        let plain = !version.is_empty()
+            && version.chars().all(|c| c.is_ascii_graphic());
+        plain.then(|| version.to_owned())
+    }
+
+    /// Reads the proxy's stdout to its end, sending `ready` the address of
+    /// its ready line. The proxy goes on printing events as it serves,
+    /// which would wait on a full pipe and kill it on a closed one, so this
+    /// reads for as long as the proxy runs.
+    pub(super) async fn read_events(
+        stdout: ChildStdout,
+        ready: oneshot::Sender<SocketAddr>,
+    ) {
+        let mut ready = Some(ready);
+        let mut lines = BufReader::new(stdout).split(b'\n');
+        while let Ok(Some(line)) = lines.next_segment().await {
+            if let Some(address) = listens(&line)
+                && let Some(ready) = ready.take()
+            {
+                let _ = ready.send(address);
+            }
+        }
+    }
+
+    /// The address `line` gives, if it is the proxy's ready line.
+    pub(super) fn listens(line: &[u8]) -> Option<SocketAddr> {
+        /// An event, in the fields read.
+        #[derive(Deserialize)]
+        struct Event {
+            event: String,
+            listen: Option<String>,
+        }
+
+        let Ok(event) = serde_json::from_slice::<Event>(line) else {
+            // Without the line, which may hold anything.
+            tracing::debug!("tinfoil-proxy printed a line that isn't an event");
+            return None;
+        };
+        match event.event.as_str() {
+            "ready" => event.listen?.parse().ok(),
+            // A `verification` line says the proxy verified the enclave
+            // anew, which the checker reads once its last read is stale; a
+            // `tokens` line counts the tokens it passed on.
+            _ => None,
+        }
+    }
+
+    /// Tells the proxy to serve, then closes its stdin, which 0.3.0 reads
+    /// no more. Fails if the proxy closed it, as by exiting.
+    pub(super) async fn go(mut stdin: ChildStdin) -> io::Result<()> {
+        stdin.write_all(b"go\n").await
+    }
+
+    /// Reads the proxy's stderr to its end, keeping its first error.
+    pub(super) async fn read_errors(
+        lines: &mut Lines<BufReader<ChildStderr>>,
         error: &mut Option<String>,
-    ) -> Option<SocketAddr> {
+    ) {
+        while let Ok(Some(line)) = lines.next_line().await {
+            tracing::debug!("tinfoil-proxy: {line}");
+            keep_error(&line, error);
+        }
+    }
+
+    /// Keeps the first error a `line` of the proxy's log says in `error`.
+    pub(super) fn keep_error(line: &str, error: &mut Option<String>) {
         /// A line of the JSON log, in the fields read.
         #[derive(Deserialize)]
         struct Line {
@@ -595,7 +692,6 @@ mod helpers {
             level: String,
             #[serde(default)]
             msg: String,
-            address: Option<String>,
             error: Option<String>,
         }
 
@@ -605,11 +701,8 @@ mod helpers {
             if !line.is_empty() {
                 error.get_or_insert_with(|| line.to_owned());
             }
-            return None;
+            return;
         };
-        if line.msg == "starting HTTP proxy server" {
-            return line.address?.parse().ok();
-        }
         if matches!(line.level.as_str(), "error" | "fatal" | "panic") {
             let msg = line.msg;
             error.get_or_insert(match line.error {
@@ -617,33 +710,6 @@ mod helpers {
                 None => msg,
             });
         }
-        None
-    }
-
-    /// The version the proxy at `address` says it is, in its verification
-    /// document.
-    pub(super) async fn version(address: SocketAddr) -> Result<String, String> {
-        /// The document, in the field read.
-        #[derive(Deserialize)]
-        struct Document {
-            runtime: Runtime,
-        }
-        #[derive(Deserialize)]
-        struct Runtime {
-            software: Software,
-        }
-        #[derive(Deserialize)]
-        struct Software {
-            version: String,
-        }
-
-        let unsaid =
-            |e: String| format!("tinfoil-proxy didn't say its version: {e}");
-        let document = Proxy::document(address).await.map_err(unsaid)?;
-        // Not serde's error, which may quote the document.
-        let document = serde_json::from_slice::<Document>(&document)
-            .map_err(|_| unsaid("its document is malformed".to_owned()))?;
-        Ok(document.runtime.software.version)
     }
 
     /// Kills `child` and waits for it.
@@ -656,6 +722,8 @@ mod helpers {
 
 #[cfg(test)]
 mod test {
+    use std::os::unix::fs::PermissionsExt;
+
     use super::*;
 
     /// The version is lexe.cloud's pin.
@@ -727,7 +795,6 @@ mod test {
     /// A program, or its directory, that others may write is refused.
     #[test]
     fn a_program_others_may_write_is_refused() {
-        use std::os::unix::fs::PermissionsExt;
         let set = |path: &Path, mode| {
             fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap()
         };
@@ -795,32 +862,210 @@ mod test {
         assert_eq!(refused.as_deref(), Some(said));
     }
 
-    /// The proxy's log says where it listens once it has checked the
-    /// enclave, and what failed if it didn't.
+    /// The ready line says where the proxy listens; no other line does.
     #[test]
-    fn the_log_says_when_it_is_ready() {
+    fn the_ready_line_says_where_it_listens() {
+        let ready = br#"{"event":"ready","listen":"127.0.0.1:54321","verification":{"enclave":"inference.tinfoil.sh"}}"#;
+        let address = helpers::listens(ready);
+        assert_eq!(address, Some(SocketAddr::from(([127, 0, 0, 1], 54321))));
+
+        let others: [&[u8]; 6] = [
+            br#"{"event":"verification","verification":{}}"#,
+            br#"{"event":"tokens","upstreamed":12,"downstreamed":34}"#,
+            br#"{"event":"ready","listen":"localhost:54321"}"#,
+            br#"{"event":"ready"}"#,
+            br#"{"level":"info","msg":"starting HTTP proxy server"}"#,
+            b"\xff not JSON",
+        ];
+        for line in others {
+            assert_eq!(helpers::listens(line), None, "{line:?}");
+        }
+    }
+
+    /// The proxy's log says what failed: its first error, or else the
+    /// first line that isn't JSON.
+    #[test]
+    fn the_log_says_what_failed() {
         let mut error = None;
         let starting = r#"{"level":"info","msg":"initializing secure client"}"#;
-        assert_eq!(helpers::read(starting, &mut error), None);
-        let ready = r#"{"address":"127.0.0.1:54321","enclave_host":"inference.tinfoil.sh","level":"info","msg":"starting HTTP proxy server"}"#;
-        let address = helpers::read(ready, &mut error);
-        assert_eq!(address, Some(SocketAddr::from(([127, 0, 0, 1], 54321))));
+        helpers::keep_error(starting, &mut error);
         assert_eq!(error, None);
 
         let failed = r#"{"error":"attestation failed","level":"error","msg":"failed to create HTTP client"}"#;
-        assert_eq!(helpers::read(failed, &mut error), None);
-        assert_eq!(
-            helpers::read("Error: attestation failed", &mut error),
-            None
-        );
+        helpers::keep_error(failed, &mut error);
+        helpers::keep_error("Error: attestation failed", &mut error);
         let said = "failed to create HTTP client: attestation failed";
         assert_eq!(error.as_deref(), Some(said));
 
         let mut error = None;
-        helpers::read("", &mut error);
-        helpers::read("Error: unknown flag: --port", &mut error);
-        helpers::read("Usage:", &mut error);
+        helpers::keep_error("", &mut error);
+        helpers::keep_error("Error: unknown flag: --port", &mut error);
+        helpers::keep_error("Usage:", &mut error);
         let said = "Error: unknown flag: --port";
         assert_eq!(error.as_deref(), Some(said));
+    }
+
+    /// `--version` says the version in one line; nothing else does.
+    #[test]
+    fn the_version_line_says_the_version() {
+        let said = helpers::said_version;
+        assert_eq!(said(b"tinfoil-proxy version 0.3.0\n").unwrap(), "0.3.0");
+        assert_eq!(said(b"tinfoil-proxy version devel\n").unwrap(), "devel");
+        let others: [&[u8]; 6] = [
+            b"tinfoil-proxy version 0.3.0",
+            b"tinfoil-proxy version \n",
+            b"tinfoil-proxy version 0.3.0 extra\n",
+            b"tinfoil-proxy version 0.3.0\nmore\n",
+            b"other version 0.3.0\n",
+            b"tinfoil-proxy version \xff\n",
+        ];
+        for output in others {
+            assert_eq!(said(output), None, "{output:?}");
+        }
+    }
+
+    /// A ready proxy is told `go` and has its stdin closed, and is then
+    /// ready at the address its ready line says, as the version it says.
+    #[tokio::test]
+    async fn a_proxy_is_told_go_once_ready() {
+        let fake = Fake::new(
+            Proxy::VERSION,
+            &format!(
+                "echo '{READY}'\n\
+                 read go\n\
+                 echo \"$go\" > \"$dir/stdin\"\n\
+                 while read more; do :; done\n\
+                 : > \"$dir/closed\"\n\
+                 echo '{{\"event\":\"tokens\",\"upstreamed\":1}}'"
+            ),
+        );
+        let (state, receiver) = watch::channel(State::Starting);
+        let proxy = fake.proxy();
+        let once = proxy.once(&state);
+        let exited = tokio::time::timeout(Duration::from_secs(10), once);
+        assert!(exited.await.unwrap().unwrap().success());
+
+        let ready = State::Ready {
+            address: SocketAddr::from(([127, 0, 0, 1], 54321)),
+            version: Proxy::VERSION.to_owned(),
+        };
+        assert_eq!(*receiver.borrow(), ready);
+        assert_eq!(fs::read_to_string(fake.dir.join("stdin")).unwrap(), "go\n");
+        assert!(fake.ran("closed"));
+    }
+
+    /// A program that says another version is never started.
+    #[tokio::test]
+    async fn another_version_never_starts() {
+        let cases = [
+            ("0.2.3", "is 0.2.3"),
+            ("devel", "was built without a version"),
+        ];
+        for (version, is) in cases {
+            let fake = Fake::new(version, &format!("echo '{READY}'"));
+            let (state, _) = watch::channel(State::Starting);
+            let error = fake.proxy().once(&state).await.unwrap_err();
+            let shown = fake.program.display();
+            let said = format!(
+                "tinfoil-proxy {is}, and lexebot runs 0.3.0; put \
+                 tinfoil-proxy 0.3.0 at {shown}, or name one in \
+                 LEXEBOT_TINFOIL_PROXY, as lexebot's README says"
+            );
+            assert_eq!(error, said);
+            assert!(fake.ran("version"));
+            assert!(!fake.ran("started"));
+        }
+    }
+
+    /// A program that others may write is never run, even to ask its
+    /// version.
+    #[tokio::test]
+    async fn a_refused_program_never_runs() {
+        let fake = Fake::new(Proxy::VERSION, &format!("echo '{READY}'"));
+        let mode = fs::Permissions::from_mode(0o775);
+        fs::set_permissions(&fake.program, mode).unwrap();
+        let (state, _) = watch::channel(State::Starting);
+        let error = fake.proxy().once(&state).await.unwrap_err();
+        assert!(error.contains("is writable by others"), "{error}");
+        assert!(!fake.ran("version"));
+        assert!(!fake.ran("started"));
+    }
+
+    /// A proxy that exits before it is ready, or before it reads `go`,
+    /// says why: its first error, and how it exited.
+    #[tokio::test]
+    async fn a_proxy_that_exits_says_why() {
+        let error = r#"{"error":"attestation failed","level":"error","msg":"failed to create HTTP client"}"#;
+        let bodies = [
+            format!("echo '{error}' >&2\nexit 1"),
+            // Its stdin closed before the ready line, so `go` can't be
+            // written.
+            format!("exec 0<&-\necho '{error}' >&2\necho '{READY}'\nexit 1"),
+        ];
+        for body in bodies {
+            let fake = Fake::new(Proxy::VERSION, &body);
+            let (state, _) = watch::channel(State::Starting);
+            let error = fake.proxy().once(&state).await.unwrap_err();
+            let said = "tinfoil-proxy failed (exit status: 1): failed to \
+                        create HTTP client: attestation failed";
+            assert_eq!(error, said, "{body}");
+        }
+    }
+
+    /// A ready line of the proxy's.
+    const READY: &str =
+        r#"{"event":"ready","listen":"127.0.0.1:54321","verification":{}}"#;
+
+    /// A fake `tinfoil-proxy`: a shell script in a directory of its own,
+    /// `$dir` to its body, that says its version, else runs the body. Each
+    /// run leaves a mark there, `version` or `started`.
+    struct Fake {
+        /// Removed on drop.
+        _temp: tempfile::TempDir,
+        dir: PathBuf,
+        program: PathBuf,
+    }
+
+    impl Fake {
+        fn new(version: &str, body: &str) -> Self {
+            let temp = tempfile::tempdir().unwrap();
+            let dir = temp.path().canonicalize().unwrap();
+            let program = dir.join(Proxy::PROGRAM);
+            let shown = dir.display();
+            let script = format!(
+                "#!/bin/sh\n\
+                 dir='{shown}'\n\
+                 if [ \"$1\" = --version ]; then\n\
+                 : > \"$dir/version\"\n\
+                 echo 'tinfoil-proxy version {version}'\n\
+                 exit 0\n\
+                 fi\n\
+                 : > \"$dir/started\"\n\
+                 {body}\n"
+            );
+            fs::write(&program, script).unwrap();
+            fs::set_permissions(&program, fs::Permissions::from_mode(0o755))
+                .unwrap();
+            Self {
+                _temp: temp,
+                dir,
+                program,
+            }
+        }
+
+        /// The proxy for search that runs this program.
+        fn proxy(&self) -> Proxy {
+            Proxy {
+                program: Ok(self.program.clone()),
+                serves: Serves::Search,
+                path: "/mcp".to_owned(),
+                ready_within: Duration::from_secs(10),
+            }
+        }
+
+        /// Whether a run left the mark `name`.
+        fn ran(&self, name: &str) -> bool {
+            self.dir.join(name).exists()
+        }
     }
 }

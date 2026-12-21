@@ -140,8 +140,8 @@ impl Checker {
         let mut stale_at = Instant::now();
         loop {
             match self.at() {
-                Ok(address) if Instant::now() >= stale_at => {
-                    let check = Self::read(address).await;
+                Ok((address, proxy)) if Instant::now() >= stale_at => {
+                    let check = Self::read(address, proxy).await;
                     let fresh = match check {
                         EnclaveCheck::Verified(_) => Self::FRESH,
                         _ => Self::RETRY,
@@ -159,17 +159,20 @@ impl Checker {
         }
     }
 
-    /// Where the checker's document is now, or what a status says while
-    /// there is none.
-    fn at(&self) -> Result<SocketAddr, EnclaveCheck> {
+    /// Where the checker's document is now, with the proxy that serves it
+    /// if the home runs it, or what a status says while there is none.
+    fn at(&self) -> Result<(SocketAddr, Option<Program>), EnclaveCheck> {
         match self {
             Self::Direct => Err(EnclaveCheck::Direct),
             Self::Proxy(proxied) => match proxied.state() {
                 State::Starting => Err(EnclaveCheck::Checking),
-                State::Ready { address, .. } => Ok(address),
+                State::Ready { address, version } => {
+                    let name = Proxy::PROGRAM.to_owned();
+                    Ok((address, Some(Program { name, version })))
+                }
                 State::Failed(_) => Err(EnclaveCheck::Failed),
             },
-            Self::Host(address) => Ok(*address),
+            Self::Host(address) => Ok((*address, None)),
         }
     }
 
@@ -182,10 +185,12 @@ impl Checker {
     }
 
     /// What the checker at `address` last verified, as its document or
-    /// summary says.
-    async fn read(address: SocketAddr) -> EnclaveCheck {
+    /// summary says. A summary doesn't name its proxy, so its report names
+    /// `proxy`.
+    async fn read(address: SocketAddr, proxy: Option<Program>) -> EnclaveCheck {
         let document = Proxy::document(address).await.ok();
-        match document.as_deref().and_then(helpers::report) {
+        let report = document.and_then(|d| helpers::report(&d, proxy));
+        match report {
             Some(report) => EnclaveCheck::Verified(Box::new(report)),
             None => {
                 // A cloud home's log goes to its host's journal, which no
@@ -289,8 +294,8 @@ mod helpers {
     }
 
     impl Summary {
-        /// The report, of the fields a summary has.
-        fn report(self) -> Option<UncheckedReport> {
+        /// The report, of the fields a summary has, and `proxy`.
+        fn report(self, proxy: Option<Program>) -> Option<UncheckedReport> {
             let given = |s: String| (!s.is_empty()).then_some(s);
             Some(UncheckedReport {
                 host: self.enclave,
@@ -304,19 +309,22 @@ mod helpers {
                 hpke_key: None,
                 verified_at: millis(&self.verified_at)?,
                 verifier: None,
-                proxy: None,
+                proxy,
             })
         }
     }
 
     /// The report in `document`: 0.2's document, if a proxy wrote it and
-    /// verified the enclave, or else 0.3's summary.
-    pub(super) fn report(document: &[u8]) -> Option<EnclaveReport> {
+    /// verified the enclave, or else 0.3's summary, served by `proxy`.
+    pub(super) fn report(
+        document: &[u8],
+        proxy: Option<Program>,
+    ) -> Option<EnclaveReport> {
         let report = match serde_json::from_slice::<Document>(document) {
             Ok(document) => document.report(),
             Err(_) => serde_json::from_slice::<Summary>(document)
                 .ok()
-                .and_then(Summary::report),
+                .and_then(|summary| summary.report(proxy)),
         };
         EnclaveReport::try_from(report?).ok()
     }
@@ -426,7 +434,7 @@ mod test {
     async fn a_good_document_is_verified() {
         let checker = FakeChecker::ok(DOCUMENT).await;
         let EnclaveCheck::Verified(report) =
-            Checker::read(checker.address).await
+            Checker::read(checker.address, None).await
         else {
             panic!("Not verified");
         };
@@ -459,7 +467,7 @@ mod test {
     async fn a_good_summary_is_verified() {
         let checker = FakeChecker::ok(SUMMARY).await;
         let EnclaveCheck::Verified(report) =
-            Checker::read(checker.address).await
+            Checker::read(checker.address, None).await
         else {
             panic!("Not verified");
         };
@@ -489,7 +497,7 @@ mod test {
                 Some(value) => fields.insert(field.to_owned(), json!(value)),
                 None => fields.remove(field),
             };
-            helpers::report(changed.to_string().as_bytes())
+            helpers::report(changed.to_string().as_bytes(), None)
         };
         let needed = [
             "enclave",
@@ -509,6 +517,33 @@ mod test {
         assert_eq!(report.platform, None);
     }
 
+    /// A summary from a machine home's own proxy names the proxy, as its
+    /// ready state does; one from a cloud home's host's names none.
+    #[tokio::test]
+    async fn a_machine_homes_summary_names_its_proxy() {
+        let checker = FakeChecker::ok(SUMMARY).await;
+        let ready = State::Ready {
+            address: checker.address,
+            version: Proxy::VERSION.to_owned(),
+        };
+        let (_state, receiver) = watch::channel(ready);
+        let named = |checker: Checker| async move {
+            let (address, proxy) = checker.at().unwrap();
+            match Checker::read(address, proxy).await {
+                EnclaveCheck::Verified(report) => report.proxy.clone(),
+                check => panic!("Not verified: {check:?}"),
+            }
+        };
+
+        let own = Checker::Proxy(Proxied::fake(receiver));
+        let proxy = Program {
+            name: Proxy::PROGRAM.to_owned(),
+            version: Proxy::VERSION.to_owned(),
+        };
+        assert_eq!(named(own).await, Some(proxy));
+        assert_eq!(named(Checker::Host(checker.address)).await, None);
+    }
+
     /// Whatever isn't a proxy's good document, as it answers it, fails the
     /// read, and panics nothing.
     #[tokio::test]
@@ -517,7 +552,7 @@ mod test {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let refused = listener.local_addr().unwrap();
         drop(listener);
-        assert_eq!(Checker::read(refused).await, EnclaveCheck::Failed);
+        assert_eq!(Checker::read(refused, None).await, EnclaveCheck::Failed);
 
         // A redirect to a good document isn't followed.
         let good = FakeChecker::ok(DOCUMENT).await;
@@ -540,7 +575,7 @@ mod test {
         for answer in responses {
             let checker = FakeChecker::start(answer).await;
             assert_eq!(
-                Checker::read(checker.address).await,
+                Checker::read(checker.address, None).await,
                 EnclaveCheck::Failed
             );
         }

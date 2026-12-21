@@ -82,8 +82,8 @@ pub struct UncheckedReport {
     /// The fingerprint of the TLS key the enclave attested, which the
     /// checker pins its connection to.
     pub tls_key: String,
-    /// The HPKE key the enclave attested, which the checker seals each
-    /// request's body to.
+    /// The HPKE key the enclave attested, which tinfoil-proxy 0.2 seals
+    /// each request's body to.
     // compat: A report from tinfoil-proxy 0.3's summary has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hpke_key: Option<String>,
@@ -93,8 +93,9 @@ pub struct UncheckedReport {
     // compat: A report from tinfoil-proxy 0.3's summary has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verifier: Option<Program>,
-    /// The checker, as `tinfoil-proxy` `0.2.3`.
-    // compat: A report from tinfoil-proxy 0.3's summary has none.
+    /// The checker, as `tinfoil-proxy` `0.3.0`.
+    // compat: A report from tinfoil-proxy 0.3's summary has one only from a
+    // machine home's own proxy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy: Option<Program>,
 }
