@@ -19,6 +19,31 @@ pub fn words(micro: i64) -> String {
     helpers::signed(sign, micro.div_euclid(CREDIT_MICRO))
 }
 
+/// `micro` USD micro-dollars of the free tier's credits, at or above zero,
+/// counted in whole credits rounded up, so that only none left reads 0,
+/// without their unit, for a sentence that puts other words after the
+/// count: `100` in `100 more arrive`.
+pub(crate) fn count(micro: i64) -> String {
+    helpers::grouped(helpers::free_credits(micro))
+}
+
+/// `micro` USD micro-dollars of the free tier's credits, at or above zero,
+/// counted as [`count`] does: `62 free credits`, `1 free credit`.
+pub(crate) fn free_words(micro: i64) -> String {
+    let unit = match helpers::free_credits(micro) {
+        1 => "credit",
+        _ => "credits",
+    };
+    format!("{} free {unit}", count(micro))
+}
+
+/// What `micro` USD micro-dollars of the free tier's credits let an account
+/// whose balance is `balance_micro` spend: less a balance below zero, which
+/// they pay none of, but which shares their pool.
+pub(crate) fn day_spendable(micro: i64, balance_micro: i64) -> i64 {
+    micro.saturating_add(balance_micro.min(0)).max(0)
+}
+
 /// How far below zero a balance of `micro` USD micro-dollars is, as
 /// [`words`] reads it without the sign: `15,000 credits` for −15,000.
 pub(crate) fn below_zero_words(micro: i64) -> String {
@@ -119,6 +144,12 @@ pub(crate) mod helpers {
         micro.div_ceil(super::CREDIT_MICRO.unsigned_abs())
     }
 
+    /// `micro` USD micro-dollars of the free tier's credits in whole
+    /// credits, rounded up, none below zero.
+    pub(super) fn free_credits(micro: i64) -> u64 {
+        credits_up(micro.max(0).unsigned_abs())
+    }
+
     /// `credits` with their unit: `1 credit`, `2,175 credits`.
     pub(super) fn counted(credits: u64) -> String {
         let unit = if credits == 1 { "credit" } else { "credits" };
@@ -161,6 +192,23 @@ mod test {
         ];
         for (micro, expected) in cases {
             assert_eq!(words(micro), expected, "{micro}");
+        }
+    }
+
+    /// The free tier's credits round up, so that 0 is said only of none.
+    #[test]
+    fn says_free_credits_toward_more() {
+        let cases = [
+            (-1, "0", "0 free credits"),
+            (0, "0", "0 free credits"),
+            (400, "1", "1 free credit"),
+            (1_000, "1", "1 free credit"),
+            (1_001, "2", "2 free credits"),
+            (100_000, "100", "100 free credits"),
+        ];
+        for (micro, counted, words) in cases {
+            assert_eq!(count(micro), counted, "{micro}");
+            assert_eq!(free_words(micro), words, "{micro}");
         }
     }
 

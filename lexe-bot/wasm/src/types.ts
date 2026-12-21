@@ -1159,6 +1159,11 @@ why_out: WhyOut | null,
  */
 why_out_message: string | null, 
 /**
+ * The free tier's day's credits, while the server says them: to an
+ * account without an active plan, while the tier is on and gives some.
+ */
+free: FreeView | null, 
+/**
  * Its monthly plan, if it has one.
  */
 plan: PlanView | null, 
@@ -1587,6 +1592,62 @@ copy: CopyView | null,
  * one. Elsewhere, a removal is for good.
  */
 trashes: boolean, };
+
+/**
+ * The free tier's day's credits, which an account without an active plan
+ * gets while the tier is on, in words.
+ */
+export type FreeView = { 
+/**
+ * The credit in a few words, in the place of [`CreditsView::spendable`]
+ * on the line always on screen: that, while the balance is above zero;
+ * else what is left of the day's credits to spend, `62 free credits
+ * left today`; or `Free`, while they are paused. The day's credits pay
+ * no debt, so a balance below zero takes from what they may spend.
+ */
+line: string, 
+/**
+ * What the Credits page leads with, which also stands in the chat
+ * box's place while the account can spend nothing for want of the
+ * day's credits ([`WhyOut::DaySpent`], [`WhyOut::Door`],
+ * [`WhyOut::SignIn`], and [`WhyOut::BelowZero`] on the free tier).
+ * What is left of them, `62 of 100 free credits left today. They go
+ * back to 100 at 4:00 PM.`; once they and the balance are spent, `You
+ * have used your free credits for now. 100 more arrive at 4:00 PM, or
+ * start the plan to go on.`, asking for the plan where the user may
+ * start it here; or why they don't pay, as
+ * [`CreditsView::why_out_message`] says it. None while they are paused
+ * for a reason this version doesn't know.
+ */
+lead: TimedWords | null, 
+/**
+ * Whether [`Self::lead`] offers the plan, as the limit, a balance
+ * below zero and the wait for an email address do where the user may
+ * start it here, so that a button beside it may start it.
+ */
+offers_plan: boolean, 
+/**
+ * What the balance pays for, while it is at least a credit, said under
+ * its amount: `Your cloud computer runs on them.`
+ */
+balance: string | null, 
+/**
+ * While the account's trial waits for a later day: `Today's trials are
+ * all taken. Yours, 2,500 credits, arrives on a later day. There is
+ * nothing more to do.`
+ */
+trial: string | null, 
+/**
+ * What the Routines page says of them: `With a plan, routines on Cloud
+ * run at their set times. Without one, a routine on Cloud runs when
+ * Cloud is next awake.`
+ */
+routines: string, 
+/**
+ * What a routine on the cloud home says of its next run: `Runs when
+ * Cloud is next awake. With a plan it runs at its set time.`
+ */
+routine_wait: string, };
 
 /**
  * The color a bot's ghost is drawn in. A UI draws each, offered or not.
@@ -2952,6 +3013,13 @@ forged: number, };
 export type TcbView = { "kind": "up_to_date" } | { "kind": "advisories", ids: Array<string>, };
 
 /**
+ * Words around a time, which each client writes as a time of day in the
+ * device's time zone: `before`, then the time `at` if there is one, in
+ * unix milliseconds, then `after`.
+ */
+export type TimedWords = { before: string, at: number | null, after: string, };
+
+/**
  * Where a tool call is.
  */
 export type ToolStatus = "writing" | "waiting" | "denied" | "running" | "done" | "failed";
@@ -3118,7 +3186,7 @@ pays: boolean, };
 /**
  * Why an account can spend nothing.
  */
-export type WhyOut = "no_plan" | "lapsed" | "ended" | "broken" | "retrying" | "used_up" | "below_zero" | "unknown";
+export type WhyOut = "no_plan" | "lapsed" | "ended" | "broken" | "retrying" | "used_up" | "below_zero" | "day_spent" | "door" | "sign_in" | "unknown";
 
 /**
  * Where an IANA time zone is.

@@ -131,6 +131,8 @@ String? outWords(CreditsView credits) {
     WhyOut.retrying => "Plan paused",
     WhyOut.usedUp => "Out of credits",
     WhyOut.belowZero => "Credit below zero",
+    // The free tier's, which the app doesn't show apart yet.
+    WhyOut.daySpent || WhyOut.door || WhyOut.signIn => null,
     WhyOut.unknown || null => null,
   };
 }

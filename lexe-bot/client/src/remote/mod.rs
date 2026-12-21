@@ -1122,6 +1122,7 @@ impl Ctx {
         state.pays = self.config.pays;
         state.bots = self.config.bots;
         state.shows_connectors = self.config.shows_connectors;
+        state.without_computer = self.config.without_computer;
         state.verification = Verification::new(&self.config);
         Ok(Box::new(Account {
             number: account.number,
@@ -1487,29 +1488,50 @@ impl Ctx {
     /// to have lexe.bot end it, apart, and signs out as if its account were
     /// reset.
     async fn token(&self) -> Result<String, TaskError> {
-        let unknown = || TaskError::Other(ErrorView::account_unknown());
-        let (now, _minting) = loop {
-            let now_ms = self.platform.now_ms();
-            let now = now_ms / 1000;
+        let minting = loop {
             let minted = {
                 let mut shared = self.lock();
+                let now = self.now_secs();
                 if let Some(token) =
                     shared.token.as_ref().filter(|t| fresh(t, now))
                 {
                     return Ok(token.token.clone());
                 }
-                if shared.unknown_key.as_ref().is_some_and(|k| k.waits(now_ms))
-                {
-                    return Err(unknown());
-                }
                 match self.start_mint(&mut shared) {
-                    Ok(minting) => break (now, minting),
+                    Ok(minting) => break minting,
                     Err(minted) => minted,
                 }
             };
             // Whether or not that mint got a token, look again.
             let _ = minted.await;
         };
+        self.mint(minting).await
+    }
+
+    /// Mints lexe.bot's token afresh, though one is cached, once no other
+    /// mint is in flight, as the free tier's pause for want of a sign-in
+    /// asks: a mint ends it. The cached token stays until the mint gets
+    /// another, so a mint that fails leaves the other tasks the one they
+    /// use.
+    async fn mint_again(&self) -> Result<String, TaskError> {
+        let minting = self.hold_mints().await;
+        self.mint(minting).await
+    }
+
+    /// Mints lexe.bot's token and caches it, while `_minting` holds off
+    /// every other mint: see [`Self::token`].
+    async fn mint(&self, _minting: Minting<'_>) -> Result<String, TaskError> {
+        let unknown = || TaskError::Other(ErrorView::account_unknown());
+        let now_ms = self.platform.now_ms();
+        if self
+            .lock()
+            .unknown_key
+            .as_ref()
+            .is_some_and(|k| k.waits(now_ms))
+        {
+            return Err(unknown());
+        }
+        let now = now_ms / 1000;
         let signed = self.with_keys(|keys| auth_request(&keys.account, now))?;
         let posted = self.bot.post::<_, AuthResponse>("/auth", &signed, None);
         let response = match posted.await {

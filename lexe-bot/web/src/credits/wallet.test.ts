@@ -44,6 +44,7 @@ function credits(change: Partial<CreditsView> = {}): CreditsView {
     out_of_credit: false,
     why_out: null,
     why_out_message: null,
+    free: null,
     plan: null,
     methods: { card: null, wallets: [], plan: null, top_up: null },
     connect: null,

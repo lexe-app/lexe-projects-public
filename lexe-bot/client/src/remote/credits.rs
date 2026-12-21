@@ -3,15 +3,15 @@
 
 use lexe_bot_core::{
     api::{
-        Account as BotAccount, CreditsQuery, CreditsResponse, Offer,
-        PayMethods, PlanStatus, WalletStatus,
+        Account as BotAccount, CreditsQuery, CreditsResponse, FreeStatus,
+        Offer, PayMethods, PlanStatus, WalletStatus,
     },
     ids::AccountNumber,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    account::{CreditRead, Credits},
+    account::{CreditRead, Credits, SignInRead},
     remote::{Ctx, TaskError},
 };
 
@@ -22,10 +22,31 @@ impl Ctx {
     pub(super) const CREDIT: &str = "credit";
 
     /// Reads the account from the server, and shows its credit and email,
-    /// which the device keeps too, and what a cloud home can connect.
+    /// which the device keeps too, and what a cloud home can connect. A
+    /// read that finds the free tier's day paused for want of a sign-in
+    /// mints a token for it, as
+    /// [`crate::account::AccountState::sign_in_read`] says, and reads
+    /// again: a mint notes the device's sign-in, which ends the pause.
+    /// Until then the credit shown stays, and a failed mint fails the read.
     pub(super) async fn read_bot_account(
         &self,
     ) -> Result<BotAccount, TaskError> {
+        let (found, read) = self.read_bot_account_once().await?;
+        if read != SignInRead::Mints {
+            return Ok(found);
+        }
+        let minted = self.mint_again().await;
+        self.update_account(|a| a.state.sign_in_mint_ended(minted.is_ok()));
+        minted?;
+        let (found, _) = self.read_bot_account_once().await?;
+        Ok(found)
+    }
+
+    /// Reads the account once, as [`Self::read_bot_account`] does, and what
+    /// it did with the credit it found.
+    async fn read_bot_account_once(
+        &self,
+    ) -> Result<(BotAccount, SignInRead), TaskError> {
         let token = self.token().await?;
         let found = self.bot.get::<BotAccount>("/account", Some(&token));
         let found = found.await?;
@@ -37,11 +58,19 @@ impl Ctx {
                 found.email.is_some() && found.email_refused;
             account.no_recovery_code = found.no_recovery_code;
             account.state.cloud_connectable = Some(found.connect.clone());
-            account.state.read_credit(Credits::from(&found))
+            let credits = Credits::from(&found);
+            let read = account.state.sign_in_read(&credits);
+            let taken = match read {
+                SignInRead::Takes => account.state.read_credit(credits),
+                SignInRead::Mints | SignInRead::Waits => CreditRead::default(),
+            };
+            (taken, read)
         });
-        self.credit_read(read.unwrap_or_default());
+        let (taken, read) =
+            read.unwrap_or((CreditRead::default(), SignInRead::Takes));
+        self.credit_read(taken);
         self.email_read(&found.email);
-        Ok(found)
+        Ok((found, read))
     }
 
     /// The credit the device kept for `account`, if any. One that doesn't
@@ -151,6 +180,9 @@ pub(super) struct KeptCredit {
     pub balance_micro: i64,
     pub spendable_micro: i64,
     pub plan: Option<PlanStatus>,
+    /// None in one kept by a version before the free tier.
+    #[serde(default)]
+    pub free: Option<FreeStatus>,
     pub offer: Offer,
     pub wallet: Option<WalletStatus>,
     /// None in one kept by a version before several methods.
@@ -165,6 +197,7 @@ impl KeptCredit {
             balance_micro: credits.balance_micro,
             spendable_micro: credits.spendable_micro,
             plan: credits.plan,
+            free: credits.free,
             offer: credits.offer,
             wallet: credits.wallet,
             methods: credits.methods,
@@ -178,6 +211,7 @@ impl From<KeptCredit> for Credits {
             balance_micro: kept.balance_micro,
             spendable_micro: kept.spendable_micro,
             plan: kept.plan,
+            free: kept.free,
             offer: kept.offer,
             wallet: kept.wallet,
             methods: kept.methods,

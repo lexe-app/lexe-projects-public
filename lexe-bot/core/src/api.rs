@@ -4004,7 +4004,7 @@ pub enum BotErrorKind {
     NoTrial = 133,
     /// The account has no active plan, and lexe.cloud has room left only
     /// for computers of accounts that have: wake it again in a few minutes,
-    /// or start a plan.
+    /// or start the plan.
     FreeHostsBusy = 134,
 }
 

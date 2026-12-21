@@ -15,9 +15,9 @@ use lexe_bot_core::{
     api::{
         self, Account as BotAccount, AlarmOutcome, Allowance, CardStatus,
         CreditEntry, CreditKind as CreditEntryKind, CreditsResponse,
-        DeletedDesktop, MethodPick, ModelPrice, ModelsResponse, Offer,
-        PayMethods, Payment, Period, PlanCheckoutRequest, PlanDue, PlanStatus,
-        ReportRequest, SaveCardRequest, TopUpRequest, WalletStatus,
+        DeletedDesktop, FreeStatus, MethodPick, ModelPrice, ModelsResponse,
+        Offer, PayMethods, Payment, Period, PlanCheckoutRequest, PlanDue,
+        PlanStatus, ReportRequest, SaveCardRequest, TopUpRequest, WalletStatus,
     },
     attach::{AttachFlow, DeviceAttach, MachineHello},
     enclave::EnclaveCheck,
@@ -75,15 +75,15 @@ use crate::{
         ComebackView, ComputerView, ConnectBy, ConnectState, ConnectView,
         CreditEntryView, CreditHistoryView, CreditKind, CreditsChange,
         CreditsView, DeletionState, DeletionView, DepositView, DiskView,
-        DrawnFrom, DueView, EarlierDepositView, ErrorKind, ErrorView,
+        DrawnFrom, DueView, EarlierDepositView, ErrorKind, ErrorView, FreeView,
         GhostColor, GhostShape, GhostView, HaltView, HomeKind, HomeState,
         HomeUpdate, HomeView, MemoryView, MethodsView, MissedView, ModelView,
         NextComputer, NotKeptReason, OfferView, PayMethod, PayWith,
         PaymentPurpose, PaymentState, PaymentView, PeriodView, PlanFailureView,
         PlanStanding, PlanView, PortalView, RoutineRef, RoutineView, RunView,
         SandboxView, ScheduleView, SearchView, SendMode, SendView,
-        SettingsView, SyncState, SyncView, ToolTitle, TurnOutcome, WaitingView,
-        WalletKind, WalletStanding, WalletView, WhyOut,
+        SettingsView, SyncState, SyncView, TimedWords, ToolTitle, TurnOutcome,
+        WaitingView, WalletKind, WalletStanding, WalletView, WhyOut,
     },
 };
 #[cfg(feature = "tape")]
@@ -98,7 +98,8 @@ use crate::{
 pub enum RefusedWake {
     /// No read since the refusal.
     Unread,
-    /// What that read found the account may spend, in USD micro-dollars.
+    /// What that read found a wake may spend ([`Credits::wake_micro`]), in
+    /// USD micro-dollars.
     At(i64),
 }
 
@@ -206,6 +207,10 @@ pub(crate) struct AccountState {
     /// [`Config::shows_connectors`](crate::config::Config::shows_connectors):
     /// elsewhere an offer of one shows as any other gated call.
     pub shows_connectors: bool,
+    /// Whether this client may start a cloud home without its computer, as
+    /// [`Config::without_computer`](crate::config::Config::without_computer),
+    /// which a wake on the free tier's day's credits needs.
+    pub without_computer: bool,
     pub model: Model,
     /// This device's records the log doesn't have yet, in order of `n`.
     pub outbox: Vec<Outgoing>,
@@ -316,6 +321,9 @@ pub(crate) struct AccountState {
     /// this session's first read. It shows, but decides no wake and no
     /// payment.
     pub kept_credits: Option<Credits>,
+    /// Where the mint for the free tier's pause for want of a sign-in
+    /// stands, which a mint ends: see [`Self::sign_in_read`].
+    sign_in_mint: SignInMint,
     /// The payment this device started, until dismissed.
     pub paying: Option<Paying>,
     /// How many payments this device started, which names the last.
@@ -832,6 +840,7 @@ impl AccountState {
             pays: Pays::Here,
             bots: false,
             shows_connectors: false,
+            without_computer: false,
             model,
             outbox: Vec::new(),
             recent: VecDeque::new(),
@@ -873,6 +882,7 @@ impl AccountState {
             searches: 0,
             credits: None,
             kept_credits: None,
+            sign_in_mint: SignInMint::Idle,
             paying: None,
             payments: 0,
             portal: None,
@@ -2149,18 +2159,25 @@ impl AccountState {
     }
 
     /// The home a new chat goes to: the selected one, or the cloud home, or
-    /// any.
+    /// any. While the credit shown pays for no wake of the cloud home but
+    /// pays for another home, as the free tier's day's credits do on a
+    /// client that can't start the cloud home without its computer, another
+    /// comes before the cloud home.
     pub fn new_chat_home(&self) -> Option<HomeId> {
         let mut homes = self.homes();
         homes.retain(|home| !home.retired);
+        let past_cloud = self.shown_credits().is_some_and(|credits| {
+            !credits.wakes(self.without_computer) && credits.other_micro() > 0
+        });
+        // The first cloud home, or past it the first other.
+        let first = |home: &&&Home| {
+            (*home.home_kind == LogHomeKind::Cloud) != past_cloud
+        };
         self.selected
             .filter(|id| homes.iter().any(|home| home.home == *id))
             .or_else(|| {
-                homes
-                    .iter()
-                    .find(|home| *home.home_kind == LogHomeKind::Cloud)
-                    .or(homes.first())
-                    .map(|home| home.home)
+                let home = homes.iter().find(first).or(homes.first());
+                home.map(|home| home.home)
             })
     }
 
@@ -3035,13 +3052,13 @@ impl AccountState {
     }
 
     /// Whether cloud home `home` shows that no wake can help until the user
-    /// acts: it is asleep while the account is out of credit, a wake was
-    /// refused for want of it, or it has no computer.
+    /// acts: it is asleep while the credit shown pays for no wake, a wake
+    /// was refused for want of credit, or it has no computer.
     pub fn cannot_wake(&self, home: &HomeId) -> bool {
         match self.home_state(home, HomeKind::Cloud) {
             HomeState::Asleep => self
                 .shown_credits()
-                .is_some_and(|credits| !credits.spends()),
+                .is_some_and(|credits| !credits.wakes(self.without_computer)),
             HomeState::Failed { error } => error.kind == ErrorKind::NoCredit,
             HomeState::NoComputer { .. } => true,
             _ => false,
@@ -3095,33 +3112,82 @@ impl AccountState {
 
     /// Whether focus, a request of the user's, or a routine may wake a cloud
     /// home: unless the credit shown, kept or read, says the account may
-    /// spend nothing, and not while a wake refused for want of credit
-    /// stands. Before any credit is shown, it may. A wake the server
-    /// refuses for want of credit shows as the credit does.
+    /// spend nothing on a wake ([`Credits::wakes`]), and not while a wake
+    /// refused for want of credit stands. Before any credit is shown, it
+    /// may. A wake the server refuses for want of credit shows as the
+    /// credit does.
     pub fn wakes_on_ready(&self) -> bool {
-        let spends = self.shown_credits().is_none_or(Credits::spends);
+        let wakes = |credits: &Credits| credits.wakes(self.without_computer);
+        let spends = self.shown_credits().is_none_or(wakes);
         spends && self.refused_wake.is_none()
+    }
+
+    /// What a read of the account that found `credits` does with them, as
+    /// they show the free tier's pause for want of a sign-in, which a mint
+    /// ends: before a mint for the pause got a token, it takes nothing of
+    /// them, and mints one unless a mint is under way. The mint is to end
+    /// with [`Self::sign_in_mint_ended`].
+    pub fn sign_in_read(&mut self, credits: &Credits) -> SignInRead {
+        if self.sign_in_takes(credits) {
+            return SignInRead::Takes;
+        }
+        match self.sign_in_mint {
+            SignInMint::Idle => {
+                self.sign_in_mint = SignInMint::Minting;
+                SignInRead::Mints
+            }
+            SignInMint::Minting | SignInMint::Minted => SignInRead::Waits,
+        }
+    }
+
+    /// The mint that [`Self::sign_in_read`] asked for got a token, if
+    /// `minted`, else failed, so that the next read that finds the pause
+    /// mints again. A read meanwhile that found the pause ended stands.
+    pub fn sign_in_mint_ended(&mut self, minted: bool) {
+        if self.sign_in_mint == SignInMint::Minting {
+            self.sign_in_mint = match minted {
+                true => SignInMint::Minted,
+                false => SignInMint::Idle,
+            };
+        }
+    }
+
+    /// Whether a read that found `credits` takes them: unless they show the
+    /// free tier's pause for want of a sign-in before a mint for it got a
+    /// token. One that finds no pause has the next pause minted for.
+    fn sign_in_takes(&mut self, credits: &Credits) -> bool {
+        if !credits.waits_for_sign_in() {
+            self.sign_in_mint = SignInMint::Idle;
+            return true;
+        }
+        self.sign_in_mint == SignInMint::Minted
     }
 
     /// Takes the credit as a read found it, to keep if it changed the one
     /// shown. A wake refused for want of credit stands until a read finds
-    /// the account may spend more than the first read after the refusal
-    /// did. Then each home the refusal failed shows asleep again.
+    /// that a wake may spend more than the first read after the refusal
+    /// found ([`Credits::wake_micro`]). Then each home the refusal failed
+    /// shows asleep again.
     ///
-    /// Once the account may spend and no refusal stands, the home focus
+    /// Once a wake may spend and no refusal stands, the home focus
     /// wakes is woken, as are the cloud homes a request of the user's waits
     /// on, as a send while the account could spend nothing does: each if a
     /// refusal that failed it just ended, or all if the read before, or the
     /// kept one, found the account could spend nothing, as before its plan
     /// was paid. If this session's read before found so, not the kept one,
-    /// as when the plan is paid while the app is open, so is
-    /// [`Self::paid_home`], whatever focus is on.
+    /// and this one finds credit beyond the free tier's day's, as when the
+    /// plan is paid while the app is open, so is [`Self::paid_home`],
+    /// whatever focus is on. The day's credits coming back, as at the day's
+    /// reset, wake only the homes that focus and the user's requests wake.
     pub fn read_credit(&mut self, credits: Credits) -> CreditRead {
-        let spendable = credits.spendable_micro;
-        let spends = credits.spends();
-        let read_out = self.credits.as_ref().is_some_and(|c| !c.spends());
+        let without_computer = self.without_computer;
+        let spendable = credits.wake_micro(without_computer);
+        let spends = credits.wakes(without_computer);
+        let out = |credits: &Credits| !credits.wakes(without_computer);
+        let paid = self.credits.as_ref().is_some_and(out)
+            && credits.spendable_micro > 0;
         let shown = self.shown_credits();
-        let was_out = shown.is_some_and(|c| !c.spends());
+        let was_out = shown.is_some_and(out);
         let keep = (shown != Some(&credits)).then(|| credits.clone());
         self.kept_credits = None;
         self.credits = Some(credits);
@@ -3159,7 +3225,7 @@ impl AccountState {
                 .into_iter()
                 .chain(self.awaited_homes())
                 .filter(ended)
-                .chain(read_out.then(|| self.paid_home()).flatten())
+                .chain(paid.then(|| self.paid_home()).flatten())
                 .collect(),
             false => BTreeSet::new(),
         };
@@ -3347,9 +3413,9 @@ impl AccountState {
         let credits = self.shown_credits();
         let why = credits.and_then(Credits::why_out);
         let balance_micro = credits.map_or(0, |credits| credits.balance_micro);
-        let pays = credits
-            .map_or(self.pays, |credits| self.pays.given(&credits.offer));
-        ErrorView::no_credit(why, balance_micro, pays)
+        let free = credits.and_then(|credits| credits.free.as_ref());
+        let pays = credits.map_or(self.pays, |credits| credits.pays(self.pays));
+        ErrorView::no_credit(why, balance_micro, free, pays)
     }
 
     /// The account's credit and plan, once read or as kept, with the
@@ -3811,7 +3877,9 @@ impl AccountState {
     /// Takes what read `read` of the credit history got, unless another read
     /// overtook it. Only the first page's balance counts: a later page's is
     /// older than the first's, or the account's since, which is taken as
-    /// [`Self::read_credit`] takes it.
+    /// [`Self::read_credit`] takes it, unless it shows the free tier's pause
+    /// for want of a sign-in before a mint for it got a token
+    /// ([`Self::sign_in_read`]), which only a read of the account asks for.
     pub fn credits_read(
         &mut self,
         read: u64,
@@ -3840,6 +3908,7 @@ impl AccountState {
         history.entries.extend(entries);
         history.next = page.next;
         credits
+            .filter(|credits| self.sign_in_takes(credits))
             .map(|credits| self.read_credit(credits))
             .unwrap_or_default()
     }
@@ -4424,14 +4493,40 @@ pub(crate) struct Asking {
     pub name: String,
 }
 
+/// Where the mint for the free tier's pause for want of a sign-in stands.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+enum SignInMint {
+    /// None is under way, nor got a token since a read last found no pause.
+    Idle,
+    Minting,
+    /// One got a token, and no read since found no pause.
+    Minted,
+}
+
+/// What a read of the account does with the credit it found
+/// ([`AccountState::sign_in_read`]).
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub(crate) enum SignInRead {
+    Takes,
+    /// Takes nothing of it, and mints a token, which ends the free tier's
+    /// pause for want of a sign-in, then reads again.
+    Mints,
+    /// Takes nothing of it, while a mint for the pause is under way.
+    Waits,
+}
+
 /// The account's credit and plan, as the server last said them.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct Credits {
     pub balance_micro: i64,
-    /// What the account may spend: nothing without an active plan, else
-    /// what is left of the week's allowance, and the balance.
+    /// What the account may spend on its cloud computer: while its plan is
+    /// active, what is left of the week's allowance, and the balance; else
+    /// the balance on the free tier, or nothing.
     pub spendable_micro: i64,
     pub plan: Option<PlanStatus>,
+    /// The free tier's day's credits, while the server says them, on a day
+    /// of some.
+    pub free: Option<FreeStatus>,
     pub offer: Offer,
     /// The wallet that a request naming none means.
     pub wallet: Option<WalletStatus>,
@@ -4445,6 +4540,7 @@ impl From<&BotAccount> for Credits {
             balance_micro: account.balance_micro,
             spendable_micro: account.spendable_micro,
             plan: account.plan.clone(),
+            free: helpers::free_day(account.free.as_ref()),
             offer: account.offer.clone(),
             wallet: account.wallet.clone(),
             methods: account.methods.clone(),
@@ -4458,6 +4554,7 @@ impl From<&CreditsResponse> for Credits {
             balance_micro: page.balance_micro,
             spendable_micro: page.spendable_micro,
             plan: page.plan.clone(),
+            free: helpers::free_day(page.free.as_ref()),
             offer: page.offer.clone(),
             wallet: page.wallet.clone(),
             methods: page.methods.clone(),
@@ -4466,15 +4563,61 @@ impl From<&CreditsResponse> for Credits {
 }
 
 impl Credits {
-    /// Whether the account may spend, which a cloud home's start needs.
-    fn spends(&self) -> bool {
-        self.spendable_micro > 0
+    /// What the account may spend off its cloud computer, as the server's
+    /// other pool, in USD micro-dollars: what it may spend on the computer,
+    /// and on the free tier what is left of the day's credits.
+    fn other_micro(&self) -> i64 {
+        let day_left = self.day_left_micro().unwrap_or(0);
+        self.spendable_micro.saturating_add(day_left)
     }
 
-    /// Why the account can spend nothing, if it can't.
+    /// What a wake of a cloud home may spend, by the server's pick: the
+    /// computer's pool, or for a client that can start the home
+    /// `without_computer`, the other pool, which is at least as much.
+    pub(crate) fn wake_micro(&self, without_computer: bool) -> i64 {
+        match without_computer {
+            true => self.other_micro(),
+            false => self.spendable_micro,
+        }
+    }
+
+    /// Whether a wake of a cloud home may start it
+    /// ([`Self::wake_micro`]).
+    fn wakes(&self, without_computer: bool) -> bool {
+        self.wake_micro(without_computer) > 0
+    }
+
+    /// Whether the free tier's day's credits wait for a device of the
+    /// account's person to sign in.
+    pub fn waits_for_sign_in(&self) -> bool {
+        let free = self.free.as_ref();
+        free.is_some_and(|free| free.paused == Some(api::FreePause::SignIn))
+    }
+
+    /// What is left of the free tier's day's credits, while the account
+    /// gets them.
+    fn day_left_micro(&self) -> Option<i64> {
+        let free = self.free.as_ref().filter(|free| free.paused.is_none())?;
+        Some(free.daily_micro.saturating_sub(free.used_micro).max(0))
+    }
+
+    /// Why the account can spend nothing, if it can't: on the free tier,
+    /// why the day's credits don't pay either.
     pub fn why_out(&self) -> Option<WhyOut> {
-        if self.spends() {
+        if self.other_micro() > 0 {
             return None;
+        }
+        if let Some(free) = &self.free {
+            let daily =
+                credit::day_spendable(free.daily_micro, self.balance_micro);
+            let why = match free.paused {
+                // No day's credits could be spent, paused or not, as they
+                // pay no debt.
+                _ if daily <= 0 => WhyOut::BelowZero,
+                None => WhyOut::DaySpent,
+                Some(pause) => helpers::why_paused(pause),
+            };
+            return Some(why);
         }
         let why = match self.plan.as_ref().map(|plan| plan.state) {
             None => WhyOut::NoPlan,
@@ -4576,12 +4719,13 @@ impl Credits {
     }
 
     /// The credit's view, whose refusal words ask for a payment only where
-    /// the user `pays` for it.
+    /// the user `pays` for it ([`Self::pays`]).
     fn view(&self, pays: Pays) -> CreditsView {
         let why_out = self.why_out();
-        let pays = pays.given(&self.offer);
+        let pays = self.pays(pays);
+        let free = self.free.as_ref();
         let why_out_message =
-            why_out.map(|why| why.message(self.balance_micro, pays));
+            why_out.map(|why| why.message(self.balance_micro, free, pays));
         CreditsView {
             balance_micro: self.balance_micro,
             balance: credit::words(self.balance_micro),
@@ -4590,6 +4734,7 @@ impl Credits {
             out_of_credit: why_out.is_some(),
             why_out,
             why_out_message,
+            free: self.free_view(why_out, pays),
             plan: self
                 .plan
                 .as_ref()
@@ -4609,6 +4754,115 @@ impl Credits {
             connect: None,
             changing: None,
         }
+    }
+
+    /// Where the user pays, given the offer ([`Pays::given`]); on the free
+    /// tier, nowhere while the offer takes no way to pay for the plan here,
+    /// so that its words offer no plan that can't be started.
+    fn pays(&self, pays: Pays) -> Pays {
+        let pays = pays.given(&self.offer);
+        let sells_none = self.offer.plan_methods.is_empty();
+        match self.free.is_some() && pays == Pays::Here && sells_none {
+            true => Pays::Elsewhere,
+            false => pays,
+        }
+    }
+
+    /// The free tier's day in words, while the server says it, to an
+    /// account that can spend nothing for `why_out`, if it can't, where the
+    /// user `pays` ([`Self::pays`]): see [`FreeView`].
+    fn free_view(
+        &self,
+        why_out: Option<WhyOut>,
+        pays: Pays,
+    ) -> Option<FreeView> {
+        let free = self.free.as_ref()?;
+        // What the day's credits let the account spend, today and each day.
+        let spendable =
+            |micro| credit::day_spendable(micro, self.balance_micro);
+        let day_left = self.day_left_micro().map(spendable);
+        let daily = credit::count(spendable(free.daily_micro));
+        let at = Some(free.resets_at.saturating_mul(1000));
+        let balance = (self.balance_micro >= credit::CREDIT_MICRO)
+            .then(|| "Your cloud computer runs on them.".to_owned());
+
+        let line = match (&balance, day_left) {
+            (Some(_), _) => credit::words(self.spendable_micro),
+            (None, Some(left)) =>
+                format!("{} left today", credit::free_words(left)),
+            (None, None) => "Free".to_owned(),
+        };
+        // The lead, and whether it offers the plan.
+        let (lead, offers_plan) = match (free.paused, why_out) {
+            (Some(api::FreePause::Unknown), _) => (None, false),
+            (None, Some(WhyOut::DaySpent)) => {
+                let asks = WhyOut::DaySpent.asks(pays);
+                let after = match asks {
+                    true => ", or start the plan to go on.",
+                    false => ".",
+                };
+                let lead = TimedWords {
+                    before: format!(
+                        "You have used your free credits for now. {daily} \
+                         more arrive at "
+                    ),
+                    at,
+                    after: after.to_owned(),
+                };
+                (Some(lead), asks)
+            }
+            // Why the day's credits don't pay: a balance below zero by them
+            // all, paused or not, or else the pause.
+            (_, Some(WhyOut::BelowZero)) | (Some(_), _) => {
+                let below = why_out == Some(WhyOut::BelowZero);
+                let pause = free.paused.filter(|_| !below);
+                let why = pause.map_or(WhyOut::BelowZero, helpers::why_paused);
+                let words = why.message(self.balance_micro, Some(free), pays);
+                let lead = TimedWords {
+                    before: words,
+                    at: None,
+                    after: String::new(),
+                };
+                // The debt and the wait for an email address ask for the
+                // plan as the limit does.
+                let offers = matches!(why, WhyOut::BelowZero | WhyOut::Door);
+                (Some(lead), offers && why.asks(pays))
+            }
+            (None, _) => {
+                let left = credit::count(day_left.unwrap_or(0));
+                let lead = TimedWords {
+                    before: format!(
+                        "{left} of {daily} free credits left today. They go \
+                         back to {daily} at "
+                    ),
+                    at,
+                    after: ".".to_owned(),
+                };
+                (Some(lead), false)
+            }
+        };
+        let waits = free.trial.state == Some(api::TrialState::Waiting);
+        let trial = waits.then(|| {
+            let trial = credit::words(free.trial.micro);
+            format!(
+                "Today's trials are all taken. Yours, {trial}, arrives on a \
+                 later day. There is nothing more to do."
+            )
+        });
+        Some(FreeView {
+            line,
+            lead,
+            offers_plan,
+            balance,
+            trial,
+            routines: "With a plan, routines on Cloud run at their set times. \
+                       Without one, a routine on Cloud runs when Cloud is \
+                       next awake."
+                .to_owned(),
+            routine_wait: "Runs when Cloud is next awake. With a plan it runs \
+                           at its set time."
+                .to_owned(),
+        })
     }
 
     /// The card and wallets, and the picks: see [`MethodsView`].
@@ -4679,6 +4933,22 @@ mod helpers {
     use std::str::FromStr;
 
     use super::*;
+
+    /// The free tier's day `free` as a read takes it: a day of no credits is
+    /// no free tier, with nothing to count or wait for.
+    pub(super) fn free_day(free: Option<&FreeStatus>) -> Option<FreeStatus> {
+        free.filter(|free| free.daily_micro > 0).cloned()
+    }
+
+    /// Why an account whose free tier's day is paused for `pause`, and whose
+    /// balance is spent, can spend nothing.
+    pub(super) fn why_paused(pause: api::FreePause) -> WhyOut {
+        match pause {
+            api::FreePause::Door => WhyOut::Door,
+            api::FreePause::SignIn => WhyOut::SignIn,
+            api::FreePause::Unknown => WhyOut::Unknown,
+        }
+    }
 
     /// What the user sees of this device's `request` that failed for `why`.
     pub(super) fn request_failed(request: &Request, why: &str) -> ErrorView {
@@ -5253,6 +5523,59 @@ mod test {
         let woken = state.read_credit(credits(5_000_000)).wake;
         assert_eq!(woken, BTreeSet::from([cloud, machine]));
         assert!(state.read_credit(credits(30_000_000)).wake.is_empty());
+    }
+
+    /// On a client that wakes the cloud home without its computer, the free
+    /// tier's day's credits coming back, at the day's reset or once their
+    /// pause ends, wake the cloud home only where a request of the user's
+    /// waits on it. The plan, paid once the day's credits were spent, wakes
+    /// it.
+    #[test]
+    fn the_days_credits_coming_back_wake_no_cloud_home() {
+        const CREDIT: i64 = credit::CREDIT_MICRO;
+        let reset = || free(0, None, 0);
+        let spent = free(100 * CREDIT, None, 0);
+        let outs = [
+            spent.clone(),
+            free(0, Some(api::FreePause::Door), 0),
+            free(0, Some(api::FreePause::SignIn), 0),
+        ];
+        for out in outs {
+            let (mut state, _, machine) = with_homes();
+            state.without_computer = true;
+            state.read_credit(out);
+            let woken = state.read_credit(reset()).wake;
+            assert_eq!(woken, BTreeSet::from([machine]));
+        }
+
+        // A message waits on the cloud home.
+        let (mut state, cloud, machine) = with_homes();
+        state.without_computer = true;
+        let request = Request::Send {
+            text: "Hi".to_owned(),
+            attachments: Vec::new(),
+            tz: None,
+            after_stop: None,
+        };
+        let send = Body::Request {
+            home: cloud,
+            chat: Some(chat()),
+            request,
+            run: None,
+            trial: None,
+        };
+        let keys = Keys::from_seed_bytes([1; 32]);
+        state.write(0, send, &keys).unwrap();
+        state.read_credit(spent.clone());
+        let woken = state.read_credit(reset()).wake;
+        assert_eq!(woken, BTreeSet::from([cloud, machine]));
+
+        let (mut state, cloud, machine) = with_homes();
+        state.without_computer = true;
+        state.read_credit(spent);
+        let active = Some(api::PlanState::Active);
+        let woken = state.read_credit(planned(active, 0, 0)).wake;
+        assert_eq!(woken, BTreeSet::from([cloud, machine]));
     }
 
     /// The first read of a session wakes no cloud home that focus doesn't,
@@ -6324,6 +6647,273 @@ mod test {
         }
     }
 
+    /// On the free tier, the day's credits pay for any start but the cloud
+    /// computer's, which runs on the balance alone, so a wake of the cloud
+    /// home spends them only on a client that can start it without its
+    /// computer. They pay no debt. Why the account is out says what is
+    /// spent or paused: a balance below zero by all of the day's credits
+    /// leaves none of any day's to spend, paused or not.
+    #[test]
+    fn the_free_tier_pays_by_pool() {
+        use api::FreePause::{Door, SignIn, Unknown};
+        const CREDIT: i64 = credit::CREDIT_MICRO;
+        let cases = [
+            // (day used, paused, balance, other, wake, wake without the
+            // computer, why out), in credits.
+            (38, None, 0, 62, 0, 62, None),
+            (100, None, 0, 0, 0, 0, Some(WhyOut::DaySpent)),
+            (130, None, 0, 0, 0, 0, Some(WhyOut::DaySpent)),
+            (100, None, 2_400, 2_400, 2_400, 2_400, None),
+            (38, None, 2_400, 2_462, 2_400, 2_462, None),
+            (38, None, -20, 42, -20, 42, None),
+            (90, None, -20, -10, -20, -10, Some(WhyOut::DaySpent)),
+            (100, None, -20, -20, -20, -20, Some(WhyOut::DaySpent)),
+            (38, None, -100, -38, -100, -38, Some(WhyOut::BelowZero)),
+            (100, None, -100, -100, -100, -100, Some(WhyOut::BelowZero)),
+            (0, Some(Door), 0, 0, 0, 0, Some(WhyOut::Door)),
+            (0, Some(Door), -20, -20, -20, -20, Some(WhyOut::Door)),
+            (
+                0,
+                Some(Door),
+                -100,
+                -100,
+                -100,
+                -100,
+                Some(WhyOut::BelowZero),
+            ),
+            (0, Some(SignIn), 0, 0, 0, 0, Some(WhyOut::SignIn)),
+            (0, Some(SignIn), 50, 50, 50, 50, None),
+            (0, Some(Unknown), 0, 0, 0, 0, Some(WhyOut::Unknown)),
+        ];
+        for (used, paused, balance, other, wake, without, why) in cases {
+            let credits = free(used * CREDIT, paused, balance * CREDIT);
+            let case = format!("{used} {paused:?} {balance}");
+            assert_eq!(credits.other_micro(), other * CREDIT, "{case}");
+            assert_eq!(credits.wake_micro(false), wake * CREDIT, "{case}");
+            assert_eq!(credits.wake_micro(true), without * CREDIT, "{case}");
+            assert_eq!(credits.why_out(), why, "{case}");
+        }
+    }
+
+    /// The free tier's day in words: the line in the place of the credit's,
+    /// what the Credits page leads with, the balance's line and a waiting
+    /// trial's.
+    #[test]
+    fn says_the_free_tiers_day() {
+        use api::FreePause::{Door, SignIn, Unknown};
+        const CREDIT: i64 = credit::CREDIT_MICRO;
+        let timed = |before: &str, after: &str| {
+            Some(TimedWords {
+                before: before.to_owned(),
+                at: Some(1_794_614_400_000),
+                after: after.to_owned(),
+            })
+        };
+        let plain = |words: &str| {
+            Some(TimedWords {
+                before: words.to_owned(),
+                at: None,
+                after: String::new(),
+            })
+        };
+
+        // The day's credits left, rounded up, so that 0 means none.
+        let view = free(38 * CREDIT, None, 0).view(Pays::Here);
+        assert!(!view.out_of_credit);
+        let day = view.free.unwrap();
+        assert_eq!(day.line, "62 free credits left today");
+        let lead = "62 of 100 free credits left today. They go back to 100 at ";
+        assert_eq!(day.lead, timed(lead, "."));
+        assert!(!day.offers_plan);
+        assert_eq!((day.balance, day.trial), (None, None));
+        for used in [99 * CREDIT, 99 * CREDIT + 600] {
+            let view = free(used, None, 0).view(Pays::Here);
+            assert!(!view.out_of_credit, "{used}");
+            let day = view.free.unwrap();
+            assert_eq!(day.line, "1 free credit left today", "{used}");
+            let lead = "1 of 100 free credits left today. They go back to 100 \
+                        at ";
+            assert_eq!(day.lead, timed(lead, "."), "{used}");
+        }
+
+        // Spent: the limit, offering the plan where the client takes
+        // payment, and the offer a way to pay for it.
+        let limit = "You have used your free credits for now. 100 more arrive \
+                     at ";
+        let asks = ", or start the plan to go on.";
+        let mut sells_none = free(100 * CREDIT, None, 0);
+        sells_none.offer.plan_methods.clear();
+        let cases = [
+            (free(100 * CREDIT, None, 0), Pays::Here, asks, true),
+            (free(100 * CREDIT, None, 0), Pays::Elsewhere, ".", false),
+            (sells_none, Pays::Here, ".", false),
+        ];
+        for (credits, pays, after, offers) in cases {
+            let view = credits.view(pays);
+            assert_eq!(view.why_out, Some(WhyOut::DaySpent));
+            let message = "You have used your free credits for now.";
+            assert_eq!(view.why_out_message.as_deref(), Some(message));
+            let day = view.free.unwrap();
+            assert_eq!(day.line, "0 free credits left today", "{pays:?}");
+            assert_eq!(day.lead, timed(limit, after), "{pays:?}");
+            assert_eq!(day.offers_plan, offers, "{pays:?} {after}");
+        }
+
+        // A balance below zero takes from what the day's credits may
+        // spend, today and each day, though they pay none of it.
+        let view = free(38 * CREDIT, None, -20 * CREDIT).view(Pays::Here);
+        let day = view.free.unwrap();
+        assert_eq!(day.line, "42 free credits left today");
+        let lead = "42 of 80 free credits left today. They go back to 80 at ";
+        assert_eq!(day.lead, timed(lead, "."));
+        for used in [90 * CREDIT, 100 * CREDIT] {
+            let view = free(used, None, -20 * CREDIT).view(Pays::Here);
+            assert_eq!(view.why_out, Some(WhyOut::DaySpent), "{used}");
+            let day = view.free.unwrap();
+            assert_eq!(day.line, "0 free credits left today", "{used}");
+            let limit = "You have used your free credits for now. 80 more \
+                         arrive at ";
+            assert_eq!(day.lead, timed(limit, asks), "{used}");
+            assert!(day.offers_plan, "{used}");
+        }
+
+        // Below zero by all of them: no day's credits come, and only the
+        // plan helps, as extra credits need it.
+        let below = "Your balance is 100 credits below zero. Start the plan to \
+                     go on.";
+        let alone = "Your balance is 100 credits below zero.";
+        let cases = [
+            (0, Pays::Here, below, true),
+            (100 * CREDIT, Pays::Here, below, true),
+            (0, Pays::Elsewhere, alone, false),
+        ];
+        for (used, pays, words, offers) in cases {
+            let view = free(used, None, -100 * CREDIT).view(pays);
+            assert_eq!(view.why_out, Some(WhyOut::BelowZero), "{used}");
+            assert_eq!(view.why_out_message.as_deref(), Some(words), "{used}");
+            let day = view.free.unwrap();
+            assert_eq!(day.line, "0 free credits left today", "{used}");
+            assert_eq!(day.lead, plain(words), "{used} {pays:?}");
+            assert_eq!(day.offers_plan, offers, "{used} {pays:?}");
+        }
+
+        // Under a credit, the balance is none to run the computer on.
+        let view = free(100 * CREDIT, None, 600).view(Pays::Here);
+        let day = view.free.unwrap();
+        assert_eq!(
+            (day.line.as_str(), day.balance),
+            ("0 free credits left today", None)
+        );
+
+        // A trial's balance, the day spent: the computer runs on it.
+        let view = free(100 * CREDIT, None, 2_400 * CREDIT).view(Pays::Here);
+        assert!(!view.out_of_credit);
+        let day = view.free.unwrap();
+        assert_eq!(day.line, "2,400 credits");
+        let lead = "0 of 100 free credits left today. They go back to 100 at ";
+        assert_eq!(day.lead, timed(lead, "."));
+        let balance = "Your cloud computer runs on them.";
+        assert_eq!(day.balance.as_deref(), Some(balance));
+
+        // A trial that waits for a later day.
+        let mut waiting = free(38 * CREDIT, None, 0);
+        waiting.free.as_mut().unwrap().trial = api::TrialStatus {
+            state: Some(api::TrialState::Waiting),
+            doors: Vec::new(),
+            micro: 2_500 * CREDIT,
+        };
+        let trial = "Today's trials are all taken. Yours, 2,500 credits, \
+                     arrives on a later day. There is nothing more to do.";
+        let day = waiting.view(Pays::Here).free.unwrap();
+        assert_eq!(day.trial.as_deref(), Some(trial));
+
+        // Paused: why, as a refusal says it, the wait for an email address
+        // offering the plan as the limit does.
+        let door = "Add an email address in Settings to get 100 free credits \
+                    each day, or start the plan to go on.";
+        let sign_in = "Your free credits were paused while you were away.";
+        let cases = [
+            (Door, WhyOut::Door, door, true),
+            (SignIn, WhyOut::SignIn, sign_in, false),
+        ];
+        for (pause, why, words, offers) in cases {
+            let view = free(0, Some(pause), 0).view(Pays::Here);
+            assert_eq!(view.why_out, Some(why));
+            assert_eq!(view.why_out_message.as_deref(), Some(words));
+            let day = view.free.unwrap();
+            assert_eq!(day.line, "Free");
+            assert_eq!(day.lead, plain(words));
+            assert_eq!(day.offers_plan, offers, "{pause:?}");
+        }
+        let door = "Add an email address in Settings to get 100 free credits \
+                    each day.";
+        let mut sells_none = free(0, Some(Door), 0);
+        sells_none.offer.plan_methods.clear();
+        let cases = [
+            free(0, Some(Door), 0).view(Pays::Elsewhere),
+            sells_none.view(Pays::Here),
+        ];
+        for view in cases {
+            assert_eq!(view.why_out_message.as_deref(), Some(door));
+            let day = view.free.unwrap();
+            assert_eq!((day.lead, day.offers_plan), (plain(door), false));
+        }
+        // Below zero, the wait for an email address counts what the day's
+        // credits would leave to spend. Below zero by all of them, the words
+        // are the debt's.
+        let door = "Add an email address in Settings to get 80 free credits \
+                    each day, or start the plan to go on.";
+        let cases =
+            [(-20, WhyOut::Door, door), (-100, WhyOut::BelowZero, below)];
+        for (balance, why, words) in cases {
+            let view = free(0, Some(Door), balance * CREDIT).view(Pays::Here);
+            assert_eq!(view.why_out, Some(why), "{balance}");
+            let message = view.why_out_message.as_deref();
+            assert_eq!(message, Some(words), "{balance}");
+            let day = view.free.unwrap();
+            assert_eq!((day.lead, day.offers_plan), (plain(words), true));
+        }
+        let view = free(0, Some(Unknown), 0).view(Pays::Here);
+        assert_eq!(view.free.unwrap().lead, None);
+    }
+
+    /// With the free tier's day's credits left and no balance, the cloud
+    /// home wakes only on a client that can start it without its computer.
+    /// Elsewhere it can't wake, and a new chat goes to the machine home.
+    /// Once they are spent, a refused wake stands until they come back. An
+    /// account on a plan, out of credit, still has new chats go to the
+    /// cloud home.
+    #[test]
+    fn the_days_credits_wake_a_home_without_its_computer() {
+        const CREDIT: i64 = credit::CREDIT_MICRO;
+        let (mut state, cloud, machine) = with_homes();
+        state.selected = None;
+        state.read_credit(free(38 * CREDIT, None, 0));
+        assert!(state.cannot_wake(&cloud));
+        assert!(!state.wakes_on_ready());
+        assert_eq!(state.new_chat_home(), Some(machine));
+
+        state.without_computer = true;
+        assert!(!state.cannot_wake(&cloud));
+        assert!(state.wakes_on_ready());
+        assert_eq!(state.new_chat_home(), Some(cloud));
+
+        state.refused_wake = Some(RefusedWake::Unread);
+        state.read_credit(free(100 * CREDIT, None, 0));
+        assert!(state.cannot_wake(&cloud));
+        assert_eq!(state.new_chat_home(), Some(cloud));
+        assert_eq!(state.refused_wake, Some(RefusedWake::At(0)));
+        state.read_credit(free(0, None, 0));
+        assert_eq!(state.refused_wake, None);
+
+        let (mut state, cloud, _) = with_homes();
+        state.selected = None;
+        let active = Some(api::PlanState::Active);
+        state.read_credit(planned(active, 5_000 * CREDIT, 0));
+        assert!(state.cannot_wake(&cloud));
+        assert_eq!(state.new_chat_home(), Some(cloud));
+    }
+
     /// A credit says what part of it paid what was owed, from a whole
     /// credit, its amount the whole; a day's charge says nothing of it.
     #[test]
@@ -6781,12 +7371,36 @@ mod test {
         }
     }
 
+    /// The credit of an account on the free tier, without a plan: its day
+    /// of 100 credits, with `used_micro` of them used, paused for `paused`
+    /// if it is, and a balance of `balance_micro`, which its cloud computer
+    /// may spend. The day ends at midnight UTC.
+    fn free(
+        used_micro: i64,
+        paused: Option<api::FreePause>,
+        balance_micro: i64,
+    ) -> Credits {
+        Credits {
+            balance_micro,
+            spendable_micro: balance_micro,
+            free: Some(FreeStatus {
+                daily_micro: 100 * credit::CREDIT_MICRO,
+                used_micro,
+                resets_at: 1_794_614_400,
+                paused,
+                trial: api::TrialStatus::default(),
+            }),
+            ..credits(0)
+        }
+    }
+
     /// The account's credit, with no plan, as able to spend `spendable_micro`.
     fn credits(spendable_micro: i64) -> Credits {
         Credits {
             balance_micro: spendable_micro,
             spendable_micro,
             plan: None,
+            free: None,
             offer: Offer {
                 plan_cents: 2_500,
                 allowance_micro: 5_000_000,

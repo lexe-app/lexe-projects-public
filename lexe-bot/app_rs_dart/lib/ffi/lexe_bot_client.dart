@@ -5424,6 +5424,7 @@ class CreditsView {
   final bool outOfCredit;
   final WhyOut? whyOut;
   final String? whyOutMessage;
+  final FreeView? free;
   final PlanView? plan;
   final MethodsView methods;
   final ConnectView? connect;
@@ -5440,6 +5441,7 @@ class CreditsView {
     required this.outOfCredit,
     this.whyOut,
     this.whyOutMessage,
+    this.free,
     this.plan,
     required this.methods,
     this.connect,
@@ -5460,6 +5462,7 @@ class CreditsView {
           outOfCredit == other.outOfCredit &&
           whyOut == other.whyOut &&
           whyOutMessage == other.whyOutMessage &&
+          free == other.free &&
           plan == other.plan &&
           methods == other.methods &&
           connect == other.connect &&
@@ -5477,6 +5480,7 @@ class CreditsView {
     outOfCredit,
     whyOut,
     whyOutMessage,
+    free,
     plan,
     methods,
     connect,
@@ -5530,6 +5534,11 @@ class FfiConverterCreditsView {
     );
     final whyOutMessage = whyOutMessage_lifted.value;
     new_offset += whyOutMessage_lifted.bytesRead;
+    final free_lifted = FfiConverterOptionalFreeView.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final free = free_lifted.value;
+    new_offset += free_lifted.bytesRead;
     final plan_lifted = FfiConverterOptionalPlanView.read(
       Uint8List.view(buf.buffer, new_offset),
     );
@@ -5579,6 +5588,7 @@ class FfiConverterCreditsView {
         outOfCredit: outOfCredit,
         whyOut: whyOut,
         whyOutMessage: whyOutMessage,
+        free: free,
         plan: plan,
         methods: methods,
         connect: connect,
@@ -5601,6 +5611,7 @@ class FfiConverterCreditsView {
         FfiConverterBool.allocationSize(value.outOfCredit) +
         FfiConverterOptionalWhyOut.allocationSize(value.whyOut) +
         FfiConverterOptionalString.allocationSize(value.whyOutMessage) +
+        FfiConverterOptionalFreeView.allocationSize(value.free) +
         FfiConverterOptionalPlanView.allocationSize(value.plan) +
         FfiConverterMethodsView.allocationSize(value.methods) +
         FfiConverterOptionalConnectView.allocationSize(value.connect) +
@@ -5643,6 +5654,10 @@ class FfiConverterCreditsView {
     );
     new_offset += FfiConverterOptionalString.write(
       value.whyOutMessage,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterOptionalFreeView.write(
+      value.free,
       Uint8List.view(buf.buffer, new_offset),
     );
     new_offset += FfiConverterOptionalPlanView.write(
@@ -5688,6 +5703,7 @@ class FfiConverterCreditsView {
         FfiConverterBool.allocationSize(value.outOfCredit) +
         FfiConverterOptionalWhyOut.allocationSize(value.whyOut) +
         FfiConverterOptionalString.allocationSize(value.whyOutMessage) +
+        FfiConverterOptionalFreeView.allocationSize(value.free) +
         FfiConverterOptionalPlanView.allocationSize(value.plan) +
         FfiConverterMethodsView.allocationSize(value.methods) +
         FfiConverterOptionalConnectView.allocationSize(value.connect) +
@@ -6415,6 +6431,155 @@ class FfiConverterExcerptSpan {
   static int allocationSize(ExcerptSpan value) {
     return FfiConverterString.allocationSize(value.text) +
         FfiConverterBool.allocationSize(value.mark) +
+        0;
+  }
+}
+
+class FreeView {
+  final String line;
+  final TimedWords? lead;
+  final bool offersPlan;
+  final String? balance;
+  final String? trial;
+  final String routines;
+  final String routineWait;
+  const FreeView({
+    required this.line,
+    this.lead,
+    required this.offersPlan,
+    this.balance,
+    this.trial,
+    required this.routines,
+    required this.routineWait,
+  });
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is FreeView &&
+          line == other.line &&
+          lead == other.lead &&
+          offersPlan == other.offersPlan &&
+          balance == other.balance &&
+          trial == other.trial &&
+          routines == other.routines &&
+          routineWait == other.routineWait;
+  @override
+  get hashCode =>
+      (line, lead, offersPlan, balance, trial, routines, routineWait).hashCode;
+}
+
+class FfiConverterFreeView {
+  static FreeView lift(RustBuffer buf) {
+    return FfiConverterFreeView.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<FreeView> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final line_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final line = line_lifted.value;
+    new_offset += line_lifted.bytesRead;
+    final lead_lifted = FfiConverterOptionalTimedWords.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final lead = lead_lifted.value;
+    new_offset += lead_lifted.bytesRead;
+    final offersPlan_lifted = FfiConverterBool.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final offersPlan = offersPlan_lifted.value;
+    new_offset += offersPlan_lifted.bytesRead;
+    final balance_lifted = FfiConverterOptionalString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final balance = balance_lifted.value;
+    new_offset += balance_lifted.bytesRead;
+    final trial_lifted = FfiConverterOptionalString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final trial = trial_lifted.value;
+    new_offset += trial_lifted.bytesRead;
+    final routines_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final routines = routines_lifted.value;
+    new_offset += routines_lifted.bytesRead;
+    final routineWait_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final routineWait = routineWait_lifted.value;
+    new_offset += routineWait_lifted.bytesRead;
+    return LiftRetVal(
+      FreeView(
+        line: line,
+        lead: lead,
+        offersPlan: offersPlan,
+        balance: balance,
+        trial: trial,
+        routines: routines,
+        routineWait: routineWait,
+      ),
+      new_offset - buf.offsetInBytes,
+    );
+  }
+
+  static RustBuffer lower(FreeView value) {
+    final total_length =
+        FfiConverterString.allocationSize(value.line) +
+        FfiConverterOptionalTimedWords.allocationSize(value.lead) +
+        FfiConverterBool.allocationSize(value.offersPlan) +
+        FfiConverterOptionalString.allocationSize(value.balance) +
+        FfiConverterOptionalString.allocationSize(value.trial) +
+        FfiConverterString.allocationSize(value.routines) +
+        FfiConverterString.allocationSize(value.routineWait) +
+        0;
+    final buf = Uint8List(total_length);
+    write(value, buf);
+    return toRustBuffer(buf);
+  }
+
+  static int write(FreeView value, Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    new_offset += FfiConverterString.write(
+      value.line,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterOptionalTimedWords.write(
+      value.lead,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterBool.write(
+      value.offersPlan,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterOptionalString.write(
+      value.balance,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterOptionalString.write(
+      value.trial,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterString.write(
+      value.routines,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterString.write(
+      value.routineWait,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset - buf.offsetInBytes;
+  }
+
+  static int allocationSize(FreeView value) {
+    return FfiConverterString.allocationSize(value.line) +
+        FfiConverterOptionalTimedWords.allocationSize(value.lead) +
+        FfiConverterBool.allocationSize(value.offersPlan) +
+        FfiConverterOptionalString.allocationSize(value.balance) +
+        FfiConverterOptionalString.allocationSize(value.trial) +
+        FfiConverterString.allocationSize(value.routines) +
+        FfiConverterString.allocationSize(value.routineWait) +
         0;
   }
 }
@@ -9759,6 +9924,86 @@ class FfiConverterSyncView {
         FfiConverterBool.allocationSize(value.firstSync) +
         FfiConverterUInt64.allocationSize(value.withheld) +
         FfiConverterUInt64.allocationSize(value.forged) +
+        0;
+  }
+}
+
+class TimedWords {
+  final String before;
+  final int? at;
+  final String after;
+  const TimedWords({required this.before, this.at, required this.after});
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is TimedWords &&
+          before == other.before &&
+          at == other.at &&
+          after == other.after;
+  @override
+  get hashCode => (before, at, after).hashCode;
+}
+
+class FfiConverterTimedWords {
+  static TimedWords lift(RustBuffer buf) {
+    return FfiConverterTimedWords.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<TimedWords> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final before_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final before = before_lifted.value;
+    new_offset += before_lifted.bytesRead;
+    final at_lifted = FfiConverterOptionalUInt64.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final at = at_lifted.value;
+    new_offset += at_lifted.bytesRead;
+    final after_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final after = after_lifted.value;
+    new_offset += after_lifted.bytesRead;
+    return LiftRetVal(
+      TimedWords(before: before, at: at, after: after),
+      new_offset - buf.offsetInBytes,
+    );
+  }
+
+  static RustBuffer lower(TimedWords value) {
+    final total_length =
+        FfiConverterString.allocationSize(value.before) +
+        FfiConverterOptionalUInt64.allocationSize(value.at) +
+        FfiConverterString.allocationSize(value.after) +
+        0;
+    final buf = Uint8List(total_length);
+    write(value, buf);
+    return toRustBuffer(buf);
+  }
+
+  static int write(TimedWords value, Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    new_offset += FfiConverterString.write(
+      value.before,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterOptionalUInt64.write(
+      value.at,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterString.write(
+      value.after,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset - buf.offsetInBytes;
+  }
+
+  static int allocationSize(TimedWords value) {
+    return FfiConverterString.allocationSize(value.before) +
+        FfiConverterOptionalUInt64.allocationSize(value.at) +
+        FfiConverterString.allocationSize(value.after) +
         0;
   }
 }
@@ -32983,6 +33228,9 @@ enum WhyOut {
   retrying,
   usedUp,
   belowZero,
+  daySpent,
+  door,
+  signIn,
   unknown,
 }
 
@@ -33005,6 +33253,12 @@ class FfiConverterWhyOut {
       case 7:
         return LiftRetVal(WhyOut.belowZero, 4);
       case 8:
+        return LiftRetVal(WhyOut.daySpent, 4);
+      case 9:
+        return LiftRetVal(WhyOut.door, 4);
+      case 10:
+        return LiftRetVal(WhyOut.signIn, 4);
+      case 11:
         return LiftRetVal(WhyOut.unknown, 4);
       default:
         throw UniffiInternalError(
@@ -35145,6 +35399,52 @@ class FfiConverterOptionalFolderView {
   }
 }
 
+class FfiConverterOptionalFreeView {
+  static FreeView? lift(RustBuffer buf) {
+    return FfiConverterOptionalFreeView.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<FreeView?> read(Uint8List buf) {
+    if (ByteData.view(buf.buffer, buf.offsetInBytes).getInt8(0) == 0) {
+      return LiftRetVal(null, 1);
+    }
+    final result = FfiConverterFreeView.read(
+      Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
+    );
+    return LiftRetVal<FreeView?>(result.value, result.bytesRead + 1);
+  }
+
+  static int allocationSize([FreeView? value]) {
+    if (value == null) {
+      return 1;
+    }
+    return FfiConverterFreeView.allocationSize(value) + 1;
+  }
+
+  static RustBuffer lower(FreeView? value) {
+    if (value == null) {
+      return toRustBuffer(Uint8List.fromList([0]));
+    }
+    final length = FfiConverterOptionalFreeView.allocationSize(value);
+    final buf = Uint8List(length);
+    FfiConverterOptionalFreeView.write(value, buf);
+    return toRustBuffer(buf);
+  }
+
+  static int write(FreeView? value, Uint8List buf) {
+    if (value == null) {
+      buf[0] = 0;
+      return 1;
+    }
+    buf[0] = 1;
+    return FfiConverterFreeView.write(
+          value,
+          Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
+        ) +
+        1;
+  }
+}
+
 class FfiConverterOptionalGhostColor {
   static GhostColor? lift(RustBuffer buf) {
     return FfiConverterOptionalGhostColor.read(buf.asUint8List()).value;
@@ -36762,6 +37062,52 @@ class FfiConverterOptionalString {
     }
     buf[0] = 1;
     return FfiConverterString.write(
+          value,
+          Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
+        ) +
+        1;
+  }
+}
+
+class FfiConverterOptionalTimedWords {
+  static TimedWords? lift(RustBuffer buf) {
+    return FfiConverterOptionalTimedWords.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<TimedWords?> read(Uint8List buf) {
+    if (ByteData.view(buf.buffer, buf.offsetInBytes).getInt8(0) == 0) {
+      return LiftRetVal(null, 1);
+    }
+    final result = FfiConverterTimedWords.read(
+      Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
+    );
+    return LiftRetVal<TimedWords?>(result.value, result.bytesRead + 1);
+  }
+
+  static int allocationSize([TimedWords? value]) {
+    if (value == null) {
+      return 1;
+    }
+    return FfiConverterTimedWords.allocationSize(value) + 1;
+  }
+
+  static RustBuffer lower(TimedWords? value) {
+    if (value == null) {
+      return toRustBuffer(Uint8List.fromList([0]));
+    }
+    final length = FfiConverterOptionalTimedWords.allocationSize(value);
+    final buf = Uint8List(length);
+    FfiConverterOptionalTimedWords.write(value, buf);
+    return toRustBuffer(buf);
+  }
+
+  static int write(TimedWords? value, Uint8List buf) {
+    if (value == null) {
+      buf[0] = 0;
+      return 1;
+    }
+    buf[0] = 1;
+    return FfiConverterTimedWords.write(
           value,
           Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
         ) +

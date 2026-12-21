@@ -3320,7 +3320,7 @@ impl Ctx {
                     balance_micro: credits.balance_micro,
                     spendable_micro: credits.spendable_micro,
                     plan: credits.plan,
-                    free: None,
+                    free: credits.free,
                     offer: credits.offer,
                     wallet: credits.wallet,
                     methods: credits.methods,
@@ -3405,7 +3405,9 @@ impl Ctx {
             };
             let why = credits.why_out();
             let pays = pays.given(&credits.offer);
-            let error = ErrorView::no_credit(why, credits.balance_micro, pays);
+            let free = credits.free.as_ref();
+            let error =
+                ErrorView::no_credit(why, credits.balance_micro, free, pays);
             if let Some(client) = self.client.upgrade() {
                 client.update_account(|account| {
                     let state = &mut account.state;
@@ -7338,6 +7340,7 @@ impl World {
             balance_micro: self.balance_micro,
             spendable_micro: self.spendable_micro(),
             plan: self.plan_status(now),
+            free: None,
             offer: self.offer.clone(),
             wallet: self.default_wallet().map(|w| self.wallet_status(w)),
             methods: PayMethods {
@@ -12347,7 +12350,7 @@ mod test {
             assert_eq!(credits.out_of_credit, why_out.is_some());
             let balance_micro = credits.balance_micro;
             let refused = why_out.map(|why| {
-                ErrorView::no_credit(Some(why), balance_micro, Pays::Here)
+                ErrorView::no_credit(Some(why), balance_micro, None, Pays::Here)
             });
             let message = refused.map(|error| error.message);
             assert_eq!(credits.why_out_message, message, "{scenario:?}");
@@ -12667,7 +12670,8 @@ mod test {
             bot: None,
         });
         let words =
-            ErrorView::no_credit(Some(WhyOut::NoPlan), 0, Pays::Here).message;
+            ErrorView::no_credit(Some(WhyOut::NoPlan), 0, None, Pays::Here)
+                .message;
         ui.until("out of credit", |m| {
             has(m, |b| {
                 matches!(

@@ -659,7 +659,8 @@ impl Ctx {
                     Placed::Slept => return Ok(Woken::Slept),
                     Placed::GaveUp(failure) =>
                         return Err(Self::gave_up(failure)),
-                    Placed::Unbooted => return self.unbooted().await,
+                    Placed::Unbooted =>
+                        return self.unbooted(without_computer).await,
                     Placed::Unwoken => {
                         let (rewoken, at) = wake().await?;
                         self.expect_start(home);
@@ -835,14 +836,19 @@ impl Ctx {
         TaskError::Other(error)
     }
 
-    /// Ends a wake whose desktop went to sleep while its host booted. A read
-    /// of the credit tells whether lexe.cloud held the account for want of
-    /// credit, which leaves the home asleep. Otherwise lexe.cloud gave up on
-    /// the host, so the wake failed.
-    async fn unbooted(&self) -> Result<Woken, TaskError> {
+    /// Ends a wake whose home went to sleep while its host booted, with its
+    /// computer or `without_computer`. A read of the credit tells whether
+    /// lexe.cloud held the account for want of credit in the pool the wake
+    /// ran on ([`Credits::wake_micro`]), which leaves the home asleep.
+    /// Otherwise lexe.cloud gave up on the host, so the wake failed.
+    async fn unbooted(
+        &self,
+        without_computer: bool,
+    ) -> Result<Woken, TaskError> {
         let found = self.read_bot_account().await;
-        let held =
-            found.is_ok_and(|found| Credits::from(&found).why_out().is_some());
+        let held = found.is_ok_and(|found| {
+            Credits::from(&found).wake_micro(without_computer) <= 0
+        });
         match held {
             true => Ok(Woken::Slept),
             false => Err(TaskError::Other(ErrorView::host_never_started())),

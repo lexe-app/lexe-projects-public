@@ -959,16 +959,18 @@ impl ErrorView {
         Self::new(ErrorKind::Other, message)
     }
 
-    /// The account, whose credit is `balance_micro`, can spend nothing, for
-    /// `why` if known, so its homes neither start nor answer. As
-    /// [`WhyOut::message`] says it, by where the user `pays`.
+    /// The account, whose credit is `balance_micro` and whose free tier's
+    /// day is `free`, can spend nothing, for `why` if known, so its homes
+    /// neither start nor answer. As [`WhyOut::message`] says it, by where
+    /// the user `pays`.
     pub(crate) fn no_credit(
         why: Option<WhyOut>,
         balance_micro: i64,
+        free: Option<&api::FreeStatus>,
         pays: Pays,
     ) -> Self {
         let why = why.unwrap_or(WhyOut::Unknown);
-        let message = why.message(balance_micro, pays);
+        let message = why.message(balance_micro, free, pays);
         Self::new(ErrorKind::NoCredit, message)
     }
 
@@ -2912,6 +2914,9 @@ pub struct CreditsView {
     pub why_out: Option<WhyOut>,
     /// The same in words, as a refusal for want of credit says it.
     pub why_out_message: Option<String>,
+    /// The free tier's day's credits, while the server says them: to an
+    /// account without an active plan, while the tier is on and gives some.
+    pub free: Option<FreeView>,
     /// Its monthly plan, if it has one.
     pub plan: Option<PlanView>,
     /// Its card and wallets, and which of them pays for what.
@@ -3017,24 +3022,36 @@ pub enum WhyOut {
     /// spent.
     UsedUp,
     /// Its plan is active, but its credit is below zero by what is left of
-    /// this week's allowance, or more.
+    /// this week's allowance, or more; or on the free tier, by all of the
+    /// day's credits, or more, which pay no debt.
     BelowZero,
-    /// Its plan is in a state this version doesn't know.
+    /// On the free tier, the day's credits and the balance are spent, and
+    /// the next day's credits will pay.
+    DaySpent,
+    /// On the free tier, the balance is spent, and the day's credits wait
+    /// for the account to show what a farm of accounts can't, as a
+    /// confirmed address.
+    Door,
+    /// On the free tier, the balance is spent, and the day's credits wait
+    /// for a device of its person to sign in, as none has for 30 days.
+    SignIn,
+    /// Its plan, or the free tier's pause, is in a state this version
+    /// doesn't know.
     Unknown,
 }
 
 impl WhyOut {
     /// What a refusal for want of credit says of it, to an account whose
-    /// credit is `balance_micro`: why, and what to do about it where the user
-    /// `pays` for that here, else why alone. Apple's charge starts a new
-    /// month, so a client that sells through Apple asks for no months owed.
-    pub(crate) fn message(self, balance_micro: i64, pays: Pays) -> String {
-        let asks = match (self, pays) {
-            (_, Pays::Here) => true,
-            (Self::Lapsed, Pays::ThroughApple) => false,
-            (_, Pays::ThroughApple) => true,
-            (_, Pays::Elsewhere) => false,
-        };
+    /// credit is `balance_micro` and whose free tier's day is `free`: why,
+    /// and what to do about it where the user `pays` for that here
+    /// ([`Self::asks`]), else why alone.
+    pub(crate) fn message(
+        self,
+        balance_micro: i64,
+        free: Option<&api::FreeStatus>,
+        pays: Pays,
+    ) -> String {
+        let asks = self.asks(pays);
         let message = match (self, asks) {
             (Self::NoPlan | Self::Broken, true) =>
                 "lexe.bot needs a plan to run. Start the plan to go on.",
@@ -3052,20 +3069,107 @@ impl WhyOut {
                 "This week's credits are used up until they reset.",
             (Self::BelowZero, _) => {
                 let below = credit::below_zero_words(balance_micro);
-                let ask = if asks {
-                    " Buy extra credits to go on."
-                } else {
-                    ""
+                // Extra credits need an active plan, which the free tier's
+                // account has not.
+                let ask = match (asks, free) {
+                    (false, _) => "",
+                    (true, Some(_)) => " Start the plan to go on.",
+                    (true, None) => " Buy extra credits to go on.",
                 };
                 return format!("Your balance is {below} below zero.{ask}");
             }
             (Self::Retrying, _) =>
                 "Your plan is paused, as the App Store couldn't renew it. \
                  Check the payment method in your Apple account.",
+            (Self::DaySpent, _) => "You have used your free credits for now.",
+            (Self::Door, _) => {
+                let daily = free.map_or(0, |free| free.daily_micro);
+                let daily = credit::day_spendable(daily, balance_micro);
+                let daily = credit::free_words(daily);
+                let ask = if asks {
+                    ", or start the plan to go on"
+                } else {
+                    ""
+                };
+                return format!(
+                    "Add an email address in Settings to get {daily} each \
+                     day{ask}."
+                );
+            }
+            (Self::SignIn, _) =>
+                "Your free credits were paused while you were away.",
             (Self::Unknown, _) => "Your account is out of credit.",
         };
         message.to_owned()
     }
+
+    /// Whether a refusal for it asks for what pays, where the user `pays`:
+    /// here, or through Apple, whose charge starts a new month, so that a
+    /// client that sells through Apple asks for no months owed.
+    pub(crate) fn asks(self, pays: Pays) -> bool {
+        match (self, pays) {
+            (_, Pays::Here) => true,
+            (Self::Lapsed, Pays::ThroughApple) => false,
+            (_, Pays::ThroughApple) => true,
+            (_, Pays::Elsewhere) => false,
+        }
+    }
+}
+
+/// The free tier's day's credits, which an account without an active plan
+/// gets while the tier is on, in words.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct FreeView {
+    /// The credit in a few words, in the place of [`CreditsView::spendable`]
+    /// on the line always on screen: that, while the balance is above zero;
+    /// else what is left of the day's credits to spend, `62 free credits
+    /// left today`; or `Free`, while they are paused. The day's credits pay
+    /// no debt, so a balance below zero takes from what they may spend.
+    pub line: String,
+    /// What the Credits page leads with, which also stands in the chat
+    /// box's place while the account can spend nothing for want of the
+    /// day's credits ([`WhyOut::DaySpent`], [`WhyOut::Door`],
+    /// [`WhyOut::SignIn`], and [`WhyOut::BelowZero`] on the free tier).
+    /// What is left of them, `62 of 100 free credits left today. They go
+    /// back to 100 at 4:00 PM.`; once they and the balance are spent, `You
+    /// have used your free credits for now. 100 more arrive at 4:00 PM, or
+    /// start the plan to go on.`, asking for the plan where the user may
+    /// start it here; or why they don't pay, as
+    /// [`CreditsView::why_out_message`] says it. None while they are paused
+    /// for a reason this version doesn't know.
+    pub lead: Option<TimedWords>,
+    /// Whether [`Self::lead`] offers the plan, as the limit, a balance
+    /// below zero and the wait for an email address do where the user may
+    /// start it here, so that a button beside it may start it.
+    pub offers_plan: bool,
+    /// What the balance pays for, while it is at least a credit, said under
+    /// its amount: `Your cloud computer runs on them.`
+    pub balance: Option<String>,
+    /// While the account's trial waits for a later day: `Today's trials are
+    /// all taken. Yours, 2,500 credits, arrives on a later day. There is
+    /// nothing more to do.`
+    pub trial: Option<String>,
+    /// What the Routines page says of them: `With a plan, routines on Cloud
+    /// run at their set times. Without one, a routine on Cloud runs when
+    /// Cloud is next awake.`
+    pub routines: String,
+    /// What a routine on the cloud home says of its next run: `Runs when
+    /// Cloud is next awake. With a plan it runs at its set time.`
+    pub routine_wait: String,
+}
+
+/// Words around a time, which each client writes as a time of day in the
+/// device's time zone: `before`, then the time `at` if there is one, in
+/// unix milliseconds, then `after`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct TimedWords {
+    pub before: String,
+    pub at: Option<u64>,
+    pub after: String,
 }
 
 /// An account's monthly plan.

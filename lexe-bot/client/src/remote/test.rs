@@ -24,12 +24,12 @@ use lexe_bot_core::{
         AttachWrite, AuthResponse, BotErrorKind, ConnectFlow, ConnectStarted,
         ConnectState as FlowState, CreditEntry, CreditKind as CreditEntryKind,
         CreditsResponse, DeleteAccountRequest, DeletedDesktop, EmailRequest,
-        ErrorData, ErrorResponse, FlowResponse, HomeConfig, HomeStatus,
-        LexeStartRequest, LinkPurpose as WireLinkPurpose, LinkRequest,
-        LinkResponse, LiveStart, LogEntry, LoginCodeRequest,
-        LoginFinishRequest, LoginFinishResponse, LoginStartRequest,
-        LoginStartResponse, MailedCode, MethodPick, NextWake,
-        NwcCompleteRequest, NwcPasteRequest, NwcStartRequest,
+        ErrorData, ErrorResponse, FlowResponse, FreePause, FreeStatus,
+        HomeConfig, HomeStatus, LexeStartRequest,
+        LinkPurpose as WireLinkPurpose, LinkRequest, LinkResponse, LiveStart,
+        LogEntry, LoginCodeRequest, LoginFinishRequest, LoginFinishResponse,
+        LoginStartRequest, LoginStartResponse, MailedCode, MethodPick,
+        NextWake, NwcCompleteRequest, NwcPasteRequest, NwcStartRequest,
         NwcWallet as WireNwcWallet, Offer, PasswordProof, PasswordResponse,
         PayMethod as WirePayMethod, PayMethods, Payment, PaymentPurpose,
         PaymentState as WireState, Period, PlacedDesktop, PlanCheckoutRequest,
@@ -166,6 +166,7 @@ mod erase;
 mod feedback;
 mod files;
 mod first_sync;
+mod free;
 mod halted;
 mod home_keys;
 mod live_view;
@@ -411,10 +412,16 @@ struct Servers {
     /// The account's credit, in USD micro-dollars, and its history.
     balance_micro: i64,
     credit_history: Vec<CreditEntry>,
-    /// What the account may spend, in USD micro-dollars, if not its
-    /// balance. A wake or a turn is refused at or below zero.
+    /// What the account may spend on its cloud computer, in USD
+    /// micro-dollars, if not its balance. A wake is refused at or below
+    /// zero, unless it may start the home without its computer on `free`.
     spendable_micro: Option<i64>,
     plan: Option<PlanStatus>,
+    /// The free tier's day, as reads of the account say it.
+    free: Option<FreeStatus>,
+    /// The free tier's pause for want of a sign-in stays after a mint,
+    /// which would end it.
+    sign_in_pause_stays: bool,
     /// The wallet a request naming none means, for a client before several
     /// wallets.
     wallet: Option<WalletStatus>,
@@ -1075,9 +1082,20 @@ impl Servers {
         self.accounts.get(&number).filter(|_| !deleted)
     }
 
-    /// What the account may spend, in USD micro-dollars.
+    /// What the account may spend on its cloud computer, in USD
+    /// micro-dollars.
     fn spendable(&self) -> i64 {
         self.spendable_micro.unwrap_or(self.balance_micro)
+    }
+
+    /// What the account may spend off its cloud computer, in USD
+    /// micro-dollars: on the computer, and what is left of the free tier's
+    /// day.
+    fn other_spendable(&self) -> i64 {
+        let free = self.free.as_ref().filter(|free| free.paused.is_none());
+        let day_left =
+            free.map_or(0, |free| (free.daily_micro - free.used_micro).max(0));
+        self.spendable() + day_left
     }
 
     fn signup(&mut self, body: &[u8], now: u64) -> Answer {
@@ -1596,6 +1614,14 @@ impl Servers {
         if self.deleted_accounts.contains(&number) {
             return Err(account_gone());
         }
+        // A mint notes the person's sign-in, which ends the free tier's
+        // pause for want of one, as lexe.bot's does.
+        let paused =
+            |free: &&mut FreeStatus| free.paused == Some(FreePause::SignIn);
+        let ends = !self.sign_in_pause_stays;
+        if let Some(free) = self.free.as_mut().filter(paused).filter(|_| ends) {
+            free.paused = None;
+        }
         let token = lexe_hex::hex::encode(&SysRng::new().gen_bytes::<16>());
         self.tokens.insert(token.clone(), Bearer::Bot(number));
         let sign_in_generation = self.accounts[&number].sign_in_generation;
@@ -1651,7 +1677,7 @@ impl Servers {
             balance_micro: self.balance_micro,
             spendable_micro: self.spendable(),
             plan: self.plan.clone(),
-            free: None,
+            free: self.free.clone(),
             offer: OFFER.clone(),
             homes: homes.collect(),
             wallet: self.wallet.clone(),
@@ -2071,7 +2097,7 @@ impl Servers {
             balance_micro,
             spendable_micro: self.spendable(),
             plan: self.plan.clone(),
-            free: None,
+            free: self.free.clone(),
             offer: OFFER.clone(),
             wallet: self.wallet.clone(),
             methods: self.methods.clone(),
@@ -2541,7 +2567,11 @@ impl Servers {
             self.computerless_wakes += 1;
             return Err(refused(409, BotErrorKind::NoComputer, "No computer"));
         }
-        if self.spendable() <= 0 {
+        // As lexe.bot picks: the computer while its pool is above zero, else
+        // for a wake that asks, the home without it while the other pool is.
+        let computer = self.spendable() > 0;
+        let other = asks && self.other_spendable() > 0;
+        if !(computer || other) {
             self.refused_wakes += 1;
             return Err(refused(409, BotErrorKind::NoCredit, "No credit"));
         }
@@ -2550,7 +2580,7 @@ impl Servers {
             .trim_end_matches("/wake")
             .parse::<HomeId>()
             .unwrap();
-        if asks && self.picks_without_computer {
+        if asks && (self.picks_without_computer || !computer) {
             return Ok(self.wake_without_computer(home));
         }
         let put = &self.homes[&home];
@@ -9460,7 +9490,7 @@ async fn focus_doesnt_wake_a_home_out_of_credit() {
     });
     servers_hold(&platform, "the user's wake", wakes(1, 0)).await;
     let refused = Some(HomeState::Failed {
-        error: ErrorView::no_credit(Some(WhyOut::NoPlan), 0, Pays::Here),
+        error: ErrorView::no_credit(Some(WhyOut::NoPlan), 0, None, Pays::Here),
     });
     watch
         .until("refused, saying why", |w| state(w) == refused)
@@ -9505,7 +9535,7 @@ async fn a_wake_refused_before_the_credit_read_shows_the_credit() {
     client.dispatch(Intent::Focus { chat: None });
     let shown = shown_until(&mut watch, home, failed).await;
     let refused = |why| HomeState::Failed {
-        error: ErrorView::no_credit(why, -1, Pays::Here),
+        error: ErrorView::no_credit(why, -1, None, Pays::Here),
     };
     assert_eq!(shown.last(), Some(&refused(None)));
     assert_eq!(platform.servers().refused_wakes, 1);
@@ -9793,7 +9823,7 @@ async fn shows_a_refused_home_asleep_once_paid() {
         home: cloud.to_string(),
     });
     let refused = Some(HomeState::Failed {
-        error: ErrorView::no_credit(Some(WhyOut::NoPlan), 0, Pays::Here),
+        error: ErrorView::no_credit(Some(WhyOut::NoPlan), 0, None, Pays::Here),
     });
     watch.until("refused", |w| state(w) == refused).await;
 

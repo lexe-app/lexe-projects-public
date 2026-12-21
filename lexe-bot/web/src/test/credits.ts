@@ -27,6 +27,7 @@ export function creditsView(
     out_of_credit: why_out !== null,
     why_out,
     why_out_message: why_out && `Out: ${why_out}.`,
+    free: null,
     plan: null,
     methods: { card: null, wallets: [], plan: null, top_up: null },
     connect: null,
