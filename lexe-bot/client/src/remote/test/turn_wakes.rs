@@ -1,7 +1,9 @@
 //! A cloud home that falls asleep while a turn of the user's waits on it,
 //! as when its computer goes to sleep mid-turn: the client wakes it for
-//! that turn, once, and holds the user's stop of the turn until the home's
-//! session opens.
+//! that turn, once, and holds the user's stop of the chat's turns, through
+//! its newest request, until that request ends. The stop goes as each of
+//! the home's sessions opens, once the log has the request; to a home
+//! that doesn't stop through a request, it goes once.
 
 use super::*;
 
@@ -14,6 +16,17 @@ async fn online() -> (Client, Arc<TestPlatform>, Watch, HomeId) {
     (client, platform, watch, home)
 }
 
+/// Sends `text` in `chat`, or a new chat.
+fn send(client: &Client, chat: Option<ChatId>, text: &str) {
+    client.dispatch(Intent::Send {
+        chat: chat.map(|chat| chat.to_string()),
+        text: text.to_owned(),
+        model: None,
+        attachments: Vec::new(),
+        bot: None,
+    });
+}
+
 /// Sends `text` in a new chat, and waits until the log holds `n` of the
 /// home's requests unanswered.
 async fn sent(
@@ -23,13 +36,7 @@ async fn sent(
     text: &str,
     n: usize,
 ) {
-    client.dispatch(Intent::Send {
-        chat: None,
-        text: text.to_owned(),
-        model: None,
-        attachments: Vec::new(),
-        bot: None,
-    });
+    send(client, None, text);
     let writer = Writer::of(client);
     let asked = |s: &Servers| writer.read(s).pending(&home).count() == n;
     servers_hold(platform, "the logged request", asked).await;
@@ -63,12 +70,19 @@ async fn stopped(client: &Client, watch: &mut Watch, chat: ChatId) {
     watch.until("stopping", stopping).await;
 }
 
-/// How many stops of `chat` `home`'s `lexebot` took.
-fn stops_taken(platform: &TestPlatform, home: HomeId, chat: ChatId) -> usize {
+/// The turns that the stops of `chat` that `home`'s `lexebot` took named.
+fn stops_taken(
+    platform: &TestPlatform,
+    home: HomeId,
+    chat: ChatId,
+) -> Vec<Option<RecordRef>> {
     let received = platform.servers().lexebots[&home].received.clone();
     let received = received.lock().unwrap();
-    let stop = ToHome::Stop { chat, turn: None };
-    received.iter().filter(|message| **message == stop).count()
+    let turns = received.iter().filter_map(|message| match message {
+        ToHome::Stop { chat: of, turn } if *of == chat => Some(*turn),
+        _ => None,
+    });
+    turns.collect()
 }
 
 /// How many stops the device holds.
@@ -76,6 +90,52 @@ fn held(client: &Client) -> Option<usize> {
     client
         .inner()
         .read(|state| Some(state.session.account()?.state.held_stops.len()))
+}
+
+/// The request that the stop the device holds for `chat` names.
+fn held_name(client: &Client, chat: ChatId) -> Option<RecordRef> {
+    client.inner().read(|state| {
+        let held_stops = &state.session.account()?.state.held_stops;
+        held_stops.get(&chat).copied()
+    })
+}
+
+/// Ends `chat`'s turn opened by `re` stopped, as `home` does on another
+/// device's stop: writes the chat the turn began, then the ack.
+fn end_stopped(
+    client: &Client,
+    platform: &TestPlatform,
+    home: HomeId,
+    chat: ChatId,
+    re: RecordRef,
+) {
+    let writer = Writer::of(client);
+    let began = Body::Chat {
+        chat,
+        home,
+        title: "Hi".to_owned(),
+        model: None,
+        re: None,
+    };
+    let ack = Body::Ack {
+        re,
+        outcome: Outcome::Stopped,
+    };
+    for body in [began, ack] {
+        writer.write(&mut platform.servers(), home.into(), body);
+    }
+}
+
+/// Brings `home`'s `lexebot` up as one older than named stops, whose status
+/// says nothing of them.
+fn older_up(platform: &TestPlatform, client: &Client, home: HomeId) {
+    let mut greeting = FakeLexebot::greeting();
+    for message in &mut greeting {
+        if let ToClient::Status { stops_through, .. } = message {
+            *stops_through = false;
+        }
+    }
+    lexebot_greets(platform, client, home, greeting);
 }
 
 /// Puts `home`'s computer to sleep, which ends its session, and waits until
@@ -134,25 +194,320 @@ async fn a_refused_wake_blocks_the_wake_for_a_send() {
     assert_eq!((servers.refused_wakes, servers.wakes), (1, wakes));
 }
 
-/// The user's stop of a turn on a home asleep under it is held, as the chat
-/// shows, until the home's session opens, which takes it once.
+/// The user's stop stays held once its home's session takes it, the chat
+/// showing it stopping: it goes once each session, as the session opens,
+/// until the home answers its request, which lets it go.
 #[tokio::test]
-async fn a_stop_is_held_until_the_session_opens() {
+async fn a_held_stop_goes_once_a_session_until_its_turn_ends() {
     let (client, platform, mut watch, home) = online().await;
     sent(&client, &platform, home, "Hi", 1).await;
-    let (chat, _) = asked(&client, &platform, home);
+    let (chat, re) = asked(&client, &platform, home);
     slept(&platform, &mut watch, home).await;
     stopped(&client, &mut watch, chat).await;
     assert_eq!(held(&client), Some(1));
 
     lexebot_up(&platform, &client, home);
     watch.until("online again", state_is(home, ONLINE)).await;
-    poll_until("the stop", async || stops_taken(&platform, home, chat) > 0)
+    let named = async || stops_taken(&platform, home, chat) == [Some(re)];
+    poll_until("the stop", named).await;
+    // The same stop asked again goes no more this session.
+    client.dispatch(Intent::Stop {
+        chat: chat.to_string(),
+    });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(stops_taken(&platform, home, chat), [Some(re)]);
+    assert_eq!(held(&client), Some(1));
+    assert_eq!(run_in(&watch, chat), Some(RunView::Stopping));
+
+    // The next session takes it again.
+    slept(&platform, &mut watch, home).await;
+    lexebot_up(&platform, &client, home);
+    watch
+        .until("online once more", state_is(home, ONLINE))
         .await;
-    let ran = |w: &Watch| run_in(w, chat) == Some(RunView::Thinking);
-    watch.until("no longer stopping", ran).await;
-    assert_eq!(stops_taken(&platform, home, chat), 1);
+    let named = async || stops_taken(&platform, home, chat) == [Some(re)];
+    poll_until("the stop again", named).await;
+
+    end_stopped(&client, &platform, home, chat, re);
+    let idle = |w: &Watch| run_in(w, chat) == Some(RunView::Idle);
+    watch.until("idle", idle).await;
     assert_eq!(held(&client), Some(0));
+    assert_eq!(stops_taken(&platform, home, chat), [Some(re)]);
+}
+
+/// The user's stop names the chat's newest request: after two sends in a
+/// chat on a home asleep, it is held naming the second. A session that
+/// opens while the outbox has both takes no stop, and the stop goes,
+/// naming the second, once the log has them.
+#[tokio::test]
+async fn a_stop_names_the_chats_newest_request() {
+    let (client, platform, mut watch, home) = online().await;
+    slept(&platform, &mut watch, home).await;
+    platform.servers().hold_appends = true;
+    send(&client, None, "Hi");
+    watch.until("the new chat", |w| w.chats.len() == 1).await;
+    let chat = watch.chats[0].id.parse::<ChatId>().unwrap();
+    send(&client, Some(chat), "And this");
+    stopped(&client, &mut watch, chat).await;
+    assert_eq!(held(&client), Some(1));
+
+    lexebot_up(&platform, &client, home);
+    watch.until("online again", state_is(home, ONLINE)).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(stops_taken(&platform, home, chat).is_empty());
+    assert_eq!(run_in(&watch, chat), Some(RunView::Stopping));
+
+    platform.servers().hold_appends = false;
+    let writer = Writer::of(&client);
+    let logged = |s: &Servers| writer.read(s).pending(&home).count() == 2;
+    servers_hold(&platform, "both logged", logged).await;
+    let model = writer.read(&platform.servers());
+    let second = model.pending(&home).last().unwrap().re;
+    let named = async || stops_taken(&platform, home, chat) == [Some(second)];
+    poll_until("the stop", named).await;
+    assert_eq!(held_name(&client, chat), Some(second));
+}
+
+/// The user's stop names the chat's newest request at the press, though
+/// another device's message reaches the log before it: held while the
+/// outbox has its request, the stop keeps that name, and goes naming it
+/// once the log has the request.
+#[tokio::test]
+async fn a_held_stop_keeps_its_name_past_another_devices_message() {
+    let (client, platform, mut watch, home) = online().await;
+    sent(&client, &platform, home, "Hi", 1).await;
+    let (chat, _) = asked(&client, &platform, home);
+    slept(&platform, &mut watch, home).await;
+    platform.servers().hold_appends = true;
+    send(&client, Some(chat), "And this");
+    stopped(&client, &mut watch, chat).await;
+    let named = held_name(&client, chat);
+
+    let writer = Writer::of(&client);
+    let request = Request::Send {
+        text: "Hers".to_owned(),
+        attachments: Vec::new(),
+        tz: None,
+    };
+    let hers = Body::Request {
+        home,
+        chat: Some(chat),
+        request,
+        run: None,
+        trial: None,
+    };
+    writer.write(&mut platform.servers(), Writer::device(), hers);
+    poll_until("hers read", async || {
+        let pending = client.inner().read(|state| {
+            let model = &state.session.account()?.state.model;
+            Some(model.pending(&home).count())
+        });
+        pending == Some(2)
+    })
+    .await;
+    assert_eq!(held_name(&client, chat), named);
+    assert_eq!(run_in(&watch, chat), Some(RunView::Stopping));
+
+    platform.servers().hold_appends = false;
+    let logged = |s: &Servers| writer.read(s).pending(&home).count() == 3;
+    servers_hold(&platform, "all logged", logged).await;
+    let model = writer.read(&platform.servers());
+    let mine = model.pending(&home).last().unwrap().re;
+    assert_eq!(named, Some(mine));
+    lexebot_up(&platform, &client, home);
+    let taken = async || stops_taken(&platform, home, chat) == [Some(mine)];
+    poll_until("the stop", taken).await;
+}
+
+/// A second press, after another message of the user's, moves the held
+/// stop to that newer request.
+#[tokio::test]
+async fn a_second_stop_names_the_newer_request() {
+    let (client, platform, mut watch, home) = online().await;
+    sent(&client, &platform, home, "Hi", 1).await;
+    let (chat, first) = asked(&client, &platform, home);
+    slept(&platform, &mut watch, home).await;
+    stopped(&client, &mut watch, chat).await;
+    assert_eq!(held_name(&client, chat), Some(first));
+
+    send(&client, Some(chat), "And this");
+    let writer = Writer::of(&client);
+    let logged = |s: &Servers| writer.read(s).pending(&home).count() == 2;
+    servers_hold(&platform, "both logged", logged).await;
+    let model = writer.read(&platform.servers());
+    let second = model.pending(&home).last().unwrap().re;
+    client.dispatch(Intent::Stop {
+        chat: chat.to_string(),
+    });
+    let moved = async || held_name(&client, chat) == Some(second);
+    poll_until("the hold moved", moved).await;
+
+    lexebot_up(&platform, &client, home);
+    let named = async || stops_taken(&platform, home, chat) == [Some(second)];
+    poll_until("the stop", named).await;
+}
+
+/// A home that doesn't say it stops through a named request reads a stop
+/// as one of the turn open, which a later session's would stop too: so its
+/// session takes the held stop once, and the device holds it no longer.
+#[tokio::test]
+async fn an_older_home_takes_a_held_stop_once() {
+    let (client, platform, mut watch, home) = online().await;
+    sent(&client, &platform, home, "Hi", 1).await;
+    let (chat, re) = asked(&client, &platform, home);
+    slept(&platform, &mut watch, home).await;
+    stopped(&client, &mut watch, chat).await;
+
+    older_up(&platform, &client, home);
+    let named = async || stops_taken(&platform, home, chat) == [Some(re)];
+    poll_until("the stop", named).await;
+    poll_until("the stop let go", async || held(&client) == Some(0)).await;
+
+    slept(&platform, &mut watch, home).await;
+    older_up(&platform, &client, home);
+    watch.until("online again", state_is(home, ONLINE)).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(stops_taken(&platform, home, chat).is_empty());
+}
+
+/// A stop pressed while the outbox has the chat's newest request stops the
+/// turn that the log has at once, unheld, and the held stop goes, naming
+/// the newest, once the log has it.
+#[tokio::test]
+async fn a_stop_ahead_of_its_request_stops_the_logged_turn_at_once() {
+    let (client, platform, mut watch, home) = online().await;
+    sent(&client, &platform, home, "Hi", 1).await;
+    let (chat, first) = asked(&client, &platform, home);
+    platform.servers().hold_appends = true;
+    send(&client, Some(chat), "And this");
+    stopped(&client, &mut watch, chat).await;
+    let unheld = async || stops_taken(&platform, home, chat) == [Some(first)];
+    poll_until("the logged turn's stop", unheld).await;
+    let named = held_name(&client, chat);
+    assert_ne!(named, Some(first));
+
+    platform.servers().hold_appends = false;
+    let writer = Writer::of(&client);
+    let logged = |s: &Servers| writer.read(s).pending(&home).count() == 2;
+    servers_hold(&platform, "both logged", logged).await;
+    let model = writer.read(&platform.servers());
+    let second = model.pending(&home).last().unwrap().re;
+    assert_eq!(named, Some(second));
+    let both = [Some(first), Some(second)];
+    let taken = async || stops_taken(&platform, home, chat) == both;
+    poll_until("the held stop", taken).await;
+}
+
+/// A stop of a chat with no request unanswered names none.
+#[tokio::test]
+async fn a_stop_of_an_idle_chat_names_no_request() {
+    let (client, platform, mut watch, home) = online().await;
+    sent(&client, &platform, home, "Hi", 1).await;
+    let (chat, re) = asked(&client, &platform, home);
+    end_stopped(&client, &platform, home, chat, re);
+    let idle = |w: &Watch| run_in(w, chat) == Some(RunView::Idle);
+    watch.until("idle", idle).await;
+
+    client.dispatch(Intent::Stop {
+        chat: chat.to_string(),
+    });
+    let plain = async || stops_taken(&platform, home, chat) == [None];
+    poll_until("the stop", plain).await;
+    assert_eq!(held(&client), Some(0));
+}
+
+/// A held stop whose request the log refuses is let go: the chat shows it
+/// stopping no more, and the home's session takes no stop.
+#[tokio::test]
+async fn a_held_stop_of_a_refused_request_is_let_go() {
+    let (client, platform, mut watch, home) = online().await;
+    slept(&platform, &mut watch, home).await;
+    platform.servers().hold_appends = true;
+    send(&client, None, "Hi");
+    watch.until("the new chat", |w| w.chats.len() == 1).await;
+    let chat = watch.chats[0].id.parse::<ChatId>().unwrap();
+    stopped(&client, &mut watch, chat).await;
+
+    // Another device's new chat of the same ID lands first, so the log
+    // refuses this device's.
+    let request = Request::NewChat {
+        chat,
+        text: "Hers".to_owned(),
+        attachments: Vec::new(),
+        model: None,
+        tz: None,
+    };
+    let hers = Body::Request {
+        home,
+        chat: None,
+        request,
+        run: None,
+        trial: None,
+    };
+    let writer = Writer::of(&client);
+    writer.write(&mut platform.servers(), Writer::device(), hers);
+    platform.servers().hold_appends = false;
+    poll_until("the stop let go", async || held(&client) == Some(0)).await;
+    let stopping = |w: &Watch| run_in(w, chat) == Some(RunView::Stopping);
+    watch.until("not stopping", |w| !stopping(w)).await;
+
+    lexebot_up(&platform, &client, home);
+    watch.until("online again", state_is(home, ONLINE)).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(stops_taken(&platform, home, chat).is_empty());
+}
+
+/// A held stop whose request its home's retiring cancels is let go: the
+/// chat shows it stopping no more.
+#[tokio::test]
+async fn a_held_stop_of_a_retired_homes_request_is_let_go() {
+    let (client, platform, mut watch, home) = online().await;
+    sent(&client, &platform, home, "Hi", 1).await;
+    let (chat, _) = asked(&client, &platform, home);
+    slept(&platform, &mut watch, home).await;
+    stopped(&client, &mut watch, chat).await;
+
+    let writer = Writer::of(&client);
+    {
+        let mut servers = platform.servers();
+        let retired = Home {
+            retired: true,
+            ..writer.read(&servers).home(&home).unwrap().clone()
+        };
+        writer.write(&mut servers, Writer::device(), Body::Home(retired));
+    }
+    poll_until("the stop let go", async || held(&client) == Some(0)).await;
+    let stopping = |w: &Watch| run_in(w, chat) == Some(RunView::Stopping);
+    watch.until("not stopping", |w| !stopping(w)).await;
+}
+
+/// A stop of a turn whose request the outbox still has is held, the chat
+/// showing it stopping though the home's session is open, until the log
+/// has the request: the session then takes it once, naming the turn, and
+/// it stays held.
+#[tokio::test]
+async fn a_held_stop_waits_for_its_request_to_be_logged() {
+    let (client, platform, mut watch, home) = online().await;
+    platform.servers().hold_appends = true;
+    send(&client, None, "Hi");
+    watch.until("the new chat", |w| w.chats.len() == 1).await;
+    let chat = watch.chats[0].id.parse::<ChatId>().unwrap();
+    stopped(&client, &mut watch, chat).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(state_is(home, ONLINE)(&watch));
+    assert_eq!(run_in(&watch, chat), Some(RunView::Stopping));
+    assert!(stops_taken(&platform, home, chat).is_empty());
+    assert_eq!(held(&client), Some(1));
+
+    platform.servers().hold_appends = false;
+    let writer = Writer::of(&client);
+    let logged = |s: &Servers| writer.read(s).pending(&home).count() == 1;
+    servers_hold(&platform, "the logged request", logged).await;
+    let (_, re) = asked(&client, &platform, home);
+    let taken = async || !stops_taken(&platform, home, chat).is_empty();
+    poll_until("the stop", taken).await;
+    assert_eq!(stops_taken(&platform, home, chat), [Some(re)]);
+    assert_eq!(held(&client), Some(1));
 }
 
 /// A held stop ends with its turn, as when another device's stop ended it:
@@ -165,41 +520,26 @@ async fn a_held_stop_ends_with_its_turn() {
     slept(&platform, &mut watch, home).await;
     stopped(&client, &mut watch, chat).await;
 
-    // The home ends the turn stopped, as on another device's stop: it
-    // writes the chat the turn began, then the ack.
-    let writer = Writer::of(&client);
-    let title = "Hi".to_owned();
-    let began = Body::Chat {
-        chat,
-        home,
-        title,
-        model: None,
-        re: None,
-    };
-    let ack = Body::Ack {
-        re,
-        outcome: Outcome::Stopped,
-    };
-    for body in [began, ack] {
-        writer.write(&mut platform.servers(), home.into(), body);
-    }
+    // The home ends the turn stopped, as on another device's stop.
+    end_stopped(&client, &platform, home, chat, re);
     let idle = |w: &Watch| run_in(w, chat) == Some(RunView::Idle);
     watch.until("idle", idle).await;
+    assert_eq!(held(&client), Some(0));
 
     lexebot_up(&platform, &client, home);
     watch.until("online again", state_is(home, ONLINE)).await;
-    poll_until("the stop let go", async || held(&client) == Some(0)).await;
     tokio::time::sleep(Duration::from_millis(200)).await;
-    assert_eq!(stops_taken(&platform, home, chat), 0);
+    assert!(stops_taken(&platform, home, chat).is_empty());
 }
 
 /// A held stop outlives the app: started again, the device shows the chat
-/// stopping, and the home's session takes the stop as it opens.
+/// stopping, and the home's session takes the stop as it opens, naming the
+/// turn.
 #[tokio::test]
 async fn a_held_stop_outlives_a_restart() {
     let (client, platform, mut watch, home) = online().await;
     sent(&client, &platform, home, "Hi", 1).await;
-    let (chat, _) = asked(&client, &platform, home);
+    let (chat, re) = asked(&client, &platform, home);
     slept(&platform, &mut watch, home).await;
     stopped(&client, &mut watch, chat).await;
     poll_until("the stop kept", async || {
@@ -214,6 +554,6 @@ async fn a_held_stop_outlives_a_restart() {
     let stopping = |w: &Watch| run_in(w, chat) == Some(RunView::Stopping);
     watch.until("stopping again", stopping).await;
     lexebot_up(&platform, &client, home);
-    poll_until("the stop", async || stops_taken(&platform, home, chat) > 0)
-        .await;
+    let named = async || stops_taken(&platform, home, chat) == [Some(re)];
+    poll_until("the stop", named).await;
 }

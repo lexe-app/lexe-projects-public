@@ -1350,7 +1350,9 @@ pub enum RunView {
     /// not connected, or its session not open or not yet heard from.
     Queued,
     /// A turn waits for its home as one queued does, and the user stopped
-    /// it: the home is told once its session opens.
+    /// it: the home is told as each session opens, once the log has the
+    /// request the stop names, until that request ends or a home that
+    /// doesn't stop through a request is told.
     Stopping,
     /// The model is answering, or is about to: a turn asked of a home whose
     /// open session was heard from thinks until the home reports it.

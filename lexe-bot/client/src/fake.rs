@@ -1108,8 +1108,13 @@ struct FakeHome {
     /// The chats it works on, one request at a time, and `None` for the
     /// requests about no chat, which it also answers one at a time, in order.
     busy: BTreeSet<Option<ChatId>>,
-    /// The chats whose turn `stop` interrupts, or will as it begins.
+    /// The chats whose running turn `stop` interrupts.
     stopping: BTreeSet<ChatId>,
+    /// The requests that each chat's stops name, or found open, as a home
+    /// notes them: the turns it begins while one is left stop. It reads
+    /// each record as the log takes it, ahead of any device, so a stop
+    /// names no request it hasn't read, and it keeps no limit for those.
+    stops: BTreeMap<ChatId, BTreeSet<RecordRef>>,
     /// A cloud home's desktop is awake.
     awake: bool,
     /// A cloud home's desktop is waking.
@@ -1207,19 +1212,23 @@ impl Backend for FakeBackend {
                 // forgetting what was streamed and the home's replay of it.
                 return ctx.session_message(home, message);
             }
-            // Held until the home's session takes it, as with a home.
-            Effect::Stop { home, chat } => {
+            // Sent if the home's session is open and the log has the
+            // request, as with a home. A task, as the log's read of the
+            // request, which holds the world, may ask for it.
+            Effect::Stop { home, chat } => Box::pin(async move {
                 if !ctx.lock().home(home).session {
                     return;
                 }
-                if let Some(client) = ctx.client.upgrade() {
-                    client.update_account(|account| {
-                        account.state.held_stops.remove(&chat);
-                    });
+                let Some(client) = ctx.client.upgrade() else {
+                    return;
+                };
+                let due =
+                    client.update_unseen(|a| a.state.stop_due(&chat)).flatten();
+                if let Some(turn) = due {
+                    let turn = Some(turn);
+                    ctx.session_message(home, ToHome::Stop { chat, turn });
                 }
-                let stop = ToHome::Stop { chat, turn: None };
-                return ctx.session_message(home, stop);
-            }
+            }),
             Effect::Copies(job) => return ctx.do_copy_job(job),
             Effect::WatchAgain(home) => Box::pin(async move {
                 ctx.platform.sleep(WATCH_EVERY).await;
@@ -2645,6 +2654,12 @@ impl Ctx {
                 }
                 home.taken.insert(pending.re);
                 home.busy.insert(chat);
+                if let Some(chat) = chat
+                    && pending.request.is_turn()
+                    && home.stops_begun(chat)
+                {
+                    home.stopping.insert(chat);
+                }
                 work.push((home.id, pending));
             }
 
@@ -3509,7 +3524,7 @@ impl Ctx {
                         cancels.push(cancel);
                         true
                     });
-                    let stops = state.take_stops(home);
+                    let stops = state.stops_due(home);
                     opened = Some((open, start, secret, start_over, stops));
                 });
                 opened
@@ -3548,8 +3563,9 @@ impl Ctx {
         for cancel in cancels {
             self.session_message(home, cancel);
         }
-        for chat in stops {
-            self.session_message(home, ToHome::Stop { chat, turn: None });
+        for (chat, turn) in stops {
+            let turn = Some(turn);
+            self.session_message(home, ToHome::Stop { chat, turn });
         }
     }
 
@@ -3562,16 +3578,22 @@ impl Ctx {
         }
         match message {
             ToHome::Watch { chat } => self.watch(&mut world, home, chat),
-            ToHome::Stop { chat, .. } if fake.busy.contains(&Some(chat)) => {
-                fake.stopping.insert(chat);
-            }
-            // A turn waiting for an approval has nothing running to stop,
-            // and one not begun stops as it begins, as a home's does.
-            ToHome::Stop { chat, .. } => {
-                let taken =
-                    |pending: &PendingRequest| fake.taken.contains(&pending.re);
-                let waiting = fake.model.open_turn(&chat).any(taken);
-                if !waiting && fake.model.running(&chat) {
+            // As a home's: one naming a request that has ended stops
+            // nothing. Else it is noted, and a turn running stops as it
+            // next streams, one waiting for an approval at once, and one
+            // not begun as it begins.
+            ToHome::Stop { chat, turn } => {
+                fake.let_go_stops();
+                let model = &fake.model;
+                if turn.is_some_and(|re| FakeHome::ended(model, &chat, &re)) {
+                    return;
+                }
+                let open = model.open_turn(&chat).next().map(|p| p.re);
+                if let Some(re) = turn.or(open) {
+                    fake.stops.entry(chat).or_default().insert(re);
+                }
+                let waiting = fake.turn_waits(&chat);
+                if fake.busy.contains(&Some(chat)) {
                     fake.stopping.insert(chat);
                 }
                 drop(world);
@@ -7923,6 +7945,7 @@ impl FakeHome {
             taken: BTreeSet::new(),
             busy: BTreeSet::new(),
             stopping: BTreeSet::new(),
+            stops: BTreeMap::new(),
             awake: false,
             waking: false,
             deleted: None,
@@ -7985,6 +8008,29 @@ impl FakeHome {
                 .model
                 .open_turn(chat)
                 .any(|pending| self.taken.contains(&pending.re))
+    }
+
+    /// Whether the turn it begins in `chat` stops: a stop of the chat is
+    /// noted still, once those whose requests ended are let go.
+    fn stops_begun(&mut self, chat: ChatId) -> bool {
+        self.let_go_stops();
+        self.stops.contains_key(&chat)
+    }
+
+    /// Lets go of the stops whose requests have ended.
+    fn let_go_stops(&mut self) {
+        let model = &self.model;
+        self.stops.retain(|chat, stops| {
+            stops.retain(|re| !Self::ended(model, chat, re));
+            !stops.is_empty()
+        });
+    }
+
+    /// Whether the request of `chat` that `re` names has ended, as a home
+    /// judges it.
+    fn ended(model: &Model, chat: &ChatId, re: &RecordRef) -> bool {
+        let read = re.n < model.next_n(&re.writer);
+        read && !model.open_turn(chat).any(|pending| pending.re == *re)
     }
 
     /// The chats with a move of their head behind the open turn it took.
@@ -14378,6 +14424,54 @@ mod test {
         })
         .await;
         assert_eq!(ui.mirror, Mirror::snapshot(&client));
+    }
+
+    /// A stop names the chat's newest message, so one sent behind a
+    /// streaming reply stops too, as its turn begins, as at a home.
+    #[tokio::test(start_paused = true)]
+    async fn a_stop_stops_the_turns_through_the_newest_message() {
+        let client = client(Scenario::SignedIn);
+        let mut ui = Ui::new(&client);
+        ui.until("ready", ready).await;
+        let send = |chat: Option<String>, text: &str| Intent::Send {
+            chat,
+            text: text.to_owned(),
+            model: None,
+            attachments: Vec::new(),
+            bot: None,
+        };
+        client.dispatch(send(None, "Write something long"));
+        ui.until("streaming", |m| {
+            has(m, |b| {
+                matches!(
+                    b,
+                    BlockContent::Assistant {
+                        streaming: true,
+                        ..
+                    }
+                )
+            })
+        })
+        .await;
+        let chat = ui.mirror.chat.clone().unwrap().id;
+        client.dispatch(send(Some(chat.clone()), "And another long one"));
+        client.dispatch(Intent::Stop { chat });
+        let stopped = |b: &Block| {
+            let end = BlockContent::TurnEnd {
+                outcome: TurnOutcome::Stopped,
+                branches: None,
+            };
+            b.content == end
+        };
+        ui.until("both stopped", |m| {
+            m.blocks.iter().filter(|b| stopped(b)).count() == 2
+        })
+        .await;
+        // The second turn says nothing.
+        let mut after = ui.mirror.blocks.iter().skip_while(|b| !stopped(b));
+        let reply =
+            |b: &Block| matches!(b.content, BlockContent::Assistant { .. });
+        assert!(!after.any(reply));
     }
 
     /// The account runs without asking, so its chat that tidies files with

@@ -16,7 +16,7 @@ use futures_util::{StreamExt, future, stream};
 use lexe_bot_core::{
     api::{BotErrorKind, DesktopState, Empty, RELAY_WAITING, TokenMessage},
     ids::{AccountNumber, ChatId, ConnectFlowId, HomeId},
-    log::{Body, HomeKind},
+    log::{Body, HomeKind, RecordRef},
     session::{
         Abilities, ClientEvent, ClientSession, PairError, RunState, ToClient,
         ToHome,
@@ -73,6 +73,12 @@ pub(super) enum Command {
     /// Sends the start of flow `flow`, read as it is sent, if the device
     /// runs the flow and the flow starts still.
     Start(ConnectFlowId),
+    /// Sends the stop that the device holds for `chat`, through `turn`, once
+    /// a session, as soon as the home's status says how it takes stops.
+    Stop {
+        chat: ChatId,
+        turn: RecordRef,
+    },
     /// Pairs with the code the home shows, as typed.
     Pair(Secret),
 }
@@ -893,6 +899,11 @@ impl Ctx {
         let mut streamed = false;
         // Whether the relay held the session for the home.
         let mut waited = false;
+        // The requests that this session's stops named, each sent once.
+        let mut stops_sent = BTreeSet::new();
+        // Whether the home stops through a named request, once its first
+        // status says.
+        let mut through = None;
         while let Some(input) = inputs.next().await {
             match input {
                 Input::Socket(SocketMessage::Binary(message)) => {
@@ -930,6 +941,13 @@ impl Ctx {
                         if opened {
                             self.time_open(home);
                         }
+                        let status = match &event {
+                            ClientEvent::Message(ToClient::Status {
+                                stops_through,
+                                ..
+                            }) => Some(*stops_through),
+                            _ => None,
+                        };
                         self.on_event(home, &mut session, event);
                         // A start over asked while the session was closed.
                         if opened && sent_start_over.is_none() {
@@ -962,9 +980,18 @@ impl Ctx {
                                 ctx.secret_deadline(home, request).await
                             }));
                         }
-                        // The stops asked while the home was out of reach.
-                        if opened {
-                            self.send_held_stops(home, &mut session);
+                        // The stops held, which the home may not have, once
+                        // its first status says how it takes them.
+                        if let Some(said) = status
+                            && through.is_none()
+                        {
+                            through = Some(said);
+                            self.send_held_stops(
+                                home,
+                                &mut session,
+                                &mut stops_sent,
+                                said,
+                            );
                         }
                     }
                 }
@@ -1004,14 +1031,11 @@ impl Ctx {
                     sent_start_over = self
                         .send_start_over(home, &mut session)
                         .or(sent_start_over),
-                // A stop the session takes is held no longer, and one it
-                // doesn't goes as it opens.
-                Input::Command(Command::Send(ToHome::Stop { chat, turn })) =>
-                    if session.send(&ToHome::Stop { chat, turn }).is_ok() {
-                        self.update_account(|account| {
-                            account.state.held_stops.remove(&chat);
-                        });
-                        self.outbox_changed();
+                // A held stop goes once a session, once its status came.
+                Input::Command(Command::Stop { chat, turn }) =>
+                    if let Some(through) = through {
+                        let sent = &mut stops_sent;
+                        self.send_stop(&mut session, sent, chat, turn, through);
                     },
                 // A cancel goes only while held. One this session can't
                 // send goes as the next opens.
@@ -1081,14 +1105,47 @@ impl Ctx {
         Some(asked)
     }
 
-    /// Sends the stops held for `home`'s chats whose turns are still open,
-    /// as its session opens, and lets go of every stop held for them.
-    fn send_held_stops(&self, home: HomeId, session: &mut ClientSession) {
-        let stops = self.update_account(|a| a.state.take_stops(home));
-        for chat in stops.into_iter().flatten() {
-            let _ = session.send(&ToHome::Stop { chat, turn: None });
+    /// Sends on `session` the stops held for `home`'s chats whose requests
+    /// the log has, as its first status comes, saying whether the home stops
+    /// `through` a named request.
+    fn send_held_stops(
+        &self,
+        home: HomeId,
+        session: &mut ClientSession,
+        sent: &mut BTreeSet<RecordRef>,
+        through: bool,
+    ) {
+        let stops = self.read_account(|a| a.state.stops_due(home));
+        for (chat, turn) in stops.into_iter().flatten() {
+            self.send_stop(session, sent, chat, turn, through);
         }
-        self.outbox_changed();
+    }
+
+    /// Sends on `session` the stop of `chat` through `turn`, unless `sent`
+    /// shows the session sent it already. A home that doesn't stop
+    /// `through` a named request reads it as a stop of the turn open, which
+    /// a later session would send again to a later turn, so the device then
+    /// holds it no longer.
+    fn send_stop(
+        &self,
+        session: &mut ClientSession,
+        sent: &mut BTreeSet<RecordRef>,
+        chat: ChatId,
+        turn: RecordRef,
+        through: bool,
+    ) {
+        let stop = ToHome::Stop {
+            chat,
+            turn: Some(turn),
+        };
+        if sent.contains(&turn) || session.send(&stop).is_err() {
+            return;
+        }
+        sent.insert(turn);
+        if !through {
+            self.update_account(|a| a.state.let_go_stop(chat, turn));
+            self.outbox_changed();
+        }
     }
 
     /// Sends on `session` the cancels held for `home`'s flows, or for flow

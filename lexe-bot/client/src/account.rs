@@ -392,8 +392,11 @@ pub(crate) struct AccountState {
     /// The newest turn request of the user's that each cloud home was
     /// woken for while asleep ([`Self::wake_for_turn`]).
     turn_wakes: BTreeMap<HomeId, RecordRef>,
-    /// The user's stop of each chat's open turn, by the turn's opener, until
-    /// the home's session takes it. The outbox keeps them.
+    /// The user's stop of each chat, by the chat's newest turn request
+    /// unanswered at the press, which it stops the turns through. Held
+    /// until that request ends, it goes as each of the home's sessions
+    /// opens, once the log has the request; a home that doesn't stop
+    /// through a request has it once. The outbox keeps them.
     pub held_stops: BTreeMap<ChatId, RecordRef>,
     /// The cancel of each flow that a session sent, by the flow, to its
     /// home, until a session of the home takes it or the home says the flow
@@ -964,6 +967,7 @@ impl AccountState {
         if re.writer == self.device.writer {
             self.logged(re, hash, rejection, fresh)?;
         }
+        self.let_go_stops();
         match rejection {
             Some(Rejection::Replayed | Rejection::Overflow) =>
                 Ok(Verdict::Uncounted),
@@ -1159,6 +1163,18 @@ impl AccountState {
             let mine = self.outbox.remove(0);
             if let Some(hash) = hash {
                 self.note_recent(re.n, hash);
+            }
+            // A stop held for the request may go, now that the log has it.
+            if let Body::Request {
+                home,
+                chat,
+                request,
+                ..
+            } = &mine.record.body
+                && let Some(chat) = chat.or(request.creates())
+                && self.held_stops.get(&chat) == Some(&re)
+            {
+                self.effects.push(Effect::Stop { home: *home, chat });
             }
             if let Some(rejection) = rejection {
                 let what = describe(&mine.record.body);
@@ -2186,9 +2202,9 @@ impl AccountState {
 
     /// What the agent is doing in `chat`: as its home reports it, or else
     /// as the log has its turn, which may wait for the user at a gated call
-    /// while its home sleeps. A turn its home hasn't reported thinks while
-    /// the home is heard from, and otherwise waits for the home, to run or
-    /// to take the user's stop.
+    /// while its home sleeps. A turn its home hasn't reported is stopping
+    /// while the user's stop of it is held, and otherwise thinks while the
+    /// home is heard from, and else waits for the home.
     pub(crate) fn run(&self, chat: &ChatId) -> RunView {
         let reported = self.reported_run(chat);
         // What a reported run took is answered by the time the run ends,
@@ -2207,9 +2223,9 @@ impl AccountState {
             (Some(run), _) => run,
             (None, true) if self.waiting_call(chat).is_some() =>
                 RunView::WaitingApproval,
+            (None, true) if self.held_stop(chat).is_some() => RunView::Stopping,
             (None, true) if home.is_some_and(|h| self.heard(&h)) =>
                 RunView::Thinking,
-            (None, true) if self.stop_held(chat) => RunView::Stopping,
             (None, true) => RunView::Queued,
             (None, false) => RunView::Idle,
         }
@@ -3251,45 +3267,72 @@ impl AccountState {
         self.turn_wakes.insert(home, newest) != Some(newest)
     }
 
-    /// Holds the user's stop of `chat`'s open turn, if it has one, until
-    /// its home's session takes it.
-    pub fn hold_stop(&mut self, chat: ChatId) {
-        if let Some(opener) = self.opener(&chat) {
-            self.held_stops.insert(chat, opener);
+    /// Holds the user's stop of `chat`, naming the chat's newest turn
+    /// request unanswered, if it has one, until that request ends. Returns
+    /// whether it held one.
+    pub fn hold_stop(&mut self, chat: ChatId) -> bool {
+        let newest = self.newest_turn(chat, false);
+        if let Some(newest) = newest {
+            self.held_stops.insert(chat, newest);
         }
+        newest.is_some()
     }
 
-    /// Takes the stops held for `home`'s chats, and for chats gone, as its
-    /// session opens: the chats whose stopped turns are still open, to stop.
-    pub fn take_stops(&mut self, home: HomeId) -> Vec<ChatId> {
-        let held = self
-            .held_stops
-            .keys()
-            .copied()
-            .filter(|chat| self.chat_home(chat).is_none_or(|h| h == home))
-            .collect::<Vec<_>>();
-        let open = held
-            .iter()
-            .copied()
-            .filter(|chat| self.stop_held(chat))
-            .collect();
-        for chat in &held {
-            self.held_stops.remove(chat);
-        }
-        open
-    }
-
-    /// Whether the user's stop of `chat`'s open turn is held.
-    fn stop_held(&self, chat: &ChatId) -> bool {
-        let held = self.held_stops.get(chat);
-        held.is_some_and(|held| self.opener(chat) == Some(*held))
-    }
-
-    /// The request that opened `chat`'s open turn, if it has one.
-    fn opener(&self, chat: &ChatId) -> Option<RecordRef> {
+    /// `chat`'s newest turn request unanswered: of those the log has, if
+    /// `logged`, else of the outbox's too.
+    pub fn newest_turn(&self, chat: ChatId, logged: bool) -> Option<RecordRef> {
         self.unanswered()
-            .find(|asked| asked.request.is_turn() && asked.chat == Some(*chat))
+            .filter(|asked| asked.request.is_turn() && asked.chat == Some(chat))
+            .filter(|asked| !logged || asked.seq.is_some())
+            .last()
             .map(|asked| asked.re)
+    }
+
+    /// Lets go of the stop held for `chat`, if it names `turn`.
+    pub fn let_go_stop(&mut self, chat: ChatId, turn: RecordRef) {
+        if self.held_stops.get(&chat) == Some(&turn) {
+            self.held_stops.remove(&chat);
+        }
+    }
+
+    /// The stops to send as `home`'s session opens: each held for one of
+    /// its chats whose request the log has, with that request.
+    pub fn stops_due(&self, home: HomeId) -> Vec<(ChatId, RecordRef)> {
+        let chats = self.held_stops.keys();
+        let ours = chats.filter(|chat| self.chat_home(chat) == Some(home));
+        ours.filter_map(|&chat| Some((chat, self.stop_due(&chat)?)))
+            .collect()
+    }
+
+    /// The request that the stop held for `chat` names, if it may go to its
+    /// home's session: the log has the request.
+    pub fn stop_due(&self, chat: &ChatId) -> Option<RecordRef> {
+        let held = self.held_stop(chat)?;
+        let logged =
+            self.outbox.iter().all(|mine| mine.record.as_ref() != held);
+        logged.then_some(held)
+    }
+
+    /// The request that the user's stop of `chat` names, while the stop is
+    /// held.
+    fn held_stop(&self, chat: &ChatId) -> Option<RecordRef> {
+        let held = *self.held_stops.get(chat)?;
+        (!Self::stop_ended(&self.model, chat, &held)).then_some(held)
+    }
+
+    /// Lets go of the stops whose requests have ended.
+    fn let_go_stops(&mut self) {
+        let model = &self.model;
+        self.held_stops
+            .retain(|chat, held| !Self::stop_ended(model, chat, held));
+    }
+
+    /// Whether the request that a stop of `chat` names has ended: the model
+    /// read it, and has it open no longer, as answered, refused, or
+    /// cancelled with its chat or home.
+    fn stop_ended(model: &Model, chat: &ChatId, re: &RecordRef) -> bool {
+        let read = re.n < model.next_n(&re.writer);
+        read && !model.open_turn(chat).any(|pending| pending.re == *re)
     }
 
     /// The home that focus wakes: the open chat's, or where a new chat goes.

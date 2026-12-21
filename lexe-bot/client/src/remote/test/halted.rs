@@ -300,6 +300,8 @@ async fn refuses_new_acts_on_a_halted_home() {
     let model = writer.read(&platform.servers());
     let user = model.node(&call).unwrap().node.parent.unwrap();
     let routine = model.routines().next().unwrap().id;
+    // The routine's run, the chat's open turn, which the stop names.
+    let run = model.pending(&cloud).next().unwrap().re;
     let connection = Connection {
         id: ConnectionId::from_array([1; 16]),
         home: cloud,
@@ -437,7 +439,10 @@ async fn refuses_new_acts_on_a_halted_home() {
     let went = || {
         let received = received.lock().unwrap();
         received.contains(&ToHome::Watch { chat: Some(chat) })
-            && received.contains(&ToHome::Stop { chat, turn: None })
+            && received.contains(&ToHome::Stop {
+                chat,
+                turn: Some(run),
+            })
             && received
                 .iter()
                 .any(|message| matches!(message, ToHome::ListFiles { .. }))

@@ -114,8 +114,11 @@ pub(crate) enum Effect {
         home: HomeId,
         message: ToHome,
     },
-    /// Sends the stop of `chat`'s turn on `home`'s session: now if it is
-    /// open, else as it opens. The device keeps it held until then.
+    /// Sends the stop held for `chat` on `home`'s session, naming its
+    /// request ([`AccountState::stop_due`]), if the session is open and the
+    /// log has the request. Each session sends it once, as the home's
+    /// status comes, and the device holds it until the request ends, or a
+    /// home that doesn't stop through a request has it.
     Stop {
         home: HomeId,
         chat: ChatId,
@@ -1754,14 +1757,33 @@ impl Account {
                     },
                 )
             }
-            // Held until its home's session takes it, as a cloud home that
-            // isn't up wakes.
+            // Held until the request it names ends, as a cloud home that
+            // isn't up wakes. While the outbox has that request, a stop of
+            // the turn the log has goes too, unheld. One of a chat with no
+            // turn request unanswered goes only if the session is open.
             Intent::Stop { chat } => {
                 let chat = state.known_chat(&chat)?;
                 let home = state.chat_home(&chat).expect("Known");
-                state.hold_stop(chat);
-                let stop = Effect::Stop { home, chat };
-                return Ok(vec![stop, Effect::Ready { home, make: false }]);
+                let mut effects = Vec::new();
+                if state.hold_stop(chat) {
+                    effects.push(Effect::Stop { home, chat });
+                    let logged = match state.stop_due(&chat) {
+                        Some(_) => None,
+                        None => state.newest_turn(chat, true),
+                    };
+                    if let Some(turn) = logged {
+                        let message = ToHome::Stop {
+                            chat,
+                            turn: Some(turn),
+                        };
+                        effects.push(Effect::Session { home, message });
+                    }
+                } else {
+                    let message = ToHome::Stop { chat, turn: None };
+                    effects.push(Effect::Session { home, message });
+                }
+                effects.push(Effect::Ready { home, make: false });
+                return Ok(effects);
             }
             Intent::Rewind { chat, node } => {
                 let (chat, home) = state.known_chat_home(&chat)?;
