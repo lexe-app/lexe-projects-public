@@ -226,6 +226,10 @@ pub(crate) struct AccountState {
     /// of the entries the model judged: how far this device read the log,
     /// as it tells a cloud home. Rebuilt at each unlock.
     chain: mark::Mark,
+    /// How the model judged the entries the replica doesn't hold, as an
+    /// append that failed leaves them out, with their hashes: read again,
+    /// each must be the same.
+    pub unstored: BTreeMap<u64, (Verdict, [u8; 32])>,
     /// The entries that the replica holds as husks, and that no purge it
     /// read has named yet.
     pub husks: BTreeSet<u64>,
@@ -400,8 +404,8 @@ pub(crate) struct AccountState {
     /// fork: all that a first sync lists.
     pub made_here: BTreeSet<ChatId>,
     /// The last entry of the replica before it was rebuilt, until the
-    /// rebuilt one reaches it: what it holds up to there was checked when
-    /// it was fresh.
+    /// rebuilt one holds it: what it holds up to there was checked when it
+    /// was fresh.
     pub mark: Option<Mark>,
     /// The markdown of the finished nodes the open chat last showed, each
     /// parsed once while it shows.
@@ -817,6 +821,7 @@ impl AccountState {
                 seq: 0,
                 hash: mark::Mark::START,
             },
+            unstored: BTreeMap::new(),
             husks: BTreeSet::new(),
             unfetched: BTreeSet::new(),
             aside: BTreeSet::new(),

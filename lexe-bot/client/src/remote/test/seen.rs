@@ -213,6 +213,134 @@ async fn a_rebuild_states_the_old_chain() {
     seen_is(&client, read_to(&platform, &writer, u64::MAX)).await;
 }
 
+/// A rebuild whose append failed holds the log, as it reads it again, to
+/// what it read: to the old replica's last entry, until the replica holds
+/// past it, and to each entry as it judged it. A log that took one back or
+/// changed one meanwhile is refused, and the device states the old chain,
+/// across a restart too.
+#[tokio::test]
+async fn a_rebuild_reads_again_as_it_judged() {
+    for shorter in [true, false] {
+        let (platform, writer, read) = read_three().await;
+        rebuilds(&platform).await;
+        platform.clearing.appends_failing.store(1, Ordering::SeqCst);
+        let client = Client::new(config(), platform.clone()).unwrap();
+        let mut watch = Watch::new(&client);
+        let offline =
+            |w: &Watch| matches!(w.sync(), Some(SyncState::Offline { .. }));
+        watch.until("offline", offline).await;
+
+        {
+            let mut servers = platform.servers();
+            let log = servers.logs.get_mut(&writer.account).unwrap();
+            match shorter {
+                true => drop(log.pop()),
+                false => log[1].data.0[40] ^= 1,
+            }
+            servers.live.clear();
+        }
+        let refused =
+            |w: &Watch| matches!(w.sync(), Some(SyncState::Refused { .. }));
+        watch.until("refused", refused).await;
+        assert_eq!(seen(&client), read, "shorter: {shorter}");
+        let (client, _watch) = restarted(client, watch, &platform).await;
+        seen_is(&client, read).await;
+    }
+}
+
+/// A rebuild starts only with the old replica's chain: a replica that
+/// won't read whole fails the unlock and stays, and the next unlock
+/// rebuilds it, holding the log to the entries before its last.
+#[tokio::test]
+async fn a_rebuild_starts_with_the_old_chain() {
+    let (platform, writer, _) = read_three().await;
+    rebuilds(&platform).await;
+    change_entry(&platform, &writer, 2);
+    platform
+        .clearing
+        .log_loads_failing
+        .store(1, Ordering::SeqCst);
+    let client = Client::new(config(), platform.clone()).unwrap();
+    let mut watch = Watch::new(&client);
+    let failed = |w: &Watch| {
+        matches!(w.session, Some(SessionView::Locked { error: Some(_), .. }))
+    };
+    watch.until("the failed unlock", failed).await;
+    let last = platform.native.last_log().await.unwrap();
+    assert_eq!(last.map(|last| last.seq), Some(3));
+
+    let (_client, mut watch) = restarted(client, watch, &platform).await;
+    refused_as_different(&mut watch).await;
+}
+
+/// A refused rebuild keeps stating the old replica's chain, after a later
+/// release's stamp too, which a refused replica never rebuilds for.
+#[tokio::test]
+async fn a_refused_rebuild_keeps_the_old_chain() {
+    let (platform, writer, read) = read_three().await;
+    rebuilds(&platform).await;
+    change_entry(&platform, &writer, 2);
+    let client = Client::new(config(), platform.clone()).unwrap();
+    let mut watch = Watch::new(&client);
+    refused_as_different(&mut watch).await;
+    seen_is(&client, read).await;
+    drop((client, watch));
+
+    let native = &platform.native;
+    let stamp = native.load("replica".into()).await.unwrap().unwrap();
+    let mut stamp = serde_json::from_slice::<Value>(&stamp).unwrap();
+    stamp["version"] = json!(REPLICA_VERSION + 1);
+    let stamp = serde_json::to_vec(&stamp).unwrap();
+    native.store("replica".into(), Some(stamp)).await.unwrap();
+    let client = Client::new(config(), platform.clone()).unwrap();
+    let mut watch = Watch::new(&client);
+    refused_as_different(&mut watch).await;
+    seen_is(&client, read).await;
+}
+
+/// A device signed up whose replica holds three entries, and how far it
+/// read them, its client gone.
+async fn read_three() -> (Arc<TestPlatform>, Writer, Option<SeenMark>) {
+    let (client, platform, watch) = signed_up().await;
+    let writer = Writer::of(&client);
+    for _ in 0..2 {
+        let chat = ChatId::from_rng(&mut SysRng::new());
+        let body = Body::Delete { chat };
+        writer.write(&mut platform.servers(), Writer::device(), body);
+    }
+    poll_until("the replica", async || {
+        let last = platform.native.last_log().await.unwrap();
+        last.is_some_and(|last| last.seq == 3)
+    })
+    .await;
+    let read = read_to(&platform, &writer, 3);
+    seen_is(&client, read).await;
+    drop((client, watch));
+    (platform, writer, read)
+}
+
+/// Changes the server's entry at `seq` of `writer`'s log.
+fn change_entry(platform: &TestPlatform, writer: &Writer, seq: u64) {
+    let mut servers = platform.servers();
+    let log = servers.logs.get_mut(&writer.account).unwrap();
+    let index = usize::try_from(seq - 1).unwrap();
+    log[index].data.0[40] ^= 1;
+    servers.live.clear();
+}
+
+/// Waits until the log is refused as one that changed an entry the device
+/// had read.
+async fn refused_as_different(watch: &mut Watch) {
+    let refused =
+        |w: &Watch| matches!(w.sync(), Some(SyncState::Refused { .. }));
+    watch.until("refused", refused).await;
+    let Some(SyncState::Refused { error }) = watch.sync() else {
+        unreachable!()
+    };
+    let different = "a different copy of your chats";
+    assert!(error.message.contains(different), "{}", error.message);
+}
+
 /// Neither a shorter log, one that changed an entry, one of another epoch
 /// nor a server that fails takes away how far the device read, across a
 /// restart too.

@@ -250,7 +250,7 @@ impl Ctx {
     /// Drops the replica if a reader of another [`REPLICA_VERSION`] laid it
     /// out, so that the log is read again from the start, unless the log is
     /// refused. The replica's stamp, with the mark a rebuilt replica must
-    /// reach.
+    /// reach; an error if the replica to drop won't read whole.
     async fn stamp_replica(
         &self,
         log_key: &LogKey,
@@ -275,32 +275,25 @@ impl Ctx {
             return Ok(stamp);
         }
 
-        // The mark is kept before the replica goes, so that a rebuild cut
-        // short keeps it. A replica this build can't read, as a newer build
-        // may lay out, gives none, and one it can't read whole no chain.
-        let last = self.platform.last_log().await.ok().flatten();
-        let mut last =
-            last.map(|last| helpers::mark(log_key, account_pk, &last));
-        if let Some(last) = &mut last {
-            let chain = self.replica_chain(log_key, account_pk).await;
-            last.chain = chain
-                .filter(|chain| chain.seq == last.seq)
-                .map(|chain| chain.hash);
-        }
-        let mark = stamp.mark.into_iter().chain(last).max_by_key(|m| m.seq);
         // compat: Of epoch 0, as above, if it held anything.
-        let epoch = stamp.epoch.or(mark.is_some().then_some(0));
+        let held =
+            stamp.mark.is_some() || self.platform.last_log().await?.is_some();
+        let epoch = stamp.epoch.or(held.then_some(0));
+        // A refused replica stays, with the mark of the one it replaced, if
+        // it was rebuilt: it is never the source of a chain.
         if self.platform.load(Self::REFUSED.into()).await?.is_some() {
-            return Ok(Stamp {
-                epoch,
-                mark: None,
-                ..stamp
-            });
+            return Ok(Stamp { epoch, ..stamp });
         }
+
+        // The mark, with the chain through it, is kept before the replica
+        // goes, so that a rebuild cut short keeps it. A rebuild starts only
+        // with that chain: a replica that won't read whole fails the unlock,
+        // and the next one tries again.
+        let last = self.replica_mark(log_key, account_pk).await?;
         let kept = Stamp {
             version: stamp.version,
             epoch,
-            mark,
+            mark: stamp.mark.into_iter().chain(last).max_by_key(|m| m.seq),
             first_sync: false,
         };
         self.keep_json(Self::REPLICA, Some(&kept)).await?;
@@ -313,34 +306,40 @@ impl Ctx {
         Ok(stamp)
     }
 
-    /// The chained hash through the replica's last entry, as a rebuild must
-    /// reach it again; `None` if an entry won't read.
-    async fn replica_chain(
+    /// The replica's last entry, with the chained hash through it, as a
+    /// rebuild must reach it again: `None` if the replica is empty, and an
+    /// error if it won't read whole.
+    async fn replica_mark(
         &self,
         log_key: &LogKey,
         account_pk: &ed25519::PublicKey,
-    ) -> Option<mark::Mark> {
+    ) -> Result<Option<Mark>, TaskError> {
         let mut chain = mark::Mark {
             seq: 0,
             hash: mark::Mark::START,
         };
+        let mut last = None;
         loop {
             let page = self.platform.load_log(
                 chain.seq,
                 Self::REPLICA_PAGE,
                 Self::REPLICA_PAGE_BYTES,
             );
-            let page = page.await.ok()?;
+            let page = page.await?;
             if page.is_empty() {
-                return Some(chain);
+                let chain = Some(chain.hash);
+                return Ok(last.map(|last| Mark { chain, ..last }));
             }
             for kept in &page {
                 if kept.seq != chain.seq + 1 {
-                    return None;
+                    return Err(TaskError::other(
+                        "This device's copy of your chats is missing a part",
+                    ));
                 }
                 let entry = helpers::mark(log_key, account_pk, kept);
                 chain.hash = mark::Mark::chain(&chain.hash, &entry.hash);
                 chain.seq = kept.seq;
+                last = Some(entry);
             }
             self.platform.yield_now().await;
         }
@@ -813,9 +812,22 @@ impl Ctx {
                         if refused.is_some() {
                             return;
                         }
+                        let state = &mut account.state;
+                        // One the model judged, read again as an append that
+                        // failed left it out of the replica, must be the
+                        // same, and is kept as it was judged.
+                        if seq <= state.model.seq() {
+                            match state.unstored.get(&seq) {
+                                Some(&(verdict, judged)) if judged == hash =>
+                                    verdicts.push((verdict, hash)),
+                                _ =>
+                                    refused =
+                                        Some(helpers::refused(Self::DIFFERS)),
+                            }
+                            return;
+                        }
                         // Up to the mark, as from the replica, this device's
                         // records were checked when they were fresh.
-                        let state = &mut account.state;
                         let fresh =
                             state.mark.is_none_or(|mark| seq > mark.seq);
                         if state.rebuilt_differs(seq, &hash) {
@@ -834,9 +846,6 @@ impl Ctx {
                                 let message = &error.message;
                                 refused = Some(helpers::refused(message));
                             }
-                        }
-                        if state.mark.is_some_and(|mark| seq >= mark.seq) {
-                            state.mark = None;
                         }
                     });
                 credit_spent |= std::mem::take(&mut account.state.credit_spent);
@@ -860,7 +869,9 @@ impl Ctx {
             self.retry_session(home);
         }
 
-        let kept = entries.into_iter().zip(verdicts).map(|(entry, verdict)| {
+        let first = entries.first().map_or(0, |entry| entry.seq);
+        let judged = verdicts.iter().copied();
+        let kept = entries.into_iter().zip(judged).map(|(entry, verdict)| {
             let data = match verdict {
                 (Verdict::Signed, _) => KeptData::Signed(entry.data.0),
                 (Verdict::Uncounted, hash) => KeptData::Uncounted { hash },
@@ -885,7 +896,15 @@ impl Ctx {
             .skip_while(|kept| kept.seq <= sync.replica)
             .collect::<Vec<_>>();
         let replica = unkept.last().map_or(sync.replica, |kept| kept.seq);
-        self.write(|p| p.append_log(unkept)).await?;
+        if let Err(e) = self.write(|p| p.append_log(unkept)).await {
+            // How the model judged them stays, for a read of them again.
+            self.update_account(|account| {
+                let judged = (first..).zip(verdicts);
+                let unstored = judged.filter(|(seq, _)| *seq > sync.replica);
+                account.state.unstored.extend(unstored);
+            });
+            return Err(e);
+        }
         sync.replica = replica;
         if first_ended {
             self.end_first_sync().await?;
@@ -894,6 +913,11 @@ impl Ctx {
             let state = &mut account.state;
             state.replica_bytes += bytes;
             state.settle_let_go(replica);
+            state.unstored.retain(|&seq, _| seq > replica);
+            // The old replica's mark goes once the replica holds past it.
+            if state.mark.is_some_and(|mark| replica >= mark.seq) {
+                state.mark = None;
+            }
         });
         self.send_seen();
         // The log may have taken records of the outbox, which the device then

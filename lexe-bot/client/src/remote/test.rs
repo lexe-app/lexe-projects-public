@@ -3944,6 +3944,25 @@ struct Clearing {
     keeps_failing: AtomicUsize,
     /// The key whose stores fail while it is set.
     stores_failing: Mutex<Option<&'static str>>,
+    /// How many appends to the replica are still to fail.
+    appends_failing: AtomicUsize,
+    /// How many reads of a page of the replica are still to fail.
+    log_loads_failing: AtomicUsize,
+}
+
+impl Clearing {
+    /// A failure, as of the disk, for the next of the calls `failing`
+    /// counts, which it counts down; `None` once it counts none.
+    fn fail<T: Send + 'static>(
+        failing: &AtomicUsize,
+    ) -> Option<BoxFuture<'static, Result<T, PlatformError>>> {
+        let counted = |n: usize| n.checked_sub(1);
+        failing
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, counted)
+            .ok()?;
+        let failed = PlatformError::Storage("The disk failed".to_owned());
+        Some(Box::pin(async { Err(failed) }))
+    }
 }
 
 #[derive(Default)]
@@ -4177,6 +4196,9 @@ impl Platform for TestPlatform {
         limit: u32,
         max_bytes: usize,
     ) -> BoxFuture<'static, Result<Vec<Kept>, PlatformError>> {
+        if let Some(failed) = Clearing::fail(&self.clearing.log_loads_failing) {
+            return failed;
+        }
         self.native.load_log(after, limit, max_bytes)
     }
 
@@ -4195,6 +4217,9 @@ impl Platform for TestPlatform {
         &self,
         entries: Vec<Kept>,
     ) -> BoxFuture<'static, Result<(), PlatformError>> {
+        if let Some(failed) = Clearing::fail(&self.clearing.appends_failing) {
+            return failed;
+        }
         self.native.append_log(entries)
     }
 
@@ -4292,10 +4317,8 @@ impl Platform for TestPlatform {
             Some(_) => &self.clearing.keeps_failing,
             None => &self.clearing.forgets_failing,
         };
-        if failing.load(Ordering::SeqCst) > 0 {
-            failing.fetch_sub(1, Ordering::SeqCst);
-            let failed = PlatformError::Storage("The disk failed".to_owned());
-            return Box::pin(async { Err(failed) });
+        if let Some(failed) = Clearing::fail(failing) {
+            return failed;
         }
         self.written.lock().unwrap().extend(value.clone());
         self.native.store_secret(key, value)
