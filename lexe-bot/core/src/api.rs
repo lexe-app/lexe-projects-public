@@ -2224,6 +2224,23 @@ pub struct ModelPrice {
     pub cached_input_micro: Option<u64>,
 }
 
+impl ModelPrice {
+    /// What a response that used `usage` costs at this price, in USD
+    /// pico-dollars, a millionth of a micro-dollar each, exactly: each
+    /// part's tokens at its price per million. Input read from the cache is
+    /// at the cached price, or at the input price where there is none.
+    pub fn cost_pico(&self, usage: &Usage) -> u128 {
+        let cached = usage.cached_tokens.min(usage.input_tokens);
+        let uncached = usage.input_tokens - cached;
+        let cached_micro = self.cached_input_micro.unwrap_or(self.input_micro);
+        let part =
+            |tokens: u64, micro: u64| u128::from(tokens) * u128::from(micro);
+        part(uncached, self.input_micro)
+            .saturating_add(part(cached, cached_micro))
+            .saturating_add(part(usage.output_tokens, self.output_micro))
+    }
+}
+
 /// `PUT /v1/home/alarm`: wake this home at `at`, with nobody present.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct AlarmRequest {
@@ -5006,6 +5023,49 @@ mod test {
         let older = json!({ "id": "glm-5.3", "name": "GLM 5.3" });
         let older = serde_json::from_value::<ModelInfo>(older).unwrap();
         assert_eq!(older.list_price, None);
+    }
+
+    /// A response costs its uncached input, cached input and output, each
+    /// at its price, to the pico-dollar: here at the price list's, 1.5 times
+    /// DeepSeek V4.1 Flash's list price. Cached input is priced as input
+    /// where the cache has no price of its own, and is never more than the
+    /// input.
+    #[test]
+    fn prices_a_response_exactly() {
+        let price = ModelPrice {
+            input_micro: 900_000,
+            output_micro: 2_175_000,
+            cached_input_micro: Some(15_000),
+        };
+        let usage = |input_tokens, cached_tokens, output_tokens| Usage {
+            input_tokens,
+            output_tokens,
+            cached_tokens,
+        };
+
+        // 3,000 uncached tokens at 0.9 micro-dollars, 27,000 cached at
+        // 0.015, and 401 out at 2.175.
+        let response = usage(30_000, 27_000, 401);
+        let pico = 2_700_000_000 + 405_000_000 + 872_175_000;
+        assert_eq!(price.cost_pico(&response), pico);
+
+        let uncached = ModelPrice {
+            cached_input_micro: None,
+            ..price.clone()
+        };
+        let pico = 27_000_000_000 + 872_175_000;
+        assert_eq!(uncached.cost_pico(&response), pico);
+
+        let overcached = usage(1_000, 5_000, 0);
+        assert_eq!(price.cost_pico(&overcached), 15_000_000);
+
+        let dearest = ModelPrice {
+            input_micro: u64::MAX,
+            output_micro: u64::MAX,
+            cached_input_micro: None,
+        };
+        let most = usage(u64::MAX, 0, u64::MAX);
+        assert_eq!(dearest.cost_pico(&most), u128::MAX);
     }
 
     /// A client from before prices reads models and an offer that carry
