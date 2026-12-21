@@ -199,6 +199,7 @@ describe("a bot's page", () => {
     flushSync();
     const rename = target.querySelector("input.rename");
     expect(rename?.getAttribute("maxlength")).toBe("60");
+    expect(rename?.getAttribute("aria-label")).toBe("Bot's name");
 
     const made = makeBot(views.chats[1]);
     flushSync();

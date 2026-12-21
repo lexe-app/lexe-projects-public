@@ -42,7 +42,7 @@ function onkeydown(e: KeyboardEvent & { currentTarget: HTMLInputElement }) {
 
 <input
   class="rename"
-  aria-label="Chat's name"
+  aria-label={bots ? "Bot's name" : "Chat's name"}
   {maxlength}
   value={chat.title}
   {onkeydown}

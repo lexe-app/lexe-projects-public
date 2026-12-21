@@ -159,6 +159,13 @@ describe("a new bot, on the fake", () => {
       target.querySelector<HTMLTextAreaElement>(".composer textarea")
         ?.placeholder,
     ).toBe("Reply to Plants");
+    // It renames as a bot.
+    const rename = target.querySelector<HTMLElement>(".rename-chat")!;
+    expect(rename.getAttribute("aria-label")).toBe("Rename bot");
+    rename.click();
+    app.flushSync();
+    const field = target.querySelector(".chat-head input.rename");
+    expect(field?.getAttribute("aria-label")).toBe("Bot's name");
 
     // The message started it, so the next new chat is a chat.
     go("/");

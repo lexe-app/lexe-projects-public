@@ -471,7 +471,7 @@ $effect.pre(() => {
         <button
           type="button"
           class="ghost icon sm rename-chat"
-          aria-label="Rename chat"
+          aria-label={bot ? "Rename bot" : "Rename chat"}
           title="Rename"
           onclick={() => (renaming = true)}
         >
