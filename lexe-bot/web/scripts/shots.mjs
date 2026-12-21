@@ -167,6 +167,10 @@ const SCENARIOS = {
     await page.getByText("This account was deleted.").waitFor();
     await shot("deleted");
   },
+  free_day_left: freeChat,
+  free_day_spent: freeChat,
+  free_door: freeChat,
+  free_trial: freeChat,
   browser_hand_over: liveView,
   // A name the fake lacks, for which the page lists those it has.
   no_such_scenario: async () => {},
@@ -189,6 +193,27 @@ const PAGES = {
     show: () => {},
   },
   plan_comped: { scenario: "plan_comped", path: "/credits", show: () => {} },
+  free_day_left_credits: {
+    scenario: "free_day_left",
+    path: "/credits",
+    show: () => {},
+  },
+  free_day_spent_credits: {
+    scenario: "free_day_spent",
+    path: "/credits",
+    show: () => {},
+  },
+  free_door_credits: {
+    scenario: "free_door",
+    path: "/credits",
+    show: () => {},
+  },
+  free_trial_credits: {
+    scenario: "free_trial",
+    path: "/credits",
+    show: () => {},
+  },
+  free_stop: { scenario: "free_day_left", path: "/", show: freeStop },
   plan_portal: { scenario: "signed_in", path: "/credits", show: portal },
   search: { scenario: "signed_in", path: "/", show: search },
   checkout_paid: {
@@ -1511,6 +1536,54 @@ async function drawer({ page, size, shot }) {
   await page.getByRole("button", { name: "Chats and homes" }).click();
   await page.waitForTimeout(400);
   await shot("drawer");
+}
+
+/** Starts a new chat from the sidebar, which is in the drawer on a phone. */
+async function newChat({ page, size }) {
+  if (size === "phone") {
+    await page.getByRole("button", { name: "Chats and homes" }).click();
+  }
+  await page.getByRole("link", { name: "New chat" }).click();
+}
+
+/**
+ * On the free tier, a turn that thinks on while turns in two other chats
+ * spend the day's credits: then the limit stands in its chat's box, beside
+ * Stop.
+ */
+async function freeStop(ctx) {
+  const { page, size, shot } = ctx;
+  await send(page, "Toil on");
+  await page.getByRole("button", { name: "Stop" }).waitFor();
+  for (const text of ["A quick one", "Another quick one"]) {
+    await newChat(ctx);
+    await send(page, text);
+    await page.getByText("Sure! Here is a quick answer").waitFor();
+  }
+  if (size === "phone") {
+    await page.getByRole("button", { name: "Chats and homes" }).click();
+  }
+  await page.getByRole("link", { name: /Toil on/ }).click();
+  await page
+    .locator(".foot.free-out")
+    .getByRole("button", { name: "Stop" })
+    .waitFor();
+  await page.waitForTimeout(400);
+  await shot("stop");
+}
+
+/** On the free tier: the phone's drawer, then a chat of the day before. */
+async function freeChat(ctx) {
+  const { page, shot } = ctx;
+  await drawer(ctx);
+  await page.getByRole("link", { name: /Three days in Lisbon/ }).click();
+  await page
+    .getByRole("main")
+    .getByText(/Lisbon in March/)
+    .first()
+    .waitFor();
+  await page.waitForTimeout(400);
+  await shot("chat");
 }
 
 /** Opens the chat waiting at an offer, until its card shows `text`. */

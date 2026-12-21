@@ -16,6 +16,9 @@ export type Entry = {
   under?: Entry[];
 };
 
+/** The id of Settings' button that adds an email, which a link focuses. */
+export const ADD_EMAIL = "add-email";
+
 /** The id of `home`'s name in Settings, for the nav's entry for it. */
 export function homeTitle(home: HomeView): string {
   return `home-${home.id}-title`;

@@ -5,6 +5,7 @@ import {
   multiplier,
   relativePrice,
   time,
+  timed,
   waited,
   weekdayAndTime,
   when,
@@ -61,6 +62,15 @@ describe("dates and times", () => {
       expect(day(at, { now }), language).toMatch(/12/);
       expect(dayAndTime(at, { now }), language).toMatch(/12.*9:14/);
     }
+  });
+});
+
+describe("timed", () => {
+  it("writes its time as the time of day, if it has one", () => {
+    const at = new Date(2026, 10, 12, 16).getTime();
+    const words = { before: "Back at ", at, after: "." };
+    expect(timed(words)).toBe(`Back at ${time(at)}.`);
+    expect(timed({ ...words, at: null })).toBe("Back at .");
   });
 });
 

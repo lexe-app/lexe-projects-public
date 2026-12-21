@@ -110,7 +110,10 @@ async function more(button: HTMLElement) {
     {#if credits}
       {@const top = summary(credits)}
       <div class="summary">
-        {#if top.kind === "out"}
+        {#if top.kind === "free"}
+          {#if top.lead}<p class="lead">{top.lead}</p>{/if}
+          {#if top.trial}<p class="from">{top.trial}</p>{/if}
+        {:else if top.kind === "out"}
           <div class="callout bad" role="note">
             <Icon name="alert" size={16} />
             <p>{top.why}</p>
@@ -262,6 +265,13 @@ async function more(button: HTMLElement) {
 
   .from {
     color: var(--text-2);
+  }
+
+  /* The free tier's day, a sentence or two. */
+  .lead {
+    color: var(--text-strong);
+    font-size: var(--fs-lg);
+    font-weight: var(--fw-strong);
   }
 
   .worth,

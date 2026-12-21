@@ -49,7 +49,7 @@ import RemoveHome from "./RemoveHome.svelte";
 import ReplaceRecoveryCode from "./ReplaceRecoveryCode.svelte";
 import SectionNav from "./SectionNav.svelte";
 import { sandboxLine, stillAsking } from "./sandbox";
-import { homeTitle } from "./sections";
+import { ADD_EMAIL, homeTitle } from "./sections";
 import Verification from "./Verification.svelte";
 import { INTRO as VERIFICATION_INTRO } from "./verification";
 
@@ -272,6 +272,7 @@ function wake(home: HomeView, next: HTMLElement | null | undefined) {
                     <button
                       type="button"
                       class="secondary sm"
+                      id={ADD_EMAIL}
                       aria-label="Add email"
                       onclick={() => (editingEmail = true)}
                     >

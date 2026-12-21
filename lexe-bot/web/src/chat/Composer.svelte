@@ -14,6 +14,7 @@ import { draftOf, isImage } from "./drafts.svelte";
 import FileChip from "./FileChip.svelte";
 import ModelPicker from "./ModelPicker.svelte";
 import { canStop } from "./run";
+import StopButton from "./StopButton.svelte";
 
 /**
  * The message box under a chat. It grows with its text; Enter sends and
@@ -246,16 +247,7 @@ $effect(() => {
       />
     </div>
     {#if stoppable && draft.empty && chat}
-      <!-- Muted while the run waits on the person. -->
-      <button
-        type="button"
-        class={["icon stop", chat.run === "waiting_approval" && "secondary"]}
-        aria-label="Stop"
-        title="Stop"
-        onclick={() => dispatch({ kind: "stop", chat: chat.id })}
-      >
-        <Icon name="stop" size={14} />
-      </button>
+      <StopButton {chat} />
     {:else}
       <button
         type="submit"
@@ -337,8 +329,7 @@ $effect(() => {
     color: var(--text-muted);
   }
 
-  .send,
-  .stop {
+  .send {
     width: 2.25rem;
     height: 2.25rem;
     border-radius: 50%;

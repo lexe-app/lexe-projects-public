@@ -14,11 +14,14 @@ let {
   chat,
   content,
   running,
+  sends = true,
 }: {
   chat: string;
   content: Extract<BlockContent, { kind: "hand_over" }>;
   /** A turn runs in the chat, so an answer would wait behind it. */
   running: boolean;
+  /** A message may be sent, which an answer is. */
+  sends?: boolean;
 } = $props();
 
 const home = $derived(views.chat?.home);
@@ -30,6 +33,7 @@ const home = $derived(views.chat?.home);
   options={content.answers}
   status={content.state}
   {running}
+  {sends}
 >
   {#if content.state.kind !== "answered" && home}
     {@const at = home}

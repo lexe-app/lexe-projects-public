@@ -6,6 +6,7 @@ import { makeBot } from "../bots/makeBot";
 import { newBot, sendMessage } from "../bots/newBot.svelte";
 import { needsPlan, standing } from "../credits/out";
 import PlanWelcome from "../credits/PlanWelcome.svelte";
+import { places } from "../credits/places.svelte";
 import { freeTimeLine } from "../credits/plan";
 import { openDesktopView } from "../desktop/open";
 import { deleteChat } from "../lib/actions";
@@ -26,7 +27,7 @@ import {
   versionPlace,
 } from "../lib/blocks";
 import { now } from "../lib/clock.svelte";
-import { waited } from "../lib/format";
+import { timed, waited } from "../lib/format";
 import {
   botPath,
   followLink,
@@ -48,6 +49,7 @@ import {
   wakeNote,
 } from "../main/homes";
 import HostFailedLine from "../settings/HostFailedLine.svelte";
+import { ADD_EMAIL } from "../settings/sections";
 import { hostFailed } from "../settings/verification";
 import BotGhost from "../ui/BotGhost.svelte";
 import Icon from "../ui/Icon.svelte";
@@ -60,9 +62,10 @@ import { expanded } from "./expanded.svelte";
 import { exportChat } from "./export";
 import { FEEDBACK, shareFeedback } from "./feedback";
 import RenameField from "./RenameField.svelte";
-import { routineRunWait, SENDING, sendWait } from "./run";
+import { canStop, routineRunWait, SENDING, sendWait } from "./run";
 import StackView from "./StackView.svelte";
 import StepsView from "./StepsView.svelte";
+import StopButton from "./StopButton.svelte";
 import { switched } from "./switched";
 import VirtualList from "./VirtualList.svelte";
 import { openLiveView } from "./watch";
@@ -81,6 +84,17 @@ let {
   /** The drawer's button, on a phone. */
   menuButton?: Snippet;
 } = $props();
+
+/**
+ * On the free tier, what stands in the chat box's place while the day's free
+ * credits are spent or paused, or the account is below zero: why, and the
+ * controls for what those words offer, an email address and the plan.
+ */
+interface FreeOut {
+  why: string;
+  email: boolean;
+  plan: boolean;
+}
 
 /** What the agent is doing, after the blocks: a label, and more on it. */
 interface Status {
@@ -174,10 +188,44 @@ const freeTime = $derived(
     : freeTimeLine(credits, views.chats.length),
 );
 /**
- * The composer waits for the account's standing, and for a chat the address
- * names to open. It gives way to the plan and to a halted home's notice.
+ * The free tier's limit, in a new chat's welcome or an open chat's box. With
+ * no words for it, the box stays, and the core refuses a send.
  */
-const composes = $derived(at !== "unread" && !plan && !halt && !awaited);
+const freeOut = $derived.by((): FreeOut | null => {
+  if (at !== "free_out" || !credits) return null;
+  const lead = credits.free?.lead;
+  const why = lead ? timed(lead) : credits.why_out_message;
+  if (!why) return null;
+  return {
+    why,
+    email: credits.why_out === "door",
+    plan: credits.free?.offers_plan ?? false,
+  };
+});
+/**
+ * The composer waits for the account's standing, and for a chat the address
+ * names to open. It gives way to the plan, to a halted home's notice, and
+ * to the free tier's limit.
+ */
+const composes = $derived(
+  at !== "unread" && !plan && !halt && !awaited && !freeOut,
+);
+
+/** A turn runs in the open chat that Stop can stop. */
+const stoppable = $derived(!!chat && canStop(chat, home));
+
+/** Opens the Credits page with the plan's chooser open. */
+function startPlan(e: MouseEvent) {
+  places.open.add("plan");
+  followLink(e, "/credits");
+}
+
+/** Opens Settings, and focuses its button that adds an email. */
+async function addEmail(e: MouseEvent) {
+  if (!followLink(e, "/settings")) return;
+  await tick();
+  document.getElementById(ADD_EMAIL)?.focus();
+}
 
 /**
  * The bot the header shows, where the client shows bots: the chat's, with
@@ -326,6 +374,12 @@ let composer = $state<HTMLElement>();
 let composerView = $state<Composer>();
 /** Whether a halted home's notice showed, as of the last change. */
 let haltShown = false;
+/** The free tier's limit, in the composer's place. */
+let freeWhy = $state<HTMLElement>();
+/** Whether the composer showed, as of the last change. */
+let composed = false;
+/** Whether the free tier's limit showed, as of the last change. */
+let freeShown = false;
 /** Files dragged over the page: the depth of elements they've entered. */
 let dragDepth = $state(0);
 
@@ -365,6 +419,20 @@ $effect(() => {
     composer?.querySelector("textarea")?.focus();
   }
   haltShown = !!halt;
+});
+
+// The free tier's limit and the composer take each other's place, and
+// focus lost with one goes to the other: to the limit, which says why, and
+// back to the box, except on a touch screen, where it would open the
+// keyboard.
+$effect(() => {
+  const lost = document.activeElement === document.body;
+  if (composed && freeOut && lost) freeWhy?.focus();
+  if (freeShown && composes && lost && !matchMedia("(pointer: coarse)").matches) {
+    composer?.querySelector("textarea")?.focus();
+  }
+  composed = composes;
+  freeShown = !!freeOut;
 });
 
 // Before the list mounts, which may start at the fragment's block.
@@ -413,6 +481,38 @@ $effect.pre(() => {
   jump = { chat: chat.id, key, mark: false };
 });
 </script>
+
+<!-- The free tier's limit: why, beside Stop while the open chat's turn can
+     be stopped, and the controls its words offer. In a new chat the first
+     is solid; in an open chat, which the person came to read, none is. -->
+{#snippet freeLimit(out: FreeOut, solid: boolean)}
+  <div class="why">
+    <p tabindex="-1" bind:this={freeWhy}>{out.why}</p>
+    {#if chat && stoppable}<StopButton {chat} />{/if}
+  </div>
+  {#if out.email || out.plan}
+    <div class="controls">
+      {#if out.email}
+        <a
+          class={["button", !solid && "secondary"]}
+          href="/settings"
+          onclick={addEmail}
+        >
+          Add an email address
+        </a>
+      {/if}
+      {#if out.plan}
+        <a
+          class={["button", (!solid || out.email) && "secondary"]}
+          href="/credits"
+          onclick={startPlan}
+        >
+          Start the plan
+        </a>
+      {/if}
+    </div>
+  {/if}
+{/snippet}
 
 <!-- Dropping files is a shortcut; the composer's button attaches by
      keyboard. -->
@@ -598,6 +698,7 @@ $effect.pre(() => {
               ? tryAgainFrom(blocks, at)
               : null}
             oncontinue={at === blocks.length - 1 ? sendContinue : null}
+            sends={!freeOut}
           />
         {/snippet}
         <VirtualList
@@ -687,6 +788,17 @@ $effect.pre(() => {
       <div class="welcome">
         <PlanWelcome {credits} need={at} {deleted} />
       </div>
+    {:else if freeOut}
+      <!-- The free tier's limit stands in the welcome's place. -->
+      <div class="welcome free-out" role="status">
+        {#if deleted}
+          <p class="muted">{deleted}</p>
+        {/if}
+        {#if failed}
+          <p><HostFailedLine /></p>
+        {/if}
+        {@render freeLimit(freeOut, true)}
+      </div>
     {:else}
       <div class="welcome">
         <h2 tabindex="-1" bind:this={welcomeTitle}>What should we do?</h2>
@@ -742,6 +854,10 @@ $effect.pre(() => {
   {#if chat && halt && home}
     <div class="foot">
       <HaltNotice home={home.id} {halt} />
+    </div>
+  {:else if chat && freeOut}
+    <div class="foot free-out" role="status">
+      {@render freeLimit(freeOut, false)}
     </div>
   {:else if composes}
     <div class="foot" bind:this={composer}>
@@ -960,6 +1076,37 @@ $effect.pre(() => {
     padding: 0 var(--gutter) calc(var(--space-2) + env(safe-area-inset-bottom));
   }
 
+  .free-out {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+    align-items: center;
+    color: var(--text-2);
+    text-align: center;
+    text-wrap: pretty;
+  }
+
+  .foot.free-out {
+    padding-top: var(--space-3);
+  }
+
+  .free-out .why {
+    display: flex;
+    gap: var(--space-3);
+    align-items: center;
+  }
+
+  .free-out .why p {
+    outline: none;
+  }
+
+  .free-out .controls {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+    justify-content: center;
+  }
+
   .fine {
     margin-top: var(--space-2);
     color: var(--text-muted);
@@ -976,6 +1123,16 @@ $effect.pre(() => {
   @media (max-width: 639px) {
     .fine {
       display: none;
+    }
+
+    /* A finger's reach. */
+    .free-out .button {
+      height: 2.75rem;
+    }
+
+    .free-out :global(.stop) {
+      width: 2.75rem;
+      height: 2.75rem;
     }
 
     .foot {

@@ -1,6 +1,7 @@
 /** What each routine's switch and state line say. */
 
 import type {
+  CreditsView,
   HomeView,
   MissedView,
   RoutineView,
@@ -89,6 +90,23 @@ export function routineState(
     return { kind, at: routine.last_run };
   }
   return { kind: "never" };
+}
+
+/**
+ * On the free tier, what a routine that's on says of its next run on Cloud,
+ * in place of its state's line while it is still to run and nothing else
+ * stands: that it waits for Cloud to be awake.
+ */
+export function freeWaitLine(
+  routine: RoutineView,
+  state: RoutineState,
+  home: HomeView | undefined,
+  credits: CreditsView | null,
+): string | null {
+  const free = credits?.free;
+  if (!free || home?.kind !== "cloud" || !routine.enabled) return null;
+  const toRun = state.kind === "never" || state.kind === "ran";
+  return toRun ? free.routine_wait : null;
 }
 
 /** A state's line, in words, for a routine on the home `homeName`. */

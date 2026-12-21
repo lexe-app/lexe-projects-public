@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { OfferView, PlanView } from "../../wasm/lexe_bot_wasm.js";
-import { activePlan, creditsView, duePlan, planView } from "../test/credits";
+import {
+  activePlan,
+  creditsView,
+  duePlan,
+  freeView,
+  planView,
+} from "../test/credits";
 import {
   allowed,
   centsOf,
@@ -69,6 +75,15 @@ describe("extra credits", () => {
     expect(showsExtra(view(activePlan(DEC_4)))).toBe(true);
     expect(showsExtra(view(null))).toBe(false);
     expect(showsExtra(view(null, 1))).toBe(true);
+  });
+
+  it("show on the free tier while the core says what they pay for", () => {
+    const free = (balance_micro: number, balance: string | null) =>
+      creditsView(null, { balance_micro, free: freeView("Free", { balance }) });
+    expect(showsExtra(free(600, null))).toBe(false);
+    const runs = "Your cloud computer runs on them.";
+    expect(showsExtra(free(1000, runs))).toBe(true);
+    expect(extraAbout(free(1000, runs))).toBe(runs);
   });
 
   it("say what they are, or that they're kept", () => {

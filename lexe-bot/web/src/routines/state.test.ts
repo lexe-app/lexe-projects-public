@@ -4,8 +4,15 @@ import type {
   RoutineView,
   SettingsView,
 } from "../../wasm/lexe_bot_wasm.js";
+import { creditsView, freeView } from "../test/credits";
 import { verificationView } from "../test/verification";
-import { asksFirst, routineState, stateLine, switchLabel } from "./state";
+import {
+  asksFirst,
+  freeWaitLine,
+  routineState,
+  stateLine,
+  switchLabel,
+} from "./state";
 
 function routine(change: Partial<RoutineView> = {}): RoutineView {
   return {
@@ -218,5 +225,32 @@ describe("asksFirst", () => {
     const done = routine({ done: true, last_run: 1 });
     expect(asksFirst(ask, [done])).toBe(false);
     expect(asksFirst(ask, [done, routine()])).toBe(true);
+  });
+});
+
+describe("freeWaitLine", () => {
+  const free = creditsView(null, { free: freeView("Free") });
+  const asleep = cloud({ kind: "asleep" });
+
+  it("says a routine on Cloud waits for it to be awake", () => {
+    const never = routine();
+    const ran = routine({ last_run: 1_700_000_000 });
+    for (const r of [never, ran]) {
+      const state = routineState(r, asleep);
+      expect(freeWaitLine(r, state, asleep, free)).toBe("Waits for Cloud.");
+    }
+  });
+
+  it("says nothing with a plan, off Cloud, off, or as it runs", () => {
+    const on = routine();
+    const state = routineState(on, asleep);
+    expect(freeWaitLine(on, state, asleep, creditsView(null))).toBeNull();
+    const laptop = machine({ kind: "asleep" });
+    expect(freeWaitLine(on, state, laptop, free)).toBeNull();
+    const off = routine({ enabled: false });
+    expect(freeWaitLine(off, state, asleep, free)).toBeNull();
+    const running = routine({ running: true });
+    const runs = routineState(running, asleep);
+    expect(freeWaitLine(running, runs, asleep, free)).toBeNull();
   });
 });

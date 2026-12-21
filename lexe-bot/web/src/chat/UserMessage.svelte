@@ -12,17 +12,18 @@ import { confirmPastEffects } from "./past";
 import { tapsActions } from "./reveal";
 
 /**
- * A message of the user's and its files, with its versions, Copy, Edit (in
- * place: a new version from here, with the same files) and a menu of Rewind
- * (back to before it, its text and files in the composer), which show on
- * hover, focus or a tap, while the menu is open, and always with versions.
- * One that a routine's run sent says so.
+ * A message of the user's and its files, with its versions, Copy, and while
+ * a message may be sent, Edit (in place: a new version from here, with the
+ * same files) and a menu of Rewind (back to before it, its text and files in
+ * the composer), which show on hover, focus or a tap, while the menu is
+ * open, and always with versions. One that a routine's run sent says so.
  */
 let {
   key,
   chat,
   content,
   effectsAfter,
+  sends = true,
 }: {
   /** The block's. */
   key: string;
@@ -30,6 +31,8 @@ let {
   content: Extract<BlockContent, { kind: "user" }>;
   /** What the agent did after this, which these can't undo. */
   effectsAfter: () => string[];
+  /** A message may be sent, which an edit does, and the composer shows. */
+  sends?: boolean;
 } = $props();
 
 let editing = $state(false);
@@ -52,9 +55,11 @@ function edit() {
 }
 
 async function saveEdit() {
-  if (!sendable) return;
+  if (!sendable || !sends) return;
   const text = draft.trim();
   if (!(await confirmPastEffects("Edit", effectsAfter()))) return;
+  // The limit may have come while the user confirmed.
+  if (!sends) return;
   editing = false;
   if (text !== content.text) {
     dispatch({ kind: "edit", chat, node: content.node, text });
@@ -67,6 +72,7 @@ function tap(e: MouseEvent) {
 
 async function rewind() {
   if (!(await confirmPastEffects("Go back", effectsAfter()))) return;
+  if (!sends) return;
   dispatch({ kind: "rewind", chat, node: content.node });
 }
 
@@ -134,7 +140,7 @@ function onpaste(e: ClipboardEvent & { currentTarget: HTMLTextAreaElement }) {
         >
           Cancel
         </button>
-        <button type="submit" class="sm" disabled={!sendable}>
+        <button type="submit" class="sm" disabled={!sendable || !sends}>
           Send
         </button>
       </div>
@@ -162,21 +168,23 @@ function onpaste(e: ClipboardEvent & { currentTarget: HTMLTextAreaElement }) {
           <Icon name="copy" size={15} />
         </button>
       {/if}
-      <button
-        type="button"
-        class="ghost icon sm"
-        aria-label="Edit message"
-        title="Edit message"
-        onclick={edit}
-      >
-        <Icon name="pencil" size={15} />
-      </button>
-      <Menu label="More for this message" triggerClass="ghost icon sm">
-        {#snippet trigger()}<Icon name="more" size={15} />{/snippet}
-        <button type="button" role="menuitem" onclick={rewind}>
-          <Icon name="rewind" size={16} /> Go back to before this message
+      {#if sends}
+        <button
+          type="button"
+          class="ghost icon sm"
+          aria-label="Edit message"
+          title="Edit message"
+          onclick={edit}
+        >
+          <Icon name="pencil" size={15} />
         </button>
-      </Menu>
+        <Menu label="More for this message" triggerClass="ghost icon sm">
+          {#snippet trigger()}<Icon name="more" size={15} />{/snippet}
+          <button type="button" role="menuitem" onclick={rewind}>
+            <Icon name="rewind" size={16} /> Go back to before this message
+          </button>
+        </Menu>
+      {/if}
     </div>
   {/if}
 </div>

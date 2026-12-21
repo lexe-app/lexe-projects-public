@@ -3,6 +3,7 @@
 import type {
   CreditsView,
   DueView,
+  FreeView,
   PlanStanding,
   PlanView,
   WalletView,
@@ -54,6 +55,23 @@ export function creditsView(
     payment: null,
     portal: null,
     changing: null,
+    ...change,
+  };
+}
+
+/** The free tier's day, as its `line` reads, but as `change` says. */
+export function freeView(
+  line: string,
+  change: Partial<FreeView> = {},
+): FreeView {
+  return {
+    line,
+    lead: null,
+    offers_plan: false,
+    balance: null,
+    trial: null,
+    routines: "Routines wait.",
+    routine_wait: "Waits for Cloud.",
     ...change,
   };
 }

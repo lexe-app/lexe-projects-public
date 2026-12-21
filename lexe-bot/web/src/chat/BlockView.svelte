@@ -42,6 +42,7 @@ let {
   answer,
   turnMessage = null,
   oncontinue = null,
+  sends = true,
 }: {
   block: Block;
   chat: string;
@@ -68,6 +69,11 @@ let {
   turnMessage?: string | null;
   /** For a turn stopped at its bound that ends the chat: goes on from it. */
   oncontinue?: (() => void) | null;
+  /**
+   * A message may be sent: not while the free tier's limit stands in the
+   * chat box's place, when what would send one is hidden or disabled.
+   */
+  sends?: boolean;
 } = $props();
 
 const content = $derived(block.content);
@@ -104,7 +110,7 @@ function goOn() {
 
 <div class="block {content.kind}">
   {#if content.kind === "user"}
-    <UserMessage key={block.key} {chat} {content} {effectsAfter} />
+    <UserMessage key={block.key} {chat} {content} {effectsAfter} {sends} />
   {:else if content.kind === "pending_send"}
     <div class="pending">
       {#if content.text}<Bubble key={block.key} text={content.text} />{/if}
@@ -129,6 +135,7 @@ function goOn() {
       {files}
       {effectsAfter}
       {effectsAfterMessage}
+      {sends}
     />
   {:else if content.kind === "reasoning"}
     <Disclosure key={block.key}>
@@ -165,9 +172,10 @@ function goOn() {
       options={content.options}
       status={content.state}
       {running}
+      {sends}
     />
   {:else if content.kind === "hand_over"}
-    <HandOverCard {chat} {content} {running} />
+    <HandOverCard {chat} {content} {running} {sends} />
   {:else if content.kind === "pictures"}
     <PicturesCard {content} />
   {:else if content.kind === "products"}
@@ -201,7 +209,7 @@ function goOn() {
           <button
             type="button"
             class="secondary sm"
-            disabled={continued}
+            disabled={continued || !sends}
             onclick={goOn}
           >
             Continue
@@ -226,7 +234,7 @@ function goOn() {
             ? NO_ANSWER
             : content.outcome.message}
         </p>
-        {#if turnMessage}
+        {#if turnMessage && sends}
           <button type="button" class="secondary sm" onclick={tryAgain}>
             Try again
           </button>

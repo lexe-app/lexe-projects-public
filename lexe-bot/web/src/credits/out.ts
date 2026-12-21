@@ -9,9 +9,18 @@ import type { CreditsView } from "../../wasm/lexe_bot_wasm.js";
  *   it owes on;
  * - `out`: not, for another reason, mostly its weekly credits used
  *   up or its credit below zero;
+ * - `free_out`: not on the free tier, until the day's free credits come
+ *   back or their pause ends, or the plan starts, which the chat box's
+ *   place says;
  * - `ready`: it can.
  */
-export type Standing = "unread" | "start" | "come_back" | "out" | "ready";
+export type Standing =
+  | "unread"
+  | "start"
+  | "come_back"
+  | "out"
+  | "free_out"
+  | "ready";
 
 export function standing(credits: CreditsView | null): Standing {
   // The core shows no credit until its first read.
@@ -25,6 +34,13 @@ export function standing(credits: CreditsView | null): Standing {
     case "ended":
     case "retrying":
       return "come_back";
+    case "day_spent":
+    case "door":
+    case "sign_in":
+      return "free_out";
+    // On the free tier, by a debt the day's credits don't pay.
+    case "below_zero":
+      return credits.free ? "free_out" : "out";
     default:
       return "out";
   }
@@ -62,9 +78,10 @@ export function outLabel(credits: CreditsView | null): string {
 }
 
 /**
- * The credit line always on screen: why while out, else what the account
- * may spend, the week's credits left and the extra ones.
+ * The credit line always on screen: on the free tier, its own; else why
+ * while out, else what the account may spend, the week's credits left and
+ * the extra ones.
  */
 export function creditLine(credits: CreditsView) {
-  return outWords(credits) ?? credits.spendable;
+  return credits.free?.line ?? outWords(credits) ?? credits.spendable;
 }

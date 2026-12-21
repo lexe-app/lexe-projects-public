@@ -16,7 +16,8 @@ import { tapsActions } from "./reveal";
 
 /**
  * A reply of the agent's. The last of a turn has its versions, Copy,
- * Regenerate (a new version of the turn), a menu of Fork (a new chat from
+ * Regenerate (a new version of the turn) while a message may be sent, a
+ * menu of Fork (a new chat from
  * here) and Report, and the model and what the request cost under it; while
  * it streams, only its versions. The actions show on hover, focus or a tap,
  * while the menu is open, and always under the chat's last reply or with
@@ -32,6 +33,7 @@ let {
   files,
   effectsAfter,
   effectsAfterMessage,
+  sends = true,
 }: {
   /** The chat block's key: see `Markdown`'s. */
   key: string;
@@ -48,6 +50,8 @@ let {
   effectsAfter: () => string[];
   /** What the agent did after its turn's message: Regenerate can't undo it. */
   effectsAfterMessage: () => string[];
+  /** A message may be sent, which Regenerate does. */
+  sends?: boolean;
 } = $props();
 
 /**
@@ -122,15 +126,17 @@ async function fork() {
       >
         <Icon name="copy" size={15} />
       </button>
-      <button
-        type="button"
-        class="ghost icon sm"
-        aria-label="Regenerate reply"
-        title="Regenerate reply"
-        onclick={regenerate}
-      >
-        <Icon name="refresh" size={15} />
-      </button>
+      {#if sends}
+        <button
+          type="button"
+          class="ghost icon sm"
+          aria-label="Regenerate reply"
+          title="Regenerate reply"
+          onclick={regenerate}
+        >
+          <Icon name="refresh" size={15} />
+        </button>
+      {/if}
       <Menu label="More for this reply" triggerClass="ghost icon sm" align="start">
         {#snippet trigger()}<Icon name="more" size={15} />{/snippet}
         <button type="button" role="menuitem" onclick={fork}>

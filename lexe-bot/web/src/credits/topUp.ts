@@ -41,8 +41,12 @@ export function extraActive({ plan }: CreditsView): boolean {
   );
 }
 
-/** Whether extra credits show: while they may be bought, or any are left. */
+/**
+ * Whether extra credits show: while they may be bought, or any are left; on
+ * the free tier, while the core says what they pay for, from one credit.
+ */
 export function showsExtra(credits: CreditsView): boolean {
+  if (credits.free) return credits.free.balance !== null;
   return extraActive(credits) || credits.balance_micro > 0;
 }
 
@@ -57,6 +61,8 @@ export function extraAbout(credits: CreditsView): string {
       "expire."
     );
   }
+  // On the free tier, what they pay for.
+  if (credits.free?.balance) return credits.free.balance;
   return credits.plan?.standing.kind === "due"
     ? "Extra credits are kept, and work again once the plan is paid."
     : "Extra credits are kept, and work again with a plan.";

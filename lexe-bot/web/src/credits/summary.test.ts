@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AllowanceView } from "../../wasm/lexe_bot_wasm.js";
-import { creditsView } from "../test/credits";
+import { time } from "../lib/format";
+import { creditsView, freeView } from "../test/credits";
 import { allowanceLine } from "./plan";
 import { summary } from "./summary";
 
@@ -108,6 +109,7 @@ describe("the credit page's first lines, by the account's state", () => {
         spendable_from: from,
       });
       const said = summary(credits);
+      if (said.kind === "free") throw new Error("Not on the free tier");
       const lines =
         said.kind === "out"
           ? [said.why]
@@ -132,4 +134,31 @@ describe("the credit page's first lines, by the account's state", () => {
       );
     });
   }
+});
+
+describe("the credit page's first lines on the free tier", () => {
+  const waits =
+    "Today's trials are all taken. Yours, 2,500 credits, arrives on a later " +
+    "day. There is nothing more to do.";
+
+  it("leads with the day, at the device's time, then the trial", () => {
+    const at = Date.UTC(2026, 10, 15);
+    const before = "62 of 100 free credits left today. They go back to 100 at ";
+    const lead = { before, at, after: "." };
+    const free = freeView("62 free credits left today", { lead, trial: waits });
+    expect(summary(creditsView(null, { free }))).toEqual({
+      kind: "free",
+      lead: `${before}${time(at)}.`,
+      trial: waits,
+    });
+  });
+
+  it("says why it is paused for a reason it doesn't know", () => {
+    const free = freeView("Free");
+    expect(summary(creditsView("unknown", { free }))).toEqual({
+      kind: "free",
+      lead: "Out: unknown.",
+      trial: null,
+    });
+  });
 });

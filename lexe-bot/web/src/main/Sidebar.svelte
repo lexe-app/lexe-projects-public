@@ -666,7 +666,12 @@ function wake(home: HomeView, button: HTMLElement) {
         </a>
       {/if}
       <a
-        class={["nav", "credits", credits.out_of_credit && "negative"]}
+        class={[
+          "nav",
+          "credits",
+          // Never on the free tier, whose line says what is left today.
+          credits.out_of_credit && !credits.free && "negative",
+        ]}
         href="/credits"
         aria-current={page === "credits" ? "page" : undefined}
         onclick={(e) => follow(e, "/credits")}

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { WhyOut } from "../../wasm/lexe_bot_wasm.js";
-import { creditsView as credits } from "../test/credits";
+import { creditsView as credits, freeView } from "../test/credits";
 import { creditLine, needsPlan, standing } from "./out";
 
 describe("creditLine", () => {
@@ -42,5 +42,26 @@ describe("standing", () => {
       expect(standing(credits(why))).toBe(at);
       expect(needsPlan(standing(credits(why)))).toBe(plan);
     }
+  });
+});
+
+describe("on the free tier", () => {
+  it("reads its own line, out or not", () => {
+    const left = freeView("62 free credits left today");
+    expect(creditLine(credits(null, { free: left }))).toBe(left.line);
+    const spent = freeView("0 free credits left today");
+    expect(creditLine(credits("day_spent", { free: spent }))).toBe(spent.line);
+  });
+
+  it("is out for the day's credits alone", () => {
+    for (const why of ["day_spent", "door", "sign_in"] as const) {
+      expect(standing(credits(why))).toBe("free_out");
+      expect(needsPlan(standing(credits(why)))).toBe(false);
+    }
+  });
+
+  it("is out for a debt the day's credits don't pay", () => {
+    const free = freeView("0 free credits left today");
+    expect(standing(credits("below_zero", { free }))).toBe("free_out");
   });
 });

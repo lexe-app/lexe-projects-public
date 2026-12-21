@@ -16,6 +16,7 @@ let {
   options,
   status,
   running,
+  sends = true,
   children,
 }: {
   chat: string;
@@ -24,6 +25,8 @@ let {
   status: QuestionState;
   /** A turn runs in the chat, so an answer would wait behind it. */
   running: boolean;
+  /** A message may be sent, which an answer is. */
+  sends?: boolean;
   children?: Snippet;
 } = $props();
 
@@ -34,7 +37,7 @@ const answered = $derived(status.kind === "answered");
 const picked = $derived(
   status.kind === "answered" ? status.picked : null,
 );
-const live = $derived(!answered && !running && !sent);
+const live = $derived(!answered && !running && !sent && sends);
 
 function pick(option: string) {
   if (!live) return;

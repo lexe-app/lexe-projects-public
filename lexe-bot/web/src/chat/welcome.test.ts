@@ -10,10 +10,11 @@ import type {
   ModelView,
   SessionView,
   SettingsView,
+  WhyOut,
 } from "../../wasm/lexe_bot_wasm.js";
 import { connect, views } from "../lib/views.svelte";
 import { computerDeleted } from "../main/homes";
-import { activePlan, creditsView } from "../test/credits";
+import { activePlan, creditsView, freeView } from "../test/credits";
 import { render } from "../test/mount.svelte";
 import { verificationView } from "../test/verification";
 import ChatPage from "./ChatPage.svelte";
@@ -126,6 +127,178 @@ describe("a chat's page, until the credit is read", () => {
     views.credits = creditsView("no_plan");
     flushSync();
     expect(target.querySelector("textarea")).not.toBeNull();
+  });
+});
+
+describe("the free tier's limit, in the composer's place", () => {
+  const LIMIT = "You have used your free credits for now.";
+  /** Out on the free tier for `why`, its words offering the plan or not. */
+  const out = (why: WhyOut, offers_plan: boolean) =>
+    creditsView(why, {
+      free: freeView("Free", {
+        lead: { before: LIMIT, at: null, after: "" },
+        offers_plan,
+      }),
+    });
+  const left = creditsView(null, {
+    free: freeView("62 free credits left today"),
+  });
+  const chat: ChatView = {
+    id: "c",
+    home: "h",
+    title: "Notes",
+    model: null,
+    run: "idle",
+    model_quiet: false,
+    cost: null,
+    waiting_since: null,
+    pending: false,
+    held: true,
+    browser: false,
+    bot: null,
+  };
+  /** The limit: in a new chat's welcome, or an open chat's foot. */
+  const limit = (target: HTMLElement) => target.querySelector(".free-out");
+  /** The limit's controls, by their words, each outlined or not. */
+  const controls = (target: HTMLElement) =>
+    [...(limit(target)?.querySelectorAll(".controls a") ?? [])].map((a) => [
+      a.textContent?.trim(),
+      a.classList.contains("secondary"),
+    ]);
+  /** The intents sent, of `kind`. */
+  let sent: (kind: Intent["kind"]) => Intent[];
+
+  beforeEach(() => {
+    const intents: Intent[] = [];
+    const dispatch = (intent: Intent) => intents.push(intent);
+    connect({ subscribe() {}, dispatch } as unknown as Client);
+    sent = (kind) => intents.filter((intent) => intent.kind === kind);
+    views.homes = [cloud];
+  });
+  afterEach(() => {
+    views.settings = null;
+  });
+
+  it("stands in a new chat's welcome, with nothing in the foot", () => {
+    views.credits = out("day_spent", true);
+    const { target } = render(ChatPage, {});
+    expect(limit(target)?.classList.contains("welcome")).toBe(true);
+    expect(limit(target)?.getAttribute("role")).toBe("status");
+    expect(limit(target)?.querySelector(".why p")?.textContent).toBe(LIMIT);
+    expect(controls(target)).toEqual([["Start the plan", false]]);
+    expect(target.querySelector(".foot")).toBeNull();
+    expect(target.querySelector("h2")).toBeNull();
+  });
+
+  it("keeps a new chat's lines of a deleted computer and a failed check", () => {
+    const gone: HomeView = {
+      ...cloud,
+      state: {
+        kind: "no_computer",
+        deleted_at: 1_700_000_000,
+        next: "with_plan",
+      },
+    };
+    views.homes = [gone];
+    const failed = { passed: null, failed: { at: 0, error: "Timed out." } };
+    views.settings = {
+      send: {},
+      verification: verificationView({ cloud_home: failed }),
+    } as unknown as SettingsView;
+    views.credits = out("day_spent", true);
+    const { text } = render(ChatPage, {});
+    expect(text()).toContain(computerDeleted(gone));
+    expect(text()).toContain("Cloud's server failed a check");
+    expect(text()).toContain(LIMIT);
+  });
+
+  it("takes an open chat's box, its focus, and gives both back", () => {
+    views.chat = chat;
+    views.credits = left;
+    const { target, fill } = render(ChatPage, { routed: chat.id });
+    fill(".composer textarea", "Plan a trip");
+    target.querySelector<HTMLElement>(".composer textarea")!.focus();
+
+    views.credits = out("day_spent", true);
+    flushSync();
+    expect(target.querySelector("textarea")).toBeNull();
+    const foot = target.querySelector(".foot.free-out");
+    expect(foot?.getAttribute("role")).toBe("status");
+    expect(document.activeElement).toBe(foot?.querySelector("p"));
+    expect(document.activeElement?.textContent).toBe(LIMIT);
+    // Outlined, as the person came to read the chat.
+    expect(controls(target)).toEqual([["Start the plan", true]]);
+
+    views.credits = left;
+    flushSync();
+    const box = target.querySelector<HTMLTextAreaElement>(".composer textarea");
+    expect(box?.value).toBe("Plan a trip");
+    expect(document.activeElement).toBe(box);
+  });
+
+  it("shows Stop beside it while the open chat's turn can stop", () => {
+    views.chat = { ...chat, run: "thinking" };
+    views.credits = out("day_spent", true);
+    const { target } = render(ChatPage, { routed: chat.id });
+    const stop = () =>
+      limit(target)?.querySelector<HTMLElement>(".why [aria-label=Stop]");
+    stop()?.click();
+    expect(sent("stop")).toEqual([{ kind: "stop", chat: chat.id }]);
+
+    views.chat = { ...chat, run: "stopping" };
+    flushSync();
+    expect(stop()).toBeNull();
+  });
+
+  it("offers the plan by a button only where its words do", () => {
+    const cases: [WhyOut, boolean][] = [
+      ["day_spent", true],
+      ["day_spent", false],
+      ["sign_in", false],
+    ];
+    for (const [why, offers] of cases) {
+      views.credits = out(why, offers);
+      const { target } = render(ChatPage, {});
+      expect(limit(target)?.querySelector("p")?.textContent).toBe(LIMIT);
+      const plan = offers ? [["Start the plan", false]] : [];
+      expect(controls(target), why).toEqual(plan);
+    }
+  });
+
+  it("offers a door's own step first, the plan after it if offered", () => {
+    for (const offers of [true, false]) {
+      views.credits = out("door", offers);
+      const { target } = render(ChatPage, {});
+      expect(controls(target)).toEqual([
+        ["Add an email address", false],
+        ...(offers ? [["Start the plan", true]] : []),
+      ]);
+    }
+  });
+
+  it("leaves the box where it has no words", () => {
+    views.credits = creditsView("day_spent", {
+      why_out_message: null,
+      free: freeView("Free"),
+    });
+    const { target } = render(ChatPage, {});
+    expect(limit(target)).toBeNull();
+    expect(target.querySelector(".composer textarea")).not.toBeNull();
+  });
+
+  it("leaves a halted home's notice alone in a new chat", () => {
+    const halt = {
+      title: "Cloud stopped",
+      body: "Cloud stopped to keep your data safe.",
+      action: "Start over",
+      confirm: "Start Cloud over?",
+    };
+    views.homes = [{ ...cloud, state: { kind: "halted", halt } }];
+    views.credits = out("day_spent", true);
+    const { target, text } = render(ChatPage, {});
+    expect(text()).toContain(halt.body);
+    expect(limit(target)).toBeNull();
+    expect(target.querySelector(".foot")).toBeNull();
   });
 });
 

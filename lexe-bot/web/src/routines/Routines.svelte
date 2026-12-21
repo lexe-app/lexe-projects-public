@@ -22,7 +22,13 @@ import {
   WEEKDAYS,
   weekOrder,
 } from "./schedule";
-import { asksFirst, routineState, stateLine, switchLabel } from "./state";
+import {
+  asksFirst,
+  freeWaitLine,
+  routineState,
+  stateLine,
+  switchLabel,
+} from "./state";
 
 /**
  * Routines: prompts a home runs on a schedule, with nobody present. Each can
@@ -310,14 +316,18 @@ function run(routine: RoutineView) {
   </p>
 {/if}
 
+{#if views.credits?.free}
+  <p class="asks">{views.credits.free.routines}</p>
+{/if}
+
 {#if routines.length}
   <ul class="list" aria-label={label}>
     {#each routines as routine (routine.id)}
-      {@const state = routineState(
-        routine,
-        views.homes.find((h) => h.id === routine.home),
-      )}
-      {@const line = stateLine(state, homeName(routine.home))}
+      {@const home = views.homes.find((h) => h.id === routine.home)}
+      {@const state = routineState(routine, home)}
+      {@const line =
+        freeWaitLine(routine, state, home, views.credits) ??
+        stateLine(state, homeName(routine.home))}
       <li class={["routine", !routine.enabled && "off"]}>
         <div class="text">
           <p class="title">{routine.name || routine.prompt}</p>
@@ -586,6 +596,10 @@ function run(routine: RoutineView) {
     margin-top: calc(-1 * var(--space-2));
     color: var(--text-muted);
     font-size: var(--fs-sm);
+  }
+
+  .asks + .asks {
+    margin-top: 0;
   }
 
   .list {
