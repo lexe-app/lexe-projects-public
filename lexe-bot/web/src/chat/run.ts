@@ -23,6 +23,8 @@ export function chatMarker({
 }: Pick<ChatSummary, "pending" | "run">): ChatMarker {
   // A halted home's request is pending too, but only the user moves it.
   if (run === "halted") return "you";
+  // A stop waiting for its home counts as work under way.
+  if (run === "stopping") return "working";
   if (pending || run === "queued") return "pending";
   if (run === "waiting_approval") return "you";
   return run === "idle" ? null : "working";
@@ -71,14 +73,14 @@ export function sendWait(
 }
 
 /**
- * Whether a turn runs that Stop can stop: not one that waits for the user
- * while its home isn't online, where a stop would reach no home, and Deny
- * ends the call.
+ * Whether a turn runs that Stop can stop: not one stopping already, nor one
+ * that waits for the user while its home isn't online, where a stop would
+ * reach no home, and Deny ends the call.
  */
 export function canStop(
   chat: Pick<ChatView, "run">,
   home: HomeView | undefined,
 ): boolean {
-  if (chat.run === "idle") return false;
+  if (chat.run === "idle" || chat.run === "stopping") return false;
   return chat.run !== "waiting_approval" || home?.state.kind === "online";
 }

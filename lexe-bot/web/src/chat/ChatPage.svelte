@@ -190,9 +190,12 @@ const status = $derived.by((): Status | null => {
   // The home's notice, under the list, says why.
   if (chat.run === "halted") return halt && { label: halt.title, stuck: true };
   const since = chat.waiting_since;
+  // A stop waiting for the home says so in the wake's place, or the wait's.
+  const stopping = chat.run === "stopping" && `Stopping when ${name} wakes`;
   if (home?.state.kind === "waking" && waiting) {
+    const label = stopping || `Waking ${name}`;
     const detail = wakeLabel(home);
-    return { label: `Waking ${name}`, detail, note: wakeNote(home), since };
+    return { label, detail, note: wakeNote(home), since };
   }
   const out = home && waiting && waitsForCredit(home, credits);
   if (out) return { ...out, stuck: true, action: { kind: "credits" } };
@@ -204,6 +207,7 @@ const status = $derived.by((): Status | null => {
   }
   const away = home && waiting && cantReach(home);
   if (away) return { ...away, stuck: true };
+  if (stopping) return { label: stopping, since };
   if (chat.pending || chat.run === "queued") {
     const detail = home && homeStatus(home, credits).detail;
     const label = `Waiting for ${home ? waitedFor(home) : name}`;

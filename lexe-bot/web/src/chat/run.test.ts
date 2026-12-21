@@ -43,6 +43,11 @@ describe("chatMarker", () => {
     expect(chatMarker(chat("halted", true))).toBe("you");
     expect(chatMarker(chat("halted"))).toBe("you");
   });
+
+  it("marks a stop on its way to the home as work, though it waits", () => {
+    expect(chatMarker(chat("stopping"))).toBe("working");
+    expect(chatMarker(chat("stopping", true))).toBe("working");
+  });
 });
 
 describe("sendWait", () => {
@@ -107,5 +112,11 @@ describe("canStop", () => {
     expect(canStop(chat("waiting_approval"), undefined)).toBe(false);
     // Other runs keep it, as before.
     expect(canStop(chat("waking"), asleep)).toBe(true);
+  });
+
+  it("has no Stop for a turn stopping already", () => {
+    expect(canStop(chat("queued"), asleep)).toBe(true);
+    expect(canStop(chat("stopping"), asleep)).toBe(false);
+    expect(canStop(chat("stopping"), online)).toBe(false);
   });
 });

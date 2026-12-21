@@ -162,6 +162,19 @@ describe("the row of what the agent is doing", () => {
   });
 });
 
+describe("a turn stopped while its home is out of reach", () => {
+  it("says it stops when the home wakes, in the wake's place too", () => {
+    const asleep: HomeView = { ...online, state: { kind: "asleep" } };
+    const { row, setChat } = show([], asleep);
+    setChat({ run: "stopping" });
+    expect(words(row())).toBe("Stopping when Cloud wakes…");
+
+    views.homes = [{ ...online, state: { kind: "waking", step: "placing" } }];
+    flushSync();
+    expect(words(row())).toMatch(/^Stopping when Cloud wakes… /);
+  });
+});
+
 describe("a chat waiting on a home the client can't reach", () => {
   it("says so in Waiting's place, as a failed wake would, with no wake", () => {
     const message = "An account may have at most 32 sockets open at a time";
