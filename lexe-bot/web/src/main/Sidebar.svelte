@@ -142,19 +142,24 @@ function reorder(chat: string, place: number) {
   dispatch({ kind: "order_bots", bots: moved(pinned, chat, place) });
 }
 
-function ondragstart(e: DragEvent, chat: string) {
+/**
+ * Starts a drag of the bot `chat` if it `moves`. A drag of a row's link, which
+ * drags by itself, bubbles here from any row.
+ */
+function ondragstart(e: DragEvent, chat: string, moves: boolean) {
+  if (!moves) return;
   dragged = chat;
   e.dataTransfer?.setData("text/plain", chat);
   if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
 }
 
-/** A pinned bot dragged over another pinned bot's row may drop there. */
-function ondragover(e: DragEvent, chat: string) {
-  if (dragged && pinned.includes(chat)) e.preventDefault();
+/** A dragged bot may drop on the row of a bot that `moves`. */
+function ondragover(e: DragEvent, moves: boolean) {
+  if (dragged && moves) e.preventDefault();
 }
 
-function ondrop(e: DragEvent, chat: string) {
-  if (!dragged || !pinned.includes(chat)) return;
+function ondrop(e: DragEvent, chat: string, moves: boolean) {
+  if (!dragged || !moves) return;
   e.preventDefault();
   if (dragged !== chat) reorder(dragged, pinned.indexOf(chat));
   dragged = null;
@@ -239,13 +244,16 @@ function wake(home: HomeView, button: HTMLElement) {
         {@const open =
           chat.id === current && (page === "chat" || page === "bot")}
         {@const place = pinned.indexOf(chat.id)}
+        <!-- A bot pinned in the log moves: one whose pin waits for its home
+             isn't in the order yet, which would undo the move. -->
+        {@const moves = place >= 0 && !chat.bot.pending}
         <!-- A pinned bot drags to another pinned bot's place. -->
         <li
           class={["chat", open && "current", dragged === chat.id && "dragged"]}
-          draggable={place >= 0 && renaming !== chat.id}
-          ondragstart={(e) => ondragstart(e, chat.id)}
-          ondragover={(e) => ondragover(e, chat.id)}
-          ondrop={(e) => ondrop(e, chat.id)}
+          draggable={moves && renaming !== chat.id}
+          ondragstart={(e) => ondragstart(e, chat.id, moves)}
+          ondragover={(e) => ondragover(e, moves)}
+          ondrop={(e) => ondrop(e, chat.id, moves)}
           ondragend={() => (dragged = null)}
         >
           {#if renaming === chat.id}
@@ -283,7 +291,7 @@ function wake(home: HomeView, button: HTMLElement) {
                 <Icon name="pin" size={16} />
                 {place < 0 ? "Pin to top" : "Unpin"}
               </button>
-              {#if place > 0}
+              {#if moves && place > 0}
                 <button
                   type="button"
                   role="menuitem"
@@ -292,7 +300,7 @@ function wake(home: HomeView, button: HTMLElement) {
                   <Icon name="arrow-up" size={16} /> Move up
                 </button>
               {/if}
-              {#if place >= 0 && place < pinned.length - 1}
+              {#if moves && place < pinned.length - 1}
                 <button
                   type="button"
                   role="menuitem"

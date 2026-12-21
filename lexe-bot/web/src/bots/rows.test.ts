@@ -170,6 +170,83 @@ describe("bots' rows, in the sidebar", () => {
     drag("drop", "c");
     expect(sent).toEqual([{ kind: "order_bots", bots: ["b", "c", "a"] }]);
   });
+
+  it("move only bots pinned in the log", () => {
+    views.bots = BOTS;
+    const { target, click } = show([
+      chat("a", { pin: 1 }),
+      chat("b", { pin: 2, pending: true }),
+      chat("c", { pin: 3 }),
+    ]);
+    const row = target.querySelector(`a[data-chat='b']`)!.parentElement!;
+    expect(row.getAttribute("draggable")).toBe("false");
+    row.querySelector<HTMLElement>(".trigger")!.click();
+    flushSync();
+    expect(target.textContent).not.toContain("Move up");
+    expect(target.textContent).not.toContain("Move down");
+    click("Unpin");
+    expect(sent).toEqual([
+      {
+        kind: "set_bot",
+        chat: "b",
+        name: null,
+        color: null,
+        shape: null,
+        pin: false,
+      },
+    ]);
+  });
+
+  it("start no drag from a row that doesn't move", () => {
+    views.bots = BOTS;
+    const { target } = show([
+      chat("a", { pin: 1 }),
+      chat("b", { pin: 2, pending: true }),
+      chat("c", {}),
+    ]);
+    const link = (id: string) =>
+      target.querySelector<HTMLElement>(`a[data-chat='${id}']`)!;
+    const drag = (type: string, e: Element) => {
+      const event = new Event(type, { bubbles: true, cancelable: true });
+      e.dispatchEvent(event);
+      flushSync();
+      return event;
+    };
+    // A link drags by itself, and its drag bubbles to its row.
+    for (const id of ["b", "c"]) {
+      drag("dragstart", link(id));
+      expect(drag("dragover", link("a").parentElement!).defaultPrevented).toBe(
+        false,
+      );
+      drag("drop", link("a").parentElement!);
+    }
+    expect(target.querySelector(".dragged")).toBeNull();
+    expect(sent).toEqual([]);
+  });
+
+  it("take a drop only on a bot that moves", () => {
+    views.bots = BOTS;
+    const { target } = show([
+      chat("a", { pin: 1 }),
+      chat("b", { pin: 2, pending: true }),
+      chat("c", { pin: 3 }),
+    ]);
+    const row = (id: string) =>
+      target.querySelector(`a[data-chat='${id}']`)!.parentElement!;
+    const drag = (type: string, id: string) => {
+      const event = new Event(type, { bubbles: true, cancelable: true });
+      row(id).dispatchEvent(event);
+      flushSync();
+      return event;
+    };
+    drag("dragstart", "a");
+    expect(drag("dragover", "b").defaultPrevented).toBe(false);
+    expect(drag("drop", "b").defaultPrevented).toBe(false);
+    expect(sent).toEqual([]);
+    expect(drag("dragover", "c").defaultPrevented).toBe(true);
+    drag("drop", "c");
+    expect(sent).toEqual([{ kind: "order_bots", bots: ["b", "c", "a"] }]);
+  });
 });
 
 describe("a moved id", () => {
