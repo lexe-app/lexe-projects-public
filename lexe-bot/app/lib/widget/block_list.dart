@@ -344,6 +344,10 @@ class BlockListViewState extends State<BlockListView>
 
   void toBottom({bool animate = false}) {
     if (!this.controller.hasClients) return;
+    // A block the user pressed holds still until the list scrolls, but a
+    // jump to the bottom when already there doesn't scroll. So the block
+    // lets go here, and the list follows the last block again.
+    this.anchor.pick(0.0);
     if (animate) {
       this.controller.animateTo(
         0.0,
