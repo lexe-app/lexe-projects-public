@@ -9856,6 +9856,7 @@ I'll email this to the team.";
                 list_price: list.map(price),
                 price: list.map(|list| price(list.map(|micro| micro * 3 / 2))),
                 sees_images: id == MODEL,
+                free: false,
             }
         };
         ModelsResponse {

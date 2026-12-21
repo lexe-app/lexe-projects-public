@@ -3837,6 +3837,7 @@ mod test {
             }),
             price: None,
             sees_images: false,
+            free: false,
         }
     }
 

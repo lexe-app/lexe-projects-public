@@ -2272,6 +2272,11 @@ pub struct ModelInfo {
     // compat: Servers before images send none.
     #[serde(default)]
     pub sees_images: bool,
+    /// Whether a home on the free tier is given it: the provider's
+    /// cheapest. A free account's chats run on it alone.
+    // compat: Servers before the free tier send none.
+    #[serde(default)]
+    pub free: bool,
 }
 
 /// A model's price, in USD micro-dollars per million tokens.
@@ -5073,6 +5078,7 @@ mod test {
             }),
             price: None,
             sees_images: false,
+            free: false,
         };
         let priced = serde_json::to_value(&priced).unwrap();
         let before = serde_json::from_value::<Before>(priced).unwrap();
@@ -5160,6 +5166,7 @@ mod test {
                 cached_input_micro: Some(675_000),
             }),
             sees_images: false,
+            free: false,
         };
         let json = serde_json::to_value(&priced).unwrap();
         let before = serde_json::from_value::<ModelBefore>(json).unwrap();
@@ -5209,6 +5216,7 @@ mod test {
             list_price: None,
             price: None,
             sees_images: true,
+            free: false,
         };
         let json = serde_json::to_value(&model).unwrap();
         let before = serde_json::from_value::<ModelBefore>(json).unwrap();
@@ -5216,6 +5224,8 @@ mod test {
         let older = json!({ "id": "glm-5-3", "name": "GLM 5.3" });
         let older = serde_json::from_value::<ModelInfo>(older).unwrap();
         assert!(!older.sees_images);
+        // Nor, from before the free tier, which a free home is given.
+        assert!(!older.free);
 
         let kimi = ModelId::from("kimi-k3-1-pro");
         let provider = Provider {
@@ -5876,6 +5886,7 @@ mod test {
                         cached_input_micro: None,
                     }),
                     sees_images: false,
+                    free: false,
                 }],
                 default: ModelId::from("glm-5.3"),
             },
@@ -5894,6 +5905,7 @@ mod test {
                         "cached_input_micro": null,
                     },
                     "sees_images": false,
+                    "free": false,
                 }],
                 "default": "glm-5.3",
             }),
