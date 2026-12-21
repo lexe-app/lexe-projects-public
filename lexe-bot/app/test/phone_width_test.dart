@@ -1,17 +1,20 @@
-// A routine's row on a phone 402 wide, in the app's font. Apart from the
-// other tests, as the app's font, once loaded, stays.
+// A routine's row and a chat's header on a phone 402 wide, in the app's
+// font. Apart from the other tests, as the app's font, once loaded, stays.
 
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
+        ChatView,
         CronScheduleView,
         DeleteRoutineIntent,
         RoutineView,
         RoutinesUpdate,
-        RunRoutineIntent;
+        RunRoutineIntent,
+        RunView;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter/services.dart' show FontLoader, rootBundle;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:lexe_bot/route/chat.dart' show ChatHeader;
 import 'package:lexe_bot/route/routines.dart' show RoutinesPage;
 import 'package:lexe_bot/style.dart' show Fonts, LxIcons, LxTheme;
 
@@ -98,5 +101,39 @@ void main() {
     await tester.tap(find.widgetWithText(FilledButton, "Delete"));
     await tester.pumpAndSettle();
     expect(t.dispatched.last, const DeleteRoutineIntent(id: "r"));
+  });
+
+  testWidgets("a chat's header shows its browser and desktop as icons, "
+      "leaving its title whole", (tester) async {
+    await phone(tester);
+    final t = TestStore()..signIn();
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: LxTheme.light(),
+        home: Scaffold(
+          body: ChatHeader(
+            store: t.store,
+            chat: const ChatView(
+              id: "porto",
+              home: "cloud",
+              title: "Weekend in Porto",
+              run: RunView.idle,
+              modelQuiet: false,
+              pending: false,
+              held: true,
+              browser: true,
+            ),
+            // The phone's way back to the chats.
+            leading: IconButton(onPressed: () {}, icon: Icon(LxIcons.back)),
+          ),
+        ),
+      ),
+    );
+    expect(find.text("Browser"), findsNothing);
+    expect(find.text("Desktop"), findsNothing);
+    expect(find.byTooltip("Browser"), findsOne);
+    expect(find.byTooltip("Desktop"), findsOne);
+    expect(find.bySemanticsLabel("See the agent's browser"), findsOne);
+    expect(paragraph(tester, "Weekend in Porto").didExceedMaxLines, isFalse);
   });
 }

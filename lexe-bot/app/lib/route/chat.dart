@@ -37,7 +37,7 @@ import 'package:lexe_bot/route/signed_out.dart' show confirmSignOut;
 import 'package:lexe_bot/route/verification.dart' show openVerification;
 import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/style.dart'
-    show Fonts, LxIcons, LxPalette, LxRadius, Space;
+    show Fonts, LxBreakpoints, LxIcons, LxPalette, LxRadius, Space;
 import 'package:lexe_bot/widget/block_list.dart'
     show BlockListView, BlockListViewState;
 import 'package:lexe_bot/widget/blocks.dart'
@@ -806,10 +806,10 @@ class _BrowserButton extends StatelessWidget {
     label: "See the agent's browser",
     onTap: this.onPressed,
     excludeSemantics: true,
-    child: TextButton.icon(
+    child: _HeaderButton(
+      icon: LxIcons.visibility,
+      label: "Browser",
       onPressed: this.onPressed,
-      icon: const Icon(LxIcons.visibility, size: 18),
-      label: const Text("Browser"),
     ),
   );
 }
@@ -821,11 +821,42 @@ class _DesktopButton extends StatelessWidget {
   final VoidCallback onPressed;
 
   @override
-  Widget build(BuildContext context) => TextButton.icon(
+  Widget build(BuildContext context) => _HeaderButton(
+    icon: LxIcons.monitor,
+    label: "Desktop",
     onPressed: this.onPressed,
-    icon: const Icon(LxIcons.monitor, size: 18),
-    label: const Text("Desktop"),
   );
+}
+
+/// A header button. A wide screen shows `icon` and `label`. A phone's header
+/// needs the room for the chat's title, so a phone shows `icon` alone, with
+/// `label` as the tooltip and the screen reader's name.
+class _HeaderButton extends StatelessWidget {
+  const _HeaderButton({
+    required this.icon,
+    required this.label,
+    required this.onPressed,
+  });
+
+  final IconData icon;
+  final String label;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    if (MediaQuery.sizeOf(context).width < LxBreakpoints.wide) {
+      return IconButton(
+        tooltip: this.label,
+        onPressed: this.onPressed,
+        icon: Icon(this.icon),
+      );
+    }
+    return TextButton.icon(
+      onPressed: this.onPressed,
+      icon: Icon(this.icon, size: 18),
+      label: Text(this.label),
+    );
+  }
 }
 
 class _ChatMenu extends StatelessWidget {
