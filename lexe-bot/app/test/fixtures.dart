@@ -27,6 +27,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         CreditsView,
         DeletionView,
         DiskView,
+        EnclaveCheckView,
         ErrorView,
         ExportParts,
         FileCache,
@@ -47,6 +48,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         OfferView,
         ParagraphMdBlock,
         PlanView,
+        PrivacyLevelView,
         ReadySessionView,
         RunView,
         SendMode,
@@ -407,6 +409,45 @@ const List<HomeView> homes = [
     state: UnpairedHomeState(pairing: NeedsCodePairingState()),
   ),
 ];
+
+/// The home of `kind` in [homes], whose way to the models is `level`, as
+/// its checker's `enclave` says, and selected for new chats if `selected`.
+HomeView homeAt(
+  HomeKind kind,
+  PrivacyLevelView? level, {
+  EnclaveCheckView? enclave,
+  bool? selected,
+}) {
+  final home = homes.firstWhere((home) => home.kind == kind);
+  return HomeView(
+    id: home.id,
+    kind: home.kind,
+    name: home.name,
+    selected: selected ?? home.selected,
+    connections: home.connections,
+    connectors: home.connectors,
+    connect: home.connect,
+    files: home.files,
+    memory: home.memory,
+    secrets: home.secrets,
+    state: home.state,
+    level: level,
+    enclave: enclave,
+  );
+}
+
+/// [chatView] at `level`, on the home `home`.
+ChatView chatAt(PrivacyLevelView? level, {String home = "cloud"}) => ChatView(
+  id: chatView.id,
+  home: home,
+  title: chatView.title,
+  run: chatView.run,
+  modelQuiet: chatView.modelQuiet,
+  pending: chatView.pending,
+  held: chatView.held,
+  browser: chatView.browser,
+  level: level,
+);
 
 /// [homes], with the cloud home in `state` with `disk` and `deletion`, and
 /// new chats going to the home `selected`.

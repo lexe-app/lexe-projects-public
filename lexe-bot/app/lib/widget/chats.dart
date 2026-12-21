@@ -25,6 +25,7 @@ import 'package:lexe_bot/widget/components.dart'
     show SectionLabel, Spinner, confirmForGood, isApple, isDesktop;
 import 'package:lexe_bot/widget/feedback.dart' show feedback, shareFeedback;
 import 'package:lexe_bot/widget/homes.dart' show HomeLine, haltOf;
+import 'package:lexe_bot/widget/level.dart' show LevelGlyph;
 import 'package:lexe_bot/widget/sync.dart' show erasesDeleted, inFirstSync;
 
 /// Opens chat `chat`, at block `at` if given, as a search hit opens its
@@ -612,7 +613,22 @@ class ChatTile extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               spacing: 5 + density.vertical * 2,
               children: [
-                Text(chat.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+                Row(
+                  children: [
+                    Flexible(
+                      child: Text(
+                        chat.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    if (chat.level case final level?
+                        when level != rs.PrivacyLevelView.tee) ...[
+                      const SizedBox(width: Space.s100),
+                      LevelGlyph(level: level),
+                    ],
+                  ],
+                ),
                 // Styled as the tile styles a dense subtitle.
                 AnimatedDefaultTextStyle(
                   style: theme.listTileTheme.subtitleTextStyle!.copyWith(

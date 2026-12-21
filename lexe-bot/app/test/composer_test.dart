@@ -7,12 +7,15 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
         ApprovalMode,
         AttachmentView,
+        ChatUpdate,
+        ChatView,
         CheckingDepositView,
         ComposerUpdate,
         ComputerView,
         ErrorKind,
         ErrorView,
         FocusIntent,
+        HomeKind,
         HomesUpdate,
         ModelPriceView,
         ModelView,
@@ -45,7 +48,9 @@ import 'package:lexe_bot/widget/block_list.dart' show BlockListView;
 import 'package:lexe_bot/widget/chats.dart' show ChatTile;
 import 'package:lexe_bot/widget/components.dart' show Spinner;
 import 'package:lexe_bot/widget/composer.dart' show Composer, ComposerState;
-import 'package:lexe_bot/widget/models.dart' show ModelPicker, ModelsCaption;
+import 'package:lexe_bot/widget/level.dart' show LevelGlyph;
+import 'package:lexe_bot/widget/models.dart'
+    show ModelChoice, ModelPicker, ModelsCaption;
 
 import 'drops.dart' show dragFiles, dropFiles, dropFolder;
 import 'fake.dart' show drawUntil, startFake, until, untilShown, waitFor;
@@ -157,6 +162,20 @@ Future<void> pickModel(
     kind: kind,
   );
   await settle(tester);
+}
+
+/// Draws the store's updates, then opens the composer's picker and closes
+/// it again; its locks' levels.
+Future<List<PrivacyLevelView>> pickerLocks(WidgetTester tester) async {
+  await tester.pump();
+  await tester.tap(find.byType(ModelPicker));
+  await settle(tester);
+  expect(find.byType(ModelChoice), findsNWidgets(models.length));
+  final glyphs = tester.widgetList<LevelGlyph>(find.byType(LevelGlyph));
+  final levels = [for (final glyph in glyphs) glyph.level];
+  await tester.tapAt(Offset.zero);
+  await settle(tester);
+  return levels;
 }
 
 final desktop = TargetPlatformVariant.only(TargetPlatform.macOS);
@@ -754,6 +773,77 @@ void main() {
         at.right,
         lessThanOrEqualTo(tester.getRect(find.byTooltip("Send")).left),
       );
+    });
+
+    testWidgets("locks a new chat's models as the selected home sends them", (
+      tester,
+    ) async {
+      final t = await pumpComposer(tester, chat: null);
+      t.signIn();
+      t.store.models.value = models;
+      // The locks with the laptop, or else Cloud, picked for new chats.
+      Future<List<PrivacyLevelView>> locks({required bool laptop}) {
+        t.apply(
+          HomesUpdate(
+            homes: [
+              homeAt(HomeKind.cloud, PrivacyLevelView.tee, selected: !laptop),
+              homeAt(
+                HomeKind.machine,
+                PrivacyLevelView.unchecked,
+                selected: laptop,
+              ),
+            ],
+          ),
+        );
+        return pickerLocks(tester);
+      }
+
+      expect(await locks(laptop: true), [
+        PrivacyLevelView.unchecked,
+        PrivacyLevelView.unchecked,
+      ]);
+      expect(await locks(laptop: false), [
+        PrivacyLevelView.tee,
+        PrivacyLevelView.tee,
+      ]);
+    });
+
+    testWidgets("locks a chat's models from its own home and level, and none "
+        "while the store has another chat open", (tester) async {
+      final t = await pumpComposer(tester);
+      t.signIn();
+      t.store.models.value = models;
+      t.apply(
+        HomesUpdate(
+          homes: [
+            homeAt(HomeKind.cloud, PrivacyLevelView.tee),
+            homeAt(HomeKind.machine, PrivacyLevelView.tee),
+          ],
+        ),
+      );
+      Future<List<PrivacyLevelView>> locks(ChatView open) {
+        t.apply(ChatUpdate(chat: open));
+        return pickerLocks(tester);
+      }
+
+      // Chat a went unchecked, though its home checks now.
+      expect(await locks(chatAt(PrivacyLevelView.unchecked)), [
+        PrivacyLevelView.unchecked,
+        PrivacyLevelView.unchecked,
+      ]);
+      // Another chat, whose home and level aren't this composer's.
+      final other = ChatView(
+        id: "b",
+        home: "laptop",
+        title: "Another",
+        run: RunView.idle,
+        modelQuiet: false,
+        pending: false,
+        held: true,
+        browser: false,
+        level: PrivacyLevelView.tee,
+      );
+      expect(await locks(other), isEmpty);
     });
 
     testWidgets("sets the model a new chat's first send carries, and no "

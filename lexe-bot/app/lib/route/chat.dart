@@ -1,6 +1,7 @@
 // The open chat, or a new one: its header, its blocks and the composer.
 
 import 'dart:async' show unawaited;
+import 'dart:math' show max;
 
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart' as rs;
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
@@ -20,6 +21,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         OfflineHomeState,
         OfflineSyncState,
         OnlineHomeState,
+        PrivacyLevelView,
         RefusedSyncState,
         RunView,
         SyncState,
@@ -27,7 +29,10 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         UnreachableHomeState,
         WakingHomeState;
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart'
+    show BoxHitTestResult, BoxParentData, RenderShiftedBox;
 import 'package:lexe_bot/credits.dart' show freeTimeLine, needsPlan, standing;
+import 'package:lexe_bot/level.dart' show readers;
 import 'package:lexe_bot/route/credits.dart' show openCredits;
 import 'package:lexe_bot/route/desktop_view.dart' show openDesktopView;
 import 'package:lexe_bot/route/files.dart' show openFilesPage;
@@ -63,6 +68,7 @@ import 'package:lexe_bot/widget/homes.dart'
         unreachableWords,
         waitedFor,
         wakeNote;
+import 'package:lexe_bot/widget/level.dart' show levelIcon, showWhoCanRead;
 import 'package:lexe_bot/widget/plan.dart' show PlanWelcome;
 import 'package:lexe_bot/widget/sync.dart'
     show SyncRefusedBanner, erasesDeleted, inFirstSync, syncOf;
@@ -691,30 +697,45 @@ class ChatHeader extends StatelessWidget {
                   mainAxisAlignment: MainAxisAlignment.center,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Row(
-                      children: [
-                        Flexible(
-                          child: Text(
-                            chat?.title ?? "New chat",
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: Fonts.fontUI.copyWith(
-                              color: p.foreground,
-                              fontSize: Fonts.size300,
-                              fontVariations: [Fonts.weightSemiBold],
+                    // On a phone the lock takes taps past the line's edges.
+                    _Overhang(
+                      min: Size(0, isDesktop ? 0 : _LevelButton.reach),
+                      child: Row(
+                        children: [
+                          Flexible(
+                            child: Text(
+                              chat?.title ?? "New chat",
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Fonts.fontUI.copyWith(
+                                color: p.foreground,
+                                fontSize: Fonts.size300,
+                                fontVariations: [Fonts.weightSemiBold],
+                              ),
                             ),
                           ),
-                        ),
-                        if (chat != null)
-                          _RenameButton(
-                            onPressed: () => renameChat(
-                              context,
-                              store.dispatch,
-                              chat.id,
-                              chat.title,
+                          if (chat?.level case final level?) ...[
+                            _LevelButton(
+                              level: level,
+                              onPressed: () =>
+                                  showWhoCanRead(context, store, chat!, level),
                             ),
-                          ),
-                      ],
+                            // The pencil, which takes taps first, starts
+                            // past the lock's.
+                            if (!isDesktop)
+                              const SizedBox(width: _LevelButton.overhang),
+                          ],
+                          if (chat != null)
+                            _RenameButton(
+                              onPressed: () => renameChat(
+                                context,
+                                store.dispatch,
+                                chat.id,
+                                chat.title,
+                              ),
+                            ),
+                        ],
+                      ),
                     ),
                     if (status != null)
                       Padding(
@@ -776,6 +797,107 @@ class ChatHeader extends StatelessWidget {
       },
     );
   }
+}
+
+/// The lock beside a chat's title, in the title's colour at the title's
+/// size, which opens "Who can read this chat". As short as [_RenameButton],
+/// but on a phone it takes taps [reach] wide and tall, past the title's
+/// line, which an [_Overhang] around the line lets through.
+class _LevelButton extends StatelessWidget {
+  const _LevelButton({required this.level, required this.onPressed});
+
+  final PrivacyLevelView level;
+  final VoidCallback onPressed;
+
+  /// The least size of a tap target on a phone.
+  static const double reach = 44;
+
+  /// How far the lock's taps run past each side of its box on a phone:
+  /// compact density draws the box 24 px wide, 8 px under its constraints.
+  static const double overhang = (reach - 24) / 2;
+
+  @override
+  Widget build(BuildContext context) {
+    final button = IconButton(
+      tooltip: "Who can read this chat: ${readers(this.level)}",
+      onPressed: this.onPressed,
+      visualDensity: VisualDensity.compact,
+      padding: EdgeInsets.zero,
+      constraints: const BoxConstraints.tightFor(width: 32, height: 28),
+      style: IconButton.styleFrom(
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      ),
+      iconSize: MediaQuery.textScalerOf(context).scale(Fonts.size300),
+      color: LxPalette.of(context).foreground,
+      icon: Icon(levelIcon(this.level)),
+    );
+    return isDesktop
+        ? button
+        : _Overhang(min: const Size.square(reach), child: button);
+  }
+}
+
+/// Takes the size its child takes at the incoming constraints, but lays the
+/// child out at least `min` and centres it there, where the child draws and
+/// takes taps, past this box's edges too.
+class _Overhang extends SingleChildRenderObjectWidget {
+  const _Overhang({required this.min, required Widget super.child});
+
+  final Size min;
+
+  @override
+  _RenderOverhang createRenderObject(BuildContext context) =>
+      _RenderOverhang(this.min);
+
+  @override
+  void updateRenderObject(BuildContext context, _RenderOverhang overhang) =>
+      overhang.min = this.min;
+}
+
+class _RenderOverhang extends RenderShiftedBox {
+  _RenderOverhang(this._min) : super(null);
+
+  Size _min;
+  set min(Size min) {
+    if (min == this._min) return;
+    this._min = min;
+    this.markNeedsLayout();
+  }
+
+  @override
+  Size computeDryLayout(covariant BoxConstraints constraints) =>
+      constraints.constrain(this.child!.getDryLayout(constraints));
+
+  @override
+  void performLayout() {
+    final child = this.child!;
+    final constraints = this.constraints;
+    child.layout(constraints, parentUsesSize: true);
+    final size = this.size = constraints.constrain(child.size);
+    final width = max(child.size.width, this._min.width);
+    final height = max(child.size.height, this._min.height);
+    if (width > child.size.width || height > child.size.height) {
+      child.layout(
+        BoxConstraints(
+          minWidth: width,
+          maxWidth: max(constraints.maxWidth, width),
+          minHeight: height,
+          maxHeight: max(constraints.maxHeight, height),
+        ),
+        parentUsesSize: true,
+      );
+    }
+    (child.parentData! as BoxParentData).offset = Offset(
+      (size.width - child.size.width) / 2,
+      (size.height - child.size.height) / 2,
+    );
+  }
+
+  // A box takes taps within its own size; this one takes them wherever its
+  // child does.
+  @override
+  bool hitTest(BoxHitTestResult result, {required Offset position}) =>
+      this.hitTestChildren(result, position: position);
 }
 
 /// The pencil beside a chat's title, which renames it. Short enough to keep

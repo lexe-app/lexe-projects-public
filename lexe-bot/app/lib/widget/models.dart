@@ -1,17 +1,20 @@
-// A model as the pickers list it: its name and, at the row's end, quieter,
-// its price against the cheapest model's; the caption over the list; the
-// composer's picker; and the models' prices, which a picker's "How model
-// prices work" opens, and the credit page shows.
+// A model as the pickers list it: its name and lock and, at the row's end,
+// quieter, its price against the cheapest model's; the caption over the
+// list; the composer's picker; and the models' prices, which a picker's "How
+// model prices work" opens, and the credit page shows.
 
 import 'dart:math' show max;
 
-import 'package:app_rs_dart/ffi/lexe_bot_client.dart' show ModelView, PriceView;
+import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
+    show HomeView, ModelView, PriceView, PrivacyLevelView;
 import 'package:flutter/material.dart';
+import 'package:lexe_bot/level.dart' show turnLevel;
 import 'package:lexe_bot/models.dart'
     show hasPrices, modelChoices, modelsCaption, relativePrice;
 import 'package:lexe_bot/style.dart'
     show Fonts, LxIcons, LxPalette, LxRadius, Space;
 import 'package:lexe_bot/widget/components.dart' show openPage;
+import 'package:lexe_bot/widget/level.dart' show LevelGlyph;
 
 /// The item that opens [openModelPrices] from a picker.
 const String pricesItem = "How model prices work";
@@ -26,6 +29,8 @@ class ModelPicker extends StatefulWidget {
     required this.model,
     required this.name,
     required this.models,
+    required this.home,
+    this.chatLevel,
     required this.onSelected,
   });
 
@@ -36,6 +41,14 @@ class ModelPicker extends StatefulWidget {
   /// The model's name for the user.
   final String name;
   final List<ModelView> models;
+
+  /// The home the chat runs on, whose way to each model its lock counts;
+  /// none while the client doesn't know it, which shows no locks.
+  final HomeView? home;
+
+  /// The level of the chat the picker is for, if it has one; a model's lock
+  /// is no more private.
+  final PrivacyLevelView? chatLevel;
   final ValueChanged<String> onSelected;
 
   @override
@@ -91,6 +104,23 @@ class _ModelPickerState extends State<ModelPicker> {
     final p = LxPalette.of(context);
     final label = "Model: ${this.widget.name}";
     final models = this.widget.models;
+    final choices = [
+      for (final model in modelChoices(models, this.widget.model))
+        (
+          model: model,
+          level: turnLevel(
+            model,
+            this.widget.home,
+            chat: this.widget.chatLevel,
+          ),
+        ),
+    ];
+    // The caption says nobody else reads the chats, which an open lock
+    // contradicts: the chat's own, or a model's.
+    final levels = [this.widget.chatLevel, for (final c in choices) c.level];
+    final closed = levels.every(
+      (level) => (level ?? PrivacyLevelView.tee) == PrivacyLevelView.tee,
+    );
     return MenuAnchor(
       // Otherwise the menu takes its longest name's width, past the screen.
       crossAxisUnconstrained: false,
@@ -100,13 +130,12 @@ class _ModelPickerState extends State<ModelPicker> {
         maximumSize: WidgetStatePropertyAll(Size(352, double.infinity)),
       ),
       menuChildren: [
-        const Padding(
-          padding: EdgeInsets.all(Space.s300),
-          child: ModelsCaption(),
-        ),
-        const Divider(height: Space.s200),
-        for (final choice in modelChoices(models, this.widget.model))
-          this.item(context, choice),
+        if (closed) ...const [
+          Padding(padding: EdgeInsets.all(Space.s300), child: ModelsCaption()),
+          Divider(height: Space.s200),
+        ],
+        for (final (:model, :level) in choices)
+          this.item(context, model, level),
         if (hasPrices(models)) ...[
           const Divider(height: Space.s200),
           MenuItemButton(
@@ -170,8 +199,9 @@ class _ModelPickerState extends State<ModelPicker> {
     );
   }
 
-  /// `choice` in the menu, checked if it is the chat's.
-  Widget item(BuildContext context, ModelView choice) {
+  /// `choice` in the menu, checked if it is the chat's, with the lock of
+  /// `level`.
+  Widget item(BuildContext context, ModelView choice, PrivacyLevelView? level) {
     final checked = choice.id == this.widget.model;
     return MenuItemButton(
       onPressed: () => this.widget.onSelected(choice.id),
@@ -183,22 +213,34 @@ class _ModelPickerState extends State<ModelPicker> {
       child: Semantics(
         checked: checked,
         inMutuallyExclusiveGroup: true,
-        child: ModelChoice(model: choice),
+        child: ModelChoice(model: choice, level: level),
       ),
     );
   }
 }
 
-/// `model` in a picker: its name, then at the row's end its price against
-/// the cheapest model's.
+/// `model` in a picker: its name and the lock of `level`, if known, then at
+/// the row's end its price against the cheapest model's.
 class ModelChoice extends StatelessWidget {
-  const ModelChoice({super.key, required this.model});
+  const ModelChoice({super.key, required this.model, this.level});
 
   final ModelView model;
+  final PrivacyLevelView? level;
 
   @override
   Widget build(BuildContext context) {
-    final text = Text(this.model.name, overflow: TextOverflow.ellipsis);
+    final name = Text(this.model.name, overflow: TextOverflow.ellipsis);
+    final level = this.level;
+    final text = level == null
+        ? name
+        : Row(
+            mainAxisSize: MainAxisSize.min,
+            spacing: Space.s100,
+            children: [
+              Flexible(child: name),
+              LevelGlyph(level: level),
+            ],
+          );
     final relative = relativePrice(this.model);
     if (relative == null) return text;
     // Where the row has no room for both, as with a long name or at a large

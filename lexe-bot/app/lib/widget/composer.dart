@@ -481,13 +481,22 @@ class ComposerState extends State<Composer> {
           child: Align(
             alignment: Alignment.centerLeft,
             child: ListenableBuilder(
-              listenable: this.modelSources,
+              listenable: Listenable.merge([this.modelSources, store.homes]),
               builder: (context, _) {
                 final model = store.modelOf(this.widget.chat);
+                // The open chat, while it is this composer's.
+                final chat = store.chat.value;
+                final own = chat != null && chat.id == this.widget.chat;
                 return ModelPicker(
                   model: model,
                   name: store.modelName(model),
                   models: store.models.value,
+                  home: this.widget.chat == null
+                      ? store.selectedHome
+                      : own
+                      ? store.home(chat.home)
+                      : null,
+                  chatLevel: own ? chat.level : null,
                   onSelected: this.pickModel,
                 );
               },

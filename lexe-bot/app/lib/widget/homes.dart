@@ -26,6 +26,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         NoComputerHomeState,
         OfflineHomeState,
         OnlineHomeState,
+        PrivacyLevelView,
         UnpairedHomeState,
         UnreachableHomeState,
         WakeStep,
@@ -93,11 +94,14 @@ String? outOfCreditLine(HomeView home, CreditsView? credits) =>
       _ => null,
     };
 
-/// A new chat's lead: that what is said and kept is private, or on a home
-/// that is the user's own machine, where lexe.bot works.
+/// A new chat's lead: that what is said and kept is private, unless the
+/// home's level says otherwise, or on a home that is the user's own machine,
+/// where lexe.bot works.
 String newChatLead(HomeView? home) => switch (home) {
   HomeView(kind: HomeKind.machine, :final name) =>
     "lexe.bot works here in the folders that $name shares with it.",
+  HomeView(level: final level?) when level != PrivacyLevelView.tee =>
+    "Ask about anything.",
   _ => "Ask about anything. Only you can read your chats and files.",
 };
 

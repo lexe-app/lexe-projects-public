@@ -417,6 +417,7 @@ final class LxIcons {
   static const IconData keyboard = Symbols.keyboard_rounded;
   static const IconData laptop = Symbols.laptop_mac_rounded;
   static const IconData lock = Symbols.lock_rounded;
+  static const IconData lockOpen = Symbols.lock_open_right_rounded;
   static const IconData login = Symbols.login_rounded;
   static const IconData logout = Symbols.logout_rounded;
   static const IconData mail = Symbols.mail_rounded;

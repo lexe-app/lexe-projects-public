@@ -25,6 +25,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         NoComputerHomeState,
         OfflineHomeState,
         OnlineHomeState,
+        PrivacyLevelView,
         UnpairedHomeState,
         UnreachableHomeState,
         WhyOut,
@@ -42,11 +43,12 @@ import 'package:lexe_bot/widget/homes.dart'
         confirmsName,
         homeAsks,
         homeStatus,
+        newChatLead,
         offeredWake,
         removing;
 
 import 'fake.dart';
-import 'fixtures.dart' show TestStore, cloudIn;
+import 'fixtures.dart' show TestStore, cloudIn, homeAt;
 import 'plan_screen_test.dart' show out;
 
 /// Home `name`'s line in the chats list.
@@ -280,6 +282,17 @@ void main() {
 
   bool failed(HomeView? laptop) =>
       laptop?.deletion?.state is FailedDeletionState;
+
+  test("a new chat's lead says only the person reads it, unless its home's "
+      "way to the models is known and open", () {
+    const own = "Ask about anything. Only you can read your chats and files.";
+    expect(newChatLead(homeAt(HomeKind.cloud, PrivacyLevelView.tee)), own);
+    expect(newChatLead(homeAt(HomeKind.cloud, null)), own);
+    expect(newChatLead(null), own);
+    for (final level in [PrivacyLevelView.unchecked, PrivacyLevelView.zdr]) {
+      expect(newChatLead(homeAt(HomeKind.cloud, level)), "Ask about anything.");
+    }
+  });
 
   test("offers to remove a machine home, not the cloud home", () async {
     final store = await start("signed_in");

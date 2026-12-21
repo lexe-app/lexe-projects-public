@@ -6,6 +6,8 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
         ApprovalMode,
         CheckingDepositView,
+        HomeKind,
+        HomeView,
         ModelPriceView,
         ModelView,
         ModelsUpdate,
@@ -20,6 +22,7 @@ import 'package:lexe_bot/models.dart'
     show costMultiplier, modelChoices, modelsCaption, relativePrice;
 import 'package:lexe_bot/route/settings.dart' show SettingsPage;
 import 'package:lexe_bot/style.dart' show LxTheme;
+import 'package:lexe_bot/widget/level.dart' show LevelGlyph;
 import 'package:lexe_bot/widget/models.dart'
     show ModelPicker, ModelPrices, pricesItem;
 
@@ -75,20 +78,27 @@ void sizeWindow(WidgetTester tester, double width, {double scale = 1}) {
   addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
 }
 
-/// Shows the composer's picker of `models`, and with `open`, opens it.
+/// Shows the composer's picker of `models`, on `home` in a chat at
+/// `chatLevel`, and with `open`, opens it.
 Future<void> openPicker(
   WidgetTester tester,
   List<ModelView> models, {
+  HomeView? home,
+  PrivacyLevelView? chatLevel,
   bool open = true,
 }) async {
   await tester.pumpWidget(
     MaterialApp(
       theme: LxTheme.light(),
       home: Scaffold(
+        // A new picker each time, its menu closed.
         body: ModelPicker(
+          key: UniqueKey(),
           model: models.first.id,
           name: models.first.name,
           models: models,
+          home: home,
+          chatLevel: chatLevel,
           onSelected: (_) {},
         ),
       ),
@@ -98,6 +108,42 @@ Future<void> openPicker(
   await tester.tap(find.byType(ModelPicker));
   await tester.pumpAndSettle();
 }
+
+/// The open menu's model rows, each its name and lock: closed, open or none.
+List<(String, String?)> lockedRows(WidgetTester tester) {
+  String? lock(Finder row) {
+    final glyph = find.descendant(of: row, matching: find.byType(LevelGlyph));
+    if (glyph.evaluate().isEmpty) return null;
+    final level = tester.widget<LevelGlyph>(glyph).level;
+    return level == PrivacyLevelView.tee ? "closed" : "open";
+  }
+
+  return [
+    for (final model in models)
+      if (find.ancestor(
+            of: find.text(model.name),
+            matching: find.byType(MenuItemButton),
+          )
+          case final row when row.evaluate().isNotEmpty)
+        (model.name, lock(row)),
+  ];
+}
+
+/// [models] with GLM at ZDR.
+final zdrGlm = [
+  for (final model in models)
+    model.id != "glm-5.3"
+        ? model
+        : ModelView(
+            id: model.id,
+            name: model.name,
+            default_: model.default_,
+            relativeCost: model.relativeCost,
+            price: model.price,
+            seesImages: model.seesImages,
+            level: PrivacyLevelView.zdr,
+          ),
+];
 
 /// Checks that `texts` show on one line, left to right, as a table's row.
 /// Each is the first of its text, as a column's name is again its term's.
@@ -186,6 +232,70 @@ void main() {
       findsOneWidget,
     );
     semantics.dispose();
+  });
+
+  testWidgets("the chat's picker locks each model as its home sends it, and "
+      "says no one else reads the chats only while every lock is closed", (
+    tester,
+  ) async {
+    const flash = "DeepSeek V4.1 Flash 1214";
+    const glm = "GLM 5.3";
+    final checks = homeAt(HomeKind.cloud, PrivacyLevelView.tee);
+    final direct = homeAt(HomeKind.machine, PrivacyLevelView.unchecked);
+    final unknown = homeAt(HomeKind.machine, null);
+
+    await openPicker(tester, models, home: checks);
+    expect(lockedRows(tester), [(flash, "closed"), (glm, "closed")]);
+    expect(find.text(modelsCaption), findsOne);
+
+    // A model at ZDR is open, on a home that checks, and the caption goes.
+    await openPicker(tester, zdrGlm, home: checks);
+    expect(lockedRows(tester), [(flash, "closed"), (glm, "open")]);
+    expect(find.text(modelsCaption), findsNothing);
+
+    // On a home that sends directly, every model is open, at ZDR too.
+    await openPicker(tester, zdrGlm, home: direct);
+    expect(lockedRows(tester), [(flash, "open"), (glm, "open")]);
+    expect(find.text(modelsCaption), findsNothing);
+
+    // While the home's way is unknown, or the home is, no locks.
+    for (final home in [unknown, null]) {
+      await openPicker(tester, zdrGlm, home: home);
+      expect(lockedRows(tester), [(flash, null), (glm, null)]);
+      expect(find.text(modelsCaption), findsOne);
+    }
+  });
+
+  testWidgets("in a chat with a level, the picker locks no model more "
+      "privately than the chat", (tester) async {
+    const flash = "DeepSeek V4.1 Flash 1214";
+    const glm = "GLM 5.3";
+    final checks = homeAt(HomeKind.cloud, PrivacyLevelView.tee);
+
+    // A chat that went unchecked stays so, on a home that checks again.
+    await openPicker(
+      tester,
+      models,
+      home: checks,
+      chatLevel: PrivacyLevelView.unchecked,
+    );
+    expect(lockedRows(tester), [(flash, "open"), (glm, "open")]);
+    expect(find.text(modelsCaption), findsNothing);
+
+    // A TEE chat shows each model's own.
+    await openPicker(
+      tester,
+      zdrGlm,
+      home: checks,
+      chatLevel: PrivacyLevelView.tee,
+    );
+    expect(lockedRows(tester), [(flash, "closed"), (glm, "open")]);
+
+    // On a home whose way is unknown, no locks, and the chat's own open lock
+    // leaves out the caption.
+    await openPicker(tester, models, chatLevel: PrivacyLevelView.unchecked);
+    expect(lockedRows(tester), [(flash, null), (glm, null)]);
+    expect(find.text(modelsCaption), findsNothing);
   });
 
   testWidgets("the chat's picker opens the models' prices, and closes back "
@@ -321,6 +431,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
     expect(find.text(modelsCaption), findsOneWidget);
+    // No locks: which home a new chat goes to isn't known here.
+    expect(find.byType(LevelGlyph), findsNothing);
     // Each model's row with its price.
     expect(find.text("Cheapest"), findsOneWidget);
     expect(find.text("3.4x the price"), findsOneWidget);

@@ -157,12 +157,17 @@ ModelsLines modelsLines(VerificationView view, {DateTime? now}) {
   return (
     reported: "Reported by Cloud on ${at(enclaves.at)}.",
     services: [
-      _serviceLines("Models", enclaves.models, _modelsFailed, at),
+      _serviceLines("Models", enclaves.models, _modelsFailed("Cloud"), at),
       if (search != null)
         _serviceLines("Web search", search, _searchFailed, at),
     ],
   );
 }
+
+/// What `name`'s checker of the models reports in this page's words, while
+/// it hasn't verified; null once it has.
+String? modelsState(EnclaveCheckView check, String name) =>
+    _checkState(check, _modelsFailed(name), name);
 
 /// The links out: lexe.cloud's pages, and the cloud home's release, if it is
 /// an `https` address that the app's [pageLink] accepts too.
@@ -194,9 +199,9 @@ const Fact _devHost = (
   link: null,
 );
 
-/// That a cloud home's checker of the models failed, or may have.
-const _modelsFailed =
-    "Cloud has no report from its checker. Nothing goes to a model "
+/// That `name`'s checker of the models failed, or may have.
+String _modelsFailed(String name) =>
+    "$name has no report from its checker. Nothing goes to a model "
     "unchecked, so if the checker has failed, the agent can't answer until "
     "the checker recovers.";
 
@@ -213,30 +218,34 @@ ServiceLines _serviceLines(
   String failed,
   String Function(int ms) at,
 ) {
-  ServiceLines state(String text, {bool warning = false}) => (
+  final state = _checkState(check, failed);
+  final warning = check is FailedEnclaveCheckView;
+  return (
     heading: heading,
-    state: (text: text, warning: warning),
-    facts: const [],
+    state: state == null ? null : (text: state, warning: warning),
+    facts: check is VerifiedEnclaveCheckView
+        ? _reportFacts(check.report, at)
+        : const [],
   );
-  return switch (check) {
-    VerifiedEnclaveCheckView(:final report) => (
-      heading: heading,
-      state: null,
-      facts: _reportFacts(report, at),
-    ),
-    CheckingEnclaveCheckView() => state(
-      "Cloud's checker is verifying Tinfoil's enclave.",
-    ),
-    FailedEnclaveCheckView() => state(failed, warning: true),
-    DirectEnclaveCheckView() => state(
-      "Cloud sends to the provider directly, with no checker.",
-    ),
-    UnknownEnclaveCheckView() => state(
-      "Cloud reported a state that this version of the app can't show. "
-      "Update the app.",
-    ),
-  };
 }
+
+/// What `name`'s checker reports of a service while it hasn't verified;
+/// `failed` says it failed. Null once it has verified.
+String? _checkState(
+  EnclaveCheckView check,
+  String failed, [
+  String name = "Cloud",
+]) => switch (check) {
+  VerifiedEnclaveCheckView() => null,
+  CheckingEnclaveCheckView() =>
+    "$name's checker is verifying Tinfoil's enclave.",
+  FailedEnclaveCheckView() => failed,
+  DirectEnclaveCheckView() =>
+    "$name sends to the provider directly, with no checker.",
+  UnknownEnclaveCheckView() =>
+    "$name reported a state that this version of the app can't show. "
+        "Update the app.",
+};
 
 /// What a checker verified of an enclave, its measurements last.
 List<Fact> _reportFacts(EnclaveReportView report, String Function(int ms) at) {
