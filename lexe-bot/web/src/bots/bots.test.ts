@@ -11,13 +11,16 @@ import type {
 } from "../../wasm/lexe_bot_wasm.js";
 import { deleteChat } from "../lib/actions";
 import { connect, views } from "../lib/views.svelte";
+import { stateLine } from "../routines/state";
 import { render } from "../test/mount.svelte";
 import BotPage from "./BotPage.svelte";
+import BotsPage from "./BotsPage.svelte";
 import {
   botsOf,
   chatAgainLine,
   lastRun,
   looseRoutines,
+  routineLine,
   routinesDeleted,
 } from "./bots";
 import { makeBot } from "./makeBot";
@@ -102,13 +105,71 @@ describe("bots", () => {
 
   it("say what a routine did last", () => {
     const now = Date.UTC(2026, 11, 21, 12);
-    expect(lastRun(routine(), now)).toBe("hasn't run yet");
+    expect(lastRun(routine(), now)).toBe("Hasn't run yet");
     expect(lastRun(routine({ last_run: now - 60_000 }), now)).toMatch(
-      /^last ran \d+:\d\d/,
+      /^Last ran \d+:\d\d/,
     );
     expect(lastRun(routine({ enabled: false }), now)).toBe(
-      "off, hasn't run yet",
+      "Off, hasn't run yet",
     );
+  });
+
+  it("say a run that waits or was missed as the Routines page does", () => {
+    const now = Date.UTC(2026, 11, 21, 12);
+    const since = now - 60_000;
+    const waits = routine({ last_run: since, waiting: { chat: "a", since } });
+    const line = stateLine({ kind: "waiting", chat: "a", since }, "", now);
+    expect(line).toMatch(/^Waiting for you since /);
+    expect(routineLine(waits, now)).toEqual({ line, waitsIn: "a" });
+
+    const missed = { kind: "wont_run", at: since } as const;
+    expect(routineLine(routine({ missed }), now)).toEqual({
+      line: stateLine({ kind: "missed", missed }, "", now),
+      waitsIn: null,
+    });
+    expect(routineLine(routine(), now)).toEqual({
+      line: "Hasn't run yet",
+      waitsIn: null,
+    });
+  });
+});
+
+describe("the Bots page", () => {
+  afterEach(() => {
+    views.chats = [];
+    views.routines = [];
+  });
+
+  it("links a routine that waits to the chat it waits in", () => {
+    const since = Date.now() - 60_000;
+    views.chats = [summary("a", "Shopper", bot())];
+    views.routines = [
+      routine({
+        id: "1",
+        chat: "a",
+        name: "Prices",
+        waiting: { chat: "a", since },
+      }),
+      routine({
+        id: "2",
+        chat: "a",
+        name: "Sale",
+        missed: { kind: "wont_run", at: since },
+      }),
+    ];
+    const { target } = render(BotsPage, {});
+    const row = target.querySelector("ul[aria-label='Your bots'] li")!;
+    const links = [...row.querySelectorAll("a")];
+    expect(links.map((a) => a.getAttribute("href"))).toEqual([
+      "/bot/a",
+      "/chat/a",
+    ]);
+    expect(links[1].textContent?.trim()).toMatch(/^Waiting for you since /);
+    const lines = [...row.querySelectorAll(".routine")].map((r) =>
+      r.textContent?.replace(/\s+/g, " ").trim(),
+    );
+    expect(lines[0]).toMatch(/^Prices Waiting for you since /);
+    expect(lines[1]).toMatch(/^Sale Missed .*\. The routine won't run\.$/);
   });
 });
 

@@ -1,11 +1,11 @@
 <script lang="ts">
 import type { Snippet } from "svelte";
-import { botPath, followLink } from "../lib/router.svelte";
+import { botPath, chatPath, followLink } from "../lib/router.svelte";
 import { views } from "../lib/views.svelte";
 import Routines from "../routines/Routines.svelte";
 import BotGhost from "../ui/BotGhost.svelte";
 import Icon from "../ui/Icon.svelte";
-import { botsOf, lastRun, looseRoutines, routinesOf } from "./bots";
+import { botsOf, looseRoutines, routineLine, routinesOf } from "./bots";
 import { startBot } from "./newBot.svelte";
 
 /**
@@ -38,29 +38,50 @@ const loose = $derived(looseRoutines(views.routines, views.chats));
       <ul class="bots" aria-label="Your bots">
         {#each bots as chat (chat.id)}
           {@const path = botPath(chat.id)}
+          {@const routines = routinesOf(views.routines, chat.id)}
           <li>
-            <a class="bot" href={path} onclick={(e) => followLink(e, path)}>
-              <BotGhost color={chat.bot.color} shape={chat.bot.shape} size={36} />
+            <div class="bot">
+              <BotGhost
+                color={chat.bot.color}
+                shape={chat.bot.shape}
+                size={36}
+              />
               <span class="text">
-                <span class="name">
+                <a
+                  class="name"
+                  href={path}
+                  onclick={(e) => followLink(e, path)}
+                >
                   {chat.title}
                   {#if chat.unread}
                     <span class="dot" title="New reply"></span>
                     <span class="sr-only">(new reply)</span>
                   {/if}
-                </span>
-                {#each routinesOf(views.routines, chat.id) as routine (routine.id)}
+                </a>
+                {#each routines as routine (routine.id)}
+                  {@const { line, waitsIn } = routineLine(routine)}
                   <span class="routine">
                     <span class="routine-name">
                       {routine.name || routine.prompt}
                     </span>
-                    <span class="ran">{lastRun(routine)}</span>
+                    {#if waitsIn}
+                      {@const chatAt = chatPath(waitsIn)}
+                      <a
+                        class="waits"
+                        href={chatAt}
+                        onclick={(e) => followLink(e, chatAt)}
+                      >
+                        {line}
+                      </a>
+                    {:else}
+                      <span class="ran">{line}</span>
+                    {/if}
                   </span>
                 {:else}
                   <span class="ran">No routines</span>
                 {/each}
               </span>
-            </a>
+            </div>
           </li>
         {/each}
       </ul>
@@ -130,17 +151,38 @@ const loose = $derived(looseRoutines(views.routines, views.chats));
   }
 
   .bot {
+    position: relative;
     display: flex;
     gap: var(--space-4);
     align-items: flex-start;
     padding: var(--space-4) var(--space-3);
     border-radius: var(--radius);
     color: var(--text);
-    text-decoration: none;
   }
 
   .bot:hover {
     background: var(--surface-2);
+  }
+
+  /* The name's link takes the whole row, under a waiting routine's link. */
+  .name::after {
+    position: absolute;
+    inset: 0;
+    border-radius: var(--radius);
+    content: "";
+  }
+
+  .name:focus-visible {
+    outline: none;
+  }
+
+  .name:focus-visible::after {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+  }
+
+  .waits {
+    position: relative;
   }
 
   .text {
@@ -156,6 +198,7 @@ const loose = $derived(looseRoutines(views.routines, views.chats));
     align-items: center;
     color: var(--text-strong);
     font-weight: var(--fw-label);
+    text-decoration: none;
   }
 
   .dot {

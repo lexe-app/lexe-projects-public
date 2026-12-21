@@ -8,6 +8,7 @@ import type {
   RoutineView,
 } from "../../wasm/lexe_bot_wasm.js";
 import { when } from "../lib/format";
+import { stateLine } from "../routines/state";
 
 /** A chat that is a bot. */
 export type BotSummary = ChatSummary & { bot: BotView };
@@ -81,13 +82,36 @@ export function routinesDeleted(count: number): string | null {
     : `Its ${count} routines are deleted too.`;
 }
 
-/** What a routine did last, in a few words, as the Bots page lists it. */
+/**
+ * What the Bots page says of `routine`: a run that waits for the person, in
+ * the chat `waitsIn`, or was missed, in the Routines page's words, and
+ * otherwise when it last ran.
+ */
+export function routineLine(
+  routine: RoutineView,
+  now = Date.now(),
+): { line: string; waitsIn: string | null } {
+  // Neither of these lines names the routine's home.
+  const { waiting, missed } = routine;
+  if (waiting) {
+    const line = stateLine({ kind: "waiting", ...waiting }, "", now);
+    return { line, waitsIn: waiting.chat };
+  }
+  if (missed) {
+    const line = stateLine({ kind: "missed", missed }, "", now);
+    return { line, waitsIn: null };
+  }
+  return { line: lastRun(routine, now), waitsIn: null };
+}
+
+/** What a routine did last, in a few words. */
 export function lastRun(routine: RoutineView, now = Date.now()): string {
   const ran =
     routine.last_run === null
       ? "hasn't run yet"
       : `last ran ${when(routine.last_run, now)}`;
-  return routine.enabled || routine.done ? ran : `off, ${ran}`;
+  if (!routine.enabled && !routine.done) return `Off, ${ran}`;
+  return ran.charAt(0).toUpperCase() + ran.slice(1);
 }
 
 /** Each color's name, as a picker says it. */

@@ -32,7 +32,7 @@ describe("the Bots page, on the fake", () => {
       "Morning brief",
     ]);
     expect(words(bots[0].querySelector(".routine"))).toMatch(
-      /^Shopper last ran /,
+      /^Shopper Last ran /,
     );
     expect(bots[0].querySelector("a")?.getAttribute("href")).toMatch(
       /^\/bot\/[0-9a-f]+$/,
