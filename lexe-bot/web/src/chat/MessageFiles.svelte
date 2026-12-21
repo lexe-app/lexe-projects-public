@@ -1,9 +1,7 @@
 <script lang="ts">
-import { SvelteMap, SvelteSet } from "svelte/reactivity";
-import type { AttachmentView, ErrorView } from "../../wasm/lexe_bot_wasm.js";
-import { download } from "../files/download";
-import { connected } from "../lib/views.svelte";
+import type { AttachmentView } from "../../wasm/lexe_bot_wasm.js";
 import FileChip from "./FileChip.svelte";
+import { Saves } from "./saves.svelte";
 
 /**
  * The files a message or a tool call carries, as chips that download them:
@@ -18,25 +16,7 @@ let {
   align?: "start" | "end";
 } = $props();
 
-/** The files downloading, by hash. */
-const busy = new SvelteSet<string>();
-/** Why each file's last download failed, by hash. */
-const failed = new SvelteMap<string, string>();
-
-async function save(file: AttachmentView) {
-  if (busy.has(file.hash)) return;
-  busy.add(file.hash);
-  failed.delete(file.hash);
-  try {
-    const client = await connected();
-    // A copy out of the module's memory, so never a shared buffer.
-    const bytes = (await client.download(file.hash)) as Uint8Array<ArrayBuffer>;
-    download(file.name ?? "file", bytes);
-  } catch (e) {
-    failed.set(file.hash, (e as ErrorView).message);
-  }
-  busy.delete(file.hash);
-}
+const saves = new Saves();
 </script>
 
 <ul class="files" style:justify-content="flex-{align}" aria-label="Files">
@@ -45,9 +25,9 @@ async function save(file: AttachmentView) {
       <FileChip
         name={file.name ?? file.media_type}
         size={file.size}
-        busy={busy.has(file.hash) ? "Downloading" : null}
-        why={failed.get(file.hash) ?? null}
-        onopen={() => save(file)}
+        busy={saves.busy.has(file.hash) ? "Downloading" : null}
+        why={saves.failed.get(file.hash) ?? null}
+        onopen={() => saves.save(file)}
       />
     </li>
   {/each}

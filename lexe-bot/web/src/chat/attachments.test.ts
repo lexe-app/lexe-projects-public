@@ -35,10 +35,10 @@ const REPORT: AttachmentView = {
   media_type: "application/pdf",
   size: 2_400_000,
 };
-const PHOTO: AttachmentView = {
+const NOTES: AttachmentView = {
   hash: "b".repeat(64),
-  name: "beach.png",
-  media_type: "image/png",
+  name: "notes.txt",
+  media_type: "text/plain",
   size: 180_000,
 };
 
@@ -86,9 +86,9 @@ beforeEach(() => {
 
 describe("a message's files", () => {
   it("show as chips under its text", () => {
-    const { target, chips } = show(user("Look at these", [REPORT, PHOTO]));
+    const { target, chips } = show(user("Look at these", [REPORT, NOTES]));
     expect(words(target.querySelector(".bubble"))).toBe("Look at these");
-    expect(chips()).toEqual(["report.pdf 2.4 MB", "beach.png 180 KB"]);
+    expect(chips()).toEqual(["report.pdf 2.4 MB", "notes.txt 180 KB"]);
   });
 
   it("are the whole of a message of files alone", () => {
@@ -135,11 +135,11 @@ describe("a message's files", () => {
       kind: "other",
       message: "No such file",
     });
-    const { chip, chips } = show(user("Here", [REPORT, PHOTO]));
+    const { chip, chips } = show(user("Here", [REPORT, NOTES]));
     chip("report.pdf").click();
     await until(() => {
       flushSync();
-      expect(chips()).toEqual(["report.pdf No such file", "beach.png 180 KB"]);
+      expect(chips()).toEqual(["report.pdf No such file", "notes.txt 180 KB"]);
     });
     expect(saved).toEqual([]);
 

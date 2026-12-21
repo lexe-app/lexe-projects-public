@@ -136,6 +136,8 @@ describe("a draft's files", () => {
       "A message can have at most 10 files, so eleven.txt isn't attached.",
     ]);
     expect(draft.files).toHaveLength(10);
+    // The uploads end before the next test resets the mock.
+    await until(() => expect(draft.sendable).toBe(true));
   });
 
   it("come back attached with a rewound message", async () => {

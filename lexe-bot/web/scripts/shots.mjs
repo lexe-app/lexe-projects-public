@@ -8,7 +8,7 @@
 // <out>/report.txt lists the focused element for each image and flags
 // pages that scroll horizontally.
 
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { crc32, deflateSync } from "node:zlib";
 import { chromium, webkit } from "playwright";
 import { createServer } from "vite";
@@ -24,6 +24,8 @@ const SIZES = {
   },
 };
 const THEMES = ["light", "dark"];
+// The fake's photo of a mug, stored turned, with an EXIF orientation.
+const MUG = new URL("../../client/src/fake/turned-mug.jpg", import.meta.url);
 // A password strong enough for the core's check.
 const PASSWORD = "violet quartz harbor ninety";
 
@@ -89,6 +91,49 @@ const SCENARIOS = {
     await shot("connect");
   },
   first_chat_free: async () => {},
+  // A turned photo and three pictures in a chat, the photo in the viewer,
+  // and two pictures waiting in the composer.
+  photos: async ({ page, size, shot }) => {
+    if (size === "phone") {
+      await page.getByRole("button", { name: "Chats and homes" }).click();
+    }
+    await page.getByRole("link", { name: "A mug for the office" }).click();
+    await drawnImages(page, ".thumb img", 4);
+    await shot("three");
+    const mug = page.getByRole("button", { name: "Picture my-mug.jpg" });
+    await mug.scrollIntoViewIfNeeded();
+    await shot("one");
+
+    await mug.click();
+    const viewer = page.getByRole("dialog", { name: "my-mug.jpg" });
+    await viewer.waitFor();
+    await drawnImages(page, "dialog img", 1);
+    await shot("viewer");
+    await page.keyboard.press("Escape");
+    await viewer.waitFor({ state: "hidden" });
+
+    // The turned photo again, and a picture drawn here.
+    const drawn = await page.evaluate(() => {
+      const canvas = document.createElement("canvas");
+      canvas.width = 640;
+      canvas.height = 480;
+      const context = canvas.getContext("2d");
+      context.fillStyle = "#3b82c4";
+      context.fillRect(0, 0, 640, 480);
+      return canvas.toDataURL("image/png").split(",")[1];
+    });
+    await page.locator("input[type=file][multiple]").setInputFiles([
+      { name: "mug.jpg", mimeType: "image/jpeg", buffer: await readFile(MUG) },
+      {
+        name: "sea.png",
+        mimeType: "image/png",
+        buffer: Buffer.from(drawn, "base64"),
+      },
+    ]);
+    await drawnImages(page, ".tile img", 2);
+    await page.getByText("Uploading").first().waitFor({ state: "detached" });
+    await shot("composer");
+  },
   sync_offline: (ctx) => sendUnsynced(ctx, "Offline, retrying"),
   sync_refused: (ctx) => sendUnsynced(ctx, "Not sent"),
   cloud_start_failed: async (ctx) => {
@@ -1501,6 +1546,17 @@ async function pictures({ page, shot }) {
   );
   await card.scrollIntoViewIfNeeded();
   await shot("shown");
+}
+
+/** Waits until `count` of the images that `selector` finds are drawn. */
+function drawnImages(page, selector, count) {
+  return page.waitForFunction(
+    ([selector, count]) =>
+      [...document.querySelectorAll(selector)].filter(
+        (img) => img.complete && img.naturalWidth > 0,
+      ).length === count,
+    [selector, count],
+  );
 }
 
 /** The fake's four mugs, once the three with pictures are drawn. */

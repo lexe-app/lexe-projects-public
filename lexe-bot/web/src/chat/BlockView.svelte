@@ -8,6 +8,7 @@ import { dispatch, views } from "../lib/views.svelte";
 import Icon from "../ui/Icon.svelte";
 import Spinner from "../ui/Spinner.svelte";
 import Approval from "./Approval.svelte";
+import { byKind } from "./attached";
 import Branches from "./Branches.svelte";
 import Bubble from "./Bubble.svelte";
 import Disclosure from "./Disclosure.svelte";
@@ -16,6 +17,7 @@ import { fileLinks } from "./fileLinks";
 import HandOverCard from "./HandOverCard.svelte";
 import Markdown from "./Markdown.svelte";
 import MessageFiles from "./MessageFiles.svelte";
+import MessagePictures from "./MessagePictures.svelte";
 import OrderCard from "./OrderCard.svelte";
 import PicturesCard from "./PicturesCard.svelte";
 import PlacesCard from "./PlacesCard.svelte";
@@ -113,11 +115,13 @@ function goOn() {
   {#if content.kind === "user"}
     <UserMessage key={block.key} {chat} {content} {effectsAfter} {sends} />
   {:else if content.kind === "pending_send"}
+    {@const attached = byKind(content.attachments)}
     <div class="pending">
-      {#if content.text}<Bubble key={block.key} text={content.text} />{/if}
-      {#if content.attachments.length}
-        <MessageFiles files={content.attachments} />
+      {#if attached.pictures.length}
+        <MessagePictures key={block.key} files={attached.pictures} />
       {/if}
+      {#if content.text}<Bubble key={block.key} text={content.text} />{/if}
+      {#if attached.others.length}<MessageFiles files={attached.others} />{/if}
       {#if sending}
         <span class="status">
           {#if sending.busy}<Spinner size={10} />{/if}

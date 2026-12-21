@@ -4,13 +4,15 @@ import type { ChatView, DrawnOpening } from "../../wasm/lexe_bot_wasm.js";
 import { newBot, sendMessage } from "../bots/newBot.svelte";
 import { dispatch, setSettings, views } from "../lib/views.svelte";
 import Icon from "../ui/Icon.svelte";
+import Spinner from "../ui/Spinner.svelte";
+import { drawn, measured } from "./attached";
 import {
   composerKey,
   pastedName,
   pastesPastCap,
   placeholder,
 } from "./composer";
-import { draftOf, isImage } from "./drafts.svelte";
+import { type ComposerFile, draftOf, isImage } from "./drafts.svelte";
 import FileChip from "./FileChip.svelte";
 import ModelPicker from "./ModelPicker.svelte";
 import { canStop } from "./run";
@@ -24,8 +26,9 @@ import StopButton from "./StopButton.svelte";
  *
  * Files come in by its button, by a paste of files or of text that would take
  * the message past the core's cap, and by a drop on the chat (`attach`). Each
- * is a chip above the box while it uploads and once it has, and Send waits for
- * them all. The chat's text and files are kept until sent.
+ * is a chip above the box, or a picture a tile, while it uploads and once it
+ * has, and Send waits for them all. The chat's text and files are kept until
+ * sent.
  */
 let {
   chat,
@@ -205,20 +208,63 @@ $effect(() => {
     send();
   }}
 >
+  {#snippet chip(file: ComposerFile)}
+    <FileChip
+      name={file.name}
+      size={file.size}
+      busy={file.state.kind === "uploading" ? "Uploading" : null}
+      why={file.state.kind === "failed" ? file.state.why : null}
+      onretry={file.state.kind === "failed" && file.file
+        ? () => draft.retry(file.id)
+        : undefined}
+      onremove={() => draft.remove(file.id)}
+    />
+  {/snippet}
+  <!-- A plain tile until its thumbnail is made. -->
+  {#snippet tile(file: ComposerFile, made: Blob | null)}
+    <div class="tile" title={file.name}>
+      {#if made}
+        <!-- One the browser can't draw is a chip. -->
+        <img
+          alt={file.name}
+          onload={(e) => {
+            if (file.thumbnail) measured(file.thumbnail, e.currentTarget);
+          }}
+          onerror={() => (file.thumbnail = Promise.resolve(null))}
+          {@attach drawn(made)}
+        />
+      {:else}
+        <span class="sr-only">{file.name}</span>
+      {/if}
+      {#if file.state.kind === "uploading"}
+        <span class="busy"><Spinner size={14} /></span>
+        <span class="sr-only">Uploading</span>
+      {/if}
+      <button
+        type="button"
+        class="remove"
+        aria-label="Remove {file.name}"
+        title="Remove"
+        onclick={() => draft.remove(file.id)}
+      >
+        <Icon name="x" size={12} stroke={2.5} />
+      </button>
+    </div>
+  {/snippet}
   {#if draft.files.length}
     <ul class="files" aria-label="Attached files">
       {#each draft.files as file (file.id)}
         <li>
-          <FileChip
-            name={file.name}
-            size={file.size}
-            busy={file.state.kind === "uploading" ? "Uploading" : null}
-            why={file.state.kind === "failed" ? file.state.why : null}
-            onretry={file.state.kind === "failed" && file.file
-              ? () => draft.retry(file.id)
-              : undefined}
-            onremove={() => draft.remove(file.id)}
-          />
+          <!-- A picture that failed to upload is a chip, which says why. -->
+          {#if file.thumbnail && file.state.kind !== "failed"}
+            {#await file.thumbnail}
+              {@render tile(file, null)}
+            {:then made}
+              {#if made}{@render tile(file, made)}{:else}{@render chip(file)}{/if}
+            {/await}
+          {:else}
+            {@render chip(file)}
+          {/if}
         </li>
       {/each}
     </ul>
@@ -325,6 +371,47 @@ $effect(() => {
     margin: 0 0 var(--space-1);
     padding: 0;
     list-style: none;
+  }
+
+  .tile {
+    position: relative;
+    width: 56px;
+    height: 56px;
+    overflow: hidden;
+    border-radius: var(--radius);
+    background: var(--surface-2);
+  }
+
+  .tile img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+
+  .busy {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    background: rgb(0 0 0 / 0.35);
+    color: #fff;
+  }
+
+  .remove {
+    position: absolute;
+    top: 3px;
+    right: 3px;
+    width: 1.25rem;
+    height: 1.25rem;
+    padding: 0;
+    border-radius: 50%;
+    background: rgb(0 0 0 / 0.6);
+    color: #fff;
+  }
+
+  .remove:hover {
+    background: rgb(0 0 0 / 0.8);
   }
 
   .note {

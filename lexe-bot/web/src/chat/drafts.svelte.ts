@@ -7,6 +7,12 @@
 import type { AttachmentView, ErrorView } from "../../wasm/lexe_bot_wasm.js";
 import { formatSize } from "../files/files";
 import { connected } from "../lib/views.svelte";
+import {
+  isPicture,
+  keepThumbnail,
+  pickedThumbnail,
+  thumbnail,
+} from "./attached";
 
 /** Where a composer's file is. */
 export type FileState =
@@ -29,6 +35,11 @@ export interface ComposerFile {
    * gave back uploaded.
    */
   file: File | null;
+  /**
+   * A picture's thumbnail, which is null once made for one that can't be
+   * drawn. None for another file.
+   */
+  thumbnail: Promise<Blob | null> | null;
 }
 
 /** A chat's unsent message. */
@@ -91,6 +102,7 @@ export class Draft {
           mediaType: file.type,
           state: { kind: "uploading" },
           file,
+          thumbnail: isPicture(file.type) ? pickedThumbnail(file) : null,
         });
         upload(this, id);
       }
@@ -120,6 +132,9 @@ export class Draft {
       mediaType: attachment.media_type,
       state: { kind: "attached", attachment },
       file: null,
+      thumbnail: isPicture(attachment.media_type)
+        ? thumbnail(attachment).catch(() => null)
+        : null,
     }));
   }
 
@@ -169,16 +184,21 @@ let uploads = Promise.resolve();
 /**
  * The core uploads one file at a time, so this uploads `draft`'s file `id`
  * once the files asked for before it have, and holds one file's bytes at a
- * time. A file removed or sent before its turn isn't read.
+ * time. A file removed or sent before its turn isn't read. A picture's
+ * thumbnail is kept by its hash, for its message to draw.
  */
 function upload(draft: Draft, id: number): void {
   uploads = uploads.then(async () => {
     const shown = () => draft.files.find((file) => file.id === id);
-    const file = shown()?.file;
-    if (!file) return;
-    const state = await attachFile(file);
+    const before = shown();
+    if (!before?.file) return;
+    const state = await attachFile(before.file);
     const after = shown();
-    if (after) after.state = state;
+    if (!after) return;
+    after.state = state;
+    if (state.kind === "attached" && after.thumbnail) {
+      keepThumbnail(state.attachment, after.thumbnail);
+    }
   });
 }
 

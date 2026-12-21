@@ -1,8 +1,10 @@
 <script lang="ts">
 import { onDestroy, onMount } from "svelte";
 import type { ErrorView } from "../wasm/lexe_bot_wasm.js";
+import { endPictureSession, forgetThumbnails } from "./chat/attached";
 import { forgetDraft, forgetDrafts } from "./chat/drafts.svelte";
 import { forgetPictures } from "./chat/pictures";
+import { closeViewer } from "./chat/viewer.svelte";
 import { handBack } from "./credits/walletTab";
 import { resetDevice } from "./lib/actions";
 import { live, withdrawAll } from "./lib/announce.svelte";
@@ -176,6 +178,7 @@ onDestroy(
     forgetDraft(chat);
     notices.forget(chat);
     forgetPictures();
+    forgetThumbnails();
     withdrawAll();
   }),
 );
@@ -185,6 +188,8 @@ onDestroy(
     forgetDrafts();
     notices.forgetAll();
     forgetPictures();
+    closeViewer();
+    endPictureSession();
     withdrawAll();
   }),
 );

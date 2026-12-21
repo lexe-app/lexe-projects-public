@@ -71,6 +71,7 @@ import StepsView from "./StepsView.svelte";
 import StopButton from "./StopButton.svelte";
 import { switched } from "./switched";
 import VirtualList from "./VirtualList.svelte";
+import { closeViewer, viewerBlocks } from "./viewer.svelte";
 import WhoCanRead from "./WhoCanRead.svelte";
 import { openLiveView } from "./watch";
 
@@ -440,10 +441,12 @@ $effect.pre(() => {
 // the chat replaces its view, as when a turn starts, so this follows its id.
 // Before the jump below, which may open a stack.
 const chatId = $derived(chat?.id);
+$effect.pre(() => viewerBlocks(views.blocks.items));
 $effect.pre(() => {
   void chatId;
   expanded.clear();
   switched.to = null;
+  return closeViewer;
 });
 
 // A jump to a block inside a stack or a turn's steps goes to the row that

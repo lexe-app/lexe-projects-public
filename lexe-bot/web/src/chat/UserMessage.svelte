@@ -4,10 +4,12 @@ import { dispatch } from "../lib/views.svelte";
 import { copyWithToast } from "../ui/clipboard";
 import Icon from "../ui/Icon.svelte";
 import Menu from "../ui/Menu.svelte";
+import { byKind } from "./attached";
 import Branches from "./Branches.svelte";
 import Bubble from "./Bubble.svelte";
 import { composerKey, MAX_MESSAGE, pastesPastCap } from "./composer";
 import MessageFiles from "./MessageFiles.svelte";
+import MessagePictures from "./MessagePictures.svelte";
 import { confirmPastEffects } from "./past";
 import { tapsActions } from "./reveal";
 
@@ -35,6 +37,8 @@ let {
   sends?: boolean;
 } = $props();
 
+/** Its pictures show above its text, and its other files below. */
+const files = $derived(byKind(content.attachments));
 let editing = $state(false);
 /** A tap showed the actions. */
 let tapped = $state(false);
@@ -159,10 +163,9 @@ function onpaste(e: ClipboardEvent & { currentTarget: HTMLTextAreaElement }) {
         {content.routine.name ? `Routine: ${content.routine.name}` : "Routine"}
       </p>
     {/if}
+    {#if files.pictures.length}<MessagePictures {key} files={files.pictures} />{/if}
     {#if content.text}<Bubble {key} text={content.text} />{/if}
-    {#if content.attachments.length}
-      <MessageFiles files={content.attachments} />
-    {/if}
+    {#if files.others.length}<MessageFiles files={files.others} />{/if}
     <div class={["actions", (tapped || content.branches) && "shown"]}>
       {#if content.branches}<Branches {chat} branches={content.branches} />{/if}
       {#if content.text}

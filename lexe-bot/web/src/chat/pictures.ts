@@ -5,37 +5,18 @@
  */
 
 import type { AttachmentView } from "../../wasm/lexe_bot_wasm.js";
+import { Kept } from "../lib/kept";
 import { connected } from "../lib/views.svelte";
 
-/** The most pictures kept, each at most 1 MiB. */
-const MAX_KEPT = 32;
-
-/** The pictures kept, by hash, the one drawn last at the end. */
-const kept = new Map<string, Promise<Blob>>();
+/** The pictures kept, by hash, at most 32 of at most 1 MiB each. */
+const kept = new Kept<Blob>(32);
 
 /**
  * Picture `file` as a Blob of its type, downloaded unless it is kept; it
  * fails for bytes the core's check refuses.
  */
 export function pictureBlob(file: AttachmentView): Promise<Blob> {
-  const known = kept.get(file.hash);
-  if (known) {
-    kept.delete(file.hash);
-    kept.set(file.hash, known);
-    return known;
-  }
-
-  const blob = download(file);
-  kept.set(file.hash, blob);
-  // A failed download is forgotten, so that the card shown again retries.
-  blob.catch(() => {
-    if (kept.get(file.hash) === blob) kept.delete(file.hash);
-  });
-  for (const hash of kept.keys()) {
-    if (kept.size <= MAX_KEPT) break;
-    kept.delete(hash);
-  }
-  return blob;
+  return kept.get(file.hash, () => download(file));
 }
 
 /** Forgets the pictures kept, which may be a deleted chat's. */
