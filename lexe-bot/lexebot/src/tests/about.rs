@@ -13,7 +13,7 @@ use serde_json::Map;
 use super::{
     memory::{last, set_memory, system, with_memory},
     routines::{auto_settings, chat_starting, routine},
-    user_secrets::with_no_secrets,
+    user_secrets::with_none_kept,
     *,
 };
 use crate::time;
@@ -114,9 +114,9 @@ async fn a_chat_starts_with_the_name() {
     let requests = endpoint.requests();
     let systems = requests.iter().map(system).collect::<Vec<_>>();
     let robert = with_memory(&with_name(&base, "Robert"), "Likes tea");
-    let robert = with_no_secrets(&robert);
-    let off = with_no_secrets(&with_name(&base, "Rob"));
-    let none = with_no_secrets(&base);
+    let robert = with_none_kept(&robert);
+    let off = with_none_kept(&with_name(&base, "Rob"));
+    let none = with_none_kept(&base);
     assert_eq!(systems, [&robert, &robert, &off, &none]);
     running.stop().await;
 }

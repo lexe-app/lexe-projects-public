@@ -47,7 +47,7 @@ use crate::{
     cards,
     checker::Checkers,
     connections::{self, ConnectionSource, Connections},
-    connectors::{Connectors, catalog::Listed},
+    connectors::{self, Connectors, catalog::Listed},
     files::{InFlight, Uploads, trash, watch::Watches},
     home::Home,
     hub::{Hub, HubKind},
@@ -872,6 +872,11 @@ impl Running {
             false => Fetcher::Host(HostFetcher::new(wiring.sites())),
         };
         let keeper = Keeper::new(log.clone(), backend.clone(), fetcher.clone());
+        // Only a cloud home keeps connectors, as it keeps connections.
+        let connecting = match cloud {
+            true => connectors::tools::tools(connectors.clone()),
+            false => Vec::new(),
+        };
         let tools = connections::tools::tools(source)
             .into_iter()
             .chain(schedule::tools(
@@ -887,6 +892,7 @@ impl Running {
             .chain(cards::tools(keeper))
             .chain(browsing.unwrap_or_default())
             .chain(user_secrets)
+            .chain(connecting)
             .chain(skills::tools())
             .collect();
         let site = match &place {

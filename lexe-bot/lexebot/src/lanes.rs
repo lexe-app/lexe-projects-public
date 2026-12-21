@@ -39,7 +39,7 @@ use tokio::{
 use crate::{
     bots,
     connections::tools,
-    files,
+    connectors, files,
     folders::request,
     home::Home,
     log::{Append, AppendError},
@@ -287,15 +287,19 @@ impl ChatLane {
     }
 
     /// The approval the home writes for the chat, if it waits at an offer
-    /// of a connection that the log now shows, or at a request for a folder
-    /// that the list now shares.
+    /// of a connection or a connector that the log now shows, or at a
+    /// request for a folder that the list now shares.
     fn approval(&self) -> Option<Request> {
         let home = self.home.id();
         let chat = self.chat;
         let folders = self.home.folders.as_deref();
         self.home.log.read(|model| {
+            let connector =
+                || connectors::tools::offer_approval(model, &home, chat);
             let folder = || request::approval(model, chat, folders?);
-            tools::offer_approval(model, &home, chat).or_else(folder)
+            tools::offer_approval(model, &home, chat)
+                .or_else(connector)
+                .or_else(folder)
         })
     }
 

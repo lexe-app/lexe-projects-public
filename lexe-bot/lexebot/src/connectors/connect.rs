@@ -137,10 +137,17 @@ async fn connect(
     }
     let keeping =
         connectors.keep(&target, &authority, &resource, &signer, tokens);
-    match keeping.await {
-        Ok(connector) => Some(ConnectOutcome::ConnectorConnected { connector }),
-        Err(why) => flow::failed(&why),
+    let connector = match keeping.await {
+        Ok(connector) => connector,
+        Err(why) => return flow::failed(&why),
+    };
+    // The record lists the tools, for the clients and the gates.
+    if let Some(kept) = connectors.live(&connector)
+        && let Err(why) = connectors.tools(&kept).await
+    {
+        tracing::warn!("Failed to list a connector's tools: {why}");
     }
+    Some(ConnectOutcome::ConnectorConnected { connector })
 }
 
 mod helpers {

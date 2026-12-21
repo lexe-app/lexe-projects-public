@@ -200,7 +200,8 @@ async fn a_bots_run_after_going_back_tells_of_the_calls_left() {
     let turns = harness.turns();
     let ran = &turns[2];
     let names = ran.sections.iter().map(|(name, _)| name.as_str());
-    assert_eq!(names.collect::<Vec<_>>(), ["secrets", "bot", "replaced"]);
+    let names = names.collect::<Vec<_>>();
+    assert_eq!(names, ["connectors", "secrets", "bot", "replaced"]);
     let expected = told("1 tool call", "send_mail");
     assert_eq!(replaced(ran), Some(expected.as_str()));
     world.assert_clean().await;

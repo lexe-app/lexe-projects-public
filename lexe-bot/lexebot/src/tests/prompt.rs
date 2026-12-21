@@ -11,7 +11,7 @@ use lexe_bot_agent::{test_utils::endpoint::Reply, tools::ask::AskTool};
 use super::{
     folders::MachineHome,
     memory::{set_memory, system, with_memory},
-    user_secrets::with_no_secrets,
+    user_secrets::with_none_kept,
     *,
 };
 use crate::{agent::Site, browser, connections::tools, untrusted};
@@ -21,7 +21,7 @@ use crate::{agent::Site, browser, connections::tools, untrusted};
 /// the agent left running, and keeps a Trash for the user's files, while a
 /// machine is the user's and doesn't sleep. So a cloud home's then says
 /// all three, once, and a machine home's none. The memory comes after both, and
-/// on a cloud home, the `<secrets>` section last.
+/// on a cloud home, the `<connectors>` and `<secrets>` sections last.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_new_chat_lists_the_skills_and_a_cloud_home_its_computer() {
     let skills = "Skills are your own methods for tasks that need more than \
@@ -53,7 +53,7 @@ async fn a_new_chat_lists_the_skills_and_a_cloud_home_its_computer() {
 
     let (sent, harness) = first_system(HomeKind::Cloud).await;
     let expected = format!("{harness}{skills}{computer}");
-    assert_eq!(sent, with_no_secrets(&with_memory(&expected, "Likes tea")));
+    assert_eq!(sent, with_none_kept(&with_memory(&expected, "Likes tea")));
     assert_eq!(sent.matches(not_theirs).count(), 1, "{sent}");
     let (sent, harness) = first_system(HomeKind::Machine).await;
     assert_eq!(

@@ -209,7 +209,9 @@ pub(crate) const LIST: &[Listed] = &[
         sends: None,
     },
     // https://docs.mercury.com/docs/connecting-mercury-mcp, probed
-    // 2026-12-20: CIMD and DCR, S256.
+    // 2026-12-20: CIMD and DCR, S256. Its tools that move money, as
+    // https://docs.mercury.com/docs/supported-tools-on-mercury-mcp listed
+    // them on 2026-12-21, always ask.
     Listed {
         key: "mercury",
         name: "Mercury",
@@ -218,7 +220,11 @@ pub(crate) const LIST: &[Listed] = &[
         server: "https://mcp.mercury.com/mcp",
         issuer: "https://mcp.mercury.com/",
         domains: &["mercury.com"],
-        always_ask: &[],
+        always_ask: &[
+            "requestSendMoney",
+            "requestTransferMoney",
+            "approveReimbursement",
+        ],
         sends: None,
     },
     // https://developers.notion.com/guides/mcp/get-started-with-mcp, probed
@@ -234,7 +240,9 @@ pub(crate) const LIST: &[Listed] = &[
         always_ask: &[],
         sends: None,
     },
-    // https://docs.stripe.com/mcp, probed 2026-12-20: DCR, S256.
+    // https://docs.stripe.com/mcp, probed 2026-12-20: DCR, S256. Its tools
+    // that move money, as that page listed them on 2026-12-21, always ask:
+    // `stripe_api_write` makes refunds among its writes.
     Listed {
         key: "stripe",
         name: "Stripe",
@@ -243,7 +251,12 @@ pub(crate) const LIST: &[Listed] = &[
         server: "https://mcp.stripe.com",
         issuer: "https://access.stripe.com/mcp",
         domains: &["stripe.com"],
-        always_ask: &[],
+        always_ask: &[
+            "send_money",
+            "transfer_money",
+            "convert_currency",
+            "stripe_api_write",
+        ],
         sends: None,
     },
     // https://www.todoist.com/help/todoist/todoist-and-ai/connect-todoist-to-an-ai-assistant-xMSzFfHng,
@@ -273,7 +286,8 @@ pub(crate) const LIST: &[Listed] = &[
         sends: None,
     },
     // https://docs.wise.com/mcp/wise-mcp, probed 2026-12-20: CIMD alone,
-    // S256.
+    // S256. That page said on 2026-12-21 that its tools move no money: they
+    // read, and make quotes.
     Listed {
         key: "wise",
         name: "Wise",

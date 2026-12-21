@@ -48,8 +48,8 @@ use lexe_bot_core::{
 use lexe_crypto::{ed25519, rng::Crng};
 
 use crate::{
-    about, agent_memory, bots, folders::Folders, home::Home, log::HeadMove,
-    replaced, tap::Tap, time, title, user_secrets,
+    about, agent_memory, bots, connectors, folders::Folders, home::Home,
+    log::HeadMove, replaced, tap::Tap, time, title, user_secrets,
 };
 
 /// What a chat's lane may need besides the model.
@@ -78,15 +78,17 @@ impl<'a> Rules<'a> {
 
     /// The sections that end the system prompt of each request of a turn
     /// in `chat` from `path`, read once as the turn starts: on a cloud home
-    /// `<secrets>`, on a machine home `<folders>`, in a bot `<bot>`, and
-    /// `<replaced>` where the chat's nodes off `path` hold tool calls.
+    /// `<connectors>` and `<secrets>`, on a machine home `<folders>`, in a
+    /// bot `<bot>`, and `<replaced>` where the chat's nodes off `path` hold
+    /// tool calls.
     pub fn sections(
         &self,
         model: &Model,
         chat: ChatId,
         path: &[Node],
     ) -> Vec<(String, String)> {
-        let mut sections = user_secrets::sections(model, &self.home);
+        let mut sections = connectors::sections(model, &self.home);
+        sections.extend(user_secrets::sections(model, &self.home));
         let folders = self.folders.map(|folders| folders.section());
         sections.extend(folders.map(|section| ("folders".to_owned(), section)));
         let bot = bots::section(model, chat);

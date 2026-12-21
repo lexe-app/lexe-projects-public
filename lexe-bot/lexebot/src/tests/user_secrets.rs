@@ -698,10 +698,15 @@ async fn a_secret_a_form_sends_is_scrubbed_from_the_address() {
 
 // --- Helpers --- //
 
-/// `system` as a cloud home that keeps no secrets sends it.
-pub(super) fn with_no_secrets(system: &str) -> String {
-    let none = crate::user_secrets::section(std::iter::empty());
-    format!("{system}\n\n<secrets>\n{none}\n</secrets>")
+/// `system` as a cloud home that keeps no connectors and no secrets sends
+/// it.
+pub(super) fn with_none_kept(system: &str) -> String {
+    let connectors = "None connected. offer_connector offers a listed service.";
+    let secrets = crate::user_secrets::section(std::iter::empty());
+    format!(
+        "{system}\n\n<connectors>\n{connectors}\n</connectors>\n\n\
+         <secrets>\n{secrets}\n</secrets>"
+    )
 }
 
 /// The text of the `<secrets>` section that ends `request`'s system prompt.

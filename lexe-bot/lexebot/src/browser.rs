@@ -364,13 +364,15 @@ const GUIDELINES: &[&str] = &[
 ];
 
 /// The guideline for a service that no tool connects, such as a mail
-/// provider other than those `offer_connection` names: the browser reaches
-/// it, and its sign-in is handed over.
+/// provider other than those `offer_connection` names: a listed service is
+/// offered with `offer_connector`, and the browser reaches any other, whose
+/// sign-in is handed over.
 pub const NO_CONNECTION: &str = "A service with no connection here, such as \
     another mail provider, a chat app or any site behind a sign-in, is still \
-    within your reach: use it in your browser. Don't answer that you can't \
-    connect it, and don't ask the user to forward or paste what your browser \
-    can reach. Say in a line that it has no connection here and that you'll \
+    within your reach. If offer_connector lists it, offer it with \
+    offer_connector before your browser. Otherwise, use it in your browser. \
+    Don't answer that you can't connect it, and don't ask the user to \
+    forward or paste what your browser can reach. Say in a line that it has no connection here and that you'll \
     use your browser instead, open it with browser_open, and where it asks to \
     sign in, hand it over with browser_hand_over. Once the user has signed \
     in, do what they asked there; your browser keeps the sign-in. Before you \

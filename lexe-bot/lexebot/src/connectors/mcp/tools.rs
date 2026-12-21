@@ -4,8 +4,10 @@
 use std::{collections::HashSet, time::Duration};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
+use lexe_byte_array::ByteArray;
+use lexe_sha256::sha256;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 use super::{
     MAX_DESCRIPTION_CHARS, MAX_NAME_LEN, MAX_SCHEMA_LEN, MAX_TEXT_CHARS,
@@ -15,6 +17,8 @@ use crate::untrusted;
 
 /// The largest integer a header carries: JavaScript's safe ones.
 const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
+/// What a tool's hash starts with, so that it hashes nothing else alike.
+const HASH_DOMAIN: &[u8] = b"lexe.bot/connector-tool/v1";
 
 /// A server's tool, checked: its name is safe, its texts are cut, and its
 /// schema is small and mirrors arguments into headers by the rules.
@@ -114,6 +118,28 @@ impl Tool {
             },
             params,
         })
+    }
+
+    /// The SHA-256 of its definition as the model reads it, to which an
+    /// allowance is tied: its name, texts, input schema and annotations,
+    /// as JSON whose keys are sorted at every depth, so that a server that
+    /// reorders them changes no hash.
+    pub(crate) fn hash(&self) -> [u8; 32] {
+        let hints = &self.annotations;
+        let definition = json!({
+            "name": self.name,
+            "title": self.title,
+            "description": self.description,
+            "inputSchema": self.input_schema,
+            "annotations": {
+                "readOnlyHint": hints.read_only,
+                "destructiveHint": hints.destructive,
+                "idempotentHint": hints.idempotent,
+                "openWorldHint": hints.open_world,
+            },
+        });
+        let canonical = helpers::sorted(definition).to_string();
+        sha256::digest_many(&[HASH_DOMAIN, canonical.as_bytes()]).to_array()
     }
 
     /// The headers a call with `arguments` carries: `Mcp-Name`, and each
@@ -329,6 +355,23 @@ mod helpers {
         Ok(())
     }
 
+    /// `value` with each object's keys in order, at every depth.
+    pub(super) fn sorted(value: Value) -> Value {
+        match value {
+            Value::Object(object) => {
+                let mut entries = object.into_iter().collect::<Vec<_>>();
+                entries.sort_by(|(a, _), (b, _)| a.cmp(b));
+                let entries = entries
+                    .into_iter()
+                    .map(|(key, value)| (key, sorted(value)));
+                Value::Object(entries.collect())
+            }
+            Value::Array(items) =>
+                Value::Array(items.into_iter().map(sorted).collect()),
+            value => value,
+        }
+    }
+
     /// `value` as a header's value: as it is if it is plain ASCII, else in the
     /// `=?base64?...?=` form, which a value that looks like one takes too.
     pub(super) fn header_value(value: &str) -> HeaderValue {
@@ -436,6 +479,53 @@ mod test {
         assert_eq!(headers.len(), 1);
         let float = json!({ "filter": { "limit": 2.5 } });
         tool.headers(float.as_object().unwrap()).unwrap_err();
+    }
+
+    /// A tool's hash covers what the model reads of it, whatever the order
+    /// of its keys.
+    #[test]
+    fn a_tools_hash_is_its_definitions() {
+        let defined = json!({
+            "name": "add_task",
+            "description": "Adds a task",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "title": { "type": "string", "maxLength": 80 },
+                    "due": { "type": "string" },
+                },
+            },
+            "annotations": { "readOnlyHint": false },
+        });
+        let hash = |tool: Value| Tool::checked(tool).unwrap().hash();
+        let reordered = json!({
+            "annotations": { "readOnlyHint": false },
+            "inputSchema": {
+                "properties": {
+                    "due": { "type": "string" },
+                    "title": { "maxLength": 80, "type": "string" },
+                },
+                "type": "object",
+            },
+            "description": "Adds a task",
+            "name": "add_task",
+        });
+        assert_eq!(hash(defined.clone()), hash(reordered));
+
+        let changes = [
+            ("/name", json!("add_tasks")),
+            ("/description", json!("Adds a task for you")),
+            ("/inputSchema/properties/title/maxLength", json!(81)),
+            ("/annotations/readOnlyHint", json!(true)),
+        ];
+        for (at, to) in changes {
+            let mut changed = defined.clone();
+            *changed.pointer_mut(at).unwrap() = to;
+            assert_ne!(hash(defined.clone()), hash(changed), "{at}");
+        }
+        let mut titled = defined.clone();
+        titled["title"] = json!("Add a task");
+        assert_ne!(hash(defined), hash(titled));
     }
 
     #[test]

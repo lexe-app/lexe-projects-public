@@ -50,7 +50,7 @@ impl Challenge {
     }
 
     /// Why the server refused, in this client's words.
-    pub(super) fn why(&self) -> &'static str {
+    pub(crate) fn why(&self) -> &'static str {
         match self.wants_scope() {
             true => "The server needs more access than it was given",
             false => "The server needs the user to sign in",
