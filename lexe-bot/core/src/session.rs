@@ -53,7 +53,7 @@ use crate::{
         NodeId, UploadId,
     },
     keys::SessionPsk,
-    log::{ConnectionProvider, Grant, SecretUse},
+    log::{ConnectionProvider, Grant, RecordRef, SecretUse},
     release::Release,
     secret::Refusal,
     text,
@@ -123,8 +123,17 @@ pub enum ToHome {
     Focus { chat: Option<ChatId> },
     /// The first keystroke: prefill the provider's cache.
     Typing { chat: ChatId },
-    /// Interrupt the chat's run.
-    Stop { chat: ChatId },
+    /// Interrupt the chat's turns through the request that `turn` names, if
+    /// it names one, which the home may not have read yet: the turn running,
+    /// and each the home begins until that request ends. With none, the turn
+    /// open.
+    Stop {
+        chat: ChatId,
+        // compat: Absent from a client older than the field. A home older
+        // than it stops the turn open.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn: Option<RecordRef>,
+    },
     /// SPAKE2's message A. Sent by [`ClientSession::pair`].
     PairStart {
         #[serde(with = "hexstr_or_bytes")]
@@ -400,6 +409,13 @@ pub enum ToClient {
         // it.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         sets_secret_uses: bool,
+        /// The home stops a chat's turns through the request that a `stop`'s
+        /// `turn` names, and so takes the same stop again harmlessly. Absent
+        /// when false.
+        // compat: Absent from a home older than the name, which reads such
+        // a stop as one of the turn open.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        stops_through: bool,
         /// The home started without its computer, as on a plan with none:
         /// `computer` stays `absent`, and it takes no file, Trash or desktop
         /// message. Absent when false.
@@ -2239,6 +2255,7 @@ mod test {
     use super::*;
     use crate::{
         enclave::EnclaveCheck,
+        ids::WriterId,
         keys::{AgentSecret, BotSeed},
         release::Commit,
         secret::SecretField,
@@ -2435,6 +2452,7 @@ mod test {
             watches_files: true,
             has_trash: true,
             sets_secret_uses: true,
+            stops_through: true,
             no_computer: false,
             enclaves: Some(Enclaves {
                 models: EnclaveCheck::Checking,
@@ -2695,6 +2713,7 @@ mod test {
                 .unwrap();
         let stop = ToHome::Stop {
             chat: ChatId::from_array([2; 16]),
+            turn: None,
         };
         assert_eq!(
             raw.send(&stop, &mut home),
@@ -3095,6 +3114,7 @@ mod test {
         assert_eq!(send_raw(&mut raw, &mut home), Ok(None));
         let stop = ToHome::Stop {
             chat: ChatId::from_array([2; 16]),
+            turn: None,
         };
         assert_eq!(
             raw.send(&stop, &mut home),
@@ -3182,6 +3202,7 @@ mod test {
                     watches_files: false,
                     has_trash: false,
                     sets_secret_uses: false,
+                    stops_through: false,
                     no_computer: false,
                     enclaves: None,
                 }),
@@ -3252,6 +3273,7 @@ mod test {
             watches_files: false,
             has_trash: false,
             sets_secret_uses: false,
+            stops_through: false,
             no_computer: false,
             enclaves: None,
         };
@@ -3277,6 +3299,30 @@ mod test {
             refresh: false,
         };
         assert_eq!(serde_json::from_value::<ToHome>(older).unwrap(), range);
+    }
+
+    /// A stop that names its turn reads, to a home older than the name, as
+    /// a stop of the chat's run.
+    #[test]
+    fn an_older_home_reads_a_named_stop() {
+        #[derive(Debug, Eq, PartialEq, Deserialize)]
+        #[serde(tag = "kind", rename_all = "snake_case")]
+        enum Older {
+            Stop { chat: ChatId },
+        }
+        let chat = ChatId::from_array([2; 16]);
+        let turn = Some(named_turn());
+        let json = serde_json::to_value(ToHome::Stop { chat, turn }).unwrap();
+        let older = serde_json::from_value::<Older>(json).unwrap();
+        assert_eq!(older, Older::Stop { chat });
+    }
+
+    /// The turn a stop names in these tests.
+    fn named_turn() -> RecordRef {
+        RecordRef {
+            writer: WriterId::from_array([1; 16]),
+            n: 5,
+        }
     }
 
     /// A status whose `enclaves` isn't the checks still parses, without
@@ -3448,8 +3494,19 @@ mod test {
                 json!({ "kind": "typing", "chat": "02".repeat(16) }),
             ),
             (
-                ToHome::Stop { chat },
+                ToHome::Stop { chat, turn: None },
                 json!({ "kind": "stop", "chat": "02".repeat(16) }),
+            ),
+            (
+                ToHome::Stop {
+                    chat,
+                    turn: Some(named_turn()),
+                },
+                json!({
+                    "kind": "stop",
+                    "chat": "02".repeat(16),
+                    "turn": { "writer": "01".repeat(16), "n": 5 },
+                }),
             ),
             (
                 ToHome::PairStart { msg: vec![4, 5] },
@@ -3920,6 +3977,7 @@ mod test {
                     "watches_files": true,
                     "has_trash": true,
                     "sets_secret_uses": true,
+                    "stops_through": true,
                     "enclaves": {
                         "models": { "state": "checking" },
                         "search": { "state": "failed" },
@@ -3939,6 +3997,7 @@ mod test {
                     watches_files: false,
                     has_trash: false,
                     sets_secret_uses: false,
+                    stops_through: false,
                     no_computer: false,
                     enclaves: None,
                 },
@@ -3966,6 +4025,7 @@ mod test {
                     watches_files: false,
                     has_trash: false,
                     sets_secret_uses: false,
+                    stops_through: false,
                     no_computer: false,
                     enclaves: None,
                 },

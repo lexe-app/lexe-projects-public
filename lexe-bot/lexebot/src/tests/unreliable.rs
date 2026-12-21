@@ -209,7 +209,7 @@ async fn an_append_the_log_never_shows() {
     assert!(running.home.log.unavailable().is_some());
 
     // The stop's ack lands, and the turn writes nothing more.
-    running.home.stop(c);
+    running.home.stop(c, None);
     world.answered(new).await;
     let records = test_utils::records(&world.backend, &world.account);
     let stopped = records.iter().any(|record| {

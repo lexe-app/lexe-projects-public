@@ -136,7 +136,7 @@ async fn a_stop_waits_for_no_usage_record() {
         .path_is(chat, &["user: Go", "assistant: Summed up"])
         .await;
     let mut watcher = Watcher::new(&running, chat);
-    running.home.stop(chat);
+    running.home.stop(chat, None);
     watcher.until_run(RunState::Idle).await;
 
     world.backend.release();
@@ -180,7 +180,7 @@ async fn a_full_line_loses_a_use_and_holds_up_no_stop() {
         filled += 1;
     }
 
-    running.home.stop(chat);
+    running.home.stop(chat, None);
     let returned = tokio::time::timeout(PATIENCE, runs.wait_for(|n| *n == 1));
     assert!(returned.await.is_ok_and(|runs| runs.is_ok()));
 

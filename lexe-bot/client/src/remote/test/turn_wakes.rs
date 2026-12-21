@@ -67,7 +67,7 @@ async fn stopped(client: &Client, watch: &mut Watch, chat: ChatId) {
 fn stops_taken(platform: &TestPlatform, home: HomeId, chat: ChatId) -> usize {
     let received = platform.servers().lexebots[&home].received.clone();
     let received = received.lock().unwrap();
-    let stop = ToHome::Stop { chat };
+    let stop = ToHome::Stop { chat, turn: None };
     received.iter().filter(|message| **message == stop).count()
 }
 

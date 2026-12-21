@@ -1006,8 +1006,8 @@ impl Ctx {
                         .or(sent_start_over),
                 // A stop the session takes is held no longer, and one it
                 // doesn't goes as it opens.
-                Input::Command(Command::Send(ToHome::Stop { chat })) =>
-                    if session.send(&ToHome::Stop { chat }).is_ok() {
+                Input::Command(Command::Send(ToHome::Stop { chat, turn })) =>
+                    if session.send(&ToHome::Stop { chat, turn }).is_ok() {
                         self.update_account(|account| {
                             account.state.held_stops.remove(&chat);
                         });
@@ -1086,7 +1086,7 @@ impl Ctx {
     fn send_held_stops(&self, home: HomeId, session: &mut ClientSession) {
         let stops = self.update_account(|a| a.state.take_stops(home));
         for chat in stops.into_iter().flatten() {
-            let _ = session.send(&ToHome::Stop { chat });
+            let _ = session.send(&ToHome::Stop { chat, turn: None });
         }
         self.outbox_changed();
     }

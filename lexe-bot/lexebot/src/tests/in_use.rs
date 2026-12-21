@@ -40,7 +40,7 @@ async fn a_cloud_home_is_busy_while_in_use() {
     assert_eq!(report.unwrap().working, Some(true));
 
     // Done, the request's while is left.
-    home.stop(chat);
+    home.stop(chat, None);
     world
         .until("its end", |_| (!home.in_use.at(later())).then_some(()))
         .await;

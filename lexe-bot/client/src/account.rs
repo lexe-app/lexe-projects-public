@@ -1422,6 +1422,7 @@ impl AccountState {
                 watches_files,
                 has_trash,
                 sets_secret_uses,
+                stops_through: _,
                 no_computer: _,
                 enclaves,
             } => {

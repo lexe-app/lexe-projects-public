@@ -1217,7 +1217,8 @@ impl Backend for FakeBackend {
                         account.state.held_stops.remove(&chat);
                     });
                 }
-                return ctx.session_message(home, ToHome::Stop { chat });
+                let stop = ToHome::Stop { chat, turn: None };
+                return ctx.session_message(home, stop);
             }
             Effect::Copies(job) => return ctx.do_copy_job(job),
             Effect::WatchAgain(home) => Box::pin(async move {
@@ -3548,7 +3549,7 @@ impl Ctx {
             self.session_message(home, cancel);
         }
         for chat in stops {
-            self.session_message(home, ToHome::Stop { chat });
+            self.session_message(home, ToHome::Stop { chat, turn: None });
         }
     }
 
@@ -3561,12 +3562,12 @@ impl Ctx {
         }
         match message {
             ToHome::Watch { chat } => self.watch(&mut world, home, chat),
-            ToHome::Stop { chat } if fake.busy.contains(&Some(chat)) => {
+            ToHome::Stop { chat, .. } if fake.busy.contains(&Some(chat)) => {
                 fake.stopping.insert(chat);
             }
             // A turn waiting for an approval has nothing running to stop,
             // and one not begun stops as it begins, as a home's does.
-            ToHome::Stop { chat } => {
+            ToHome::Stop { chat, .. } => {
                 let taken =
                     |pending: &PendingRequest| fake.taken.contains(&pending.re);
                 let waiting = fake.model.open_turn(&chat).any(taken);
@@ -8025,6 +8026,7 @@ impl FakeHome {
             watches_files: self.kind == HomeKind::Cloud,
             has_trash: self.kind == HomeKind::Cloud,
             sets_secret_uses: self.kind == HomeKind::Cloud,
+            stops_through: true,
             no_computer: false,
             enclaves: None,
         }

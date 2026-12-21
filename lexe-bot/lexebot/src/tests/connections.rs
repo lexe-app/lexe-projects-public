@@ -1583,7 +1583,7 @@ async fn a_stop_ends_a_wait_for_the_start() {
     let endpoint = ScriptedEndpoint::start(replies).await;
     let (running, chat, new) = starting(&mut world, &endpoint).await;
     let stopped = Instant::now();
-    running.home.stop(chat);
+    running.home.stop(chat, None);
     world.answered(new).await;
     assert!(stopped.elapsed() < Connections::START_WAIT / 2);
     let path = path(&world.model(), &chat);

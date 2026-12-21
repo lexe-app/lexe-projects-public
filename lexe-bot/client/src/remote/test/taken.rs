@@ -89,6 +89,7 @@ impl NewChat {
             watches_files: false,
             has_trash: false,
             sets_secret_uses: false,
+            stops_through: false,
             no_computer: false,
             enclaves: None,
         };
@@ -124,6 +125,7 @@ impl NewChat {
             watches_files: false,
             has_trash: false,
             sets_secret_uses: false,
+            stops_through: false,
             no_computer: false,
             enclaves: None,
         };

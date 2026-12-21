@@ -533,6 +533,7 @@ impl HubState {
             watches_files: self.kind == HubKind::Cloud,
             has_trash: self.kind == HubKind::Cloud,
             sets_secret_uses: self.kind != HubKind::Machine,
+            stops_through: true,
             no_computer: self.kind == HubKind::ChatOnly,
             enclaves: Some(self.enclaves.clone()),
         }
@@ -671,6 +672,7 @@ mod test {
             watches_files: false,
             has_trash: false,
             sets_secret_uses: false,
+            stops_through: true,
             no_computer: false,
             enclaves: Some(DIRECT),
         };

@@ -343,7 +343,7 @@ async fn a_device_watching_many_calls_stays_connected() {
     for _ in 0..AgentHarness::MAX_CALLS {
         device.message(|message| call(message).then_some(())).await;
     }
-    running.home.stop(c);
+    running.home.stop(c, None);
     let more = device
         .message(|message| match message {
             ToClient::Run(run) if run.state == RunState::Idle => Some(false),

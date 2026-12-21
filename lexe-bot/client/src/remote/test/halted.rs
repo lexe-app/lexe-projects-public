@@ -28,6 +28,7 @@ fn status(why: Option<&str>) -> ToClient {
         watches_files: false,
         has_trash: false,
         sets_secret_uses: false,
+        stops_through: false,
         no_computer: false,
         enclaves: None,
     }
@@ -436,7 +437,7 @@ async fn refuses_new_acts_on_a_halted_home() {
     let went = || {
         let received = received.lock().unwrap();
         received.contains(&ToHome::Watch { chat: Some(chat) })
-            && received.contains(&ToHome::Stop { chat })
+            && received.contains(&ToHome::Stop { chat, turn: None })
             && received
                 .iter()
                 .any(|message| matches!(message, ToHome::ListFiles { .. }))

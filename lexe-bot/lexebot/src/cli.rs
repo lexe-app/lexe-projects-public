@@ -901,7 +901,7 @@ pub async fn chat(socket: &Path, chat: Option<ChatId>) -> anyhow::Result<()> {
                     ("", _) => (),
                     ("/quit", _) => return Ok(()),
                     ("/stop", Some(chat)) =>
-                        conn.send(ToHome::Stop { chat }).await?,
+                        conn.send(ToHome::Stop { chat, turn: None }).await?,
                     ("/approve" | "/deny", Some(chat)) =>
                         conn.approve(chat, line == "/approve").await?,
                     (text, _) => {

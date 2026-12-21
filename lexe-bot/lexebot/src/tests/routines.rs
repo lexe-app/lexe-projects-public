@@ -1433,7 +1433,7 @@ async fn a_head_move_stops_a_run_as_a_stop_does() {
     // The person's stop, which the moves below match.
     let stopped = run_by_hand(&mut world, &cat).await;
     world.path_is(stopped.chat, &busy_cat).await;
-    running.home.stop(stopped.chat);
+    running.home.stop(stopped.chat, None);
     world.answered(stopped.re).await;
     assert_eq!(ack(&world, stopped.re), Some(Outcome::Stopped));
     world.path_is(stopped.chat, &busy_cat).await;
@@ -1528,7 +1528,7 @@ async fn a_run_waits_for_a_persons_turn() {
     assert_eq!(path(&world.model(), &notes), thinking);
     assert_eq!(scripted.turns().len(), 2);
 
-    running.home.stop(notes);
+    running.home.stop(notes, None);
     let after = [
         "user: Water the plants",
         "assistant: Watered",
@@ -1579,7 +1579,7 @@ async fn a_persons_message_waits_for_a_runs_turn() {
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(path(&world.model(), &notes), watering);
 
-    running.home.stop(notes);
+    running.home.stop(notes, None);
     let planned = ["user: Plan the week", "assistant: Planned"];
     let all = [&watering[..], &planned[..]].concat();
     world.path_is(notes, &all).await;

@@ -76,7 +76,7 @@ async fn a_first_turn_cut_short_gets_no_title() {
     world
         .path_is(stopped, &["user: Stop me", "assistant: Partly"])
         .await;
-    running.home.stop(stopped);
+    running.home.stop(stopped, None);
     world.answered(new).await;
 
     let waiting = chat_id();

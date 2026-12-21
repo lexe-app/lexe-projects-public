@@ -532,7 +532,8 @@ impl Backend for Remote {
             // The outbox keeps the stop while it is held.
             Effect::Stop { home, chat } => {
                 ctx.outbox_changed();
-                ctx.command(home, Command::Send(ToHome::Stop { chat }));
+                let stop = ToHome::Stop { chat, turn: None };
+                ctx.command(home, Command::Send(stop));
                 return;
             }
             Effect::Ready { home, make } => {

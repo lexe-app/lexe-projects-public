@@ -85,7 +85,7 @@ async fn a_first_turn_without_a_token_reports_at_the_latest() {
     assert!(began.elapsed() >= StartClock::LATEST);
     assert!(timings.asked_ms.is_some(), "{timings:?}");
     assert_eq!(timings.first_token_ms, None);
-    running.home.stop(chat);
+    running.home.stop(chat, None);
     running.stop().await;
 }
 
@@ -140,7 +140,7 @@ async fn a_request_stopped_unanswered_is_reported() {
     let sent = |_: &_| (!endpoint.requests().is_empty()).then_some(());
     world.until("the turn's request", sent).await;
     tokio::time::sleep(slow_wait()).await;
-    running.home.stop(chat);
+    running.home.stop(chat, None);
 
     let slow = world
         .until("the slow request", |_| {

@@ -313,7 +313,7 @@ async fn a_stop_before_the_check_keeps_no_reply() {
     let chat = waking.chat;
     streamed(&waking.running, chat, "Again").await;
     let mut watcher = Watcher::new(&waking.running, chat);
-    waking.running.home.stop(chat);
+    waking.running.home.stop(chat, None);
     watcher.until_run(RunState::Idle).await;
     assert_eq!(Watcher::new(&waking.running, chat).streamed(), "");
     waking.assert_unmoved(&world).await;

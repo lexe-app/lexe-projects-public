@@ -232,7 +232,7 @@ async fn a_one_off_stays_until_its_run_ends() {
     let runs = turns[0].runs.values().cloned().collect::<Vec<_>>();
     assert_eq!(runs, [named]);
 
-    running.home.stop(chat);
+    running.home.stop(chat, None);
     world
         .until("the one-off's delete", |model| {
             model.routine(&call.id).is_none().then_some(())
