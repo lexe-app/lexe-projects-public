@@ -150,6 +150,7 @@ const SCENARIOS = {
     await shot("turn");
   },
   routine_replied: drawer,
+  bots,
   computer_deleted: (ctx) => computer(ctx, /computer was deleted on/),
   computer_deleted_active: (ctx) => computer(ctx, /computer was deleted on/),
   computer_new: (ctx) =>
@@ -775,6 +776,53 @@ async function away({ page, shot }) {
   const block = page.getByRole("group", { name: "While you're away" });
   await block.scrollIntoViewIfNeeded();
   await shot("away");
+}
+
+/**
+ * The bots: in the sidebar, which a desktop's first screen shows, on the Bots
+ * page, and on Morning brief's, whose routine waits for the person. Then
+ * the dialogs that make a chat a bot and a bot a chat again, and a new
+ * bot's first screen.
+ */
+async function bots(ctx) {
+  const { page, size, shot } = ctx;
+  const main = page.getByRole("main");
+  const dialog = page.locator("dialog");
+  const openDrawer = async () => {
+    if (size !== "phone") return;
+    await page.getByRole("button", { name: "Chats and homes" }).click();
+    await page.waitForTimeout(400);
+  };
+  await drawer(ctx);
+  await page.getByRole("link", { name: "Bots", exact: true }).click();
+  await main.getByRole("heading", { name: "All bots" }).waitFor();
+  await page.waitForTimeout(400);
+  await shot("bots-page");
+
+  await main.getByRole("link", { name: /^Morning brief/ }).click();
+  await main.getByRole("link", { name: /^Waiting for you since/ }).waitFor();
+  await shot("bot-page");
+  await main.getByRole("button", { name: "Make it a chat again" }).click();
+  await dialog.getByText("Its routine is deleted too.").waitFor();
+  await shot("chat-again");
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+
+  await openDrawer();
+  await page.getByRole("link", { name: "Three days in Lisbon" }).click();
+  await main.getByText("Day 1").first().waitFor();
+  await page.getByRole("button", { name: "Chat actions" }).click();
+  await page.getByRole("menuitem", { name: "Make this a bot" }).click();
+  await dialog.getByRole("heading", { name: "Make this a bot" }).waitFor();
+  await shot("make-a-bot");
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+
+  await openDrawer();
+  await page.getByRole("button", { name: "New bot" }).click();
+  await dialog.getByLabel("Name", { exact: true }).fill("Plants");
+  await dialog.getByRole("button", { name: "Start" }).click();
+  await main.getByText("New bot: Plants").waitFor();
+  await page.waitForTimeout(400);
+  await shot("new-bot");
 }
 
 /** Goes to `path` without a page load, which would start the fake again. */
