@@ -164,6 +164,7 @@ void main() {
               noRecoveryCode: false,
               fileCache: FileCache.mb100,
               modelConsent: true,
+              sendsFeedback: true,
               erases: false,
               sync_: readyAccount.sync_,
             ),
@@ -256,7 +257,7 @@ void main() {
         showDialog<void>(
           context: tester.element(find.byType(ChatPane)),
           builder: (_) => FeedbackDialog(
-            send: t.store.sendFeedback,
+            send: t.store.sendFeedback!,
             chat: (id: chatView.id, title: chatView.title, held: true),
             pickPictures: () async => shots,
           ),

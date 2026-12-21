@@ -497,12 +497,14 @@ class ClientStore {
   Future<ErrorView?> reportReply(String node, String note) =>
       this._reportReply!(node, note);
 
-  /// Sends Lexe feedback, as [SendFeedback]. Only a store over a client can.
-  Future<ErrorView?> sendFeedback(
-    String text,
-    List<FeedbackPicture> pictures,
-    String? chat,
-  ) => this._sendFeedback!(text, pictures, chat);
+  /// Sends Lexe feedback, as [SendFeedback]: null where the client can't, as
+  /// the account says, or the store has no client, so that the UI offers
+  /// none.
+  SendFeedback? get sendFeedback => switch (this.session.value) {
+    ReadySessionView(:final account) when account.sendsFeedback =>
+      this._sendFeedback,
+    _ => null,
+  };
 
   /// Sends lexe.bot Apple's signed `transactions`, as [AppleTransactions].
   /// Only a store over a client can.

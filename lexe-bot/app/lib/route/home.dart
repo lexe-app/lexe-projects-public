@@ -11,7 +11,7 @@ import 'package:lexe_bot/route/menus.dart' show AppMenus, HomeCommands;
 import 'package:lexe_bot/route/routines.dart' show openRoutines;
 import 'package:lexe_bot/route/settings.dart' show openSettings;
 import 'package:lexe_bot/route/signed_out.dart' show confirmSignOut;
-import 'package:lexe_bot/store.dart' show ClientStore;
+import 'package:lexe_bot/store.dart' show ClientStore, SendFeedback;
 import 'package:lexe_bot/style.dart'
     show Fonts, LxBreakpoints, LxIcons, LxPalette, LxRadius, Space;
 import 'package:lexe_bot/widget/chats.dart'
@@ -187,7 +187,8 @@ class _SidebarFooter extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            _FeedbackRow(store: this.store),
+            if (this.store.sendFeedback case final send?)
+              _FeedbackRow(store: this.store, send: send),
             SyncOfflineLine(session: this.store.session),
             FreeTimeEnding(
               credits: this.store.credits,
@@ -226,15 +227,16 @@ class _SidebarFooter extends StatelessWidget {
 /// "Share feedback", muted as the credit below it, which offers the open
 /// chat.
 class _FeedbackRow extends StatelessWidget {
-  const _FeedbackRow({required this.store});
+  const _FeedbackRow({required this.store, required this.send});
 
   final ClientStore store;
+  final SendFeedback send;
 
   Future<void> open(BuildContext context) {
     final chat = this.store.chat.value;
     return shareFeedback(
       context,
-      this.store.sendFeedback,
+      this.send,
       chat: chat == null
           ? null
           : (id: chat.id, title: chat.title, held: chat.held),

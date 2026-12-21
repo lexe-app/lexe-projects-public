@@ -2410,6 +2410,7 @@ class AccountView {
   final bool? keepUnlocked;
   final FileCache fileCache;
   final bool modelConsent;
+  final bool sendsFeedback;
   const AccountView({
     required this.number,
     this.email,
@@ -2425,6 +2426,7 @@ class AccountView {
     this.keepUnlocked,
     required this.fileCache,
     required this.modelConsent,
+    required this.sendsFeedback,
   });
   @override
   operator ==(other) =>
@@ -2443,7 +2445,8 @@ class AccountView {
           erases == other.erases &&
           keepUnlocked == other.keepUnlocked &&
           fileCache == other.fileCache &&
-          modelConsent == other.modelConsent;
+          modelConsent == other.modelConsent &&
+          sendsFeedback == other.sendsFeedback;
   @override
   get hashCode => (
     number,
@@ -2460,6 +2463,7 @@ class AccountView {
     keepUnlocked,
     fileCache,
     modelConsent,
+    sendsFeedback,
   ).hashCode;
 }
 
@@ -2540,6 +2544,11 @@ class FfiConverterAccountView {
     );
     final modelConsent = modelConsent_lifted.value;
     new_offset += modelConsent_lifted.bytesRead;
+    final sendsFeedback_lifted = FfiConverterBool.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final sendsFeedback = sendsFeedback_lifted.value;
+    new_offset += sendsFeedback_lifted.bytesRead;
     return LiftRetVal(
       AccountView(
         number: number,
@@ -2556,6 +2565,7 @@ class FfiConverterAccountView {
         keepUnlocked: keepUnlocked,
         fileCache: fileCache,
         modelConsent: modelConsent,
+        sendsFeedback: sendsFeedback,
       ),
       new_offset - buf.offsetInBytes,
     );
@@ -2579,6 +2589,7 @@ class FfiConverterAccountView {
         FfiConverterOptionalBool.allocationSize(value.keepUnlocked) +
         FfiConverterFileCache.allocationSize(value.fileCache) +
         FfiConverterBool.allocationSize(value.modelConsent) +
+        FfiConverterBool.allocationSize(value.sendsFeedback) +
         0;
     final buf = Uint8List(total_length);
     write(value, buf);
@@ -2643,6 +2654,10 @@ class FfiConverterAccountView {
       value.modelConsent,
       Uint8List.view(buf.buffer, new_offset),
     );
+    new_offset += FfiConverterBool.write(
+      value.sendsFeedback,
+      Uint8List.view(buf.buffer, new_offset),
+    );
     return new_offset - buf.offsetInBytes;
   }
 
@@ -2663,6 +2678,7 @@ class FfiConverterAccountView {
         FfiConverterOptionalBool.allocationSize(value.keepUnlocked) +
         FfiConverterFileCache.allocationSize(value.fileCache) +
         FfiConverterBool.allocationSize(value.modelConsent) +
+        FfiConverterBool.allocationSize(value.sendsFeedback) +
         0;
   }
 }

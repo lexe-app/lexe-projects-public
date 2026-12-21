@@ -61,6 +61,7 @@ AccountView account({
   noRecoveryCode: false,
   fileCache: FileCache.mb100,
   modelConsent: true,
+  sendsFeedback: true,
   erases: false,
   sync_: readyAccount.sync_,
 );

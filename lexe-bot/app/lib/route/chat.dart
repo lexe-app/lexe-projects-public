@@ -882,7 +882,8 @@ class _ChatMenu extends StatelessWidget {
   /// Saves a chat as a Markdown file, with `detail`'s detail.
   final Future<void> Function(String chat, ExportDetail detail) exportChat;
 
-  final SendFeedback sendFeedback;
+  /// Null where the client can't send feedback.
+  final SendFeedback? sendFeedback;
 
   /// Deleting it erases it, as its dialog then says.
   final bool erases;
@@ -902,7 +903,7 @@ class _ChatMenu extends StatelessWidget {
         case "feedback":
           shareFeedback(
             context,
-            this.sendFeedback,
+            this.sendFeedback!,
             chat: (id: id, title: title, held: held),
           );
         case "delete":
@@ -915,7 +916,8 @@ class _ChatMenu extends StatelessWidget {
       // Export reads the log, which holds a new chat once its home writes it.
       if (this.chat.held)
         const PopupMenuItem(value: "export", child: Text("Export")),
-      PopupMenuItem(value: "feedback", child: Text(feedback.action)),
+      if (this.sendFeedback != null)
+        PopupMenuItem(value: "feedback", child: Text(feedback.action)),
       const PopupMenuItem(value: "delete", child: Text("Delete")),
     ],
   );

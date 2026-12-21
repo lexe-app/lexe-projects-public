@@ -116,7 +116,13 @@ file_cache: FileCache,
  * they have, the iOS app shows nothing else of the account. No other
  * client reads it.
  */
-model_consent: boolean, };
+model_consent: boolean, 
+/**
+ * Whether this client can send feedback: its servers' environment has
+ * a key to seal it to, which prod lacks until its key pair is made.
+ * Where it can't, a UI offers no "Share feedback".
+ */
+sends_feedback: boolean, };
 
 /**
  * A table column's alignment.

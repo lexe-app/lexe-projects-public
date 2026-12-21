@@ -48,9 +48,9 @@ import UpdateNotice from "./UpdateNotice.svelte";
 /**
  * The bots, the search of the chats, "New chat", "New bot" where the client
  * shows bots, and the chats (each running or waiting marked), the homes and
- * their state, the credit, "Share feedback" and the account's menu. In the
- * drawer, each home has one line, which opens it in Settings, and the cloud
- * home's Desktop.
+ * their state, the credit, "Share feedback" where the client can send it,
+ * and the account's menu. In the drawer, each home has one line, which opens
+ * it in Settings, and the cloud home's Desktop.
  */
 let {
   account,
@@ -414,14 +414,16 @@ function wake(home: HomeView, button: HTMLElement) {
                     <Icon name="download" size={16} /> Export
                   </button>
                 {/if}
-                <button
-                  type="button"
-                  role="menuitem"
-                  onclick={() => shareFeedback(chat)}
-                >
-                  <Icon name="send" size={16} />
-                  {FEEDBACK.action}
-                </button>
+                {#if account.sends_feedback}
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onclick={() => shareFeedback(chat)}
+                  >
+                    <Icon name="send" size={16} />
+                    {FEEDBACK.action}
+                  </button>
+                {/if}
                 <button
                   type="button"
                   role="menuitem"
@@ -614,13 +616,15 @@ function wake(home: HomeView, button: HTMLElement) {
         {creditLine(credits)}
       </a>
     {/if}
-    <button
-      type="button"
-      class="ghost feedback"
-      onclick={() => shareFeedback(openChat)}
-    >
-      {FEEDBACK.action}
-    </button>
+    {#if account.sends_feedback}
+      <button
+        type="button"
+        class="ghost feedback"
+        onclick={() => shareFeedback(openChat)}
+      >
+        {FEEDBACK.action}
+      </button>
+    {/if}
     <Menu
       label="Account"
       triggerClass="ghost account{page === 'settings' ? ' current' : ''}"

@@ -541,14 +541,16 @@ $effect.pre(() => {
               <Icon name="download" size={16} /> Export
             </button>
           {/if}
-          <button
-            type="button"
-            role="menuitem"
-            onclick={() => shareFeedback(chat)}
-          >
-            <Icon name="send" size={16} />
-            {FEEDBACK.action}
-          </button>
+          {#if account?.sends_feedback}
+            <button
+              type="button"
+              role="menuitem"
+              onclick={() => shareFeedback(chat)}
+            >
+              <Icon name="send" size={16} />
+              {FEEDBACK.action}
+            </button>
+          {/if}
           <hr />
           <button
             type="button"

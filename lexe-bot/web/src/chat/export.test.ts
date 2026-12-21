@@ -76,14 +76,18 @@ const words = (e: Element | null | undefined) =>
 sizeMessageList();
 
 afterEach(() => {
+  views.session = null;
   views.homes = [];
   views.chats = [];
   views.chat = null;
   views.blocks = NO_BLOCKS;
 });
 
-/** The sidebar and the page of `chat`, and its menus. */
-function show(chat: ChatView) {
+/**
+ * The sidebar and the page of `chat`, and its menus, for a client that sends
+ * feedback if `sendsFeedback`.
+ */
+function show(chat: ChatView, sendsFeedback = true) {
   views.homes = [online];
   views.credits = creditsView(null);
   const account = {
@@ -92,7 +96,9 @@ function show(chat: ChatView) {
     sync: { state: { kind: "live" } },
     file_cache: "mb100",
     model_consent: true,
+    sends_feedback: sendsFeedback,
   } as unknown as AccountView;
+  views.session = { kind: "ready", account };
   render(Sidebar, {
     account,
     current: chat.id,
@@ -152,5 +158,16 @@ describe("a chat's menus", () => {
       "Share feedback",
       "Delete",
     ]);
+  });
+
+  it("offer no feedback where the client can't send it, as prod's", () => {
+    const { items } = show({ ...taken, held: true }, false);
+    expect(items("Chat actions")).toEqual([
+      "New chat on this home",
+      "Export",
+      "Delete",
+    ]);
+    expect(items("More for Notes")).toEqual(["Rename", "Export", "Delete"]);
+    expect(document.body.textContent).not.toContain("Share feedback");
   });
 });

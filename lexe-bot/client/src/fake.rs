@@ -1305,6 +1305,10 @@ impl Backend for FakeBackend {
         };
         inner.platform.spawn(task);
     }
+
+    fn sends_feedback(&self) -> bool {
+        Environment::Dev.feedback_key().is_some()
+    }
 }
 
 impl FakeBackend {

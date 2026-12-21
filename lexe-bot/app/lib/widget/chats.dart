@@ -482,7 +482,8 @@ class NewChatTile extends StatelessWidget {
 
 /// A chat in the list: its title, when it last changed, and whether its
 /// agent is working, its turn waits for the user, or its request waits. Its
-/// menu renames, exports and deletes it, and shares feedback offering it.
+/// menu renames, exports and deletes it, and shares feedback offering it
+/// where the client can send it.
 class ChatTile extends StatelessWidget {
   const ChatTile({
     super.key,
@@ -513,7 +514,8 @@ class ChatTile extends StatelessWidget {
   /// Saves a chat as a Markdown file, with `detail`'s detail.
   final Future<void> Function(String chat, ExportDetail detail) exportChat;
 
-  final SendFeedback sendFeedback;
+  /// Null where the client can't send feedback.
+  final SendFeedback? sendFeedback;
 
   /// Deleting it erases it, as its dialog then says.
   final bool erases;
@@ -532,7 +534,8 @@ class ChatTile extends StatelessWidget {
         // Export reads the log, which holds a new chat once its home writes it.
         if (this.chat.held)
           const PopupMenuItem(value: "export", child: Text("Export")),
-        PopupMenuItem(value: "feedback", child: Text(feedback.action)),
+        if (this.sendFeedback != null)
+          PopupMenuItem(value: "feedback", child: Text(feedback.action)),
         const PopupMenuItem(value: "delete", child: Text("Delete")),
       ],
     );
@@ -546,7 +549,7 @@ class ChatTile extends StatelessWidget {
         final ChatSummary(:id, :title, :held) = this.chat;
         await shareFeedback(
           context,
-          this.sendFeedback,
+          this.sendFeedback!,
           chat: (id: id, title: title, held: held),
         );
       case "delete":

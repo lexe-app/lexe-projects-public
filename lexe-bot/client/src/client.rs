@@ -334,6 +334,12 @@ pub(crate) trait Backend: MaybeSendSync {
     /// Ends what waits on a wallet, which the fake alone does.
     #[cfg(feature = "fake")]
     fn end_wallet(&self, _end: crate::fake::WalletEnd) {}
+
+    /// Whether it can send feedback: its environment has a key to seal it
+    /// to.
+    fn sends_feedback(&self) -> bool {
+        false
+    }
 }
 
 /// Everything a client knows.
@@ -352,6 +358,8 @@ pub(crate) struct State {
     /// Whether the user agreed, on this device since signing in, that what
     /// they send goes to the AI models.
     pub model_consent: bool,
+    /// Whether the backend can send feedback.
+    pub sends_feedback: bool,
     /// What the user did while the client started, to run once it has.
     held: Vec<Intent>,
     /// This device's IANA time zone, as its UI last told it.
@@ -470,7 +478,8 @@ impl Client {
         session: Session,
         backend: Box<dyn Backend>,
     ) -> Self {
-        let mut state = State::new(session, platform.seed_kept());
+        let mut state =
+            State::new(session, platform.seed_kept(), backend.sends_feedback());
         state.emit(platform.now_ms());
         let inner = Arc::new_cyclic(|me| Inner {
             platform,
@@ -942,7 +951,8 @@ impl Client {
     /// place, as "screenshot 2"; past the account's feedback for the day it
     /// fails with kind `rate_limited`, and too large with kind `too_large`,
     /// saying what to leave out. Any other failure says to try again, as
-    /// nothing was lost.
+    /// nothing was lost. Where the account's `sends_feedback` is false, it
+    /// fails saying so.
     ///
     /// [`Feedback`]: lexe_bot_core::feedback::Feedback
     pub async fn send_feedback(
@@ -1082,8 +1092,13 @@ impl Inner {
 
 impl State {
     /// On a platform that keeps the seed `seed_kept`: where the user
-    /// chooses, the choice is on until the backend reads it.
-    fn new(session: Session, seed_kept: SeedKept) -> Self {
+    /// chooses, the choice is on until the backend reads it. A backend that
+    /// `sends_feedback` has the UI offer it.
+    fn new(
+        session: Session,
+        seed_kept: SeedKept,
+        sends_feedback: bool,
+    ) -> Self {
         Self {
             session,
             sent: Views::default(),
@@ -1095,6 +1110,7 @@ impl State {
                 SeedKept::Chosen => Some(true),
             },
             model_consent: false,
+            sends_feedback,
             held: Vec::new(),
             tz: None,
             viewing: None,
@@ -1551,6 +1567,7 @@ impl State {
                     keep_unlocked: self.keep_unlocked,
                     file_cache: account.state.copies.cache,
                     model_consent: self.model_consent,
+                    sends_feedback: self.sends_feedback,
                 },
             },
             Session::Locked { number, error } => SessionView::Locked {
@@ -2908,7 +2925,7 @@ mod test {
                 state,
             };
             let session = Session::Ready(Box::new(account));
-            let mut state = State::new(session, SeedKept::Always);
+            let mut state = State::new(session, SeedKept::Always, true);
             state.emit(0);
             let mut harness = Self {
                 log,

@@ -1,6 +1,7 @@
 // "Share feedback": the left bar's foot, which offers the open chat, both
 // chat menus, which offer their chat once the device holds it, and a
-// phone's Settings, which offers none; and the form, which takes pictures
+// phone's Settings, which offers none, each only where the client can send
+// it; and the form, which takes pictures
 // only, at most 20, holds all while it sends, keeps all on a failure, and
 // sends the chat only if ticked.
 
@@ -8,7 +9,14 @@ import 'dart:async' show Completer;
 import 'dart:convert' show base64Decode;
 
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
-    show ChatsUpdate, ErrorKind, ErrorView;
+    show
+        AccountView,
+        ChatsUpdate,
+        ErrorKind,
+        ErrorView,
+        FileCache,
+        ReadySessionView,
+        SessionUpdate;
 import 'package:file_selector/file_selector.dart' show XFile;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -35,14 +43,30 @@ List<XFile> shots(int count, {int from = 1}) => [
     XFile.fromData(png, path: "shot$i.png", mimeType: "image/png"),
 ];
 
-/// The app in a window `size`, wide by default, signed in.
+/// The account on prod's client, which has no key to seal feedback to.
+final prodAccount = AccountView(
+  number: readyAccount.number,
+  emailRefused: false,
+  changingPassword: false,
+  noRecoveryCode: false,
+  fileCache: FileCache.mb100,
+  modelConsent: true,
+  sendsFeedback: false,
+  erases: false,
+  sync_: readyAccount.sync_,
+);
+
+/// The app in a window `size`, wide by default, signed in to `account`.
 Future<TestStore> pumpApp(
   WidgetTester tester, {
   Size size = const Size(1280, 800),
+  AccountView account = readyAccount,
 }) async {
   tester.view.physicalSize = size * tester.view.devicePixelRatio;
   addTearDown(tester.view.resetPhysicalSize);
-  final t = TestStore()..signIn();
+  final t = TestStore()
+    ..signIn()
+    ..apply(SessionUpdate(session: ReadySessionView(account: account)));
   await tester.pumpWidget(LexeBotApp(store: t.store));
   await tester.pumpAndSettle();
   return t;
@@ -60,7 +84,7 @@ Future<TestStore> pumpForm(WidgetTester tester, List<List<XFile>> picks) async {
             onPressed: () => showDialog<void>(
               context: context,
               builder: (_) => FeedbackDialog(
-                send: t.store.sendFeedback,
+                send: t.store.sendFeedback!,
                 chat: (id: "a", title: title, held: true),
                 pickPictures: () async => picks.removeAt(0),
               ),
@@ -166,6 +190,34 @@ void main() {
     await tapAndSettle(tester, menuItem);
     expect(open(), isTrue);
     expect(find.text(include), findsNothing);
+  });
+
+  testWidgets("prod's client, which can't send it, offers it nowhere", (
+    tester,
+  ) async {
+    final t = await pumpApp(tester, account: prodAccount);
+    t.openChat([userBlock("1", "Hi"), replyBlock("2", "Hello")]);
+    await tester.pumpAndSettle();
+    expect(find.text("Share feedback"), findsNothing);
+
+    await tapAndSettle(tester, find.byTooltip("Chat actions"));
+    expect(items(tester), ["New chat on this home", "Export", "Delete"]);
+    await tester.tapAt(const Offset(4, 4));
+    await tester.pumpAndSettle();
+    await tester.longPress(find.widgetWithText(ChatTile, title));
+    await tester.pumpAndSettle();
+    expect(items(tester), ["Rename", "Export", "Delete"]);
+    await tester.tapAt(const Offset(4, 4));
+    await tester.pumpAndSettle();
+
+    // Nor a phone's Settings.
+    await pumpApp(tester, size: const Size(390, 844), account: prodAccount);
+    await tapAndSettle(tester, find.byTooltip("Settings"));
+    final lock = find.widgetWithText(ListTile, "Lock");
+    await tester.ensureVisible(lock);
+    await tester.pumpAndSettle();
+    expect(lock, findsOne);
+    expect(find.text("Share feedback"), findsNothing);
   });
 
   testWidgets("a phone's Settings has it, offering no chat", (tester) async {

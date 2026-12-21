@@ -656,6 +656,10 @@ impl Backend for Remote {
         };
         ctx.spawn_task(task);
     }
+
+    fn sends_feedback(&self) -> bool {
+        self.config.environment.feedback_key().is_some()
+    }
 }
 
 /// A client that is gone lets go of the lease, and its intents' task ends.

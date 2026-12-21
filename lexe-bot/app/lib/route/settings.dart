@@ -370,11 +370,11 @@ class _SettingsPageState extends State<SettingsPage> {
               // Share feedback, on a phone, which has no left bar for it, and
               // Lock and Sign out, apart from the choices above.
               const SizedBox(height: Space.s300),
-              if (!inDialog)
+              if (store.sendFeedback case final send? when !inDialog)
                 ListTile(
                   leading: const Icon(LxIcons.feedback),
                   title: Text(feedback.action),
-                  onTap: () => shareFeedback(context, store.sendFeedback),
+                  onTap: () => shareFeedback(context, send),
                 ),
               ListTile(
                 leading: const Icon(LxIcons.lock),

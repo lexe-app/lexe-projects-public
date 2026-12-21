@@ -32,6 +32,7 @@ AccountView account({required bool consent}) => AccountView(
   noRecoveryCode: false,
   fileCache: FileCache.mb100,
   modelConsent: consent,
+  sendsFeedback: true,
   erases: false,
   sync_: readyAccount.sync_,
 );

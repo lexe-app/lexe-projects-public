@@ -280,6 +280,7 @@ const AccountView readyAccount = AccountView(
   noRecoveryCode: false,
   fileCache: FileCache.mb100,
   modelConsent: true,
+  sendsFeedback: true,
   erases: false,
   sync_: SyncView(
     state: LiveSyncState(),
@@ -300,6 +301,7 @@ SessionUpdate syncing(SyncState state, {bool firstSync = false}) =>
           noRecoveryCode: false,
           fileCache: FileCache.mb100,
           modelConsent: true,
+          sendsFeedback: true,
           erases: false,
           sync_: SyncView(
             state: state,
@@ -321,6 +323,7 @@ SessionUpdate erasing(bool erases) => SessionUpdate(
       noRecoveryCode: false,
       fileCache: FileCache.mb100,
       modelConsent: true,
+      sendsFeedback: true,
       erases: erases,
       sync_: readyAccount.sync_,
     ),

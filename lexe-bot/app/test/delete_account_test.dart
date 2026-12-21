@@ -115,6 +115,7 @@ void deletion(TestStore t, AccountDeletion? deletion) => t.apply(
         noRecoveryCode: false,
         fileCache: FileCache.mb100,
         modelConsent: true,
+        sendsFeedback: true,
         erases: false,
         deletion: deletion,
         sync_: readyAccount.sync_,

@@ -60,6 +60,7 @@ AccountView account({RecoveryChange? change, bool noCode = false}) =>
       noRecoveryCode: noCode,
       fileCache: FileCache.mb100,
       modelConsent: true,
+      sendsFeedback: true,
       erases: false,
       recoveryChange: change,
       sync_: readyAccount.sync_,

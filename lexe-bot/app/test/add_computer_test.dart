@@ -36,6 +36,7 @@ SessionUpdate attaching(AttachState attach) => SessionUpdate(
       noRecoveryCode: false,
       fileCache: FileCache.mb100,
       modelConsent: true,
+      sendsFeedback: true,
       erases: false,
       sync_: const SyncView(
         state: LiveSyncState(),
