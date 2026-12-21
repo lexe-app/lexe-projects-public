@@ -24,8 +24,6 @@ pub(crate) struct Listed {
     pub server: &'static str,
     /// The authorization server its server must name, as the probe read it.
     pub issuer: &'static str,
-    /// The domains its server and authorization server are under.
-    pub domains: &'static [&'static str],
     /// Tools that ask whatever the server's annotations say.
     pub always_ask: &'static [&'static str],
     /// Its tools that reach other people, `None` until they are read.
@@ -80,7 +78,6 @@ pub(crate) const LIST: &[Listed] = &[
         what: "mail, calendar and to-dos",
         server: "https://mcp.hey.com/mcp",
         issuer: "https://app.hey.com",
-        domains: &["hey.com"],
         always_ask: &[],
         sends: None,
         token_at: None,
@@ -95,7 +92,6 @@ pub(crate) const LIST: &[Listed] = &[
         what: "tasks",
         server: "https://mcp.ticktick.com",
         issuer: "https://ticktick.com/",
-        domains: &["ticktick.com"],
         always_ask: &[],
         sends: None,
         token_at: Some(
@@ -111,7 +107,6 @@ pub(crate) const LIST: &[Listed] = &[
         what: "bases and records",
         server: "https://mcp.airtable.com/mcp",
         issuer: "https://airtable.com/oauth2/v1",
-        domains: &["airtable.com"],
         always_ask: &[],
         sends: None,
         token_at: None,
@@ -125,7 +120,6 @@ pub(crate) const LIST: &[Listed] = &[
         what: "scheduling and meetings",
         server: "https://mcp.calendly.com",
         issuer: "https://calendly.com/",
-        domains: &["calendly.com"],
         always_ask: &[],
         sends: None,
         token_at: None,
@@ -139,7 +133,6 @@ pub(crate) const LIST: &[Listed] = &[
         what: "tasks and docs",
         server: "https://mcp.clickup.com/mcp",
         issuer: "https://mcp.clickup.com",
-        domains: &["clickup.com"],
         always_ask: &[],
         sends: None,
         token_at: None,
@@ -153,7 +146,6 @@ pub(crate) const LIST: &[Listed] = &[
         what: "domains, sites and their settings",
         server: "https://mcp.cloudflare.com/mcp",
         issuer: "https://mcp.cloudflare.com",
-        domains: &["cloudflare.com"],
         always_ask: &[],
         sends: None,
         token_at: None,
@@ -166,7 +158,6 @@ pub(crate) const LIST: &[Listed] = &[
         what: "notes",
         server: "https://mcp.evernote.com/mcp",
         issuer: "https://accounts.evernote.com",
-        domains: &["evernote.com"],
         always_ask: &[],
         sends: None,
         token_at: None,
@@ -180,7 +171,6 @@ pub(crate) const LIST: &[Listed] = &[
         what: "mail, calendar and contacts",
         server: "https://api.fastmail.com/mcp",
         issuer: "https://api.fastmail.com",
-        domains: &["fastmail.com"],
         always_ask: &[],
         sends: None,
         token_at: None,
@@ -194,7 +184,6 @@ pub(crate) const LIST: &[Listed] = &[
         what: "meeting transcripts",
         server: "https://api.fireflies.ai/mcp",
         issuer: "https://api.fireflies.ai/",
-        domains: &["fireflies.ai"],
         always_ask: &[],
         sends: None,
         token_at: None,
@@ -208,7 +197,6 @@ pub(crate) const LIST: &[Listed] = &[
         what: "meeting notes",
         server: "https://mcp.granola.ai/mcp",
         issuer: "https://mcp-auth.granola.ai",
-        domains: &["granola.ai"],
         always_ask: &[],
         sends: None,
         token_at: None,
@@ -221,7 +209,6 @@ pub(crate) const LIST: &[Listed] = &[
         what: "issues and projects",
         server: "https://mcp.linear.app/mcp",
         issuer: "https://mcp.linear.app",
-        domains: &["linear.app"],
         always_ask: &[],
         sends: None,
         token_at: None,
@@ -237,7 +224,6 @@ pub(crate) const LIST: &[Listed] = &[
         what: "bank accounts and transactions",
         server: "https://mcp.mercury.com/mcp",
         issuer: "https://mcp.mercury.com/",
-        domains: &["mercury.com"],
         always_ask: &[
             "requestSendMoney",
             "requestTransferMoney",
@@ -255,7 +241,6 @@ pub(crate) const LIST: &[Listed] = &[
         what: "pages and databases",
         server: "https://mcp.notion.com/mcp",
         issuer: "https://mcp.notion.com",
-        domains: &["notion.com"],
         always_ask: &[],
         sends: None,
         token_at: None,
@@ -270,7 +255,6 @@ pub(crate) const LIST: &[Listed] = &[
         what: "payments, customers and invoices",
         server: "https://mcp.stripe.com",
         issuer: "https://access.stripe.com/mcp",
-        domains: &["stripe.com"],
         always_ask: &[
             "send_money",
             "transfer_money",
@@ -289,7 +273,6 @@ pub(crate) const LIST: &[Listed] = &[
         what: "tasks and projects",
         server: "https://ai.todoist.net/mcp",
         issuer: "https://todoist.com",
-        domains: &["todoist.com", "todoist.net"],
         always_ask: &[],
         sends: None,
         token_at: None,
@@ -303,7 +286,6 @@ pub(crate) const LIST: &[Listed] = &[
         what: "boards and cards",
         server: "https://mcp.trello.com/v1",
         issuer: "https://auth.atlassian.com/VCeDsk8ZHncYF1g234fKtc4lNipbBhu3",
-        domains: &["trello.com", "atlassian.com"],
         always_ask: &[],
         sends: None,
         token_at: None,
@@ -318,7 +300,6 @@ pub(crate) const LIST: &[Listed] = &[
         what: "balances, transfers and quotes",
         server: "https://mcp.wise.com/mcp",
         issuer: "https://mcp.wise.com",
-        domains: &["wise.com"],
         always_ask: &[],
         sends: None,
         token_at: None,
@@ -332,7 +313,6 @@ pub(crate) const LIST: &[Listed] = &[
         what: "sites and stores",
         server: "https://mcp.wix.com/mcp",
         issuer: "https://mcp.wix.com",
-        domains: &["wix.com"],
         always_ask: &[],
         sends: None,
         token_at: None,
@@ -346,7 +326,6 @@ pub(crate) const LIST: &[Listed] = &[
         what: "sites and posts",
         server: "https://public-api.wordpress.com/wpcom/v2/mcp/v1",
         issuer: "https://public-api.wordpress.com",
-        domains: &["wordpress.com"],
         always_ask: &[],
         sends: None,
         token_at: None,
@@ -359,8 +338,8 @@ mod test {
 
     use super::*;
 
-    /// Each entry's addresses are https and the service's own, and its key
-    /// and name are its alone.
+    /// Each entry's addresses are https, without a query, and its key and
+    /// name are its alone.
     #[test]
     fn the_list_holds() {
         let keys = LIST.iter().map(|listed| listed.key).collect::<Vec<_>>();
@@ -376,13 +355,7 @@ mod test {
             assert!(!listed.what.is_empty(), "{key}");
             let ours = |address: &str| {
                 let url = Url::parse(address).unwrap();
-                let host = url.host_str().unwrap();
-                let under = |domain: &&str| {
-                    host == *domain || host.ends_with(&format!(".{domain}"))
-                };
-                url.scheme() == "https"
-                    && url.query().is_none()
-                    && listed.domains.iter().any(under)
+                url.scheme() == "https" && url.query().is_none()
             };
             assert!(ours(listed.server), "{key}");
             assert!(ours(listed.issuer), "{key}");

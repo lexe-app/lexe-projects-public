@@ -149,6 +149,8 @@ pub struct ToolContext<'a> {
     chat: Option<NodeId>,
     chat_id: Option<ChatId>,
     unattended: bool,
+    /// The turn's mode, which a run may read its gate again in.
+    mode: Mode,
     time_zone: Option<String>,
     /// The time zone the call set, for the turn's later calls.
     set_time_zone: Option<Option<String>>,
@@ -207,6 +209,7 @@ impl<'a> ToolContext<'a> {
             chat: None,
             chat_id: None,
             unattended: false,
+            mode: Mode::Ask,
             time_zone: None,
             set_time_zone: None,
             message: None,
@@ -258,6 +261,16 @@ impl<'a> ToolContext<'a> {
     /// Whether nobody attends the call's turn, as in a routine's run.
     pub fn unattended(&self) -> bool {
         self.unattended
+    }
+
+    /// The context of a call in a turn of mode `mode`.
+    pub fn with_mode(self, mode: Mode) -> Self {
+        Self { mode, ..self }
+    }
+
+    /// The mode of the call's turn: `ask` unless the context says.
+    pub fn mode(&self) -> Mode {
+        self.mode
     }
 
     /// The context of a call in a chat whose user writes from `time_zone`.

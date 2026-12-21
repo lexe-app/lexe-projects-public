@@ -2162,7 +2162,8 @@ impl Tool for Says {
     }
 }
 
-/// A tool that says whether anybody attends its call's turn.
+/// A tool that says whether anybody attends its call's turn, and the
+/// turn's mode.
 struct Attended;
 
 #[async_trait]
@@ -2193,14 +2194,15 @@ impl Tool for Attended {
         } else {
             "somebody"
         };
-        Ok(attended.to_owned())
+        Ok(format!("{attended} in {:?}", cx.mode()))
     }
 }
 
-/// A call knows whether anybody attends its turn, as the turn says.
+/// A call knows whether anybody attends its turn, and the turn's mode, as
+/// the turn says.
 #[tokio::test]
-async fn a_call_knows_whether_anybody_attends() {
-    for unattended in [false, true] {
+async fn a_call_knows_how_its_turn_runs() {
+    for (unattended, mode) in [(false, Mode::Auto), (true, Mode::Ask)] {
         let calls = [("a1", "attended", "{}")];
         let replies = [Reply::calls("", &calls), Reply::text("Done")];
         let endpoint = ScriptedEndpoint::start(replies).await;
@@ -2209,7 +2211,7 @@ async fn a_call_knows_whether_anybody_attends() {
         let turn = Turn {
             unattended,
             sections: Vec::new(),
-            ..turn(&harness, asked.clone(), Mode::Auto)
+            ..turn(&harness, asked.clone(), mode)
         };
         let sink = RecordingSink::default();
         let (end, sink, _) =
@@ -2223,7 +2225,7 @@ async fn a_call_knows_whether_anybody_attends() {
         });
         let said = if unattended { "nobody" } else { "somebody" };
         let said = vec![Part::Text {
-            text: said.to_owned(),
+            text: format!("{said} in {mode:?}"),
         }];
         assert_eq!(result, Some(said));
     }

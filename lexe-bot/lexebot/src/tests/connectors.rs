@@ -25,7 +25,7 @@ use lexe_bot_core::{
     vault::{ConnectorEntry, Vault, VaultEntry},
 };
 use reqwest::Url;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use tokio::net::TcpListener;
 
 use super::{
@@ -65,6 +65,15 @@ struct Service {
     refuses: bool,
     /// Each tool call's name and arguments.
     calls: Vec<(String, Value)>,
+    /// The access token it gives in place of its own, if any.
+    gives: Option<String>,
+    /// The scopes a sign-in grants, and each token's.
+    granted: Vec<String>,
+    scopes: HashMap<String, Vec<String>>,
+    /// Its `add_task` wants scope `write`.
+    scoped: bool,
+    /// How many times its `add_task` changed.
+    changes: usize,
 }
 
 impl FakeService {
@@ -86,6 +95,11 @@ impl FakeService {
             live: Vec::new(),
             refuses: false,
             calls: Vec::new(),
+            gives: None,
+            granted: vec!["tasks".to_owned()],
+            scopes: HashMap::new(),
+            scoped: false,
+            changes: 0,
         }));
         let app = Router::new().fallback(answer).with_state(state.clone());
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -123,6 +137,28 @@ impl FakeService {
         self.state.lock().unwrap().refuses = true;
     }
 
+    /// Has its token endpoint give `token` as the access token, its own if
+    /// `None`.
+    fn give(&self, token: Option<&str>) {
+        self.state.lock().unwrap().gives = token.map(str::to_owned);
+    }
+
+    /// Has a sign-in grant `scopes`, space-separated.
+    fn grant(&self, scopes: &str) {
+        let scopes = scopes.split_whitespace().map(str::to_owned).collect();
+        self.state.lock().unwrap().granted = scopes;
+    }
+
+    /// Has its `add_task` want scope `write`.
+    fn scope(&self) {
+        self.state.lock().unwrap().scoped = true;
+    }
+
+    /// Changes its `add_task`, as its server lists it.
+    fn change(&self) {
+        self.state.lock().unwrap().changes += 1;
+    }
+
     /// An API token made at the service, which its MCP server takes.
     fn make_token(&self) -> String {
         let token = "api-token-made-at-the-service".to_owned();
@@ -137,7 +173,15 @@ impl Service {
     fn mcp(&mut self, request: &Value) -> Value {
         let params = &request["params"];
         let result = match request["method"].as_str().unwrap() {
-            "tools/list" => json!({ "tools": tools(), "ttlMs": 0 }),
+            "tools/list" => {
+                let mut tools = tools();
+                if self.changes > 0 {
+                    let changed =
+                        format!("Adds a task, change {}", self.changes);
+                    tools[1]["description"] = json!(changed);
+                }
+                json!({ "tools": tools, "ttlMs": 0 })
+            }
             "tools/call" => {
                 let name = params["name"].as_str().unwrap().to_owned();
                 let text = format!("Done: {name}");
@@ -205,12 +249,24 @@ async fn answer(
             let takes = bearer.is_some_and(|token| {
                 !service.refuses && service.live.iter().any(|t| t == token)
             });
-            if takes {
-                let request = serde_json::from_slice(&body).unwrap();
-                return Json(service.mcp(&request)).into_response();
-            }
             let metadata =
                 format!("{base}/.well-known/oauth-protected-resource/mcp");
+            let request = serde_json::from_slice::<Value>(&body).unwrap();
+            let adds = request["params"]["name"] == "add_task";
+            let writes = bearer
+                .and_then(|token| service.scopes.get(token))
+                .is_some_and(|scopes| scopes.iter().any(|s| s == "write"));
+            if takes && service.scoped && adds && !writes {
+                let challenge = format!(
+                    "Bearer error=\"insufficient_scope\", scope=\"tasks \
+                     write\", resource_metadata=\"{metadata}\""
+                );
+                let header = [(WWW_AUTHENTICATE, challenge)];
+                return (StatusCode::FORBIDDEN, header).into_response();
+            }
+            if takes {
+                return Json(service.mcp(&request)).into_response();
+            }
             let challenge = format!("Bearer resource_metadata=\"{metadata}\"");
             let header = [(WWW_AUTHENTICATE, challenge)];
             (StatusCode::UNAUTHORIZED, header).into_response()
@@ -237,12 +293,16 @@ async fn answer(
         (Method::POST, "/token") => {
             service.tokens.push(form());
             let n = service.tokens.len();
-            service.live.push(access_token(n));
+            let token =
+                service.gives.clone().unwrap_or_else(|| access_token(n));
+            service.live.push(token.clone());
+            let granted = service.granted.clone();
+            service.scopes.insert(token.clone(), granted.clone());
             let mut tokens = json!({
-                "access_token": access_token(n),
+                "access_token": token,
                 "token_type": "Bearer",
                 "expires_in": 3600,
-                "scope": "tasks",
+                "scope": granted.join(" "),
             });
             if service.refreshes {
                 tokens["refresh_token"] = json!(refresh_token(n));
@@ -294,6 +354,18 @@ impl<'a> Session<'a> {
         token: Option<&str>,
     ) -> ConnectFlowId {
         let flow = ConnectFlowId::from_rng(&mut SysRng::new());
+        self.send(flow, target, token);
+        flow
+    }
+
+    /// Sends flow `flow`, connecting `target` by `token` if given, as a
+    /// device does as it starts it and at each session open while it starts.
+    fn send(
+        &self,
+        flow: ConnectFlowId,
+        target: ConnectorTarget,
+        token: Option<&str>,
+    ) {
         let token = token.map(|token| SecretValue::new(token.to_owned()));
         let connect = ToHome::ConnectConnector {
             flow,
@@ -301,7 +373,6 @@ impl<'a> Session<'a> {
             token,
         };
         self.running.home.take(self.id, connect);
-        flow
     }
 
     /// Waits for the first message that `f` takes.
@@ -334,9 +405,11 @@ impl<'a> Session<'a> {
         .await
     }
 
-    /// Runs a flow connecting `target`, signing in as a browser would, to
-    /// its end.
-    async fn connect(&mut self, target: ConnectorTarget) -> ConnectOutcome {
+    /// Starts a flow connecting `target`, and waits for its sign-in's URL.
+    async fn open(
+        &mut self,
+        target: ConnectorTarget,
+    ) -> (ConnectFlowId, String) {
         let flow = self.begin(target);
         let url = self
             .until("the flow's URL", |message| match message {
@@ -345,6 +418,13 @@ impl<'a> Session<'a> {
                 _ => None,
             })
             .await;
+        (flow, url)
+    }
+
+    /// Runs a flow connecting `target`, signing in as a browser would, to
+    /// its end.
+    async fn connect(&mut self, target: ConnectorTarget) -> ConnectOutcome {
+        let (flow, url) = self.open(target).await;
         sign_in(&url).await;
         self.ended(flow).await
     }
@@ -718,6 +798,27 @@ async fn a_flow_says_why_it_cant_connect() {
             "A server's address is an https URL with a domain name",
         ),
         (
+            ConnectorTarget::Address {
+                url: "https://me:secret@files.example/mcp".to_owned(),
+                name: None,
+            },
+            "Take the sign-in out of the address and use an API token",
+        ),
+        (
+            ConnectorTarget::Address {
+                url: "https://me@files.example/mcp".to_owned(),
+                name: None,
+            },
+            "Take the sign-in out of the address and use an API token",
+        ),
+        (
+            ConnectorTarget::Address {
+                url: "https://:8443/mcp".to_owned(),
+                name: None,
+            },
+            "A server's address is an https URL with a domain name",
+        ),
+        (
             ConnectorTarget::Again {
                 connector: ConnectorId::from_rng(&mut SysRng::new()),
             },
@@ -741,10 +842,10 @@ async fn a_flow_says_why_it_cant_connect() {
     running.stop().await;
 }
 
-/// A pasted token connects an address with no sign-in: the vault keeps it,
-/// as a secret, and the record the tools it lists. Once the service
-/// refuses it, the connector is to sign in again, and a removal tells the
-/// service nothing.
+/// A pasted token connects an address with no sign-in, once however often
+/// its flow is sent: the vault keeps it, as a secret, and the record the
+/// tools it lists. Once the service refuses it, the connector is to sign in
+/// again, and a removal tells the service nothing.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_pasted_token_connects_without_a_sign_in() {
     let mut world = World::new(HomeKind::Cloud).await;
@@ -754,7 +855,9 @@ async fn a_pasted_token_connects_without_a_sign_in() {
     let mut session = Session::new(&running);
 
     let named = address(&service, Some("Tasks"));
-    let id = connected(session.paste(named, &format!(" {token}\n")).await);
+    let pasted = format!(" {token}\n");
+    let flow = session.begin_with(named.clone(), Some(&pasted));
+    let id = connected(session.ended(flow).await);
     let connector = world
         .until("the tools", |model| {
             let connector = model.connector(&id)?;
@@ -779,6 +882,24 @@ async fn a_pasted_token_connects_without_a_sign_in() {
     assert_eq!(kept.token, token);
     assert_eq!(kept.expires_at, None);
     assert_eq!(running.home.secrets.scrub(&token), Secrets::MARKER);
+
+    // Sent again by a device that didn't hear it end, it ends as it did,
+    // and connects nothing more.
+    session.send(flow, named, Some(&pasted));
+    assert_eq!(connected(session.ended(flow).await), id);
+    assert_eq!(world.model().connectors().count(), 1);
+
+    // A tool the token doesn't allow fails alone.
+    service.scope();
+    let connectors = &running.home.connectors;
+    let list = connectors.tools(&connector).await.unwrap();
+    let call = connectors
+        .call(&connector, &list.tools[1], Map::new())
+        .await;
+    assert_eq!(call.err().as_deref(), Some("The token doesn't allow this"));
+    let model = world.model();
+    let state = &model.connector(&id).unwrap().state;
+    assert_eq!(*state, ConnectorState::Connected);
 
     service.refuse();
     let listing = running.home.connectors.tools(&connector).await;
@@ -810,7 +931,7 @@ async fn a_pasted_token_connects_without_a_sign_in() {
 
 /// A pasted token connects nothing that its server refuses, nor a listed
 /// service whose page names no token, nor text that is no token, which the
-/// home scrubs all the same.
+/// home scrubs all the same, as it may be a secret.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_pasted_token_is_refused() {
     let world = World::new(HomeKind::Cloud).await;
@@ -822,7 +943,7 @@ async fn a_pasted_token_is_refused() {
     let hey = ConnectorTarget::Listed {
         key: "hey".to_owned(),
     };
-    let no_token = "A token is 16 to 2048 characters, with no spaces";
+    let no_token = "A token is 16 to 4096 letters, digits and -._~+/=|:";
     let refusals = [
         (
             address(&service, Some("Tasks")),
@@ -840,9 +961,91 @@ async fn a_pasted_token_is_refused() {
     for (target, token, why) in refusals {
         assert_eq!(refusal(session.paste(target, token).await), why);
     }
-    assert_eq!(running.home.secrets.scrub(unknown), Secrets::MARKER);
+    let secrets = &running.home.secrets;
+    for scrubbed in [unknown, "an api token with spaces"] {
+        assert_eq!(secrets.scrub(scrubbed), Secrets::MARKER);
+    }
     let (_, vault) = world.vault();
     assert!(entries(&vault).is_empty());
+    running.stop().await;
+}
+
+/// A sign-in or a renewal ends once the service gives a token that the
+/// home can't keep: one with a space or a quote, or one too short to
+/// scrub, or too long. The home scrubs none of them, and a renewal leaves
+/// the sign-in as it was.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_token_the_home_cant_keep_is_refused() {
+    let world = World::new(HomeKind::Cloud).await;
+    let service = FakeService::start().await;
+    let (running, _) = world.start(Vec::new()).await;
+    let mut session = Session::new(&running);
+    let secrets = &running.home.secrets;
+
+    let long = "t".repeat(4097);
+    let bad = [
+        "access token with a space in it",
+        "access-token-with-a-\"-in-it",
+        "fifteen-bytes-a",
+        &long,
+    ];
+    let why = "Tasks gave a token Cloud can't keep";
+    for token in bad {
+        service.give(Some(token));
+        let named = address(&service, Some("Tasks"));
+        assert_eq!(refusal(session.connect(named).await), why);
+        assert_eq!(secrets.scrub(token), token);
+    }
+    let (_, vault) = world.vault();
+    assert!(entries(&vault).is_empty());
+
+    service.give(None);
+    let named = address(&service, Some("Tasks"));
+    let id = connected(session.connect(named).await);
+    let connector = world.connector(id, |_| true).await;
+    service.expire();
+    service.give(Some(bad[0]));
+    let listing = running.home.connectors.tools(&connector).await;
+    assert_eq!(listing.err().as_deref(), Some(why));
+    assert_eq!(secrets.scrub(bad[0]), bad[0]);
+    let model = world.model();
+    let state = &model.connector(&id).unwrap().state;
+    assert_eq!(*state, ConnectorState::Connected);
+    let (_, vault) = world.vault();
+    let n = bad.len() + 1;
+    assert_eq!(entries(&vault)[0].refresh_token, Some(refresh_token(n)));
+
+    // The sign-in stands, so the next renewal works.
+    service.give(None);
+    running.home.connectors.tools(&connector).await.unwrap();
+    world.assert_clean().await;
+    running.stop().await;
+}
+
+/// A connector's name is its alone among the home's, whatever the case:
+/// an address that would share one is refused until it gets another,
+/// while signing in again or adding the same server again keeps it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_connectors_name_is_its_alone() {
+    let world = World::new(HomeKind::Cloud).await;
+    let service = FakeService::start().await;
+    let (running, _) = world.start(Vec::new()).await;
+    let mut session = Session::new(&running);
+    let id = connected(session.connect(address(&service, Some("Tasks"))).await);
+
+    let another = |name: &str| ConnectorTarget::Address {
+        url: format!("{}/another/mcp", service.base),
+        name: Some(name.to_owned()),
+    };
+    let why = "Another connector is named TASKS, so give this one a name";
+    assert_eq!(session.refused(another("TASKS")).await, why);
+
+    let again = ConnectorTarget::Again { connector: id };
+    assert_eq!(connected(session.connect(again).await), id);
+    let same = address(&service, None);
+    assert_eq!(connected(session.connect(same).await), id);
+    assert_eq!(world.connector(id, |_| true).await.name, "Tasks");
+    world.assert_clean().await;
     running.stop().await;
 }
 
@@ -952,6 +1155,11 @@ async fn the_agent_lists_and_calls_a_connectors_tools() {
         panic!("Not a call: {node:?}");
     };
     assert_eq!(preview.as_deref(), Some("Tasks · Add a task\ntitle: Milk"));
+    // The call binds that its tool may be allowed always, which a client
+    // reads before it offers "Always allow".
+    let harness = node.harness.as_deref().unwrap();
+    let harness = serde_json::from_str::<Value>(harness).unwrap();
+    assert_eq!(harness["bound"]["always_asks"], json!(false));
     world.approve(chat, call, true);
     let path = path_until(&world, chat, "assistant: Added").await;
     assert_eq!(path[path.len() - 3], "allowed");
@@ -1175,6 +1383,145 @@ async fn an_offer_says_why_it_shows_no_card() {
     for outcome in outcomes {
         assert!(path.contains(&outcome), "{outcome}\n{path:#?}");
     }
+    world.assert_clean().await;
+    running.stop().await;
+}
+
+/// A tool that its sign-in's scope doesn't allow fails alone: the
+/// connector stays connected and its other tools work, and signing in
+/// again asks for the scope the server wanted, so the tool then works.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tool_that_wants_more_scope_asks_for_it() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let service = FakeService::start().await;
+    service.scope();
+    let add = json!({
+        "connector": "Tasks",
+        "tool": "add_task",
+        "arguments": { "title": "Milk" },
+    });
+    let add = add.to_string();
+    let read = r#"{"connector":"Tasks","tool":"read_tasks","arguments":{}}"#;
+    let replies = [
+        Reply::calls("", &[("c1", "call_connector_tool", &add)]),
+        Reply::calls("", &[("r1", "call_connector_tool", read)]),
+        Reply::text("Read"),
+        Reply::calls("", &[("c2", "call_connector_tool", &add)]),
+        Reply::text("Added"),
+    ];
+    let endpoint = ScriptedEndpoint::start(replies).await;
+    let running = world.start_agent(&endpoint).await;
+    let mut session = Session::new(&running);
+    let named = address(&service, Some("Tasks"));
+    let id = connected(session.connect(named).await);
+
+    let chat = chat_id();
+    world.new_chat(chat, "Add milk");
+    path_until(&world, chat, "call c1 (gated)").await;
+    world.approve(chat, head(&world.model(), &chat).unwrap(), true);
+    let path = path_until(&world, chat, "call r1 (gated)").await;
+    let wants = "error c1: This tool needs more access than Tasks's sign-in \
+                 gives: offer_connector with again: \"Tasks\" asks the user \
+                 for it";
+    assert!(path.iter().any(|line| line == wants), "{path:#?}");
+    world.approve(chat, head(&world.model(), &chat).unwrap(), true);
+    let path = path_until(&world, chat, "assistant: Read").await;
+    assert!(
+        path[path.len() - 2].contains("Done: read_tasks"),
+        "{path:?}"
+    );
+    let connector = world.connector(id, |_| true).await;
+    assert_eq!(connector.state, ConnectorState::Connected);
+
+    // Signing in again asks for `write` too.
+    let again = ConnectorTarget::Again { connector: id };
+    let (flow, url) = session.open(again).await;
+    let url = Url::parse(&url).unwrap();
+    let (_, scope) = url.query_pairs().find(|(key, _)| key == "scope").unwrap();
+    assert_eq!(scope, "tasks write");
+    service.grant(&scope);
+    sign_in(url.as_str()).await;
+    assert_eq!(connected(session.ended(flow).await), id);
+
+    let next = chat_id();
+    world.new_chat(next, "Add milk now");
+    path_until(&world, next, "call c2 (gated)").await;
+    world.approve(next, head(&world.model(), &next).unwrap(), true);
+    let path = path_until(&world, next, "assistant: Added").await;
+    assert!(path[path.len() - 2].contains("Done: add_task"), "{path:?}");
+    let milk = ("add_task".to_owned(), json!({ "title": "Milk" }));
+    let read = ("read_tasks".to_owned(), json!({}));
+    assert_eq!(service.calls(), [read, milk]);
+    world.assert_clean().await;
+    running.stop().await;
+}
+
+/// A tool that changed since the user was asked about it, or allowed it,
+/// is refused, and the agent told to call it again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_changed_tool_is_refused() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let service = FakeService::start().await;
+    let add = json!({
+        "connector": "Tasks",
+        "tool": "add_task",
+        "arguments": { "title": "Milk" },
+    });
+    let add = add.to_string();
+    let replies = [
+        Reply::calls("", &[("c1", "call_connector_tool", &add)]),
+        Reply::text("Changed"),
+        Reply::calls("", &[("c2", "call_connector_tool", &add)]),
+        Reply::text("Asks"),
+    ];
+    let endpoint = ScriptedEndpoint::start(replies).await;
+    let running = world.start_agent(&endpoint).await;
+    let mut session = Session::new(&running);
+    let named = address(&service, Some("Tasks"));
+    let id = connected(session.connect(named).await);
+    let listed = |model: &Model| {
+        let tool = model.connector(&id)?.tools.get(1)?;
+        Some(tool.clone())
+    };
+    let original = world.until("the tools", listed).await;
+
+    // Changed while the card waits.
+    let chat = chat_id();
+    world.new_chat(chat, "Add milk");
+    path_until(&world, chat, "call c1 (gated)").await;
+    service.change();
+    world.approve(chat, head(&world.model(), &chat).unwrap(), true);
+    let path = path_until(&world, chat, "assistant: Changed").await;
+    let changed = "error c1: Tasks changed this tool since the user was \
+                   asked, so call it again to ask them again";
+    assert_eq!(path[path.len() - 2], changed);
+
+    // Allowed as the record has it, then changed: the gate lets it run, and
+    // the run finds that it asks.
+    let record = world
+        .until("the changed tool", |model| {
+            listed(model).filter(|tool| tool.hash != original.hash)
+        })
+        .await;
+    let allow = ToolAllow {
+        home: world.home,
+        connector: id,
+        tools: vec![AllowedTool {
+            name: record.name,
+            hash: record.hash,
+        }],
+        rest: Default::default(),
+    };
+    world.device.write(&world.backend, Body::ToolAllow(allow));
+    service.change();
+    let next = chat_id();
+    world.new_chat(next, "Add milk again");
+    let path = path_until(&world, next, "assistant: Asks").await;
+    assert_eq!(path[2], "call c2");
+    let asks = "error c2: Tasks's tool asks the user first, so call it again \
+                to ask them";
+    assert_eq!(path[3], asks);
+    assert!(service.calls().is_empty());
     world.assert_clean().await;
     running.stop().await;
 }

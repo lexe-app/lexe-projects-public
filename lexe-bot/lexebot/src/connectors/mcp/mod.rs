@@ -5,7 +5,8 @@
 //! sampling, elicitation or roots.
 //!
 //! The caller authorizes each request with a bearer token, or none; a
-//! server that wants one, or more scope, refuses with [`McpError::SignIn`].
+//! server that wants one refuses with [`McpError::SignIn`], and one that
+//! wants more scope with [`McpError::Scope`].
 //! Everything a server sends, its tools and errors included, is a
 //! stranger's text, and no error quotes an answer that couldn't be read.
 
@@ -120,10 +121,13 @@ enum Era {
 /// Why a list or a call failed.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum McpError {
-    /// A 401, or a 403 `insufficient_scope`: the server wants a token, or
-    /// one with more scope.
+    /// A 401: the server wants a token, or another.
     #[error("{}", .0.why())]
     SignIn(Challenge),
+    /// A 403 `insufficient_scope`: the token lacks scope the request needs,
+    /// which the challenge names.
+    #[error("{}", .0.why())]
+    Scope(Challenge),
     /// The server's JSON-RPC error, whose message is a stranger's text,
     /// cut.
     #[error("The server refused the request (error {code})")]
@@ -158,11 +162,11 @@ impl Client {
         http: reqwest::Client,
         url: &str,
     ) -> Result<Self, McpError> {
-        let Some(url) = Self::address(url) else {
-            let msg = "A server's address is an https URL with a domain name";
-            return Err(McpError::Failed(msg.to_owned()));
+        let Some(address) = Self::address(url) else {
+            let why = Self::not_address(url);
+            return Err(McpError::Failed(why.to_owned()));
         };
-        Ok(Self::with(http, url))
+        Ok(Self::with(http, address))
     }
 
     /// `url`, if it is a server's address: an https URL with a domain name
@@ -175,6 +179,17 @@ impl Client {
                 && url.password().is_none()
                 && url.fragment().is_none()
         })
+    }
+
+    /// Why `url` isn't a server's [`address`](Self::address).
+    pub(crate) fn not_address(url: &str) -> &'static str {
+        let signed = Url::parse(url).is_ok_and(|url| {
+            !url.username().is_empty() || url.password().is_some()
+        });
+        match signed {
+            true => "Take the sign-in out of the address and use an API token",
+            false => "A server's address is an https URL with a domain name",
+        }
     }
 
     /// A client of a test's server at `url`, over plain HTTP to loopback.
@@ -517,9 +532,10 @@ mod helpers {
         }
         let headers = response.headers().get_all(header::WWW_AUTHENTICATE);
         let challenge = Challenge::of(headers);
-        match unauthorized || challenge.wants_scope() {
-            true => Err(McpError::SignIn(challenge)),
-            false => Ok(response),
+        match (unauthorized, challenge.wants_scope()) {
+            (true, _) => Err(McpError::SignIn(challenge)),
+            (false, true) => Err(McpError::Scope(challenge)),
+            (false, false) => Ok(response),
         }
     }
 

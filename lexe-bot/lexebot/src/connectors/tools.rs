@@ -25,7 +25,7 @@ use lexe_bot_core::{
     offer, text,
 };
 use reqwest::Url;
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
 
 use super::{Connectors, catalog::Listed, mcp::tools::ToolList};
@@ -88,6 +88,19 @@ struct CallInput {
     tool: String,
     #[serde(default)]
     arguments: Map<String, Value>,
+}
+
+/// What a gated `call_connector_tool` call binds: the connector and its
+/// tool, as the user is asked about them, and, for the card, whether the
+/// tool asks whatever the user allows ([`helpers::always_asks`]). The flag
+/// is written false too, as a client reads a call without it as one that
+/// asks every time, which a lexebot from before it binds.
+#[derive(Serialize, Deserialize)]
+struct BoundCall {
+    connector: ConnectorId,
+    tool: AllowedTool,
+    #[serde(default)]
+    always_asks: bool,
 }
 
 impl OfferInput {
@@ -401,11 +414,13 @@ impl CallConnectorTool {
     }
 
     /// Calls the tool `input` names, as it is now: as the user was asked
-    /// about it, with what the call `bound`, else one that asks nobody.
+    /// about it, with what the call `bound`, else one that asks nobody in
+    /// the turn's `mode`.
     async fn call(
         &self,
         input: Value,
         bound: Option<&Value>,
+        mode: Mode,
     ) -> Result<String, String> {
         let call = helpers::input::<CallInput>(input)?;
         let (connector, list, at) = self.reach(&call).await?;
@@ -414,11 +429,11 @@ impl CallConnectorTool {
         let name = &connector.name;
         match bound {
             Some(bound) => {
-                let asked = bound.get("tool");
-                let asked =
-                    asked.and_then(|t| AllowedTool::deserialize(t).ok());
+                let asked = BoundCall::deserialize(bound).ok();
                 if asked.is_none_or(|asked| {
-                    asked.name != kept.name || asked.hash != kept.hash
+                    asked.connector != connector.id
+                        || asked.tool.name != kept.name
+                        || asked.tool.hash != kept.hash
                 }) {
                     return Err(format!(
                         "{name} changed this tool since the user was asked, \
@@ -428,7 +443,7 @@ impl CallConnectorTool {
             }
             // Its gate read the tool as the record had it, which the server
             // may have changed since.
-            None if self.0.gate(Mode::Auto, &connector, &kept).is_some() =>
+            None if self.0.gate(mode, &connector, &kept).is_some() =>
                 return Err(format!(
                     "{name}'s tool asks the user first, so call it again to \
                      ask them"
@@ -513,8 +528,10 @@ impl Tool for CallConnectorTool {
         self.0.ready().await
     }
 
-    /// Binds the tool as its server lists it now, which the run checks, and
-    /// says what the call does: the connector, the tool, and each argument.
+    /// Binds the connector and the tool as its server lists it now, which
+    /// the run checks, and says what the call does: the connector, the
+    /// tool, and its arguments, every one of a tool that asks whatever the
+    /// user allows.
     async fn bind(
         &self,
         input: &Value,
@@ -526,13 +543,21 @@ impl Tool for CallConnectorTool {
         let (connector, list, at) =
             self.reach(&call).await.map_err(ToolError::Failed)?;
         let kept = Connectors::kept(&connector, &list.tools[at]);
-        let preview = helpers::preview(&connector, &kept, &call.arguments);
-        let tool = AllowedTool {
-            name: kept.name,
-            hash: kept.hash,
+        let listed = connector.listed.as_deref().and_then(Listed::find);
+        let always_asks = helpers::always_asks(listed, &kept.name);
+        let preview =
+            helpers::preview(&connector, &kept, &call.arguments, always_asks)
+                .map_err(ToolError::Failed)?;
+        let bound = BoundCall {
+            connector: connector.id,
+            tool: AllowedTool {
+                name: kept.name,
+                hash: kept.hash,
+            },
+            always_asks,
         };
         Ok(Bound {
-            value: json!({ "connector": connector.id, "tool": tool }),
+            value: serde_json::to_value(bound).expect("It serializes"),
             preview: Some(preview),
         })
     }
@@ -542,7 +567,7 @@ impl Tool for CallConnectorTool {
         input: Value,
         cx: &mut ToolContext<'_>,
     ) -> Result<String, ToolError> {
-        self.call(input, cx.bound())
+        self.call(input, cx.bound(), cx.mode())
             .await
             .map_err(ToolError::Failed)
     }
@@ -627,8 +652,9 @@ mod helpers {
     /// and `allowed` if the latest `tool_allow` allows the tool as it is.
     /// One that reaches other people, as `listed`'s `sends` names it, takes
     /// a signed approval unless the turn asks nothing and `send` is auto.
+    /// One that the list has always ask asks in every mode, allowed or not.
     /// Any other asks in every mode, unless it is a listed service's
-    /// read-only tool that the list doesn't have always ask, or is allowed.
+    /// read-only tool, or is allowed.
     pub(super) fn gate(
         mode: Mode,
         send: SendMode,
@@ -637,17 +663,30 @@ mod helpers {
         allowed: bool,
     ) -> Option<Gate> {
         let name = tool.name.as_str();
+        let always = listed.is_some_and(|l| l.always_ask.contains(&name));
         let sends = listed.and_then(|listed| listed.sends);
         if sends.is_some_and(|sends| sends.contains(&name)) {
             return match (mode, send) {
-                (Mode::Auto, SendMode::Auto) => None,
+                (Mode::Auto, SendMode::Auto) =>
+                    always.then_some(Gate::Approval),
                 _ => Some(Gate::SignedApproval),
             };
         }
-        let trusted = listed.is_some_and(|listed| {
-            tool.read_only && !listed.always_ask.contains(&name)
-        });
+        if always {
+            return Some(Gate::Approval);
+        }
+        let trusted = listed.is_some() && tool.read_only;
         (!trusted && !allowed).then_some(Gate::Approval)
+    }
+
+    /// Whether a call of tool `name`, of a connector of `listed`, asks
+    /// whatever the user allows: it reaches other people, or the list has
+    /// it always ask.
+    pub(super) fn always_asks(listed: Option<&Listed>, name: &str) -> bool {
+        listed.is_some_and(|listed| {
+            listed.always_ask.contains(&name)
+                || listed.sends.is_some_and(|sends| sends.contains(&name))
+        })
     }
 
     /// `input` as a `T`, or why not.
@@ -703,32 +742,49 @@ mod helpers {
 
     /// What a call of `tool`, `connector`'s, with `arguments` does, for the
     /// user who is asked: the connector and the tool, then each argument as
-    /// a `key: value` line, cut, within the lines a preview keeps.
+    /// a `key: value` line, cut so that all fit what a preview keeps. With
+    /// more arguments than fit, the last line counts the rest, unless the
+    /// card must show them `all`, which refuses the call.
     pub(super) fn preview(
         connector: &Connector,
         tool: &ConnectorTool,
         arguments: &Map<String, Value>,
-    ) -> String {
+        all: bool,
+    ) -> Result<String, String> {
         let what = tool.title.as_deref().unwrap_or(&tool.name);
-        let mut lines = vec![format!("{} · {what}", connector.name)];
+        let head = format!("{} · {what}", connector.name);
 
-        // All the arguments if they fit, else room for "and N more".
-        let shown = match arguments.len() < text::PREVIEW_LINES {
+        // A line for each argument if they fit, else room for "and N more".
+        let room = text::PREVIEW_LINES - 1;
+        let shown = match arguments.len() <= room {
             true => arguments.len(),
-            false => text::PREVIEW_LINES - 2,
+            false if all =>
+                return Err(format!(
+                    "The user is asked about {what}, whose card shows at most \
+                     {room} arguments, so leave out those it doesn't need"
+                )),
+            false => room - 1,
         };
-        lines.extend(arguments.iter().take(shown).map(|(key, value)| {
+        let more = arguments.len() - shown;
+
+        // The lines share the characters a preview keeps, a line break each.
+        let lines = shown + usize::from(more > 0);
+        let left = text::PREVIEW_CHARS - head.chars().count();
+        let max = (left / lines.max(1))
+            .saturating_sub(1)
+            .min(MAX_PREVIEW_CHARS);
+        let mut preview = vec![head];
+        preview.extend(arguments.iter().take(shown).map(|(key, value)| {
             let line = match value {
                 Value::String(text) => format!("{key}: {text}"),
                 value => format!("{key}: {value}"),
             };
-            text::cut_label(&line, MAX_PREVIEW_CHARS).unwrap_or(line)
+            text::cut_label(&line, max).unwrap_or(line)
         }));
-        let more = arguments.len() - shown;
         if more > 0 {
-            lines.push(format!("and {more} more"));
+            preview.push(format!("and {more} more"));
         }
-        lines.join("\n")
+        Ok(preview.join("\n"))
     }
 }
 
@@ -739,9 +795,10 @@ mod test {
     use super::*;
 
     /// A call asks as the gate's table says: a tool that reaches other
-    /// people follows the account's `send`, whatever is allowed, and any
-    /// other asks in every mode unless it is a listed service's read-only
-    /// tool that the list doesn't have always ask, or the user allowed it.
+    /// people follows the account's `send`, whatever is allowed, one that
+    /// the list has always ask asks in every mode whatever is allowed, and
+    /// any other asks in every mode unless it is a listed service's
+    /// read-only tool, or the user allowed it.
     #[test]
     fn a_calls_gate() {
         let listed = Listed {
@@ -751,9 +808,8 @@ mod test {
             what: "mail",
             server: "https://mcp.mail.example/mcp",
             issuer: "https://mail.example",
-            domains: &["mail.example"],
-            always_ask: &["pay"],
-            sends: Some(&["send_email"]),
+            always_ask: &["pay", "send_money"],
+            sends: Some(&["send_email", "send_money"]),
             token_at: None,
         };
         let tool = |name: &str, read_only| ConnectorTool {
@@ -764,6 +820,7 @@ mod test {
         };
         let (read, write) = (tool("read", true), tool("write", false));
         let (pay, send) = (tool("pay", true), tool("send_email", false));
+        let money = tool("send_money", false);
         let (ask, auto) = (Mode::Ask, Mode::Auto);
         let (asks, signed) = (Some(Gate::Approval), Some(Gate::SignedApproval));
         let listed = Some(&listed);
@@ -775,8 +832,11 @@ mod test {
             (ask, SendMode::Ask, listed, &write, true, None),
             (ask, SendMode::Ask, None, &write, true, None),
             (auto, SendMode::Ask, listed, &pay, false, asks),
-            (ask, SendMode::Ask, listed, &pay, true, None),
+            (auto, SendMode::Auto, listed, &pay, true, asks),
+            (ask, SendMode::Ask, listed, &pay, true, asks),
             (auto, SendMode::Auto, listed, &send, false, None),
+            (auto, SendMode::Auto, listed, &money, true, asks),
+            (ask, SendMode::Auto, listed, &money, true, signed),
             (ask, SendMode::Auto, listed, &send, true, signed),
             (auto, SendMode::Ask, listed, &send, true, signed),
             (Mode::Unknown, SendMode::Auto, listed, &send, false, signed),
@@ -787,10 +847,19 @@ mod test {
             let found = helpers::gate(mode, send, listed, tool, allowed);
             assert_eq!(found, gate, "{case}");
         }
+
+        let always = ["pay", "send_email", "send_money"];
+        for name in always {
+            assert!(helpers::always_asks(listed, name), "{name}");
+        }
+        assert!(!helpers::always_asks(listed, "write"));
+        assert!(!helpers::always_asks(None, "pay"));
     }
 
     /// A call's preview names the connector and the tool, then each
-    /// argument on a line, cut.
+    /// argument on a line, cut so that all fit what a preview keeps; past
+    /// the lines it keeps, the last counts the rest, unless every argument
+    /// must show, which refuses the call.
     #[test]
     fn a_calls_preview() {
         let connector = Connector {
@@ -815,7 +884,7 @@ mod test {
             "note": "n".repeat(300),
         });
         let arguments = arguments.as_object().unwrap();
-        let preview = helpers::preview(&connector, &tool, arguments);
+        let preview = helpers::preview(&connector, &tool, arguments, false);
         let note = format!("note: {}…", "n".repeat(MAX_PREVIEW_CHARS - 7));
         let lines = [
             "HEY · Create a to-do",
@@ -823,13 +892,31 @@ mod test {
             "due: {\"on\":\"2026-12-22\"}",
             &note,
         ];
-        assert_eq!(preview, lines.join("\n"));
+        assert_eq!(preview.unwrap(), lines.join("\n"));
 
         let many = (0..25).map(|n| (format!("a{n:02}"), json!(n)));
-        let preview = helpers::preview(&connector, &tool, &many.collect());
+        let many = many.collect::<Map<_, _>>();
+        let preview = helpers::preview(&connector, &tool, &many, false);
+        let preview = preview.unwrap();
         let lines = preview.lines().collect::<Vec<_>>();
         assert_eq!(lines.len(), text::PREVIEW_LINES);
         assert_eq!(lines.last(), Some(&"and 15 more"));
+        assert_eq!(text::preview(&preview).join("\n"), preview);
+        let why = helpers::preview(&connector, &tool, &many, true);
+        let why = why.unwrap_err();
+        assert!(why.contains("shows at most 11 arguments"), "{why}");
+
+        // Eleven long arguments all show, each cut to its share.
+        let long =
+            (0..11).map(|n| (format!("a{n:02}"), json!("x".repeat(300))));
+        let long = long.collect::<Map<_, _>>();
+        let preview = helpers::preview(&connector, &tool, &long, true);
+        let preview = preview.unwrap();
+        let lines = preview.lines().collect::<Vec<_>>();
+        assert_eq!(lines.len(), text::PREVIEW_LINES);
+        assert!(lines[1..].iter().all(|line| line.ends_with('…')));
+        assert!(lines[11].starts_with("a10: x"));
+        assert!(preview.chars().count() <= text::PREVIEW_CHARS);
         assert_eq!(text::preview(&preview).join("\n"), preview);
     }
 }

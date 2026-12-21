@@ -25,10 +25,6 @@ use crate::{
     secrets::Secrets,
 };
 
-/// The longest token a person may paste, so that [`Connectors::MAX`] of
-/// them fill about half the vault.
-const MAX_TOKEN: usize = 2048;
-
 /// Starts flow `flow` for client `client`: connecting `target`, by `token`
 /// if the person pasted one.
 pub(crate) fn begin(
@@ -72,7 +68,8 @@ async fn connect(
     let server = target.server.as_str();
     let challenge = match mcp::Client::new(connectors.http.clone(), server) {
         Ok(client) => match client.list_tools(None).await {
-            Err(McpError::SignIn(challenge)) => challenge,
+            Err(McpError::SignIn(challenge) | McpError::Scope(challenge)) =>
+                challenge,
             Err(McpError::Refused { .. }) => Challenge::default(),
             Err(McpError::Failed(why)) =>
                 return flow::failed(&format!("Couldn't connect {name}. {why}")),
@@ -88,11 +85,14 @@ async fn connect(
     let http = connectors.http.clone();
     let found =
         Authority::find(http, name, &target.server, &challenge, pinned).await;
-    let (authority, resource) = match found {
+    let (authority, mut resource) = match found {
         Ok(found) => found,
         Err(e) => return flow::failed(&e.to_string()),
     };
-    let signer = match connectors.signer(&authority).await {
+    if let Some(again) = &target.again {
+        connectors.step_up(again, &mut resource);
+    }
+    let signer = match connectors.signer(name, &authority).await {
         Ok(signer) => signer,
         Err(why) => return flow::failed(&why),
     };
@@ -136,7 +136,8 @@ async fn connect(
             let kept = signer.registered.is_none()
                 && !authority.metadata.takes_documents;
             if kept {
-                connectors.forget_client(&authority.metadata.issuer).await;
+                let issuer = &authority.metadata.issuer;
+                connectors.forget_client(issuer, &signer.client.id).await;
             }
             return flow::failed(&format!("{why}, so sign in again"));
         }
@@ -145,8 +146,14 @@ async fn connect(
             return flow::failed(&e.to_string());
         }
     };
+    let refresh_token = tokens.refresh_token.as_deref();
+    if !Connectors::keeps(&tokens.access_token)
+        || !refresh_token.is_none_or(Connectors::keeps)
+    {
+        return flow::failed(&Connectors::unkept(name));
+    }
     home.secrets.add(&tokens.access_token);
-    if let Some(refresh_token) = &tokens.refresh_token {
+    if let Some(refresh_token) = refresh_token {
         home.secrets.add(refresh_token);
     }
     let signed_in = SignedIn::new(&authority, &resource, &signer, tokens);
@@ -181,7 +188,8 @@ async fn paste(
     };
     if let Err(e) = listing {
         let why = match e {
-            McpError::SignIn(_) => format!("{name} refused the token"),
+            McpError::SignIn(_) | McpError::Scope(_) =>
+                format!("{name} refused the token"),
             e => format!("Couldn't connect {name}. {e}"),
         };
         return flow::failed(&why);
@@ -213,17 +221,14 @@ mod helpers {
         Some(ConnectOutcome::ConnectorConnected { connector })
     }
 
-    /// Why `token` can't be a pasted bearer token, if it can't: one is
-    /// visible ASCII, long enough that the home scrubs it, and at most
-    /// [`MAX_TOKEN`] bytes.
+    /// Why `token` can't be a pasted bearer token, if
+    /// [`Connectors::keeps`] refuses it.
     pub(super) fn check_token(token: &str) -> Result<(), String> {
-        let (min, max) = (Secrets::MIN_LEN, MAX_TOKEN);
-        let fits = (min..=max).contains(&token.len())
-            && token.bytes().all(|byte| byte.is_ascii_graphic());
-        match fits {
+        let (min, max) = (Secrets::MIN_LEN, Connectors::MAX_TOKEN);
+        match Connectors::keeps(token) {
             true => Ok(()),
             false => Err(format!(
-                "A token is {min} to {max} characters, with no spaces"
+                "A token is {min} to {max} letters, digits and -._~+/=|:"
             )),
         }
     }

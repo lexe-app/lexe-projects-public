@@ -886,6 +886,7 @@ impl Run<'_> {
                 .with_chat(self.chat)
                 .with_chat_id(self.chat_id)
                 .with_unattended(self.unattended)
+                .with_mode(self.mode)
                 .with_time_zone(time_zone)
                 .with_message(history::message(&self.items));
             if let Some(bound) = bound {

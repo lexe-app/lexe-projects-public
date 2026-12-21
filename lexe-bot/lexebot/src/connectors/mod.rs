@@ -33,6 +33,7 @@ use self::{
     catalog::Listed,
     mcp::{
         McpError,
+        challenge::Challenge,
         tools::{CallOutput, Tool, ToolList},
     },
 };
@@ -65,6 +66,9 @@ pub(crate) struct Connectors {
     refreshes: Mutex<BTreeMap<ConnectorId, Arc<tokio::sync::Mutex<()>>>>,
     /// Each connector's server, as this sign-in reaches it.
     servers: Mutex<BTreeMap<ConnectorId, Arc<Server>>>,
+    /// The challenges of each connector's server that refused a call for
+    /// want of scope, which its next sign-in again asks for too.
+    wanted: Mutex<BTreeMap<ConnectorId, Vec<Challenge>>>,
 }
 
 /// An access token, and when it expires, if the service said.
@@ -133,6 +137,12 @@ impl Connectors {
     const RENEW_BEFORE: Duration = Duration::from_secs(60);
     /// The longest a list of a server's tools is taken as it was.
     const MAX_LISTED_FOR: Duration = Duration::from_secs(10 * 60);
+    /// The longest token or client secret kept, pasted or a server's, and
+    /// the longest client id.
+    const MAX_TOKEN: usize = 4096;
+    const MAX_CLIENT_ID: usize = 512;
+    /// The most challenges for want of scope kept of a connector's.
+    const MAX_WANTED: usize = 8;
 
     /// The connectors of home `home`, whose backend is at `backend_url`,
     /// which may be the services `listed`.
@@ -157,6 +167,7 @@ impl Connectors {
             tokens: Mutex::default(),
             refreshes: Mutex::default(),
             servers: Mutex::default(),
+            wanted: Mutex::default(),
         }
     }
 
@@ -363,6 +374,7 @@ impl Connectors {
         self.log.append(vec![body]).await?;
         held.restart_if_none_left();
         self.forget(&id);
+        self.wanted.lock().unwrap().remove(&id);
         Ok(Answers {
             bodies: Vec::new(),
             answered: vec![(re, Outcome::Done)],
@@ -405,7 +417,26 @@ impl Connectors {
         if new && self.count() >= Self::MAX {
             return Err(helpers::full());
         }
+        if target.again.is_none() && self.named_elsewhere(&target) {
+            let name = &target.name;
+            return Err(format!(
+                "Another connector is named {name}, so give this one a name"
+            ));
+        }
         Ok(target)
+    }
+
+    /// Whether a connector of this home that isn't removed, at a server
+    /// other than `target`'s, has `target`'s name, whatever the case.
+    fn named_elsewhere(&self, target: &Target) -> bool {
+        self.log.read(|model| {
+            model.connectors().any(|connector| {
+                connector.home == self.home
+                    && !connector.state.is_removed()
+                    && connector.server != target.server.as_str()
+                    && connector.name.eq_ignore_ascii_case(&target.name)
+            })
+        })
     }
 
     /// The target of the server at `url`, named `name` if the person named
@@ -416,7 +447,7 @@ impl Connectors {
         name: Option<String>,
     ) -> Result<Target, String> {
         let server = mcp::Client::address(url)
-            .ok_or("A server's address is an https URL with a domain name")?;
+            .ok_or_else(|| mcp::Client::not_address(url))?;
         let mut offered = self.listed.iter().copied();
         let listed = offered.find(|listed| {
             Url::parse(listed.server).ok().as_ref() == Some(&server)
@@ -457,10 +488,14 @@ impl Connectors {
         })
     }
 
-    /// The client that signs in at `authority`: lexe.bot's client document
-    /// if the server takes one, else the client registered there, unless
-    /// its secret expired, else one it registers.
-    async fn signer(&self, authority: &Authority) -> Result<Signer, String> {
+    /// The client that signs in at `authority`, `name`'s: lexe.bot's client
+    /// document if the server takes one, else the client registered there,
+    /// unless its secret expired, else one it registers.
+    async fn signer(
+        &self,
+        name: &str,
+        authority: &Authority,
+    ) -> Result<Signer, String> {
         if authority.metadata.takes_documents {
             let client = OAuthClient {
                 id: self.document.clone(),
@@ -497,6 +532,11 @@ impl Connectors {
             .register(&self.redirect_uri)
             .await
             .map_err(|e| e.to_string())?;
+        let kept = client.id.len() <= Self::MAX_CLIENT_ID
+            && client.secret.as_deref().is_none_or(Self::keeps);
+        if !kept {
+            return Err(format!("{name} registered a client Cloud can't keep"));
+        }
         if let Some(secret) = &client.secret {
             self.secrets.add(secret);
         }
@@ -514,14 +554,16 @@ impl Connectors {
         })
     }
 
-    /// Forgets the client registered at `issuer`, which no longer knows it.
-    async fn forget_client(&self, issuer: &str) {
+    /// Forgets client `client_id`, registered at `issuer`, which no longer
+    /// knows it.
+    async fn forget_client(&self, issuer: &str, client_id: &str) {
         let mut held = self.connections.hold_vault().await;
         let forget = |vault: &mut Vault| {
             vault.entries.retain(|entry| {
                 !matches!(entry, VaultEntry::DcrClient(client)
                     if client.issuer == issuer
-                        && client.redirect_uri == self.redirect_uri)
+                        && client.redirect_uri == self.redirect_uri
+                        && client.client_id == client_id)
             });
         };
         if let Err(e) = held.write(forget).await {
@@ -561,7 +603,8 @@ impl Connectors {
 
         // The entry replaces the connector's, keeping what this version
         // doesn't know of its own, and a registration replaces the
-        // issuer's.
+        // issuer's. The old sign-in isn't revoked: some services revoke the
+        // whole grant with one token, which would end this one too.
         let entry = |vault: &Vault| ConnectorEntry {
             connector: id,
             issuer: signed_in.issuer.clone(),
@@ -623,6 +666,7 @@ impl Connectors {
         // The sign-in may be another account's, so nothing of the last
         // one's is kept.
         self.forget(&id);
+        self.wanted.lock().unwrap().remove(&id);
         self.tokens.lock().unwrap().insert(id, signed_in.access);
         Ok(id)
     }
@@ -711,6 +755,24 @@ impl Connectors {
 }
 
 impl Connectors {
+    /// Whether `token`, a token or a client secret, is one the home keeps:
+    /// [`Secrets::MIN_LEN`] to [`Self::MAX_TOKEN`] bytes of letters, digits
+    /// and `-._~+/=|:`, as RFC 6750's b64token and API keys are, so that it
+    /// is scrubbed whole and blanks nothing else.
+    fn keeps(token: &str) -> bool {
+        let fits = |byte: u8| {
+            byte.is_ascii_alphanumeric() || b"-._~+/=|:".contains(&byte)
+        };
+        (Secrets::MIN_LEN..=Self::MAX_TOKEN).contains(&token.len())
+            && token.bytes().all(fits)
+    }
+
+    /// What ends a sign-in or a renewal at `name` that was given a token
+    /// [`Self::keeps`] refuses.
+    fn unkept(name: &str) -> String {
+        format!("{name} gave a token Cloud can't keep")
+    }
+
     /// The client that signed in `entry`, one of `vault`'s: the one
     /// registered at its issuer if that is it, else lexe.bot's document or
     /// a registration whose entry is lost, by its id alone.
@@ -752,6 +814,7 @@ impl Connectors {
     /// What `request` with `connector`'s access token answers. A server
     /// that refuses the token gets one renewed and is asked once more;
     /// one that refuses that too leaves the connector to sign in again.
+    /// One that wants more scope fails the request alone.
     async fn authorized<T, F>(
         &self,
         connector: &Connector,
@@ -761,15 +824,59 @@ impl Connectors {
         F: Future<Output = Result<T, McpError>>,
     {
         let refused = self.access_token(connector, None).await?;
-        match request(refused.clone()).await {
-            Err(McpError::SignIn(_)) => (),
-            answer => return answer.map_err(|e| e.to_string()),
-        }
-        let token = self.access_token(connector, Some(&refused)).await?;
-        match request(token).await {
+        let answer = match request(refused.clone()).await {
+            Err(McpError::SignIn(_)) => {
+                let token =
+                    self.access_token(connector, Some(&refused)).await?;
+                request(token).await
+            }
+            answer => answer,
+        };
+        match answer {
             Err(McpError::SignIn(challenge)) =>
                 Err(self.sign_in_again(connector, challenge.why()).await),
+            Err(McpError::Scope(challenge)) =>
+                Err(self.wants_scope(connector, challenge).await),
             answer => answer.map_err(|e| e.to_string()),
+        }
+    }
+
+    /// Keeps `challenge`, of `connector`'s server, which refused its token
+    /// for want of scope, for its next sign-in to ask, and returns what the
+    /// agent is told. The connector stays connected.
+    async fn wants_scope(
+        &self,
+        connector: &Connector,
+        challenge: Challenge,
+    ) -> String {
+        let pasted = {
+            let held = self.connections.hold_vault().await;
+            held.open().is_ok_and(|vault| {
+                let mut entries = vault.connectors();
+                entries.any(|e| e.connector == connector.id && e.is_pasted())
+            })
+        };
+        if pasted {
+            return "The token doesn't allow this".to_owned();
+        }
+        let mut wanted = self.wanted.lock().unwrap();
+        let kept = wanted.entry(connector.id).or_default();
+        if !kept.contains(&challenge) && kept.len() < Self::MAX_WANTED {
+            kept.push(challenge);
+        }
+        let name = &connector.name;
+        format!(
+            "This tool needs more access than {name}'s sign-in gives: \
+             offer_connector with again: \"{name}\" asks the user for it"
+        )
+    }
+
+    /// Adds to `resource`'s scopes those that connector `id`'s server
+    /// wanted of a call since its sign-in, for a sign-in again.
+    fn step_up(&self, id: &ConnectorId, resource: &mut Resource) {
+        let wanted = self.wanted.lock().unwrap();
+        for challenge in wanted.get(id).into_iter().flatten() {
+            resource.step_up(challenge);
         }
     }
 
@@ -866,30 +973,57 @@ impl Connectors {
             Err(AuthError::SignIn(why)) =>
                 return Err(self.sign_in_again(connector, &why).await),
             Err(AuthError::Unregistered(why)) => {
-                self.forget_client(issuer).await;
+                self.forget_client(issuer, &client.id).await;
                 return Err(self.sign_in_again(connector, &why).await);
             }
             Err(AuthError::Failed(why)) => return Err(why),
         };
-        self.secrets.add(&tokens.access_token);
-        if let Some(rotated) = &tokens.refresh_token
-            && rotated != refresh_token
+        let rotated = tokens.refresh_token.as_deref();
+        let rotated = rotated.filter(|rotated| *rotated != refresh_token);
+        if !Self::keeps(&tokens.access_token)
+            || !rotated.is_none_or(Self::keeps)
         {
+            return Err(Self::unkept(&connector.name));
+        }
+        self.secrets.add(&tokens.access_token);
+        if let Some(rotated) = rotated {
             self.secrets.add(rotated);
-            let id = connector.id;
+        }
+
+        // Nothing renewed is kept once another sign-in replaced this one.
+        let id = connector.id;
+        let holds = |vault: &Vault, token: &str| {
+            vault.connectors().any(|entry| {
+                entry.connector == id
+                    && entry.refresh_token.as_deref() == Some(token)
+            })
+        };
+        let mut held = self.connections.hold_vault().await;
+        let mut current = held.open().is_ok_and(|v| holds(v, refresh_token));
+        if current && let Some(rotated) = rotated {
             let rotate = |vault: &mut Vault| {
                 for entry in &mut vault.entries {
                     if let VaultEntry::Connector(entry) = entry
                         && entry.connector == id
+                        && entry.refresh_token.as_deref() == Some(refresh_token)
                     {
-                        entry.refresh_token = Some(rotated.clone());
+                        entry.refresh_token = Some(rotated.to_owned());
                     }
                 }
             };
-            let mut held = self.connections.hold_vault().await;
-            if let Err(e) = held.write(rotate).await {
-                tracing::warn!("Failed to save a renewed refresh token: {e}");
+            match held.write(rotate).await {
+                Ok(()) =>
+                    current = held.open().is_ok_and(|v| holds(v, rotated)),
+                Err(e) => tracing::warn!(
+                    "Failed to save a renewed refresh token: {e}"
+                ),
             }
+        }
+        if !current {
+            let name = &connector.name;
+            return Err(format!(
+                "{name}'s sign-in changed meanwhile, so try again"
+            ));
         }
         Ok(Access::of(&tokens))
     }

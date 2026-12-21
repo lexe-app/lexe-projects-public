@@ -496,6 +496,15 @@ impl Hub {
             .retain(|_, client| client.send(message.clone()));
     }
 
+    /// How flow `flow` ended, if it is among the latest to end.
+    pub fn ended(&self, flow: &ConnectFlowId) -> Option<ConnectOutcome> {
+        let state = self.state.lock().unwrap();
+        let mut ended = state.ended.iter();
+        ended
+            .find(|(id, _)| id == flow)
+            .map(|(_, outcome)| outcome.clone())
+    }
+
     /// Request `re` was answered with `outcome`.
     pub fn answered(&self, re: RecordRef, outcome: &Outcome) {
         let mut state = self.state.lock().unwrap();
