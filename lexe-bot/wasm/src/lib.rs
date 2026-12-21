@@ -14,7 +14,7 @@ use lexe_bot_client::{
     files::{self, FileRangeView},
     intent::{Intent, Secret},
     live_view::{self, LiveInput, LiveViewEvent},
-    password, qr,
+    password, picture, qr,
     view::{AttachmentView, ErrorView, ExportParts},
     zones,
 };
@@ -466,11 +466,25 @@ impl Client {
         &self,
         #[wasm_bindgen(unchecked_param_type = "AttachmentView")] file: JsValue,
     ) -> Result<js_sys::Promise, JsError> {
-        let json = js_sys::JSON::stringify(&file)
-            .map_err(|_| JsError::new("The file isn't JSON"))?;
-        let file = serde_json::from_str::<AttachmentView>(&String::from(json))?;
+        let file = attachment(&file)?;
         let client = self.0.clone();
         Ok(bytes_promise(async move { client.picture(file).await }))
+    }
+
+    /// The bytes of attachment `file`, an `AttachmentView`, if a device may
+    /// draw them; throws if it can't. See `Client::attached_picture`.
+    #[wasm_bindgen(
+        js_name = attachedPicture,
+        unchecked_return_type = "Promise<Uint8Array>"
+    )]
+    pub fn attached_picture(
+        &self,
+        #[wasm_bindgen(unchecked_param_type = "AttachmentView")] file: JsValue,
+    ) -> Result<js_sys::Promise, JsError> {
+        let file = attachment(&file)?;
+        let client = self.0.clone();
+        let picture = async move { client.attached_picture(file).await };
+        Ok(bytes_promise(picture))
     }
 
     // --- Live view --- //
@@ -578,6 +592,27 @@ pub fn max_attachments() -> u32 {
     MAX_ATTACHMENTS as u32
 }
 
+/// How many of a file's first bytes `attachedPictureSize` reads. See
+/// `lexe_bot_client::picture::ATTACHED_HEAD`.
+#[wasm_bindgen(js_name = attachedPictureHead)]
+pub fn attached_picture_head() -> u32 {
+    picture::ATTACHED_HEAD as u32
+}
+
+/// The width and height, as stored, of a file of `mediaType` that the user
+/// attaches, `len` bytes long and starting with `head`, if it is drawn as a
+/// picture. See `lexe_bot_client::picture::attached_picture_size`.
+#[wasm_bindgen(js_name = attachedPictureSize)]
+pub fn attached_picture_size(
+    #[wasm_bindgen(js_name = mediaType)] media_type: &str,
+    head: &[u8],
+    len: u64,
+) -> Option<Vec<u32>> {
+    let (width, height) =
+        picture::attached_picture_size(media_type, head, len)?;
+    Some(vec![width, height])
+}
+
 /// What a UI says of how long a home's Trash keeps what is in it. See
 /// `lexe_bot_client::files::trash_note`.
 #[wasm_bindgen(js_name = trashNote)]
@@ -668,6 +703,13 @@ fn bytes_promise(
         let bytes = answer.await.map_err(|e| to_js(&e))?;
         Ok(js_sys::Uint8Array::from(bytes.as_slice()).into())
     })
+}
+
+/// `file`, an `AttachmentView` from JS.
+fn attachment(file: &JsValue) -> Result<AttachmentView, JsError> {
+    let json = js_sys::JSON::stringify(file)
+        .map_err(|_| JsError::new("The file isn't JSON"))?;
+    Ok(serde_json::from_str::<AttachmentView>(&String::from(json))?)
 }
 
 /// `range` as the `FileRangeView` that `types.ts` declares: its `data` a

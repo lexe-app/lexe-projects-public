@@ -643,6 +643,7 @@ abstract class AppClientInterface {
     required String mediaType,
     required Uint8List data,
   });
+  Future<Uint8List> attachedPicture({required AttachmentView file});
   String? backendUrl();
   void cancelUpload({required String home, required String upload});
   void close();
@@ -855,6 +856,20 @@ class AppClient implements AppClientInterface {
       ffi_lexe_bot_app_rs_rust_future_complete_rust_buffer,
       ffi_lexe_bot_app_rs_rust_future_free_rust_buffer,
       FfiConverterAttached.lift,
+      callExceptionErrorHandler,
+    );
+  }
+
+  Future<Uint8List> attachedPicture({required AttachmentView file}) {
+    return uniffiRustCallAsync(
+      () => uniffi_lexe_bot_app_rs_fn_method_appclient_attached_picture(
+        uniffiClonePointer(),
+        FfiConverterAttachmentView.lower(file),
+      ),
+      ffi_lexe_bot_app_rs_rust_future_poll_rust_buffer,
+      ffi_lexe_bot_app_rs_rust_future_complete_rust_buffer,
+      ffi_lexe_bot_app_rs_rust_future_free_rust_buffer,
+      FfiConverterUint8List.lift,
       callExceptionErrorHandler,
     );
   }
@@ -2455,6 +2470,14 @@ class UniffiHandleMap<T> {
 }
 
 const _uniffiAssetId = "package:app_rs_dart/uniffi:lexe_bot_app_rs";
+int attachedPictureHead() {
+  return rustCallWithLifter(
+    (status) => uniffi_lexe_bot_app_rs_fn_func_attached_picture_head(status),
+    FfiConverterUInt32.lift,
+    null,
+  );
+}
+
 Future<ErrorView?> checkPassword({
   required String password,
   required String? email,
@@ -2479,6 +2502,23 @@ void initLogs({required String rustLog}) {
       status,
     );
   }, null);
+}
+
+bool isAttachedPicture({
+  required String mediaType,
+  required Uint8List head,
+  required int len,
+}) {
+  return rustCallWithLifter(
+    (status) => uniffi_lexe_bot_app_rs_fn_func_is_attached_picture(
+      FfiConverterString.lower(mediaType),
+      FfiConverterUint8List.lower(head),
+      FfiConverterUInt64.lower(len),
+      status,
+    ),
+    FfiConverterBool.lift,
+    null,
+  );
 }
 
 String? localTimeZone() {
@@ -2647,6 +2687,15 @@ external Pointer<Void> uniffi_lexe_bot_app_rs_fn_method_appclient_attach(
   RustBuffer name,
   RustBuffer media_type,
   RustBuffer data,
+);
+
+@Native<Pointer<Void> Function(Pointer<Void>, lexe_bot_client.RustBuffer)>(
+  assetId: _uniffiAssetId,
+)
+external Pointer<Void>
+uniffi_lexe_bot_app_rs_fn_method_appclient_attached_picture(
+  Pointer<Void> ptr,
+  lexe_bot_client.RustBuffer file,
 );
 
 @Native<RustBuffer Function(Pointer<Void>, Pointer<RustCallStatus>)>(
@@ -3002,6 +3051,11 @@ external void uniffi_lexe_bot_app_rs_fn_method_appliveview_set_hidden(
 external Pointer<Void>
 uniffi_lexe_bot_app_rs_fn_method_appliveview_take_control(Pointer<Void> ptr);
 
+@Native<Uint32 Function(Pointer<RustCallStatus>)>(assetId: _uniffiAssetId)
+external int uniffi_lexe_bot_app_rs_fn_func_attached_picture_head(
+  Pointer<RustCallStatus> uniffiStatus,
+);
+
 @Native<Pointer<Void> Function(RustBuffer, RustBuffer)>(assetId: _uniffiAssetId)
 external Pointer<Void> uniffi_lexe_bot_app_rs_fn_func_check_password(
   RustBuffer password,
@@ -3013,6 +3067,16 @@ external Pointer<Void> uniffi_lexe_bot_app_rs_fn_func_check_password(
 )
 external void uniffi_lexe_bot_app_rs_fn_func_init_logs(
   RustBuffer rust_log,
+  Pointer<RustCallStatus> uniffiStatus,
+);
+
+@Native<Int8 Function(RustBuffer, RustBuffer, Uint64, Pointer<RustCallStatus>)>(
+  assetId: _uniffiAssetId,
+)
+external int uniffi_lexe_bot_app_rs_fn_func_is_attached_picture(
+  RustBuffer media_type,
+  RustBuffer head,
+  int len,
   Pointer<RustCallStatus> uniffiStatus,
 );
 
@@ -3410,10 +3474,16 @@ external void ffi_lexe_bot_app_rs_rust_future_complete_void(
 );
 
 @Native<Uint16 Function()>(assetId: _uniffiAssetId)
+external int uniffi_lexe_bot_app_rs_checksum_func_attached_picture_head();
+
+@Native<Uint16 Function()>(assetId: _uniffiAssetId)
 external int uniffi_lexe_bot_app_rs_checksum_func_check_password();
 
 @Native<Uint16 Function()>(assetId: _uniffiAssetId)
 external int uniffi_lexe_bot_app_rs_checksum_func_init_logs();
+
+@Native<Uint16 Function()>(assetId: _uniffiAssetId)
+external int uniffi_lexe_bot_app_rs_checksum_func_is_attached_picture();
 
 @Native<Uint16 Function()>(assetId: _uniffiAssetId)
 external int uniffi_lexe_bot_app_rs_checksum_func_local_time_zone();
@@ -3442,6 +3512,10 @@ external int uniffi_lexe_bot_app_rs_checksum_method_appclient_ask_reset();
 
 @Native<Uint16 Function()>(assetId: _uniffiAssetId)
 external int uniffi_lexe_bot_app_rs_checksum_method_appclient_attach();
+
+@Native<Uint16 Function()>(assetId: _uniffiAssetId)
+external int
+uniffi_lexe_bot_app_rs_checksum_method_appclient_attached_picture();
 
 @Native<Uint16 Function()>(assetId: _uniffiAssetId)
 external int uniffi_lexe_bot_app_rs_checksum_method_appclient_backend_url();
@@ -3578,10 +3652,16 @@ void _checkApiVersion() {
 }
 
 void _checkApiChecksums() {
+  if (uniffi_lexe_bot_app_rs_checksum_func_attached_picture_head() != 18798) {
+    throw UniffiInternalError.panicked("UniFFI API checksum mismatch");
+  }
   if (uniffi_lexe_bot_app_rs_checksum_func_check_password() != 52944) {
     throw UniffiInternalError.panicked("UniFFI API checksum mismatch");
   }
   if (uniffi_lexe_bot_app_rs_checksum_func_init_logs() != 1721) {
+    throw UniffiInternalError.panicked("UniFFI API checksum mismatch");
+  }
+  if (uniffi_lexe_bot_app_rs_checksum_func_is_attached_picture() != 36915) {
     throw UniffiInternalError.panicked("UniFFI API checksum mismatch");
   }
   if (uniffi_lexe_bot_app_rs_checksum_func_local_time_zone() != 62917) {
@@ -3610,6 +3690,10 @@ void _checkApiChecksums() {
     throw UniffiInternalError.panicked("UniFFI API checksum mismatch");
   }
   if (uniffi_lexe_bot_app_rs_checksum_method_appclient_attach() != 31011) {
+    throw UniffiInternalError.panicked("UniFFI API checksum mismatch");
+  }
+  if (uniffi_lexe_bot_app_rs_checksum_method_appclient_attached_picture() !=
+      17127) {
     throw UniffiInternalError.panicked("UniFFI API checksum mismatch");
   }
   if (uniffi_lexe_bot_app_rs_checksum_method_appclient_backend_url() != 29959) {

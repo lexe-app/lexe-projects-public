@@ -498,6 +498,10 @@ pub enum Scenario {
     /// agent found, read and saved a file from Dropbox, then uploaded it to
     /// Google Drive.
     FilesConnected,
+    /// Signed in, with the cloud home awake and a chat where the user sent
+    /// it a drawn photo, stored turned with an EXIF orientation as a
+    /// phone's camera stores one, then three drawn pictures with a file.
+    Photos,
     /// Signed in, with the cloud home awake and the user's mail and
     /// calendar at Google connected to it, broken: Google refused the grant.
     ConnectionBroken,
@@ -878,6 +882,10 @@ impl Client {
                 let dropbox = ConnectionProvider::Dropbox;
                 world.connect(cloud, at, dropbox, vec![Grant::Files], state);
                 world.files_moved(cloud, now);
+            }
+            Scenario::Photos => {
+                let cloud = world.wake_cloud();
+                world.photos_sent(cloud, now);
             }
             Scenario::ConnectionBroken => {
                 let cloud = world.wake_cloud();
@@ -2431,6 +2439,7 @@ impl Ctx {
             | Scenario::MailConnected
             | Scenario::SendAuto
             | Scenario::FilesConnected
+            | Scenario::Photos
             | Scenario::ConnectionBroken
             | Scenario::ConnectionFlowOpen
             | Scenario::ConnectionsUnavailable
@@ -2627,6 +2636,7 @@ impl Ctx {
             | Scenario::MailConnected
             | Scenario::SendAuto
             | Scenario::FilesConnected
+            | Scenario::Photos
             | Scenario::ConnectionBroken
             | Scenario::ConnectionsUnavailable
             | Scenario::OfferWaiting
@@ -4003,20 +4013,7 @@ impl Ctx {
 
     /// Likewise, as the blob a node refers to.
     fn keep(&self, file: File) -> BlobRef {
-        let mut world = self.lock();
-        let keys = Keys::from_seed_bytes(world.seed);
-        let sealed = keys
-            .log
-            .seal_blob(&mut SysRng::new(), &file.data)
-            .expect("`Client::attach` checks the size");
-        world.blobs.insert(sealed.hash, sealed.data);
-        BlobRef {
-            hash: sealed.hash,
-            name: Some(file.name),
-            media_type: file.media_type,
-            size: file.data.len() as u64,
-            rest: Map::new(),
-        }
+        self.lock().keep(file)
     }
 
     /// Opens the file kept as `hash`.
@@ -4027,6 +4024,26 @@ impl Ctx {
         let sealed = world.blobs.get(hash).ok_or_else(missing)?;
         let keys = Keys::from_seed_bytes(world.seed);
         Ok(keys.log.open_blob(hash, sealed).expect("Sealed here"))
+    }
+}
+
+impl World {
+    /// Seals `file` under the account's log key, and keeps it, as the blob
+    /// a node refers to.
+    fn keep(&mut self, file: File) -> BlobRef {
+        let keys = Keys::from_seed_bytes(self.seed);
+        let sealed = keys
+            .log
+            .seal_blob(&mut SysRng::new(), &file.data)
+            .expect("`Client::attach` checks the size");
+        self.blobs.insert(sealed.hash, sealed.data);
+        BlobRef {
+            hash: sealed.hash,
+            name: Some(file.name),
+            media_type: file.media_type,
+            size: file.data.len() as u64,
+            rest: Map::new(),
+        }
     }
 }
 
@@ -5601,8 +5618,9 @@ impl Ctx {
             .map(|(&(_, color), n)| {
                 let name = format!("picture-{n}.png");
                 let data = match broken && n == 3 {
-                    true => script::lying(script::png(color)),
-                    false => script::png(color),
+                    true =>
+                        script::lying(script::png(color, script::CARD_PICTURE)),
+                    false => script::png(color, script::CARD_PICTURE),
                 };
                 self.keep(File {
                     name,
@@ -5634,7 +5652,7 @@ impl Ctx {
             Some(self.keep(File {
                 name: format!("picture-{n}.png"),
                 media_type: "image/png".to_owned(),
-                data: script::png(product.color?),
+                data: script::png(product.color?, script::CARD_PICTURE),
             }))
         });
         let blobs = blobs.collect::<Vec<_>>();
@@ -5669,7 +5687,7 @@ impl Ctx {
             self.keep(File {
                 name: format!("picture-{n}.png"),
                 media_type: "image/png".to_owned(),
-                data: script::png(place.color),
+                data: script::png(place.color, script::CARD_PICTURE),
             })
         });
         let blobs = blobs.collect::<Vec<_>>();
@@ -7673,6 +7691,43 @@ impl World {
         seed.ack(Outcome::Done);
     }
 
+    /// A chat on `home` from a few minutes before `now` where the user sent
+    /// a drawn photo of a mug, then three more and a file, as
+    /// [`Scenario::Photos`] has it.
+    fn photos_sent(&mut self, home: HomeId, now: u64) {
+        let mut keep = |name: &str, media_type: &str, data: Vec<u8>| {
+            let name = name.to_owned();
+            let media_type = media_type.to_owned();
+            self.keep(File {
+                name,
+                media_type,
+                data,
+            })
+        };
+        let turned = script::TURNED_MUG.to_vec();
+        let mine = keep("my-mug.jpg", "image/jpeg", turned);
+        let photo = |color| script::png(color, (320, 240));
+        let mut theirs = script::MUGS
+            .iter()
+            .zip(["blue.png", "green.png", "red.png"])
+            .map(|(&(_, color), name)| keep(name, "image/png", photo(color)))
+            .collect::<Vec<_>>();
+        let sizes = script::SIZES.as_bytes().to_vec();
+        theirs.push(keep("sizes.txt", "text/plain", sizes));
+
+        let device = self.device.writer;
+        let mut seed = Seeder::new(self, home, now - 5 * 60 * 1000);
+        seed.new_chat(device, script::PHOTOS_ASK, "A mug for the office");
+        seed.assistant(None, script::PHOTOS_ASKED);
+        seed.ack(Outcome::Done);
+        seed.send_with(device, script::PHOTOS_MINE, vec![mine]);
+        seed.assistant(None, script::PHOTOS_MINE_REPLY);
+        seed.ack(Outcome::Done);
+        seed.send_with(device, script::PHOTOS_THEIRS, theirs);
+        seed.assistant(None, script::PHOTOS_THEIRS_REPLY);
+        seed.ack(Outcome::Done);
+    }
+
     /// `auto` mode with `send: auto`, and a chat on `home` from a few minutes
     /// before `now` where the agent sent a mail without asking.
     fn sends_unasked(&mut self, home: HomeId, now: u64) {
@@ -8857,18 +8912,28 @@ impl<'a> Seeder<'a> {
                 re: None,
             },
         );
-        self.user_node(re, text);
+        self.user_node(re, text, Vec::new());
     }
 
     fn send(&mut self, writer: WriterId, text: &str) {
+        self.send_with(writer, text, Vec::new());
+    }
+
+    /// Sends `text` with `attachments`.
+    fn send_with(
+        &mut self,
+        writer: WriterId,
+        text: &str,
+        attachments: Vec<BlobRef>,
+    ) {
         let request = Request::Send {
             text: text.to_owned(),
-            attachments: Vec::new(),
+            attachments: attachments.clone(),
             tz: None,
             after_stop: None,
         };
         let re = self.request(writer, Some(self.chat), request);
-        self.user_node(re, text);
+        self.user_node(re, text, attachments);
     }
 
     fn edit(&mut self, writer: WriterId, node: NodeId, text: &str) {
@@ -8889,14 +8954,19 @@ impl<'a> Seeder<'a> {
                 re: None,
             },
         );
-        self.user_node(re, text);
+        self.user_node(re, text, Vec::new());
     }
 
-    fn user_node(&mut self, re: RecordRef, text: &str) {
+    fn user_node(
+        &mut self,
+        re: RecordRef,
+        text: &str,
+        attachments: Vec<BlobRef>,
+    ) {
         self.turn = Some(re);
         self.user = self.node(Payload::User {
             text: text.to_owned(),
-            attachments: Vec::new(),
+            attachments,
             author: re.writer,
             from: Some(re),
             tz: None,
@@ -9912,22 +9982,24 @@ Ask me any time to change it.";
 
     pub(super) const ORDER_REPLY: &str = "That is where it stands now.";
 
-    /// A made-up picture of a mug: a square PNG of a disc of `color` on a
-    /// light background, darker at its foot. Its deflate blocks are
-    /// stored, so nothing compresses it.
-    pub(super) fn png(color: [u8; 3]) -> Vec<u8> {
-        const SIZE: u32 = 96;
+    /// The width and height of a card's made-up picture.
+    pub(super) const CARD_PICTURE: (u32, u32) = (96, 96);
+
+    /// A made-up picture of a mug: a PNG of `width` by `height` of a disc
+    /// of `color` on a light background, darker at its foot. Its deflate
+    /// blocks are stored, so nothing compresses it.
+    pub(super) fn png(color: [u8; 3], (width, height): (u32, u32)) -> Vec<u8> {
         let shade = |c: u8, y: u32| {
-            let c = u32::from(c) * (2 * SIZE - y) / (2 * SIZE);
+            let c = u32::from(c) * (2 * height - y) / (2 * height);
             u8::try_from(c).expect("At most `c`")
         };
-        let (middle, radius) = (SIZE / 2, SIZE / 3);
+        let radius = width.min(height) / 3;
         let mut rows = Vec::new();
-        for y in 0..SIZE {
+        for y in 0..height {
             // Each row starts with its filter: none.
             rows.push(0);
-            for x in 0..SIZE {
-                let (dx, dy) = (x.abs_diff(middle), y.abs_diff(middle));
+            for x in 0..width {
+                let (dx, dy) = (x.abs_diff(width / 2), y.abs_diff(height / 2));
                 let inside = dx * dx + dy * dy <= radius * radius;
                 let pixel = match inside {
                     true => color.map(|c| shade(c, y)),
@@ -9954,9 +10026,9 @@ Ask me any time to change it.";
         });
         zlib.extend(((b << 16) | a).to_be_bytes());
 
-        // The chunks: 8-bit RGB of SIZE by SIZE, the data, the end.
-        let size = SIZE.to_be_bytes();
-        let header = [&size[..], &size, &[8, 2, 0, 0, 0]].concat();
+        // The chunks: 8-bit RGB of width by height, the data, the end.
+        let [width, height] = [width, height].map(u32::to_be_bytes);
+        let header = [&width[..], &height, &[8, 2, 0, 0, 0]].concat();
         let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
         for (kind, data) in
             [(b"IHDR", header), (b"IDAT", zlib), (b"IEND", Vec::new())]
@@ -10146,6 +10218,32 @@ Ask me any time to change it.";
     pub(super) const FILES_ASK: &str = "Save my Lisbon plan from Dropbox to \
                                         the computer, and put a copy in \
                                         Google Drive";
+
+    /// A drawn photo of a mug, 240 by 320 pixels upright, stored turned a
+    /// quarter to the left with EXIF orientation 6, as a phone's camera
+    /// stores a photo taken upright.
+    pub(super) const TURNED_MUG: &[u8] = include_bytes!("fake/turned-mug.jpg");
+
+    pub(super) const PHOTOS_ASK: &str = "Help me find a mug for the office";
+
+    pub(super) const PHOTOS_ASKED: &str = "Glad to. Send me a photo of one you \
+                                           like, and any you are weighing up.";
+
+    pub(super) const PHOTOS_MINE: &str = "This is the one I have at home";
+
+    pub(super) const PHOTOS_MINE_REPLY: &str = "A plain grey mug with straight \
+                                                sides. I'll look for the same \
+                                                shape.";
+
+    pub(super) const PHOTOS_THEIRS: &str = "Which of these three is closest? \
+                                            Their sizes are in the file.";
+
+    pub(super) const PHOTOS_THEIRS_REPLY: &str = "The green one: it is as \
+                                                  plain as yours, and at 400 \
+                                                  ml it holds a little more.";
+
+    /// The file sent with [`PHOTOS_THEIRS`].
+    pub(super) const SIZES: &str = "Blue: 350 ml\nGreen: 400 ml\nRed: 300 ml\n";
 
     pub(super) const FILES_TEXT: &str =
         "Day 1: the tram to Belém. Day 2: Sintra.";
@@ -11938,6 +12036,43 @@ mod test {
         assert_eq!(titles, moved);
     }
 
+    /// The photos a chat's messages carry are drawn as attachments, and the
+    /// file sent with them isn't.
+    #[tokio::test(start_paused = true)]
+    async fn draws_the_photos_a_chat_carries() {
+        let client = client(Scenario::Photos);
+        let mut ui = Ui::new(&client);
+        ui.until("ready", ready).await;
+        let mugs = |c: &&ChatSummary| c.title == "A mug for the office";
+        let chat = ui.mirror.chats.iter().find(mugs);
+        let chat = chat.expect("Seeded").id.clone();
+        client.dispatch(Intent::OpenChat { chat: Some(chat) });
+        let attached = |b: &BlockContent| match b {
+            BlockContent::User { attachments, .. } => attachments.len() == 4,
+            _ => false,
+        };
+        ui.until("the photos", |m| has(m, attached)).await;
+
+        let attachments =
+            ui.mirror
+                .blocks
+                .iter()
+                .filter_map(|block| match &block.content {
+                    BlockContent::User { attachments, .. } => Some(attachments),
+                    _ => None,
+                });
+        let attachments = attachments.flatten().cloned().collect::<Vec<_>>();
+        let names = attachments.iter().map(|a| a.name.clone().unwrap());
+        let names = names.collect::<Vec<_>>();
+        let sent = ["my-mug.jpg", "blue.png", "green.png", "red.png"];
+        assert_eq!(names, [&sent[..], &["sizes.txt"]].concat());
+        for (file, name) in attachments.into_iter().zip(names) {
+            let picture = file.media_type.starts_with("image/");
+            let drawn = client.attached_picture(file).await;
+            assert_eq!(drawn.is_ok(), picture, "{name}");
+        }
+    }
+
     /// A chat on a machine whose sandbox is off waits at a command that
     /// asks first for it, in `auto` mode, and its approval says why.
     /// Approved, it runs.
@@ -13025,6 +13160,7 @@ mod test {
             ("mail_connected", Scenario::MailConnected),
             ("send_auto", Scenario::SendAuto),
             ("files_connected", Scenario::FilesConnected),
+            ("photos", Scenario::Photos),
             ("connection_broken", Scenario::ConnectionBroken),
             ("connection_flow_open", Scenario::ConnectionFlowOpen),
             ("connections_unavailable", Scenario::ConnectionsUnavailable),

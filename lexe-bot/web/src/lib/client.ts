@@ -118,6 +118,7 @@ export const FAKE_SCENARIOS: Record<FakeScenario, string> = {
   files_connected:
     "Signed in, with files at Dropbox and Google connected, and a chat " +
     "that moved one between them",
+  photos: "Signed in, with a chat of a turned photo and three pictures",
   connection_broken: "Signed in, with your Microsoft connection broken",
   connection_flow_open: "Signed in, with a flow open that connects your mail",
   connections_unavailable: "Signed in, where the cloud home connects nothing",

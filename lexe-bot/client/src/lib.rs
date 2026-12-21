@@ -49,6 +49,7 @@ pub mod intent;
 pub mod live_view;
 pub mod markdown;
 pub mod password;
+pub mod picture;
 pub mod platform;
 pub mod qr;
 pub mod secrets;
@@ -71,7 +72,6 @@ mod folders;
 mod keys;
 mod live_output;
 mod new_chat;
-mod picture;
 mod preview;
 mod remote;
 // The demo's recorder answers a desktop's stream with the decoder.

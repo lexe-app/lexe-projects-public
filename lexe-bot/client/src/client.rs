@@ -910,6 +910,21 @@ impl Client {
         Ok(data)
     }
 
+    /// The bytes of attachment `file`, downloaded and opened, if a device
+    /// may draw them where an attachment shows: a JPEG, PNG, GIF or WebP as
+    /// its type says, whose header is within a camera's bounds. A UI draws
+    /// an attachment as a picture only from bytes this gives.
+    pub async fn attached_picture(
+        &self,
+        file: AttachmentView,
+    ) -> Result<Vec<u8>, ErrorView> {
+        let not_drawn = || ErrorView::new(ErrorKind::Other, "Not a picture");
+        let kind = Kind::attached(&file.media_type).ok_or_else(not_drawn)?;
+        let data = self.download(file.hash).await?;
+        kind.check_attached(&data).map_err(|_| not_drawn())?;
+        Ok(data)
+    }
+
     // --- Export --- //
 
     /// Chat `chat` as a Markdown file with `parts`, made from what this

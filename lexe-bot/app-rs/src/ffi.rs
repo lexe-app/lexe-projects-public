@@ -51,7 +51,7 @@ use lexe_bot_client::{
     files::{self, FileRangeView, FileWrittenView, TrashEntryView},
     intent::Intent,
     live_view::{LiveInput, LiveView, LiveViewEvent},
-    password,
+    password, picture,
     platform::native::NativePlatform,
     update::Update,
     view::{
@@ -462,6 +462,16 @@ impl AppClient {
         self.client.picture(file).await.map_err(call_failed)
     }
 
+    /// The bytes of attachment `file`, if a device may draw them. See
+    /// `Client::attached_picture`.
+    pub async fn attached_picture(
+        &self,
+        file: AttachmentView,
+    ) -> Result<Vec<u8>, CallError> {
+        let picture = self.client.attached_picture(file);
+        picture.await.map_err(call_failed)
+    }
+
     // --- Live view --- //
 
     /// Opens the live view of chat `chat`'s tab, with pictures at most
@@ -753,6 +763,25 @@ pub fn max_attachment_bytes() -> u64 {
 #[uniffi::export]
 pub fn max_attachments() -> u32 {
     MAX_ATTACHMENTS as u32
+}
+
+/// How many of a file's first bytes `is_attached_picture` reads. See
+/// `lexe_bot_client::picture::ATTACHED_HEAD`.
+#[uniffi::export]
+pub fn attached_picture_head() -> u32 {
+    picture::ATTACHED_HEAD as u32
+}
+
+/// Whether a file of `media_type` that the user attaches, `len` bytes long
+/// and starting with `head`, is drawn as a picture. See
+/// `lexe_bot_client::picture::attached_picture_size`.
+#[uniffi::export]
+pub fn is_attached_picture(
+    media_type: String,
+    head: Vec<u8>,
+    len: u64,
+) -> bool {
+    picture::attached_picture_size(&media_type, &head, len).is_some()
 }
 
 /// What a UI says of how long a home's Trash keeps what is in it. See
