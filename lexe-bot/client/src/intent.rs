@@ -12,9 +12,9 @@ use crate::{
     copies::FileCache,
     secrets::SecretUseView,
     view::{
-        ApprovalMode, AttachmentView, CodeTask, ConnectionProvider, GhostColor,
-        GhostShape, Grant, NewBotView, NwcWallet, PayWith, ScheduleView,
-        SendMode,
+        ApprovalMode, AttachmentView, CodeTask, ConnectTarget,
+        ConnectionProvider, GhostColor, GhostShape, Grant, NewBotView,
+        NwcWallet, PayWith, ScheduleView, SendMode,
     },
 };
 
@@ -276,6 +276,14 @@ pub enum Intent {
         call: String,
         allow: bool,
     },
+    /// Approves the call `call` of a connector's tool, as `approve` with
+    /// `allow` does, and allows the tool as it is from now on, which its
+    /// calls then run without asking: for an approval whose `always` says
+    /// it may.
+    AlwaysAllow {
+        chat: String,
+        call: String,
+    },
     /// Searches the chats the list shows for `query`, on this device, as the
     /// user types it, by its first 256 characters and of those its first 16
     /// words; one with no words ends the search and forgets it. See
@@ -502,6 +510,29 @@ pub enum Intent {
     Disconnect {
         home: String,
         connection: String,
+    },
+    /// Starts connecting `target` on `home`, in the place of the flow
+    /// there, which it stops: by `token`, an API token the user pasted,
+    /// else by a sign-in. The home's `connect` shows the flow; a cloud home
+    /// asleep wakes for it.
+    ConnectConnector {
+        home: String,
+        target: ConnectTarget,
+        token: Option<Secret>,
+    },
+    /// Asks `home` to remove `connector`: to revoke its sign-in at the
+    /// service, and forget it.
+    RemoveConnector {
+        home: String,
+        connector: String,
+    },
+    /// Has `home`'s connector `connector` ask again before each call of its
+    /// tool `tool`, which the user allowed always. This device writes it,
+    /// so that it holds at once, with the home asleep and nothing woken.
+    AskAgain {
+        home: String,
+        connector: String,
+        tool: String,
     },
 
     // --- Files --- //

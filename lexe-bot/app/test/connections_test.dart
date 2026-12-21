@@ -111,6 +111,7 @@ HomeView cloud(
     selected: home.selected,
     state: home.state,
     connections: connections,
+    connectors: const [],
     connect: connect,
     files: const HomeFilesView(changesFiles: false, hasTrash: false),
     memory: const MemoryView(text: "", maxLen: 8000),
@@ -124,6 +125,7 @@ HomeConnectView flowIn(ConnectState state) => HomeConnectView(
   flow: ConnectFlowView(
     provider: google,
     grants: const [Grant.mail],
+    pasted: false,
     state: state,
   ),
 );
@@ -1515,6 +1517,7 @@ void main() {
                 : ConnectFlowView(
                     provider: google,
                     grants: const [Grant.mail],
+                    pasted: false,
                     state: state,
                   ),
           ),

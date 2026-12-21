@@ -23,8 +23,8 @@ use lexe_bot_core::{
     enclave::EnclaveCheck,
     ghost::{self, Ghost},
     ids::{
-        BlobHash, ChatId, ConnectionId, HomeId, ModelId, NodeId, RoutineId,
-        WriterId,
+        BlobHash, ChatId, ConnectionId, ConnectorId, HomeId, ModelId, NodeId,
+        RoutineId, WriterId,
     },
     keys::AttachSecret,
     log::{
@@ -202,6 +202,10 @@ pub(crate) struct AccountState {
     /// Whether the UI shows bots, as
     /// [`Config::bots`](crate::config::Config::bots).
     pub bots: bool,
+    /// Whether this client shows connectors, as
+    /// [`Config::shows_connectors`](crate::config::Config::shows_connectors):
+    /// elsewhere an offer of one shows as any other gated call.
+    pub shows_connectors: bool,
     pub model: Model,
     /// This device's records the log doesn't have yet, in order of `n`.
     pub outbox: Vec<Outgoing>,
@@ -340,6 +344,8 @@ pub(crate) struct AccountState {
     pub connect_flows: BTreeMap<HomeId, ConnectFlow>,
     /// The connection each home disconnected last.
     pub last_disconnected: BTreeMap<HomeId, ConnectionId>,
+    /// The connector each home removed last.
+    pub last_removed: BTreeMap<HomeId, ConnectorId>,
     /// What this device browses on each home's computer.
     pub files: Files,
     /// The copies this device keeps of what it browsed.
@@ -817,6 +823,7 @@ impl AccountState {
             device_name: None,
             pays: Pays::Here,
             bots: false,
+            shows_connectors: false,
             model,
             outbox: Vec::new(),
             recent: VecDeque::new(),
@@ -870,6 +877,7 @@ impl AccountState {
             cloud_connectable: None,
             connect_flows: BTreeMap::new(),
             last_disconnected: BTreeMap::new(),
+            last_removed: BTreeMap::new(),
             files: Files::default(),
             copies: Copies::default(),
             effects: Vec::new(),
@@ -1028,6 +1036,11 @@ impl AccountState {
             {
                 self.last_disconnected
                     .insert(connection.home, connection.id);
+            }
+            Body::Connector { connector, .. }
+                if connector.state.is_removed() =>
+            {
+                self.last_removed.insert(connector.home, connector.id);
             }
             Body::Delete { chat } => self.forget_chat(*chat),
             Body::Purge { seqs, .. } => {
@@ -1545,6 +1558,7 @@ impl AccountState {
                 }
             }
             ToClient::Connections { state } => {
+                self.connectors_said(home, &state);
                 self.connectable.insert(home, state);
             }
             ToClient::ConnectOpen {
@@ -2309,7 +2323,7 @@ impl AccountState {
 
     /// The gated tool call at `chat`'s head, which its open turn waits at
     /// until the user answers, unless this device's answer is on its way.
-    fn waiting_call(&self, chat: &ChatId) -> Option<&Node> {
+    pub(crate) fn waiting_call(&self, chat: &ChatId) -> Option<&Node> {
         let call = self.model.awaited(chat)?;
         self.answering(chat, call.id).is_none().then_some(call)
     }
@@ -3959,6 +3973,7 @@ impl AccountState {
                     update: self.updates.get(&home.home).cloned(),
                     files_gone_before,
                     connections: self.connection_views(home.home),
+                    connectors: self.connector_views(home.home),
                     connect: self.home_connect_view(home.home),
                     files: self.home_files_view(home.home),
                     memory: self.memory_view(&home.home),

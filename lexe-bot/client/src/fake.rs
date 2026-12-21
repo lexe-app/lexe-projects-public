@@ -77,6 +77,14 @@
 //!   connects mail or calendar opens, then connects a few seconds later, as if
 //!   the user came back from the provider, and the offers waiting for it go on.
 //!   A `disconnect` is answered at once: Google's revoked, Microsoft's not.
+//! - The cloud home lists HEY and TickTick, which takes a pasted token. A flow
+//!   that connects a connector opens and connects as a connection's does, or at
+//!   once by a pasted token, and the offers waiting for it go on; one to an
+//!   address at a `.invalid` host fails, as no such host resolves. A
+//!   `remove_connector` is answered at once: a listed service's revoked, an
+//!   address's not. A message that names a to-do calls HEY's tool that adds
+//!   one, where HEY is connected, which asks unless the user allowed it always,
+//!   as it is now; HEY's tool that sends asks every time.
 //! - "Cloud"'s computer holds a few files, which its sessions list and read
 //!   (`files`); "Work laptop" shows none. This device keeps copies of those it
 //!   opens, in memory, until it signs out, and "Cloud" says which of them
@@ -131,14 +139,15 @@ use lexe_bot_core::{
     browser::{self as agent_browser, HandOver},
     ghost::Ghost,
     ids::{
-        AccountNumber, BlobHash, ChatId, ConnectFlowId, ConnectionId, HomeId,
-        ModelId, NodeId, RoutineId, WriterId,
+        AccountNumber, BlobHash, ChatId, ConnectFlowId, ConnectionId,
+        ConnectorId, HomeId, ModelId, NodeId, RoutineId, WriterId,
     },
     keys::{AttachSecret, HomeKey, RecoveryCode},
     log::{
-        About, BlobRef, Body, Connection, ConnectionProvider, ConnectionState,
-        Deposit, Gate, GateReason, Grant, HeldDeposit, Home, HomeKind, KeyHost,
-        Memory, Mode, Node, Outcome, Part, Payload, Record, RecordRef, Request,
+        About, AllowedTool, BlobRef, Body, Connection, ConnectionProvider,
+        ConnectionState, Connector, ConnectorState, ConnectorTool, Deposit,
+        Gate, GateReason, Grant, HeldDeposit, Home, HomeKind, KeyHost, Memory,
+        Mode, Node, Outcome, Part, Payload, Record, RecordRef, Request,
         Routine, RoutineRun, Schedule, SecretUse, SendMode, Settings,
         SignedRecord, Usage, UserSecret,
         model::{Model, PendingRequest},
@@ -151,8 +160,8 @@ use lexe_bot_core::{
     secret::{self, Refusal, SecretField},
     session::{
         ComputerState, ConnectOutcome, ConnectUrl, ConnectionsState,
-        DeltaField, DiskUse, Run, RunState, SandboxState, SecretOutcome,
-        ToClient, ToHome,
+        ConnectorTarget, DeltaField, DiskUse, ListedConnector, Run, RunState,
+        SandboxState, SecretOutcome, ToClient, ToHome,
     },
     text,
     version::Software,
@@ -163,6 +172,7 @@ use lexe_cloud_core::{
     measure::Sha256Digest,
 };
 use lexe_crypto::{ed25519, rng::SysRng};
+use lexe_sha256::sha256;
 use secrecy::ExposeSecret;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -177,9 +187,10 @@ use crate::{
     client::{Account, Backend, Client, Effect, File, Inner, Session, State},
     config::{Environment, Pays},
     connections::{
-        ConnectFlow,
+        ConnectFlow, FlowTo,
         helpers::{OFFER_CONNECTION, offered},
     },
+    connectors::helpers::OFFER_CONNECTOR,
     copies::{Copies, WATCH_EVERY},
     credit,
     desktop_view::{DesktopAnswer, DesktopFailure},
@@ -473,6 +484,16 @@ pub enum Scenario {
     /// connected to it, and a chat on it waiting at the agent's offer to
     /// connect that account's mail too.
     OfferAdding,
+    /// Signed in, with the cloud home awake and two connectors on it: HEY's,
+    /// which works, and TickTick's, by a pasted token it refused since.
+    ConnectorsConnected,
+    /// Signed in, with the cloud home awake and a chat on it waiting at the
+    /// agent's offer to connect HEY.
+    ConnectorOfferWaiting,
+    /// Signed in, with the cloud home awake, HEY connected to it, and a chat
+    /// on it waiting at the agent's call of HEY's tool that sends an email,
+    /// which asks every time.
+    ConnectorCallWaiting,
     /// Signed in, with the cloud home awake, the user's calendar at Google
     /// connected to it, and a chat on it waiting at the agent's change of
     /// an event, whose approval says which event, what the change does and
@@ -584,16 +605,18 @@ impl FromStr for Scenario {
 
 impl Client {
     /// A client of the fake account on `platform`, starting as `scenario`
-    /// says, for a client whose user `pays` there. See the [module
-    /// docs](self).
+    /// says, for a client whose user `pays` there, and which shows
+    /// connectors if it `shows_connectors`. See the [module docs](self).
     pub fn fake(
         platform: Arc<dyn Platform>,
         scenario: Scenario,
         pays: Pays,
+        shows_connectors: bool,
     ) -> Self {
         let now = platform.now_ms();
         let mut world = World::seed(now);
         world.pays = pays;
+        world.shows_connectors = shows_connectors;
         let day = 24 * 60 * 60;
         let plan = world.plan.as_mut().expect("Seeded");
         let mut kept = files::Kept::default();
@@ -812,6 +835,24 @@ impl Client {
                 world.connect(cloud, now - day * 1000, google, calendar, state);
                 world.offer_adds(cloud, now);
             }
+            Scenario::ConnectorsConnected => {
+                let cloud = world.wake_cloud();
+                let at = now - day * 1000;
+                world.connect_connector(cloud, at, "hey", None);
+                let why = "TickTick refused the token".to_owned();
+                let signed_out = Some(ConnectorState::SignIn { why });
+                world.connect_connector(cloud, at, "ticktick", signed_out);
+            }
+            Scenario::ConnectorOfferWaiting => {
+                let cloud = world.wake_cloud();
+                world.connector_offer_waits(cloud, now);
+            }
+            Scenario::ConnectorCallWaiting => {
+                let cloud = world.wake_cloud();
+                let at = now - day * 1000;
+                let hey = world.connect_connector(cloud, at, "hey", None);
+                world.connector_call_waits(cloud, now, &hey);
+            }
             Scenario::EventChangeWaiting => {
                 let cloud = world.wake_cloud();
                 let google = ConnectionProvider::Google;
@@ -915,6 +956,9 @@ struct World {
     /// Whether this device's client shows bots, as
     /// [`Config::bots`](crate::config::Config::bots).
     bots: bool,
+    /// Whether this device's client shows connectors, as
+    /// [`Config::shows_connectors`](crate::config::Config::shows_connectors).
+    shows_connectors: bool,
     /// The account's seed.
     seed: [u8; 32],
     /// Signs the devices' records: the seed's account key.
@@ -2251,6 +2295,9 @@ impl Ctx {
             | Scenario::ConnectionsUnavailable
             | Scenario::OfferWaiting
             | Scenario::OfferAdding
+            | Scenario::ConnectorsConnected
+            | Scenario::ConnectorOfferWaiting
+            | Scenario::ConnectorCallWaiting
             | Scenario::EventChangeWaiting
             | Scenario::ConnectionFails
             | Scenario::ConnectionExpires
@@ -2425,6 +2472,9 @@ impl Ctx {
             | Scenario::ConnectionsUnavailable
             | Scenario::OfferWaiting
             | Scenario::OfferAdding
+            | Scenario::ConnectorsConnected
+            | Scenario::ConnectorOfferWaiting
+            | Scenario::ConnectorCallWaiting
             | Scenario::EventChangeWaiting
             | Scenario::ConnectionFails
             | Scenario::ConnectionExpires
@@ -2459,8 +2509,10 @@ impl Ctx {
                     let expires_at = now + Self::FLOW_SECS;
                     let flow = ConnectFlow {
                         id,
-                        provider,
-                        grants: vec![Grant::Mail],
+                        to: FlowTo::Provider {
+                            provider,
+                            grants: vec![Grant::Mail],
+                        },
                         state: ConnectState::Open { link, expires_at },
                     };
                     state.connect_flows.insert(home, flow);
@@ -3439,13 +3491,23 @@ impl Ctx {
         if let Some(chat) = open {
             self.watch(&mut world, home, Some(chat));
         }
-        if let Some(ToHome::Connect {
-            flow,
-            provider,
-            grants,
-        }) = start
-        {
-            self.start_flow(&mut world, home, flow, provider, grants);
+        match start {
+            Some(ToHome::Connect {
+                flow,
+                provider,
+                grants,
+            }) => self.start_flow(&mut world, home, flow, provider, grants),
+            Some(ToHome::ConnectConnector {
+                flow,
+                target,
+                token,
+            }) => {
+                let pasted = token.is_some();
+                self.start_connector_flow(
+                    &mut world, home, flow, target, pasted,
+                );
+            }
+            _ => (),
         }
         if let Some((_, message)) = secret {
             self.answer_secret(&mut world, home, message);
@@ -3487,6 +3549,16 @@ impl Ctx {
                 provider,
                 grants,
             } => self.start_flow(&mut world, home, flow, provider, grants),
+            ToHome::ConnectConnector {
+                flow,
+                target,
+                token,
+            } => {
+                let pasted = token.is_some();
+                self.start_connector_flow(
+                    &mut world, home, flow, target, pasted,
+                );
+            }
             ToHome::ConnectCancel { flow } if fake.flow == Some(flow) =>
                 fake.flow = None,
             ToHome::PutSecret { .. }
@@ -3804,6 +3876,170 @@ impl Ctx {
         self.send(&mut world, home, ToClient::ConnectEnded { flow, outcome });
     }
 
+    /// Starts flow `flow` to `target` on `home`, as [`Self::start_flow`]
+    /// does; by a `pasted` token, it connects without opening.
+    fn start_connector_flow(
+        &self,
+        world: &mut World,
+        home: HomeId,
+        flow: ConnectFlowId,
+        target: ConnectorTarget,
+        pasted: bool,
+    ) {
+        world.home(home).flow = Some(flow);
+        let ctx = self.clone();
+        self.platform.spawn(Box::pin(async move {
+            ctx.run_connector_flow(home, flow, target, pasted).await
+        }));
+    }
+
+    /// Runs flow `flow` to `target` as [`Self::run_flow`] does, unless by a
+    /// `pasted` token, which connects once its home has read it.
+    async fn run_connector_flow(
+        &self,
+        home: HomeId,
+        flow: ConnectFlowId,
+        target: ConnectorTarget,
+        pasted: bool,
+    ) {
+        let current = |world: &mut World| world.home(home).flow == Some(flow);
+        self.platform.sleep(Self::LATENCY).await;
+        if !pasted {
+            {
+                let mut world = self.lock();
+                if !current(&mut world) {
+                    return;
+                }
+                let url = format!(
+                    "https://sign-in.invalid/authorize?state=fake-{flow}"
+                );
+                let expires_at =
+                    self.platform.now_ms() / 1000 + Self::FLOW_SECS;
+                let open = ToClient::ConnectOpen {
+                    flow,
+                    url: ConnectUrl::new(url),
+                    expires_at,
+                };
+                self.send(&mut world, home, open);
+            }
+            self.platform
+                .sleep(Duration::from_secs(Self::SETTLE_SECS))
+                .await;
+        }
+        if !current(&mut self.lock()) {
+            return;
+        }
+        let outcome = match self.connected_connector(home, target) {
+            Ok(connector) => ConnectOutcome::ConnectorConnected { connector },
+            Err(why) => ConnectOutcome::Failed { why },
+        };
+        let mut world = self.lock();
+        world.home(home).flow = None;
+        self.send(&mut world, home, ToClient::ConnectEnded { flow, outcome });
+    }
+
+    /// Connects `target` to `home`, as the home does once the user signed
+    /// in: a listed service connected already keeps its id. Then each of
+    /// the home's chats waiting at an offer of it goes on.
+    fn connected_connector(
+        &self,
+        home: HomeId,
+        target: ConnectorTarget,
+    ) -> Result<ConnectorId, String> {
+        let mut world = self.lock();
+        let id = world.next_id::<ConnectorId>();
+        let model = &world.home(home).model;
+        let live = |c: &&Connector| c.home == home && !c.state.is_removed();
+        let mut connector = match target {
+            ConnectorTarget::Listed { key } => {
+                let mut listed = World::listed().into_iter();
+                let listed = listed.find(|listed| listed.key == key);
+                let listed = listed.ok_or("This home doesn't offer that")?;
+                let mut connectors = model.connectors().filter(live);
+                let same = connectors.find(|c| c.listed == Some(key.clone()));
+                same.cloned()
+                    .unwrap_or_else(|| World::connector(id, home, &listed))
+            }
+            ConnectorTarget::Address { url, name } => {
+                let host = url.trim_start_matches("https://");
+                let host = host.split('/').next().unwrap_or_default();
+                let name = name.unwrap_or_else(|| host.to_owned());
+                if host.ends_with(".invalid") {
+                    return Err(format!(
+                        "Couldn't connect {name}. Couldn't reach the server: \
+                         no such host"
+                    ));
+                }
+                // A home trusts no server it doesn't list to say a tool
+                // changes nothing, so each of its tools asks.
+                Connector {
+                    id,
+                    home,
+                    name,
+                    server: url,
+                    listed: None,
+                    tools: vec![World::tool("search", "Search", false)],
+                    state: ConnectorState::Connected,
+                    rest: Map::new(),
+                }
+            }
+            ConnectorTarget::Again { connector } => {
+                let found = model.connector(&connector).filter(live);
+                found.cloned().ok_or("That connector doesn't exist")?
+            }
+            ConnectorTarget::Unknown =>
+                return Err("This home can't connect that".to_owned()),
+        };
+        connector.state = ConnectorState::Connected;
+        let id = connector.id;
+        let settling = connector.clone();
+        let body = Body::Connector {
+            connector,
+            re: None,
+        };
+        self.write_locked(&mut world, home.into(), body);
+
+        // An offer of the service it connects, or to sign in to it again.
+        let fits = |input: &str| {
+            let offer = serde_json::from_str::<Value>(input).ok();
+            let named = |field| offer.as_ref()?.get(field)?.as_str();
+            match named("again") {
+                Some(again) => again.eq_ignore_ascii_case(&settling.name),
+                None => named("service") == settling.listed.as_deref(),
+            }
+        };
+        let model = &world.home(home).model;
+        let offers = model
+            .chats()
+            .filter(|chat| chat.home == home)
+            .filter_map(|chat| Some((chat.id, model.awaited(&chat.id)?)))
+            .filter(|(_, call)| match &call.payload {
+                Payload::ToolCall { name, input, .. } =>
+                    name == OFFER_CONNECTOR && fits(input),
+                _ => false,
+            })
+            .map(|(chat, call)| (chat, call.id))
+            .collect::<Vec<_>>();
+        for (chat, call) in offers {
+            let request = Request::Approve {
+                call,
+                allow: true,
+                sig: None,
+            };
+            let body = Body::Request {
+                home,
+                chat: Some(chat),
+                request,
+                run: None,
+                trial: None,
+            };
+            self.write_locked(&mut world, home.into(), body);
+        }
+        drop(world);
+        self.poke();
+        Ok(id)
+    }
+
     /// The provider's sign-in page for `flow`, which resolves to nothing:
     /// `.invalid` never does.
     fn flow_url(flow: ConnectFlowId, provider: ConnectionProvider) -> String {
@@ -3914,6 +4150,24 @@ impl Ctx {
         connection.state = ConnectionState::Disconnected { revoked };
         self.write(home, Body::Connection { connection, re });
     }
+
+    /// Removes `connector`, as `home` does, answering `re`: a listed
+    /// service's sign-in is revoked, and an address's only forgotten.
+    fn remove_connector(
+        &self,
+        home: HomeId,
+        re: RecordRef,
+        connector: ConnectorId,
+    ) {
+        let found = self.with_model(home, |m| m.connector(&connector).cloned());
+        let Some(mut connector) = found.filter(|c| c.home == home) else {
+            return;
+        };
+        let revoked = connector.listed.is_some();
+        connector.state = ConnectorState::Removed { revoked };
+        let re = Some(re);
+        self.write(home, Body::Connector { connector, re });
+    }
 }
 
 // --- Requests --- //
@@ -4015,7 +4269,9 @@ impl Ctx {
                 self.disconnect(home, Some(re), connection),
             Request::SetBot { name, ghost, pin } =>
                 self.set_bot(home, re, chat(), name, ghost, pin),
-            Request::RemoveConnector { .. } | Request::Unknown => (),
+            Request::RemoveConnector { connector } =>
+                self.remove_connector(home, re, connector),
+            Request::Unknown => (),
         }
     }
 
@@ -4296,6 +4552,8 @@ impl Ctx {
             self.after_hand_over(home, chat, done).await
         } else if let Some(size) = script::shirt_size(text) {
             self.say(home, chat, &format!("{size} it is.")).await
+        } else if words.contains("to-do") {
+            self.add_todo(home, chat).await
         } else if let Some(kind) = script::wants(&words) {
             self.offer(home, chat, kind).await
         } else {
@@ -5014,6 +5272,50 @@ impl Ctx {
         self.say(home, chat, script::ORDER_REPLY).await
     }
 
+    /// Adds a to-do at HEY, if `home` has HEY connected, by a call of its
+    /// tool that asks, unless the user allowed it always as it is now, as a
+    /// home's gate has it. A home without HEY looks at the notes.
+    async fn add_todo(
+        &self,
+        home: HomeId,
+        chat: ChatId,
+    ) -> Result<Option<Outcome>, Stopped> {
+        let found = self.with_model(home, |model| {
+            let mut connectors = model.connectors();
+            let hey = connectors.find(|c| {
+                c.home == home
+                    && c.listed.as_deref() == Some("hey")
+                    && c.state == ConnectorState::Connected
+            })?;
+            let tool = hey.tools.iter().find(|t| t.name == script::ADD_TODO)?;
+            let allow = model.tool_allow(home, hey.id);
+            let mut allowed = allow.into_iter().flat_map(|allow| &allow.tools);
+            let allowed =
+                allowed.any(|a| a.name == tool.name && a.hash == tool.hash);
+            Some((hey.clone(), tool.clone(), allowed))
+        });
+        let Some((hey, tool, allowed)) = found else {
+            return self.look_at_notes(home, chat).await;
+        };
+
+        self.assistant(home, chat, None, script::TODO_REPLY).await?;
+        let arguments = json!({ "title": script::TODO_TITLE });
+        let gate = (!allowed).then_some(Gate::Approval);
+        let call = self
+            .connector_call(home, chat, &hey, &tool, arguments, gate)
+            .await?;
+        if !allowed {
+            return Ok(None);
+        }
+        self.run(home, chat, RunState::Tool);
+        self.tool_result(home, chat, &call, script::TODO_ADDED, false)
+            .await?;
+        self.run(home, chat, RunState::Thinking);
+        self.assistant(home, chat, None, script::TODO_ADDED_REPLY)
+            .await?;
+        Ok(Some(Outcome::Done))
+    }
+
     /// A reply, a shell command, and a call that waits for approval.
     async fn look_at_notes(
         &self,
@@ -5051,12 +5353,16 @@ impl Ctx {
             let head = model.chat(&chat).and_then(|chat| chat.head);
             let node = model.node(&call).map(|entry| &entry.node.payload);
             match (head == Some(call), node) {
-                (true, Some(Payload::ToolCall { call, name, .. })) =>
-                    Some((call.clone(), name.clone())),
+                (
+                    true,
+                    Some(Payload::ToolCall {
+                        call, name, input, ..
+                    }),
+                ) => Some((call.clone(), name.clone(), input.clone())),
                 _ => None,
             }
         });
-        let Some((provider_call, name)) = waiting else {
+        let Some((provider_call, name, input)) = waiting else {
             let message = "This call no longer waits for an answer".to_owned();
             let outcome = Outcome::Failed { message };
             return self.write(home, Body::Ack { re, outcome });
@@ -5080,6 +5386,10 @@ impl Ctx {
                 (script::EVENT_CHANGED, false, script::EVENT_CHANGED_REPLY),
             (script::UPDATE_EVENT, false) =>
                 (denied, true, script::EVENT_KEPT_REPLY),
+            (script::CALL_CONNECTOR_TOOL, true) => {
+                let (output, reply) = script::connector_result(&input);
+                (output, false, reply)
+            }
             (_, true) => (script::WROTE, false, script::SAVED_REPLY),
             (_, false) => (denied, true, script::DENIED_REPLY),
         };
@@ -5218,6 +5528,53 @@ impl Ctx {
         Ok(call)
     }
 
+    /// Streams and writes a call of `connector`'s tool `tool` with
+    /// `arguments`, gated by `gate`, with the preview and the harness entry
+    /// a home gives it: the call binds the connector and the tool as they
+    /// are, and the tool may be allowed always.
+    async fn connector_call(
+        &self,
+        home: HomeId,
+        chat: ChatId,
+        connector: &Connector,
+        tool: &ConnectorTool,
+        arguments: Value,
+        gate: Option<Gate>,
+    ) -> Result<String, Stopped> {
+        let preview = script::connector_preview(connector, tool, &arguments);
+        let input = json!({
+            "connector": connector.name,
+            "tool": tool.name,
+            "arguments": arguments,
+        });
+        let id = NodeId::from_rng(&mut SysRng::new());
+        let field = DeltaField::ToolInput;
+        let input = input.to_string();
+        let (input, ended) = self.stream(home, chat, id, field, &input).await;
+        ended?;
+        let call = format!("call_{}", &id.to_string()[..8]);
+        let payload = Payload::ToolCall {
+            call: call.clone(),
+            name: script::CALL_CONNECTOR_TOOL.to_owned(),
+            input,
+            gate,
+            reason: None,
+            preview: Some(preview),
+        };
+        let allowed = AllowedTool {
+            name: tool.name.clone(),
+            hash: tool.hash,
+        };
+        let bound = json!({
+            "connector": connector.id,
+            "tool": allowed,
+            "always_asks": false,
+        });
+        let harness = json!({ "bound": bound }).to_string();
+        self.node_with(home, chat, id, payload, None, Some(harness));
+        Ok(call)
+    }
+
     /// Streams and writes a tool's result, as far as it got.
     async fn tool_result(
         &self,
@@ -5335,6 +5692,19 @@ impl Ctx {
         payload: Payload,
         re: Option<RecordRef>,
     ) {
+        self.node_with(home, chat, id, payload, re, None);
+    }
+
+    /// Likewise, with `harness` as its harness entry.
+    fn node_with(
+        &self,
+        home: HomeId,
+        chat: ChatId,
+        id: NodeId,
+        payload: Payload,
+        re: Option<RecordRef>,
+        harness: Option<String>,
+    ) {
         let mut world = self.lock();
         let parent = world.home(home).model.chat(&chat).and_then(|c| c.head);
         let node = Node {
@@ -5344,7 +5714,7 @@ impl Ctx {
             at: self.platform.now_ms(),
             re,
             payload,
-            harness: None,
+            harness,
         };
         self.write_locked(&mut world, home.into(), Body::Node(node));
         world.home(home).streamed.remove(&id);
@@ -5549,6 +5919,7 @@ impl World {
             device: WriterId::from_array([0xd0; 16]),
             pays: Pays::Here,
             bots: false,
+            shows_connectors: false,
             seed,
             account_key: Keys::from_seed_bytes(seed).account,
             account: AccountNumber::new(2_345_678_900).expect("10 digits"),
@@ -6484,6 +6855,146 @@ impl World {
         seed.tool_call(OFFER_CONNECTION, &input, Some(Gate::Approval), None);
     }
 
+    /// The services the fake's cloud home offers connectors to.
+    fn listed() -> Vec<ListedConnector> {
+        let listed =
+            |key: &str, name: &str, run_by: &str, what: &str| ListedConnector {
+                key: key.to_owned(),
+                name: name.to_owned(),
+                host: format!("mcp.{key}.com"),
+                run_by: run_by.to_owned(),
+                what: what.to_owned(),
+                token_at: None,
+            };
+        let token_at = "In the web app: Settings > Account & Security > API \
+                        Token";
+        vec![
+            listed("hey", "HEY", "37signals", "mail, calendar and to-dos"),
+            ListedConnector {
+                token_at: Some(token_at.to_owned()),
+                ..listed("ticktick", "TickTick", "TickTick", "tasks")
+            },
+        ]
+    }
+
+    /// `home`'s connector `id` to `listed`, connected, with a tool that
+    /// reads and those that ask: HEY's that sends, and its that adds a
+    /// to-do, which may be allowed always.
+    fn connector(
+        id: ConnectorId,
+        home: HomeId,
+        listed: &ListedConnector,
+    ) -> Connector {
+        let tools = match listed.key.as_str() {
+            "hey" => vec![
+                Self::tool("search_mail", "Search mail", true),
+                Self::tool(script::SEND_MAIL, "Send an email", false),
+                Self::tool(script::ADD_TODO, "Add a to-do", false),
+            ],
+            _ => vec![
+                Self::tool("list_tasks", "List tasks", true),
+                Self::tool("add_task", "Add a task", false),
+            ],
+        };
+        Connector {
+            id,
+            home,
+            server: format!("https://{}/mcp", listed.host),
+            name: listed.name.clone(),
+            listed: Some(listed.key.clone()),
+            tools,
+            state: ConnectorState::Connected,
+            rest: Map::new(),
+        }
+    }
+
+    /// A connector's tool `name`, titled `title`.
+    fn tool(name: &str, title: &str, read_only: bool) -> ConnectorTool {
+        ConnectorTool {
+            name: name.to_owned(),
+            title: Some(title.to_owned()),
+            read_only,
+            hash: sha256::digest(name.as_bytes()).to_array(),
+        }
+    }
+
+    /// Connects the listed service `key` to `home` at `at`, in `state` if
+    /// given, else connected.
+    fn connect_connector(
+        &mut self,
+        home: HomeId,
+        at: u64,
+        key: &str,
+        state: Option<ConnectorState>,
+    ) -> Connector {
+        let listed = Self::listed().into_iter().find(|l| l.key == key);
+        let listed = listed.expect("Listed");
+        let mut connector = Self::connector(self.next_id(), home, &listed);
+        connector.state = state.unwrap_or(ConnectorState::Connected);
+        let body = Body::Connector {
+            connector: connector.clone(),
+            re: None,
+        };
+        self.write(home.into(), at, body);
+        connector
+    }
+
+    /// A chat on `home`, from a few minutes before `now`, waiting at the
+    /// agent's offer to connect HEY.
+    fn connector_offer_waits(&mut self, home: HomeId, now: u64) {
+        let device = self.device;
+        let mut seed = Seeder::new(self, home, now - 5 * 60 * 1000);
+        seed.new_chat(device, script::CONNECTOR_ASK, "Hatch's reply");
+        seed.assistant(None, script::CONNECTOR_OFFER_REPLY);
+        let input = json!({ "service": "hey", "why": script::CONNECTOR_WHY });
+        let input = input.to_string();
+        seed.tool_call(OFFER_CONNECTOR, &input, Some(Gate::Approval), None);
+    }
+
+    /// A chat on `home`, from a few minutes before `now`, waiting at the
+    /// agent's call of `hey`'s tool that sends an email, which asks every
+    /// time, as a home binds it.
+    fn connector_call_waits(
+        &mut self,
+        home: HomeId,
+        now: u64,
+        hey: &Connector,
+    ) {
+        let device = self.device;
+        let tool = hey.tools.iter().find(|t| t.name == script::SEND_MAIL);
+        let tool = tool.expect("Seeded");
+        let mut seed = Seeder::new(self, home, now - 5 * 60 * 1000);
+        seed.new_chat(device, script::CONNECTOR_SEND_ASK, "Thanking Hatch");
+        seed.assistant(None, script::CONNECTOR_SEND_REPLY);
+        let arguments = json!({
+            "to": "billing@hatch.example",
+            "subject": "Thanks for the invoice",
+        });
+        let input = json!({
+            "connector": "HEY",
+            "tool": script::SEND_MAIL,
+            "arguments": arguments,
+        });
+        let tool = AllowedTool {
+            name: tool.name.clone(),
+            hash: tool.hash,
+        };
+        let bound =
+            json!({ "connector": hey.id, "tool": tool, "always_asks": true });
+        let preview = "HEY · Send an email\nto: billing@hatch.example\n\
+                       subject: Thanks for the invoice";
+        let payload = Payload::ToolCall {
+            call: "call_send_mail".to_owned(),
+            name: script::CALL_CONNECTOR_TOOL.to_owned(),
+            input: input.to_string(),
+            gate: Some(Gate::Approval),
+            reason: None,
+            preview: Some(preview.to_owned()),
+        };
+        let harness = json!({ "bound": bound }).to_string();
+        seed.node_with(payload, None, Some(harness));
+    }
+
     /// A chat on `home` from a few minutes before `now`, waiting at the
     /// agent's move of an event, whose node says what the move will do, as
     /// [`Scenario::EventChangeWaiting`] has it.
@@ -7270,6 +7781,7 @@ impl World {
         state.device_name = Some(Self::DEVICE_NAME.to_owned());
         state.pays = self.pays;
         state.bots = self.bots;
+        state.shows_connectors = self.shows_connectors;
         for (i, record) in self.log.iter().enumerate() {
             let _ =
                 state.apply(i as u64 + 1, Some(record.clone()), None, false);
@@ -7349,7 +7861,7 @@ impl FakeHome {
                         ConnectionProvider::Microsoft,
                         ConnectionProvider::Dropbox,
                     ],
-                    Vec::new(),
+                    World::listed(),
                 ),
                 _ => ConnectionsState::Unavailable {
                     why: "Only Cloud connects mail and calendar for now"
@@ -7671,6 +8183,17 @@ impl<'a> Seeder<'a> {
         payload: Payload,
         re: Option<RecordRef>,
     ) -> NodeId {
+        self.node_with(payload, re, None)
+    }
+
+    /// A node answering `re`, if it does, with the harness's entry
+    /// `harness`.
+    fn node_with(
+        &mut self,
+        payload: Payload,
+        re: Option<RecordRef>,
+        harness: Option<String>,
+    ) -> NodeId {
         let id = NodeId::from_rng(&mut SysRng::new());
         let model = &self.world.homes[&self.home].model;
         let parent = model.chat(&self.chat).and_then(|chat| chat.head);
@@ -7681,7 +8204,7 @@ impl<'a> Seeder<'a> {
             at: self.at + 4_000,
             re,
             payload,
-            harness: None,
+            harness,
         };
         self.write(self.home.into(), Body::Node(node));
         id
@@ -7694,7 +8217,7 @@ mod script {
         api::{ModelInfo, ModelPrice, ModelsResponse},
         browser::HandOver,
         ids::ModelId,
-        log::{Grant, Usage},
+        log::{Connector, ConnectorTool, Grant, Usage},
     };
     use serde_json::{Map, Value, json};
 
@@ -8557,6 +9080,63 @@ I can save a one-page summary of all three to `~/notes/summary.md`.";
     pub(super) const OFFER_MAIL_REPLY: &str =
         "I can't see your mail yet. Connect it, and I'll look.";
 
+    pub(super) const CONNECTOR_ASK: &str = "Did Hatch reply about the invoice?";
+
+    pub(super) const CONNECTOR_OFFER_REPLY: &str = "Your mail is at HEY, which I can't reach yet. Connect it, and I'll \
+         look.";
+
+    pub(super) const CONNECTOR_WHY: &str =
+        "To look for Hatch's reply in your HEY mail";
+
+    pub(super) const CONNECTOR_SEND_ASK: &str =
+        "Thank Hatch for the invoice, from my HEY address";
+
+    pub(super) const CONNECTOR_SEND_REPLY: &str =
+        "I'll send Hatch a short thank-you from HEY.";
+
+    /// The tool by which the agent calls a connector's tool.
+    pub(super) const CALL_CONNECTOR_TOOL: &str = "call_connector_tool";
+    /// HEY's tool that sends an email, which asks every time.
+    pub(super) const SEND_MAIL: &str = "send_mail";
+    /// HEY's tool that adds a to-do, which may be allowed always.
+    pub(super) const ADD_TODO: &str = "add_todo";
+    pub(super) const TODO_REPLY: &str = "I'll add it to your to-dos at HEY.";
+    pub(super) const TODO_TITLE: &str = "Pay Hatch's invoice";
+    pub(super) const TODO_ADDED: &str = "Added the to-do";
+    pub(super) const TODO_ADDED_REPLY: &str =
+        "It's on your to-dos at HEY: Pay Hatch's invoice.";
+    pub(super) const SENT_REPLY: &str = "Sent. Hatch has your thanks.";
+
+    /// What a call of a connector's tool with `input` returns once
+    /// allowed, and the agent's reply after.
+    pub(super) fn connector_result(
+        input: &str,
+    ) -> (&'static str, &'static str) {
+        let input = serde_json::from_str::<Value>(input).ok();
+        let tool = input.as_ref().and_then(|input| input["tool"].as_str());
+        match tool {
+            Some(SEND_MAIL) => ("Sent", SENT_REPLY),
+            _ => (TODO_ADDED, TODO_ADDED_REPLY),
+        }
+    }
+
+    /// The preview a home gives a call of `connector`'s tool `tool` with
+    /// `arguments`: the two names, then each argument on a line.
+    pub(super) fn connector_preview(
+        connector: &Connector,
+        tool: &ConnectorTool,
+        arguments: &Value,
+    ) -> String {
+        let title = tool.title.as_deref().unwrap_or(&tool.name);
+        let lines = arguments.as_object().into_iter().flatten();
+        let lines = lines.map(|(name, value)| match value.as_str() {
+            Some(text) => format!("\n{name}: {text}"),
+            None => format!("\n{name}: {value}"),
+        });
+        let name = &connector.name;
+        format!("{name} · {title}{}", lines.collect::<String>())
+    }
+
     pub(super) const OFFER_CALENDAR_REPLY: &str =
         "I can't see your calendar yet. Connect it, and I'll look.";
 
@@ -9397,7 +9977,7 @@ mod test {
 
     fn client(scenario: Scenario) -> Client {
         let platform = Arc::new(NativePlatform::new(Handle::current()));
-        Client::fake(platform, scenario, Pays::Here)
+        Client::fake(platform, scenario, Pays::Here, true)
     }
 
     /// Connects a new wallet, replacing none.
@@ -11109,6 +11689,9 @@ mod test {
             ("connections_unavailable", Scenario::ConnectionsUnavailable),
             ("offer_waiting", Scenario::OfferWaiting),
             ("offer_adding", Scenario::OfferAdding),
+            ("connectors_connected", Scenario::ConnectorsConnected),
+            ("connector_offer_waiting", Scenario::ConnectorOfferWaiting),
+            ("connector_call_waiting", Scenario::ConnectorCallWaiting),
             ("event_change_waiting", Scenario::EventChangeWaiting),
             ("connection_fails", Scenario::ConnectionFails),
             ("connection_expires", Scenario::ConnectionExpires),

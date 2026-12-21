@@ -351,7 +351,20 @@ preview: PreviewView | null, state: ApprovalState,
  * Why it asks, in words for the user, when neither the mode nor
  * the tool has it ask.
  */
-why: string | null, } | { "kind": "offer", 
+why: string | null, 
+/**
+ * Whether `always_allow` may answer it: a call of a connector's
+ * tool, which then runs without asking while the tool stays as it
+ * is.
+ */
+always: boolean, 
+/**
+ * Whether it calls a connector's tool that asks whatever the user
+ * allows, as its service says of one that sends or always asks, or
+ * as a lexebot too old to say is taken to. The home's `preview` of
+ * a call it says so of gives each argument its own line.
+ */
+always_asks: boolean, } | { "kind": "offer", 
 /**
  * The call's node, which "Not now"'s `approve`, with `allow` false,
  * names.
@@ -377,7 +390,30 @@ why: string | null,
  * "ada@example.com is connected for calendar. This adds
  * mail."
  */
-adds: string | null, state: OfferState, } | { "kind": "folder_request", 
+adds: string | null, state: OfferState, } | { "kind": "connector_offer", 
+/**
+ * The call's node, which "Not now"'s `approve`, with `allow` false,
+ * names.
+ */
+call: string, home: string, 
+/**
+ * The service's name, or the connector's.
+ */
+name: string, 
+/**
+ * Its server's host, who runs it and what the agent reaches
+ * through it, as the home lists the service or keeps the
+ * connector; each `None` where neither says.
+ */
+host: string | null, run_by: string | null, what: string | null, 
+/**
+ * What the agent will do with the connector, in its words.
+ */
+why: string | null, target: ConnectTarget, 
+/**
+ * As a connection's offer: `connected` names the connector.
+ */
+state: OfferState, } | { "kind": "folder_request", 
 /**
  * The call's node, which `approve` names.
  */
@@ -730,7 +766,13 @@ without_computer: boolean,
  * on the Bots page, which takes the Routines page's place. Off until
  * homes move routines into bots (`LEXE_BOT_BOTS`).
  */
-bots: boolean, };
+bots: boolean, 
+/**
+ * Whether this client's screens show connectors, which it tells each
+ * home, whose agent offers one only where a device shows it. Its
+ * embedder says so.
+ */
+shows_connectors: boolean, };
 
 /**
  * What a UI asks before an act that can't be undone.
@@ -747,9 +789,23 @@ action: string, };
 export type ConnectBy = { "kind": "lexe" } | { "kind": "nwc", wallet: NwcWallet | null, } | { "kind": "pasted" };
 
 /**
- * A flow this device runs that connects the user's mail, calendar or files.
+ * A flow this device runs that connects the user's mail, calendar or
+ * files, or a connector.
  */
-export type ConnectFlowView = { provider: ConnectionProvider, grants: Array<Grant>, 
+export type ConnectFlowView = { 
+/**
+ * `unknown`, with no `grants`, for a connector's flow.
+ */
+provider: ConnectionProvider, grants: Array<Grant>, 
+/**
+ * The name of the connector it connects, for a connector's flow.
+ */
+connector: string | null, 
+/**
+ * Whether it starts by a token the user pasted, which needs no
+ * sign-in.
+ */
+pasted: boolean, 
 /**
  * As a wallet's flow: `starting` while the home makes the provider's
  * sign-in, `open` with its `link`, which the UI opens in the device's
@@ -767,6 +823,11 @@ export type ConnectHow = { "kind": "lexe" } | { "kind": "nwc", wallet: NwcWallet
  * pasted string goes from `starting` to `connected` or `failed`.
  */
 export type ConnectState = { "kind": "starting" } | { "kind": "open", link: Secret, expires_at: number, } | { "kind": "completing" } | { "kind": "connected" } | { "kind": "rejected", why: string | null, } | { "kind": "expired" } | { "kind": "failed", error: ErrorView, };
+
+/**
+ * What a `connect_connector` connects, tagged by its `kind`.
+ */
+export type ConnectTarget = { "kind": "listed", key: string, } | { "kind": "address", url: string, name: string | null, } | { "kind": "again", connector: string, };
 
 /**
  * A flow that connects a wallet.
@@ -826,6 +887,67 @@ also_on: Array<string>,
  * provider this version doesn't know.
  */
 revoke_at: string | null, };
+
+/**
+ * Whether a connector works, tagged by its `kind`.
+ */
+export type ConnectorStateView = { "kind": "connected" } | { "kind": "sign_in", why: string, } | { "kind": "removed", revoked: boolean, } | { "kind": "unknown" };
+
+/**
+ * A tool of a connector's server.
+ */
+export type ConnectorToolView = { name: string, 
+/**
+ * One line, as the server gives it.
+ */
+title: string | null, 
+/**
+ * Whether a call of it asks the user first: unless the server says it
+ * changes nothing, of a listed service's tool, or the user allowed it
+ * as it is now.
+ */
+asks: boolean, 
+/**
+ * Whether the user allowed it always, as it is now, so that it asks
+ * no more until `ask_again`.
+ */
+always_allowed: boolean, };
+
+/**
+ * A home's connector: a service's own MCP server, whose tools its agent
+ * calls.
+ */
+export type ConnectorView = { 
+/**
+ * `remove_connector` names it, as does a `connect_connector` that
+ * signs in to it again.
+ */
+id: string, 
+/**
+ * What the user calls it, such as "HEY".
+ */
+name: string, 
+/**
+ * Its server's host, such as "mcp.hey.com".
+ */
+host: string, 
+/**
+ * The key of the listed service it connects; `None` for an address
+ * the user added, which takes a pasted token whatever it is.
+ */
+listed: string | null, 
+/**
+ * That service, as its home lists it, while its session says.
+ */
+service: ListedConnectorView | null, state: ConnectorStateView, 
+/**
+ * Its server's tools, as its home last listed them.
+ */
+tools: Array<ConnectorToolView>, 
+/**
+ * A `remove_connector` of it waits for its home's answer.
+ */
+removing: boolean, };
 
 /**
  * A folder or a file that shows as this device has it, while what its home
@@ -1302,7 +1424,7 @@ error: string, };
  * What a fake client starts as, by its name, such as `sync_offline`, so
  * that a UI can show screens that the fake's flows don't reach.
  */
-export type FakeScenario = "signed_out" | "signed_in" | "invite_required" | "sign_up_unfinished" | "code_sign_up" | "code_sign_in" | "code_wrong" | "code_spent" | "email_taken" | "sync_offline" | "sync_refused" | "cloud_start_failed" | "cloud_no_host" | "delete_fails" | "delete_payment_pending" | "deleted_elsewhere" | "reset_elsewhere" | "email_none" | "email_adding" | "email_changing" | "email_refused" | "email_undeliverable" | "no_credit" | "credits_fail" | "deposit_kept" | "deposit_earlier" | "deposit_failed" | "sandbox_in_force" | "sandbox_off" | "sandbox_off_waiting" | "update_ready" | "update_refused" | "plan_none" | "plan_used_up" | "plan_lapsed" | "plan_cancelled" | "plan_comped" | "resume_refused" | "checkout_paid" | "checkout_fails" | "checkout_expires" | "routine_waits" | "routine_missed" | "routine_replied" | "bots" | "computer_deleted" | "computer_deleted_active" | "computer_new" | "wallet_connected" | "wallet_retrying" | "wallet_revoked" | "wallet_expired" | "connect_rejected" | "connect_expires" | "wallet_waits" | "wallet_charge_slow" | "wallet_charge_fails" | "invoice_paid" | "invoice_expires" | "connections_none" | "mail_connected" | "send_auto" | "files_connected" | "connection_broken" | "connection_flow_open" | "connections_unavailable" | "offer_waiting" | "offer_adding" | "event_change_waiting" | "connection_fails" | "connection_expires" | "home_halted" | "home_unreachable" | "disk_third_used" | "disk_almost_full" | "files_asleep" | "files_change" | "model_quiet" | "secrets_kept" | "secrets_full" | "browser_hand_over" | "browser_elsewhere" | "desktop_shown" | "methods_no_plan" | "methods" | "plan_extra_in_use" | "plan_renewal_off" | "plan_due" | "plan_due_card" | "plan_paused" | "plan_retry_fails" | "plan_ended" | "plan_apple" | "plan_apple_ends" | "plan_apple_then_card" | "plan_apple_retrying";
+export type FakeScenario = "signed_out" | "signed_in" | "invite_required" | "sign_up_unfinished" | "code_sign_up" | "code_sign_in" | "code_wrong" | "code_spent" | "email_taken" | "sync_offline" | "sync_refused" | "cloud_start_failed" | "cloud_no_host" | "delete_fails" | "delete_payment_pending" | "deleted_elsewhere" | "reset_elsewhere" | "email_none" | "email_adding" | "email_changing" | "email_refused" | "email_undeliverable" | "no_credit" | "credits_fail" | "deposit_kept" | "deposit_earlier" | "deposit_failed" | "sandbox_in_force" | "sandbox_off" | "sandbox_off_waiting" | "update_ready" | "update_refused" | "plan_none" | "plan_used_up" | "plan_lapsed" | "plan_cancelled" | "plan_comped" | "resume_refused" | "checkout_paid" | "checkout_fails" | "checkout_expires" | "routine_waits" | "routine_missed" | "routine_replied" | "bots" | "computer_deleted" | "computer_deleted_active" | "computer_new" | "wallet_connected" | "wallet_retrying" | "wallet_revoked" | "wallet_expired" | "connect_rejected" | "connect_expires" | "wallet_waits" | "wallet_charge_slow" | "wallet_charge_fails" | "invoice_paid" | "invoice_expires" | "connections_none" | "mail_connected" | "send_auto" | "files_connected" | "connection_broken" | "connection_flow_open" | "connections_unavailable" | "offer_waiting" | "offer_adding" | "connectors_connected" | "connector_offer_waiting" | "connector_call_waiting" | "event_change_waiting" | "connection_fails" | "connection_expires" | "home_halted" | "home_unreachable" | "disk_third_used" | "disk_almost_full" | "files_asleep" | "files_change" | "model_quiet" | "secrets_kept" | "secrets_full" | "browser_hand_over" | "browser_elsewhere" | "desktop_shown" | "methods_no_plan" | "methods" | "plan_extra_in_use" | "plan_renewal_off" | "plan_due" | "plan_due_card" | "plan_paused" | "plan_retry_fails" | "plan_ended" | "plan_apple" | "plan_apple_ends" | "plan_apple_then_card" | "plan_apple_retrying";
 
 /**
  * How a wallet or its user ends what waits on it: a flow that connects it,
@@ -1491,6 +1613,12 @@ export type HomeConnectView = {
  */
 can: ConnectableView | null, 
 /**
+ * The services it offers connectors to, as its session last said;
+ * `None` before it said, as while it sleeps, and from a home that
+ * connects none.
+ */
+listed: Array<ListedConnectorView> | null, 
+/**
  * The flow this device runs on it, until `dismiss_connection`.
  */
 flow: ConnectFlowView | null, };
@@ -1611,6 +1739,11 @@ files_gone_before: number | null,
  */
 connections: Array<ConnectionView>, 
 /**
+ * Its connectors, as the log says, by name. Of the removed, only the
+ * last shows, while no other is at its server.
+ */
+connectors: Array<ConnectorView>, 
+/**
  * What it can connect, and the flow this device runs on it.
  */
 connect: HomeConnectView, 
@@ -1702,7 +1835,7 @@ attachments?: Array<AttachmentView>,
  * The bot a new chat becomes at once; none for a chat. An existing
  * chat ignores it: `set_bot` makes it a bot.
  */
-bot?: NewBotView | null, } | { "kind": "set_time_zone", tz: string | null, } | { "kind": "stop", chat: string, } | { "kind": "rewind", chat: string, node: string, } | { "kind": "edit", chat: string, node: string, text: string, } | { "kind": "regenerate", chat: string, node: string, } | { "kind": "show_branch", chat: string, node: string, } | { "kind": "fork", chat: string, node: string | null, } | { "kind": "rename", chat: string, title: string, } | { "kind": "set_model", chat: string, model: string, } | { "kind": "set_bot", chat: string, name: string | null, color: GhostColor | null, shape: GhostShape | null, pin: boolean | null, } | { "kind": "end_bot", chat: string, } | { "kind": "order_bots", bots: Array<string>, } | { "kind": "delete", chat: string, } | { "kind": "approve", chat: string, call: string, allow: boolean, } | { "kind": "search", query: string, } | { "kind": "focus", chat: string | null, } | { "kind": "typing", chat: string | null, } | { "kind": "tap", chat: string | null, } | { "kind": "select_home", home: string, } | { "kind": "wake", home: string, } | { "kind": "start_over", home: string, } | { "kind": "update_lexebot", home: string, } | { "kind": "pair", home: string, code: Secret, } | { "kind": "delete_home", home: string, name: string, } | { "kind": "open_attach", link: Secret, } | { "kind": "approve_attach" } | { "kind": "cancel_attach" } | { "kind": "open_credits" } | { "kind": "more_credits" } | { "kind": "refresh_credits" } | { "kind": "pay_plan", by: PayWith, } | { "kind": "buy_credits", cents: number, by: PayWith, } | { "kind": "set_plan_method", by: PayWith, } | { "kind": "retry_plan" } | { "kind": "add_card" } | { "kind": "open_portal" } | { "kind": "set_renewal", renews: boolean, } | { "kind": "check_payment" } | { "kind": "dismiss_payment" } | { "kind": "connect_wallet", how: ConnectHow, replaces: number | null, } | { "kind": "wallet_returned", query: string, } | { "kind": "dismiss_connect" } | { "kind": "remove_wallet", id: number, } | { "kind": "set_settings", model: string | null, model_fixed: boolean, mode: ApprovalMode, send: SendMode, memory: boolean, } | { "kind": "set_memory", home: string, text: string, } | { "kind": "set_about", field: AboutField, } | { "kind": "save_routine", id: string | null, home: string, schedule: ScheduleView, prompt: string, name: string | null, chat: string | null, enabled: boolean, auto: boolean, } | { "kind": "delete_routine", id: string, } | { "kind": "run_routine", id: string, } | { "kind": "connect", home: string, provider: ConnectionProvider, grants: Array<Grant>, } | { "kind": "dismiss_connection", home: string, } | { "kind": "disconnect", home: string, connection: string, } | { "kind": "list_files", home: string, path: string, } | { "kind": "read_file", home: string, path: string, } | { "kind": "close_file", home: string, } | { "kind": "list_trash", home: string, } | { "kind": "put_secret", home: string, name: string, value: Secret, uses: Array<SecretUseView>, sites: string, } | { "kind": "set_secret_uses", home: string, name: string, uses: Array<SecretUseView>, sites: string, } | { "kind": "delete_secret", home: string, name: string, } | { "kind": "dismiss_secret_change", home: string, };
+bot?: NewBotView | null, } | { "kind": "set_time_zone", tz: string | null, } | { "kind": "stop", chat: string, } | { "kind": "rewind", chat: string, node: string, } | { "kind": "edit", chat: string, node: string, text: string, } | { "kind": "regenerate", chat: string, node: string, } | { "kind": "show_branch", chat: string, node: string, } | { "kind": "fork", chat: string, node: string | null, } | { "kind": "rename", chat: string, title: string, } | { "kind": "set_model", chat: string, model: string, } | { "kind": "set_bot", chat: string, name: string | null, color: GhostColor | null, shape: GhostShape | null, pin: boolean | null, } | { "kind": "end_bot", chat: string, } | { "kind": "order_bots", bots: Array<string>, } | { "kind": "delete", chat: string, } | { "kind": "approve", chat: string, call: string, allow: boolean, } | { "kind": "always_allow", chat: string, call: string, } | { "kind": "search", query: string, } | { "kind": "focus", chat: string | null, } | { "kind": "typing", chat: string | null, } | { "kind": "tap", chat: string | null, } | { "kind": "select_home", home: string, } | { "kind": "wake", home: string, } | { "kind": "start_over", home: string, } | { "kind": "update_lexebot", home: string, } | { "kind": "pair", home: string, code: Secret, } | { "kind": "delete_home", home: string, name: string, } | { "kind": "open_attach", link: Secret, } | { "kind": "approve_attach" } | { "kind": "cancel_attach" } | { "kind": "open_credits" } | { "kind": "more_credits" } | { "kind": "refresh_credits" } | { "kind": "pay_plan", by: PayWith, } | { "kind": "buy_credits", cents: number, by: PayWith, } | { "kind": "set_plan_method", by: PayWith, } | { "kind": "retry_plan" } | { "kind": "add_card" } | { "kind": "open_portal" } | { "kind": "set_renewal", renews: boolean, } | { "kind": "check_payment" } | { "kind": "dismiss_payment" } | { "kind": "connect_wallet", how: ConnectHow, replaces: number | null, } | { "kind": "wallet_returned", query: string, } | { "kind": "dismiss_connect" } | { "kind": "remove_wallet", id: number, } | { "kind": "set_settings", model: string | null, model_fixed: boolean, mode: ApprovalMode, send: SendMode, memory: boolean, } | { "kind": "set_memory", home: string, text: string, } | { "kind": "set_about", field: AboutField, } | { "kind": "save_routine", id: string | null, home: string, schedule: ScheduleView, prompt: string, name: string | null, chat: string | null, enabled: boolean, auto: boolean, } | { "kind": "delete_routine", id: string, } | { "kind": "run_routine", id: string, } | { "kind": "connect", home: string, provider: ConnectionProvider, grants: Array<Grant>, } | { "kind": "dismiss_connection", home: string, } | { "kind": "disconnect", home: string, connection: string, } | { "kind": "connect_connector", home: string, target: ConnectTarget, token: Secret | null, } | { "kind": "remove_connector", home: string, connector: string, } | { "kind": "ask_again", home: string, connector: string, tool: string, } | { "kind": "list_files", home: string, path: string, } | { "kind": "read_file", home: string, path: string, } | { "kind": "close_file", home: string, } | { "kind": "list_trash", home: string, } | { "kind": "put_secret", home: string, name: string, value: Secret, uses: Array<SecretUseView>, sites: string, } | { "kind": "set_secret_uses", home: string, name: string, uses: Array<SecretUseView>, sites: string, } | { "kind": "delete_secret", home: string, name: string, } | { "kind": "dismiss_secret_change", home: string, };
 
 /**
  * What a mailed link does.
@@ -1735,6 +1868,34 @@ export type ListItem = {
  * For a task list's item: whether it is ticked.
  */
 checked: boolean | null, blocks: Array<MdBlock>, };
+
+/**
+ * A service a home offers a connector to.
+ */
+export type ListedConnectorView = { 
+/**
+ * A `listed` target names it.
+ */
+key: string, name: string, 
+/**
+ * Its server's host.
+ */
+host: string, 
+/**
+ * Who runs its server.
+ */
+run_by: string, 
+/**
+ * What the agent reaches through it, such as "mail, calendar and
+ * to-dos".
+ */
+what: string, 
+/**
+ * Where the user makes an API token that its server takes in place of
+ * a sign-in, if it takes one: "In the web app: Settings > Account &
+ * Security > API Token". An address takes one whatever it is.
+ */
+token_at: string | null, };
 
 export type LiveButton = "left" | "middle" | "right";
 

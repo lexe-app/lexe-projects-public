@@ -1,8 +1,13 @@
 //! A home that halted: how it and what waits for it show, starting it over,
 //! and what the client refuses it.
 
+use lexe_bot_core::{
+    ids::ConnectorId,
+    log::{Connector, ConnectorState},
+};
+
 use super::*;
-use crate::view::HaltView;
+use crate::view::{ConnectTarget, HaltView};
 
 /// Why the fake home halts, in `lexebot`'s words.
 const CHANGED_LOG: &str = "lexe.bot's server sent a copy of your chats that \
@@ -283,8 +288,8 @@ async fn ends_a_start_over_its_home_ignores() {
 }
 
 /// Each act that would ask something new of a halted home is refused in the
-/// halt's words, and writes nothing; a watch, a stop, a listing of its files
-/// and a disconnect still go.
+/// halt's words, and writes nothing; a watch, a stop, a listing of its
+/// files, a disconnect and a connector's removal still go.
 #[tokio::test]
 async fn refuses_new_acts_on_a_halted_home() {
     let (client, platform, mut watch) = signed_up_with_credit().await;
@@ -302,6 +307,22 @@ async fn refuses_new_acts_on_a_halted_home() {
         grants: vec![WireGrant::Mail],
         state: WireConnectionState::Connected,
     };
+    let connector = Connector {
+        id: ConnectorId::from_array([2; 16]),
+        home: cloud,
+        server: "https://mcp.hey.com/mcp".to_owned(),
+        name: "HEY".to_owned(),
+        listed: Some("hey".to_owned()),
+        tools: Vec::new(),
+        state: ConnectorState::Connected,
+        rest: serde_json::Map::new(),
+    };
+    // Written before the connection, so it shows by the time that does.
+    let body = Body::Connector {
+        connector: connector.clone(),
+        re: None,
+    };
+    writer.write(&mut platform.servers(), cloud.into(), body);
     let body = Body::Connection {
         connection: connection.clone(),
         re: None,
@@ -377,6 +398,13 @@ async fn refuses_new_acts_on_a_halted_home() {
             provider: ConnectionProvider::Google,
             grants: vec![Grant::Mail],
         },
+        Intent::ConnectConnector {
+            home: home.clone(),
+            target: ConnectTarget::Listed {
+                key: "hey".to_owned(),
+            },
+            token: None,
+        },
     ];
     let n = refused.len();
     for intent in refused {
@@ -398,8 +426,12 @@ async fn refuses_new_acts_on_a_halted_home() {
         path: String::new(),
     });
     client.dispatch(Intent::Disconnect {
-        home,
+        home: home.clone(),
         connection: connection.id.to_string(),
+    });
+    client.dispatch(Intent::RemoveConnector {
+        home,
+        connector: connector.id.to_string(),
     });
     let went = || {
         let received = received.lock().unwrap();
@@ -410,12 +442,16 @@ async fn refuses_new_acts_on_a_halted_home() {
                 .any(|message| matches!(message, ToHome::ListFiles { .. }))
     };
     poll_until("sent", async || went()).await;
-    poll_until("the disconnect", async || logged() > before).await;
+    poll_until("the requests", async || logged() > before + 1).await;
     tokio::time::sleep(Duration::from_millis(200)).await;
-    assert_eq!(logged(), before + 1);
+    assert_eq!(logged(), before + 2);
     let model = writer.read(&platform.servers());
-    let disconnect = model
-        .pending(&cloud)
-        .any(|pending| matches!(pending.request, Request::Disconnect { .. }));
-    assert!(disconnect);
+    let pending = model.pending(&cloud).map(|pending| &pending.request);
+    let pending = pending.collect::<Vec<_>>();
+    let removal = Request::RemoveConnector {
+        connector: connector.id,
+    };
+    assert!(pending.contains(&&removal), "{pending:?}");
+    let disconnect = |r: &&Request| matches!(r, Request::Disconnect { .. });
+    assert!(pending.iter().any(disconnect), "{pending:?}");
 }

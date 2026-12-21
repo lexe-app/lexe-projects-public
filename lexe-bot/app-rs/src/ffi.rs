@@ -234,7 +234,7 @@ impl AppClient {
     pub fn fake(scenario: String, pays: Pays) -> Result<Arc<Self>, OpenError> {
         let scenario = scenario.parse::<Scenario>().map_err(failed)?;
         let platform = NativePlatform::new(RUNTIME.handle().clone());
-        let client = Client::fake(Arc::new(platform), scenario, pays);
+        let client = Client::fake(Arc::new(platform), scenario, pays, false);
         info!(?scenario, "Started the fake");
         Ok(Self::with_client(client, None))
     }
@@ -812,8 +812,12 @@ mod test {
     #[tokio::test]
     async fn close_ends_updates_and_frees_the_client() {
         let platform = NativePlatform::new(RUNTIME.handle().clone());
-        let client =
-            Client::fake(Arc::new(platform), Scenario::SignedIn, Pays::Here);
+        let client = Client::fake(
+            Arc::new(platform),
+            Scenario::SignedIn,
+            Pays::Here,
+            false,
+        );
         let mut watcher = client.subscribe();
         let app = AppClient::with_client(client, None);
 

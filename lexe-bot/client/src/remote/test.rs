@@ -155,6 +155,7 @@ mod apple;
 mod attach;
 mod blobs;
 mod browser;
+mod connectors;
 mod consent;
 mod copies;
 mod desktop_screen;

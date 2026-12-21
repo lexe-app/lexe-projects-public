@@ -136,6 +136,8 @@ void main() {
             title: ToolTitle(action: "Send an email"),
             input: "{}",
             state: AskedApprovalState(signed: false),
+            always: false,
+            alwaysAsks: false,
           ),
         ),
         read("b", "b"),

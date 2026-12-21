@@ -1696,6 +1696,8 @@ impl Account {
         let mut composer = None;
         // A new bot's `set_bot`, which follows the `new_chat` of its chat.
         let mut set_bot = None;
+        // An `always_allow`'s `tool_allow`, which comes before its `approve`.
+        let mut tool_allow = None;
         let (home, chat, request) = match intent {
             Intent::OpenChat { chat } => {
                 let chat = chat.as_deref().map(|chat| state.listed_chat(chat));
@@ -1900,6 +1902,17 @@ impl Account {
                     call: node.id,
                     allow,
                     sig,
+                };
+                (home, Some(chat), request)
+            }
+            Intent::AlwaysAllow { chat, call } => {
+                let (chat, home) = state.known_chat_home(&chat)?;
+                let node = state.node(&call)?;
+                tool_allow = Some(state.always_allowing(home, chat, node)?);
+                let request = Request::Approve {
+                    call: node.id,
+                    allow: true,
+                    sig: None,
                 };
                 (home, Some(chat), request)
             }
@@ -2278,6 +2291,32 @@ impl Account {
                     state.known_connection(&home, &connection)?;
                 (home, None, Request::Disconnect { connection })
             }
+            Intent::ConnectConnector {
+                home,
+                target,
+                token,
+            } => {
+                let home = state.known_home(&home)?;
+                state.refuse_halted(&home)?;
+                return state.connect_connector(home, target, token);
+            }
+            Intent::RemoveConnector { home, connector } => {
+                let home = state.known_home(&home)?;
+                let connector = state.known_connector(home, &connector)?.id;
+                (home, None, Request::RemoveConnector { connector })
+            }
+            // As a memory, written here, so that it holds at once.
+            Intent::AskAgain {
+                home,
+                connector,
+                tool,
+            } => {
+                let home = state.known_home(&home)?;
+                let allow = state.asking_again(home, &connector, &tool)?;
+                let record =
+                    state.write(now, Body::ToolAllow(allow), &self.keys)?;
+                return Ok(vec![Effect::Append(vec![record])]);
+            }
             Intent::SignUp { .. }
             | Intent::DiscardSignUp
             | Intent::UseHere
@@ -2309,8 +2348,12 @@ impl Account {
             | Intent::Viewing { .. } => unreachable!("The session's intents"),
         };
         // A halted home runs nothing until it starts over, so it is asked
-        // nothing but to disconnect.
-        if !matches!(request, Request::Disconnect { .. }) {
+        // nothing but to disconnect and to remove a connector, which keep
+        // the user's say over what it reaches.
+        if !matches!(
+            request,
+            Request::Disconnect { .. } | Request::RemoveConnector { .. }
+        ) {
             state.refuse_halted(&home)?;
         }
         once.extend(composer);
@@ -2349,7 +2392,12 @@ impl Account {
             run: None,
             trial: None,
         };
-        let mut records = vec![state.write(now, body, &self.keys)?];
+        let mut records = Vec::new();
+        if let Some(allow) = tool_allow {
+            let allow = Body::ToolAllow(allow);
+            records.push(state.write(now, allow, &self.keys)?);
+        }
+        records.push(state.write(now, body, &self.keys)?);
         if let Some(request) = set_bot {
             let body = Body::Request {
                 home,
@@ -2788,6 +2836,7 @@ mod test {
         blocks::test::{
             Log, asks, chat, device, home, id, keys, other_device, started,
         },
+        connectors,
         markdown::{self, MarkdownStream, MdBlock},
         view::{
             BlockContent, GhostColor, GhostShape, GhostView, NewBotView,
@@ -4039,6 +4088,113 @@ mod test {
             [berlin.clone(), berlin.clone(), berlin]
         );
         assert_eq!(zones(None), [None, None, None]);
+    }
+
+    /// `always_allow` writes the `tool_allow` that allows the call's tool,
+    /// then the `approve` that allows the call, in one append, and is then
+    /// refused, since the call no longer waits.
+    #[test]
+    fn always_allow_allows_the_tool_then_the_call() {
+        let mut harness = Harness::new();
+        let hey = connectors::test::hey_connector();
+        let send = &hey.tools[1];
+        let tool = lexe_bot_core::log::AllowedTool {
+            name: send.name.clone(),
+            hash: send.hash,
+        };
+        let bound = serde_json::json!({
+            "connector": hey.id,
+            "tool": tool,
+            "always_asks": false,
+        });
+        let input = serde_json::json!({ "connector": "HEY", "tool": "send" });
+        let call = id(0x40);
+        harness.update(|log, _| {
+            log.keep_connector(hey.clone());
+            let gate = Some(Gate::Approval);
+            let name = "call_connector_tool";
+            log.connector_call(call, name, input, gate, Some(bound));
+        });
+
+        let intent = || Intent::AlwaysAllow {
+            chat: chat().to_string(),
+            call: call.to_string(),
+        };
+        let effects = harness.state.dispatch(intent(), harness.now);
+        let appends = effects.into_iter().filter_map(|effect| match effect {
+            Effect::Append(records) => Some(records),
+            _ => None,
+        });
+        let appends = appends.collect::<Vec<_>>();
+        let [records] = &appends[..] else {
+            panic!("One append");
+        };
+        let bodies = records.iter().map(|record| &record.body);
+        let [Body::ToolAllow(allow), Body::Request { request, .. }] =
+            bodies.collect::<Vec<_>>()[..]
+        else {
+            panic!("The allow, then the approve");
+        };
+        assert_eq!((allow.connector, &allow.tools[..]), (hey.id, &[tool][..]));
+        let approve = Request::Approve {
+            call,
+            allow: true,
+            sig: None,
+        };
+        assert_eq!(*request, approve);
+
+        harness.state.once.clear();
+        let effects = harness.state.dispatch(intent(), harness.now);
+        assert!(!effects.iter().any(|e| matches!(e, Effect::Append(_))));
+        let once = &harness.state.once;
+        assert!(once.iter().any(|u| matches!(u, Update::Error { .. })));
+    }
+
+    /// `ask_again` writes the connector's `tool_allow` without the tool.
+    #[test]
+    fn ask_again_writes_the_allow_without_the_tool() {
+        let mut harness = Harness::new();
+        let hey = connectors::test::hey_connector();
+        let allowed = |tool: &lexe_bot_core::log::ConnectorTool| {
+            lexe_bot_core::log::AllowedTool {
+                name: tool.name.clone(),
+                hash: tool.hash,
+            }
+        };
+        let allow = lexe_bot_core::log::ToolAllow {
+            home: home(),
+            connector: hey.id,
+            tools: hey.tools.iter().map(allowed).collect(),
+            rest: serde_json::Map::new(),
+        };
+        harness.update(|log, _| {
+            log.keep_connector(hey.clone());
+            log.write(device(), Body::ToolAllow(allow));
+        });
+
+        let intent = Intent::AskAgain {
+            home: home().to_string(),
+            connector: hey.id.to_string(),
+            tool: "send".to_owned(),
+        };
+        let effects = harness.state.dispatch(intent, harness.now);
+        let appends = effects.into_iter().filter_map(|effect| match effect {
+            Effect::Append(records) => Some(records),
+            _ => None,
+        });
+        let appends = appends.collect::<Vec<_>>();
+        let [records] = &appends[..] else {
+            panic!("One append");
+        };
+        let [Body::ToolAllow(allow)] = &records
+            .iter()
+            .map(|record| record.body.clone())
+            .collect::<Vec<_>>()[..]
+        else {
+            panic!("A tool_allow");
+        };
+        let kept = [allowed(&hey.tools[0])];
+        assert_eq!((allow.connector, &allow.tools[..]), (hey.id, &kept[..]));
     }
 
     /// A message to a new chat as a bot writes the `new_chat`, then a

@@ -27,7 +27,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     account::AccountState,
-    files,
+    connections, files,
     intent::Secret,
     platform::{Socket, SocketMessage},
     remote::{Ctx, TaskError},
@@ -836,7 +836,7 @@ impl Ctx {
         let device = device.ok_or(TaskError::Stopped)?;
         let abilities = Abilities {
             sends_seen: self.sends_seen(home),
-            ..Abilities::default()
+            shows_connectors: self.config.shows_connectors,
         };
         let mut session = self.with_keys(|keys| {
             let psk = keys.agent.derive_session_psk(&home);
@@ -916,7 +916,9 @@ impl Ctx {
                             && let Ok(Some(start)) = self
                                 .read_account(|a| a.state.home_flow_start(home))
                         {
-                            let _ = session.send(&start);
+                            if session.send(&start).is_ok() {
+                                self.flow_deadline(home, &start);
+                            }
                             flow_sent = Some(start);
                         }
                         // A change of the home's secrets asked while it was
@@ -989,9 +991,9 @@ impl Ctx {
                 // start that went as the session opened goes once.
                 Input::Command(Command::Send(message))
                     if flow_sent.as_ref() != Some(&message) =>
-                {
-                    let _ = session.send(&message);
-                }
+                    if session.send(&message).is_ok() {
+                        self.flow_deadline(home, &message);
+                    },
                 Input::Command(Command::Send(_)) => (),
                 Input::Command(Command::Pair(code)) => {
                     let paired =
@@ -1073,6 +1075,23 @@ impl Ctx {
         self.update_account(|account| {
             account.state.files_unanswered(home, request, now);
         });
+    }
+
+    /// Fails the flow that `message` starts, if it starts one, once
+    /// [`connections::START_WAIT`] passes with no word of it from `home`.
+    fn flow_deadline(&self, home: HomeId, message: &ToHome) {
+        let flow = match message {
+            ToHome::Connect { flow, .. }
+            | ToHome::ConnectConnector { flow, .. } => *flow,
+            _ => return,
+        };
+        let ctx = self.clone();
+        self.spawn_task(Box::pin(async move {
+            ctx.platform.sleep(connections::START_WAIT).await;
+            ctx.update_account(|account| {
+                account.state.home_flow_unheard(home, flow);
+            });
+        }));
     }
 
     /// Fails `home`'s change of its secrets `request` if it is still

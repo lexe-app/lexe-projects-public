@@ -60,6 +60,7 @@ pub mod zones;
 mod account;
 mod blocks;
 mod connections;
+mod connectors;
 mod cost;
 mod email;
 mod export;

@@ -1,0 +1,1313 @@
+//! The connectors of the user's homes, to services' own MCP servers, whose
+//! tools a home's agent calls: each home's, as the log says; the services
+//! it offers, as its session says; and the flows that connect them, which
+//! run as a connection's do.
+
+use std::collections::BTreeSet;
+
+use lexe_bot_core::{
+    ids::{ChatId, ConnectorId, HomeId},
+    log::{
+        AllowedTool, Connector, ConnectorState, ConnectorTool, Gate, Node,
+        Payload, Request, ToolAllow,
+    },
+    session::{
+        ConnectionsState, ConnectorTarget, ListedConnector, SecretValue,
+    },
+};
+use serde::Deserialize;
+
+use crate::{
+    account::AccountState,
+    client::Effect,
+    connections::FlowTo,
+    intent::Secret,
+    view::{
+        ConnectState, ConnectTarget, ConnectorStateView, ConnectorToolView,
+        ConnectorView, ErrorKind, ErrorView, ListedConnectorView,
+    },
+};
+
+/// What an `offer_connector` call's card shows, and what its button
+/// connects.
+pub(crate) struct Offered {
+    pub target: ConnectTarget,
+    pub name: String,
+    pub host: Option<String>,
+    pub service: Option<ListedConnectorView>,
+}
+
+impl AccountState {
+    // --- Intents --- //
+
+    /// Starts connecting `target` on `home`, by `token` if the user pasted
+    /// one, in the place of the flow there, which it stops. A cloud home
+    /// asleep wakes for it, and is sent the flow once its session opens;
+    /// one that then says it connects none ends it.
+    pub fn connect_connector(
+        &mut self,
+        home: HomeId,
+        target: ConnectTarget,
+        token: Option<Secret>,
+    ) -> Result<Vec<Effect>, ErrorView> {
+        let other = |message: &str| ErrorView::new(ErrorKind::Other, message);
+        match self.connectable.get(&home) {
+            Some(ConnectionsState::Unavailable { why }) =>
+                return Err(other(why)),
+            Some(ConnectionsState::Ready { listed: None, .. }) =>
+                return Err(other(helpers::NO_CONNECTORS)),
+            _ => (),
+        }
+
+        let listed = self.listed_services(home);
+        let find = |key: &str| listed?.iter().find(|s| s.key == key).cloned();
+        let (target, name, service) = match target {
+            ConnectTarget::Listed { key } => {
+                let service = find(&key);
+                if listed.is_some() && service.is_none() {
+                    return Err(other("This home doesn't offer that service"));
+                }
+                let name = service.as_ref().map_or(&key, |s| &s.name).clone();
+                (ConnectorTarget::Listed { key }, name, service)
+            }
+            ConnectTarget::Address { url, name } => {
+                let url = url.trim().to_owned();
+                if let Some(why) = helpers::refused_address(&url) {
+                    return Err(other(why));
+                }
+                let name = name.filter(|name| !name.trim().is_empty());
+                let shown = name.clone().unwrap_or_else(|| helpers::host(&url));
+                (ConnectorTarget::Address { url, name }, shown, None)
+            }
+            ConnectTarget::Again { connector } => {
+                let connector = self.known_connector(home, &connector)?;
+                let service = connector.listed.as_deref().and_then(find);
+                let target = ConnectorTarget::Again {
+                    connector: connector.id,
+                };
+                (target, connector.name.clone(), service)
+            }
+        };
+
+        // A listed service takes a pasted token only where it says it does;
+        // an address may take one whatever it is.
+        let token = token
+            .map(|token| SecretValue::new(token.expose().trim().to_owned()));
+        if token
+            .as_ref()
+            .is_some_and(|token| token.expose().is_empty())
+        {
+            return Err(other("Paste the token"));
+        }
+        if token.is_some() && service.is_some_and(|s| s.token_at.is_none()) {
+            let why = format!("{name} takes no pasted token, so sign in");
+            return Err(other(&why));
+        }
+
+        let to = FlowTo::Connector {
+            target,
+            name,
+            token,
+        };
+        Ok(self.start_flow(home, to))
+    }
+
+    /// The `tool_allow` that allows the tool of `node`, a call of `home`'s
+    /// connector's tool that `chat` waits at, as the call bound it, and
+    /// keeps those of the latest that the connector still lists as they
+    /// were allowed.
+    pub(crate) fn always_allowing(
+        &self,
+        home: HomeId,
+        chat: ChatId,
+        node: &Node,
+    ) -> Result<ToolAllow, ErrorView> {
+        let other = |message: &str| ErrorView::new(ErrorKind::Other, message);
+        let (id, tool) = helpers::bound_tool(node).ok_or_else(|| {
+            other("Only a connector's tool can be allowed so")
+        })?;
+        if helpers::always_asks(node) {
+            return Err(other("Its service has this tool ask every time"));
+        }
+        if self
+            .waiting_call(&chat)
+            .is_none_or(|call| call.id != node.id)
+        {
+            return Err(other("This call doesn't wait for an answer"));
+        }
+        let connector = self
+            .live_connector(home, &id)
+            .ok_or_else(|| other("That connector doesn't exist"))?;
+
+        let latest = self.model.tool_allow(home, id);
+        let kept = latest.into_iter().flat_map(|allow| &allow.tools);
+        let kept = kept.filter(|allowed| {
+            allowed.name != tool.name
+                && connector.tools.iter().any(|t| helpers::allows(allowed, t))
+        });
+        let mut tools = kept.cloned().collect::<Vec<_>>();
+        tools.push(tool);
+        Ok(ToolAllow {
+            home,
+            connector: id,
+            tools,
+            rest: latest.map(|allow| allow.rest.clone()).unwrap_or_default(),
+        })
+    }
+
+    /// The `tool_allow` that has `home`'s connector `connector` ask again
+    /// before its tool `tool`, which the latest allows, and keeps the rest.
+    pub(crate) fn asking_again(
+        &self,
+        home: HomeId,
+        connector: &str,
+        tool: &str,
+    ) -> Result<ToolAllow, ErrorView> {
+        let id = self.known_connector(home, connector)?.id;
+        let latest = self.model.tool_allow(home, id);
+        let allowed = latest.map_or(&[][..], |allow| &allow.tools);
+        if !allowed.iter().any(|allowed| allowed.name == tool) {
+            let why = "That tool asks already";
+            return Err(ErrorView::new(ErrorKind::Other, why));
+        }
+        let tools = allowed.iter().filter(|allowed| allowed.name != tool);
+        Ok(ToolAllow {
+            home,
+            connector: id,
+            tools: tools.cloned().collect(),
+            rest: latest.map(|allow| allow.rest.clone()).unwrap_or_default(),
+        })
+    }
+
+    /// `home`'s connector `connector`, unless removed.
+    pub fn known_connector(
+        &self,
+        home: HomeId,
+        connector: &str,
+    ) -> Result<&Connector, ErrorView> {
+        let id = connector.parse::<ConnectorId>().ok();
+        id.and_then(|id| self.live_connector(home, &id))
+            .ok_or_else(|| {
+                ErrorView::new(ErrorKind::Other, "That connector doesn't exist")
+            })
+    }
+
+    fn live_connector(
+        &self,
+        home: HomeId,
+        id: &ConnectorId,
+    ) -> Option<&Connector> {
+        let connector = self.model.connector(id)?;
+        let live = connector.home == home && !connector.state.is_removed();
+        live.then_some(connector)
+    }
+
+    // --- Session messages --- //
+
+    /// Ends the connector's flow this device runs on `home`, while it
+    /// starts, once its session says `state`, which connects none.
+    pub(crate) fn connectors_said(
+        &mut self,
+        home: HomeId,
+        state: &ConnectionsState,
+    ) {
+        let why = match state {
+            ConnectionsState::Ready { listed: None, .. } =>
+                helpers::NO_CONNECTORS,
+            ConnectionsState::Unavailable { why } => why.as_str(),
+            _ => return,
+        };
+        if let Some(flow) = self.connect_flows.get_mut(&home)
+            && matches!(flow.to, FlowTo::Connector { .. })
+            && flow.state == ConnectState::Starting
+        {
+            flow.set_state(ConnectState::Failed {
+                error: ErrorView::new(ErrorKind::Other, why),
+            });
+        }
+    }
+
+    // --- Views --- //
+
+    /// `home`'s connectors, by name: each not removed, and the one it
+    /// removed last, while no other is at its server.
+    pub fn connector_views(&self, home: HomeId) -> Vec<ConnectorView> {
+        let live = self
+            .model
+            .connectors()
+            .filter(|c| c.home == home && !c.state.is_removed())
+            .collect::<Vec<_>>();
+        let gone = self
+            .last_removed
+            .get(&home)
+            .and_then(|id| self.model.connector(id))
+            .filter(|gone| !live.iter().any(|c| c.server == gone.server));
+        let mut views = live
+            .iter()
+            .copied()
+            .chain(gone)
+            .map(|connector| self.connector_view(connector))
+            .collect::<Vec<_>>();
+        views.sort_by(|a, b| a.name.cmp(&b.name));
+        views
+    }
+
+    fn connector_view(&self, connector: &Connector) -> ConnectorView {
+        let allow = self.model.tool_allow(connector.home, connector.id);
+        let allowed = |tool: &ConnectorTool| {
+            let mut tools = allow.into_iter().flat_map(|allow| &allow.tools);
+            tools.any(|allowed| helpers::allows(allowed, tool))
+        };
+        // A server may list a name twice, whose first the home calls.
+        let mut named = BTreeSet::new();
+        let tools = connector.tools.iter();
+        let tools = tools.filter(|tool| named.insert(&tool.name));
+        let tools = tools.map(|tool| {
+            let always_allowed = !tool.read_only && allowed(tool);
+            ConnectorToolView {
+                name: tool.name.clone(),
+                title: tool.title.clone(),
+                asks: !tool.read_only && !always_allowed,
+                always_allowed,
+            }
+        });
+        let service = connector.listed.as_deref();
+        let service = service.and_then(|key| self.service(connector.home, key));
+        let removing = self.unanswered().any(|asked| {
+            matches!(
+                asked.request,
+                Request::RemoveConnector { connector: c } if *c == connector.id
+            )
+        });
+        ConnectorView {
+            id: connector.id.to_string(),
+            name: connector.name.clone(),
+            host: helpers::host(&connector.server),
+            listed: connector.listed.clone(),
+            service,
+            state: helpers::state_view(&connector.state),
+            tools: tools.collect(),
+            removing,
+        }
+    }
+
+    /// What the card of `node`, `home`'s `offer_connector` call, offers: the
+    /// listed service it names, or the connector it signs in to `again`,
+    /// as its approval bound it.
+    pub(crate) fn connector_offered(
+        &self,
+        home: HomeId,
+        node: &Node,
+        offer: &helpers::Offer,
+    ) -> Option<Offered> {
+        if offer.again.is_none() {
+            let key = offer.service.clone()?;
+            let service = self.service(home, &key);
+            return Some(Offered {
+                name: service.as_ref().map_or(&key, |s| &s.name).clone(),
+                host: service.as_ref().map(|s| s.host.clone()),
+                target: ConnectTarget::Listed { key },
+                service,
+            });
+        }
+
+        // A removed connector has nothing to sign in to again.
+        let bound = helpers::bound(node)?;
+        let id = ConnectorId::deserialize(bound.get("connector")?).ok()?;
+        let connector = self.live_connector(home, &id)?;
+        let service = connector.listed.as_deref();
+        Some(Offered {
+            target: ConnectTarget::Again {
+                connector: id.to_string(),
+            },
+            name: connector.name.clone(),
+            host: Some(helpers::host(&connector.server)),
+            service: service.and_then(|key| self.service(home, key)),
+        })
+    }
+
+    /// The services `home` offers connectors to, as its session last said,
+    /// if it said it offers any.
+    pub(crate) fn listed_services(
+        &self,
+        home: HomeId,
+    ) -> Option<&[ListedConnector]> {
+        match self.connectable.get(&home)? {
+            ConnectionsState::Ready { listed, .. } => listed.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// `home`'s listed service `key`, as its session last said.
+    fn service(&self, home: HomeId, key: &str) -> Option<ListedConnectorView> {
+        let listed =
+            self.listed_services(home)?.iter().find(|s| s.key == key)?;
+        Some(helpers::listed_view(listed))
+    }
+}
+
+pub(crate) mod helpers {
+    use serde_json::Value;
+
+    use super::*;
+
+    /// The tool by which the agent offers to connect a service, or to sign
+    /// in to a connector again, which shows as a card.
+    pub(crate) const OFFER_CONNECTOR: &str = "offer_connector";
+    /// The tool by which the agent calls a connector's tool.
+    const CALL_CONNECTOR_TOOL: &str = "call_connector_tool";
+
+    /// Why a home that connects no connectors refuses one.
+    pub(super) const NO_CONNECTORS: &str =
+        "This home doesn't connect services yet, so update its lexebot";
+    /// Why a home refuses an address with a user name or password in it.
+    pub(super) const SIGNED_ADDRESS: &str =
+        "Take the sign-in out of the address and use an API token";
+    /// Why a home refuses an address that isn't a server's.
+    pub(super) const NOT_ADDRESS: &str =
+        "A server's address is an https URL with a domain name";
+
+    /// What an `offer_connector` call offers: a listed service, or a
+    /// connector to sign in to `again`.
+    #[derive(Deserialize)]
+    pub(crate) struct Offer {
+        pub service: Option<String>,
+        pub again: Option<String>,
+        pub why: Option<String>,
+    }
+
+    /// What an `offer_connector` call's `input` offers.
+    pub(crate) fn offered(input: &str) -> Option<Offer> {
+        serde_json::from_str(input).ok()
+    }
+
+    /// The connector and the tool that `node`, a call of a connector's tool
+    /// that asks an unsigned approval, bound.
+    pub(crate) fn bound_tool(
+        node: &Node,
+    ) -> Option<(ConnectorId, AllowedTool)> {
+        let Payload::ToolCall { name, gate, .. } = &node.payload else {
+            return None;
+        };
+        if name != CALL_CONNECTOR_TOOL || *gate != Some(Gate::Approval) {
+            return None;
+        }
+        let bound = bound(node)?;
+        let connector = ConnectorId::deserialize(bound.get("connector")?);
+        let tool = AllowedTool::deserialize(bound.get("tool")?);
+        Some((connector.ok()?, tool.ok()?))
+    }
+
+    /// Whether `node`, a call of a connector's tool, bound one that asks
+    /// whatever the user allows, as its service says, or bound no word of
+    /// it, as a lexebot from before the word does.
+    pub(crate) fn always_asks(node: &Node) -> bool {
+        let Payload::ToolCall { name, .. } = &node.payload else {
+            return false;
+        };
+        if name != CALL_CONNECTOR_TOOL {
+            return false;
+        }
+        let asks =
+            bound(node).and_then(|bound| bound.get("always_asks")?.as_bool());
+        asks != Some(false)
+    }
+
+    /// What `node`'s call bound, as its harness entry keeps it.
+    pub(super) fn bound(node: &Node) -> Option<Value> {
+        let mut entry = serde_json::from_str::<Value>(node.harness.as_ref()?);
+        entry.as_mut().ok()?.get_mut("bound").map(Value::take)
+    }
+
+    /// Whether `allowed` allows `tool` as it is.
+    pub(super) fn allows(allowed: &AllowedTool, tool: &ConnectorTool) -> bool {
+        allowed.name == tool.name && allowed.hash == tool.hash
+    }
+
+    /// The host of `url`, a server's address; the address if it has none.
+    pub(super) fn host(url: &str) -> String {
+        let host = split_address(url).map(|(_, host)| host);
+        host.filter(|host| !host.is_empty())
+            .unwrap_or(url)
+            .to_owned()
+    }
+
+    /// Why the home would refuse `url` as a server's address, where this
+    /// device can tell for sure: it is empty, has no host, or has a user
+    /// name or password in it. The home reads any other for itself.
+    pub(super) fn refused_address(url: &str) -> Option<&'static str> {
+        if url.is_empty() {
+            return Some("Give the server's address");
+        }
+        let (user, host) = split_address(url)?;
+        if host.is_empty() {
+            return Some(NOT_ADDRESS);
+        }
+        let signed = user.split(':').any(|part| !part.is_empty());
+        signed.then_some(SIGNED_ADDRESS)
+    }
+
+    /// The user name and password, joined by a colon, and the host of
+    /// `url`, as a URL parser reads an http or https address, either of
+    /// them empty if it has none: `None` for any other, and for one with
+    /// a tab or a line break inside, which a parser drops.
+    fn split_address(url: &str) -> Option<(&str, &str)> {
+        let (scheme, rest) = url.split_once(':')?;
+        let web = ["http", "https"];
+        if !web.iter().any(|web| scheme.eq_ignore_ascii_case(web))
+            || rest.contains(['\t', '\n', '\r'])
+        {
+            return None;
+        }
+        // A parser skips any slashes after the scheme, and ends the
+        // authority at the first of these.
+        let rest = rest.trim_start_matches(['/', '\\']);
+        let authority = rest.split(['/', '\\', '?', '#']).next()?;
+        let (user, host) =
+            authority.rsplit_once('@').unwrap_or(("", authority));
+        let host = match host.find(']') {
+            // An IPv6 literal, which has colons of its own.
+            Some(end) if host.starts_with('[') => &host[..=end],
+            _ => host.split(':').next()?,
+        };
+        Some((user, host))
+    }
+
+    pub(crate) fn listed_view(listed: &ListedConnector) -> ListedConnectorView {
+        ListedConnectorView {
+            key: listed.key.clone(),
+            name: listed.name.clone(),
+            host: listed.host.clone(),
+            run_by: listed.run_by.clone(),
+            what: listed.what.clone(),
+            token_at: listed.token_at.clone(),
+        }
+    }
+
+    pub(super) fn state_view(state: &ConnectorState) -> ConnectorStateView {
+        match state {
+            ConnectorState::Connected => ConnectorStateView::Connected,
+            ConnectorState::SignIn { why } =>
+                ConnectorStateView::SignIn { why: why.clone() },
+            ConnectorState::Removed { revoked } =>
+                ConnectorStateView::Removed { revoked: *revoked },
+            ConnectorState::Unknown => ConnectorStateView::Unknown,
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod test {
+    use lexe_bot_core::{
+        ids::NodeId,
+        log::{Body, Part},
+        session::{ConnectOutcome, ToClient, ToHome},
+    };
+    use lexe_byte_array::ByteArray;
+    use serde_json::{Map, Value, json};
+
+    use super::*;
+    use crate::{
+        blocks::test::{Log, asks, chat, device, home, id, started},
+        view::{
+            ApprovalState, BlockContent, ConnectionProvider, Grant, OfferState,
+        },
+    };
+
+    fn hey() -> ListedConnector {
+        ListedConnector {
+            key: "hey".to_owned(),
+            name: "HEY".to_owned(),
+            host: "mcp.hey.com".to_owned(),
+            run_by: "37signals".to_owned(),
+            what: "mail, calendar and to-dos".to_owned(),
+            token_at: None,
+        }
+    }
+
+    fn ticktick() -> ListedConnector {
+        ListedConnector {
+            key: "ticktick".to_owned(),
+            name: "TickTick".to_owned(),
+            host: "mcp.ticktick.com".to_owned(),
+            run_by: "TickTick".to_owned(),
+            what: "tasks".to_owned(),
+            token_at: Some("Settings > API Token".to_owned()),
+        }
+    }
+
+    fn tool(name: &str, read_only: bool) -> ConnectorTool {
+        ConnectorTool {
+            name: name.to_owned(),
+            title: None,
+            read_only,
+            hash: [name.len() as u8; 32],
+        }
+    }
+
+    /// Connector `n` of the home's, named `name`, at `server`, to the
+    /// listed service `listed` if any, with a tool that reads and one that
+    /// sends.
+    fn connector(
+        n: u8,
+        name: &str,
+        server: &str,
+        listed: Option<&str>,
+    ) -> Connector {
+        Connector {
+            id: ConnectorId::from_array([n; 16]),
+            home: home(),
+            server: server.to_owned(),
+            name: name.to_owned(),
+            listed: listed.map(str::to_owned),
+            tools: vec![tool("search", true), tool("send", false)],
+            state: ConnectorState::Connected,
+            rest: Map::new(),
+        }
+    }
+
+    pub(crate) fn hey_connector() -> Connector {
+        connector(1, "HEY", "https://mcp.hey.com/mcp", Some("hey"))
+    }
+
+    /// A chat begun, as [`started`], on a client that shows connectors.
+    fn showing() -> Log {
+        let mut log = started();
+        log.state.shows_connectors = true;
+        log
+    }
+
+    /// The messages that `effects` send to a home.
+    fn sent(effects: Vec<Effect>) -> Vec<ToHome> {
+        let sent = effects.into_iter().filter_map(|effect| match effect {
+            Effect::Session { message, .. } => Some(message),
+            _ => None,
+        });
+        sent.collect()
+    }
+
+    impl Log {
+        /// The home's session says it connects connectors to `listed`.
+        fn offers_connectors(&mut self, listed: Option<Vec<ListedConnector>>) {
+            let state = ConnectionsState::Ready {
+                providers: Vec::new(),
+                connectable: Vec::new(),
+                listed,
+            };
+            let said = ToClient::Connections { state };
+            self.state.on_message(home(), said, 0);
+        }
+
+        /// Writes `connector`, as its home.
+        pub(crate) fn keep_connector(&mut self, connector: Connector) {
+            let body = Body::Connector {
+                connector,
+                re: None,
+            };
+            self.write(home().into(), body);
+        }
+
+        /// Writes call `node` of tool `name` with `input`, gated by `gate`,
+        /// whose harness entry keeps what it `bound`.
+        pub(crate) fn connector_call(
+            &mut self,
+            node: NodeId,
+            name: &str,
+            input: Value,
+            gate: Option<Gate>,
+            bound: Option<Value>,
+        ) {
+            let parent = self.state.model.chat(&chat()).and_then(|c| c.head);
+            let node = Node {
+                id: node,
+                chat: chat(),
+                parent,
+                at: 0,
+                re: None,
+                payload: Payload::ToolCall {
+                    call: format!("call_{node}"),
+                    name: name.to_owned(),
+                    input: input.to_string(),
+                    gate,
+                    reason: None,
+                    preview: None,
+                },
+                harness: bound
+                    .map(|bound| json!({ "bound": bound }).to_string()),
+            };
+            self.write(home().into(), Body::Node(node));
+        }
+
+        /// Writes the home's answer to `call`, as node `node`.
+        fn answer_call(&mut self, call: NodeId, allow: bool, node: NodeId) {
+            let approve = Request::Approve {
+                call,
+                allow,
+                sig: None,
+            };
+            let re = self.write(home().into(), asks(Some(chat()), approve));
+            let approval = Payload::Approval {
+                call,
+                allow,
+                sig: None,
+            };
+            self.node_at(node, 0, approval, Some(re));
+        }
+
+        /// Writes the result of `call`, saying `text`, as node `node`.
+        fn result_text(&mut self, call: NodeId, node: NodeId, text: &str) {
+            let result = Payload::ToolResult {
+                call: format!("call_{call}"),
+                output: vec![Part::Text {
+                    text: text.to_owned(),
+                }],
+                is_error: false,
+            };
+            self.node_at(node, 0, result, None);
+        }
+
+        /// The card or approval of node `node`, keyed `key` if given.
+        fn card(&mut self, key: Option<String>, node: NodeId) -> BlockContent {
+            let key = key.unwrap_or_else(|| node.to_string());
+            let blocks = self.state.blocks(chat(), 0);
+            let block = blocks.into_iter().find(|block| block.key == key);
+            block.expect("A block").content
+        }
+    }
+
+    /// A home's connectors show by name, with the service each connects,
+    /// and the one removed last while no other is at its server.
+    #[test]
+    fn connectors_show_with_the_last_removed() {
+        let mut log = started();
+        log.offers_connectors(Some(vec![hey()]));
+        log.keep_connector(hey_connector());
+        let tasks = connector(2, "Tasks", "https://tasks.example/mcp", None);
+        log.keep_connector(tasks.clone());
+        let shown = |log: &Log| {
+            let views = log.state.connector_views(home());
+            views
+                .into_iter()
+                .map(|v| (v.name, v.state))
+                .collect::<Vec<_>>()
+        };
+        let connected = ConnectorStateView::Connected;
+        assert_eq!(
+            shown(&log),
+            [
+                ("HEY".to_owned(), connected.clone()),
+                ("Tasks".to_owned(), connected.clone())
+            ]
+        );
+        let views = log.state.connector_views(home());
+        assert_eq!(views[0].host, "mcp.hey.com");
+        assert_eq!(
+            views[0].service.as_ref().map(|s| &s.run_by[..]),
+            Some("37signals")
+        );
+        assert_eq!(
+            (views[1].host.as_str(), views[1].service.as_ref()),
+            ("tasks.example", None)
+        );
+
+        let removed = ConnectorState::Removed { revoked: false };
+        log.keep_connector(Connector {
+            state: removed,
+            ..tasks.clone()
+        });
+        let gone = ConnectorStateView::Removed { revoked: false };
+        assert_eq!(shown(&log)[1], ("Tasks".to_owned(), gone));
+
+        // Another at its server takes its place.
+        log.keep_connector(Connector {
+            id: ConnectorId::from_array([3; 16]),
+            ..tasks
+        });
+        assert_eq!(shown(&log)[1], ("Tasks".to_owned(), connected));
+        assert_eq!(shown(&log).len(), 2);
+    }
+
+    /// A tool asks unless it reads, or the user allowed it always as it is
+    /// now, and a removal shows while it waits for the home. A name its
+    /// server lists twice shows once, as the first, which the home calls.
+    #[test]
+    fn a_tool_asks_unless_it_reads_or_is_allowed() {
+        let mut log = started();
+        let mut hey = hey_connector();
+        hey.tools.push(ConnectorTool {
+            hash: [9; 32],
+            ..tool("send", false)
+        });
+        log.keep_connector(hey.clone());
+        let asks_of = |log: &Log| {
+            let views = log.state.connector_views(home());
+            let tools = views[0].tools.iter();
+            let tools = tools.map(|t| (t.name.clone(), t.asks));
+            tools.collect::<Vec<_>>()
+        };
+        let both =
+            |send| [("search".to_owned(), false), ("send".to_owned(), send)];
+        assert_eq!(asks_of(&log), both(true));
+        let always_allowed = |log: &Log| {
+            let views = log.state.connector_views(home());
+            let tools = views[0].tools.iter();
+            tools.map(|t| t.always_allowed).collect::<Vec<_>>()
+        };
+        assert_eq!(always_allowed(&log), [false, false]);
+
+        let allow = |hash| ToolAllow {
+            home: home(),
+            connector: hey.id,
+            tools: vec![AllowedTool {
+                name: "send".to_owned(),
+                hash,
+            }],
+            rest: Map::new(),
+        };
+        log.write(device(), Body::ToolAllow(allow(tool("send", false).hash)));
+        assert_eq!(asks_of(&log), both(false));
+        assert_eq!(always_allowed(&log), [false, true]);
+        // A tool whose definition changed since asks again.
+        log.write(device(), Body::ToolAllow(allow([9; 32])));
+        assert_eq!(asks_of(&log), both(true));
+        assert_eq!(always_allowed(&log), [false, false]);
+
+        assert!(!log.state.connector_views(home())[0].removing);
+        let remove = Request::RemoveConnector { connector: hey.id };
+        log.write(device(), asks(None, remove));
+        assert!(log.state.connector_views(home())[0].removing);
+    }
+
+    /// A connector connects by a flow, as a connection does: its name shows
+    /// while it runs, and a session that opens sends it again.
+    #[test]
+    fn a_connector_connects_by_a_flow() {
+        let mut log = started();
+        log.offers_connectors(Some(vec![hey(), ticktick()]));
+        let connect = |log: &mut Log, target, token: Option<&str>| {
+            let token = token.map(Secret::new);
+            log.state.connect_connector(home(), target, token)
+        };
+
+        let listed = ConnectTarget::Listed {
+            key: "hey".to_owned(),
+        };
+        let effects = connect(&mut log, listed, None).unwrap();
+        let messages = sent(effects);
+        let [
+            ToHome::ConnectConnector {
+                flow,
+                target,
+                token,
+            },
+        ] = &messages[..]
+        else {
+            panic!("One flow");
+        };
+        let key = "hey".to_owned();
+        assert_eq!((target, token), (&ConnectorTarget::Listed { key }, &None));
+        let shown = log.state.home_connect_view(home()).flow.expect("Shown");
+        assert_eq!(shown.connector.as_deref(), Some("HEY"));
+        assert_eq!(shown.provider, ConnectionProvider::Unknown);
+        assert_eq!(
+            log.state.home_flow_start(home()),
+            Some(ToHome::ConnectConnector {
+                flow: *flow,
+                target: target.clone(),
+                token: None,
+            })
+        );
+
+        // A pasted token goes as it was pasted, trimmed, to a service that
+        // takes one.
+        let listed = ConnectTarget::Listed {
+            key: "ticktick".to_owned(),
+        };
+        let effects = connect(&mut log, listed, Some(" api-token\n")).unwrap();
+        let messages = sent(effects);
+        let [
+            ToHome::ConnectCancel { .. },
+            ToHome::ConnectConnector { token, .. },
+        ] = &messages[..]
+        else {
+            panic!("The flow before stops: {messages:?}");
+        };
+        let token = token.as_ref().map(SecretValue::expose);
+        assert_eq!(token, Some("api-token"));
+
+        // An address goes by its host, unless named.
+        let address = |name: Option<&str>| ConnectTarget::Address {
+            url: " https://tasks.example/mcp ".to_owned(),
+            name: name.map(str::to_owned),
+        };
+        for (name, shown) in [
+            (None, "tasks.example"),
+            (Some(" "), "tasks.example"),
+            (Some("Tasks"), "Tasks"),
+        ] {
+            connect(&mut log, address(name), Some("api-token")).unwrap();
+            let flow = log.state.home_connect_view(home()).flow.unwrap();
+            assert_eq!(flow.connector.as_deref(), Some(shown));
+        }
+
+        log.keep_connector(hey_connector());
+        let again = ConnectTarget::Again {
+            connector: hey_connector().id.to_string(),
+        };
+        let effects = connect(&mut log, again, None).unwrap();
+        let connector = hey_connector().id;
+        assert!(sent(effects).contains(&ToHome::ConnectConnector {
+            flow: log.state.connect_flows[&home()].id,
+            target: ConnectorTarget::Again { connector },
+            token: None,
+        }));
+    }
+
+    /// A pasted token goes only in its flow's start, which a session that
+    /// opens sends while the flow starts: the flow drops it once it leaves
+    /// starting, however it does. One unheard of ends as such.
+    #[test]
+    fn a_pasted_token_goes_only_in_its_start() {
+        let mut log = started();
+        log.offers_connectors(Some(vec![ticktick()]));
+        let paste = |log: &mut Log| {
+            let target = ConnectTarget::Listed {
+                key: "ticktick".to_owned(),
+            };
+            let token = Some(Secret::new("api-token"));
+            log.state.connect_connector(home(), target, token).unwrap();
+            log.state.connect_flows[&home()].id
+        };
+        let token_kept = |log: &Log| match &log.state.connect_flows[&home()].to
+        {
+            FlowTo::Connector { token, .. } => token.is_some(),
+            FlowTo::Provider { .. } => false,
+        };
+
+        let flow = paste(&mut log);
+        let Some(ToHome::ConnectConnector { token, .. }) =
+            log.state.home_flow_start(home())
+        else {
+            panic!("A start");
+        };
+        assert_eq!(token.as_ref().map(SecretValue::expose), Some("api-token"));
+        assert!(log.state.home_connect_view(home()).flow.unwrap().pasted);
+        let link = Secret::new("https://sign-in.invalid/");
+        log.state.home_flow_opened(home(), flow, link, 1);
+        assert!(!token_kept(&log));
+        assert_eq!(log.state.home_flow_start(home()), None);
+
+        let flow = paste(&mut log);
+        let connector = ConnectorId::from_array([1; 16]);
+        let ended = ConnectOutcome::ConnectorConnected { connector };
+        log.state.home_flow_ended(home(), flow, ended);
+        assert!(!token_kept(&log));
+
+        paste(&mut log);
+        log.offers_connectors(None);
+        assert!(!token_kept(&log));
+
+        log.offers_connectors(Some(vec![ticktick()]));
+        let flow = paste(&mut log);
+        assert!(token_kept(&log));
+        log.state.home_flow_unheard(home(), flow);
+        assert!(!token_kept(&log));
+        let shown = log.state.home_connect_view(home()).flow.unwrap();
+        let ConnectState::Failed { error } = shown.state else {
+            panic!("Failed: {:?}", shown.state);
+        };
+        assert_eq!(error.message, "Couldn't reach Cloud. Try again.");
+    }
+
+    /// A connect that its home would refuse is refused at once, in words.
+    #[test]
+    fn a_connect_is_refused_in_words() {
+        let mut log = started();
+        log.keep_connector(hey_connector());
+        let refused = |log: &mut Log, target, token: Option<&str>| {
+            let token = token.map(Secret::new);
+            let refused = log.state.connect_connector(home(), target, token);
+            refused.err().expect("Refused").message
+        };
+        let listed = |key: &str| ConnectTarget::Listed {
+            key: key.to_owned(),
+        };
+
+        log.offers_connectors(None);
+        let older = "This home doesn't connect services yet, so update its \
+                     lexebot";
+        assert_eq!(refused(&mut log, listed("hey"), None), older);
+
+        log.offers_connectors(Some(vec![hey()]));
+        let unlisted = "This home doesn't offer that service";
+        assert_eq!(refused(&mut log, listed("linear"), None), unlisted);
+        let untaken = "HEY takes no pasted token, so sign in";
+        assert_eq!(
+            refused(&mut log, listed("hey"), Some("api-token")),
+            untaken
+        );
+        let again = |connector: &str| ConnectTarget::Again {
+            connector: connector.to_owned(),
+        };
+        assert_eq!(
+            refused(
+                &mut log,
+                again(&hey_connector().id.to_string()),
+                Some("t")
+            ),
+            untaken
+        );
+        assert_eq!(
+            refused(&mut log, listed("hey"), Some(" \n")),
+            "Paste the token"
+        );
+        let unknown = "That connector doesn't exist";
+        assert_eq!(refused(&mut log, again("nope"), None), unknown);
+        let address = |url: &str| ConnectTarget::Address {
+            url: url.to_owned(),
+            name: None,
+        };
+        let signed = "Take the sign-in out of the address and use an API token";
+        let no_host = "A server's address is an https URL with a domain name";
+        for (url, why) in [
+            (" ", "Give the server's address"),
+            // The home's test refuses these same addresses so.
+            ("https://me:secret@files.example/mcp", signed),
+            ("https://me@files.example/mcp", signed),
+            ("https://:8443/mcp", no_host),
+        ] {
+            assert_eq!(refused(&mut log, address(url), None), why, "{url}");
+        }
+        assert!(log.state.connect_flows.is_empty());
+    }
+
+    /// The device refuses an address only where it is sure the home would,
+    /// in the home's words; any other the home reads for itself.
+    #[test]
+    fn an_address_is_refused_only_for_sure() {
+        let signed = Some(helpers::SIGNED_ADDRESS);
+        let no_host = Some(helpers::NOT_ADDRESS);
+        for (url, refused) in [
+            ("https://me:secret@files.example/mcp", signed),
+            ("https://:secret@files.example/mcp", signed),
+            ("HTTPS://me@files.example", signed),
+            ("https://", no_host),
+            ("https://me@/mcp", no_host),
+            ("https://:8443/mcp", no_host),
+            // A query and an `@` past the host are the home's to read.
+            ("https://files.example/mcp?key=k", None),
+            ("https://files.example/@me", None),
+            ("https://files.example\\@me", None),
+            ("https://@files.example/mcp", None),
+            ("https:///files.example/mcp", None),
+            ("https://[::1]:8443/mcp", None),
+            ("ftp://me@files.example", None),
+            ("files.example/mcp", None),
+            ("https://me\n@files.example", None),
+        ] {
+            assert_eq!(helpers::refused_address(url), refused, "{url}");
+        }
+        assert_eq!(helpers::host("https://me@[::1]:8443/mcp"), "[::1]");
+        assert_eq!(helpers::host("https://:8443/mcp"), "https://:8443/mcp");
+    }
+
+    /// A connector's flow begun before the home said what it connects ends
+    /// once it says it connects none; a connection's goes on.
+    #[test]
+    fn a_flow_ends_once_its_home_connects_none() {
+        let mut log = started();
+        let listed = ConnectTarget::Listed {
+            key: "hey".to_owned(),
+        };
+        log.state.connect_connector(home(), listed, None).unwrap();
+        log.offers_connectors(None);
+        let flow = log.state.home_connect_view(home()).flow.unwrap();
+        let ConnectState::Failed { error } = flow.state else {
+            panic!("Failed: {:?}", flow.state);
+        };
+        assert_eq!(error.message, helpers::NO_CONNECTORS);
+
+        let mut log = started();
+        let google = ConnectionProvider::Google;
+        let grants = vec![Grant::Mail];
+        log.state.connect_home(home(), google, grants).unwrap();
+        log.offers_connectors(None);
+        let flow = log.state.home_connect_view(home()).flow.unwrap();
+        assert_eq!(flow.state, ConnectState::Starting);
+    }
+
+    /// An `offer_connector` call shows as a card of the service it offers,
+    /// which waits for the user, and says what came of it.
+    #[test]
+    fn an_offer_of_a_connector_shows_as_a_card() {
+        let why = "To look for Hatch's reply";
+        let input = json!({ "service": "hey", "why": why });
+        let gated = Some(Gate::Approval);
+
+        // A client that shows no connectors shows a plain approval.
+        let mut log = started();
+        log.offers_connectors(Some(vec![hey()]));
+        let offer = "offer_connector";
+        log.connector_call(id(4), offer, input.clone(), gated, None);
+        assert!(matches!(
+            log.card(None, id(4)),
+            BlockContent::ToolCall { .. }
+        ));
+        let key = Some(format!("{}-approval", id(4)));
+        assert!(matches!(
+            log.card(key, id(4)),
+            BlockContent::Approval { always: false, .. }
+        ));
+
+        let mut log = showing();
+        log.offers_connectors(Some(vec![hey()]));
+        log.connector_call(
+            id(4),
+            "offer_connector",
+            input.clone(),
+            gated,
+            None,
+        );
+        let BlockContent::ConnectorOffer {
+            name,
+            host,
+            run_by,
+            what,
+            why: shown,
+            target,
+            state,
+            ..
+        } = log.card(None, id(4))
+        else {
+            panic!("A card");
+        };
+        assert_eq!(
+            (name.as_str(), host.as_deref()),
+            ("HEY", Some("mcp.hey.com"))
+        );
+        assert_eq!(run_by.as_deref(), Some("37signals"));
+        assert_eq!(what.as_deref(), Some("mail, calendar and to-dos"));
+        assert_eq!(shown.as_deref(), Some(why));
+        let key = "hey".to_owned();
+        assert_eq!(
+            (target, state),
+            (ConnectTarget::Listed { key }, OfferState::Waiting)
+        );
+
+        let state_of = |log: &mut Log, node| match log.card(None, node) {
+            BlockContent::ConnectorOffer { state, .. } => state,
+            other => panic!("A card: {other:?}"),
+        };
+        let mut declined = showing();
+        declined.offers_connectors(Some(vec![hey()]));
+        declined.connector_call(
+            id(4),
+            "offer_connector",
+            input.clone(),
+            gated,
+            None,
+        );
+        declined.answer_call(id(4), false, id(5));
+        assert_eq!(state_of(&mut declined, id(4)), OfferState::Declined);
+
+        log.answer_call(id(4), true, id(5));
+        let connected = |name: &str| OfferState::Connected {
+            address: name.to_owned(),
+        };
+        assert_eq!(state_of(&mut log, id(4)), connected("HEY"));
+        log.result_text(id(4), id(6), r#"{"connected":"My HEY","tools":2}"#);
+        assert_eq!(state_of(&mut log, id(4)), connected("My HEY"));
+
+        // One that went ahead at once shows only once its result says what
+        // connected it.
+        log.connector_call(id(7), "offer_connector", input, None, None);
+        assert!(matches!(
+            log.card(None, id(7)),
+            BlockContent::ToolCall { .. }
+        ));
+        log.result_text(id(7), id(8), r#"{"connected":"HEY","tools":2}"#);
+        assert_eq!(state_of(&mut log, id(7)), connected("HEY"));
+    }
+
+    /// An offer to sign in again names the connector its approval bound,
+    /// which its button connects again.
+    #[test]
+    fn an_offer_to_sign_in_again_names_its_connector() {
+        let mut log = showing();
+        log.offers_connectors(Some(vec![hey()]));
+        let hey = hey_connector();
+        log.keep_connector(hey.clone());
+        let input = json!({ "again": "hey", "why": "To sign in again" });
+        let bound = json!({ "connector": hey.id });
+        let gated = Some(Gate::Approval);
+        log.connector_call(
+            id(4),
+            "offer_connector",
+            input.clone(),
+            gated,
+            Some(bound),
+        );
+        let BlockContent::ConnectorOffer {
+            name, host, target, ..
+        } = log.card(None, id(4))
+        else {
+            panic!("A card");
+        };
+        assert_eq!(
+            (name.as_str(), host.as_deref()),
+            ("HEY", Some("mcp.hey.com"))
+        );
+        let connector = hey.id.to_string();
+        assert_eq!(target, ConnectTarget::Again { connector });
+
+        // Without what it bound, it's a plain call, as it is once its
+        // connector is removed.
+        log.connector_call(id(5), "offer_connector", input, gated, None);
+        assert!(matches!(
+            log.card(None, id(5)),
+            BlockContent::ToolCall { .. }
+        ));
+        let removed = ConnectorState::Removed { revoked: true };
+        log.keep_connector(Connector {
+            state: removed,
+            ..hey
+        });
+        assert!(matches!(
+            log.card(None, id(4)),
+            BlockContent::ToolCall { .. }
+        ));
+    }
+
+    /// A call of a connector's tool that asks may be allowed always, while
+    /// it waits for an answer, where its home says the tool may be: which
+    /// allows its tool as the call bound it, besides those allowed already
+    /// that the connector still lists as they were.
+    #[test]
+    fn a_connector_tools_call_may_be_allowed_always() {
+        let mut log = started();
+        let mut hey = hey_connector();
+        hey.tools.push(tool("delete", false));
+        log.keep_connector(hey.clone());
+        let allowed = |name: &str, hash| AllowedTool {
+            name: name.to_owned(),
+            hash,
+        };
+        let earlier = ToolAllow {
+            home: home(),
+            connector: hey.id,
+            tools: vec![
+                allowed("delete", tool("delete", false).hash),
+                allowed("gone", [7; 32]),
+                allowed("send", [8; 32]),
+            ],
+            rest: Map::new(),
+        };
+        log.write(device(), Body::ToolAllow(earlier));
+
+        let send = allowed("send", tool("send", false).hash);
+        let bound =
+            json!({ "connector": hey.id, "tool": send, "always_asks": false });
+        let input = json!({ "connector": "HEY", "tool": "send" });
+        let gated = Some(Gate::Approval);
+        log.connector_call(
+            id(4),
+            "call_connector_tool",
+            input,
+            gated,
+            Some(bound),
+        );
+        let key = Some(format!("{}-approval", id(4)));
+        let BlockContent::Approval { state, always, .. } =
+            log.card(key.clone(), id(4))
+        else {
+            panic!("An approval");
+        };
+        assert_eq!(
+            (state, always),
+            (ApprovalState::Asked { signed: false }, true)
+        );
+
+        let node = log.state.node(&id(4).to_string()).unwrap().clone();
+        let allow = log.state.always_allowing(home(), chat(), &node).unwrap();
+        let names = allow.tools.iter().map(|t| t.name.as_str());
+        assert_eq!(names.collect::<Vec<_>>(), ["delete", "send"]);
+        assert_eq!(allow.tools[1], send);
+
+        // Answered, here or on another device, it allows nothing more.
+        log.answer_call(id(4), true, id(5));
+        let BlockContent::Approval { always, .. } = log.card(key, id(4)) else {
+            panic!("An approval");
+        };
+        assert!(!always);
+        let refused = log.state.always_allowing(home(), chat(), &node);
+        let why = "This call doesn't wait for an answer";
+        assert_eq!(refused.err().map(|e| e.message).as_deref(), Some(why));
+
+        // Another tool's call can't be allowed so, nor one of a tool that
+        // asks every time, whose card says so.
+        let shell = json!({ "command": "ls" });
+        log.connector_call(id(6), "shell", shell, gated, None);
+        let node = log.state.node(&id(6).to_string()).unwrap().clone();
+        assert!(log.state.always_allowing(home(), chat(), &node).is_err());
+        // A home that binds no word of whether the tool asks every time is
+        // taken to say it does, as a lexebot from before the word.
+        let says = |asks: Option<bool>| {
+            let mut bound = json!({ "connector": hey.id, "tool": send });
+            if let Some(asks) = asks {
+                bound["always_asks"] = json!(asks);
+            }
+            bound
+        };
+        for (n, asks) in [(7, Some(true)), (9, None)] {
+            let input = json!({ "connector": "HEY", "tool": "send" });
+            let call = "call_connector_tool";
+            log.connector_call(id(n), call, input, gated, Some(says(asks)));
+            let key = Some(format!("{}-approval", id(n)));
+            let BlockContent::Approval {
+                always,
+                always_asks,
+                ..
+            } = log.card(key, id(n))
+            else {
+                panic!("An approval");
+            };
+            assert_eq!((always, always_asks), (false, true), "{asks:?}");
+            let node = log.state.node(&id(n).to_string()).unwrap().clone();
+            let refused = log.state.always_allowing(home(), chat(), &node);
+            let why = "Its service has this tool ask every time";
+            assert_eq!(refused.err().map(|e| e.message).as_deref(), Some(why));
+        }
+    }
+
+    /// Ask again has a connector's tool, which the user allowed always, ask
+    /// before each call again, and keeps the others allowed.
+    #[test]
+    fn ask_again_keeps_the_others_allowed() {
+        let mut log = started();
+        let hey = hey_connector();
+        log.keep_connector(hey.clone());
+        let connector = hey.id.to_string();
+        let refused = log.state.asking_again(home(), &connector, "send");
+        let why = "That tool asks already";
+        assert_eq!(refused.err().map(|e| e.message).as_deref(), Some(why));
+
+        let allowed = |name: &str| AllowedTool {
+            name: name.to_owned(),
+            hash: tool(name, false).hash,
+        };
+        let earlier = ToolAllow {
+            home: home(),
+            connector: hey.id,
+            tools: vec![allowed("delete"), allowed("send")],
+            rest: Map::new(),
+        };
+        log.write(device(), Body::ToolAllow(earlier));
+        let allow = log.state.asking_again(home(), &connector, "send");
+        let allow = allow.unwrap();
+        assert_eq!(
+            (allow.connector, &allow.tools[..]),
+            (hey.id, &[allowed("delete")][..])
+        );
+        assert!(log.state.asking_again(home(), "nope", "send").is_err());
+    }
+}

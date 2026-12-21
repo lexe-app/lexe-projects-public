@@ -148,6 +148,7 @@ void main() {
             name: "Cloud",
             selected: true,
             connections: [],
+            connectors: [],
             connect: HomeConnectView(),
             files: HomeFilesView(changesFiles: false, hasTrash: false),
             memory: MemoryView(text: "", maxLen: 8000),

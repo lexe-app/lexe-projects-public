@@ -56,6 +56,7 @@ List<HomeView> laptopWith(
       name: home.name,
       selected: home.id == selected,
       connections: home.connections,
+      connectors: home.connectors,
       connect: home.connect,
       files: home.files,
       memory: home.memory,

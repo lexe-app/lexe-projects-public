@@ -1105,6 +1105,7 @@ impl Ctx {
         state.device_name = Some(self.config.device_name.clone());
         state.pays = self.config.pays;
         state.bots = self.config.bots;
+        state.shows_connectors = self.config.shows_connectors;
         state.verification = Verification::new(&self.config);
         Ok(Box::new(Account {
             number: account.number,

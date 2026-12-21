@@ -21,6 +21,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         Branches,
         ConnectableProvider,
         ConnectedOfferState,
+        ConnectorOfferBlockContent,
         CostView,
         DeclinedOfferState,
         EffectBlockContent,
@@ -311,10 +312,11 @@ class BlockView extends StatelessWidget {
   );
 
   /// The block's row: none for an answered approval, which folds into its
-  /// tool call, as the call shows the answer.
+  /// tool call, as the call shows the answer, or for a connector's offer,
+  /// which the app doesn't show.
   Widget row(Block block) => switch (block.content) {
-    ApprovalBlockContent(state: AnsweredApprovalState()) =>
-      const SizedBox.shrink(),
+    ApprovalBlockContent(state: AnsweredApprovalState()) ||
+    ConnectorOfferBlockContent() => const SizedBox.shrink(),
     _ when this.stacked => this.content(block),
     _ => _BlockRow(
       padding: _padding(block.content),
@@ -383,6 +385,7 @@ class BlockView extends StatelessWidget {
       load: this.actions.picture,
     ),
     final OrderBlockContent order => OrderCard(order: order),
+    ConnectorOfferBlockContent() => const SizedBox.shrink(),
     TurnEndBlockContent(:final outcome, :final branches) => Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [

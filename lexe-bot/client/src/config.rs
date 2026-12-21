@@ -52,6 +52,10 @@ pub struct Config {
     /// on the Bots page, which takes the Routines page's place. Off until
     /// homes move routines into bots (`LEXE_BOT_BOTS`).
     pub bots: bool,
+    /// Whether this client's screens show connectors, which it tells each
+    /// home, whose agent offers one only where a device shows it. Its
+    /// embedder says so.
+    pub shows_connectors: bool,
 }
 
 /// A deployment of lexe.bot and the lexe.cloud it uses.
@@ -108,6 +112,7 @@ impl Config {
             max_replica_bytes: Self::MAX_REPLICA_BYTES,
             without_computer: false,
             bots: false,
+            shows_connectors: false,
         }
     }
 
@@ -147,6 +152,7 @@ impl Config {
             max_replica_bytes: Self::MAX_REPLICA_BYTES,
             without_computer: false,
             bots: false,
+            shows_connectors: false,
         }
     }
 }

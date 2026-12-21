@@ -320,6 +320,7 @@ void main() {
             name: cloud.name,
             selected: cloud.selected,
             connections: cloud.connections,
+            connectors: cloud.connectors,
             connect: cloud.connect,
             files: cloud.files,
             memory: const MemoryView(text: cloudText, maxLen: 8000),

@@ -28,7 +28,7 @@ use lexe_bot_core::{
 
 use crate::{
     account::{AccountState, LiveItem, MarkdownField, TurnEnd},
-    connections,
+    connections, connectors,
     folders::{self, Asked},
     live_view::LiveView,
     markdown::{self, MdBlock},
@@ -506,6 +506,20 @@ impl Renderer<'_> {
         {
             return self.push(node.id.to_string(), Some(node.at), offer);
         }
+        // A client that shows no connectors shows the offer as any other
+        // gated call.
+        if name == connectors::helpers::OFFER_CONNECTOR
+            && self.state.shows_connectors
+            && let Some(offer) = self.connector_offer(
+                node,
+                input,
+                allowed,
+                result,
+                gate.map(|(gate, _)| gate),
+            )
+        {
+            return self.push(node.id.to_string(), Some(node.at), offer);
+        }
         if name == folders::REQUEST_FOLDER
             && let Some((_, reason)) = gate
             && let Some(request) =
@@ -626,6 +640,10 @@ impl Renderer<'_> {
             },
         };
         let title = self.title(node.id, name, input, titled);
+        let always_asks = connectors::helpers::always_asks(node);
+        let always = matches!(state, ApprovalState::Asked { .. })
+            && !always_asks
+            && connectors::helpers::bound_tool(node).is_some();
         self.push(
             approval_key(node.id),
             at,
@@ -637,6 +655,8 @@ impl Renderer<'_> {
                 preview: preview.map(text::preview).and_then(preview::read),
                 state,
                 why: asks_why(reason),
+                always,
+                always_asks,
             },
         );
     }
@@ -686,6 +706,50 @@ impl Renderer<'_> {
             provider: provider.map(connections::helpers::provider_view),
             why: offer::why(offer.why.as_deref()).ok(),
             adds: self.state.offer_adds(home, &offer, shown),
+            state,
+        })
+    }
+
+    /// An `offer_connector` call's card, as an `offer_connection` call's:
+    /// none if it names nothing this device knows, or if it went ahead
+    /// without one, as when its home refused it.
+    fn connector_offer(
+        &self,
+        node: &Node,
+        input: &str,
+        allowed: Option<bool>,
+        result: Option<(&[Part], bool)>,
+        gate: Option<Gate>,
+    ) -> Option<BlockContent> {
+        let offer = connectors::helpers::offered(input)?;
+        let home = self.state.chat_home(&self.chat)?;
+        let offered = self.state.connector_offered(home, node, &offer)?;
+        // The home allows an offer once a connector settles it, which its
+        // result names, as does that of one that went ahead at once.
+        let named = result.and_then(connected_to);
+        let state = match (allowed, result.is_some(), gate) {
+            (Some(false), ..) => OfferState::Declined,
+            (Some(true), ..) => OfferState::Connected {
+                address: named.unwrap_or_else(|| offered.name.clone()),
+            },
+            (None, _, None) => OfferState::Connected { address: named? },
+            (None, true, Some(_)) => OfferState::MovedOn,
+            (None, false, Some(_)) =>
+                match self.state.answering(&self.chat, node.id) {
+                    Some(false) => OfferState::Declined,
+                    _ => OfferState::Waiting,
+                },
+        };
+        let service = offered.service;
+        Some(BlockContent::ConnectorOffer {
+            call: node.id.to_string(),
+            home: home.to_string(),
+            name: offered.name,
+            host: offered.host,
+            run_by: service.as_ref().map(|s| s.run_by.clone()),
+            what: service.map(|s| s.what),
+            why: offer::why(offer.why.as_deref()).ok(),
+            target: offered.target,
             state,
         })
     }
@@ -1183,8 +1247,8 @@ fn products(node: &Node, input: &str, output: &[Part]) -> Option<BlockContent> {
     })
 }
 
-/// The address an `offer_connection` call's `result` names connected, if
-/// it ran and did.
+/// The address an `offer_connection` call's `result` names connected, or
+/// the connector an `offer_connector` call's does, if it ran and did.
 fn connected_to((output, is_error): (&[Part], bool)) -> Option<String> {
     let text = output.iter().find_map(|part| match part {
         Part::Text { text } if !is_error => Some(text),

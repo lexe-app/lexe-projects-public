@@ -78,6 +78,7 @@ HomeView home(String id, HomeKind kind, {bool computer = true}) => HomeView(
   name: id,
   selected: false,
   connections: const [],
+  connectors: const [],
   connect: const HomeConnectView(),
   files: const HomeFilesView(changesFiles: false, hasTrash: false),
   memory: const MemoryView(text: "", maxLen: 8000),

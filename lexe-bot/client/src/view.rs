@@ -1472,6 +1472,15 @@ pub enum BlockContent {
         /// Why it asks, in words for the user, when neither the mode nor
         /// the tool has it ask.
         why: Option<String>,
+        /// Whether `always_allow` may answer it: a call of a connector's
+        /// tool, which then runs without asking while the tool stays as it
+        /// is.
+        always: bool,
+        /// Whether it calls a connector's tool that asks whatever the user
+        /// allows, as its service says of one that sends or always asks, or
+        /// as a lexebot too old to say is taken to. The home's `preview` of
+        /// a call it says so of gives each argument its own line.
+        always_asks: bool,
     },
     /// The agent offers to connect the user's mail, calendar or files, by an
     /// `offer_connection` call, which a connection answers: a card with a
@@ -1496,6 +1505,30 @@ pub enum BlockContent {
         /// "ada@example.com is connected for calendar. This adds
         /// mail."
         adds: Option<String>,
+        state: OfferState,
+    },
+    /// The agent offers to connect a service, or to sign in again to a
+    /// connector, by an `offer_connector` call, which a flow that connects
+    /// it answers: a card of `name`, what it reaches, and the agent's
+    /// `why`, with a button that sends `connect_connector` for `target`,
+    /// and "Not now".
+    ConnectorOffer {
+        /// The call's node, which "Not now"'s `approve`, with `allow` false,
+        /// names.
+        call: String,
+        home: String,
+        /// The service's name, or the connector's.
+        name: String,
+        /// Its server's host, who runs it and what the agent reaches
+        /// through it, as the home lists the service or keeps the
+        /// connector; each `None` where neither says.
+        host: Option<String>,
+        run_by: Option<String>,
+        what: Option<String>,
+        /// What the agent will do with the connector, in its words.
+        why: Option<String>,
+        target: ConnectTarget,
+        /// As a connection's offer: `connected` names the connector.
         state: OfferState,
     },
     /// The agent asks the user to share a folder of the computer, by a
@@ -2232,6 +2265,9 @@ pub struct HomeView {
     /// says, by address. Of the disconnected, only the last shows, so that
     /// the user sees it went, and only while no other is to its account.
     pub connections: Vec<ConnectionView>,
+    /// Its connectors, as the log says, by name. Of the removed, only the
+    /// last shows, while no other is at its server.
+    pub connectors: Vec<ConnectorView>,
     /// What it can connect, and the flow this device runs on it.
     pub connect: HomeConnectView,
     /// What this device browses on its computer.
@@ -2280,6 +2316,104 @@ pub enum ChangeAuthor {
     Agent,
     /// The user, on a device: this one or another.
     User,
+}
+
+/// A home's connector: a service's own MCP server, whose tools its agent
+/// calls.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct ConnectorView {
+    /// `remove_connector` names it, as does a `connect_connector` that
+    /// signs in to it again.
+    pub id: String,
+    /// What the user calls it, such as "HEY".
+    pub name: String,
+    /// Its server's host, such as "mcp.hey.com".
+    pub host: String,
+    /// The key of the listed service it connects; `None` for an address
+    /// the user added, which takes a pasted token whatever it is.
+    pub listed: Option<String>,
+    /// That service, as its home lists it, while its session says.
+    pub service: Option<ListedConnectorView>,
+    pub state: ConnectorStateView,
+    /// Its server's tools, as its home last listed them.
+    pub tools: Vec<ConnectorToolView>,
+    /// A `remove_connector` of it waits for its home's answer.
+    pub removing: bool,
+}
+
+/// Whether a connector works, tagged by its `kind`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ConnectorStateView {
+    Connected,
+    /// The server refused its sign-in, as `why` says, until the user signs
+    /// in again.
+    SignIn {
+        why: String,
+    },
+    /// Final. Unless `revoked`, its home only forgot its sign-in, which the
+    /// user takes away at the service.
+    Removed {
+        revoked: bool,
+    },
+    /// A state this version doesn't know.
+    Unknown,
+}
+
+/// A tool of a connector's server.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct ConnectorToolView {
+    pub name: String,
+    /// One line, as the server gives it.
+    pub title: Option<String>,
+    /// Whether a call of it asks the user first: unless the server says it
+    /// changes nothing, of a listed service's tool, or the user allowed it
+    /// as it is now.
+    pub asks: bool,
+    /// Whether the user allowed it always, as it is now, so that it asks
+    /// no more until `ask_again`.
+    pub always_allowed: bool,
+}
+
+/// A service a home offers a connector to.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct ListedConnectorView {
+    /// A `listed` target names it.
+    pub key: String,
+    pub name: String,
+    /// Its server's host.
+    pub host: String,
+    /// Who runs its server.
+    pub run_by: String,
+    /// What the agent reaches through it, such as "mail, calendar and
+    /// to-dos".
+    pub what: String,
+    /// Where the user makes an API token that its server takes in place of
+    /// a sign-in, if it takes one: "In the web app: Settings > Account &
+    /// Security > API Token". An address takes one whatever it is.
+    pub token_at: Option<String>,
+}
+
+/// What a `connect_connector` connects, tagged by its `kind`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ConnectTarget {
+    /// The listed service of `key`.
+    Listed { key: String },
+    /// The server at `url`, an https URL, named `name`, else by its host.
+    Address { url: String, name: Option<String> },
+    /// Connector `connector`, signed in to again.
+    Again { connector: String },
 }
 
 /// A home's connection to the user's mail, calendar or files at a provider.
@@ -2358,6 +2492,10 @@ pub struct HomeConnectView {
     /// What it can connect, as its session last said; `None` before it
     /// said, as while it sleeps. `connect` wakes it all the same.
     pub can: Option<ConnectableView>,
+    /// The services it offers connectors to, as its session last said;
+    /// `None` before it said, as while it sleeps, and from a home that
+    /// connects none.
+    pub listed: Option<Vec<ListedConnectorView>>,
     /// The flow this device runs on it, until `dismiss_connection`.
     pub flow: Option<ConnectFlowView>,
 }
@@ -2383,13 +2521,20 @@ pub struct ConnectableProvider {
     pub grants: Vec<Grant>,
 }
 
-/// A flow this device runs that connects the user's mail, calendar or files.
+/// A flow this device runs that connects the user's mail, calendar or
+/// files, or a connector.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[cfg_attr(feature = "ts", derive(TS))]
 pub struct ConnectFlowView {
+    /// `unknown`, with no `grants`, for a connector's flow.
     pub provider: ConnectionProvider,
     pub grants: Vec<Grant>,
+    /// The name of the connector it connects, for a connector's flow.
+    pub connector: Option<String>,
+    /// Whether it starts by a token the user pasted, which needs no
+    /// sign-in.
+    pub pasted: bool,
     /// As a wallet's flow: `starting` while the home makes the provider's
     /// sign-in, `open` with its `link`, which the UI opens in the device's
     /// browser, then `connected`, `expired` or `failed`, as the home says.

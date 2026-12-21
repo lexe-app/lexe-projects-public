@@ -93,6 +93,8 @@ Future<void> pumpCard(
             preview: preview,
             state: state,
             why: why,
+            always: false,
+            alwaysAsks: false,
           ),
           actions: BlockActions(
             dispatch: t.store.dispatch,
@@ -436,6 +438,8 @@ void main() {
         input: "{}",
         preview: moves,
         state: AskedApprovalState(signed: false),
+        always: false,
+        alwaysAsks: false,
       ),
     );
     final t = await pumpList(
@@ -461,6 +465,8 @@ void main() {
               input: "{}",
               preview: moves,
               state: AnsweredApprovalState(allow: true),
+              always: false,
+              alwaysAsks: false,
             ),
           ),
         ],
@@ -486,6 +492,8 @@ void main() {
               input: "{}",
               preview: moves,
               state: AnsweredApprovalState(allow: false),
+              always: false,
+              alwaysAsks: false,
             ),
           ),
         ],

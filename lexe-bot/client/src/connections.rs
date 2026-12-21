@@ -1,18 +1,24 @@
 //! The user's mail, calendar and files, connected to its homes: each home's
 //! connections, as the log says; what it can connect, as its session says,
 //! or the account for a cloud home whose session isn't open; and the flow
-//! this device runs on it.
+//! this device runs on it, which may connect a connector instead.
+
+use std::time::Duration;
 
 use lexe_bot_core::{
     ids::{ChatId, ConnectFlowId, ConnectionId, HomeId},
     log::{self, Connection, HomeKind, Request, model::Model},
-    session::{ConnectOutcome, Connectable, ConnectionsState, ToHome},
+    session::{
+        ConnectOutcome, Connectable, ConnectionsState, ConnectorTarget,
+        SecretValue, ToHome,
+    },
 };
 use lexe_crypto::rng::SysRng;
 
 use crate::{
     account::AccountState,
     client::Effect,
+    connectors,
     intent::Secret,
     view::{
         ConnectFlowView, ConnectState, ConnectableProvider, ConnectableView,
@@ -21,16 +27,76 @@ use crate::{
     },
 };
 
-/// A flow this device runs that connects the user's mail, calendar or files
-/// to a home.
+/// How long a home has to say a word of a flow sent to it, past which the
+/// flow fails.
+pub(crate) const START_WAIT: Duration = match cfg!(test) {
+    true => Duration::from_secs(2),
+    false => Duration::from_secs(60),
+};
+
+/// A flow this device runs that connects the user's mail, calendar or
+/// files, or a connector, to a home.
 pub(crate) struct ConnectFlow {
     pub id: ConnectFlowId,
-    pub provider: log::ConnectionProvider,
-    pub grants: Vec<log::Grant>,
+    pub to: FlowTo,
     pub state: ConnectState,
 }
 
+/// What a flow connects.
+pub(crate) enum FlowTo {
+    /// `grants` at `provider`.
+    Provider {
+        provider: log::ConnectionProvider,
+        grants: Vec<log::Grant>,
+    },
+    /// `target`, a service's MCP server, which the user calls `name`: by
+    /// `token`, if the user pasted one, which only its start sends, so it
+    /// is dropped once the flow leaves starting.
+    Connector {
+        target: ConnectorTarget,
+        name: String,
+        token: Option<SecretValue>,
+    },
+}
+
 impl ConnectFlow {
+    /// A new flow to `to`, starting.
+    pub fn new(to: FlowTo) -> Self {
+        Self {
+            id: ConnectFlowId::from_rng(&mut SysRng::new()),
+            to,
+            state: ConnectState::Starting,
+        }
+    }
+
+    /// The message that starts it.
+    pub fn start(&self) -> ToHome {
+        let flow = self.id;
+        match &self.to {
+            FlowTo::Provider { provider, grants } => ToHome::Connect {
+                flow,
+                provider: *provider,
+                grants: grants.clone(),
+            },
+            FlowTo::Connector { target, token, .. } =>
+                ToHome::ConnectConnector {
+                    flow,
+                    target: target.clone(),
+                    token: token.clone(),
+                },
+        }
+    }
+
+    /// Moves it on to `state`, dropping a pasted token past its start.
+    pub fn set_state(&mut self, state: ConnectState) {
+        if state != ConnectState::Starting
+            && let FlowTo::Connector { token, .. } = &mut self.to
+        {
+            *token = None;
+        }
+        self.state = state;
+    }
+
     /// Whether its home runs it still, as far as this device knows.
     fn running(&self) -> bool {
         matches!(
@@ -75,18 +141,24 @@ impl AccountState {
             None => (),
         }
 
+        let grants = grants.into_iter().map(helpers::wire_grant).collect();
+        Ok(self.start_flow(home, FlowTo::Provider { provider, grants }))
+    }
+
+    /// Starts a flow to `to` on `home`, in the place of the flow there,
+    /// which it stops.
+    pub(crate) fn start_flow(
+        &mut self,
+        home: HomeId,
+        to: FlowTo,
+    ) -> Vec<Effect> {
         let mut effects = self.dismiss_home_flow(home);
-        let flow = ConnectFlow {
-            id: ConnectFlowId::from_rng(&mut SysRng::new()),
-            provider,
-            grants: grants.into_iter().map(helpers::wire_grant).collect(),
-            state: ConnectState::Starting,
-        };
-        let message = helpers::start(&flow);
+        let flow = ConnectFlow::new(to);
+        let message = flow.start();
         self.connect_flows.insert(home, flow);
         effects.push(Effect::Session { home, message });
         effects.push(Effect::Ready { home, make: true });
-        Ok(effects)
+        effects
     }
 
     /// Forgets the flow this device runs on `home`, which stops it.
@@ -107,7 +179,7 @@ impl AccountState {
     /// of reach when it started.
     pub fn home_flow_start(&self, home: HomeId) -> Option<ToHome> {
         let flow = self.connect_flows.get(&home)?;
-        (flow.state == ConnectState::Starting).then(|| helpers::start(flow))
+        (flow.state == ConnectState::Starting).then(|| flow.start())
     }
 
     /// Flow `flow` on `home` opened at `link`, if this device runs it and it
@@ -122,7 +194,7 @@ impl AccountState {
         if let Some(shown) = self.home_flow_mut(home, flow)
             && shown.state == ConnectState::Starting
         {
-            shown.state = ConnectState::Open { link, expires_at };
+            shown.set_state(ConnectState::Open { link, expires_at });
         }
     }
 
@@ -136,7 +208,22 @@ impl AccountState {
         if let Some(shown) = self.home_flow_mut(home, flow)
             && shown.running()
         {
-            shown.state = helpers::ended(outcome);
+            shown.set_state(helpers::ended(outcome));
+        }
+    }
+
+    /// Flow `flow` on `home`, sent to it [`START_WAIT`] ago, fails if it
+    /// starts still, with no word of it from its home since.
+    pub fn home_flow_unheard(&mut self, home: HomeId, flow: ConnectFlowId) {
+        let name = self
+            .home(&home)
+            .map_or("the home", |home| home.name.as_str());
+        let why = format!("Couldn't reach {name}. Try again.");
+        if let Some(shown) = self.home_flow_mut(home, flow)
+            && shown.state == ConnectState::Starting
+        {
+            let error = ErrorView::new(ErrorKind::Other, why);
+            shown.set_state(ConnectState::Failed { error });
         }
     }
 
@@ -339,12 +426,37 @@ impl AccountState {
                 why: why.to_owned(),
             },
         });
-        let flow = self.connect_flows.get(&home).map(|flow| ConnectFlowView {
-            provider: helpers::provider_view(flow.provider),
-            grants: helpers::grant_views(&flow.grants),
-            state: flow.state.clone(),
+        let flow = self.connect_flows.get(&home).map(|flow| {
+            let (provider, grants, connector) = match &flow.to {
+                FlowTo::Provider { provider, grants } => (
+                    helpers::provider_view(*provider),
+                    helpers::grant_views(grants),
+                    None,
+                ),
+                FlowTo::Connector { name, .. } => (
+                    ConnectionProvider::Unknown,
+                    Vec::new(),
+                    Some(name.clone()),
+                ),
+            };
+            ConnectFlowView {
+                provider,
+                grants,
+                connector,
+                pasted: matches!(
+                    flow.to,
+                    FlowTo::Connector { token: Some(_), .. }
+                ),
+                state: flow.state.clone(),
+            }
         });
-        HomeConnectView { can, flow }
+        let listed = self.listed_services(home).map(|listed| {
+            listed
+                .iter()
+                .map(connectors::helpers::listed_view)
+                .collect()
+        });
+        HomeConnectView { can, listed, flow }
     }
 
     /// The provider of `chat`'s home's cloud files, if one alone has them:
@@ -522,15 +634,6 @@ pub(crate) mod helpers {
     /// Whether `a` and `b` are to the same account, as far as the log says.
     pub(super) fn same_account(a: &Connection, b: &Connection) -> bool {
         a.provider == b.provider && a.address.eq_ignore_ascii_case(&b.address)
-    }
-
-    /// The message that starts `flow`.
-    pub(super) fn start(flow: &ConnectFlow) -> ToHome {
-        ToHome::Connect {
-            flow: flow.id,
-            provider: flow.provider,
-            grants: flow.grants.clone(),
-        }
     }
 
     /// How a flow that ended as `outcome` shows.

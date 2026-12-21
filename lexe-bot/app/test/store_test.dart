@@ -152,6 +152,8 @@ void main() {
                 title: ToolTitle(action: "send_email"),
                 input: "{}",
                 state: AnsweredApprovalState(allow: true),
+                always: false,
+                alwaysAsks: false,
               ),
             ),
             Block(
