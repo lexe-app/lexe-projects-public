@@ -3678,6 +3678,7 @@ class ChatSummary {
   final bool held;
   final bool unread;
   final BotView? bot;
+  final PrivacyLevelView? level;
   const ChatSummary({
     required this.id,
     required this.home,
@@ -3688,6 +3689,7 @@ class ChatSummary {
     required this.held,
     required this.unread,
     this.bot,
+    this.level,
   });
   @override
   operator ==(other) =>
@@ -3701,10 +3703,21 @@ class ChatSummary {
           pending == other.pending &&
           held == other.held &&
           unread == other.unread &&
-          bot == other.bot;
+          bot == other.bot &&
+          level == other.level;
   @override
-  get hashCode =>
-      (id, home, title, updatedAt, run, pending, held, unread, bot).hashCode;
+  get hashCode => (
+    id,
+    home,
+    title,
+    updatedAt,
+    run,
+    pending,
+    held,
+    unread,
+    bot,
+    level,
+  ).hashCode;
 }
 
 class FfiConverterChatSummary {
@@ -3759,6 +3772,11 @@ class FfiConverterChatSummary {
     );
     final bot = bot_lifted.value;
     new_offset += bot_lifted.bytesRead;
+    final level_lifted = FfiConverterOptionalPrivacyLevelView.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final level = level_lifted.value;
+    new_offset += level_lifted.bytesRead;
     return LiftRetVal(
       ChatSummary(
         id: id,
@@ -3770,6 +3788,7 @@ class FfiConverterChatSummary {
         held: held,
         unread: unread,
         bot: bot,
+        level: level,
       ),
       new_offset - buf.offsetInBytes,
     );
@@ -3786,6 +3805,7 @@ class FfiConverterChatSummary {
         FfiConverterBool.allocationSize(value.held) +
         FfiConverterBool.allocationSize(value.unread) +
         FfiConverterOptionalBotView.allocationSize(value.bot) +
+        FfiConverterOptionalPrivacyLevelView.allocationSize(value.level) +
         0;
     final buf = Uint8List(total_length);
     write(value, buf);
@@ -3830,6 +3850,10 @@ class FfiConverterChatSummary {
       value.bot,
       Uint8List.view(buf.buffer, new_offset),
     );
+    new_offset += FfiConverterOptionalPrivacyLevelView.write(
+      value.level,
+      Uint8List.view(buf.buffer, new_offset),
+    );
     return new_offset - buf.offsetInBytes;
   }
 
@@ -3843,6 +3867,7 @@ class FfiConverterChatSummary {
         FfiConverterBool.allocationSize(value.held) +
         FfiConverterBool.allocationSize(value.unread) +
         FfiConverterOptionalBotView.allocationSize(value.bot) +
+        FfiConverterOptionalPrivacyLevelView.allocationSize(value.level) +
         0;
   }
 }
@@ -3860,6 +3885,7 @@ class ChatView {
   final bool held;
   final bool browser;
   final BotView? bot;
+  final PrivacyLevelView? level;
   const ChatView({
     required this.id,
     required this.home,
@@ -3873,6 +3899,7 @@ class ChatView {
     required this.held,
     required this.browser,
     this.bot,
+    this.level,
   });
   @override
   operator ==(other) =>
@@ -3889,7 +3916,8 @@ class ChatView {
           pending == other.pending &&
           held == other.held &&
           browser == other.browser &&
-          bot == other.bot;
+          bot == other.bot &&
+          level == other.level;
   @override
   get hashCode => (
     id,
@@ -3904,6 +3932,7 @@ class ChatView {
     held,
     browser,
     bot,
+    level,
   ).hashCode;
 }
 
@@ -3974,6 +4003,11 @@ class FfiConverterChatView {
     );
     final bot = bot_lifted.value;
     new_offset += bot_lifted.bytesRead;
+    final level_lifted = FfiConverterOptionalPrivacyLevelView.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final level = level_lifted.value;
+    new_offset += level_lifted.bytesRead;
     return LiftRetVal(
       ChatView(
         id: id,
@@ -3988,6 +4022,7 @@ class FfiConverterChatView {
         held: held,
         browser: browser,
         bot: bot,
+        level: level,
       ),
       new_offset - buf.offsetInBytes,
     );
@@ -4007,6 +4042,7 @@ class FfiConverterChatView {
         FfiConverterBool.allocationSize(value.held) +
         FfiConverterBool.allocationSize(value.browser) +
         FfiConverterOptionalBotView.allocationSize(value.bot) +
+        FfiConverterOptionalPrivacyLevelView.allocationSize(value.level) +
         0;
     final buf = Uint8List(total_length);
     write(value, buf);
@@ -4063,6 +4099,10 @@ class FfiConverterChatView {
       value.bot,
       Uint8List.view(buf.buffer, new_offset),
     );
+    new_offset += FfiConverterOptionalPrivacyLevelView.write(
+      value.level,
+      Uint8List.view(buf.buffer, new_offset),
+    );
     return new_offset - buf.offsetInBytes;
   }
 
@@ -4079,6 +4119,7 @@ class FfiConverterChatView {
         FfiConverterBool.allocationSize(value.held) +
         FfiConverterBool.allocationSize(value.browser) +
         FfiConverterOptionalBotView.allocationSize(value.bot) +
+        FfiConverterOptionalPrivacyLevelView.allocationSize(value.level) +
         0;
   }
 }
@@ -7112,6 +7153,8 @@ class HomeView {
   final HomeFilesView files;
   final MemoryView memory;
   final HomeSecretsView secrets;
+  final PrivacyLevelView? level;
+  final EnclaveCheckView? enclave;
   const HomeView({
     required this.id,
     required this.kind,
@@ -7129,6 +7172,8 @@ class HomeView {
     required this.files,
     required this.memory,
     required this.secrets,
+    this.level,
+    this.enclave,
   });
   @override
   operator ==(other) =>
@@ -7149,7 +7194,9 @@ class HomeView {
           connect == other.connect &&
           files == other.files &&
           memory == other.memory &&
-          secrets == other.secrets;
+          secrets == other.secrets &&
+          level == other.level &&
+          enclave == other.enclave;
   @override
   get hashCode => (
     id,
@@ -7168,6 +7215,8 @@ class HomeView {
     files,
     memory,
     secrets,
+    level,
+    enclave,
   ).hashCode;
 }
 
@@ -7258,6 +7307,16 @@ class FfiConverterHomeView {
     );
     final secrets = secrets_lifted.value;
     new_offset += secrets_lifted.bytesRead;
+    final level_lifted = FfiConverterOptionalPrivacyLevelView.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final level = level_lifted.value;
+    new_offset += level_lifted.bytesRead;
+    final enclave_lifted = FfiConverterOptionalEnclaveCheckView.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final enclave = enclave_lifted.value;
+    new_offset += enclave_lifted.bytesRead;
     return LiftRetVal(
       HomeView(
         id: id,
@@ -7276,6 +7335,8 @@ class FfiConverterHomeView {
         files: files,
         memory: memory,
         secrets: secrets,
+        level: level,
+        enclave: enclave,
       ),
       new_offset - buf.offsetInBytes,
     );
@@ -7299,6 +7360,8 @@ class FfiConverterHomeView {
         FfiConverterHomeFilesView.allocationSize(value.files) +
         FfiConverterMemoryView.allocationSize(value.memory) +
         FfiConverterHomeSecretsView.allocationSize(value.secrets) +
+        FfiConverterOptionalPrivacyLevelView.allocationSize(value.level) +
+        FfiConverterOptionalEnclaveCheckView.allocationSize(value.enclave) +
         0;
     final buf = Uint8List(total_length);
     write(value, buf);
@@ -7371,6 +7434,14 @@ class FfiConverterHomeView {
       value.secrets,
       Uint8List.view(buf.buffer, new_offset),
     );
+    new_offset += FfiConverterOptionalPrivacyLevelView.write(
+      value.level,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterOptionalEnclaveCheckView.write(
+      value.enclave,
+      Uint8List.view(buf.buffer, new_offset),
+    );
     return new_offset - buf.offsetInBytes;
   }
 
@@ -7391,6 +7462,8 @@ class FfiConverterHomeView {
         FfiConverterHomeFilesView.allocationSize(value.files) +
         FfiConverterMemoryView.allocationSize(value.memory) +
         FfiConverterHomeSecretsView.allocationSize(value.secrets) +
+        FfiConverterOptionalPrivacyLevelView.allocationSize(value.level) +
+        FfiConverterOptionalEnclaveCheckView.allocationSize(value.enclave) +
         0;
   }
 }
@@ -7793,6 +7866,7 @@ class ModelView {
   final ModelPriceView? price;
   final bool seesImages;
   final String? withPlan;
+  final PrivacyLevelView level;
   const ModelView({
     required this.id,
     required this.name,
@@ -7801,6 +7875,7 @@ class ModelView {
     this.price,
     required this.seesImages,
     this.withPlan,
+    required this.level,
   });
   @override
   operator ==(other) =>
@@ -7812,10 +7887,19 @@ class ModelView {
           relativeCost == other.relativeCost &&
           price == other.price &&
           seesImages == other.seesImages &&
-          withPlan == other.withPlan;
+          withPlan == other.withPlan &&
+          level == other.level;
   @override
-  get hashCode =>
-      (id, name, default_, relativeCost, price, seesImages, withPlan).hashCode;
+  get hashCode => (
+    id,
+    name,
+    default_,
+    relativeCost,
+    price,
+    seesImages,
+    withPlan,
+    level,
+  ).hashCode;
 }
 
 class FfiConverterModelView {
@@ -7860,6 +7944,11 @@ class FfiConverterModelView {
     );
     final withPlan = withPlan_lifted.value;
     new_offset += withPlan_lifted.bytesRead;
+    final level_lifted = FfiConverterPrivacyLevelView.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final level = level_lifted.value;
+    new_offset += level_lifted.bytesRead;
     return LiftRetVal(
       ModelView(
         id: id,
@@ -7869,6 +7958,7 @@ class FfiConverterModelView {
         price: price,
         seesImages: seesImages,
         withPlan: withPlan,
+        level: level,
       ),
       new_offset - buf.offsetInBytes,
     );
@@ -7883,6 +7973,7 @@ class FfiConverterModelView {
         FfiConverterOptionalModelPriceView.allocationSize(value.price) +
         FfiConverterBool.allocationSize(value.seesImages) +
         FfiConverterOptionalString.allocationSize(value.withPlan) +
+        FfiConverterPrivacyLevelView.allocationSize(value.level) +
         0;
     final buf = Uint8List(total_length);
     write(value, buf);
@@ -7919,6 +8010,10 @@ class FfiConverterModelView {
       value.withPlan,
       Uint8List.view(buf.buffer, new_offset),
     );
+    new_offset += FfiConverterPrivacyLevelView.write(
+      value.level,
+      Uint8List.view(buf.buffer, new_offset),
+    );
     return new_offset - buf.offsetInBytes;
   }
 
@@ -7930,6 +8025,7 @@ class FfiConverterModelView {
         FfiConverterOptionalModelPriceView.allocationSize(value.price) +
         FfiConverterBool.allocationSize(value.seesImages) +
         FfiConverterOptionalString.allocationSize(value.withPlan) +
+        FfiConverterPrivacyLevelView.allocationSize(value.level) +
         0;
   }
 }
@@ -30572,6 +30668,44 @@ class TextPreviewRow extends PreviewRow {
   get hashCode => text.hashCode;
 }
 
+enum PrivacyLevelView { tee, zdr, unchecked }
+
+class FfiConverterPrivacyLevelView {
+  static LiftRetVal<PrivacyLevelView> read(Uint8List buf) {
+    final index = buf.buffer.asByteData(buf.offsetInBytes).getInt32(0);
+    switch (index) {
+      case 1:
+        return LiftRetVal(PrivacyLevelView.tee, 4);
+      case 2:
+        return LiftRetVal(PrivacyLevelView.zdr, 4);
+      case 3:
+        return LiftRetVal(PrivacyLevelView.unchecked, 4);
+      default:
+        throw UniffiInternalError(
+          UniffiInternalError.unexpectedEnumCase,
+          "Unable to determine enum variant",
+        );
+    }
+  }
+
+  static PrivacyLevelView lift(RustBuffer buffer) {
+    return FfiConverterPrivacyLevelView.read(buffer.asUint8List()).value;
+  }
+
+  static RustBuffer lower(PrivacyLevelView input) {
+    return toRustBuffer(createUint8ListFromInt(input.index + 1));
+  }
+
+  static int allocationSize(PrivacyLevelView _value) {
+    return 4;
+  }
+
+  static int write(PrivacyLevelView value, Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, value.index + 1);
+    return 4;
+  }
+}
+
 sealed class QuestionState {
   const QuestionState();
   RustBuffer lower();
@@ -36719,6 +36853,52 @@ class FfiConverterOptionalPreviewView {
     }
     buf[0] = 1;
     return FfiConverterPreviewView.write(
+          value,
+          Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
+        ) +
+        1;
+  }
+}
+
+class FfiConverterOptionalPrivacyLevelView {
+  static PrivacyLevelView? lift(RustBuffer buf) {
+    return FfiConverterOptionalPrivacyLevelView.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<PrivacyLevelView?> read(Uint8List buf) {
+    if (ByteData.view(buf.buffer, buf.offsetInBytes).getInt8(0) == 0) {
+      return LiftRetVal(null, 1);
+    }
+    final result = FfiConverterPrivacyLevelView.read(
+      Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
+    );
+    return LiftRetVal<PrivacyLevelView?>(result.value, result.bytesRead + 1);
+  }
+
+  static int allocationSize([PrivacyLevelView? value]) {
+    if (value == null) {
+      return 1;
+    }
+    return FfiConverterPrivacyLevelView.allocationSize(value) + 1;
+  }
+
+  static RustBuffer lower(PrivacyLevelView? value) {
+    if (value == null) {
+      return toRustBuffer(Uint8List.fromList([0]));
+    }
+    final length = FfiConverterOptionalPrivacyLevelView.allocationSize(value);
+    final buf = Uint8List(length);
+    FfiConverterOptionalPrivacyLevelView.write(value, buf);
+    return toRustBuffer(buf);
+  }
+
+  static int write(PrivacyLevelView? value, Uint8List buf) {
+    if (value == null) {
+      buf[0] = 0;
+      return 1;
+    }
+    buf[0] = 1;
+    return FfiConverterPrivacyLevelView.write(
           value,
           Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
         ) +

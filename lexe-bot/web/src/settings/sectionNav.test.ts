@@ -81,6 +81,8 @@ const home = (id: string, name: string): HomeView => ({
   },
   memory: { text: "", max_len: 8000, changed: null },
   secrets: { kept: [], change: null, sets_uses: false },
+  level: null,
+  enclave: null,
 });
 
 /**

@@ -143,6 +143,7 @@ impl NewChat {
             home: self.home,
             title: TITLE.to_owned(),
             model: None,
+            level: None,
             re: None,
         };
         writer.write(&mut servers, self.home.into(), body);

@@ -10,6 +10,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         ModelView,
         ModelsUpdate,
         PriceView,
+        PrivacyLevelView,
         SettingsUpdate,
         SettingsView;
 import 'package:flutter/material.dart';
@@ -45,6 +46,7 @@ const models = [
     relativeCost: 1,
     price: flashPrice,
     seesImages: true,
+    level: PrivacyLevelView.tee,
   ),
   ModelView(
     id: "glm-5.3",
@@ -53,6 +55,7 @@ const models = [
     relativeCost: 3.43,
     price: glmPrice,
     seesImages: false,
+    level: PrivacyLevelView.tee,
   ),
   ModelView(
     id: "qwen3.5-coder",
@@ -60,6 +63,7 @@ const models = [
     default_: false,
     relativeCost: null,
     seesImages: false,
+    level: PrivacyLevelView.tee,
   ),
 ];
 
@@ -131,6 +135,7 @@ void main() {
       relativeCost: 1.04,
       price: glmPrice,
       seesImages: false,
+      level: PrivacyLevelView.tee,
     );
     expect(relativePrice(near), "Cheapest");
     // A price that no other compares with ends it with nothing.
@@ -140,6 +145,7 @@ void main() {
       default_: false,
       price: glmPrice,
       seesImages: false,
+      level: PrivacyLevelView.tee,
     );
     expect(relativePrice(alone), null);
   });

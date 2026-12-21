@@ -21,6 +21,7 @@ const notes: ChatView = {
   held: true,
   browser: false,
   bot: null,
+  level: null,
 };
 
 afterEach(() => {

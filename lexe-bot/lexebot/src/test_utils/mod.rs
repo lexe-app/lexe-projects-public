@@ -17,6 +17,7 @@ pub mod search;
 pub mod site;
 
 use std::{
+    collections::BTreeMap,
     env, fs, io,
     path::{Path, PathBuf},
     sync::{Arc, LazyLock, Mutex},
@@ -618,6 +619,7 @@ pub fn real_provider() -> Option<(String, api::Provider)> {
         models: vec![model.clone()],
         default_model: model,
         sees_images: Vec::new(),
+        levels: BTreeMap::new(),
     };
     Some((url, provider))
 }

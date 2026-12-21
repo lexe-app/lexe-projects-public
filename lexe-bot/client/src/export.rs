@@ -622,7 +622,9 @@ mod test {
     use crate::{
         blocks::test::{Log, asks, chat, device, home, id},
         connections::helpers::OFFER_CONNECTION,
-        view::{ComputerView, ErrorKind, HomeState, ModelView},
+        view::{
+            ComputerView, ErrorKind, HomeState, ModelView, PrivacyLevelView,
+        },
     };
 
     /// 2026-11-30, 09:00 UTC, in unix milliseconds.
@@ -667,6 +669,7 @@ mod test {
                 home: home(),
                 title: title.to_owned(),
                 model: None,
+                level: None,
                 re: None,
             };
             self.write(home().into(), made);
@@ -812,6 +815,7 @@ mod test {
             price: None,
             sees_images: false,
             with_plan: None,
+            level: PrivacyLevelView::Tee,
         }];
         (log, re)
     }

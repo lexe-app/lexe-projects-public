@@ -33,6 +33,7 @@ const SUMMARY: ChatSummary = {
   held: true,
   unread: false,
   bot: null,
+  level: null,
 };
 /** A chat the core has open from before. */
 const GROCERIES: ChatView = {
@@ -48,6 +49,7 @@ const GROCERIES: ChatView = {
   held: true,
   browser: false,
   bot: null,
+  level: null,
 };
 
 /**

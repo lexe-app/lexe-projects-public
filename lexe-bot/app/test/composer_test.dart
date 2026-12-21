@@ -19,6 +19,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         ModelsUpdate,
         OnlineHomeState,
         PriceView,
+        PrivacyLevelView,
         RunView,
         SendIntent,
         SendMode,
@@ -120,6 +121,7 @@ const models = [
     relativeCost: 1,
     price: price,
     seesImages: true,
+    level: PrivacyLevelView.tee,
   ),
   ModelView(
     id: "glm-5.3",
@@ -128,6 +130,7 @@ const models = [
     relativeCost: 3.5,
     price: price,
     seesImages: false,
+    level: PrivacyLevelView.tee,
   ),
 ];
 
@@ -1018,6 +1021,7 @@ void main() {
                 relativeCost: 1,
                 price: price,
                 seesImages: false,
+                level: PrivacyLevelView.tee,
               ),
               ...models.skip(1),
             ],

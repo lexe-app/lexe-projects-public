@@ -3744,6 +3744,7 @@ impl Writer {
             home,
             title,
             model: None,
+            level: None,
             re: None,
         };
         self.write(servers, home.into(), body);
@@ -3854,6 +3855,7 @@ impl Writer {
                         home,
                         title,
                         model: None,
+                        level: None,
                         re: None,
                     };
                     self.write(servers, home.into(), body);
@@ -14642,6 +14644,7 @@ async fn formats_a_disk_no_device_saw_open() {
         home,
         title: "Written".to_owned(),
         model: None,
+        level: None,
         re: None,
     };
     writer.write(&mut platform.servers(), home.into(), body);
@@ -16658,6 +16661,7 @@ async fn a_chat(
         home,
         title: "Typed in".to_owned(),
         model: None,
+        level: None,
         re: None,
     };
     writer.write(&mut platform.servers(), home.into(), body);

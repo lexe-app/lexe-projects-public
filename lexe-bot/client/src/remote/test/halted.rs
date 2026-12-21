@@ -68,6 +68,7 @@ fn chat_on(client: &Client, platform: &TestPlatform, home: HomeId) -> ChatId {
         home,
         title: "Older".to_owned(),
         model: None,
+        level: None,
         re: None,
     };
     Writer::of(client).write(&mut platform.servers(), home.into(), body);

@@ -42,6 +42,8 @@ const cloud: HomeView = {
   },
   memory: { text: "", max_len: 8000, changed: null },
   secrets: { kept: [], change: null, sets_uses: false },
+  level: null,
+  enclave: null,
 };
 
 afterEach(() => {
@@ -115,6 +117,7 @@ describe("a chat's page, until the credit is read", () => {
       held: true,
       browser: false,
       bot: null,
+      level: null,
     };
     views.chat = chat;
     views.homes = [cloud];
@@ -156,6 +159,7 @@ describe("the free tier's limit, in the composer's place", () => {
     held: true,
     browser: false,
     bot: null,
+    level: null,
   };
   /** The limit: in a new chat's welcome, or an open chat's foot. */
   const limit = (target: HTMLElement) => target.querySelector(".free-out");
@@ -337,6 +341,7 @@ describe("Cloud's computer, its credits spent", () => {
     held: true,
     browser: false,
     bot: null,
+    level: null,
   };
   /** The plan's buttons beside the words, each outlined or not. */
   const plan = (target: HTMLElement) =>
@@ -487,6 +492,7 @@ describe("a plan Lexe gave", () => {
     held: true,
     unread: false,
     bot: null,
+    level: null,
   };
 
   it("says it is free by the greeting until the account has a chat", () => {
@@ -546,6 +552,7 @@ describe("a model picked in the composer", () => {
     price: null,
     sees_images: true,
     with_plan: null,
+    level: "tee",
   };
   const GLM: ModelView = { ...FLASH, id: "glm-5.3", name: "GLM 5.3" };
   /** The settings, naming `model` for new chats, with the rest they need. */
@@ -572,6 +579,7 @@ describe("a model picked in the composer", () => {
     held: true,
     browser: false,
     bot: null,
+    level: null,
   };
   /** The intents sent, of `kind`. */
   let sent: (kind: Intent["kind"]) => Intent[];

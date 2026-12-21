@@ -2982,6 +2982,7 @@ mod test {
                 home: home(),
                 title: "Other".to_owned(),
                 model: None,
+                level: None,
                 re: None,
             };
             log.write(home().into(), body);

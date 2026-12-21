@@ -38,6 +38,8 @@ const online: HomeView = {
   },
   memory: { text: "", max_len: 8000, changed: null },
   secrets: { kept: [], change: null, sets_uses: false },
+  level: null,
+  enclave: null,
 };
 
 /** A new chat its home took, which the log doesn't have yet. */
@@ -54,10 +56,11 @@ const taken: ChatView = {
   held: false,
   browser: false,
   bot: null,
+  level: null,
 };
 
 const summary = (chat: ChatView): ChatSummary => {
-  const { id, home, title, run, pending, held, bot } = chat;
+  const { id, home, title, run, pending, held, bot, level } = chat;
   return {
     id,
     home,
@@ -68,6 +71,7 @@ const summary = (chat: ChatView): ChatSummary => {
     held,
     unread: false,
     bot,
+    level,
   };
 };
 

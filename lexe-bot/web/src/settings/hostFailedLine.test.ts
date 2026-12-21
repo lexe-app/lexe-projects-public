@@ -75,6 +75,8 @@ const home = (
   },
   memory: { text: "", max_len: 8000, changed: null },
   secrets: { kept: [], change: null, sets_uses: false },
+  level: null,
+  enclave: null,
 });
 
 const ASLEEP: HomeState = { kind: "asleep" };
@@ -194,6 +196,7 @@ describe("the failed-check line on a chat's page", () => {
     held: true,
     browser: false,
     bot: null,
+    level: null,
   };
 
   const hello: Block = {

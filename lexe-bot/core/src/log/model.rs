@@ -137,6 +137,7 @@ use lexe_crypto::ed25519;
 
 use crate::{
     api::PurgeRequest,
+    enclave::PrivacyLevel,
     ghost::Ghost,
     ids::{
         BlobHash, ChatId, ConnectionId, ConnectorId, HomeId, ModelId, NodeId,
@@ -249,6 +250,9 @@ pub struct Chat {
     pub home: HomeId,
     pub title: String,
     pub model: Option<ModelId>,
+    /// The least private level that any of its records names; `None` if
+    /// none names one, as for a chat recorded before levels.
+    pub level: Option<PrivacyLevel>,
     /// `None` while empty.
     pub head: Option<NodeId>,
     /// The nodes written for it, in log order.
@@ -785,6 +789,7 @@ impl Model {
                 home,
                 title,
                 model,
+                level,
                 re,
             } => {
                 if WriterId::from(home) != writer {
@@ -801,7 +806,7 @@ impl Model {
                 }
                 let answered =
                     self.answer(seq, home, re, Some(chat), Answer::Chat);
-                self.apply_chat(chat, home, title, model);
+                self.apply_chat(chat, home, title, model, level);
                 self.erasable.titles.insert(chat, seq);
                 answered
             }
@@ -1176,10 +1181,13 @@ impl Model {
         home: HomeId,
         title: String,
         model: Option<ModelId>,
+        level: Option<PrivacyLevel>,
     ) {
         if let Some(existing) = self.chats.get_mut(&chat) {
             existing.title = title;
             existing.model = model;
+            // `None` is below every level, so it changes nothing.
+            existing.level = existing.level.max(level);
             return;
         }
         self.requested_chats.remove(&chat);
@@ -1188,6 +1196,7 @@ impl Model {
             home,
             title,
             model,
+            level,
             head: None,
             nodes: Vec::new(),
         };
@@ -2112,6 +2121,7 @@ mod test {
             home,
             title: title.to_owned(),
             model: None,
+            level: None,
             re,
         }
     }
@@ -2589,6 +2599,7 @@ mod test {
                 home: home(),
                 title: "Cats".to_owned(),
                 model: Some(ModelId::from("kimi-k3")),
+                level: None,
                 re: Some(set_model),
             },
         );
@@ -2661,6 +2672,7 @@ mod test {
             home: home(),
             title: "Greetings".to_owned(),
             model: kimi.clone(),
+            level: None,
             re: None,
         };
         log.ok(home(), title);
@@ -2672,6 +2684,43 @@ mod test {
         assert_eq!(log.model.chat(&c).unwrap().title, "Cats");
         assert_eq!(pending(&log.model, home()), []);
         assert_eq!(log.model.stray_answers(), []);
+    }
+
+    /// A chat's level is the least private any of its records names: a
+    /// more private one, or none, changes nothing, and one this version
+    /// doesn't know reads as unchecked.
+    #[test]
+    fn a_chat_takes_the_least_private_level() {
+        let mut log = Log::new();
+        let c = chat(1);
+        let leveled = |title: &str, level| Body::Chat {
+            chat: c,
+            home: home(),
+            title: title.to_owned(),
+            model: None,
+            level,
+            re: None,
+        };
+        let level = |log: &Log| log.model.chat(&c).unwrap().level;
+
+        log.ok(home(), leveled("Cats", None));
+        assert_eq!(level(&log), None);
+        log.ok(home(), leveled("Cats", Some(PrivacyLevel::Tee)));
+        assert_eq!(level(&log), Some(PrivacyLevel::Tee));
+        log.ok(home(), leveled("Cats again", None));
+        assert_eq!(level(&log), Some(PrivacyLevel::Tee));
+        log.ok(home(), leveled("Cats", Some(PrivacyLevel::Zdr)));
+        assert_eq!(level(&log), Some(PrivacyLevel::Zdr));
+        log.ok(home(), leveled("Cats", Some(PrivacyLevel::Tee)));
+        assert_eq!(level(&log), Some(PrivacyLevel::Zdr));
+        assert_eq!(log.model.chat(&c).unwrap().title, "Cats");
+
+        let mut later = serde_json::to_value(leveled("Cats", None)).unwrap();
+        later["level"] = "unknown_level".into();
+        let later = serde_json::from_value::<Body>(later).unwrap();
+        log.ok(home(), later);
+        assert_eq!(level(&log), Some(PrivacyLevel::Unchecked));
+        assert_eq!(log.model.rejected(), []);
     }
 
     /// A turn that stops at a gated call waits, still running, until an

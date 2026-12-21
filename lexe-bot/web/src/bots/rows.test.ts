@@ -45,6 +45,7 @@ function chat(id: string, bot: Partial<BotView> | null = null): ChatSummary {
       pending: false,
       ...bot,
     },
+    level: null,
   };
 }
 

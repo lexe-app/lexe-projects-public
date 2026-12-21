@@ -16,7 +16,10 @@ use lexe_bot_core::{
 };
 use serde_json::Map;
 
-use crate::{home::Home, plan::Rules};
+use crate::{
+    home::Home,
+    plan::{self, Rules},
+};
 
 /// What the model is told to write.
 pub const INSTRUCTION: &str = "Write a title for this conversation. Answer \
@@ -58,7 +61,8 @@ pub fn first(text: &str, attachments: &[BlobRef]) -> String {
 
 /// Has the cheapest model retitle `chat` in the background, if `opener`,
 /// whose turn has just run to its end, created it. A home that stops or
-/// halts first loses the title, and the first stays.
+/// halts first loses the title, and the first stays, as it does where the
+/// model is less private than the chat's level.
 pub fn retitle(home: &Arc<Home>, chat: ChatId, opener: &PendingRequest) {
     let Request::NewChat {
         text, attachments, ..
@@ -74,7 +78,9 @@ pub fn retitle(home: &Arc<Home>, chat: ChatId, opener: &PendingRequest) {
                     let rules = Rules::of(home);
                     let request =
                         request(model, &rules, found, text, attachments);
-                    Some((request, model.user_node(&opener.re)))
+                    let level = rules.tap.level(&request.model);
+                    let below = plan::below(found, level);
+                    (!below).then(|| (request, model.user_node(&opener.re)))
                 }
                 Due::Never => None,
             });
@@ -250,6 +256,7 @@ async fn write_model_title(
                 home: found.home,
                 title: title.clone(),
                 model: found.model.clone(),
+                level: found.level,
                 re: None,
             };
             [title].into_iter().chain(record).collect()

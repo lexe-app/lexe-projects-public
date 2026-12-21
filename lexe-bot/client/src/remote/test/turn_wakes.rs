@@ -115,6 +115,7 @@ fn end_stopped(
         home,
         title: "Hi".to_owned(),
         model: None,
+        level: None,
         re: None,
     };
     let ack = Body::Ack {

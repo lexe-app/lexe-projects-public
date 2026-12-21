@@ -44,6 +44,8 @@ const online: HomeView = {
   },
   memory: { text: "", max_len: 8000, changed: null },
   secrets: { kept: [], change: null, sets_uses: false },
+  level: null,
+  enclave: null,
 };
 
 const thinking: ChatView = {
@@ -59,6 +61,7 @@ const thinking: ChatView = {
   held: true,
   browser: false,
   bot: null,
+  level: null,
 };
 
 /** The answer so far, still streaming. */

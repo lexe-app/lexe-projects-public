@@ -12,6 +12,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         ModelView,
         ModelsUpdate,
         Pays,
+        PrivacyLevelView,
         SetSettingsIntent,
         SettingsUpdate,
         SettingsView;
@@ -193,6 +194,7 @@ void main() {
           default_: true,
           relativeCost: null,
           seesImages: false,
+          level: PrivacyLevelView.tee,
         ),
       ],
     );
@@ -234,6 +236,7 @@ void main() {
           default_: true,
           relativeCost: null,
           seesImages: true,
+          level: PrivacyLevelView.tee,
         ),
         ModelView(
           id: "glm-5-3",
@@ -241,6 +244,7 @@ void main() {
           default_: false,
           relativeCost: null,
           seesImages: false,
+          level: PrivacyLevelView.tee,
         ),
       ],
     );
@@ -269,6 +273,7 @@ void main() {
           default_: true,
           relativeCost: null,
           seesImages: true,
+          level: PrivacyLevelView.tee,
         ),
         ModelView(
           id: "glm-5-3",
@@ -276,6 +281,7 @@ void main() {
           default_: false,
           relativeCost: null,
           seesImages: false,
+          level: PrivacyLevelView.tee,
         ),
       ],
     );

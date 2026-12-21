@@ -75,8 +75,8 @@ use lexe_bot_agent::{
 use lexe_bot_core::{
     ids::{ChatId, HomeId, ModelId, NodeId},
     log::{
-        Body, HomeKind, Node, Part, Payload, Prompt, RecordRef, Request,
-        model::Model,
+        Body, HomeKind, Node, Outcome, Part, Payload, Prompt, RecordRef,
+        Request, model::Model,
     },
     session::{ComputerState, DeltaField, RunState, ToClient},
 };
@@ -270,6 +270,15 @@ impl World {
 
     fn model(&self) -> Model {
         test_utils::model(&self.backend, &self.account)
+    }
+
+    /// The outcome the home acked request `re` with, if it did.
+    fn outcome(&self, re: RecordRef) -> Option<Outcome> {
+        let records = test_utils::records(&self.backend, &self.account);
+        records.into_iter().find_map(|record| match record.body {
+            Body::Ack { re: acked, outcome } if acked == re => Some(outcome),
+            _ => None,
+        })
     }
 
     /// Appends the device's `request` of the home, about `chat`.

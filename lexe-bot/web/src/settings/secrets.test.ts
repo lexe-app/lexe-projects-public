@@ -128,6 +128,8 @@ function cloud(
     },
     memory: { text: "", max_len: 8000, changed: null },
     secrets: { kept: KEPT, change, sets_uses },
+    level: null,
+    enclave: null,
   };
 }
 

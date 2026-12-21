@@ -554,6 +554,7 @@ impl Running {
             proxy.as_ref(),
             search.as_ref(),
         );
+        let route = checkers.level();
         let home_key = credentials.home_key(&id);
         let MachineKeys {
             log_key,
@@ -839,6 +840,7 @@ impl Running {
             connect,
             cache_secret,
             &started.provider,
+            route,
             secrets.clone(),
             Arc::new(funding),
             slow,
@@ -1879,6 +1881,7 @@ mod test {
                 models: vec![model.clone()],
                 default_model: model,
                 sees_images: Vec::new(),
+                levels: BTreeMap::new(),
             },
             alarm: None,
             connect: ConnectClients::default(),

@@ -7,6 +7,9 @@
 //! reads the document from a program it doesn't control, and a client reads
 //! the report from a home, so both check it alike
 //! ([`EnclaveReport::try_from`]).
+//!
+//! Beside them, a chat's [`PrivacyLevel`]: whether its words go only to
+//! enclaves that a home checked.
 
 use std::ops::Deref;
 
@@ -48,6 +51,26 @@ pub enum EnclaveCheck {
     #[default]
     #[serde(other)]
     Unknown,
+}
+
+/// Who besides the user can read a chat's words, by where the words go. A
+/// home records a chat's level for the chat's life, and the server lists
+/// each model's. The variants go from the most private, so the least private
+/// of two levels is the greater.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PrivacyLevel {
+    /// The words go only to enclaves that the home checked.
+    Tee,
+    /// A host outside any enclave reads the words and promises to keep
+    /// nothing.
+    Zdr,
+    /// The words go wherever the home was told to send them, unchecked, as
+    /// from a home that calls its provider directly. A level that this
+    /// version doesn't know reads as this one, never as a more private one.
+    #[serde(other)]
+    Unchecked,
 }
 
 /// What a checker said it verified of an enclave, as its document says it,
@@ -479,6 +502,24 @@ mod test {
             search: Some(EnclaveCheck::Unknown),
         };
         assert_eq!(serde_json::from_value::<Enclaves>(json).unwrap(), expected);
+    }
+
+    /// Each level reads as it was sent, and one this version doesn't know as
+    /// the least private.
+    #[test]
+    fn an_unknown_level_reads_as_unchecked() {
+        use PrivacyLevel::{Tee, Unchecked, Zdr};
+        for (level, name) in
+            [(Tee, "tee"), (Zdr, "zdr"), (Unchecked, "unchecked")]
+        {
+            assert_eq!(serde_json::to_value(level).unwrap(), json!(name));
+            let read = serde_json::from_value::<PrivacyLevel>(json!(name));
+            assert_eq!(read.unwrap(), level);
+        }
+        let later =
+            serde_json::from_value::<PrivacyLevel>(json!("unknown_level"));
+        assert_eq!(later.unwrap(), Unchecked);
+        assert!(Tee < Zdr && Zdr < Unchecked);
     }
 
     /// Each field is refused out of its bounds or alphabet, and each bound

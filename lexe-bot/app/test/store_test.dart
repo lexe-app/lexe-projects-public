@@ -26,6 +26,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         ModelsUpdate,
         OpenChatIntent,
         PasswordChangedUpdate,
+        PrivacyLevelView,
         ReadySessionView,
         RoutineView,
         RoutinesUpdate,
@@ -222,6 +223,7 @@ void main() {
                 default_: true,
                 relativeCost: null,
                 seesImages: false,
+                level: PrivacyLevelView.tee,
               ),
               ModelView(
                 id: "kimi-k3",
@@ -229,6 +231,7 @@ void main() {
                 default_: false,
                 relativeCost: null,
                 seesImages: false,
+                level: PrivacyLevelView.tee,
               ),
             ],
           ),

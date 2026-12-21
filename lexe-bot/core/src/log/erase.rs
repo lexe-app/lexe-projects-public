@@ -15,11 +15,11 @@
 //! - H2. It names the sequence number it stands at.
 //! - H3. It stands for a `chat`, `node`, `request`, `ack` or `memory`.
 //! - H4. Emptying what it stands for changes nothing. This release checks a
-//!   husk of any list against the one it writes, list 4 ([`HUSK_VERSION`]). A
+//!   husk of any list against the one it writes, list 5 ([`HUSK_VERSION`]). A
 //!   husk of that list or an earlier one must also hold nothing it doesn't
-//!   know, as a record it erases must, and no `device` field, which the first
-//!   releases of these lists don't know; one of a later list may, as a later
-//!   release's.
+//!   know, as a record it erases must, and no `device` field, which no release
+//!   writes in a husk and the first releases of lists 1 to 4 don't know; one of
+//!   a later list may, as a later release's.
 //!
 //! It drops any other, as it drops a record with a bad signature. A husk
 //! that holds is read as the record it stands for: it counts for that
@@ -60,12 +60,13 @@ use crate::{
 };
 
 /// The list of content fields that [`Body::blanked`] empties, which a husk
-/// names as its `v`: list 4. List 2 empties what list 1 does and a tool
+/// names as its `v`: list 5. List 2 empties what list 1 does and a tool
 /// call's `preview`, and list 3 the same: it began with a request's `trial`,
 /// which a husk keeps, as the reducer reads it. List 4 began with the
 /// `set_bot` request, and empties its `name` too, but not its ghost, which
-/// holds no words.
-pub const HUSK_VERSION: u8 = 4;
+/// holds no words. List 5 empties what list 4 does: it began with a chat's
+/// `level`, which a husk keeps.
+pub const HUSK_VERSION: u8 = 5;
 
 /// What a device owes to erase ([`Model::owed`]): records, by sequence
 /// number, and the files that only they refer to.
@@ -412,8 +413,9 @@ impl SignedRecord {
                 | Body::Ack { .. }
                 | Body::Memory(_)
         );
-        // The first releases of these lists don't know `device`, and every
-        // reader must take the same husks.
+        // The first releases of lists 1 to 4 don't know `device`, and every
+        // reader must take the same husks of these lists. No release writes
+        // `device` in a husk, so a husk of list 5 holds none either.
         let known = self.record.device.is_none() && self.is_known();
         let holds = *at == seq
             && content_kind
@@ -476,6 +478,7 @@ mod test {
 
     use super::*;
     use crate::{
+        enclave::PrivacyLevel,
         ghost::{GhostColor, GhostShape},
         ids::{ChatId, HomeId, ModelId, NodeId, RoutineId, WriterId},
         log::{Gate, GateReason, Memory, RecordRef, Usage},
@@ -682,6 +685,7 @@ mod test {
                     home,
                     title: "Trip".to_owned(),
                     model: None,
+                    level: None,
                     re: Some(re),
                 },
                 Body::Chat {
@@ -689,6 +693,7 @@ mod test {
                     home,
                     title: String::new(),
                     model: None,
+                    level: None,
                     re: Some(re),
                 },
             ),
@@ -857,13 +862,13 @@ mod test {
                 },
             })
         };
-        // A husk of list 4, as this release writes.
+        // A husk of list 5, as this release writes.
         let record = memory("Likes tea");
         let mut emptied = memory("");
         let was = emptied["body"].take();
         emptied["body"] = json!({
             "kind": "purged",
-            "v": 4,
+            "v": 5,
             "seq": 7,
             "hash": "ab".repeat(32),
             "was": was,
@@ -935,6 +940,7 @@ mod test {
             home: HomeId::from_array([3; 16]),
             title: title.to_owned(),
             model: model.map(ModelId::from),
+            level: None,
             re: None,
         };
         let held = sign(Record {
@@ -1063,6 +1069,42 @@ mod test {
         });
         let other = sign(husk(&other, 7, held_hash).unwrap());
         assert!(!replaces(&pk, 7, &other, &held, held_hash));
+    }
+
+    /// A husk of a leveled chat keeps its `level`, which a reader of list 4,
+    /// from before levels, doesn't know. So it names list 5, which that
+    /// reader checks by its kind alone, as any later list's.
+    #[test]
+    fn a_leveled_chats_husk_is_of_list_5() {
+        let account = ed25519::KeyPair::from_seed(&[1; 32]);
+        let pk = *account.public_key();
+        let sign = |record: Record| SignedRecord::sign(&account, record);
+        let held = sign(Record {
+            v: Record::VERSION,
+            epoch: 0,
+            writer: WriterId::from_array([3; 16]),
+            n: 4,
+            at: 5,
+            body: Body::Chat {
+                chat: ChatId::from_array([2; 16]),
+                home: HomeId::from_array([3; 16]),
+                title: "Trip".to_owned(),
+                model: None,
+                level: Some(PrivacyLevel::Tee),
+                re: None,
+            },
+            device: None,
+        });
+        let held_hash = [0xab; 32];
+        let husk = husk(&held, 7, held_hash).unwrap();
+        let Body::Purged { v, was, .. } = &husk.body else {
+            panic!("Not a husk");
+        };
+        assert_eq!(serde_json::to_value(was).unwrap()["level"], json!("tee"));
+        let kind = |body: &Body| mem::discriminant(body);
+        assert!(*v > 4);
+        assert_eq!(kind(was), kind(&held.record.body));
+        assert!(replaces(&pk, 7, &sign(husk.clone()), &held, held_hash));
     }
 
     /// A husk of a call's node empties its preview, which list 1 doesn't

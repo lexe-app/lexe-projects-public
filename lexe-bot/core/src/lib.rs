@@ -7,7 +7,8 @@
 //!   and a call waiting for the user.
 //! - [`copy`]: the copies a device keeps of a cloud home's files, sealed.
 //! - [`deploy`]: each deployment's origins and release keys.
-//! - [`enclave`]: what a home's checkers verified of the enclaves it calls.
+//! - [`enclave`]: what a home's checkers verified of the enclaves it calls, and
+//!   who can read a chat.
 //! - [`feedback`]: what a person writes Lexe, sealed to Lexe's feedback key.
 //! - [`folders`]: the command that shares a folder of the user's computer.
 //! - [`ghost`]: a bot's ghost, the color and the shape it is drawn as.

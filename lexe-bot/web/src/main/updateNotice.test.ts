@@ -49,6 +49,7 @@ function chat(home: string, run: RunView): ChatSummary {
     held: true,
     unread: false,
     bot: null,
+    level: null,
   };
 }
 

@@ -114,6 +114,12 @@ The keys are test keys, for these logs alone.
   record erased, its husk without the signature; and husks with one:
   dropped, as the first releases don't know the field, and of a later list,
   read as its record.
+- `levels`: chats' levels, each the least private that any of the chat's
+  `chat` records names. A chat from before levels, which has none; a TEE
+  chat that a record without a level, or with a more private one, leaves
+  TEE, and a less private one makes ZDR; a level no release knows, read
+  as unchecked; and a chat from before levels that its next turn, on a
+  ZDR model, makes ZDR, which it stays back on a TEE model.
 
 ## Adding samples
 

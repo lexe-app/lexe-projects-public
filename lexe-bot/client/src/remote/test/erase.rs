@@ -228,6 +228,7 @@ pub(super) fn long_chat(chat: ChatId, home: HomeId, nodes: usize) -> Vec<Body> {
         home,
         title: "Long".to_owned(),
         model: None,
+        level: None,
         re: None,
     };
     let mut parent = None;
@@ -680,6 +681,7 @@ async fn a_fork_keeps_the_history_it_shows() {
             home,
             title,
             model: None,
+            level: None,
             re: None,
         };
         writer.write(&mut servers, home.into(), body);
@@ -795,6 +797,7 @@ async fn a_record_that_cant_be_husked_is_set_aside() {
             home,
             title: title.to_owned(),
             model: None,
+            level: None,
             re: None,
         };
         write(home.into(), chat(before, "Before"), true);

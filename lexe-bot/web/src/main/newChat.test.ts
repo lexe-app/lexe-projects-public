@@ -16,6 +16,7 @@ const chat: ChatSummary = {
   held: true,
   unread: false,
   bot: null,
+  level: null,
 };
 
 afterEach(() => {

@@ -20,7 +20,7 @@ use lexe_bot_core::{
         PlanStatus, ReportRequest, SaveCardRequest, TopUpRequest, WalletStatus,
     },
     attach::{AttachFlow, DeviceAttach, MachineHello},
-    enclave::EnclaveCheck,
+    enclave::{EnclaveCheck, PrivacyLevel},
     ghost::{self, Ghost},
     ids::{
         BlobHash, ChatId, ConnectFlowId, ConnectionId, ConnectorId, HomeId,
@@ -67,7 +67,7 @@ use crate::{
     search::Search,
     secrets::SecretChanges,
     update::Update,
-    verification::Verification,
+    verification::{EnclaveCheckView, EnclaveChecks, Verification},
     view::{
         AboutView, AllowanceView, AppleOfferView, ApplePackView, AppleRenewal,
         ApprovalMode, AttachState, AttachmentView, BotView, BotsView, CanView,
@@ -80,10 +80,11 @@ use crate::{
         HomeState, HomeUpdate, HomeView, MemoryView, MethodsView, MissedView,
         ModelView, NextComputer, NotKeptReason, OfferView, PayMethod, PayWith,
         PaymentPurpose, PaymentState, PaymentView, PeriodView, PlanFailureView,
-        PlanStanding, PlanView, PortalView, RoutineRef, RoutineView, RunView,
-        SandboxView, ScheduleView, SearchView, SendMode, SendView,
-        SettingsView, SyncState, SyncView, TimedWords, ToolTitle, TurnOutcome,
-        WaitingView, WalletKind, WalletStanding, WalletView, WhyOut,
+        PlanStanding, PlanView, PortalView, PrivacyLevelView, RoutineRef,
+        RoutineView, RunView, SandboxView, ScheduleView, SearchView, SendMode,
+        SendView, SettingsView, SyncState, SyncView, TimedWords, ToolTitle,
+        TurnOutcome, WaitingView, WalletKind, WalletStanding, WalletView,
+        WhyOut,
     },
 };
 #[cfg(feature = "tape")]
@@ -382,6 +383,10 @@ pub(crate) struct AccountState {
     pub deleted_desktops: BTreeMap<HomeId, DeletedDesktop>,
     /// Each machine home's sandbox, as its `lexebot` last said.
     pub sandboxes: BTreeMap<HomeId, SandboxState>,
+    /// What each machine home's checker last verified of its models'
+    /// enclave, as its `lexebot` last said. The session keeps the cloud
+    /// home's, in [`Self::verification`].
+    pub model_checks: BTreeMap<HomeId, EnclaveCheck>,
     /// What each home's `lexebot` is, as it last said. No view shows it.
     pub lexebots: BTreeMap<HomeId, Software>,
     /// The homes whose last status said they call their models through a
@@ -918,6 +923,7 @@ impl AccountState {
             held_stops: BTreeMap::new(),
             held_cancels: BTreeMap::new(),
             sandboxes: BTreeMap::new(),
+            model_checks: BTreeMap::new(),
             lexebots: BTreeMap::new(),
             charged_homes: BTreeSet::new(),
             deletions: BTreeMap::new(),
@@ -1458,6 +1464,13 @@ impl AccountState {
                 no_computer: _,
                 enclaves,
             } => {
+                // The session keeps a cloud home's report, which Settings
+                // shows too.
+                let models = enclaves.as_ref().map(|e| e.models.clone());
+                match models.filter(|_| !self.is_cloud(&home)) {
+                    Some(models) => self.model_checks.insert(home, models),
+                    None => self.model_checks.remove(&home),
+                };
                 self.files_status(home, changes_files, has_trash);
                 self.watch_status(home, watches_files);
                 self.secrets_status(home, sets_secret_uses);
@@ -1764,6 +1777,7 @@ impl AccountState {
         self.unheard.remove(&home);
         self.connectable.remove(&home);
         self.updates.remove(&home);
+        self.model_checks.remove(&home);
         if self.halts.remove(&home).is_some() {
             self.set_home_state(home, HomeState::Connecting);
         }
@@ -2682,6 +2696,7 @@ impl AccountState {
                     held: true,
                     unread: self.unread(&chat.id),
                     bot,
+                    level: self.chat_level(chat).map(PrivacyLevelView::of),
                 }
             })
             .collect::<Vec<_>>();
@@ -2700,6 +2715,7 @@ impl AccountState {
                 return None;
             }
             let (title, bot) = self.titled_bot(*chat, title);
+            let level = self.asked_level(&asked.home, asked.request);
             Some(ChatSummary {
                 id: chat.to_string(),
                 home: asked.home.to_string(),
@@ -2714,6 +2730,7 @@ impl AccountState {
                 held: false,
                 unread: false,
                 bot,
+                level: level.map(PrivacyLevelView::of),
             })
         });
         chats.extend(requested);
@@ -2766,10 +2783,12 @@ impl AccountState {
                 held: true,
                 browser: self.is_cloud(&chat.home) && self.called_browser(chat),
                 bot,
+                level: self.chat_level(chat).map(PrivacyLevelView::of),
             });
         }
-        let (title, model) =
-            self.unanswered().find_map(|asked| match asked.request {
+        let (title, model, level) = self.unanswered().find_map(|asked| {
+            let level = || self.asked_level(&asked.home, asked.request);
+            match asked.request {
                 Request::NewChat {
                     chat,
                     text,
@@ -2778,12 +2797,13 @@ impl AccountState {
                     ..
                 } if *chat == id => {
                     let title = helpers::pending_title(text, attachments);
-                    Some((title, model.clone()))
+                    Some((title, model.clone(), level()))
                 }
                 Request::Fork { chat, .. } if *chat == id =>
-                    Some(("New chat".to_owned(), None)),
+                    Some(("New chat".to_owned(), None, level())),
                 _ => None,
-            })?;
+            }
+        })?;
         let (title, bot) = self.titled_bot(id, title);
         Some(ChatView {
             id: id.to_string(),
@@ -2798,6 +2818,7 @@ impl AccountState {
             held: false,
             browser: false,
             bot,
+            level: level.map(PrivacyLevelView::of),
         })
     }
 
@@ -2842,6 +2863,83 @@ impl AccountState {
             ..model.clone()
         };
         self.models.iter().map(view).collect()
+    }
+
+    /// The level that `chat` shows: the level its records name, else, for a
+    /// chat made without a turn, its next turn's. A chat from before levels
+    /// that has nodes shows none until its next turn records one.
+    fn chat_level(&self, chat: &Chat) -> Option<PrivacyLevel> {
+        let next = || self.turn_level(&chat.home, chat.model.as_ref());
+        chat.level
+            .or_else(|| chat.nodes.is_empty().then(next).flatten())
+    }
+
+    /// The level that `chat`'s home counts for it before its next turn: the
+    /// level its records name, else, for a chat from before levels that has
+    /// nodes on a person's own computer, unchecked.
+    fn level_so_far(&self, chat: &Chat) -> Option<PrivacyLevel> {
+        let sent = !chat.nodes.is_empty() && !self.is_cloud(&chat.home);
+        chat.level.or(sent.then_some(PrivacyLevel::Unchecked))
+    }
+
+    /// The level of the chat that `request`, a `new_chat` or a `fork` to
+    /// `home`, asks for, as its home will record it: its first turn's, and
+    /// for a fork, the least private of that and its source's so far.
+    fn asked_level(
+        &self,
+        home: &HomeId,
+        request: &Request,
+    ) -> Option<PrivacyLevel> {
+        match request {
+            Request::NewChat { model, .. } =>
+                self.turn_level(home, model.as_ref()),
+            Request::Fork { from_chat, .. } => {
+                let from = self.model.chat(from_chat);
+                let model = from.and_then(|from| from.model.as_ref());
+                let level = from.and_then(|from| self.level_so_far(from));
+                level.max(self.turn_level(home, model))
+            }
+            _ => None,
+        }
+    }
+
+    /// The level of a turn on `home` of a chat that names `model`: the least
+    /// private of the home's and its model's ([`Self::turn_model`]).
+    fn turn_level(
+        &self,
+        home: &HomeId,
+        model: Option<&ModelId>,
+    ) -> Option<PrivacyLevel> {
+        let model = self.turn_model(model)?;
+        let model = self.models.iter().find(|m| m.id == model)?;
+        Some(self.home_level(home)?.max(model.level.into()))
+    }
+
+    /// The level of `home`'s way to its models, by its checker's last
+    /// report: unchecked if it calls them directly, or if this version
+    /// can't read the report.
+    fn home_level(&self, home: &HomeId) -> Option<PrivacyLevel> {
+        let level = match self.models_check(home)? {
+            EnclaveCheck::Direct | EnclaveCheck::Unknown =>
+                PrivacyLevel::Unchecked,
+            EnclaveCheck::Checking
+            | EnclaveCheck::Failed
+            | EnclaveCheck::Verified(_) => PrivacyLevel::Tee,
+        };
+        Some(level)
+    }
+
+    /// What `home`'s checker last verified of its models' enclave
+    /// ([`HomeView::enclave`]).
+    fn models_check(&self, home: &HomeId) -> Option<&EnclaveCheck> {
+        match self.is_cloud(home) {
+            true => self
+                .verification
+                .enclaves
+                .as_ref()
+                .map(EnclaveChecks::models),
+            false => self.model_checks.get(home),
+        }
     }
 
     /// Whether `chat` has a browser call, on any of its branches, which
@@ -4198,6 +4296,12 @@ impl AccountState {
                     files: self.home_files_view(home.home),
                     memory: self.memory_view(&home.home),
                     secrets: self.home_secrets_view(home.home),
+                    level: self
+                        .home_level(&home.home)
+                        .map(PrivacyLevelView::of),
+                    enclave: self
+                        .models_check(&home.home)
+                        .map(EnclaveCheckView::of),
                 })
             })
             .collect()
@@ -5555,6 +5659,7 @@ mod test {
     use super::*;
     use crate::{
         blocks::test::{Log, asks, chat, home, keys, other_device, started},
+        verification::router_report,
         view::{
             ConnectableProvider, ConnectableView, ConnectionProvider, Grant,
         },
@@ -5914,6 +6019,7 @@ mod test {
                 home: home(),
                 title: "Hi".to_owned(),
                 model: Some(ModelId::from(model)),
+                level: None,
                 re: None,
             };
             log.write(home().into(), chat);
@@ -5931,6 +6037,7 @@ mod test {
             price: None,
             sees_images: false,
             with_plan: None,
+            level: PrivacyLevelView::Tee,
         };
         log.state.models = vec![model("glm-5.3"), model("kimi-k3")];
         assert_eq!(shown(&log), both("glm-5.3", "glm-5.3"));
@@ -5978,6 +6085,7 @@ mod test {
             price: None,
             sees_images: false,
             free,
+            level: PrivacyLevel::Tee,
         };
         log.state.set_models(ModelsResponse {
             models: vec![model("glm-5.3", true), model("kimi-k3", false)],
@@ -5992,6 +6100,7 @@ mod test {
             home: home(),
             title: "Hi".to_owned(),
             model: kimi(),
+            level: None,
             re: None,
         };
         log.write(home().into(), opened);
@@ -6046,6 +6155,150 @@ mod test {
         assert_eq!(with_plan, [None, None]);
     }
 
+    /// A chat shows the level its records name, else, as one made without a
+    /// turn, its next turn's: the least private of its model's and its
+    /// home's, by the cloud home's kept report, which its status leaves, or
+    /// by a machine home's status in its session. Neither shows until its
+    /// home has reported.
+    #[test]
+    fn a_chat_shows_its_level() {
+        use PrivacyLevelView::{Tee, Unchecked, Zdr};
+        use lexe_bot_core::enclave::Enclaves;
+
+        let shown = |log: &Log| {
+            let header = log.state.chat_view().expect("Open").level;
+            assert_eq!(log.state.chat_summaries()[0].level, header);
+            let homes = log.state.home_views();
+            (header, homes[0].level)
+        };
+        let models = |level| {
+            vec![ModelView {
+                id: "glm-5.3".to_owned(),
+                name: "GLM 5.3".to_owned(),
+                default: true,
+                relative_cost: None,
+                price: None,
+                sees_images: false,
+                with_plan: None,
+                level,
+            }]
+        };
+        let made = |mut log: Log, level: Option<PrivacyLevel>| {
+            let chat = Body::Chat {
+                chat: chat(),
+                home: home(),
+                title: "Hi".to_owned(),
+                model: None,
+                level,
+                re: None,
+            };
+            log.write(home().into(), chat);
+            log
+        };
+        let status = |models: Option<EnclaveCheck>| ToClient::Status {
+            computer: ComputerState::Ready,
+            runs: Vec::new(),
+            sandbox: None,
+            lexebot: None,
+            update: None,
+            halted: None,
+            disk: None,
+            changes_files: false,
+            watches_files: false,
+            has_trash: false,
+            sets_secret_uses: false,
+            stops_through: true,
+            no_computer: false,
+            enclaves: models.map(|models| Enclaves {
+                models,
+                search: None,
+            }),
+        };
+
+        let mut log = made(Log::new(), None);
+        log.state.models = models(Tee);
+        log.state
+            .on_message(home(), status(Some(EnclaveCheck::Direct)), 0);
+        assert_eq!(shown(&log), (None, None));
+        let verified = EnclaveCheck::Verified(Box::new(router_report(0)));
+        let report = Enclaves {
+            models: verified,
+            search: None,
+        };
+        log.state.verification.enclaves = Some(EnclaveChecks::new(0, report));
+        assert_eq!(shown(&log), (Some(Tee), Some(Tee)));
+        log.state.models = models(Zdr);
+        assert_eq!(shown(&log), (Some(Zdr), Some(Tee)));
+        let log = made(log, Some(PrivacyLevel::Unchecked));
+        assert_eq!(shown(&log), (Some(Unchecked), Some(Tee)));
+
+        let machine = Log::with_home(LogHomeKind::Machine);
+        let mut log = made(machine, None);
+        log.state.models = models(Tee);
+        assert_eq!(shown(&log), (None, None));
+        log.state
+            .on_message(home(), status(Some(EnclaveCheck::Direct)), 0);
+        assert_eq!(shown(&log), (Some(Unchecked), Some(Unchecked)));
+        log.state
+            .on_message(home(), status(Some(EnclaveCheck::Checking)), 0);
+        assert_eq!(shown(&log), (Some(Tee), Some(Tee)));
+        // Its check goes with its session.
+        log.state.session_ended(home(), 0);
+        assert_eq!(shown(&log), (None, None));
+        log.state
+            .on_message(home(), status(Some(EnclaveCheck::Checking)), 0);
+        // An older `lexebot` reports none.
+        log.state.on_message(home(), status(None), 0);
+        assert_eq!(shown(&log), (None, None));
+    }
+
+    /// A chat from before levels that has nodes shows no level until a turn
+    /// records one: moved to a ZDR model for a turn, it shows ZDR once moved
+    /// back, as its records name.
+    #[test]
+    fn a_chat_from_before_levels_shows_where_it_went() {
+        use PrivacyLevelView::{Tee, Zdr};
+        use lexe_bot_core::enclave::Enclaves;
+
+        let model = |id: &str, level| ModelView {
+            id: id.to_owned(),
+            name: id.to_owned(),
+            default: id == "glm-5.3",
+            relative_cost: None,
+            price: None,
+            sees_images: false,
+            with_plan: None,
+            level,
+        };
+        let mut log = started();
+        log.state.models = vec![model("glm-5.3", Tee), model("kimi-k3", Zdr)];
+        let report = Enclaves {
+            models: EnclaveCheck::Verified(Box::new(router_report(0))),
+            search: None,
+        };
+        log.state.verification.enclaves = Some(EnclaveChecks::new(0, report));
+        let shown = |log: &Log| log.state.chat_view().expect("Open").level;
+        let record = |log: &mut Log, model: &str, level| {
+            let chat = Body::Chat {
+                chat: chat(),
+                home: home(),
+                title: "Hi".to_owned(),
+                model: Some(ModelId::from(model)),
+                level,
+                re: None,
+            };
+            log.write(home().into(), chat);
+        };
+
+        assert_eq!(shown(&log), None);
+        record(&mut log, "kimi-k3", None);
+        assert_eq!(shown(&log), None);
+        // Its turn records ZDR, which the move back copies.
+        record(&mut log, "kimi-k3", Some(PrivacyLevel::Zdr));
+        record(&mut log, "glm-5.3", Some(PrivacyLevel::Zdr));
+        assert_eq!(shown(&log), Some(Zdr));
+    }
+
     /// A chat that its home makes a bot shows so in its summary and its
     /// header, with its ghost and since when, until it is a chat again.
     #[test]
@@ -6088,6 +6341,7 @@ mod test {
             home: home(),
             title: "Later".to_owned(),
             model: None,
+            level: None,
             re: None,
         };
         log.write(home().into(), titled);
@@ -6118,6 +6372,7 @@ mod test {
                 home: home(),
                 title: title.to_owned(),
                 model: None,
+                level: None,
                 re: None,
             };
             log.write(home().into(), titled);
@@ -6154,6 +6409,7 @@ mod test {
                 home: home(),
                 title: "Plants".to_owned(),
                 model: None,
+                level: None,
                 re: None,
             };
             log.write(home().into(), titled);
@@ -6258,6 +6514,7 @@ mod test {
             home: home(),
             title: "Shopper".to_owned(),
             model: None,
+            level: None,
             re: None,
         };
         log.write(home().into(), titled);

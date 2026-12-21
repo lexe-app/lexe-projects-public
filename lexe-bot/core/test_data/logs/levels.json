@@ -1,0 +1,74 @@
+{
+  "epoch": 0,
+  "seq": 20,
+  "homes": [
+    {
+      "home": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "home_kind": "cloud",
+      "name": "Cloud",
+      "pk": "646cbd392d4d3387f0bd5f2150f9c78c90f2e719cb3a906b6b45911549f13722",
+      "retired": false
+    }
+  ],
+  "settings": null,
+  "deposits": [],
+  "prompts": [],
+  "chats": [
+    {
+      "chat": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "home": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "title": "Before",
+      "model": "glm-5.3",
+      "head": null,
+      "nodes": []
+    },
+    {
+      "chat": "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2",
+      "home": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "title": "Tomatoes and peppers",
+      "model": "glm-5.3",
+      "level": "zdr",
+      "head": null,
+      "nodes": []
+    },
+    {
+      "chat": "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+      "home": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "title": "Later",
+      "model": "glm-5.3",
+      "level": "unchecked",
+      "head": null,
+      "nodes": []
+    },
+    {
+      "chat": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4",
+      "home": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "title": "Weekend",
+      "model": "glm-5.3",
+      "level": "zdr",
+      "head": null,
+      "nodes": []
+    }
+  ],
+  "pending": [],
+  "routines": [],
+  "connections": [],
+  "writers": [
+    {
+      "writer": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "next_n": 15
+    },
+    {
+      "writer": "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
+      "next_n": 5
+    }
+  ],
+  "skips": [],
+  "rejected": [],
+  "dropped": {
+    "count": 0,
+    "last": []
+  },
+  "stray_answers": [],
+  "unread": []
+}

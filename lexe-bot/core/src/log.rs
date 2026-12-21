@@ -62,6 +62,7 @@ use serde_with::{DisplayFromStr, serde_as};
 
 use crate::{
     api::HomeConfig,
+    enclave::PrivacyLevel,
     ghost::Ghost,
     ids::{
         BlobHash, ChatId, ConnectionId, ConnectorId, HomeId, ModelId, NodeId,
@@ -197,7 +198,8 @@ pub enum Body {
     /// would be dropped by them ([`erase`]).
     Read { chat: ChatId, seen: u64 },
     /// From the chat's home: creates the chat or changes its title or
-    /// model. The latest wins, and a chat's home never changes.
+    /// model. The latest wins, but a chat's home never changes, and its
+    /// level is the least private that any of its records names.
     Chat {
         chat: ChatId,
         home: HomeId,
@@ -206,6 +208,14 @@ pub enum Body {
         /// turn and only `set_model` changes. Until then `None`, and the chat
         /// follows the account's default.
         model: Option<ModelId>,
+        /// Who can read the chat. Its home records the level by where the
+        /// chat's first turn goes: in the chat's first record, or, for a
+        /// chat made without a turn, in the record its first turn writes.
+        /// Each record after copies the level.
+        // compat: Chats recorded before levels have none, and a record
+        // without one changes nothing.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        level: Option<PrivacyLevel>,
         re: Option<RecordRef>,
     },
     /// From the chat's home: a node of the chat's tree, a child of the
@@ -2090,6 +2100,7 @@ mod test {
                     home: home(),
                     title: "Cats".to_owned(),
                     model: None,
+                    level: None,
                     re: Some(re()),
                 },
                 json!({
@@ -2434,6 +2445,7 @@ mod test {
                         home: home(),
                         title: String::new(),
                         model: None,
+                        level: None,
                         re: None,
                     }),
                 },
@@ -3141,6 +3153,54 @@ mod test {
                 ghost
             }
         );
+    }
+
+    /// A reader from before levels reads a chat's record without its level,
+    /// and a reader now reads one from before as naming none.
+    #[test]
+    fn an_older_reader_skips_a_level() {
+        /// [`Body`] before levels, in part.
+        #[derive(Debug, PartialEq, Deserialize)]
+        #[serde(tag = "kind", rename_all = "snake_case")]
+        enum Older {
+            Chat {
+                chat: ChatId,
+                title: String,
+                model: Option<ModelId>,
+            },
+            #[serde(other)]
+            Unknown,
+        }
+        let leveled = Body::Chat {
+            chat: chat(),
+            home: home(),
+            title: "Cats".to_owned(),
+            model: None,
+            level: Some(PrivacyLevel::Tee),
+            re: None,
+        };
+        let json = serde_json::to_value(leveled).unwrap();
+        assert_eq!(json["level"], json!("tee"));
+        let read = serde_json::from_value::<Older>(json).unwrap();
+        assert_eq!(
+            read,
+            Older::Chat {
+                chat: chat(),
+                title: "Cats".to_owned(),
+                model: None,
+            }
+        );
+
+        let older = json!({
+            "kind": "chat",
+            "chat": "02".repeat(16),
+            "home": "03".repeat(16),
+            "title": "Cats",
+            "model": null,
+            "re": null,
+        });
+        let read = serde_json::from_value::<Body>(older).unwrap();
+        assert!(matches!(read, Body::Chat { level: None, .. }));
     }
 
     /// A reader from before `bot_order` takes the record as a kind it

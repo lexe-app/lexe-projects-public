@@ -649,7 +649,14 @@ unread: boolean,
 /**
  * The chat is a bot; `None` for a chat.
  */
-bot: BotView | null, };
+bot: BotView | null, 
+/**
+ * Who can read the chat: the least private level that its records name.
+ * A chat asked for, or recorded before levels, has its next turn's
+ * level, the least private of its home's and its model's. `None` while
+ * that level isn't known.
+ */
+level: PrivacyLevelView | null, };
 
 /**
  * The open chat. Its blocks come in `blocks` updates.
@@ -698,7 +705,11 @@ browser: boolean,
 /**
  * The chat is a bot; `None` for a chat.
  */
-bot: BotView | null, };
+bot: BotView | null, 
+/**
+ * Who can read it, as [`ChatSummary::level`] says.
+ */
+level: PrivacyLevelView | null, };
 
 /**
  * What a mailed code is for, while the session is `awaiting_code`.
@@ -1888,7 +1899,21 @@ memory: MemoryView,
 /**
  * The secrets its agent may use by name, which only a cloud home keeps.
  */
-secrets: HomeSecretsView, };
+secrets: HomeSecretsView, 
+/**
+ * Who can read a new chat on this home, by how the home reaches its
+ * models now: `unchecked` if it calls them directly, else `tee`, where
+ * each model's own level ([`ModelView::level`]) applies. `None` until
+ * the home reports its checker, as before a machine home's session
+ * opens.
+ */
+level: PrivacyLevelView | null, 
+/**
+ * What its checker last verified of its models' enclave: a cloud
+ * home's as this device kept it, a machine home's as its last status
+ * said. `None` until it reports.
+ */
+enclave: EnclaveCheckView | null, };
 
 /**
  * This device's checks of a host.
@@ -2223,7 +2248,13 @@ sees_images: boolean,
  * shows of each other model, which can't be picked: `With a plan`.
  * `None` for a model the account's homes run.
  */
-with_plan: string | null, };
+with_plan: string | null, 
+/**
+ * Who besides the user can read a chat's words on this model. A home
+ * whose own level is `unchecked` ([`HomeView::level`]) sends the words
+ * to every model unchecked.
+ */
+level: PrivacyLevelView, };
 
 /**
  * A bot that a new chat becomes at once.
@@ -2603,6 +2634,12 @@ per_words: string,
  * Per million tokens, in whole credits, rounded up: `2,175`.
  */
 per_tokens: string, };
+
+/**
+ * Who besides the user can read a chat's words, as [`PrivacyLevel`] says.
+ * A UI shows a closed lock for `tee` and an open lock for the others.
+ */
+export type PrivacyLevelView = "tee" | "zdr" | "unchecked";
 
 /**
  * A product a `show_products` call showed. Each text is a label.

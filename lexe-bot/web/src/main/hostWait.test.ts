@@ -48,6 +48,8 @@ const home = (id: string, state: HomeState): HomeView => ({
   },
   memory: { text: "", max_len: 8000, changed: null },
   secrets: { kept: [], change: null, sets_uses: false },
+  level: null,
+  enclave: null,
 });
 
 /** A turn of the open chat, waiting for home `h`. */
@@ -64,6 +66,7 @@ const queued: ChatView = {
   held: true,
   browser: false,
   bot: null,
+  level: null,
 };
 
 /** The client's homes: `h` in `state`, and any `others`. */

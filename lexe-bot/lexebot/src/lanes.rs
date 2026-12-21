@@ -373,6 +373,7 @@ impl ChatLane {
             mut prepare,
             approval,
             steers,
+            ..
         } = plan;
         // In use until it ends, or waits at its gate. The requests its plan
         // read are no longer work.

@@ -54,6 +54,7 @@ const summary = (
   held: true,
   unread: false,
   bot: botView,
+  level: null,
 });
 
 function routine(change: Partial<RoutineView> = {}): RoutineView {

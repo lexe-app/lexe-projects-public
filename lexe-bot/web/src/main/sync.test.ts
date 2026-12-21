@@ -62,6 +62,7 @@ describe("the chats, in a first sync", () => {
     held: false,
     unread: false,
     bot: null,
+    level: null,
   };
   /** The list's titles, and its lines in place of chats. */
   function chats(first: boolean, listed: ChatSummary[]) {

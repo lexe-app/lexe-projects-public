@@ -7,6 +7,7 @@ use std::fmt;
 
 use lexe_bot_core::{
     api::{self, LinkResponse, ModelPrice, ModelsResponse, Renewal},
+    enclave::PrivacyLevel,
     ghost::{self, Ghost},
     log::{self, BlobRef},
     order::{Order, Stage},
@@ -21,9 +22,15 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::{
-    config::Pays, copies::FileCache, credit, files::HomeFilesView,
-    intent::Secret, markdown::MdBlock, picture::Kind, secrets::HomeSecretsView,
-    verification::VerificationView,
+    config::Pays,
+    copies::FileCache,
+    credit,
+    files::HomeFilesView,
+    intent::Secret,
+    markdown::MdBlock,
+    picture::Kind,
+    secrets::HomeSecretsView,
+    verification::{EnclaveCheckView, VerificationView},
 };
 
 // --- Session --- //
@@ -403,6 +410,45 @@ pub struct ModelView {
     /// shows of each other model, which can't be picked: `With a plan`.
     /// `None` for a model the account's homes run.
     pub with_plan: Option<String>,
+    /// Who besides the user can read a chat's words on this model. A home
+    /// whose own level is `unchecked` ([`HomeView::level`]) sends the words
+    /// to every model unchecked.
+    pub level: PrivacyLevelView,
+}
+
+/// Who besides the user can read a chat's words, as [`PrivacyLevel`] says.
+/// A UI shows a closed lock for `tee` and an open lock for the others.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(rename_all = "snake_case")]
+pub enum PrivacyLevelView {
+    /// Only enclaves the home checked.
+    Tee,
+    /// A host outside any enclave, which promises to keep nothing.
+    Zdr,
+    /// Wherever the home was told to send them, with nothing checked.
+    Unchecked,
+}
+
+impl PrivacyLevelView {
+    pub(crate) fn of(level: PrivacyLevel) -> Self {
+        match level {
+            PrivacyLevel::Tee => Self::Tee,
+            PrivacyLevel::Zdr => Self::Zdr,
+            PrivacyLevel::Unchecked => Self::Unchecked,
+        }
+    }
+}
+
+impl From<PrivacyLevelView> for PrivacyLevel {
+    fn from(level: PrivacyLevelView) -> Self {
+        match level {
+            PrivacyLevelView::Tee => Self::Tee,
+            PrivacyLevelView::Zdr => Self::Zdr,
+            PrivacyLevelView::Unchecked => Self::Unchecked,
+        }
+    }
 }
 
 impl ModelView {
@@ -432,6 +478,7 @@ impl ModelView {
             price: model.price.as_ref().map(ModelPriceView::of),
             sees_images: model.sees_images,
             with_plan: None,
+            level: PrivacyLevelView::of(model.level),
         });
         views.collect()
     }
@@ -1220,6 +1267,11 @@ pub struct ChatSummary {
     pub unread: bool,
     /// The chat is a bot; `None` for a chat.
     pub bot: Option<BotView>,
+    /// Who can read the chat: the least private level that its records name.
+    /// A chat asked for, or recorded before levels, has its next turn's
+    /// level, the least private of its home's and its model's. `None` while
+    /// that level isn't known.
+    pub level: Option<PrivacyLevelView>,
 }
 
 /// The open chat. Its blocks come in `blocks` updates.
@@ -1259,6 +1311,8 @@ pub struct ChatView {
     pub browser: bool,
     /// The chat is a bot; `None` for a chat.
     pub bot: Option<BotView>,
+    /// Who can read it, as [`ChatSummary::level`] says.
+    pub level: Option<PrivacyLevelView>,
 }
 
 /// What a request cost, as the client works it out from its chat's log: its
@@ -2342,6 +2396,16 @@ pub struct HomeView {
     pub memory: MemoryView,
     /// The secrets its agent may use by name, which only a cloud home keeps.
     pub secrets: HomeSecretsView,
+    /// Who can read a new chat on this home, by how the home reaches its
+    /// models now: `unchecked` if it calls them directly, else `tee`, where
+    /// each model's own level ([`ModelView::level`]) applies. `None` until
+    /// the home reports its checker, as before a machine home's session
+    /// opens.
+    pub level: Option<PrivacyLevelView>,
+    /// What its checker last verified of its models' enclave: a cloud
+    /// home's as this device kept it, a machine home's as its last status
+    /// said. `None` until it reports.
+    pub enclave: Option<EnclaveCheckView>,
 }
 
 /// What a home's agent keeps about the user from one chat for the next:
@@ -3911,6 +3975,7 @@ mod test {
             price: None,
             sees_images: false,
             free: false,
+            level: PrivacyLevel::Tee,
         }
     }
 

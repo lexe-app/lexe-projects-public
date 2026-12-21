@@ -139,6 +139,7 @@ use lexe_bot_core::{
     },
     attach::{DeviceAttach, MachineAttach, MachineHello},
     browser::{self as agent_browser, HandOver},
+    enclave::{EnclaveCheck, Enclaves, PrivacyLevel},
     ghost::Ghost,
     ids::{
         AccountNumber, BlobHash, ChatId, ConnectFlowId, ConnectionId,
@@ -4325,9 +4326,11 @@ impl Ctx {
                 head,
                 ..
             } => {
-                let title = self.with_model(home, |model| {
+                let (title, level) = self.with_model(home, |model| {
                     let from = model.chat(&from_chat);
-                    from.map(|from| format!("{} (copy)", from.title))
+                    let title =
+                        from.map(|from| format!("{} (copy)", from.title));
+                    (title, from.and_then(|from| from.level))
                 });
                 self.write(
                     home,
@@ -4336,6 +4339,7 @@ impl Ctx {
                         home,
                         title: title.unwrap_or_else(|| "New chat".to_owned()),
                         model: None,
+                        level: level.max(Some(self.level(home))),
                         re: Some(re),
                     },
                 );
@@ -4352,9 +4356,10 @@ impl Ctx {
             }
             Request::Rename { title } => {
                 let chat = chat();
-                let model = self.with_model(home, |m| {
-                    m.chat(&chat).and_then(|chat| chat.model.clone())
+                let found = self.with_model(home, |m| {
+                    m.chat(&chat).map(|chat| (chat.model.clone(), chat.level))
                 });
+                let (model, level) = found.unwrap_or_default();
                 self.write(
                     home,
                     Body::Chat {
@@ -4362,22 +4367,25 @@ impl Ctx {
                         home,
                         title,
                         model,
+                        level,
                         re: Some(re),
                     },
                 );
             }
             Request::SetModel { model } => {
                 let chat = chat();
-                let title = self.with_model(home, |m| {
-                    m.chat(&chat).map(|chat| chat.title.clone())
+                let found = self.with_model(home, |m| {
+                    m.chat(&chat).map(|chat| (chat.title.clone(), chat.level))
                 });
+                let (title, level) = found.unwrap_or_default();
                 self.write(
                     home,
                     Body::Chat {
                         chat,
                         home,
-                        title: title.unwrap_or_default(),
+                        title,
                         model: Some(model),
+                        level,
                         re: Some(re),
                     },
                 );
@@ -4462,6 +4470,7 @@ impl Ctx {
                     home,
                     title,
                     model: found.model.clone(),
+                    level: found.level,
                     re: None,
                 });
             }
@@ -4513,6 +4522,7 @@ impl Ctx {
                         home,
                         title: helpers::title(&text),
                         model,
+                        level: Some(self.level(home)),
                         re: None,
                     },
                 );
@@ -5900,6 +5910,11 @@ impl Ctx {
 
     fn with_model<R>(&self, home: HomeId, read: impl FnOnce(&Model) -> R) -> R {
         read(&self.lock().home(home).model)
+    }
+
+    /// The level of the chats `home` records ([`FakeHome::level`]).
+    fn level(&self, home: HomeId) -> PrivacyLevel {
+        self.lock().home(home).level()
     }
 
     /// Writes `body` as `home`.
@@ -8155,6 +8170,15 @@ impl FakeHome {
         }
     }
 
+    /// The level of the chats it records: the cloud home's checker checks
+    /// its models' enclave, and the laptop calls its provider directly.
+    fn level(&self) -> PrivacyLevel {
+        match self.kind {
+            HomeKind::Cloud => PrivacyLevel::Tee,
+            _ => PrivacyLevel::Unchecked,
+        }
+    }
+
     /// How it shows to a client that just signed in.
     fn home_state(&self) -> HomeState {
         match (self.kind, self.session) {
@@ -8255,7 +8279,12 @@ impl FakeHome {
             sets_secret_uses: self.kind == HomeKind::Cloud,
             stops_through: true,
             no_computer,
-            enclaves: None,
+            // The laptop calls its provider directly. The cloud home's report
+            // is the one `Verification::fake` keeps, as a session keeps it.
+            enclaves: (self.kind != HomeKind::Cloud).then_some(Enclaves {
+                models: EnclaveCheck::Direct,
+                search: None,
+            }),
         }
     }
 }
@@ -8371,6 +8400,7 @@ impl<'a> Seeder<'a> {
 
     /// The chat that `re` asks for, titled `title`, with its user node.
     fn open_chat(&mut self, re: RecordRef, text: &str, title: &str) {
+        let level = self.world.home(self.home).level();
         self.write(
             self.home.into(),
             Body::Chat {
@@ -8378,6 +8408,7 @@ impl<'a> Seeder<'a> {
                 home: self.home,
                 title: title.to_owned(),
                 model: None,
+                level: Some(level),
                 re: None,
             },
         );
@@ -8529,6 +8560,7 @@ mod script {
     use lexe_bot_core::{
         api::{ModelInfo, ModelPrice, ModelsResponse},
         browser::HandOver,
+        enclave::PrivacyLevel,
         ids::ModelId,
         log::{Connector, ConnectorTool, Grant, Usage},
         text,
@@ -9869,6 +9901,7 @@ I'll email this to the team.";
                 price: list.map(|list| price(list.map(|micro| micro * 3 / 2))),
                 sees_images: id == MODEL,
                 free: id == MODEL,
+                level: PrivacyLevel::Tee,
             }
         };
         ModelsResponse {

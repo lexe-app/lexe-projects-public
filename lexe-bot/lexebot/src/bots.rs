@@ -93,7 +93,10 @@ pub fn rule(model: &Model, routine: &Routine) -> Option<Rule> {
 
 /// The records that make `chat`, of `home`, a bot: its `chat` record if
 /// the chat is new or takes the name `title`, then its `bot` record, with a
-/// ghost that the account's live bots don't have, as far as one is free.
+/// ghost that the account's live bots don't have, as far as one is free. A
+/// new chat takes its level at its first turn ([`plan`]).
+///
+/// [`plan`]: crate::plan
 pub fn make(
     model: &Model,
     home: HomeId,
@@ -110,6 +113,7 @@ pub fn make(
             home,
             title,
             model: found.and_then(|found| found.model.clone()),
+            level: found.and_then(|found| found.level),
             re: None,
         });
     }
@@ -224,6 +228,7 @@ pub fn set(
                 home: chat.home,
                 title,
                 model: chat.model.clone(),
+                level: chat.level,
                 re: None,
             });
         }

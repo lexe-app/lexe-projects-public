@@ -9,6 +9,11 @@
 //!   the step back of an edit or a regeneration, the user node. A chat keeps
 //!   the model it last used, so a chat that names none first records the model
 //!   its turn runs on.
+//! - A chat's level is recorded by where its first turn goes ([`Tap::level`]):
+//!   in the chat's first record, or, for a chat made without a turn or from
+//!   before levels, in the record its next turn writes first. Each record after
+//!   copies the level. A turn that would go less privately than the level is
+//!   refused, as is a `set_model` to a model that would.
 //! - A `send` that follows it, before any other request that waits for the
 //!   turn's end, joins it as a steer, if the harness takes it before the turn
 //!   ends. Other turn requests wait for their own turn. A turn goes in its
@@ -43,11 +48,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use jiff::tz::TimeZone;
 use lexe_bot_agent::harness::{Approval, RunOf, Steer, Turn};
 use lexe_bot_core::{
+    enclave::PrivacyLevel,
     ids::{ChatId, HomeId, ModelId, NodeId},
     log::{
         self, Body, Gate, MAX_ATTACHMENTS, MAX_ZONE_LEN, Node, Outcome,
         Payload, Prompt, RecordRef, Request,
-        model::{Model, PendingRequest},
+        model::{Chat, Model, PendingRequest},
     },
 };
 use lexe_crypto::{ed25519, rng::Crng};
@@ -58,6 +64,7 @@ use crate::{
     home::Home,
     log::{HeadMove, HomeLog},
     replaced,
+    start::Place,
     tap::Tap,
     time, title, user_secrets,
 };
@@ -65,6 +72,8 @@ use crate::{
 /// What a chat's lane may need besides the model.
 pub struct Rules<'a> {
     pub home: HomeId,
+    /// Whether the home is the cloud home, and not a person's own computer.
+    pub cloud: bool,
     /// The account key, which signs signed approvals.
     pub account_pk: &'a ed25519::PublicKey,
     /// The provider's models, which a chat may choose, and its default.
@@ -82,6 +91,7 @@ impl<'a> Rules<'a> {
     pub fn of(home: &'a Home) -> Self {
         Self {
             home: home.id(),
+            cloud: matches!(home.place, Place::Cloud { .. }),
             account_pk: &home.config.account_pk,
             tap: &home.tap,
             too_old: home.too_old(),
@@ -160,6 +170,8 @@ pub struct Answers {
 pub struct TurnPlan {
     /// The turn request that opened it.
     pub opener: PendingRequest,
+    /// The model it runs on, which the level's guard checked.
+    pub model: ModelId,
     /// To write first: the chat or its model, a step back, the opener's
     /// user node.
     pub prepare: Vec<Body>,
@@ -194,15 +206,10 @@ impl TurnPlan {
         chat: ChatId,
         prompt: &Prompt,
     ) -> Turn {
-        let existing = model.chat(&chat);
-        let mut head = existing.and_then(|chat| chat.head);
-        let mut wanted = existing.and_then(|chat| chat.model.clone());
+        let mut head = model.chat(&chat).and_then(|chat| chat.head);
         let mut written = BTreeMap::new();
         for body in &self.prepare {
             match body {
-                Body::Chat {
-                    chat: of, model, ..
-                } if *of == chat => wanted = model.clone(),
                 Body::Head {
                     chat: of, head: to, ..
                 } if *of == chat => head = *to,
@@ -237,12 +244,41 @@ impl TurnPlan {
                 memory.as_ref(),
                 &about::prompt(model, prompt),
             ),
-            model: rules.turn_model(model, wanted.as_ref()),
+            model: self.model.clone(),
             mode: Home::turn_mode(model, Some(&self.opener)),
             unattended: Home::unattended(Some(&self.opener)),
             sections,
         }
     }
+}
+
+/// Why a turn of `chat` on `turn_model` is refused, if the model from this
+/// home is less private than the chat's level, which would send the chat
+/// where it has never been. Either the home's way to the provider is less
+/// private, which no model changes, or the model is, and another may go on.
+pub fn below_level(
+    model: &Model,
+    rules: &Rules<'_>,
+    chat: ChatId,
+    turn_model: &ModelId,
+) -> Option<&'static str> {
+    let chat = model.chat(&chat)?;
+    if !below(chat, rules.tap.level(turn_model)) {
+        return None;
+    }
+    let why = if below(chat, rules.tap.route()) {
+        "This chat stays in the enclaves, and this computer's model is no \
+         longer checked. Start a new chat to go on."
+    } else {
+        "This chat stays in the enclaves, and its model no longer runs in \
+         one. Pick another model to go on."
+    };
+    Some(why)
+}
+
+/// Whether a call at `level` is less private than `chat`'s level.
+pub fn below(chat: &Chat, level: PrivacyLevel) -> bool {
+    chat.level.is_some_and(|chats| level > chats)
 }
 
 /// The routine of each message of `path` that a routine's run or try sent:
@@ -614,6 +650,19 @@ fn turn(
             Ok(prepared) => prepared,
             Err(why) => return Step::Now(helpers::refuse(opener, why)),
         };
+    // The model the turn runs on, picked once, as the guard checks it: a
+    // new chat's, or the chat's own as this home picks it.
+    let wanted = prepare.iter().find_map(|body| match body {
+        Body::Chat {
+            chat: of, model, ..
+        } if *of == chat => model.as_ref(),
+        _ => None,
+    });
+    let wanted = wanted.or_else(|| model.chat(&chat)?.model.as_ref());
+    let turn_model = rules.turn_model(model, wanted);
+    if let Some(why) = below_level(model, rules, chat, &turn_model) {
+        return Step::Now(helpers::refuse(opener, why));
+    }
     let mut steers = steers(model, chat, opener, &BTreeSet::new(), rng);
     steers.splice(0..0, message.map(|message| (opener.re, message)));
 
@@ -670,12 +719,13 @@ fn turn(
         }
     }
 
-    // A chat that names no model records its turn's first. That record isn't
-    // the opener's, so it joins only after the gate's check above.
+    // A chat that names no model or no level records its turn's. That record
+    // isn't the opener's, so it joins only after the gate's check above.
     prepare.splice(0..0, helpers::keep_model(model, rules, chat));
 
     Step::Now(Plan::Turn(Box::new(TurnPlan {
         opener: opener.clone(),
+        model: turn_model,
         prepare,
         approval,
         steers,
@@ -739,10 +789,12 @@ fn prepare(
                 let chosen = wanted
                     .clone()
                     .unwrap_or_else(|| rules.turn_model(model, None));
+                let goes = rules.turn_model(model, Some(&chosen));
                 bodies.push(Body::Chat {
                     chat,
                     home: rules.home,
                     title: title::first(text, attachments),
+                    level: Some(rules.tap.level(&goes)),
                     model: Some(chosen),
                     re: None,
                 });
@@ -947,6 +999,13 @@ mod helpers {
                         "That model isn't available",
                     ));
                 }
+                if below(chat, rules.tap.level(wanted)) {
+                    let why = format!(
+                        "This chat stays in the enclaves. Start a new chat \
+                         to use {wanted}."
+                    );
+                    return Some(Answers::refused([pending.re], &why));
+                }
                 (chat.title.clone(), Some(wanted.clone()))
             }
             Request::SetBot { name, ghost, pin } => {
@@ -961,6 +1020,7 @@ mod helpers {
             home: chat.home,
             title,
             model: wanted,
+            level: chat.level,
             re: Some(pending.re),
         };
         Some(Answers::done(pending.re, vec![body]))
@@ -980,20 +1040,40 @@ mod helpers {
     }
 
     /// The record that keeps `chat` on the model its turn runs on, if it
-    /// names none yet.
+    /// names none yet, and at a level, if it has none yet, as a bot's own
+    /// made without a turn or one from before levels ([`level_so_far`]),
+    /// which takes this turn's otherwise. A chat whose own model isn't
+    /// served keeps naming it.
     pub(super) fn keep_model(
         model: &Model,
         rules: &Rules<'_>,
         chat: ChatId,
     ) -> Option<Body> {
-        let chat = model.chat(&chat).filter(|chat| chat.model.is_none())?;
+        let chat = model.chat(&chat)?;
+        if chat.model.is_some() && chat.level.is_some() {
+            return None;
+        }
+        let turn_model = rules.turn_model(model, chat.model.as_ref());
+        let level = level_so_far(rules, chat)
+            .unwrap_or_else(|| rules.tap.level(&turn_model));
         Some(Body::Chat {
             chat: chat.id,
             home: chat.home,
             title: chat.title.clone(),
-            model: Some(rules.turn_model(model, None)),
+            model: Some(chat.model.clone().unwrap_or(turn_model)),
+            level: Some(level),
             re: None,
         })
+    }
+
+    /// The level of where `chat`'s words have gone: the level its records
+    /// name, or for a chat from before levels whose nodes a person's own
+    /// computer sent, unchecked, as it may have sent them before it checked
+    /// anything. `None` if nothing says, as for a cloud home's chat from
+    /// before levels, which went only to enclaves.
+    fn level_so_far(rules: &Rules<'_>, chat: &Chat) -> Option<PrivacyLevel> {
+        let sent = !chat.nodes.is_empty() && !rules.cloud;
+        chat.level.or(sent.then_some(PrivacyLevel::Unchecked))
     }
 
     /// `node`, if it is a user message on `chat`'s path.
@@ -1025,12 +1105,18 @@ mod helpers {
         if start.is_some_and(|start| !on_tree(model, from_chat, &start)) {
             return refuse(pending, "That message isn't in this chat");
         }
+        // The copy holds what the source's turns sent, so it is no more
+        // private than the source.
+        let turn_model = rules.turn_model(model, from.model.as_ref());
+        let level =
+            level_so_far(rules, from).max(Some(rules.tap.level(&turn_model)));
         let bodies = vec![
             Body::Chat {
                 chat,
                 home: rules.home,
                 title: [&from.title, " (copy)"].concat(),
                 model: from.model.clone(),
+                level,
                 re: Some(pending.re),
             },
             Body::Head {

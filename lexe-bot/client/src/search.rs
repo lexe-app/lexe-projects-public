@@ -504,6 +504,7 @@ mod test {
                 home: home(),
                 title: title.to_owned(),
                 model: None,
+                level: None,
                 re: None,
             };
             self.write(home().into(), body);

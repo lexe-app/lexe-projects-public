@@ -11,7 +11,7 @@ use std::{
 };
 
 use lexe_bot_agent::test_utils::endpoint::Reply;
-use lexe_bot_core::log::Outcome;
+use lexe_bot_core::enclave::PrivacyLevel;
 use serde_json::json;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -19,7 +19,7 @@ use tokio::{
     task::JoinHandle,
 };
 
-use super::*;
+use super::{models, *};
 use crate::{
     proxy::{Proxy, Serves, State},
     start::Search,
@@ -276,15 +276,6 @@ impl World {
         };
         Running::start(start, &wiring).await.unwrap()
     }
-
-    /// The outcome the home acked request `re` with.
-    fn outcome(&self, re: RecordRef) -> Option<Outcome> {
-        let records = test_utils::records(&self.backend, &self.account);
-        records.into_iter().find_map(|record| match record.body {
-            Body::Ack { re: of, outcome } if of == re => Some(outcome),
-            _ => None,
-        })
-    }
 }
 
 /// The proxy's state, once it isn't starting.
@@ -360,6 +351,45 @@ async fn turns_go_through_the_proxy_alone() {
     let keys = listener.endpoint.keys();
     assert_eq!(keys, [Some("fake-provider-key".to_owned())]);
     tinfoil.assert_undialed();
+    running.stop().await;
+}
+
+/// A computer that checks its provider's enclave records TEE at the next
+/// turn of a chat made without a turn, but unchecked at a chat from before
+/// levels that has nodes, as of a fork of it: that chat's messages may have
+/// gone out before the computer checked anything.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chat_from_before_levels_on_a_computer_is_unchecked() {
+    use PrivacyLevel::{Tee, Unchecked};
+    let mut world = World::new(HomeKind::Machine).await;
+    let listener =
+        Listener::start([Reply::text("Hi"), Reply::text("Hi")]).await;
+    let fake = FakeProxy::new(Acts::Ready(listener.address));
+    let tinfoil = Tinfoil::new();
+    let [old, made, fork] = std::array::from_fn(|_| chat_id());
+    models::before_levels(&world, old, "glm-5.3");
+    let unturned = models::old_chat(&world, made, "glm-5.3", None);
+    world.write_as_home(vec![unturned]);
+    let proxy = FakeProxy::proxy(fake.program(), PATIENCE);
+    let running = world.start_proxied(proxy, &tinfoil).await;
+
+    let request = Request::Fork {
+        chat: fork,
+        from_chat: old,
+        head: head(&world.model(), &old),
+    };
+    let forked = world.request(None, request);
+    world.answered(forked).await;
+    for chat in [old, made] {
+        let send = world.send(chat, "again");
+        world.answered(send).await;
+        assert_eq!(world.outcome(send), Some(Outcome::Done));
+    }
+    assert_eq!(world.chat_levels(old), [None, Some(Unchecked)]);
+    assert_eq!(world.chat_levels(fork), [Some(Unchecked)]);
+    assert_eq!(world.chat_levels(made), [None, Some(Tee)]);
+
+    world.assert_clean().await;
     running.stop().await;
 }
 

@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, path::Path};
 
 use async_trait::async_trait;
 use lexe_bot_agent::{test_utils::endpoint::Reply, tools::Tool};
-use lexe_bot_core::api::Provider;
+use lexe_bot_core::{api::Provider, enclave::PrivacyLevel};
 
 use super::{attachments::helpers, *};
 use crate::{
@@ -444,6 +444,38 @@ async fn the_cheapest_model_writes_each_title() {
     assert_eq!(used(&world), BTreeMap::from([(glm, (16, 6))]));
 }
 
+/// No title is asked of a model less private than its chat's level: where
+/// the cheapest model is ZDR, a TEE chat keeps its first title, and a ZDR
+/// chat gets the cheapest's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_title_is_asked_at_its_chats_level() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let glm = ModelId::from("glm-5.3");
+    let kimi = ModelId::from("kimi-k3");
+    let zdr = BTreeMap::from([(kimi.clone(), PrivacyLevel::Zdr)]);
+    let provider = Provider {
+        levels: zdr,
+        ..provider(&glm, vec![kimi.clone(), glm.clone()])
+    };
+    world.backend.set_provider(provider);
+    let titles = [Reply::text("Peppers")];
+    let scripts = vec![answer(), answer()];
+    let (running, endpoint) = start(&mut world, scripts, titles).await;
+
+    let tee = new_chat_on(&mut world, "Tomatoes?", None);
+    let answered = format!("assistant: {ANSWER}");
+    world.path_is(tee, &["user: Tomatoes?", &answered]).await;
+    let zdr = new_chat_on(&mut world, "Peppers?", Some(kimi));
+    titled(&world, zdr, "Peppers").await;
+    world.assert_clean().await;
+
+    let asides = endpoint.asides();
+    assert_eq!(asides.len(), 1);
+    assert_eq!(asides[0]["model"], "kimi-k3");
+    assert_eq!(world.model().chat(&tee).unwrap().title, "Tomatoes?");
+    running.stop().await;
+}
+
 /// A provider that lists no model leaves a title to the chat's model, which
 /// is then the provider's default.
 #[tokio::test(flavor = "multi_thread")]
@@ -520,6 +552,7 @@ fn provider(default: &ModelId, models: Vec<ModelId>) -> Provider {
         models,
         default_model: default.clone(),
         sees_images: Vec::new(),
+        levels: BTreeMap::new(),
     }
 }
 

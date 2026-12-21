@@ -1692,6 +1692,7 @@ pub(crate) mod test {
                 home: home(),
                 title: "Hi".to_owned(),
                 model: None,
+                level: None,
                 re: None,
             },
         );
@@ -1771,6 +1772,7 @@ pub(crate) mod test {
                     home: home(),
                     title: "Plants".to_owned(),
                     model: None,
+                    level: None,
                     re: None,
                 },
             );
@@ -3001,6 +3003,7 @@ pub(crate) mod test {
             home: home(),
             title: title.to_owned(),
             model: None,
+            level: None,
             re: None,
         };
         log.write(home().into(), created("Greeting"));
@@ -3061,6 +3064,7 @@ pub(crate) mod test {
             home: home(),
             title: "Greetings".to_owned(),
             model: None,
+            level: None,
             re: None,
         };
         log.write(home().into(), title);
@@ -4736,6 +4740,7 @@ pub(crate) mod test {
             home: home(),
             title: "Fork".to_owned(),
             model: None,
+            level: None,
             re: None,
         };
         log.write(home().into(), body);
@@ -5455,6 +5460,7 @@ pub(crate) mod test {
             home: home(),
             title: format!("Chat {n}"),
             model: None,
+            level: None,
             re: None,
         };
         log.write(home().into(), body);

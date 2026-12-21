@@ -40,6 +40,8 @@ const home: HomeView = {
   },
   memory: { text: "", max_len: 8000, changed: null },
   secrets: { kept: [], change: null, sets_uses: false },
+  level: null,
+  enclave: null,
 };
 const chat: ChatView = {
   id: "c",
@@ -54,6 +56,7 @@ const chat: ChatView = {
   held: true,
   browser: false,
   bot: null,
+  level: null,
 };
 
 /** The message, whose request cost `cost`. */

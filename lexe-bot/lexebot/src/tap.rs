@@ -21,6 +21,7 @@ use lexe_bot_agent::provider::{
 };
 use lexe_bot_core::{
     api::{self, RequestEnd, SlowRequest, StartTimings},
+    enclave::PrivacyLevel,
     ids::{ChatId, HomeId, ModelId, NodeId},
     keys::CacheSecret,
     log::Usage,
@@ -52,6 +53,10 @@ pub struct Tap {
     default_model: ModelId,
     /// Those of `models` that see images.
     sees_images: Vec<ModelId>,
+    /// The server's level for each of `models`.
+    levels: BTreeMap<ModelId, PrivacyLevel>,
+    /// The level of the home's way to the provider.
+    route: PrivacyLevel,
     /// Each model's tokens since the last report.
     usage: Arc<Mutex<BTreeMap<ModelId, Usage>>>,
     /// When each chat was last prefilled.
@@ -154,12 +159,14 @@ impl Tap {
         Duration::from_secs(5)
     };
 
-    /// A tap of the client `connect` makes for `provider`, which reports
-    /// its slow requests to `slow` if any.
+    /// A tap of the client `connect` makes for `provider`, which reports its
+    /// slow requests to `slow` if any. `route` is the level of the home's way
+    /// to the provider.
     pub fn new(
         connect: Connect,
         cache: CacheSecret,
         provider: &api::Provider,
+        route: PrivacyLevel,
         secrets: Arc<Secrets>,
         funding: Arc<dyn Funding>,
         slow: Option<SlowReports>,
@@ -175,6 +182,12 @@ impl Tap {
             models: provider.models.clone(),
             default_model: provider.default_model.clone(),
             sees_images: provider.sees_images.clone(),
+            levels: provider
+                .models
+                .iter()
+                .map(|model| (model.clone(), provider.level(model)))
+                .collect(),
+            route,
             usage: Arc::new(Mutex::new(BTreeMap::new())),
             prefilled: Mutex::new(BTreeMap::new()),
             prefill_used: Mutex::new(BTreeMap::new()),
@@ -215,6 +228,19 @@ impl Tap {
     /// Those of [`Self::models`] that see images.
     pub fn sees_images(&self) -> &[ModelId] {
         &self.sees_images
+    }
+
+    /// The level of a turn on `model` from this home: the least private of
+    /// [`Self::route`] and the server's level for `model`, or unchecked if
+    /// the provider doesn't serve `model`.
+    pub fn level(&self, model: &ModelId) -> PrivacyLevel {
+        let level = self.levels.get(model).map(|level| self.route.max(*level));
+        level.unwrap_or(PrivacyLevel::Unchecked)
+    }
+
+    /// The level of the home's way to the provider.
+    pub fn route(&self) -> PrivacyLevel {
+        self.route
     }
 
     /// The key the provider is called with, which a refill may replace.
@@ -780,6 +806,7 @@ mod test {
             models: vec![ModelId::from("glm-5-3")],
             default_model: ModelId::from("glm-5-3"),
             sees_images: Vec::new(),
+            levels: BTreeMap::new(),
         }
     }
 
@@ -829,7 +856,40 @@ mod test {
         let cache =
             AgentSecret::new(Secret::new([1; 32])).derive_cache_secret();
         let secrets = Arc::new(Secrets::new(Vec::<String>::new()));
-        Tap::new(connect, cache, &provider("key"), secrets, funding, None)
+        Tap::new(
+            connect,
+            cache,
+            &provider("key"),
+            PrivacyLevel::Tee,
+            secrets,
+            funding,
+            None,
+        )
+    }
+
+    /// A turn's level is its model's through a checker, and unchecked
+    /// without one or on a model the provider doesn't serve.
+    #[test]
+    fn a_turns_level_is_its_models_and_its_ways() {
+        use PrivacyLevel::{Tee, Unchecked, Zdr};
+        let (glm, kimi) = (ModelId::from("glm-5-3"), ModelId::from("kimi-k3"));
+        let provider = api::Provider {
+            models: vec![glm.clone(), kimi.clone()],
+            levels: BTreeMap::from([(kimi.clone(), Zdr)]),
+            ..provider("key")
+        };
+        let tap = |route| {
+            let cache =
+                AgentSecret::new(Secret::new([1; 32])).derive_cache_secret();
+            let secrets = Arc::new(Secrets::new(Vec::<String>::new()));
+            let connect = fixed(Arc::new(Flaky::default()));
+            let funding = Arc::new(Funds::new(true));
+            Tap::new(connect, cache, &provider, route, secrets, funding, None)
+        };
+        let nope = ModelId::from("nope");
+        let levels = |tap: Tap| [&glm, &kimi, &nope].map(|m| tap.level(m));
+        assert_eq!(levels(tap(Tee)), [Tee, Zdr, Unchecked]);
+        assert_eq!(levels(tap(Unchecked)), [Unchecked; 3]);
     }
 
     /// A key at its cap is sent again until a refill lifts it, while its
@@ -1024,6 +1084,7 @@ mod test {
             connect,
             cache,
             &provider("tk_old_0123456789abcdef"),
+            PrivacyLevel::Tee,
             secrets.clone(),
             funding,
             None,
@@ -1112,6 +1173,7 @@ mod test {
             fixed(inner),
             AgentSecret::new(Secret::new([1; 32])).derive_cache_secret(),
             &provider("key"),
+            PrivacyLevel::Tee,
             Arc::new(Secrets::new(Vec::<String>::new())),
             Arc::new(Funds::new(true)),
             Some(slow_reports),
@@ -1197,13 +1259,22 @@ mod test {
             models: vec![ModelId::from("glm-5-3"), ModelId::from("kimi-k3")],
             default_model: ModelId::from("glm-5-3"),
             sees_images: Vec::new(),
+            levels: BTreeMap::new(),
         };
         let secret = AgentSecret::new(Secret::new([1; 32]));
         let cache = secret.derive_cache_secret();
         let secrets = Arc::new(Secrets::new([SECRET.to_owned()]));
         let funding = Arc::new(Funds::new(true));
         let connect = fixed(flaky.clone());
-        let tap = Tap::new(connect, cache, &provider, secrets, funding, None);
+        let tap = Tap::new(
+            connect,
+            cache,
+            &provider,
+            PrivacyLevel::Tee,
+            secrets,
+            funding,
+            None,
+        );
         let a = NodeId::from_array([1; 16]);
         let b = NodeId::from_array([2; 16]);
 
@@ -1268,6 +1339,7 @@ mod test {
             models: vec![ModelId::from("glm-5-3")],
             default_model: ModelId::from("glm-5-3"),
             sees_images: Vec::new(),
+            levels: BTreeMap::new(),
         };
         let namespace = |agent: [u8; 32]| {
             let cache =
@@ -1275,8 +1347,16 @@ mod test {
             let secrets = Arc::new(Secrets::new(Vec::<String>::new()));
             let connect = fixed(Arc::new(Flaky::default()));
             let funding = Arc::new(Funds::new(true));
-            Tap::new(connect, cache, &provider, secrets, funding, None)
-                .cache_namespace()
+            Tap::new(
+                connect,
+                cache,
+                &provider,
+                PrivacyLevel::Tee,
+                secrets,
+                funding,
+                None,
+            )
+            .cache_namespace()
         };
         assert_eq!(namespace([1; 32]), namespace([1; 32]));
         assert_ne!(namespace([1; 32]), namespace([2; 32]));

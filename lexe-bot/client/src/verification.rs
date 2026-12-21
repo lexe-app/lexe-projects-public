@@ -532,6 +532,11 @@ impl EnclaveChecks {
         fits.then(|| serde_json::from_slice(json).ok()).flatten()
     }
 
+    /// What its models' checker verified.
+    pub fn models(&self) -> &EnclaveCheck {
+        &self.models
+    }
+
     /// The report, as the page shows it.
     fn view(&self) -> EnclavesView {
         EnclavesView {
@@ -543,7 +548,7 @@ impl EnclaveChecks {
 }
 
 impl EnclaveCheckView {
-    fn of(check: &EnclaveCheck) -> Self {
+    pub(crate) fn of(check: &EnclaveCheck) -> Self {
         match check {
             EnclaveCheck::Direct => Self::Direct,
             EnclaveCheck::Checking => Self::Checking,

@@ -20,6 +20,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::{
+    enclave::PrivacyLevel,
     ids::{ChatId, HomeId, ModelId, NodeId, RoutineId, WriterId},
     keys::BotSeed,
     log::{
@@ -144,6 +145,10 @@ struct ChatSummary {
     home: HomeId,
     title: String,
     model: Option<ModelId>,
+    /// Absent while none of its records names one, as in the samples from
+    /// before levels.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    level: Option<PrivacyLevel>,
     head: Option<NodeId>,
     /// The nodes written for it, depth first from each root, the earliest
     /// written first. A root's parent, if any, is another chat's.
@@ -660,6 +665,7 @@ mod helpers {
             home: chat.home,
             title: chat.title.clone(),
             model: chat.model.clone(),
+            level: chat.level,
             head: chat.head,
             nodes,
             seen: model.seen(&chat.id),
@@ -720,6 +726,7 @@ mod test {
             ("device-signatures", 14),
             ("secrets", 10),
             ("connectors", 19),
+            ("levels", 14),
         ];
         let later =
             BTreeSet::from(later.map(|(name, seq)| (name.to_owned(), seq)));

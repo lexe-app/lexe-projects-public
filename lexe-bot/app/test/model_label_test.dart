@@ -2,7 +2,7 @@
 // provider lists its id, else by the id, as for a model since retired.
 
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
-    show ModelView, ModelsUpdate, RunView;
+    show ModelView, ModelsUpdate, PrivacyLevelView, RunView;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/style.dart' show LxTheme;
@@ -59,6 +59,7 @@ void main() {
             default_: true,
             relativeCost: null,
             seesImages: false,
+            level: PrivacyLevelView.tee,
           ),
         ],
       ),
@@ -76,6 +77,7 @@ void main() {
             default_: true,
             relativeCost: null,
             seesImages: false,
+            level: PrivacyLevelView.tee,
           ),
         ],
       ),

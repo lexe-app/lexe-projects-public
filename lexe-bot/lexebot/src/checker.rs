@@ -13,7 +13,7 @@ use std::{
 };
 
 use lexe_bot_core::enclave::{
-    EnclaveCheck, EnclaveReport, Enclaves, Measurement, Program,
+    EnclaveCheck, EnclaveReport, Enclaves, Measurement, PrivacyLevel, Program,
     UncheckedReport,
 };
 use serde::Deserialize;
@@ -63,6 +63,15 @@ impl Checkers {
             Server::Url(url) => url.as_deref().map(Checker::host),
         });
         Self { models, search }
+    }
+
+    /// The level of the home's way to its models: TEE through a checker,
+    /// which lets no turn through unchecked, and unchecked without one.
+    pub fn level(&self) -> PrivacyLevel {
+        match self.models {
+            Checker::Direct => PrivacyLevel::Unchecked,
+            Checker::Proxy(_) | Checker::Host(_) => PrivacyLevel::Tee,
+        }
     }
 
     /// What a status says before the first read.
@@ -699,7 +708,7 @@ mod test {
 
     /// A machine home's checkers are the proxies it runs, and no other; a
     /// cloud home's are its host's, at its URLs that are plain http at a
-    /// loopback address.
+    /// loopback address. Only a home with a models' checker calls them TEE.
     #[test]
     fn checkers_are_where_the_home_says() {
         // A provider that isn't Tinfoil's, even on loopback.
@@ -711,6 +720,7 @@ mod test {
         let search = Server::Url(Some(url.to_owned()));
         let checkers = Checkers::new(&machine, url, None, Some(&search));
         assert!(matches!(checkers.models, Checker::Direct));
+        assert_eq!(checkers.level(), PrivacyLevel::Unchecked);
 
         let cloud = Place::Cloud {
             computer: Some("127.0.0.1:9".parse().unwrap()),
@@ -731,6 +741,11 @@ mod test {
         for (url, expected) in cases {
             let search = Server::Url(Some(url.to_owned()));
             let checkers = Checkers::new(&cloud, url, None, Some(&search));
+            let level = match expected {
+                Some(_) => PrivacyLevel::Tee,
+                None => PrivacyLevel::Unchecked,
+            };
+            assert_eq!(checkers.level(), level, "{url}");
             let expected = expected.map(str::to_owned);
             assert_eq!(at(Some(checkers.models)), expected, "{url}");
             assert_eq!(at(checkers.search), expected, "{url}");

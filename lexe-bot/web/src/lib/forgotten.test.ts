@@ -76,6 +76,7 @@ const chat = (id: string, run: RunView = "idle"): ChatSummary => ({
   held: true,
   unread: false,
   bot: null,
+  level: null,
 });
 
 /** The core's update of the open account, its log live. */

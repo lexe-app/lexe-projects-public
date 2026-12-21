@@ -67,6 +67,7 @@ pub(super) fn logs() -> Vec<Log> {
         connectors(),
         usage(),
         device_signatures(),
+        levels(),
     ]
 }
 
@@ -3417,6 +3418,102 @@ fn device_signatures() -> Log {
     log
 }
 
+fn levels() -> Log {
+    let mut log = Log::new(
+        "levels",
+        "Chats' levels, each the least private that any of the chat's \
+         records names: a chat from before levels, which has none; a TEE \
+         chat, which a record without a level or with a more private one \
+         leaves TEE, and a less private one makes ZDR; a level no release \
+         knows, which reads as unchecked; and a chat from before levels \
+         that its next turn, on a ZDR model, makes ZDR, which it stays back \
+         on a TEE model.",
+        0x14,
+    );
+    let cloud = log.cloud(cloud_home());
+    let [a, b, c, d] = std::array::from_fn(|i| chat_id(0xc1 + i as u8));
+    let on = |model: &str, chat, title: &str, level| Body::Chat {
+        chat,
+        home: cloud_home(),
+        title: title.to_owned(),
+        model: Some(ModelId::from(model)),
+        level,
+        re: None,
+    };
+    let leveled = |chat, title: &str, level| on("glm-5.3", chat, title, level);
+
+    let body = home(cloud_home(), HomeKind::Cloud, "Cloud", cloud, false);
+    log.write(d1(), body, "A device adds the cloud home.");
+    for (id, title) in [(a, "Before"), (b, "Tomatoes"), (c, "Later")] {
+        let asked = log.write(
+            d1(),
+            request(cloud_home(), None, new_chat(id, title)),
+            "A new chat on the cloud home.",
+        );
+        let level = (id != a).then_some(PrivacyLevel::Tee);
+        log.write(
+            cloud_home(),
+            leveled(id, title, level),
+            "The home creates it: the first from before levels, with none; \
+             the others TEE.",
+        );
+        log.write(cloud_home(), ack(asked, Outcome::Done), "Its turn ends.");
+    }
+
+    log.write(
+        cloud_home(),
+        leveled(b, "Planting tomatoes", None),
+        "A title from a home before levels, without one: the chat stays TEE.",
+    );
+    log.write(
+        cloud_home(),
+        leveled(b, "Planting tomatoes", Some(PrivacyLevel::Zdr)),
+        "A less private level wins: the chat is ZDR.",
+    );
+    log.write(
+        cloud_home(),
+        leveled(b, "Tomatoes and peppers", Some(PrivacyLevel::Tee)),
+        "A more private one changes nothing: the chat stays ZDR.",
+    );
+    log.edited(
+        cloud_home(),
+        leveled(c, "Later", Some(PrivacyLevel::Tee)),
+        |json| json["body"]["level"] = json!("unknown_level"),
+        Expect::Applied,
+        "A level no release knows reads as unchecked, the least private.",
+    );
+
+    let asked = log.write(
+        d1(),
+        request(cloud_home(), None, new_chat(d, "Weekend")),
+        "Another new chat.",
+    );
+    log.write(
+        cloud_home(),
+        leveled(d, "Weekend", None),
+        "A home before levels creates it, with none.",
+    );
+    log.write(cloud_home(), ack(asked, Outcome::Done), "Its turn ends.");
+    log.write(
+        cloud_home(),
+        on("kimi-k3", d, "Weekend", None),
+        "Moved to a ZDR model before its next turn, it has none yet.",
+    );
+    let zdr = Some(PrivacyLevel::Zdr);
+    log.write(
+        cloud_home(),
+        on("kimi-k3", d, "Weekend", zdr),
+        "Its next turn's record, on the ZDR model, makes it ZDR.",
+    );
+    log.write(
+        cloud_home(),
+        leveled(d, "Weekend", zdr),
+        "Moved back to a TEE model, its record copies its level: it stays \
+         ZDR.",
+    );
+    log
+}
+
 fn d1() -> WriterId {
     device(0xd1)
 }
@@ -3619,6 +3716,7 @@ fn chat(
         home,
         title: title.to_owned(),
         model: model.map(ModelId::from),
+        level: None,
         re,
     }
 }

@@ -96,6 +96,7 @@ describe("the model under a reply", () => {
         price: null,
         sees_images: true,
         with_plan: null,
+        level: "tee",
       },
     ];
     const { target } = show("deepseek-v4-1-flash");
@@ -114,6 +115,7 @@ describe("the model under a reply", () => {
         price: null,
         sees_images: false,
         with_plan: null,
+        level: "tee",
       },
     ];
     const { target } = show("deepseek-v4-1-flash");
@@ -136,6 +138,7 @@ describe("the model under a reply", () => {
       held: false,
       browser: false,
       bot: null,
+      level: null,
     };
     views.chat = chat;
     expect(show("glm-5.3").target.querySelector(".model")).toBeNull();

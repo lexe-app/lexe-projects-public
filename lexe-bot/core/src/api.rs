@@ -198,6 +198,7 @@ use serde_with::{DisplayFromStr, serde_as};
 
 use crate::{
     attach::{AttachFlow, AttachMessage},
+    enclave::PrivacyLevel,
     ids::{AccountNumber, BlobHash, HomeId, ModelId},
     keys::{
         AuthSecret, BotSeed, KdfParams, RecoveryCode, RecoveryId, SealedSeed,
@@ -2241,6 +2242,11 @@ pub struct Provider {
     // compat: Servers before images send none, so every model reads text.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sees_images: Vec<ModelId>,
+    /// The level of each of `models` ([`Self::level`]).
+    // compat: Servers before levels send none, and every model they listed
+    // ran in an enclave.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub levels: BTreeMap<ModelId, PrivacyLevel>,
 }
 
 /// `GET /v1/models`: the models a user may choose, from the provider that
@@ -2277,6 +2283,27 @@ pub struct ModelInfo {
     // compat: Servers before the free tier send none.
     #[serde(default)]
     pub free: bool,
+    /// Who besides the user can read a chat's words on this model.
+    // compat: Servers before levels send none, and every model they listed
+    // ran in an enclave.
+    #[serde(default = "ModelInfo::listed_before_levels")]
+    pub level: PrivacyLevel,
+}
+
+impl Provider {
+    /// `model`'s level in `levels`, or [`PrivacyLevel::Tee`] if `levels`
+    /// has none, as from a server before levels.
+    pub fn level(&self, model: &ModelId) -> PrivacyLevel {
+        let level = self.levels.get(model).copied();
+        level.unwrap_or_else(ModelInfo::listed_before_levels)
+    }
+}
+
+impl ModelInfo {
+    /// The level of a model that a server from before levels listed.
+    fn listed_before_levels() -> PrivacyLevel {
+        PrivacyLevel::Tee
+    }
 }
 
 /// A model's price, in USD micro-dollars per million tokens.
@@ -4291,6 +4318,7 @@ impl fmt::Debug for Provider {
             .field("models", &self.models)
             .field("default_model", &self.default_model)
             .field("sees_images", &self.sees_images)
+            .field("levels", &self.levels)
             .finish_non_exhaustive()
     }
 }
@@ -5079,6 +5107,7 @@ mod test {
             price: None,
             sees_images: false,
             free: false,
+            level: PrivacyLevel::Tee,
         };
         let priced = serde_json::to_value(&priced).unwrap();
         let before = serde_json::from_value::<Before>(priced).unwrap();
@@ -5167,6 +5196,7 @@ mod test {
             }),
             sees_images: false,
             free: false,
+            level: PrivacyLevel::Tee,
         };
         let json = serde_json::to_value(&priced).unwrap();
         let before = serde_json::from_value::<ModelBefore>(json).unwrap();
@@ -5217,6 +5247,7 @@ mod test {
             price: None,
             sees_images: true,
             free: false,
+            level: PrivacyLevel::Tee,
         };
         let json = serde_json::to_value(&model).unwrap();
         let before = serde_json::from_value::<ModelBefore>(json).unwrap();
@@ -5233,6 +5264,7 @@ mod test {
             models: vec![ModelId::from("glm-5-3"), kimi.clone()],
             default_model: kimi.clone(),
             sees_images: vec![kimi.clone()],
+            levels: BTreeMap::new(),
         };
         let json = serde_json::to_value(&provider).unwrap();
         assert_eq!(json["sees_images"], json!(["kimi-k3-1-pro"]));
@@ -5246,6 +5278,68 @@ mod test {
         });
         let older = serde_json::from_value::<Provider>(older).unwrap();
         assert!(older.sees_images.is_empty());
+    }
+
+    /// Software from before levels reads a model's level and a home's
+    /// provider, and software now reads a server's from before as TEE: a
+    /// client's models, and a home's provider.
+    #[test]
+    fn levels_meet_older_software() {
+        /// [`ModelInfo`] as clients before levels read it.
+        #[derive(Deserialize)]
+        struct ModelBefore {
+            id: ModelId,
+            sees_images: bool,
+        }
+        /// [`Provider`] as homes before levels read it.
+        #[derive(Deserialize)]
+        struct ProviderBefore {
+            models: Vec<ModelId>,
+            sees_images: Vec<ModelId>,
+        }
+
+        let model = ModelInfo {
+            id: ModelId::from("kimi-k3-1-pro"),
+            name: "Kimi K3.1 Pro".to_owned(),
+            list_price: None,
+            price: None,
+            sees_images: true,
+            free: false,
+            level: PrivacyLevel::Zdr,
+        };
+        let json = serde_json::to_value(&model).unwrap();
+        assert_eq!(json["level"], json!("zdr"));
+        let before = serde_json::from_value::<ModelBefore>(json).unwrap();
+        assert_eq!((before.id, before.sees_images), (model.id, true));
+        let older = json!({ "id": "glm-5-3", "name": "GLM 5.3" });
+        let older = serde_json::from_value::<ModelInfo>(older).unwrap();
+        assert_eq!(older.level, PrivacyLevel::Tee);
+
+        let (glm, kimi) = (ModelId::from("glm-5-3"), ModelId::from("kimi-k3"));
+        let provider = Provider {
+            key: "sk-secret".to_owned(),
+            models: vec![glm.clone(), kimi.clone()],
+            default_model: glm.clone(),
+            sees_images: vec![kimi.clone()],
+            levels: BTreeMap::from([(kimi.clone(), PrivacyLevel::Zdr)]),
+        };
+        let json = serde_json::to_value(&provider).unwrap();
+        assert_eq!(json["levels"], json!({ "kimi-k3": "zdr" }));
+        let before = serde_json::from_value::<ProviderBefore>(json).unwrap();
+        assert_eq!(before.models, provider.models);
+        assert_eq!(before.sees_images, provider.sees_images);
+        assert_eq!(provider.level(&kimi), PrivacyLevel::Zdr);
+        assert_eq!(provider.level(&glm), PrivacyLevel::Tee);
+        let older = json!({
+            "key": "sk-secret",
+            "models": ["glm-5-3"],
+            "default_model": "glm-5-3",
+        });
+        let older = serde_json::from_value::<Provider>(older).unwrap();
+        assert!(older.levels.is_empty());
+        assert_eq!(older.level(&glm), PrivacyLevel::Tee);
+        let none = serde_json::to_value(&older).unwrap();
+        assert!(none.get("levels").is_none());
     }
 
     /// A client from before wallets read alone reads one's standing as
@@ -5767,6 +5861,7 @@ mod test {
             models: vec![ModelId::from("glm-5.3")],
             default_model: ModelId::from("glm-5.3"),
             sees_images: Vec::new(),
+            levels: BTreeMap::new(),
         };
         assert!(!format!("{provider:?}").contains("sk-secret"));
         // A machine home's config, without `connect_url` or a version, is as
@@ -5887,6 +5982,7 @@ mod test {
                     }),
                     sees_images: false,
                     free: false,
+                    level: PrivacyLevel::Tee,
                 }],
                 default: ModelId::from("glm-5.3"),
             },
@@ -5906,6 +6002,7 @@ mod test {
                     },
                     "sees_images": false,
                     "free": false,
+                    "level": "tee",
                 }],
                 "default": "glm-5.3",
             }),

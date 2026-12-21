@@ -1,10 +1,14 @@
 //! The turn a plan runs, worked out before its preparation is written, and
 //! the moves of a chat's head that stop its open turn.
 
-use lexe_bot_core::log::{Gate, HomeKind, Memory, Outcome, RoutineRun};
+use lexe_bot_core::{
+    enclave::PrivacyLevel,
+    log::{Gate, HomeKind, Memory, Outcome, RoutineRun},
+};
 use serde_json::Map;
 
 use super::{
+    models::settings,
     routines::{daily_far_off, routine},
     *,
 };
@@ -74,6 +78,7 @@ async fn a_plans_turn_is_the_one_its_preparation_leaves() {
         home: world.home,
         title: "Old".to_owned(),
         model: None,
+        level: None,
         re: None,
     }]);
     world.send(e, "hi");
@@ -109,6 +114,7 @@ async fn only_a_head_move_behind_a_turn_stops_it() {
         home: world.home,
         title: "Chat".to_owned(),
         model: None,
+        level: None,
         re: None,
     });
     world.write_as_home(chats.into());
@@ -169,6 +175,7 @@ async fn only_a_joining_message_moves_a_gate() {
         home,
         title: "Chat".to_owned(),
         model: None,
+        level: None,
         re: None,
     });
     world.write_as_home(chats.into());
@@ -249,6 +256,43 @@ async fn an_approval_read_with_a_move_opens_no_gate() {
     let plan = planned(&world, &reader, c).await;
     assert!(matches!(plan, Plan::Answer(_)), "{plan:?}");
     assert_eq!(plan.requests(), [approve]);
+
+    reader.stop().await;
+}
+
+/// A plan's turn runs on the model that the level's guard checked: a chat
+/// whose own model isn't served stays on the default, though the account
+/// chooses another model, which its turns fall back to, before it runs.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plans_turn_runs_on_the_model_it_checked() {
+    let mut world = World::new(HomeKind::Machine).await;
+    let (reader, _dir) = reader(&mut world).await;
+    let c = chat_id();
+    world.write_as_home(vec![Body::Chat {
+        chat: c,
+        home: world.home,
+        title: "Old".to_owned(),
+        model: Some(ModelId::from("deepseek-v4")),
+        level: Some(PrivacyLevel::Unchecked),
+        re: None,
+    }]);
+    world.send(c, "hi");
+    let Plan::Turn(plan) = planned(&world, &reader, c).await else {
+        panic!("Not a turn");
+    };
+    let glm = ModelId::from("glm-5.3");
+    assert_eq!(plan.model, glm);
+
+    world
+        .device
+        .write(&world.backend, settings(Some("kimi-k3")));
+    world.read_by(&reader).await;
+    let home = &reader.home;
+    let rules = rules(&world, home);
+    let turn = home
+        .log
+        .read(|model| plan.turn(model, &rules, c, &home.prompt));
+    assert_eq!(turn.model, glm);
 
     reader.stop().await;
 }
@@ -336,7 +380,7 @@ async fn check(
 
 impl World {
     /// Writes as the home a node of `payload` under `chat`'s head.
-    fn write_node(&self, chat: ChatId, payload: Payload) -> NodeId {
+    pub(super) fn write_node(&self, chat: ChatId, payload: Payload) -> NodeId {
         let id = NodeId::from_rng(&mut SysRng::new());
         let node = Node {
             id,
