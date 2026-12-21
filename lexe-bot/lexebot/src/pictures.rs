@@ -3,7 +3,7 @@
 //! fetches a page ([`Fetcher`]), cleans it in this process, and keeps it as
 //! a blob of the log, which the user's devices download and open. So a
 //! device loads nothing from the site, and nothing of a file as fetched
-//! reaches one: a picture is decoded and made anew, at most
+//! reaches one: a picture is decoded and made anew, upright, at most
 //! [`Cleaned::MAX_EDGE`] pixels on its longest edge and
 //! [`Cleaned::MAX_BYTES`], a JPEG, or a PNG if it has transparency.
 //!
@@ -29,7 +29,7 @@ use image::{
     codecs::{jpeg::JpegEncoder, png::PngEncoder},
 };
 use lexe_bot_agent::{
-    agent::images::{self, Undecoded},
+    agent::images::{self, Decoded, Undecoded},
     computer::{Computer, ComputerError},
     tools::{Tool, ToolContext, ToolError},
 };
@@ -439,15 +439,20 @@ impl Cleaned {
     const QUALITY: u8 = 85;
 
     /// `data`, a picture's bytes as fetched, made anew: decoded, of a
-    /// format by its bytes alone, and encoded within the bounds, made
-    /// smaller until it fits; or why it can't be.
+    /// format by its bytes alone, turned upright, and encoded within the
+    /// bounds, made smaller until it fits; or why it can't be.
     pub fn clean(data: &[u8]) -> Result<Self, Unshown> {
-        let (_, decoded) = images::decode(data)?;
+        let Decoded {
+            image: decoded,
+            orientation,
+            ..
+        } = images::decode(data)?;
         if decoded.width() == 0 || decoded.height() == 0 {
             return Err(Unshown::Damaged);
         }
-        let fitted = helpers::fit(&decoded, Self::MAX_EDGE);
+        let mut fitted = helpers::fit(&decoded, Self::MAX_EDGE);
         drop(decoded);
+        fitted.apply_orientation(orientation);
         let format = match helpers::transparent(&fitted) {
             true => Format::Png,
             false => Format::Jpeg,

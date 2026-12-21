@@ -5,11 +5,12 @@ use std::io::Cursor;
 
 use axum::{Router, http::header, routing::get};
 use image::{
-    Delay, Frame, ImageFormat, Rgba, RgbaImage, codecs::gif::GifEncoder,
+    Delay, Frame, ImageFormat, Rgb, RgbImage, Rgba, RgbaImage,
+    codecs::gif::GifEncoder,
 };
 use lexe_bot_agent::{
     computer::{Exec, ExitStatus},
-    test_utils::{ExecOutput, MemoryComputer, RecordingSink},
+    test_utils::{self, ExecOutput, MemoryComputer, RecordingSink},
 };
 use lexe_bot_core::{
     ids::{NodeId, WriterId},
@@ -105,6 +106,21 @@ fn each_format_is_made_anew() {
             r.abs_diff(200) < 8 && g.abs_diff(100) < 8 && b.abs_diff(50) < 8
         );
     }
+}
+
+/// A photo is made anew upright, as its EXIF orientation says.
+#[test]
+fn a_photo_is_made_upright() {
+    // 40 by 20, dark on its left half.
+    let photo = RgbImage::from_fn(40, 20, |x, _| {
+        if x < 20 { Rgb([0; 3]) } else { Rgb([255; 3]) }
+    });
+    // Turned a quarter clockwise, its left half is on top.
+    let jpeg = test_utils::oriented_jpeg(&photo, 6);
+    let read = decoded(&Cleaned::clean(&jpeg).unwrap()).to_luma8();
+    assert_eq!(read.dimensions(), (20, 40));
+    assert!(read.get_pixel(10, 5).0[0] < 128);
+    assert!(read.get_pixel(10, 34).0[0] > 128);
 }
 
 /// Nothing of a file but its pixels is kept: here, a PNG's text chunk.

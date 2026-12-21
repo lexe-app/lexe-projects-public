@@ -7,6 +7,9 @@
 //!   is scaled to fit and made a JPEG, its alpha laid over white. An image
 //!   whose header says it is over 32 MP isn't decoded, nor one that would take
 //!   over 128 MB decoded, as a 16-bit RGBA one over 16 MP would.
+//! - An image is turned upright as its EXIF orientation says, once scaled. One
+//!   that this turns or flips is made a JPEG even within the bounds, so that no
+//!   orientation is sent.
 //! - A request shows at most 16, of at most 8 MiB in all, whichever messages
 //!   they are of. Once an image doesn't fit, no older one is shown, so the
 //!   newest are kept.
@@ -28,8 +31,8 @@ use std::{
 };
 
 use image::{
-    DynamicImage, ImageError, ImageFormat, ImageReader, Limits, Rgb, RgbImage,
-    codecs::jpeg::JpegEncoder,
+    DynamicImage, ImageDecoder, ImageError, ImageFormat, ImageReader, Limits,
+    Rgb, RgbImage, codecs::jpeg::JpegEncoder, metadata::Orientation,
 };
 use lexe_bot_core::{
     ids::{BlobHash, NodeId},
@@ -98,6 +101,17 @@ pub(super) struct Prepared {
     pub height: u32,
 }
 
+/// Bytes that [`decode`]d.
+pub struct Decoded {
+    /// The format its bytes show.
+    pub format: ImageFormat,
+    /// The image as its bytes store it.
+    pub image: DynamicImage,
+    /// How its EXIF orientation says to turn [`Self::image`] upright. A
+    /// quarter turn copies the image, so turn it once it is scaled.
+    pub orientation: Orientation,
+}
+
 /// Why bytes don't [`decode`].
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum Undecoded {
@@ -111,12 +125,13 @@ pub enum Undecoded {
     Damaged,
 }
 
-/// `data` decoded, with the format its bytes show, whatever its label says:
-/// a GIF, JPEG, PNG or WebP image whose header says it is at most
-/// [`MAX_DECODE`] pixels, decoded within [`MAX_DECODE_BYTES`]. A decode
-/// that would take more is refused before its pixels' buffer is allocated.
-/// An animation decodes to its first frame.
-pub fn decode(data: &[u8]) -> Result<(ImageFormat, DynamicImage), Undecoded> {
+/// `data` decoded, with the format its bytes show and its EXIF orientation,
+/// whatever its label says: a GIF, JPEG, PNG or WebP image whose header
+/// says it is at most [`MAX_DECODE`] pixels, decoded within
+/// [`MAX_DECODE_BYTES`]. A decode that would take more is refused before
+/// its pixels' buffer is allocated. An animation decodes to its first
+/// frame.
+pub fn decode(data: &[u8]) -> Result<Decoded, Undecoded> {
     let format = match image::guess_format(data) {
         Ok(
             format @ (ImageFormat::Gif
@@ -136,13 +151,27 @@ pub fn decode(data: &[u8]) -> Result<(ImageFormat, DynamicImage), Undecoded> {
     if u64::from(width) * u64::from(height) > MAX_DECODE {
         return Err(Undecoded::TooManyPixels);
     }
-    let mut decoder = reader();
-    decoder.limits(helpers::limits());
-    let decoded = decoder.decode().map_err(|e| match e {
+
+    // Within the limits, as `ImageReader::decode` keeps them.
+    let failed = |e| match e {
         ImageError::Limits(_) => Undecoded::TooMuchMemory,
         _ => Undecoded::Damaged,
-    })?;
-    Ok((format, decoded))
+    };
+    let mut limits = helpers::limits();
+    let mut reader = reader();
+    reader.limits(limits.clone());
+    let mut decoder = reader.into_decoder().map_err(failed)?;
+    limits.reserve(decoder.total_bytes()).map_err(failed)?;
+    decoder.set_limits(limits).map_err(failed)?;
+
+    let orientation =
+        decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    let image = DynamicImage::from_decoder(decoder).map_err(failed)?;
+    Ok(Decoded {
+        format,
+        image,
+        orientation,
+    })
 }
 
 /// Why an image isn't shown, as its line says.
@@ -410,14 +439,20 @@ mod helpers {
     }
 
     /// `data`, a file's bytes, as a request sends it: as it is if it is
-    /// within the bounds, else scaled to fit them and made a JPEG.
+    /// upright and within the bounds, else scaled to fit them, turned
+    /// upright and made a JPEG.
     pub(super) fn prepare(data: Vec<u8>) -> Result<Prepared, NotShown> {
         // Decoded even when sent as it is, so that a damaged file isn't sent.
-        let (format, decoded) = decode(&data)?;
+        let Decoded {
+            format,
+            image: decoded,
+            orientation,
+        } = decode(&data)?;
         let (width, height) = (decoded.width(), decoded.height());
         let (fit_width, fit_height) = fit(width, height);
-        if (fit_width, fit_height) == (width, height) && data.len() <= MAX_SENT
-        {
+        let fits = (fit_width, fit_height) == (width, height)
+            && data.len() <= MAX_SENT;
+        if fits && orientation == Orientation::NoTransforms {
             let media_type = format.to_mime_type();
             let image = Image {
                 media_type,
@@ -429,7 +464,9 @@ mod helpers {
                 height,
             });
         }
-        let rgb = flatten(decoded.thumbnail_exact(fit_width, fit_height));
+        let mut fitted = decoded.thumbnail_exact(fit_width, fit_height);
+        fitted.apply_orientation(orientation);
+        let rgb = flatten(fitted);
         for quality in QUALITIES {
             let mut jpeg = Vec::new();
             JpegEncoder::new_with_quality(&mut jpeg, quality)
@@ -442,8 +479,8 @@ mod helpers {
                 };
                 return Ok(Prepared {
                     image,
-                    width: fit_width,
-                    height: fit_height,
+                    width: rgb.width(),
+                    height: rgb.height(),
                 });
             }
         }
@@ -487,7 +524,7 @@ mod helpers {
 
 #[cfg(test)]
 mod test {
-    use std::{ops::Range, sync::Arc};
+    use std::{array, ops::Range, sync::Arc};
 
     use image::{Rgba, RgbaImage, codecs::png::PngEncoder};
     use lexe_bot_core::{
@@ -499,7 +536,7 @@ mod test {
     use serde_json::Map;
 
     use super::*;
-    use crate::test_utils::MemoryComputer;
+    use crate::test_utils::{self, MemoryComputer};
 
     /// A PNG's bits a channel and color type, as its header gives them.
     type Kind = (u8, u8);
@@ -528,6 +565,25 @@ mod test {
         let mut png = Vec::new();
         image.write_with_encoder(PngEncoder::new(&mut png)).unwrap();
         png
+    }
+
+    /// 40 by 20, dark in its top left quarter.
+    fn photo() -> RgbImage {
+        RgbImage::from_fn(40, 20, |x, y| {
+            if x < 20 && y < 10 {
+                Rgb([0; 3])
+            } else {
+                Rgb([255; 3])
+            }
+        })
+    }
+
+    /// Whether each corner of `image` is dark, clockwise from its top left.
+    fn dark_corners(image: &DynamicImage) -> [bool; 4] {
+        let luma = image.to_luma8();
+        let (right, bottom) = (luma.width() - 3, luma.height() - 3);
+        [(2, 2), (right, 2), (right, bottom), (2, bottom)]
+            .map(|(x, y)| luma.get_pixel(x, y).0[0] < 128)
     }
 
     /// A PNG whose header says it is `width` by `height`, of `kind`, and
@@ -748,6 +804,35 @@ mod test {
         assert_eq!((prepared.width, prepared.height), (700, 700));
         assert!(prepared.image.data.len() <= MAX_SENT);
         assert_eq!(prepared.tokens(), 654);
+    }
+
+    /// A photo is sent upright as each EXIF orientation says: its dark
+    /// quarter goes to the corner, and its sides swap for the four that
+    /// turn it a quarter. One that is turned or flipped is made anew, with
+    /// no orientation, though it is within the bounds; an upright one is
+    /// sent as it is.
+    #[test]
+    fn photos_are_sent_upright() {
+        let corners = [0, 1, 2, 3, 0, 1, 2, 3];
+        for (orientation, corner) in (1..=8).zip(corners) {
+            let file = test_utils::oriented_jpeg(&photo(), orientation);
+            let prepared = helpers::prepare(file.clone()).unwrap();
+            let as_is = *prepared.image.data == *file;
+            assert_eq!(as_is, orientation == 1, "{orientation}");
+
+            let sent = decode(&prepared.image.data).unwrap();
+            assert_eq!(sent.orientation, Orientation::NoTransforms);
+            let size = if orientation <= 4 { (40, 20) } else { (20, 40) };
+            let image = &sent.image;
+            assert_eq!((image.width(), image.height()), size, "{orientation}");
+            assert_eq!(
+                (prepared.width, prepared.height),
+                size,
+                "{orientation}"
+            );
+            let dark = array::from_fn(|i| i == corner);
+            assert_eq!(dark_corners(image), dark, "{orientation}");
+        }
     }
 
     /// A request shows the newest images, 16 or 8 MiB in all, whichever

@@ -18,6 +18,7 @@ use std::{
 use async_trait::async_trait;
 use futures_channel::oneshot;
 use futures_core::Stream;
+use image::{ImageEncoder, RgbImage, codecs::jpeg::JpegEncoder};
 use lexe_bot_core::{
     ids::{ChatId, NodeId},
     log::{BlobRef, Gate, Mode, Node, Part, Payload},
@@ -1041,6 +1042,30 @@ impl Stream for Events {
     ) -> Poll<Option<ExecEvent>> {
         Poll::Ready(self.0.pop_front())
     }
+}
+
+// --- Images --- //
+
+/// A JPEG of `image` whose EXIF orientation is `orientation`.
+pub fn oriented_jpeg(image: &RgbImage, orientation: u8) -> Vec<u8> {
+    // A little-endian TIFF header, then an IFD of one entry: the
+    // orientation (0x112), one short.
+    let exif = [
+        &b"II*\0"[..],
+        &8_u32.to_le_bytes(),
+        &1_u16.to_le_bytes(),
+        &0x112_u16.to_le_bytes(),
+        &3_u16.to_le_bytes(),
+        &1_u32.to_le_bytes(),
+        &[orientation, 0, 0, 0],
+        &0_u32.to_le_bytes(),
+    ]
+    .concat();
+    let mut jpeg = Vec::new();
+    let mut encoder = JpegEncoder::new(&mut jpeg);
+    encoder.set_exif_metadata(exif).unwrap();
+    image.write_with_encoder(encoder).unwrap();
+    jpeg
 }
 
 #[cfg(test)]
