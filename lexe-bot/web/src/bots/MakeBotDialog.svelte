@@ -21,6 +21,7 @@ let {
   shape: initialShape,
   colors,
   shapes,
+  maxName,
   confirmLabel,
   onclose,
 }: {
@@ -32,6 +33,8 @@ let {
   shape: GhostShape;
   colors: GhostColor[];
   shapes: GhostShape[];
+  /** The most characters the name may hold. */
+  maxName: number;
   confirmLabel: string;
   onclose: (bot: NewBotView | null) => void;
 } = $props();
@@ -84,7 +87,7 @@ function onsubmit(e: SubmitEvent) {
       <label for="{id}-name">Name</label>
       <input
         id="{id}-name"
-        maxlength="100"
+        maxlength={maxName}
         placeholder="Shopper"
         bind:this={field}
         bind:value={name}

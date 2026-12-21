@@ -2108,6 +2108,8 @@ pub struct BotsView {
     pub offered_shapes: Vec<GhostShape>,
     /// The ghost a picker suggests for a new bot ([`Ghost::suggest`]).
     pub free_ghost: GhostView,
+    /// The most characters a bot's name may hold: a longer one is cut.
+    pub max_name_chars: u32,
 }
 
 /// A bot that a new chat becomes at once.

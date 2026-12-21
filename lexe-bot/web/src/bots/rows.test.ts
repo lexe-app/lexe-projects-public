@@ -23,6 +23,7 @@ const BOTS: BotsView = {
   offered_colors: ["lime", "aqua"],
   offered_shapes: ["round", "tall"],
   free_ghost: { color: "aqua", shape: "tall" },
+  max_name_chars: 60,
 };
 
 function chat(id: string, bot: Partial<BotView> | null = null): ChatSummary {

@@ -528,7 +528,11 @@ offered_shapes: Array<GhostShape>,
 /**
  * The ghost a picker suggests for a new bot ([`Ghost::suggest`]).
  */
-free_ghost: GhostView, };
+free_ghost: GhostView, 
+/**
+ * The most characters a bot's name may hold: a longer one is cut.
+ */
+max_name_chars: number, };
 
 /**
  * Which version shows, of a message (its edits) or of a turn (the replies

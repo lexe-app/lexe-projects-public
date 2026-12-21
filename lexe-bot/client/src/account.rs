@@ -3905,6 +3905,7 @@ impl AccountState {
             offered_colors: colors.filter_map(GhostColor::of).collect(),
             offered_shapes: shapes.filter_map(GhostShape::of).collect(),
             free_ghost: GhostView::of(&free).expect("Suggests offered ghosts"),
+            max_name_chars: Routine::MAX_NAME_CHARS as u32,
         })
     }
 

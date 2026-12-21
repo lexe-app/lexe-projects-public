@@ -3271,10 +3271,12 @@ class BotsView {
   final List<GhostColor> offeredColors;
   final List<GhostShape> offeredShapes;
   final GhostView freeGhost;
+  final int maxNameChars;
   const BotsView({
     required this.offeredColors,
     required this.offeredShapes,
     required this.freeGhost,
+    required this.maxNameChars,
   });
   @override
   operator ==(other) =>
@@ -3282,12 +3284,14 @@ class BotsView {
       other is BotsView &&
           _uniffiDeepEquals(offeredColors, other.offeredColors) &&
           _uniffiDeepEquals(offeredShapes, other.offeredShapes) &&
-          freeGhost == other.freeGhost;
+          freeGhost == other.freeGhost &&
+          maxNameChars == other.maxNameChars;
   @override
   get hashCode => (
     _uniffiDeepHash(offeredColors),
     _uniffiDeepHash(offeredShapes),
     freeGhost,
+    maxNameChars,
   ).hashCode;
 }
 
@@ -3313,11 +3317,17 @@ class FfiConverterBotsView {
     );
     final freeGhost = freeGhost_lifted.value;
     new_offset += freeGhost_lifted.bytesRead;
+    final maxNameChars_lifted = FfiConverterUInt32.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final maxNameChars = maxNameChars_lifted.value;
+    new_offset += maxNameChars_lifted.bytesRead;
     return LiftRetVal(
       BotsView(
         offeredColors: offeredColors,
         offeredShapes: offeredShapes,
         freeGhost: freeGhost,
+        maxNameChars: maxNameChars,
       ),
       new_offset - buf.offsetInBytes,
     );
@@ -3328,6 +3338,7 @@ class FfiConverterBotsView {
         FfiConverterSequenceGhostColor.allocationSize(value.offeredColors) +
         FfiConverterSequenceGhostShape.allocationSize(value.offeredShapes) +
         FfiConverterGhostView.allocationSize(value.freeGhost) +
+        FfiConverterUInt32.allocationSize(value.maxNameChars) +
         0;
     final buf = Uint8List(total_length);
     write(value, buf);
@@ -3348,6 +3359,10 @@ class FfiConverterBotsView {
       value.freeGhost,
       Uint8List.view(buf.buffer, new_offset),
     );
+    new_offset += FfiConverterUInt32.write(
+      value.maxNameChars,
+      Uint8List.view(buf.buffer, new_offset),
+    );
     return new_offset - buf.offsetInBytes;
   }
 
@@ -3355,6 +3370,7 @@ class FfiConverterBotsView {
     return FfiConverterSequenceGhostColor.allocationSize(value.offeredColors) +
         FfiConverterSequenceGhostShape.allocationSize(value.offeredShapes) +
         FfiConverterGhostView.allocationSize(value.freeGhost) +
+        FfiConverterUInt32.allocationSize(value.maxNameChars) +
         0;
   }
 }

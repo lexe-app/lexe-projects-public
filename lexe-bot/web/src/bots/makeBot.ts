@@ -27,6 +27,7 @@ export function askForBot(options: {
         ...bots.free_ghost,
         colors: bots.offered_colors,
         shapes: bots.offered_shapes,
+        maxName: bots.max_name_chars,
         onclose: (bot: NewBotView | null) => {
           unmount(dialog);
           resolve(bot);

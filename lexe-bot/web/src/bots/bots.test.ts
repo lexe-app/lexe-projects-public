@@ -13,6 +13,7 @@ import { connect, views } from "../lib/views.svelte";
 import { render } from "../test/mount.svelte";
 import BotPage from "./BotPage.svelte";
 import { botsOf, chatAgainLine, lastRun, looseRoutines } from "./bots";
+import { makeBot } from "./makeBot";
 
 const sent: Record<string, unknown>[] = [];
 connect({
@@ -124,6 +125,7 @@ describe("a bot's end", () => {
       offered_colors: ["lime"],
       offered_shapes: ["round"],
       free_ghost: { color: "lime", shape: "round" },
+      max_name_chars: 60,
     };
     views.chats = [summary("a", "Shopper", bot())];
     views.routines = [
@@ -181,6 +183,31 @@ describe("a bot's page", () => {
         pin: true,
       },
     ]);
+  });
+
+  it("takes as long a name as a bot's holds", async () => {
+    views.bots = {
+      offered_colors: ["lime"],
+      offered_shapes: ["round"],
+      free_ghost: { color: "lime", shape: "round" },
+      max_name_chars: 60,
+    };
+    views.chats = [summary("a", "Shopper", bot()), summary("b", "Notes")];
+    const { target } = render(BotPage, { chat: "a" });
+    target.querySelector<HTMLElement>("[aria-label='Rename bot']")?.click();
+    flushSync();
+    const rename = target.querySelector("input.rename");
+    expect(rename?.getAttribute("maxlength")).toBe("60");
+
+    const made = makeBot(views.chats[1]);
+    flushSync();
+    const name = document.querySelector("dialog input:not([type])");
+    expect(name?.getAttribute("maxlength")).toBe("60");
+    const buttons = document.querySelectorAll<HTMLElement>("dialog button");
+    [...buttons].find((b) => b.textContent?.trim() === "Cancel")?.click();
+    expect(await made).toBeUndefined();
+    expect(sent).toEqual([]);
+    views.bots = null;
   });
 
   it("says a chat isn't a bot", () => {

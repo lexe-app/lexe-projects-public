@@ -1,14 +1,22 @@
 <script lang="ts">
-import { dispatch } from "../lib/views.svelte";
+import type { BotView } from "../../wasm/lexe_bot_wasm.js";
+import { dispatch, views } from "../lib/views.svelte";
 
 /**
  * A chat's name, being edited: Enter or leaving saves it unless it's blank
- * or the same, and Escape cancels. Calls `ondone` either way.
+ * or the same, and Escape cancels. Calls `ondone` either way. A bot's name
+ * holds as much as the client says.
  */
 let {
   chat,
   ondone,
-}: { chat: { id: string; title: string }; ondone: () => void } = $props();
+}: {
+  chat: { id: string; title: string; bot?: BotView | null };
+  ondone: () => void;
+} = $props();
+
+const bots = $derived(chat.bot ? views.bots : null);
+const maxlength = $derived(bots ? bots.max_name_chars : 100);
 
 let done = false;
 
@@ -35,7 +43,7 @@ function onkeydown(e: KeyboardEvent & { currentTarget: HTMLInputElement }) {
 <input
   class="rename"
   aria-label="Chat's name"
-  maxlength="100"
+  {maxlength}
   value={chat.title}
   {onkeydown}
   onblur={(e) => finish(e.currentTarget.value)}
