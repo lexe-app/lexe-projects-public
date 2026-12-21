@@ -1,7 +1,7 @@
 <script lang="ts">
 import { untrack } from "svelte";
 import type { ChatView } from "../../wasm/lexe_bot_wasm.js";
-import { newBot } from "../bots/newBot.svelte";
+import { newBot, sendMessage } from "../bots/newBot.svelte";
 import { dispatch, setSettings, views } from "../lib/views.svelte";
 import Icon from "../ui/Icon.svelte";
 import {
@@ -101,16 +101,7 @@ function send() {
   if (!draft.sendable) return;
   const text = draft.text.trim();
   const attachments = draft.attachments;
-  // A new chat's first message starts the new bot, if one waits.
-  const starts = id === null ? newBot.bot : null;
-  dispatch({
-    kind: "send",
-    chat: id,
-    text,
-    model: picked,
-    attachments,
-    ...(starts && { bot: starts }),
-  });
+  sendMessage({ chat: id, text, model: picked, attachments });
   draft.clear();
   refused = [];
   onsend?.();

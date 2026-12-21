@@ -17,6 +17,37 @@ function inDialog(name: string) {
   button.click();
 }
 
+/** Opens `path`, as a link or Back does. */
+function go(path: string) {
+  history.pushState(null, "", path);
+  window.dispatchEvent(new PopStateEvent("popstate"));
+}
+
+/** Starts a new bot named `name`, drawn with points, from the sidebar. */
+async function startBot(
+  app: Awaited<ReturnType<typeof startApp>>,
+  name = "Plants",
+) {
+  app.click("New bot");
+  const dialog = document.querySelector("dialog")!;
+  expect(dialog.querySelector("h2")?.textContent).toBe("New bot");
+  const field = dialog.querySelector<HTMLInputElement>("input:not([type])")!;
+  field.value = name;
+  field.dispatchEvent(new Event("input", { bubbles: true }));
+  dialog.querySelector<HTMLInputElement>("[aria-label='Points']")!.click();
+  app.flushSync();
+  inDialog("Start");
+  await until(() => {
+    app.flushSync();
+    expect(header(app)).toBe(`New bot: ${name}`);
+  });
+}
+
+/** The bot the chat's header names, if it names one. */
+function header(app: Awaited<ReturnType<typeof startApp>>) {
+  return app.target.querySelector(".chat-head .bot .name")?.textContent;
+}
+
 describe("a chat made a bot, on the fake", () => {
   beforeEach(() => vi.resetModules());
 
@@ -102,23 +133,8 @@ describe("a new bot, on the fake", () => {
     const { views, target } = app;
     await app.shows("Shopper");
 
-    app.click("New bot");
-    const dialog = document.querySelector("dialog")!;
-    expect(dialog.querySelector("h2")?.textContent).toBe("New bot");
-    const name = dialog.querySelector<HTMLInputElement>("input:not([type])")!;
-    name.value = "Plants";
-    name.dispatchEvent(new Event("input", { bubbles: true }));
-    dialog.querySelector<HTMLInputElement>("[aria-label='Points']")!.click();
-    app.flushSync();
-    inDialog("Start");
-
     // The new chat is the bot's, before its first message.
-    await until(() => {
-      app.flushSync();
-      expect(target.querySelector(".chat-head .bot .name")?.textContent).toBe(
-        "Plants",
-      );
-    });
+    await startBot(app);
     const box =
       target.querySelector<HTMLTextAreaElement>(".composer textarea")!;
     expect(box.placeholder).toBe("Ask Plants to do something");
@@ -143,5 +159,97 @@ describe("a new bot, on the fake", () => {
       target.querySelector<HTMLTextAreaElement>(".composer textarea")
         ?.placeholder,
     ).toBe("Reply to Plants");
+
+    // The message started it, so the next new chat is a chat.
+    go("/");
+    await app.shows("What should we do?");
+    expect(header(app)).toBeUndefined();
+  });
+
+  it("waits while the person goes elsewhere, for a suggestion to start it", {
+    timeout: 30_000,
+  }, async () => {
+    const app = await startApp("bots", "/");
+    const { views } = app;
+    await app.shows("Shopper");
+    await startBot(app);
+
+    go("/settings");
+    await app.shows("Settings");
+    go("/");
+    await until(() => {
+      app.flushSync();
+      expect(header(app)).toBe("New bot: Plants");
+    });
+    app.click("Help me log my mood every night");
+    await until(() => {
+      const chat = views.chats.find((c) => c.title === "Plants");
+      expect(chat?.bot).toMatchObject({ shape: "points" });
+    });
+  });
+
+  it("stays through a lock, for the message that starts it", {
+    timeout: 30_000,
+  }, async () => {
+    const app = await startApp("bots", "/");
+    const { views, target } = app;
+    await app.shows("Shopper");
+    await startBot(app);
+    const box = () =>
+      target.querySelector<HTMLTextAreaElement>(".composer textarea")!;
+    box().value = "Water the plants each morning";
+    box().dispatchEvent(new Event("input", { bubbles: true }));
+
+    target.querySelector<HTMLElement>("button[aria-label='Account']")!.click();
+    app.flushSync();
+    app.click("Lock");
+    await app.shows("Unlock lexe.bot");
+    app.fill("input[autocomplete=current-password]", "a password");
+    app.submit();
+    await until(() => expect(views.session?.kind).toBe("ready"));
+    go("/");
+    await until(() => {
+      app.flushSync();
+      expect(header(app)).toBe("New bot: Plants");
+      expect(box().value).toBe("Water the plants each morning");
+    });
+    box().dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+    );
+    await until(() => {
+      const chat = views.chats.find((c) => c.title === "Plants");
+      expect(chat?.bot).toMatchObject({ shape: "points" });
+    });
+  });
+
+  it("goes with New chat, or with its Cancel", {
+    timeout: 30_000,
+  }, async () => {
+    const app = await startApp("bots", "/");
+    const { views, target } = app;
+    await app.shows("Shopper");
+    const chats = views.chats.length;
+
+    await startBot(app);
+    target.querySelector<HTMLElement>(".new a[href='/']")!.click();
+    app.flushSync();
+    expect(header(app)).toBeUndefined();
+    expect(target.querySelector(".chat-head h1")?.textContent?.trim()).toBe(
+      "New chat",
+    );
+
+    await startBot(app, "Shopper 2");
+    const cancel = target.querySelector<HTMLElement>(
+      ".chat-head button[aria-label='Cancel the new bot']",
+    );
+    expect(cancel?.textContent?.trim()).toBe("Cancel");
+    cancel?.click();
+    app.flushSync();
+    expect(header(app)).toBeUndefined();
+    await until(() =>
+      expect(document.activeElement?.textContent).toBe("What should we do?"),
+    );
+    // Neither sent anything.
+    expect(views.chats).toHaveLength(chats);
   });
 });

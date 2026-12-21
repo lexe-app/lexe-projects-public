@@ -1,9 +1,9 @@
 <script lang="ts">
-import { onDestroy, type Snippet, untrack } from "svelte";
+import { type Snippet, tick, untrack } from "svelte";
 import { MediaQuery } from "svelte/reactivity";
 import type { HomeView } from "../../wasm/lexe_bot_wasm.js";
 import { makeBot } from "../bots/makeBot";
-import { newBot } from "../bots/newBot.svelte";
+import { newBot, sendMessage } from "../bots/newBot.svelte";
 import { needsPlan, standing } from "../credits/out";
 import PlanWelcome from "../credits/PlanWelcome.svelte";
 import { freeTimeLine } from "../credits/plan";
@@ -200,12 +200,6 @@ const routineRun = $derived.by(() => {
   return last?.kind === "user" && last.routine !== null;
 });
 
-// Opening a chat, or leaving the page, drops the new bot.
-$effect(() => {
-  if (routed !== null) newBot.bot = null;
-});
-onDestroy(() => (newBot.bot = null));
-
 /**
  * What a message waiting to be sent shows under it: in a bot, behind a
  * routine's run, what it waits for there.
@@ -290,6 +284,13 @@ const rows = $derived.by((): Row[] => {
   if (status) rows.push({ key: "status", status });
   return rows;
 });
+
+/** Drops the new bot, and focuses the new chat's heading. */
+async function cancelBot() {
+  newBot.bot = null;
+  await tick();
+  welcomeTitle?.focus();
+}
 
 /** A message the user sends shows at the end, wherever the list was. */
 function onsend() {
@@ -450,12 +451,22 @@ $effect.pre(() => {
         {:else if bot}
           <span class="bot">
             <BotGhost color={bot.color} shape={bot.shape} size={24} />
-            <span class="name">{bot.name}</span>
+            <span class="name">New bot: {bot.name}</span>
           </span>
         {:else}
           {chat ? chat.title : awaited ? "Chat" : "New chat"}
         {/if}
       </h1>
+      {#if bot && !bot.page}
+        <button
+          type="button"
+          class="ghost sm"
+          aria-label="Cancel the new bot"
+          onclick={cancelBot}
+        >
+          Cancel
+        </button>
+      {/if}
       {#if chat}
         <button
           type="button"
@@ -703,8 +714,7 @@ $effect.pre(() => {
               <button
                 type="button"
                 class="secondary"
-                onclick={() =>
-                  dispatch({ kind: "send", chat: null, text, model: null })}
+                onclick={() => sendMessage({ chat: null, text, model: null })}
               >
                 {text}
               </button>
