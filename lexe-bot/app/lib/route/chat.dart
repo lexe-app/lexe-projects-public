@@ -483,11 +483,11 @@ class _DropNote extends StatelessWidget {
   }
 }
 
-/// Whether a turn runs that Stop can stop: not one that waits for the user
-/// while its home isn't online, where a stop would reach no home, and Deny
-/// ends the call.
+/// Whether a turn runs that Stop can stop: not one stopping already, nor
+/// one that waits for the user while its home isn't online, where a stop
+/// would reach no home, and Deny ends the call.
 bool canStop(ChatView chat, HomeView? home) => switch (chat.run) {
-  RunView.idle => false,
+  RunView.idle || RunView.stopping => false,
   RunView.waitingApproval => home?.state is OnlineHomeState,
   _ => true,
 };
@@ -513,7 +513,7 @@ String? creditWait(ChatView chat, HomeView? home, CreditsView? credits) {
 /// While a request of `chat` waits for its home to take it and the client
 /// can't reach the home: why, as [unreachableWords] says it.
 String? unreachableWait(ChatView chat, HomeView? home) => switch (chat.run) {
-  RunView.queued => unreachableWords(home),
+  RunView.queued || RunView.stopping => unreachableWords(home),
   RunView.idle when chat.pending => unreachableWords(home),
   _ => null,
 };
@@ -597,10 +597,13 @@ String? runStatus(ChatView chat, HomeView? home) {
   final name = home?.name ?? "its home";
   return switch ((chat.run, home?.state)) {
     (RunView.halted, _) => haltOf(home)?.title,
+    // A stop waiting for the home says so in the wake's place, or the wait's.
+    (RunView.stopping, WakingHomeState()) => "Stopping when $name wakes",
     (_, WakingHomeState()) || (RunView.waking, _) => "Waking $name",
     (_, FailedHomeState()) when home!.kind == HomeKind.cloud =>
       "Couldn't wake $name",
     (_, UnreachableHomeState()) => "Can't reach $name",
+    (RunView.stopping, _) => "Stopping when $name wakes",
     (RunView.idle || RunView.queued, _) =>
       "Waiting for ${home == null ? name : waitedFor(home)}",
     (RunView.thinking, _) =>
@@ -617,7 +620,7 @@ int? waitSince(ChatView chat, HomeView? home) =>
     switch ((chat.run, home?.state)) {
       (RunView.waitingApproval || RunView.halted, _) => null,
       (
-        RunView.queued || RunView.idle,
+        RunView.queued || RunView.stopping || RunView.idle,
         OfflineHomeState() || UnpairedHomeState() || FailedHomeState(),
       ) =>
         null,

@@ -426,6 +426,8 @@ enum ChatMarker {
   static ChatMarker? of(ChatSummary chat) => switch (chat.run) {
     // Before `pending`, as a new chat on a halted home waits for the user.
     rs.RunView.halted => ChatMarker.you,
+    // A stop waiting for its home counts as work under way.
+    rs.RunView.stopping => ChatMarker.working,
     _ when chat.pending => ChatMarker.pending,
     rs.RunView.queued => ChatMarker.pending,
     rs.RunView.idle => null,

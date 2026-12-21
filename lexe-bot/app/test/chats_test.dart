@@ -213,6 +213,40 @@ void main() {
     expect(said(RunView.queued, const AsleepHomeState()), "Waiting for Cloud");
     expect(said(RunView.queued, const OfflineHomeState()), "Waiting for Cloud");
     expect(said(RunView.thinking, unreachable), "Can't reach Cloud");
+    const stopping = "Stopping when Cloud wakes";
+    expect(said(RunView.stopping, const AsleepHomeState()), stopping);
+    expect(said(RunView.stopping, booting), stopping);
+    expect(said(RunView.stopping, unreachable), "Can't reach Cloud");
+  });
+
+  test("a turn stopping while its home is out of reach has no Stop, and "
+      "marks its chat as working", () {
+    final asleep = cloudIn(const AsleepHomeState()).first;
+    ChatView chat(RunView run) => ChatView(
+      id: "a",
+      home: "cloud",
+      title: "Notes",
+      run: run,
+      modelQuiet: false,
+      pending: false,
+      held: true,
+      browser: false,
+    );
+    expect(canStop(chat(RunView.queued), asleep), isTrue);
+    expect(canStop(chat(RunView.stopping), asleep), isFalse);
+    for (final pending in [false, true]) {
+      final summary = ChatSummary(
+        id: "a",
+        home: "cloud",
+        title: "Notes",
+        updatedAt: 0,
+        run: RunView.stopping,
+        pending: pending,
+        held: !pending,
+        unread: false,
+      );
+      expect(ChatMarker.of(summary), ChatMarker.working, reason: "$pending");
+    }
   });
 
   test("a turn queued on a cloud home whose wake failed says so, as the "

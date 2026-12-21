@@ -299,6 +299,7 @@ class _UpdateGateState extends State<UpdateGate> {
   /// A turn's runs that the page waits out.
   static const Set<RunView> running = {
     RunView.queued,
+    RunView.stopping,
     RunView.thinking,
     RunView.tool,
     RunView.waking,
