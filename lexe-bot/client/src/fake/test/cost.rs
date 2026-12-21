@@ -54,18 +54,23 @@ fn costs(client: &Client, ui: &Ui) -> (Option<Cost>, Option<Cost>) {
     })
 }
 
-async fn research_started() -> (Client, Ui) {
+/// A new chat that `text` starts.
+async fn started(text: &str) -> (Client, Ui) {
     let client = client(Scenario::SignedIn);
     let mut ui = Ui::new(&client);
     ui.until("ready", ready).await;
     client.dispatch(Intent::Send {
         chat: None,
-        text: "Research Lisbon in March".to_owned(),
+        text: text.to_owned(),
         model: None,
         attachments: Vec::new(),
         bot: None,
     });
     (client, ui)
+}
+
+async fn research_started() -> (Client, Ui) {
+    started("Research Lisbon in March").await
 }
 
 /// While a request runs, its chat shows what it has cost so far, and its
@@ -101,4 +106,20 @@ async fn a_stopped_request_keeps_its_figure() {
     client.dispatch(Intent::Stop { chat });
     ui.until("stopped", |m| finished(m) == Some(&so_far)).await;
     assert_eq!(costs(&client, &ui), (Some(research(2, 2)), None));
+}
+
+/// A request with no search costs its one response: 6,382.5 micro-dollars
+/// of "mull"'s long thought and reply.
+#[tokio::test(start_paused = true)]
+async fn a_reply_alone_costs_its_response() {
+    let (client, mut ui) = started("Mull it over").await;
+
+    let spent = view("7 credits", 0, "0", "7");
+    ui.until("replied", |m| finished(m) == Some(&spent)).await;
+    let cost = Cost {
+        model_micro: 6_383,
+        searches: 0,
+        search_micro: 0,
+    };
+    assert_eq!(costs(&client, &ui), (Some(cost), None));
 }

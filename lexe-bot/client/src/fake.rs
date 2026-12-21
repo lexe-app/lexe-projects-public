@@ -4348,7 +4348,9 @@ impl Ctx {
         chat: ChatId,
     ) -> Result<Option<Outcome>, Stopped> {
         let (reasoning, reply) = (script::long_thought(), script::MULLED_REPLY);
-        self.assistant(home, chat, Some(&reasoning), reply).await?;
+        let usage = script::MULL_USAGE;
+        self.assistant_using(home, chat, Some(&reasoning), reply, usage)
+            .await?;
         Ok(Some(Outcome::Done))
     }
 
@@ -8743,6 +8745,14 @@ In colour, \(\textcolor{red}{x + y}\) is drawn without it, and with a link, \(\h
             cached_tokens: 14_000,
         },
     ];
+
+    /// What a "mull" response used, its long thought a few credits of
+    /// output.
+    pub(super) const MULL_USAGE: Usage = Usage {
+        input_tokens: 4_000,
+        output_tokens: 2_500,
+        cached_tokens: 3_000,
+    };
 
     pub(super) const RESEARCH_REPLY: &str = "Lisbon is mild in March, with \
                                              some rain, and Alfama is the \
