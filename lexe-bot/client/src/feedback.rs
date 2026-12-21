@@ -2,10 +2,11 @@
 //! sends it: each picture shrunk, then the whole sealed to the environment's
 //! feedback key, for the backend and the fake alike.
 //!
-//! - A picture over [`MAX_SIDE`] pixels on its longer side is shrunk to it, and
-//!   one over [`MAX_KEPT`] bytes, shrunk or not, is made a JPEG of quality
-//!   [`QUALITY`], its alpha laid over white and its EXIF orientation applied.
-//!   Any other is sent as it is.
+//! - A picture with EXIF, which can say where a photo was taken, or over
+//!   [`MAX_SIDE`] pixels on its longer side, or over [`MAX_KEPT`] bytes, is
+//!   made a JPEG of quality [`QUALITY`] with no EXIF: turned by its EXIF
+//!   orientation, shrunk to [`MAX_SIDE`], its alpha laid over white. Any other,
+//!   such as a screenshot, is sent as it is.
 //! - Only JPEG, PNG, GIF and WebP pictures are read. One whose header says it
 //!   is over [`MAX_DECODE`] pixels isn't decoded, nor one that would take over
 //!   [`MAX_DECODE_BYTES`] decoded.
@@ -160,6 +161,11 @@ fn shrink(picture: FeedbackPicture) -> Result<FeedbackPicture, ErrorView> {
         _ => return Err(unread()),
     };
     let reader = || ImageReader::with_format(Cursor::new(&data), format);
+    let decoder = || {
+        let mut reader = reader();
+        reader.limits(helpers::limits());
+        reader.into_decoder().map_err(|_| unread())
+    };
 
     // The size its header gives, before anything is decoded.
     let mut header = reader();
@@ -168,7 +174,11 @@ fn shrink(picture: FeedbackPicture) -> Result<FeedbackPicture, ErrorView> {
     if u64::from(width) * u64::from(height) > MAX_DECODE {
         return Err(too_many_pixels());
     }
-    if width.max(height) <= MAX_SIDE && data.len() <= MAX_KEPT {
+    // Sent as it is only if small and without EXIF, which can say where a
+    // photo was taken.
+    let exif = decoder()?.exif_metadata().map_err(|_| unread())?;
+    let small = width.max(height) <= MAX_SIDE && data.len() <= MAX_KEPT;
+    if exif.is_none() && small {
         let media_type = format.to_mime_type().to_owned();
         return Ok(FeedbackPicture {
             name,
@@ -178,9 +188,7 @@ fn shrink(picture: FeedbackPicture) -> Result<FeedbackPicture, ErrorView> {
     }
 
     let decoded = {
-        let mut reader = reader();
-        reader.limits(helpers::limits());
-        let mut decoder = reader.into_decoder().map_err(|_| unread())?;
+        let mut decoder = decoder()?;
         let orientation = decoder.orientation().map_err(|_| unread())?;
         let mut decoded =
             DynamicImage::from_decoder(decoder).map_err(|e| match e {
@@ -255,7 +263,7 @@ mod helpers {
 mod test {
     use image::{
         ExtendedColorType, ImageEncoder, Rgba, RgbaImage,
-        codecs::png::PngEncoder,
+        codecs::{jpeg::JpegDecoder, png::PngEncoder},
     };
     use lexe_bot_core::{
         feedback::MAX_SEALED_LEN,
@@ -348,30 +356,58 @@ mod test {
         assert_eq!(size(&sent), (1000, 400));
     }
 
-    /// A photo's EXIF orientation is applied before it is shrunk, as the
-    /// JPEG it becomes carries no EXIF.
-    #[test]
-    fn turns_a_photo_upright() {
-        // A little-endian TIFF header, then an IFD of one entry: the
-        // orientation (0x112), one short, 6: turned a quarter clockwise.
+    /// A JPEG of `width` by `height` whose EXIF says it is turned a quarter
+    /// clockwise and was taken in the north.
+    fn photo(width: u32, height: u32) -> Vec<u8> {
+        // A little-endian TIFF header; its first IFD, of two entries: the
+        // orientation (0x112), one short, 6, and where the GPS IFD is
+        // (0x8825), one long; then the GPS IFD, of one entry: the latitude's
+        // reference (1), two ASCII bytes, "N".
+        let entry = |tag: u16, kind: u16, count: u32, value: [u8; 4]| {
+            let (tag, kind) = (tag.to_le_bytes(), kind.to_le_bytes());
+            [&tag[..], &kind, &count.to_le_bytes(), &value].concat()
+        };
+        let gps_ifd = 8_u32 + 2 + 2 * 12 + 4;
         let exif = [
             &b"II*\0"[..],
             &8_u32.to_le_bytes(),
+            &2_u16.to_le_bytes(),
+            &entry(0x112, 3, 1, [6, 0, 0, 0]),
+            &entry(0x8825, 4, 1, gps_ifd.to_le_bytes()),
+            &0_u32.to_le_bytes(),
             &1_u16.to_le_bytes(),
-            &0x112_u16.to_le_bytes(),
-            &3_u16.to_le_bytes(),
-            &1_u32.to_le_bytes(),
-            &[6, 0, 0, 0],
+            &entry(1, 2, 2, *b"N\0\0\0"),
             &0_u32.to_le_bytes(),
         ]
         .concat();
         let mut jpeg = Vec::new();
         let mut encoder = JpegEncoder::new(&mut jpeg);
         encoder.set_exif_metadata(exif).unwrap();
-        RgbImage::new(3000, 10).write_with_encoder(encoder).unwrap();
+        RgbImage::new(width, height)
+            .write_with_encoder(encoder)
+            .unwrap();
+        jpeg
+    }
 
-        let sent = shrink(picture("photo.jpg", jpeg)).unwrap();
+    /// A photo's EXIF orientation is applied before it is shrunk.
+    #[test]
+    fn turns_a_photo_upright() {
+        let sent = shrink(picture("photo.jpg", photo(3000, 10))).unwrap();
         assert_eq!(size(&sent), (8, MAX_SIDE));
+    }
+
+    /// A photo's EXIF, which can say where it was taken, is never sent,
+    /// however small the photo: it is made a JPEG with none, upright.
+    #[test]
+    fn sends_no_exif() {
+        let data = photo(30, 10);
+        assert!(data.windows(4).any(|w| w == b"Exif"));
+        let sent = shrink(picture("photo.jpeg", data)).unwrap();
+        assert_eq!(sent.name, "photo.jpg");
+        assert_eq!(size(&sent), (10, 30));
+        let mut decoder = JpegDecoder::new(Cursor::new(&sent.data)).unwrap();
+        assert_eq!(decoder.exif_metadata().unwrap(), None);
+        assert!(!sent.data.windows(4).any(|w| w == b"Exif"));
     }
 
     #[test]
