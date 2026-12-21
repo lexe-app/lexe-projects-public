@@ -50,6 +50,9 @@ import 'package:flutter/services.dart'
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/live_view.dart'
     show
+        Fit,
+        boxCorner,
+        doubleTapped,
         keyDown,
         keysSentinel,
         liveButton,
@@ -66,6 +69,7 @@ import 'package:lexe_bot/route/live_view.dart' show LiveViewPage;
 import 'package:lexe_bot/style.dart' show LxTheme;
 import 'package:lexe_bot/widget/blocks.dart'
     show BlockActions, HandOverCard, ToolCallCard;
+import 'package:lexe_bot/widget/live_stage.dart' show LiveStage;
 
 import 'fixtures.dart';
 
@@ -254,7 +258,7 @@ void main() {
         noZoom,
         pinch(const Offset(270, 200), const Offset(370, 200)),
         pinch(const Offset(220, 200), const Offset(420, 200)),
-        box,
+        (box: box, stage: box),
       );
       expect(zoom, (scale: 2.0, offset: const Offset(-320, -200)));
       expect(pagePoint(const Offset(320, 200), zoom, box, page), (
@@ -266,25 +270,57 @@ void main() {
   });
 
   group("the view's zoom", () {
-    const box = Size(640, 400);
+    // A stage that its frame fills, and a phone's, twice as tall as wide.
+    const Fit filled = (box: Size(640, 400), stage: Size(640, 400));
+    const Fit upright = (box: Size(400, 250), stage: Size(400, 800));
     ({Offset mid, double apart}) at(double x, double y, [double apart = 1]) =>
         (mid: Offset(x, y), apart: apart);
 
     test("grows as two fingers part, from 1 to 4 times", () {
-      expect(pinched(noZoom, at(0, 0, 100), at(0, 0, 1000), box).scale, 4);
-      expect(pinched(noZoom, at(0, 0, 100), at(0, 0, 50), box), noZoom);
+      expect(pinched(noZoom, at(0, 0, 100), at(0, 0, 1000), filled).scale, 4);
+      expect(pinched(noZoom, at(0, 0, 100), at(0, 0, 50), filled), noZoom);
     });
 
-    test("moves with one finger, the frame always covering the box", () {
+    test("moves with one finger, the frame always covering the stage", () {
       const zoom = (scale: 2.0, offset: Offset(-320, -200));
-      expect(pinched(zoom, at(300, 200), at(400, 150), box), (
+      expect(pinched(zoom, at(300, 200), at(400, 150), filled), (
         scale: 2.0,
         offset: const Offset(-220, -250),
       ));
-      expect(pinched(zoom, at(0, 0), at(5000, -5000), box), (
+      expect(pinched(zoom, at(0, 0), at(5000, -5000), filled), (
         scale: 2.0,
         offset: const Offset(0, -400),
       ));
+    });
+
+    test("grows into the stage, staying in its middle along a side shorter "
+        "than the stage", () {
+      // At twice its size the frame is 800 by 500, so it reaches past the
+      // stage's sides and sits in the middle of the stage's height, 150 from
+      // the top.
+      final zoom = pinched(
+        noZoom,
+        at(200, 400, 100),
+        at(200, 400, 200),
+        upright,
+      );
+      expect(zoom, (scale: 2.0, offset: const Offset(-200, -125)));
+      expect(boxCorner(upright) + zoom.offset, const Offset(-200, 150));
+      expect(pinched(zoom, at(200, 400), at(200, 0), upright).offset.dy, -125);
+    });
+
+    test("a double tap grows the frame to the stage's height about the tap, "
+        "and another fits it again", () {
+      final zoom = doubleTapped(noZoom, const Offset(100, 400), upright);
+      expect(upright.box.height * zoom.scale, moreOrLessEquals(800));
+      // The frame's corner is at the stage's top, and the point tapped, 100
+      // across a fitted frame, is 320 across one 3.2 times as large.
+      final corner = boxCorner(upright) + zoom.offset;
+      expect(
+        [corner.dx, corner.dy],
+        [moreOrLessEquals(-220), moreOrLessEquals(0)],
+      );
+      expect(doubleTapped(zoom, const Offset(100, 400), upright), noZoom);
     });
   });
 
@@ -530,8 +566,8 @@ void main() {
       variant: TargetPlatformVariant.only(TargetPlatform.macOS),
     );
 
-    testWidgets("in control, by touch: a tap clicks, one finger scrolls, two "
-        "zoom", (tester) async {
+    testWidgets("in control, by touch: a tap clicks, a double tap clicks "
+        "twice, one finger scrolls, two zoom", (tester) async {
       final script = await pumpView(tester, control: true);
       await tell(tester, script, frame(tabState()));
       expect(script.calls, ["take"]);
@@ -546,9 +582,13 @@ void main() {
       script.sent.clear();
 
       await tester.tapAt(middle);
+      await tester.tapAt(middle);
+      await tester.pump();
       expect(script.sent.where((events) => events.isNotEmpty).toList(), [
         tap((x: 640, y: 400)),
+        tap((x: 640, y: 400)),
       ]);
+      expect(frameBox(tester), box);
 
       // The finger moves up 20 pixels of a frame drawn at half size, so
       // the page scrolls down 40.
@@ -585,6 +625,28 @@ void main() {
         expect(script.sent, everyElement(isEmpty));
       },
     );
+
+    testWidgets("watching, a double tap zooms the frame to the stage's "
+        "height, and another fits it again", (tester) async {
+      final script = await pumpView(tester);
+      await tell(tester, script, frame(tabState()));
+      final stage = tester.getRect(find.byType(LiveStage));
+      final fitted = frameBox(tester);
+      expect(fitted.width, stage.width);
+      expect(fitted.height, lessThan(stage.height));
+      Future<void> doubleTap() async {
+        await tester.tapAt(fitted.center);
+        await tester.tapAt(fitted.center);
+        await tester.pump();
+      }
+
+      await doubleTap();
+      expect(frameBox(tester).height, moreOrLessEquals(stage.height));
+      expect(frameBox(tester).width, greaterThan(stage.width));
+      await doubleTap();
+      expect(frameBox(tester), fitted);
+      expect(script.sent, everyElement(isEmpty));
+    });
 
     testWidgets("says a refusal, and the agent's wait", (tester) async {
       final script = await pumpView(tester);

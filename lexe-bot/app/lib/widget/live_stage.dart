@@ -21,7 +21,9 @@ import 'package:flutter/gestures.dart'
         PointerPanZoomUpdateEvent,
         PointerScrollEvent,
         PointerSignalEvent,
-        PointerUpEvent;
+        PointerUpEvent,
+        kDoubleTapSlop,
+        kDoubleTapTimeout;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart'
     show
@@ -35,11 +37,14 @@ import 'package:flutter/services.dart'
         SystemChannels;
 import 'package:lexe_bot/live_view.dart'
     show
+        Fit,
         PagePoint,
         Pinch,
         Press,
         Zoom,
+        boxCorner,
         codeKeyDown,
+        doubleTapped,
         keyDown,
         keysSentinel,
         liveButton,
@@ -77,9 +82,10 @@ class StageKeys {
   }
 }
 
-/// The fingers' touch: where it started, where it was last, the zoom then,
-/// the pinch since a second finger came, and whether it moved.
+/// The fingers' touch: when and where it started, where it was last, the
+/// zoom then, the pinch since a second finger came, and whether it moved.
 typedef _Touch = ({
+  Duration at,
   Offset start,
   Offset last,
   Zoom zoom,
@@ -93,9 +99,10 @@ typedef _Touch = ({
 /// In `control`, the mouse and the keys go to `onInput`, and a typed
 /// character comes as text, as a phone's keyboard's and an input method's
 /// do. By touch, a tap clicks and one finger scrolls. Two fingers zoom the
-/// frame here and send nothing, and watching, one finger moves the zoomed
-/// frame. Watching, input goes to `onInput` as none, so that the person
-/// still counts as there.
+/// frame here and send nothing, and the zoomed frame can fill the whole
+/// stage. Watching, one finger moves the zoomed frame, and a double tap
+/// zooms the frame to cover the stage or back to fitted. Watching, input
+/// goes to `onInput` as none, so that the person still counts as there.
 ///
 /// With `keysByCode`, as a desktop takes them, a key goes by its code, a
 /// character's included, and only a phone's keyboard and an input method
@@ -150,9 +157,12 @@ class _LiveStageState extends State<LiveStage> {
   Press? pressed;
   Press? lastPress;
 
-  /// The fingers on the frame, and the touch they make.
+  /// The fingers on the stage, and the touch they make.
   final fingers = <int, Offset>{};
   _Touch? touch;
+
+  /// When and where the last tap watching ended, for a double tap.
+  ({Duration at, Offset point})? lastTap;
 
   StageKeys get keys => this.widget.keys;
 
@@ -217,21 +227,29 @@ class _LiveStageState extends State<LiveStage> {
   void send(List<LiveInput> events) =>
       this.widget.onInput(this.widget.control ? events : const []);
 
-  /// The screen's point under `local`, a point of the frame's `box`.
-  PagePoint at(Offset local, Size box) =>
-      pagePoint(local, this.zoom, box, this.widget.frame!.page);
+  /// Where the frame shows on the stage of `fit`, as zoomed.
+  Rect shown(Fit fit) =>
+      (boxCorner(fit) + this.zoom.offset) & (fit.box * this.zoom.scale);
+
+  /// The screen's point under `local`, a point of the stage of `fit`.
+  PagePoint at(Offset local, Fit fit) => pagePoint(
+    local - boxCorner(fit),
+    this.zoom,
+    fit.box,
+    this.widget.frame!.page,
+  );
 
   // --- The mouse, the pen and the trackpad --- //
 
-  void pointerDown(PointerDownEvent e, Size box) {
+  void pointerDown(PointerDownEvent e, Fit fit) {
     if (e.kind == PointerDeviceKind.touch) return this.touchDown(e);
     final button = liveButton(e.buttons);
-    if (button == null) return;
+    if (button == null || !this.shown(fit).contains(e.localPosition)) return;
     if (this.widget.control) this.keys.focus.requestFocus();
     final last = press(
       this.lastPress,
       e.timeStamp,
-      this.at(e.localPosition, box),
+      this.at(e.localPosition, fit),
       button,
     );
     this.lastPress = this.pressed = last;
@@ -240,29 +258,35 @@ class _LiveStageState extends State<LiveStage> {
     ]);
   }
 
-  void pointerMove(PointerEvent e, Size box) {
-    if (e.kind == PointerDeviceKind.touch) return this.touchMove(e, box);
-    final button = this.pressed?.button ?? LiveButton.left;
-    final point = this.at(e.localPosition, box);
+  void pointerMove(PointerEvent e, Fit fit) {
+    if (e.kind == PointerDeviceKind.touch) return this.touchMove(e, fit);
+    // A drag that started on the frame goes on past the frame's edge.
+    final pressed = this.pressed;
+    if (pressed == null && !this.shown(fit).contains(e.localPosition)) return;
+    final button = pressed?.button ?? LiveButton.left;
+    final point = this.at(e.localPosition, fit);
     this.send([pointerAt(LivePointerAct.move, point, button, 0)]);
   }
 
-  void pointerUp(PointerEvent e, Size box) {
+  void pointerUp(PointerEvent e, Fit fit) {
     if (e.kind == PointerDeviceKind.touch) {
-      return this.touchUp(e, box, lifted: e is PointerUpEvent);
+      return this.touchUp(e, fit, lifted: e is PointerUpEvent);
     }
     final pressed = this.pressed;
     if (pressed == null) return;
     this.pressed = null;
-    final point = this.at(e.localPosition, box);
+    final point = this.at(e.localPosition, fit);
     this.send([
       pointerAt(LivePointerAct.up, point, pressed.button, pressed.clicks),
     ]);
   }
 
-  void wheel(PointerSignalEvent e, Size box) {
-    if (e is! PointerScrollEvent) return;
-    final point = this.at(e.localPosition, box);
+  void wheel(PointerSignalEvent e, Fit fit) {
+    if (e is! PointerScrollEvent ||
+        !this.shown(fit).contains(e.localPosition)) {
+      return;
+    }
+    final point = this.at(e.localPosition, fit);
     this.send([
       WheelLiveInput(
         x: point.x,
@@ -274,8 +298,9 @@ class _LiveStageState extends State<LiveStage> {
   }
 
   /// Two fingers on a trackpad scroll the screen.
-  void trackpad(PointerPanZoomUpdateEvent e, Size box) {
-    final point = this.at(e.localPosition, box);
+  void trackpad(PointerPanZoomUpdateEvent e, Fit fit) {
+    if (!this.shown(fit).contains(e.localPosition)) return;
+    final point = this.at(e.localPosition, fit);
     this.send([
       WheelLiveInput(
         x: point.x,
@@ -295,6 +320,7 @@ class _LiveStageState extends State<LiveStage> {
     final touch = this.touch;
     if (this.fingers.length == 1) {
       this.touch = (
+        at: e.timeStamp,
         start: point,
         last: point,
         zoom: this.zoom,
@@ -304,6 +330,7 @@ class _LiveStageState extends State<LiveStage> {
     } else if (touch != null && this.fingers.length == 2) {
       final [a, b] = this.fingers.values.toList();
       this.touch = (
+        at: touch.at,
         start: touch.start,
         last: touch.last,
         zoom: this.zoom,
@@ -313,7 +340,7 @@ class _LiveStageState extends State<LiveStage> {
     }
   }
 
-  void touchMove(PointerEvent e, Size box) {
+  void touchMove(PointerEvent e, Fit fit) {
     final touch = this.touch;
     if (touch == null || !this.fingers.containsKey(e.pointer)) return;
     final point = e.localPosition;
@@ -323,12 +350,13 @@ class _LiveStageState extends State<LiveStage> {
       if (this.fingers.length < 2) return;
       final [a, b, ...] = this.fingers.values.toList();
       this.setState(
-        () => this.zoom = pinched(touch.zoom, from, pinch(a, b), box),
+        () => this.zoom = pinched(touch.zoom, from, pinch(a, b), fit),
       );
       return;
     }
     final moved = touch.moved || (point - touch.start).distance > tapSlop;
     this.touch = (
+      at: touch.at,
       start: touch.start,
       last: point,
       zoom: touch.zoom,
@@ -337,11 +365,13 @@ class _LiveStageState extends State<LiveStage> {
     );
     if (!moved) return;
     if (this.widget.control) {
-      // The screen scrolls under the finger, at the frame's scale.
+      // The screen scrolls under a finger that started on the frame, at the
+      // frame's scale.
+      if (!this.shown(fit).contains(touch.start)) return;
       final page = this.widget.frame!.page;
-      final scale = page.width / (box.width * this.zoom.scale);
+      final scale = page.width / (fit.box.width * this.zoom.scale);
       final delta = (touch.last - point) * scale;
-      final at = this.at(touch.start, box);
+      final at = this.at(touch.start, fit);
       this.send([
         WheelLiveInput(
           x: at.x,
@@ -353,18 +383,32 @@ class _LiveStageState extends State<LiveStage> {
     } else {
       final start = (mid: touch.start, apart: 1.0);
       final now = (mid: point, apart: 1.0);
-      this.setState(() => this.zoom = pinched(touch.zoom, start, now, box));
+      this.setState(() => this.zoom = pinched(touch.zoom, start, now, fit));
     }
   }
 
-  void touchUp(PointerEvent e, Size box, {required bool lifted}) {
+  void touchUp(PointerEvent e, Fit fit, {required bool lifted}) {
     if (this.fingers.remove(e.pointer) == null || this.fingers.isNotEmpty) {
       return;
     }
     final touch = this.touch;
     this.touch = null;
-    if (lifted && touch != null && !touch.moved && this.widget.control) {
-      this.send(tap(this.at(e.localPosition, box)));
+    if (!lifted || touch == null || touch.moved) return;
+    final point = e.localPosition;
+    // In control, a tap on the frame goes to the page, so a double tap goes
+    // as two taps.
+    if (this.widget.control) {
+      if (this.shown(fit).contains(point)) this.send(tap(this.at(point, fit)));
+      return;
+    }
+    final last = this.lastTap;
+    if (last != null &&
+        touch.at - last.at <= kDoubleTapTimeout &&
+        (point - last.point).distance <= kDoubleTapSlop) {
+      this.lastTap = null;
+      this.setState(() => this.zoom = doubleTapped(this.zoom, point, fit));
+    } else {
+      this.lastTap = (at: e.timeStamp, point: point);
     }
   }
 
@@ -436,84 +480,77 @@ class _LiveStageState extends State<LiveStage> {
   }
 
   Widget stage(StageFrame frame, BoxConstraints constraints) {
-    // The frame, as large as fits with its shape kept.
+    // The frame, as large as fits with its shape kept, in the middle of the
+    // stage.
+    final stage = constraints.biggest;
     final scale = min(
-      constraints.maxWidth / frame.page.width,
-      constraints.maxHeight / frame.page.height,
+      stage.width / frame.page.width,
+      stage.height / frame.page.height,
     );
-    final box = frame.page * scale;
-    return Stack(
-      children: [
-        Center(
-          child: SizedBox.fromSize(
-            size: box,
-            child: Listener(
-              behavior: HitTestBehavior.opaque,
-              onPointerDown: (e) => this.pointerDown(e, box),
-              onPointerMove: (e) => this.pointerMove(e, box),
-              onPointerHover: (e) => this.pointerMove(e, box),
-              onPointerUp: (e) => this.pointerUp(e, box),
-              onPointerCancel: (e) => this.pointerUp(e, box),
-              onPointerSignal: (e) => this.wheel(e, box),
-              onPointerPanZoomUpdate: (e) => this.trackpad(e, box),
-              child: ClipRect(
-                child: Transform.translate(
-                  offset: this.zoom.offset,
-                  child: Transform.scale(
-                    scale: this.zoom.scale,
-                    alignment: Alignment.topLeft,
-                    child: Semantics(
-                      image: true,
-                      label: this.widget.label,
-                      child: RawImage(image: frame.image, fit: BoxFit.fill),
-                    ),
-                  ),
-                ),
-              ),
+    final Fit fit = (box: frame.page * scale, stage: stage);
+    return Listener(
+      behavior: HitTestBehavior.opaque,
+      onPointerDown: (e) => this.pointerDown(e, fit),
+      onPointerMove: (e) => this.pointerMove(e, fit),
+      onPointerHover: (e) => this.pointerMove(e, fit),
+      onPointerUp: (e) => this.pointerUp(e, fit),
+      onPointerCancel: (e) => this.pointerUp(e, fit),
+      onPointerSignal: (e) => this.wheel(e, fit),
+      onPointerPanZoomUpdate: (e) => this.trackpad(e, fit),
+      // The stage clips a zoomed frame at the stage's edges.
+      child: Stack(
+        clipBehavior: Clip.hardEdge,
+        children: [
+          Positioned.fromRect(
+            rect: this.shown(fit),
+            child: Semantics(
+              image: true,
+              label: this.widget.label,
+              child: RawImage(image: frame.image, fit: BoxFit.fill),
             ),
           ),
-        ),
-        if (this.widget.control)
-          Positioned(
-            left: 0,
-            bottom: 0,
-            width: 1,
-            height: 1,
-            // The keys' focus, out of sight: a tap on it would raise a
-            // phone's keyboard, which Keyboard does instead.
-            child: IgnorePointer(
-              child: Opacity(
-                opacity: 0,
-                child: Focus(
-                  onKeyEvent: this.keyEvent,
-                  child: Semantics(
-                    label: this.widget.typeLabel,
-                    child: TextField(
-                      controller: this.keys.text,
-                      focusNode: this.keys.focus,
-                      // A desktop's text field lets go of the focus at a
-                      // click outside it, as on the frame, which would take
-                      // the keys from the screen.
-                      onTapOutside: (_) {},
-                      autocorrect: false,
-                      enableSuggestions: false,
-                      enableInteractiveSelection: false,
-                      showCursor: false,
-                      keyboardType: TextInputType.multiline,
-                      maxLines: null,
-                      textInputAction: TextInputAction.newline,
-                      smartDashesType: SmartDashesType.disabled,
-                      smartQuotesType: SmartQuotesType.disabled,
-                      decoration: const InputDecoration.collapsed(
-                        hintText: null,
+          if (this.widget.control)
+            Positioned(
+              left: 0,
+              bottom: 0,
+              width: 1,
+              height: 1,
+              // The keys' focus, out of sight: a tap on it would raise a
+              // phone's keyboard, which Keyboard does instead.
+              child: IgnorePointer(
+                child: Opacity(
+                  opacity: 0,
+                  child: Focus(
+                    onKeyEvent: this.keyEvent,
+                    child: Semantics(
+                      label: this.widget.typeLabel,
+                      child: TextField(
+                        controller: this.keys.text,
+                        focusNode: this.keys.focus,
+                        // A desktop's text field lets go of the focus at a
+                        // click outside it, as on the frame, which would take
+                        // the keys from the screen.
+                        onTapOutside: (_) {},
+                        autocorrect: false,
+                        enableSuggestions: false,
+                        enableInteractiveSelection: false,
+                        showCursor: false,
+                        keyboardType: TextInputType.multiline,
+                        maxLines: null,
+                        textInputAction: TextInputAction.newline,
+                        smartDashesType: SmartDashesType.disabled,
+                        smartQuotesType: SmartQuotesType.disabled,
+                        decoration: const InputDecoration.collapsed(
+                          hintText: null,
+                        ),
                       ),
                     ),
                   ),
                 ),
               ),
             ),
-          ),
-      ],
+        ],
+      ),
     );
   }
 }

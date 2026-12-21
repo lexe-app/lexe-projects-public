@@ -2,6 +2,7 @@
 // pointer, wheel, keys and fingers map to the page, and the words for its
 // wait.
 
+import 'dart:math' show max;
 import 'dart:ui' show Offset, Size;
 
 import 'package:app_rs_dart/ffi/app_rs.dart' show AppLiveViewInterface;
@@ -58,10 +59,21 @@ const keysSentinel = "\u200b";
 typedef PagePoint = ({int x, int y});
 
 /// The view's own zoom of its frame, which the page never sees: the scale,
-/// at least 1, and where the frame's top-left corner sits in its box.
+/// at least 1, and how far the frame's top-left corner sits from where it
+/// sits fitted.
 typedef Zoom = ({double scale, Offset offset});
 
 const Zoom noZoom = (scale: 1.0, offset: Offset.zero);
+
+/// The size of a stage, `stage`, and of its frame, `box`: as large as fits
+/// in the stage's middle with the frame's shape kept.
+typedef Fit = ({Size box, Size stage});
+
+/// Where the fitted frame's top-left corner sits on the stage.
+Offset boxCorner(Fit fit) => Offset(
+  (fit.stage.width - fit.box.width) / 2,
+  (fit.stage.height - fit.box.height) / 2,
+);
 
 /// Two fingers: the point between them, and how far apart they are.
 typedef Pinch = ({Offset mid, double apart});
@@ -69,8 +81,9 @@ typedef Pinch = ({Offset mid, double apart});
 /// A press, for counting clicks in a row.
 typedef Press = ({Duration at, PagePoint point, LiveButton button, int clicks});
 
-/// The point of the `page`'s viewport under `local`, a point of the frame's
-/// box, `box` large, which `zoom` zooms, kept inside the viewport.
+/// The point of the `page`'s viewport under `local`, a point from the
+/// corner of the fitted frame, `box` large, which `zoom` zooms, kept inside
+/// the viewport.
 PagePoint pagePoint(Offset local, Zoom zoom, Size box, Size page) {
   final content = (local - zoom.offset) / zoom.scale;
   int scale(double at, double length, double page) =>
@@ -81,25 +94,52 @@ PagePoint pagePoint(Offset local, Zoom zoom, Size box, Size page) {
   );
 }
 
-/// The zoom once two fingers moved from `from` to `to`, starting at `start`,
-/// in a box of `box`: the frame grows as the fingers part, up to [maxZoom],
-/// and the point under them moves with them; the frame always covers the
-/// box. One finger that moves is a pinch whose fingers stay as far apart.
-Zoom pinched(Zoom start, Pinch from, Pinch to, Size box) {
+/// The zoom once two fingers moved from `from` to `to` on the stage of
+/// `fit`, starting at `start`: the frame grows as the fingers part, up to
+/// [maxZoom], and the point under them moves with them, as far as [placed]
+/// lets it. One finger that moves is a pinch whose fingers stay as far
+/// apart.
+Zoom pinched(Zoom start, Pinch from, Pinch to, Fit fit) {
   final grown = start.scale * (from.apart > 0 ? to.apart / from.apart : 1);
   final scale = grown.clamp(1.0, maxZoom);
-  double shift(double mid, double was, double from, double length) {
-    final under = (from - was) / start.scale;
-    return (mid - under * scale).clamp(length - length * scale, 0.0);
+  final corner = boxCorner(fit);
+  // The frame's point under the fingers, at its fitted size.
+  final under = (from.mid - corner - start.offset) / start.scale;
+  return placed(scale, to.mid - corner - under * scale, fit);
+}
+
+/// The zoom at `scale` with the frame's corner `offset` from its fitted
+/// place, moved to the middle of the stage along a side where the frame is
+/// shorter than the stage, and moved as little as keeps the stage covered
+/// along a side where the frame is longer.
+Zoom placed(double scale, Offset offset, Fit fit) {
+  double along(double at, double box, double stage) {
+    final grown = box * scale;
+    if (grown <= stage) return (box - grown) / 2;
+    final corner = (stage - box) / 2;
+    return at.clamp(stage - grown - corner, -corner);
   }
 
   return (
     scale: scale,
     offset: Offset(
-      shift(to.mid.dx, start.offset.dx, from.mid.dx, box.width),
-      shift(to.mid.dy, start.offset.dy, from.mid.dy, box.height),
+      along(offset.dx, fit.box.width, fit.stage.width),
+      along(offset.dy, fit.box.height, fit.stage.height),
     ),
   );
+}
+
+/// The zoom after a double tap at `at` on the stage of `fit`. A fitted
+/// frame grows to cover the stage, which on a phone held upright means the
+/// stage's height, and the point under the tap stays there as far as
+/// [placed] lets it. A zoomed frame goes back to fitted.
+Zoom doubleTapped(Zoom zoom, Offset at, Fit fit) {
+  if (zoom.scale > 1) return noZoom;
+  final covers = max(
+    fit.stage.width / fit.box.width,
+    fit.stage.height / fit.box.height,
+  );
+  return pinched(zoom, (mid: at, apart: 1), (mid: at, apart: covers), fit);
 }
 
 /// Where two fingers at `a` and `b` are, as a pinch.
