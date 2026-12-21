@@ -100,7 +100,7 @@ describe("a chat made a bot, on the fake", () => {
     );
   });
 
-  it("becomes a chat again, its routines stopped", {
+  it("becomes a chat again, its routines deleted", {
     timeout: 30_000,
   }, async () => {
     const app = await startApp("bots", "/");
@@ -109,11 +109,14 @@ describe("a chat made a bot, on the fake", () => {
     const shopper = views.chats.find((c) => c.title === "Shopper")!;
     history.replaceState(null, "", `/bot/${shopper.id}`);
     window.dispatchEvent(new PopStateEvent("popstate"));
-    await app.shows("Keeps the conversation; its routine stops.");
+    await app.shows("Keeps the conversation and deletes its routine.");
 
     app.click("Make it a chat again");
     const dialog = document.querySelector("dialog")!;
     expect(dialog.textContent).toContain("Make “Shopper” a chat again?");
+    expect(dialog.querySelector("p")?.textContent).toBe(
+      "Keeps the conversation. Its routine is deleted too.",
+    );
     inDialog("Make it a chat");
     await until(() => {
       expect(location.pathname).toBe(`/chat/${shopper.id}`);

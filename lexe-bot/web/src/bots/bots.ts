@@ -66,17 +66,19 @@ export function looseRoutines(
   return routines.filter((routine) => !routine.chat || !bots.has(routine.chat));
 }
 
-/** What making a bot of `count` routines a chat again keeps and stops. */
+/** What making a bot of `count` routines a chat again keeps and deletes. */
 export function chatAgainLine(count: number): string {
   if (!count) return "Keeps the conversation.";
-  const stop = count === 1 ? "its routine stops" : `its ${count} routines stop`;
-  return `Keeps the conversation; ${stop}.`;
+  const routines = count === 1 ? "its routine" : `its ${count} routines`;
+  return `Keeps the conversation and deletes ${routines}.`;
 }
 
-/** That a bot's `count` routines stop as it goes, if it has any. */
-export function routinesStop(count: number): string | null {
+/** That a bot's `count` routines are deleted with it, if it has any. */
+export function routinesDeleted(count: number): string | null {
   if (!count) return null;
-  return count === 1 ? "Its routine stops." : `Its ${count} routines stop.`;
+  return count === 1
+    ? "Its routine is deleted too."
+    : `Its ${count} routines are deleted too.`;
 }
 
 /** What a routine did last, in a few words, as the Bots page lists it. */

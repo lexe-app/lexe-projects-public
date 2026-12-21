@@ -13,7 +13,13 @@ import { deleteChat } from "../lib/actions";
 import { connect, views } from "../lib/views.svelte";
 import { render } from "../test/mount.svelte";
 import BotPage from "./BotPage.svelte";
-import { botsOf, chatAgainLine, lastRun, looseRoutines } from "./bots";
+import {
+  botsOf,
+  chatAgainLine,
+  lastRun,
+  looseRoutines,
+  routinesDeleted,
+} from "./bots";
 import { makeBot } from "./makeBot";
 
 const sent: Record<string, unknown>[] = [];
@@ -113,15 +119,20 @@ describe("a bot's end", () => {
     views.routines = [];
   });
 
-  it("keeps the conversation, and says which routines stop", () => {
+  it("keeps the conversation, and says which routines are deleted", () => {
     expect(chatAgainLine(0)).toBe("Keeps the conversation.");
-    expect(chatAgainLine(1)).toBe("Keeps the conversation; its routine stops.");
-    expect(chatAgainLine(2)).toBe(
-      "Keeps the conversation; its 2 routines stop.",
+    expect(chatAgainLine(1)).toBe(
+      "Keeps the conversation and deletes its routine.",
     );
+    expect(chatAgainLine(3)).toBe(
+      "Keeps the conversation and deletes its 3 routines.",
+    );
+    expect(routinesDeleted(0)).toBeNull();
+    expect(routinesDeleted(1)).toBe("Its routine is deleted too.");
+    expect(routinesDeleted(3)).toBe("Its 3 routines are deleted too.");
   });
 
-  it("by its delete says which routines stop", async () => {
+  it("by its delete says which routines are deleted", async () => {
     views.bots = {
       offered_colors: ["lime"],
       offered_shapes: ["round"],
@@ -139,7 +150,7 @@ describe("a bot's end", () => {
       "Delete “Shopper”?",
     );
     expect(document.querySelector("dialog p")?.textContent).toMatch(
-      /^Its 2 routines stop\. The chat is /,
+      /^The chat is .* Its 2 routines are deleted too\.$/,
     );
     document.querySelector<HTMLElement>("dialog .ghost")?.click();
     await answered;

@@ -5,7 +5,7 @@ import type { NewBotView } from "../../wasm/lexe_bot_wasm.js";
 import { chatPath, navigate } from "../lib/router.svelte";
 import { dispatch, views } from "../lib/views.svelte";
 import { confirmDialog } from "../ui/confirm";
-import { chatAgainLine, routinesOf } from "./bots";
+import { routinesDeleted, routinesOf } from "./bots";
 import MakeBotDialog from "./MakeBotDialog.svelte";
 
 /**
@@ -59,9 +59,11 @@ export async function makeBot(chat: { id: string; title: string }) {
  */
 export async function endBot(chat: { id: string; title: string }) {
   const count = routinesOf(views.routines, chat.id).length;
+  const deleted = routinesDeleted(count);
+  const kept = "Keeps the conversation.";
   const ok = await confirmDialog({
     title: `Make “${chat.title}” a chat again?`,
-    body: chatAgainLine(count),
+    body: deleted ? `${kept} ${deleted}` : kept,
     confirmLabel: "Make it a chat",
     danger: count > 0,
   });
