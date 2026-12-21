@@ -27,15 +27,26 @@ pub-get:
     "{{ flutter_bin }}" pub get
     cd ../app_rs_dart && "{{ flutter_bin }}" pub get
 
+# Runs `pub get` in each of `dirs` that has no package config. Without one,
+# `dart format`, which the codegen runs too, warns that it can't resolve
+# `package:flutter_lints`, and formats as the SDK's latest language version,
+# which can differ from the package's.
+[private]
+packages +dirs:
+    for dir in "$@"; do \
+        [ -f "$dir/.dart_tool/package_config.json" ] || \
+            (cd "$dir" && "{{ flutter_bin }}" pub get); \
+    done
+
 # --- Rust bindings --- #
 
 # `../app-rs-codegen` writes the bindings into `../app_rs_dart/lib/ffi/`.
 [doc("Generates the Dart bindings of `../app-rs`")]
-rs-codegen:
+rs-codegen: (packages "../app_rs_dart")
     cd ../app-rs && cargo run --package=lexe-bot-app-rs-codegen
 
 # Fails if the generated bindings are out of date, leaving them regenerated.
-rs-codegen-check:
+rs-codegen-check: (packages "../app_rs_dart")
     cd ../app-rs && cargo run --package=lexe-bot-app-rs-codegen -- --check
 
 # Format check, clippy and docs of the app's Rust workspace, `../app-rs`.
@@ -67,11 +78,11 @@ lint *args:
     "{{ dart_bin }}" run custom_lint
     cd ../app_rs_dart && "{{ flutter_bin }}" analyze "$@"
 
-fmt:
+fmt: (packages "." "../app_rs_dart")
     "{{ dart_bin }}" format --line-length=80 .
     cd ../app_rs_dart && "{{ dart_bin }}" format --line-length=80 .
 
-fmt-check:
+fmt-check: (packages "." "../app_rs_dart")
     "{{ dart_bin }}" format --set-exit-if-changed --line-length=80 .
     cd ../app_rs_dart && "{{ dart_bin }}" format --set-exit-if-changed --line-length=80 .
 
