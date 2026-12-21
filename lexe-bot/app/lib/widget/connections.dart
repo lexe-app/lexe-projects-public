@@ -1,34 +1,50 @@
-// What a home's connections to the user's mail, calendar and files show:
-// the steps and the flow that connect one, as an offer's card and Settings
-// both show them, and each home's connections in Settings.
+// What a home's connections to the user's mail, calendar and files and its
+// connectors to services show: the steps and the flow that connect one, as
+// an offer's card and Settings both show them, and each home's connections
+// and connectors in Settings.
 
 import 'dart:async' show unawaited;
 
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
+        AddressConnectTarget,
+        AskAgainIntent,
         BrokenConnectionState,
         CompletingConnectState,
+        ConnectConnectorIntent,
         ConnectFlowView,
         ConnectIntent,
+        ConnectTarget,
         ConnectableProvider,
         ConnectedConnectionState,
         ConnectionProvider,
         ConnectionView,
+        ConnectorView,
         DisconnectIntent,
         DisconnectedConnectionState,
         DismissConnectionIntent,
+        ErrorView,
         FailedConnectState,
         Grant,
         HomeView,
         Intent,
+        ListedConnectorView,
         OpenConnectState,
         RejectedConnectState,
+        RemoveConnectorIntent,
+        RemovedConnectorStateView,
+        SignInConnectorStateView,
         StartingConnectState,
         UnknownConnectionState;
 import 'package:flutter/material.dart' hide Intent;
 import 'package:lexe_bot/connections.dart'
     show
+        AddressStep,
         ConnectStep,
+        ProviderStep,
+        ServiceAbout,
+        ServiceStep,
+        Typed,
         chooses,
         disclosed,
         disconnectLines,
@@ -47,7 +63,22 @@ import 'package:lexe_bot/connections.dart'
         providersOf,
         sentence,
         startsAgain,
-        stepTitle;
+        stepTitle,
+        untyped;
+import 'package:lexe_bot/connectors.dart'
+    show
+        againStep,
+        canConnectService,
+        connectorLine,
+        connectorSummary,
+        listedStep,
+        reachLine,
+        removeLine,
+        serverLine,
+        serviceDoes,
+        services,
+        tokenAt,
+        updateLine;
 import 'package:lexe_bot/style.dart'
     show Fonts, LxColors, LxIcons, LxPalette, LxRadius, Space;
 import 'package:lexe_bot/widget/components.dart'
@@ -55,7 +86,7 @@ import 'package:lexe_bot/widget/components.dart'
 import 'package:lexe_bot/widget/markdown.dart' show openLink;
 
 /// A home's flow: busy while it starts, the way back to its sign-in while
-/// it is open, or how it ended. Nothing once it connected.
+/// it is open, each with Cancel, or how it ended. Nothing once it connected.
 class ConnectFlowStatus extends StatelessWidget {
   const ConnectFlowStatus({
     super.key,
@@ -72,7 +103,7 @@ class ConnectFlowStatus extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
     final flow = this.flow;
-    final line = flowLine(flow.provider, flow.state);
+    final line = flowLine(flow);
     if (line == null) return const SizedBox.shrink();
 
     final style = Fonts.fontUI.copyWith(
@@ -98,24 +129,29 @@ class ConnectFlowStatus extends StatelessWidget {
       ),
       _ => Text(line, style: style),
     };
+    final link = switch (flow.state) {
+      OpenConnectState(:final link) => link,
+      _ => null,
+    };
     return Semantics(
       liveRegion: true,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           said,
-          if (flow.state case OpenConnectState(:final link))
+          if (!startsAgain(flow))
             Padding(
               padding: const EdgeInsets.only(top: Space.s300),
               child: Wrap(
                 spacing: Space.s200,
                 runSpacing: Space.s200,
                 children: [
-                  FilledButton(
-                    onPressed: () => unawaited(openLink(link)),
-                    style: smallButton,
-                    child: const Text("Open the sign-in"),
-                  ),
+                  if (link != null)
+                    FilledButton(
+                      onPressed: () => unawaited(openLink(link)),
+                      style: smallButton,
+                      child: const Text("Open the sign-in"),
+                    ),
                   TextButton(
                     onPressed: () =>
                         this.dispatch(DismissConnectionIntent(home: this.home)),
@@ -131,43 +167,70 @@ class ConnectFlowStatus extends StatelessWidget {
   }
 }
 
-/// Connecting an account in two steps, under one heading and in one box,
-/// which stay in place as the step changes and only their words do. First a
-/// row per provider in `providers`, with what it can connect and Connect;
-/// then `step`, in the list's place: a row per grant, which the user ticks
-/// where there is a choice, what every connection gives and who gets it, and
-/// "Agree and continue", which sends the `connect` whose sign-in the app then
-/// opens. Connect, Cancel and "Agree and continue" each `show` a step, or
-/// none.
+/// Connecting an account or a service in two steps, under one heading and
+/// in one box, which stay in place as the step changes and only their words
+/// do. First a row per provider in `providers` and per service in
+/// `services`, with what it connects and Connect, then with `services` a
+/// row that adds a server by its address; then `step`, in the list's place:
+/// a provider's grants, which the user ticks where there is a choice, or
+/// what the agent reaches through a service, with a pasted API token where
+/// its server takes one, or a server's address. Then what every connection
+/// gives and who gets it, and "Agree and continue", which sends the intent
+/// that starts the home's flow, whose sign-in the app then opens. Connect,
+/// Cancel and "Agree and continue" each `show` a step, or none. A step the
+/// client refuses by `connect` opens again, saying why, with what was typed.
 class ConnectSteps extends StatelessWidget {
   const ConnectSteps({
     super.key,
     required this.home,
+    this.view,
     this.providers = const [],
+    this.services,
     required this.step,
     this.asked = _firstAsked,
     this.tick,
     required this.show,
     required this.dispatch,
+    this.connect,
     this.reveal = false,
   });
 
   final String home;
+
+  /// The home as the client shows it, which says where a service's token is
+  /// made, if it knows the home.
+  final HomeView? view;
   final List<ConnectableProvider> providers;
+
+  /// The services to list, null where the home connects none.
+  final List<ListedConnectorView>? services;
   final ConnectStep? step;
 
   /// What a provider's step ticks.
-  final List<Grant> Function(ConnectStep step) asked;
-  final void Function(ConnectStep step, Grant grant, bool on)? tick;
+  final List<Grant> Function(ProviderStep step) asked;
+  final void Function(ProviderStep step, Grant grant, bool on)? tick;
   final ValueChanged<ConnectStep?> show;
   final ValueChanged<Intent> dispatch;
+
+  /// Sends an intent that starts the home's flow, with where its refusal
+  /// goes, else `dispatch` does, and a refusal shows as any error does.
+  final Connect? connect;
 
   /// Whether a step scrolls its buttons into view as it opens, as in a chat,
   /// where it may open below what shows, or under a phone's keyboard. Else it
   /// stays where the list was.
   final bool reveal;
 
-  static List<Grant> _firstAsked(ConnectStep step) => firstAsked(step.grants);
+  static List<Grant> _firstAsked(ProviderStep step) => firstAsked(step.grants);
+
+  /// Sends `intent`, which starts the home's flow, and closes the step; a
+  /// refusal shows the step that `refused` gives, saying why.
+  void start(Intent intent, ConnectStep Function(String why) refused) {
+    this.show(null);
+    final connect = this.connect;
+    if (connect == null) return this.dispatch(intent);
+    connect(intent, (error) => this.show(refused(sentence(error.message))));
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -189,42 +252,107 @@ class ConnectSteps extends StatelessWidget {
           ),
         ),
         const SizedBox(height: Space.s200),
-        if (step == null)
-          _Box(
-            rows: [
-              for (final provider in this.providers)
-                _ProviderRow(
-                  provider: provider,
-                  connect: () => this.show((
-                    provider: provider.provider,
-                    grants: provider.grants,
-                    again: null,
-                  )),
-                ),
-            ],
-          )
-        else
-          _Step(
-            step: step,
-            asking: chooses(step) ? this.asked(step) : step.grants,
-            tick: this.tick,
-            reveal: this.reveal,
-            agree: (grants) {
-              this.dispatch(
-                ConnectIntent(
-                  home: this.home,
-                  provider: step.provider,
-                  grants: grants,
-                ),
-              );
-              this.show(null);
-            },
-            cancel: () => this.show(null),
-          ),
+        switch (step) {
+          null => this.list(),
+          final ProviderStep provider => this.providerStep(p, provider),
+          final ServiceStep service => this.serviceStep(service),
+          final AddressStep address => this.serviceStep(address),
+        },
       ],
     );
   }
+
+  /// The rows that each open a step.
+  Widget list() {
+    final services = this.services;
+    return _Box(
+      rows: [
+        for (final ConnectableProvider(:provider, :grants) in this.providers)
+          _ListRow(
+            name: providerName(provider),
+            line: grantsLine(provider, grants),
+            action: "Connect",
+            label: "Connect a ${providerName(provider)} account",
+            press: () =>
+                this.show(ProviderStep(provider: provider, grants: grants)),
+          ),
+        if (services != null) ...[
+          for (final service in services)
+            _ListRow(
+              name: service.name,
+              line: reachLine(service),
+              action: "Connect",
+              label: "Connect ${service.name}",
+              press: () => this.show(listedStep(service)),
+            ),
+          _ListRow(
+            name: "Another service",
+            line: "Paste the address of its MCP server",
+            action: "Add",
+            label: "Add a service by its address",
+            press: () => this.show(const AddressStep()),
+          ),
+        ],
+      ],
+    );
+  }
+
+  /// A provider's step: a row per grant, ticked as asked where the user
+  /// chooses.
+  Widget providerStep(LxPalette p, ProviderStep step) {
+    final tick = chooses(step) ? this.tick : null;
+    final asking = chooses(step) ? this.asked(step) : step.grants;
+    return _Step(
+      box: _Box(
+        rows: [
+          if (grantsPrompt(step) case final prompt?)
+            Text(prompt, style: _lineStyle(p)),
+          for (final grant in step.grants)
+            _GrantRow(
+              provider: step.provider,
+              grant: grant,
+              ticked: tick == null ? null : asking.contains(grant),
+              tick: tick == null ? null : (on) => tick(step, grant, on),
+            ),
+        ],
+      ),
+      reveal: this.reveal,
+      refused: step.refused,
+      agree: asking.isEmpty
+          ? null
+          : () => this.start(
+              ConnectIntent(
+                home: this.home,
+                provider: step.provider,
+                grants: asking,
+              ),
+              (why) => ProviderStep(
+                provider: step.provider,
+                grants: step.grants,
+                again: step.again,
+                refused: why,
+              ),
+            ),
+      cancel: () => this.show(null),
+    );
+  }
+
+  /// A service's step, or a server's by its address.
+  Widget serviceStep(ConnectStep step) => _ServiceForm(
+    // A step opened in another's place, as by Sign in again, starts anew.
+    key: ObjectKey(step),
+    home: this.home,
+    step: step,
+    tokenAt: tokenAt(step, this.view),
+    reveal: this.reveal,
+    start: this.start,
+    cancel: () => this.show(null),
+  );
 }
+
+/// Sends `intent`, which starts a home's flow, and gives `refused` the
+/// client's refusal of it in place of the app's notice.
+typedef Connect = void Function(Intent intent, ValueChanged<ErrorView> refused);
 
 /// The steps' box, the same in both: `rows`, ruled apart.
 class _Box extends StatelessWidget {
@@ -262,59 +390,64 @@ class _Box extends StatelessWidget {
   );
 }
 
-/// A provider, what it can connect, and Connect.
-class _ProviderRow extends StatelessWidget {
-  const _ProviderRow({required this.provider, required this.connect});
+/// A row of the list: a provider or a service, what it connects, and its
+/// `action`, which a screen reader says as `label`.
+class _ListRow extends StatelessWidget {
+  const _ListRow({
+    required this.name,
+    required this.line,
+    required this.action,
+    required this.label,
+    required this.press,
+  });
 
-  final ConnectableProvider provider;
-  final VoidCallback connect;
+  final String name;
+  final String line;
+  final String action;
+  final String label;
+  final VoidCallback press;
 
   @override
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
-    final name = providerName(this.provider.provider);
     return Row(
       children: [
         Expanded(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(name, style: _nameStyle(p)),
-              Text(
-                grantsLine(this.provider.provider, this.provider.grants),
-                style: _lineStyle(p),
-              ),
+              Text(this.name, style: _nameStyle(p)),
+              Text(this.line, style: _lineStyle(p)),
             ],
           ),
         ),
         const SizedBox(width: Space.s300),
         OutlinedButton(
-          onPressed: this.connect,
+          onPressed: this.press,
           style: smallButton,
-          child: Text("Connect", semanticsLabel: "Connect a $name account"),
+          child: Text(this.action, semanticsLabel: this.label),
         ),
       ],
     );
   }
 }
 
-/// A step, in the list's place: its box of grants, `asking` ticked, then
-/// what every connection gives and who gets it, and its buttons.
+/// A step, in the list's place: its `box`, then what every connection gives
+/// and who gets it, why the client refused it once sent, and its buttons,
+/// "Agree and continue" while it can `agree`.
 class _Step extends StatefulWidget {
   const _Step({
-    required this.step,
-    required this.asking,
-    required this.tick,
+    required this.box,
     required this.reveal,
+    required this.refused,
     required this.agree,
     required this.cancel,
   });
 
-  final ConnectStep step;
-  final List<Grant> asking;
-  final void Function(ConnectStep step, Grant grant, bool on)? tick;
+  final Widget box;
   final bool reveal;
-  final ValueChanged<List<Grant>> agree;
+  final String? refused;
+  final VoidCallback? agree;
   final VoidCallback cancel;
 
   @override
@@ -336,25 +469,10 @@ class _StepState extends State<_Step> {
   @override
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
-    final step = this.widget.step;
-    final asking = this.widget.asking;
-    final tick = chooses(step) ? this.widget.tick : null;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _Box(
-          rows: [
-            if (grantsPrompt(step) case final prompt?)
-              Text(prompt, style: _lineStyle(p)),
-            for (final grant in step.grants)
-              _GrantRow(
-                provider: step.provider,
-                grant: grant,
-                ticked: tick == null ? null : asking.contains(grant),
-                tick: tick == null ? null : (on) => tick(step, grant, on),
-              ),
-          ],
-        ),
+        this.widget.box,
         for (final line in disclosed)
           Padding(
             padding: const EdgeInsets.only(top: Space.s200),
@@ -390,6 +508,11 @@ class _StepState extends State<_Step> {
             child: const Text("Privacy policy"),
           ),
         ),
+        if (this.widget.refused case final why?)
+          Padding(
+            padding: const EdgeInsets.only(top: Space.s200),
+            child: Semantics(liveRegion: true, child: ErrorLine(why)),
+          ),
         Padding(
           key: this.buttons,
           padding: const EdgeInsets.only(top: Space.s200),
@@ -398,9 +521,7 @@ class _StepState extends State<_Step> {
             runSpacing: Space.s200,
             children: [
               FilledButton(
-                onPressed: asking.isEmpty
-                    ? null
-                    : () => this.widget.agree(asking),
+                onPressed: this.widget.agree,
                 style: smallButton,
                 child: const Text("Agree and continue"),
               ),
@@ -494,7 +615,273 @@ class _GrantRow extends StatelessWidget {
   }
 }
 
-/// A provider's or a grant's name in the steps' box.
+/// A service's step, or a server's by its address: what the agent reaches
+/// through it, or the address and name the user types, and a pasted API
+/// token where its server takes one, as `tokenAt` says. "Agree and
+/// continue", or Enter in a field, `start`s its flow, by the token if there
+/// is one, else by a sign-in.
+class _ServiceForm extends StatefulWidget {
+  const _ServiceForm({
+    super.key,
+    required this.home,
+    required this.step,
+    required this.tokenAt,
+    required this.reveal,
+    required this.start,
+    required this.cancel,
+  });
+
+  final String home;
+
+  /// A [ServiceStep] or an [AddressStep].
+  final ConnectStep step;
+
+  /// Where the user makes a token that its server takes, `""` where nobody
+  /// says, or null where the step takes none.
+  final String? tokenAt;
+  final bool reveal;
+  final void Function(Intent intent, ConnectStep Function(String) refused)
+  start;
+  final VoidCallback cancel;
+
+  @override
+  State<_ServiceForm> createState() => _ServiceFormState();
+}
+
+class _ServiceFormState extends State<_ServiceForm> {
+  late final Typed typed = switch (this.widget.step) {
+    ServiceStep(:final typed) || AddressStep(:final typed) => typed,
+    ProviderStep() => untyped,
+  };
+  late final TextEditingController url = TextEditingController(
+    text: this.typed.url,
+  );
+  late final TextEditingController name = TextEditingController(
+    text: this.typed.name,
+  );
+  late final TextEditingController token = TextEditingController(
+    text: this.typed.token,
+  );
+
+  /// "Use an API token instead", which focus goes back to from the token's
+  /// field.
+  final FocusNode byTokenButton = FocusNode();
+
+  /// What "Agree and continue" waits on.
+  late final Listenable fields = Listenable.merge([this.url, this.token]);
+
+  /// Whether the user chose to paste a token in place of a sign-in.
+  late bool byToken = this.typed.token != null;
+
+  @override
+  void dispose() {
+    this.url.dispose();
+    this.name.dispose();
+    this.token.dispose();
+    this.byTokenButton.dispose();
+    super.dispose();
+  }
+
+  /// What "Agree and continue" sends, once the step has what it needs.
+  ConnectConnectorIntent? get intent {
+    final token = this.byToken ? this.token.text : null;
+    if (token != null && token.trim().isEmpty) return null;
+    final ConnectTarget? target = switch (this.widget.step) {
+      ServiceStep(:final target) => target,
+      _ => this.address,
+    };
+    if (target == null) return null;
+    return ConnectConnectorIntent(
+      home: this.widget.home,
+      target: target,
+      token: token,
+    );
+  }
+
+  /// The server whose address is typed, if one is.
+  AddressConnectTarget? get address {
+    final url = this.url.text.trim();
+    final name = this.name.text.trim();
+    if (url.isEmpty) return null;
+    return AddressConnectTarget(url: url, name: name.isEmpty ? null : name);
+  }
+
+  /// Starts its flow, if the step has what it needs; a refusal opens the
+  /// step again with what is typed now.
+  void agree() {
+    final (intent, step) = (this.intent, this.widget.step);
+    if (intent == null) return;
+    // The step closes as it is sent, so a refusal opens a new one.
+    final Typed typed = (
+      url: this.url.text,
+      name: this.name.text,
+      token: this.byToken ? this.token.text : null,
+    );
+    this.widget.start(
+      intent,
+      (why) => switch (step) {
+        ServiceStep(:final target, :final about, :final tokens) => ServiceStep(
+          target: target,
+          about: about,
+          tokens: tokens,
+          typed: typed,
+          refused: why,
+        ),
+        _ => AddressStep(typed: typed, refused: why),
+      },
+    );
+  }
+
+  /// Chooses a pasted token, whose field takes focus, or a sign-in, whose
+  /// button takes it back.
+  void useToken(bool on) {
+    this.setState(() {
+      this.byToken = on;
+      if (!on) this.token.clear();
+    });
+    if (on) return;
+    WidgetsBinding.instance.addPostFrameCallback(
+      (_) => this.byTokenButton.requestFocus(),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    final tokenAt = this.widget.tokenAt;
+    final box = _Box(
+      rows: [
+        if (this.widget.step case ServiceStep(:final about))
+          _ServiceRow(about: about)
+        else
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              TextField(
+                controller: this.url,
+                keyboardType: TextInputType.url,
+                textInputAction: TextInputAction.go,
+                onSubmitted: (_) => this.agree(),
+                autocorrect: false,
+                enableSuggestions: false,
+                decoration: const InputDecoration(
+                  labelText: "Address",
+                  hintText: "https://mcp.example.com",
+                  helperText:
+                      "Only add a server you trust. Your agent reads whatever "
+                      "it sends back and may act on it. Don't put a password "
+                      "or key in the address: use an API token.",
+                  helperMaxLines: 4,
+                ),
+              ),
+              const SizedBox(height: Space.s300),
+              TextField(
+                controller: this.name,
+                textInputAction: TextInputAction.go,
+                onSubmitted: (_) => this.agree(),
+                decoration: const InputDecoration(
+                  labelText: "Name",
+                  hintText: "Optional",
+                  helperText: "Leave empty to name it after its address.",
+                  helperMaxLines: 2,
+                ),
+              ),
+              const SizedBox(height: Space.s300),
+              Text(serviceDoes(null), style: _lineStyle(p)),
+            ],
+          ),
+        if (tokenAt != null) this.tokenRow(tokenAt),
+      ],
+    );
+    return ListenableBuilder(
+      listenable: this.fields,
+      builder: (context, _) => _Step(
+        box: box,
+        reveal: this.widget.reveal,
+        refused: this.widget.step.refused,
+        agree: this.intent == null ? null : this.agree,
+        cancel: this.widget.cancel,
+      ),
+    );
+  }
+
+  /// The way to paste a token, or once the user chose to, its field and the
+  /// way back to a sign-in; `at` says where to make one.
+  Widget tokenRow(String at) {
+    if (!this.byToken) {
+      return Align(
+        alignment: Alignment.centerLeft,
+        child: TextButton(
+          focusNode: this.byTokenButton,
+          onPressed: () => this.useToken(true),
+          style: smallButton,
+          child: const Text("Use an API token instead"),
+        ),
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        // Not a login: nothing is to offer to keep it, or to learn it.
+        TextField(
+          controller: this.token,
+          autofocus: true,
+          obscureText: true,
+          autocorrect: false,
+          enableSuggestions: false,
+          enableIMEPersonalizedLearning: false,
+          autofillHints: null,
+          keyboardType: TextInputType.visiblePassword,
+          textInputAction: TextInputAction.go,
+          onSubmitted: (_) => this.agree(),
+          decoration: InputDecoration(
+            labelText: "API token",
+            helperText: at.isEmpty
+                ? "Use this if the service gave you a token in place of a "
+                      "sign-in page."
+                : at,
+            helperMaxLines: 3,
+          ),
+        ),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: TextButton(
+            onPressed: () => this.useToken(false),
+            style: smallButton,
+            child: const Text("Sign in instead"),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// A service in its step: its name, where its server is and who runs it,
+/// and what the agent reaches through it.
+class _ServiceRow extends StatelessWidget {
+  const _ServiceRow({required this.about});
+
+  final ServiceAbout about;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(this.about.name, style: _nameStyle(p)),
+        if (serverLine(this.about) case final server?)
+          Text(server, style: _lineStyle(p)),
+        Padding(
+          padding: const EdgeInsets.only(top: Space.s100),
+          child: Text(serviceDoes(this.about), style: _lineStyle(p)),
+        ),
+      ],
+    );
+  }
+}
+
+/// A name in the steps' box: a provider's, a service's or a grant's.
 TextStyle _nameStyle(LxPalette p) => Fonts.fontUI.copyWith(
   color: p.foreground,
   fontSize: Fonts.size200,
@@ -513,20 +900,25 @@ TextStyle _lineStyle(LxPalette p) => Fonts.fontUI.copyWith(
 TextStyle _boldStyle(LxPalette p) =>
     TextStyle(color: p.foreground, fontVariations: [Fonts.weightSemiBold]);
 
-/// A home's connections, under it in Settings: each with what its state
-/// lets the user do, the home's flow, and the steps that connect a new
-/// account at each provider the home connects at. With nothing to show, a
-/// line says so. Connect again opens the step before its sign-in in the new
-/// account's place.
+/// A home's connections and connectors, under it in Settings: each with
+/// what its state lets the user do, the home's flow, and the steps that
+/// connect a new account at each provider the home connects at, or a
+/// service. With nothing to show, a line says so, as one does of a home too
+/// old to connect services. Connect again, or Sign in again, opens the step
+/// before its sign-in in the new account's place.
 class HomeConnections extends StatefulWidget {
   const HomeConnections({
     super.key,
     required this.home,
     required this.dispatch,
+    this.connect,
   });
 
   final HomeView home;
   final ValueChanged<Intent> dispatch;
+
+  /// As [ConnectSteps.connect].
+  final Connect? connect;
 
   @override
   State<HomeConnections> createState() => _HomeConnectionsState();
@@ -539,13 +931,16 @@ class _HomeConnectionsState extends State<HomeConnections> {
   /// The step before a sign-in, while it shows.
   ConnectStep? step;
 
-  void show(ConnectStep? step) => this.setState(() => this.step = step);
+  /// Shows `step`, unless Settings closed since, as before a refusal.
+  void show(ConnectStep? step) {
+    if (this.mounted) this.setState(() => this.step = step);
+  }
 
   /// What a provider's step ticks.
-  List<Grant> asked(ConnectStep step) =>
+  List<Grant> asked(ProviderStep step) =>
       this.ticked[step.provider] ?? firstAsked(step.grants);
 
-  void tick(ConnectStep step, Grant grant, bool on) {
+  void tick(ProviderStep step, Grant grant, bool on) {
     final was = this.asked(step);
     this.setState(
       () => this.ticked[step.provider] = [
@@ -568,11 +963,13 @@ class _HomeConnectionsState extends State<HomeConnections> {
     final (providers, why) = providersOf(home);
     bool connectsAt(ConnectionProvider provider) =>
         providers?.any((p) => p.provider == provider) ?? false;
+    final listed = services(home);
     final starts = startsAgain(flow);
     final nothing =
         home.connections.isEmpty &&
         providers != null &&
         providers.isEmpty &&
+        listed == null &&
         why == null;
 
     return Padding(
@@ -588,11 +985,25 @@ class _HomeConnectionsState extends State<HomeConnections> {
                 home: home.id,
                 connection: connection,
                 connectAgain: starts && connectsAt(connection.provider)
-                    ? () => this.show((
-                        provider: connection.provider,
-                        grants: connection.grants,
-                        again: connection.address,
-                      ))
+                    ? () => this.show(
+                        ProviderStep(
+                          provider: connection.provider,
+                          grants: connection.grants,
+                          again: connection.address,
+                        ),
+                      )
+                    : null,
+                dispatch: this.widget.dispatch,
+              ),
+            ),
+          for (final connector in home.connectors)
+            Padding(
+              padding: const EdgeInsets.only(top: Space.s300),
+              child: _Connector(
+                home: home.id,
+                connector: connector,
+                signInAgain: canConnectService(home)
+                    ? () => this.show(againStep(connector))
                     : null,
                 dispatch: this.widget.dispatch,
               ),
@@ -611,23 +1022,31 @@ class _HomeConnectionsState extends State<HomeConnections> {
               padding: const EdgeInsets.only(top: Space.s200),
               child: Text(why, style: secondary),
             ),
-          if (starts && providers != null && providers.isNotEmpty)
+          if (starts && ((providers?.isNotEmpty ?? false) || listed != null))
             Padding(
               padding: const EdgeInsets.only(top: Space.s300),
               child: ConnectSteps(
                 home: home.id,
-                providers: providers,
+                view: home,
+                providers: providers ?? const [],
+                services: listed,
                 step: this.step,
                 asked: this.asked,
                 tick: this.tick,
                 show: this.show,
                 dispatch: this.widget.dispatch,
+                connect: this.widget.connect,
               ),
             ),
           if (nothing)
             Padding(
               padding: const EdgeInsets.only(top: Space.s200),
               child: Text(nothingToConnect(home.name), style: secondary),
+            ),
+          if (updateLine(home) case final update? when starts)
+            Padding(
+              padding: const EdgeInsets.only(top: Space.s200),
+              child: Text(update, style: secondary),
             ),
         ],
       ),
@@ -746,6 +1165,141 @@ class _Connection extends StatelessWidget {
   }
 }
 
+/// A connector: its name, host and tools, each tool allowed always with Ask
+/// again, and by its state, what the user can do with it.
+class _Connector extends StatelessWidget {
+  const _Connector({
+    required this.home,
+    required this.connector,
+    required this.signInAgain,
+    required this.dispatch,
+  });
+
+  final String home;
+  final ConnectorView connector;
+
+  /// Opens the step that signs in to it again: "Sign in again", while it
+  /// needs a sign-in and the home can start a flow.
+  final VoidCallback? signInAgain;
+  final ValueChanged<Intent> dispatch;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    final connector = this.connector;
+    final secondary = Fonts.fontUI.copyWith(
+      color: p.fgSecondary,
+      fontSize: Fonts.size200,
+      height: 1.35,
+    );
+    final line = connectorLine(connector);
+    final signIn = connector.state is SignInConnectorStateView;
+    final kept = connector.state is! RemovedConnectorStateView;
+    final name = connector.name;
+    final disconnect = connector.removing ? "Disconnecting" : "Disconnect";
+    final buttons = [
+      if (signIn && this.signInAgain != null)
+        OutlinedButton(
+          onPressed: this.signInAgain,
+          style: smallButton,
+          child: Text(
+            "Sign in again",
+            semanticsLabel: "Sign in to $name again",
+          ),
+        ),
+      if (kept)
+        OutlinedButton(
+          onPressed: connector.removing
+              ? null
+              : () =>
+                    confirmRemove(context, this.home, connector, this.dispatch),
+          style: smallButton,
+          child: Text(
+            connector.removing ? "$disconnect…" : disconnect,
+            semanticsLabel: "$disconnect $name",
+          ),
+        ),
+    ];
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          connector.name,
+          style: Fonts.fontUI.copyWith(
+            fontSize: Fonts.size200,
+            fontVariations: [Fonts.weightMedium],
+          ),
+        ),
+        Text(connectorSummary(connector), style: secondary),
+        if (line != null)
+          Padding(
+            padding: const EdgeInsets.only(top: Space.s100),
+            child: signIn ? ErrorLine(line) : Text(line, style: secondary),
+          ),
+        if (kept && connector.tools.isNotEmpty)
+          ExpansionTile(
+            title: Text("Its tools", style: secondary),
+            dense: true,
+            tilePadding: EdgeInsets.zero,
+            childrenPadding: const EdgeInsets.only(bottom: Space.s200),
+            expandedCrossAxisAlignment: CrossAxisAlignment.start,
+            shape: const Border(),
+            collapsedShape: const Border(),
+            children: [
+              for (final tool in connector.tools)
+                Wrap(
+                  spacing: Space.s200,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(tool.title ?? tool.name, style: secondary),
+                    if (tool.alwaysAllowed) ...[
+                      Text(
+                        "Always allowed",
+                        style: secondary.copyWith(color: p.fgTertiary),
+                      ),
+                      TextButton(
+                        onPressed: () => this.dispatch(
+                          AskAgainIntent(
+                            home: this.home,
+                            connector: connector.id,
+                            tool: tool.name,
+                          ),
+                        ),
+                        style: TextButton.styleFrom(
+                          foregroundColor: p.link,
+                          padding: EdgeInsets.zero,
+                          minimumSize: const Size(0, 36),
+                        ),
+                        child: Text(
+                          "Ask again",
+                          semanticsLabel:
+                              "Ask again before ${tool.title ?? tool.name}",
+                        ),
+                      ),
+                    ] else if (tool.asks)
+                      Text(
+                        "Asks first",
+                        style: secondary.copyWith(color: p.fgTertiary),
+                      ),
+                  ],
+                ),
+            ],
+          ),
+        if (buttons.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: Space.s200),
+            child: Wrap(
+              spacing: Space.s200,
+              runSpacing: Space.s200,
+              children: buttons,
+            ),
+          ),
+      ],
+    );
+  }
+}
+
 /// Asks before disconnecting `connection` on `home`: what it takes away,
 /// and from which other homes.
 Future<void> confirmDisconnect(
@@ -754,22 +1308,48 @@ Future<void> confirmDisconnect(
   ConnectionView connection,
   ValueChanged<Intent> dispatch,
 ) async {
+  final lines = disconnectLines(
+    connection.address,
+    connection.provider,
+    connection.alsoOn,
+  );
+  if (await _confirm(context, "Disconnect ${connection.address}?", lines)) {
+    dispatch(DisconnectIntent(home: home, connection: connection.id));
+  }
+}
+
+/// Asks before disconnecting `connector` on `home`: what it takes away.
+Future<void> confirmRemove(
+  BuildContext context,
+  String home,
+  ConnectorView connector,
+  ValueChanged<Intent> dispatch,
+) async {
+  final title = "Disconnect ${connector.name}?";
+  if (await _confirm(context, title, [removeLine(connector)])) {
+    dispatch(RemoveConnectorIntent(home: home, connector: connector.id));
+  }
+}
+
+/// Whether the user disconnects, once `title` and `lines` say what it takes
+/// away.
+Future<bool> _confirm(
+  BuildContext context,
+  String title,
+  List<String> lines,
+) async {
   final p = LxPalette.of(context);
   final confirmed = await showDialog<bool>(
     context: context,
     builder: (context) => AlertDialog(
-      title: Text("Disconnect ${connection.address}?"),
+      title: Text(title),
       content: SizedBox(
         width: 380,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            for (final line in disconnectLines(
-              connection.address,
-              connection.provider,
-              connection.alsoOn,
-            ))
+            for (final line in lines)
               Padding(
                 padding: const EdgeInsets.only(bottom: Space.s200),
                 child: Text(
@@ -800,7 +1380,5 @@ Future<void> confirmDisconnect(
       ],
     ),
   );
-  if (confirmed ?? false) {
-    dispatch(DisconnectIntent(home: home, connection: connection.id));
-  }
+  return confirmed ?? false;
 }

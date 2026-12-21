@@ -202,6 +202,7 @@ class _ChatPaneState extends State<ChatPane> {
                         head: _HostFailedHead(store: store, home: chat.home),
                         actions: BlockActions(
                           dispatch: store.dispatch,
+                          connect: store.connect,
                           send: (text) {
                             store.dispatch(
                               rs.SendIntent(chat: chat.id, text: text),

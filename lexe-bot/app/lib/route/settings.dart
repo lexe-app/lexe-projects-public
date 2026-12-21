@@ -303,6 +303,7 @@ class _SettingsPageState extends State<SettingsPage> {
                               HomeConnections(
                                 home: home,
                                 dispatch: store.dispatch,
+                                connect: store.connect,
                               ),
                             if (!removing(home))
                               HomeMemory(

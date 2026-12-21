@@ -72,6 +72,10 @@ use tracing::info;
 
 use crate::{logger, secret_store};
 
+/// Whether the app shows connectors, and so the card of an agent's offer of
+/// one, which each session tells the home.
+const SHOWS_CONNECTORS: bool = true;
+
 /// The runtime that every client's tasks run on, with the timer, and the IO
 /// that a real client's sockets need.
 static RUNTIME: LazyLock<Runtime> = LazyLock::new(|| {
@@ -184,6 +188,7 @@ impl AppClient {
     ) -> Result<Arc<Self>, OpenError> {
         let config = Config {
             pays,
+            shows_connectors: SHOWS_CONNECTORS,
             ..Config::dev(backend_url, cloud_url, device_name, app())
         };
         Self::open(config, "dev", &data_dir, &cache_dir, false)
@@ -203,6 +208,7 @@ impl AppClient {
     ) -> Result<Arc<Self>, OpenError> {
         let config = Config {
             pays,
+            shows_connectors: SHOWS_CONNECTORS,
             ..Config::deployed(Deployment::Staging, device_name, app())
         };
         Self::open(config, "staging", &data_dir, &cache_dir, mac_keychain)
@@ -221,6 +227,7 @@ impl AppClient {
     ) -> Result<Arc<Self>, OpenError> {
         let config = Config {
             pays,
+            shows_connectors: SHOWS_CONNECTORS,
             ..Config::deployed(Deployment::Prod, device_name, app())
         };
         Self::open(config, "prod", &data_dir, &cache_dir, true)
@@ -234,7 +241,8 @@ impl AppClient {
     pub fn fake(scenario: String, pays: Pays) -> Result<Arc<Self>, OpenError> {
         let scenario = scenario.parse::<Scenario>().map_err(failed)?;
         let platform = NativePlatform::new(RUNTIME.handle().clone());
-        let client = Client::fake(Arc::new(platform), scenario, pays, false);
+        let client =
+            Client::fake(Arc::new(platform), scenario, pays, SHOWS_CONNECTORS);
         info!(?scenario, "Started the fake");
         Ok(Self::with_client(client, None))
     }

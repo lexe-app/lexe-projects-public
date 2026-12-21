@@ -1,0 +1,634 @@
+// Connectors, services' own tools connected to a home: each home's in
+// Settings, with the step that adds one and how a refusal shows; the agent's
+// offer of one as its card; a tool allowed always and Ask again; and the
+// fake's scenarios of them.
+
+import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
+    show
+        AddressConnectTarget,
+        AlwaysAllowIntent,
+        ApprovalBlockContent,
+        AskAgainIntent,
+        AskedApprovalState,
+        Block,
+        ConnectConnectorIntent,
+        ConnectFlowView,
+        ConnectedConnectorStateView,
+        ConnectedOfferState,
+        ConnectionProvider,
+        ConnectorOfferBlockContent,
+        ConnectorStateView,
+        ConnectorToolView,
+        ConnectorView,
+        DismissConnectionIntent,
+        ErrorKind,
+        ErrorView,
+        FailedConnectState,
+        HomeConnectView,
+        HomeFilesView,
+        HomeKind,
+        HomeSecretsView,
+        HomeView,
+        Intent,
+        ListedConnectTarget,
+        ListedConnectorView,
+        MemoryView,
+        OpenChatIntent,
+        ReadyConnectableView,
+        RunView,
+        SignInConnectorStateView,
+        StartingConnectState,
+        ToolTitle,
+        WaitingOfferState;
+import 'package:flutter/foundation.dart' show ValueListenable;
+import 'package:flutter/material.dart' hide Intent;
+import 'package:flutter_test/flutter_test.dart';
+import 'package:lexe_bot/connections.dart'
+    show AddressStep, flowLine, stepTitle;
+import 'package:lexe_bot/connectors.dart'
+    show againStep, listedStep, offerStep, tokenAt, updateLine;
+import 'package:lexe_bot/store.dart' show ClientStore;
+import 'package:lexe_bot/style.dart' show LxTheme;
+import 'package:lexe_bot/widget/blocks.dart' show BlockActions, BlockView;
+import 'package:lexe_bot/widget/connections.dart' show Connect, HomeConnections;
+import 'package:url_launcher_platform_interface/url_launcher_platform_interface.dart'
+    show UrlLauncherPlatform;
+
+import 'block_list_test.dart' show pumpList;
+import 'fake.dart';
+import 'fixtures.dart' show RecordingLauncher, homes;
+
+const hey = ListedConnectorView(
+  key: "hey",
+  name: "HEY",
+  host: "mcp.hey.com",
+  runBy: "37signals",
+  what: "mail, calendar and to-dos",
+);
+const ticktick = ListedConnectorView(
+  key: "ticktick",
+  name: "TickTick",
+  host: "mcp.ticktick.com",
+  runBy: "TickTick",
+  what: "tasks",
+  tokenAt: "In the web app: Settings > Account > API Token",
+);
+
+/// What the user is told of a pasted token where nobody says where to make
+/// one.
+const tokenHint =
+    "Use this if the service gave you a token in place of a sign-in page.";
+
+/// The client's refusal of an address with a sign-in in it.
+const signedAddress =
+    "Take the sign-in out of the address and use an API token";
+
+/// HEY as a home keeps it, in `state`, with a tool that reads and one that
+/// adds a to-do, allowed always if `allowed`.
+ConnectorView heyConnector({
+  ConnectorStateView state = const ConnectedConnectorStateView(),
+  bool allowed = false,
+  ListedConnectorView? service = hey,
+}) => ConnectorView(
+  id: "c1",
+  name: service?.name ?? "HEY",
+  host: service?.host ?? "mcp.hey.com",
+  listed: service?.key,
+  service: service,
+  state: state,
+  tools: [
+    const ConnectorToolView(
+      name: "search_mail",
+      title: "Search mail",
+      asks: false,
+      alwaysAllowed: false,
+    ),
+    ConnectorToolView(
+      name: "add_todo",
+      title: "Add a to-do",
+      asks: !allowed,
+      alwaysAllowed: allowed,
+    ),
+  ],
+  removing: false,
+);
+
+/// The fixtures' cloud home, or with `machine` its machine home, listing
+/// `listed`, keeping `connectors`, with `flow`.
+HomeView home({
+  List<ListedConnectorView>? listed = const [hey, ticktick],
+  List<ConnectorView> connectors = const [],
+  ConnectFlowView? flow,
+  bool machine = false,
+}) {
+  final shown = machine ? homes.last : homes.first;
+  return HomeView(
+    id: shown.id,
+    kind: shown.kind,
+    name: shown.name,
+    selected: shown.selected,
+    state: shown.state,
+    connections: const [],
+    connectors: connectors,
+    connect: HomeConnectView(
+      can: const ReadyConnectableView(providers: []),
+      listed: listed,
+      flow: flow,
+    ),
+    files: const HomeFilesView(changesFiles: false, hasTrash: false),
+    memory: const MemoryView(text: "", maxLen: 8000),
+    secrets: const HomeSecretsView(kept: [], setsUses: false),
+  );
+}
+
+/// A flow on a connector, by a pasted token if `pasted`, in its start.
+ConnectFlowView starting({required bool pasted}) => ConnectFlowView(
+  provider: ConnectionProvider.unknown,
+  grants: const [],
+  connector: "TickTick",
+  pasted: pasted,
+  state: const StartingConnectState(),
+);
+
+/// Makes the view tall enough for Settings' step, which opens in place.
+void tallView(WidgetTester tester) {
+  tester.view.physicalSize =
+      const Size(800, 1600) * tester.view.devicePixelRatio;
+  addTearDown(tester.view.resetPhysicalSize);
+}
+
+/// Shows `home`'s connectors in Settings, and gives what they send: by
+/// `connect` too, if given, which may refuse.
+Future<List<Intent>> show(
+  WidgetTester tester,
+  HomeView home, {
+  Connect? connect,
+}) async {
+  tallView(tester);
+  final sent = <Intent>[];
+  await tester.pumpWidget(
+    MaterialApp(
+      theme: LxTheme.light(),
+      home: Scaffold(
+        body: ListView(
+          children: [
+            HomeConnections(
+              home: home,
+              dispatch: sent.add,
+              connect: connect == null
+                  ? null
+                  : (intent, refused) {
+                      sent.add(intent);
+                      connect(intent, refused);
+                    },
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
+  return sent;
+}
+
+/// The button whose words are labelled `label` for a screen reader.
+Finder labelled(String label) => find.byWidgetPredicate(
+  (widget) => widget is Text && widget.semanticsLabel == label,
+);
+
+Future<void> tap(WidgetTester tester, String label) async {
+  await tester.tap(find.text(label).last);
+  await tester.pumpAndSettle();
+}
+
+/// The text in the field labelled `label`.
+String fieldText(WidgetTester tester, String label) => tester
+    .widget<TextField>(
+      find.ancestor(of: find.text(label), matching: find.byType(TextField)),
+    )
+    .controller!
+    .text;
+
+/// What has focus: the label of the field, or the words of the button.
+String? focused(WidgetTester tester) {
+  final focus = FocusManager.instance.primaryFocus?.context;
+  if (focus == null) return null;
+  final field = focus.findAncestorWidgetOfExactType<TextField>();
+  if (field != null) return field.decoration?.labelText;
+  final button = focus.findAncestorWidgetOfExactType<TextButton>();
+  return switch (button?.child) {
+    final Text text => text.data,
+    _ => null,
+  };
+}
+
+/// The actions of chat `a` in `store`.
+BlockActions actionsOf(ClientStore store) => BlockActions(
+  dispatch: store.dispatch,
+  connect: store.connect,
+  send: (_) {},
+  picture: store.picture,
+  report: store.reportReply,
+  blocks: store.blocks,
+  models: store.models,
+  homes: store.homes,
+  modelName: store.modelName,
+  chat: "a",
+  run: RunView.idle,
+  onEdit: (_) {},
+  onCredits: () {},
+  onMemory: () {},
+  onAbout: () {},
+  onFile: (_) {},
+  onBrowser: ({required control}) {},
+);
+
+/// Shows `block` as the open chat shows it.
+Future<void> pumpBlock(
+  WidgetTester tester,
+  ClientStore store,
+  ValueListenable<Block> block,
+) => tester.pumpWidget(
+  MaterialApp(
+    theme: LxTheme.light(),
+    home: Scaffold(
+      body: SingleChildScrollView(
+        child: BlockView(block: block, actions: actionsOf(store), last: false),
+      ),
+    ),
+  ),
+);
+
+/// The fake in `scenario`, started outside the test's fake clock, as the
+/// store's loop runs there.
+Future<ClientStore> fakeOn(WidgetTester tester, String scenario) async =>
+    (await tester.runAsync(() async => startFake(scenario)))!;
+
+/// Opens the fake's chat titled `title`, and gives the key of its last
+/// block of type `T` once it is there.
+Future<String> openChat<T>(
+  WidgetTester tester,
+  ClientStore store,
+  String title,
+) async {
+  final key = await tester.runAsync(() async {
+    await until(() => store.chats.value.any((chat) => chat.title == title));
+    final chat = store.chats.value.firstWhere((chat) => chat.title == title);
+    store.dispatch(OpenChatIntent(chat: chat.id));
+    String? found() => store.blocks.keys
+        .where((key) => store.blocks[key].value.content is T)
+        .lastOrNull;
+    await until(() => found() != null);
+    return found()!;
+  });
+  return key!;
+}
+
+void main() {
+  late RecordingLauncher launcher;
+  setUp(() {
+    launcher = RecordingLauncher();
+    UrlLauncherPlatform.instance = launcher;
+  });
+
+  group("a service's step", () {
+    test("reads where its token is made from the home as it shows", () {
+      final step = listedStep(ticktick);
+      expect(tokenAt(step, home()), ticktick.tokenAt);
+      expect(tokenAt(step, home(listed: const [hey])), isNull);
+      expect(tokenAt(listedStep(hey), home()), isNull);
+
+      // A connector added by its address may take one; one gone takes none.
+      final added = heyConnector(service: null);
+      expect(tokenAt(againStep(added), home(connectors: [added])), "");
+      expect(tokenAt(againStep(added), home()), isNull);
+      expect(tokenAt(const AddressStep(), null), "");
+    });
+
+    test("takes no token from the agent's offer", () {
+      const offer = ConnectorOfferBlockContent(
+        call: "call",
+        home: "cloud",
+        name: "TickTick",
+        host: "mcp.ticktick.com",
+        runBy: "TickTick",
+        what: "tasks",
+        target: ListedConnectTarget(key: "ticktick"),
+        state: WaitingOfferState(),
+      );
+      expect(tokenAt(offerStep(offer), home()), isNull);
+    });
+
+    test("is headed by what it adds", () {
+      expect(stepTitle(const AddressStep()), "Add a service by its address");
+      expect(stepTitle(listedStep(hey)), "Connect HEY");
+      expect(stepTitle(againStep(heyConnector())), "Sign in to HEY again");
+    });
+
+    test("starts a flow that says what it does", () {
+      expect(flowLine(starting(pasted: true)), "Connecting…");
+      expect(flowLine(starting(pasted: false)), "Opening the sign-in…");
+    });
+  });
+
+  test("a home too old to list services asks for lexebot updated, on a "
+      "person's own computer alone", () {
+    expect(
+      updateLine(home(listed: null, machine: true)),
+      "Update lexebot on ${homes.last.name} to connect more services.",
+    );
+    expect(updateLine(home(machine: true)), isNull);
+    expect(homes.first.kind, HomeKind.cloud);
+    expect(updateLine(home(listed: null)), isNull);
+  });
+
+  group("Settings' connectors", () {
+    testWidgets("a connector: its tools, Ask again for one allowed always, "
+        "and its buttons named", (tester) async {
+      final why = SignInConnectorStateView(why: "HEY refused its sign-in");
+      final sent = await show(
+        tester,
+        home(connectors: [heyConnector(state: why, allowed: true)]),
+      );
+      expect(find.text("HEY refused its sign-in."), findsOneWidget);
+      expect(labelled("Sign in to HEY again"), findsOneWidget);
+      expect(labelled("Disconnect HEY"), findsOneWidget);
+
+      await tap(tester, "Its tools");
+      expect(find.text("Always allowed"), findsOneWidget);
+      expect(find.text("Asks first"), findsNothing);
+      expect(labelled("Ask again before Add a to-do"), findsOneWidget);
+      await tap(tester, "Ask again");
+      expect(sent, [
+        const AskAgainIntent(home: "cloud", connector: "c1", tool: "add_todo"),
+      ]);
+    });
+
+    testWidgets("Another service: its step, its hints, and focus on the "
+        "token's field and back", (tester) async {
+      await show(tester, home());
+      expect(find.text("Another service"), findsOneWidget);
+      expect(find.text("Paste the address of its MCP server"), findsOneWidget);
+      await tester.tap(labelled("Add a service by its address"));
+      await tester.pumpAndSettle();
+
+      expect(find.text("Add a service by its address"), findsOneWidget);
+      expect(
+        find.text(
+          "Only add a server you trust. Your agent reads whatever it sends "
+          "back and may act on it. Don't put a password or key in the "
+          "address: use an API token.",
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.text("Leave empty to name it after its address."),
+        findsOneWidget,
+      );
+
+      await tap(tester, "Use an API token instead");
+      expect(find.text(tokenHint), findsOneWidget);
+      expect(focused(tester), "API token");
+      await tap(tester, "Sign in instead");
+      expect(focused(tester), "Use an API token instead");
+    });
+
+    testWidgets("connects on Enter in a field", (tester) async {
+      final sent = await show(tester, home());
+      await tester.tap(labelled("Add a service by its address"));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byType(TextField).first,
+        "https://mcp.example.com/mcp",
+      );
+      await tester.testTextInput.receiveAction(TextInputAction.go);
+      await tester.pumpAndSettle();
+      expect(sent, [
+        const ConnectConnectorIntent(
+          home: "cloud",
+          target: AddressConnectTarget(url: "https://mcp.example.com/mcp"),
+        ),
+      ]);
+    });
+
+    testWidgets("a refused connect opens its step again, saying why, with "
+        "what was typed", (tester) async {
+      const url = "https://me:secret@mcp.example.com/mcp";
+      await show(
+        tester,
+        home(),
+        connect: (_, refused) => refused(
+          const ErrorView(kind: ErrorKind.other, message: signedAddress),
+        ),
+      );
+      await tester.tap(labelled("Add a service by its address"));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField).first, url);
+      await tester.enterText(find.byType(TextField).at(1), "Docs");
+      await tap(tester, "Agree and continue");
+
+      expect(find.text("$signedAddress."), findsOneWidget);
+      expect(find.text("Add a service by its address"), findsOneWidget);
+      expect(fieldText(tester, "Address"), url);
+      expect(fieldText(tester, "Name"), "Docs");
+    });
+
+    testWidgets("Sign in again reads where its token is made as it shows", (
+      tester,
+    ) async {
+      final why = SignInConnectorStateView(why: "TickTick refused the token");
+      ConnectorView connector(ListedConnectorView service) =>
+          heyConnector(state: why, service: service);
+      final none = ListedConnectorView(
+        key: ticktick.key,
+        name: ticktick.name,
+        host: ticktick.host,
+        runBy: ticktick.runBy,
+        what: ticktick.what,
+      );
+      await show(tester, home(connectors: [connector(none)]));
+      await tap(tester, "Sign in again");
+      expect(find.text("Use an API token instead"), findsNothing);
+
+      await show(tester, home(connectors: [connector(ticktick)]));
+      await tap(tester, "Use an API token instead");
+      expect(find.text(ticktick.tokenAt!), findsOneWidget);
+    });
+
+    testWidgets("a starting flow: Cancel, and Connecting… for a pasted "
+        "token's", (tester) async {
+      final sent = await show(tester, home(flow: starting(pasted: true)));
+      expect(find.text("Connecting…"), findsOneWidget);
+      // The flow's spinner never settles.
+      await tester.tap(find.text("Cancel"));
+      await tester.pump();
+      expect(sent, [const DismissConnectionIntent(home: "cloud")]);
+
+      await show(tester, home(flow: starting(pasted: false)));
+      expect(find.text("Opening the sign-in…"), findsOneWidget);
+      expect(find.text("Cancel"), findsOneWidget);
+    });
+
+    testWidgets("asks for lexebot updated on a person's own computer", (
+      tester,
+    ) async {
+      await show(tester, home(listed: null, machine: true));
+      expect(
+        find.text(
+          "Update lexebot on ${homes.last.name} to connect more services.",
+        ),
+        findsOneWidget,
+      );
+      await show(tester, home(listed: null));
+      expect(find.textContaining("Update lexebot"), findsNothing);
+    });
+  });
+
+  group("an approval of a connector's tool", () {
+    /// Shows an asked approval, which the client lets be allowed always if
+    /// `always`.
+    Future<List<Intent>> showApproval(
+      WidgetTester tester, {
+      required bool always,
+      required bool alwaysAsks,
+    }) async {
+      final t = await pumpList(
+        tester,
+        blocks: [
+          Block(
+            key: "p",
+            at: 1,
+            content: ApprovalBlockContent(
+              call: "n-c",
+              name: "call_connector_tool",
+              title: const ToolTitle(action: "Adding a to-do"),
+              input: "{}",
+              state: const AskedApprovalState(signed: false),
+              always: always,
+              alwaysAsks: alwaysAsks,
+            ),
+          ),
+        ],
+        run: RunView.waitingApproval,
+      );
+      return t.dispatched;
+    }
+
+    testWidgets("may be allowed always where the client offers it", (
+      tester,
+    ) async {
+      final sent = await showApproval(tester, always: true, alwaysAsks: false);
+      await tap(tester, "Always allow");
+      expect(sent, [const AlwaysAllowIntent(chat: "a", call: "n-c")]);
+    });
+
+    testWidgets("is allowed once alone where the tool asks every time", (
+      tester,
+    ) async {
+      await showApproval(tester, always: false, alwaysAsks: true);
+      expect(find.text("Always allow"), findsNothing);
+      expect(find.text("Allow"), findsOneWidget);
+    });
+  });
+
+  group("connectors, on the fake", () {
+    testWidgets("connector_offer_waiting: the card, connected", (tester) async {
+      final store = await fakeOn(tester, "connector_offer_waiting");
+      final key = await openChat<ConnectorOfferBlockContent>(
+        tester,
+        store,
+        "Hatch's reply",
+      );
+      final block = store.blocks[key];
+      await pumpBlock(tester, store, block);
+      expect(find.text("Connect HEY"), findsOneWidget);
+      expect(
+        find.text("To look for Hatch's reply in your HEY mail"),
+        findsOneWidget,
+      );
+
+      await tap(tester, "Continue");
+      expect(find.text("mcp.hey.com, run by 37signals"), findsOneWidget);
+      expect(find.text("Use an API token instead"), findsNothing);
+      await tester.tap(find.text("Agree and continue"));
+      await waitFor(
+        tester,
+        () => switch (block.value.content) {
+          ConnectorOfferBlockContent(:final state) =>
+            state is ConnectedOfferState,
+          _ => false,
+        },
+      );
+      expect(find.text("Connected HEY"), findsOneWidget);
+      expect(launcher.opened.length, 1);
+    });
+
+    testWidgets("connector_call_waiting: a send asks every time", (
+      tester,
+    ) async {
+      final store = await fakeOn(tester, "connector_call_waiting");
+      final key = await openChat<ApprovalBlockContent>(
+        tester,
+        store,
+        "Thanking Hatch",
+      );
+      await pumpBlock(tester, store, store.blocks[key]);
+      expect(find.text("Allow"), findsOneWidget);
+      expect(find.text("Always allow"), findsNothing);
+    });
+
+    testWidgets("connectors_connected: a server that doesn't resolve fails", (
+      tester,
+    ) async {
+      final store = await fakeOn(tester, "connectors_connected");
+      HomeView cloud() =>
+          store.homes.value.firstWhere((home) => home.kind == HomeKind.cloud);
+      await tester.runAsync(
+        () => until(
+          () => store.homes.value.any(
+            (home) => home.kind == HomeKind.cloud && home.connectors.isNotEmpty,
+          ),
+        ),
+      );
+      tallView(tester);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: LxTheme.light(),
+          home: Scaffold(
+            body: ValueListenableBuilder(
+              valueListenable: store.homes,
+              builder: (context, _, _) => ListView(
+                children: [
+                  HomeConnections(
+                    home: cloud(),
+                    dispatch: store.dispatch,
+                    connect: store.connect,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(labelled("Add a service by its address"));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byType(TextField).first,
+        "https://tasks.invalid/mcp",
+      );
+      // Draws Agree enabled by the typed address.
+      await tester.pump();
+      await tester.tap(find.text("Agree and continue"));
+      await waitFor(
+        tester,
+        () => cloud().connect.flow?.state is FailedConnectState,
+      );
+      expect(
+        find.text(
+          "Couldn't connect tasks.invalid. Couldn't reach the server: no "
+          "such host.",
+        ),
+        findsOneWidget,
+      );
+    });
+  });
+}

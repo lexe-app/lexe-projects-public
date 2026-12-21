@@ -57,8 +57,8 @@ import 'package:flutter/services.dart' show MethodCall, SystemChannels;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/connections.dart'
     show
-        ConnectStep,
         Disclosed,
+        ProviderStep,
         chooses,
         disclosed,
         grantsLine,
@@ -249,11 +249,11 @@ void main() {
   });
 
   group("the step before a sign-in", () {
-    ConnectStep step({
+    ProviderStep step({
       ConnectionProvider provider = google,
       List<Grant> grants = const [Grant.mail, Grant.calendar, Grant.files],
       String? again,
-    }) => (provider: provider, grants: grants, again: again);
+    }) => ProviderStep(provider: provider, grants: grants, again: again);
 
     test("is headed by the account it connects", () {
       expect(stepTitle(step()), "Connect a Google account");

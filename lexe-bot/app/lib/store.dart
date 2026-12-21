@@ -22,6 +22,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         ChatView,
         ChatsUpdate,
         ComposerUpdate,
+        ConnectConnectorIntent,
         ConnectIntent,
         CreditHistoryUpdate,
         CreditHistoryView,
@@ -72,6 +73,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         Update,
         UserBlockContent;
 import 'package:flutter/foundation.dart';
+import 'package:lexe_bot/connections.dart' show startsAgain;
 import 'package:lexe_bot/desktop_view.dart' show OpenDesktopView;
 import 'package:lexe_bot/live_view.dart' show OpenLiveView;
 import 'package:lexe_bot/transfers.dart'
@@ -311,8 +313,15 @@ class ClientStore {
   /// otherwise, as one started before the app, waits for the user.
   final Set<String> _connecting = {};
 
+  /// Where the client's next error goes in place of [errors]: to the step
+  /// that sent `connect` on `home`, until the home's flow starts.
+  ({String home, ValueChanged<ErrorView> refused})? _refusal;
+
   void dispatch(Intent intent) {
     if (intent case ConnectIntent(:final home)) this._connecting.add(home);
+    if (intent case ConnectConnectorIntent(:final home, token: null)) {
+      this._connecting.add(home);
+    }
     if (intent case DismissConnectionIntent(:final home)) {
       this._connecting.remove(home);
     }
@@ -325,6 +334,17 @@ class ClientStore {
       this._switched = null;
     }
     this._dispatch(intent);
+  }
+
+  /// Sends `intent`, which starts `home`'s flow, and gives `refused` the
+  /// client's refusal of it in place of [errors].
+  void connect(Intent intent, ValueChanged<ErrorView> refused) {
+    final home = switch (intent) {
+      ConnectIntent(:final home) || ConnectConnectorIntent(:final home) => home,
+      _ => null,
+    };
+    this._refusal = home == null ? null : (home: home, refused: refused);
+    this.dispatch(intent);
   }
 
   /// Opens chat `chat`, or a new chat, at block `at` if it shows it, else at
@@ -665,6 +685,11 @@ class ClientStore {
       case HomesUpdate(:final homes):
         this.homes.value = homes;
         this._openSignIns(homes);
+        final refusal = this._refusal;
+        final started = homes.any(
+          (home) => home.id == refusal?.home && !startsAgain(home.connect.flow),
+        );
+        if (started) this._refusal = null;
       case CreditsUpdate(:final credits):
         this.credits.value = credits;
       case CreditHistoryUpdate(:final history):
@@ -691,7 +716,14 @@ class ClientStore {
             this._filesOf(draft).value.isEmpty;
         if (empty) this._fillComposer(draft, text, attachments);
       case ErrorUpdate(:final error):
-        this._errors.add(error);
+        final refusal = this._refusal;
+        this._refusal = null;
+        if (refusal != null) {
+          this._connecting.remove(refusal.home);
+          refusal.refused(error);
+        } else {
+          this._errors.add(error);
+        }
     }
     this._liveUpdates = this._live ? this._liveUpdates + 1 : 0;
     if (this._listComplete) this._forgetUnlisted();

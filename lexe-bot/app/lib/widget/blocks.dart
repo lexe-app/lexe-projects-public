@@ -59,6 +59,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         ToolTitle,
         TurnEndBlockContent,
         TurnOutcome,
+        UnavailableConnectableView,
         UserBlockContent,
         WaitingOfferState,
         WaitingQuestionState;
@@ -73,11 +74,14 @@ import 'package:lexe_bot/about.dart' show aboutTool;
 import 'package:lexe_bot/connections.dart'
     show
         ConnectStep,
+        ProviderStep,
+        connectTitle,
         continueWith,
         offerLine,
         offerTitle,
         providersOf,
         startsAgain;
+import 'package:lexe_bot/connectors.dart' show offerStep, serviceDoes;
 import 'package:lexe_bot/date_format.dart' as date_format;
 import 'package:lexe_bot/files.dart'
     show isHighSurrogate, textPieces, writtenFile;
@@ -104,7 +108,7 @@ import 'package:lexe_bot/widget/components.dart'
         smallButton,
         smallOutlined;
 import 'package:lexe_bot/widget/connections.dart'
-    show ConnectFlowStatus, ConnectSteps;
+    show Connect, ConnectFlowStatus, ConnectSteps;
 import 'package:lexe_bot/widget/markdown.dart'
     show Markdown, PacedMarkdown, markdownText, openLink;
 import 'package:lexe_bot/widget/menu.dart' show MoreMenu, MoreMenuItem;
@@ -123,6 +127,7 @@ const SendWait onItsWay = (label: "Sending", busy: true);
 class BlockActions {
   const BlockActions({
     required this.dispatch,
+    this.connect,
     required this.send,
     required this.picture,
     required this.report,
@@ -144,6 +149,9 @@ class BlockActions {
 
   /// Sends the client an intent.
   final ValueChanged<rs.Intent> dispatch;
+
+  /// As [ConnectSteps.connect], for an offer's step.
+  final Connect? connect;
 
   /// Sends a message in the open chat, as its composer does.
   final ValueChanged<String> send;
@@ -312,11 +320,10 @@ class BlockView extends StatelessWidget {
   );
 
   /// The block's row: none for an answered approval, which folds into its
-  /// tool call, as the call shows the answer, or for a connector's offer,
-  /// which the app doesn't show.
+  /// tool call, as the call shows the answer.
   Widget row(Block block) => switch (block.content) {
-    ApprovalBlockContent(state: AnsweredApprovalState()) ||
-    ConnectorOfferBlockContent() => const SizedBox.shrink(),
+    ApprovalBlockContent(state: AnsweredApprovalState()) =>
+      const SizedBox.shrink(),
     _ when this.stacked => this.content(block),
     _ => _BlockRow(
       padding: _padding(block.content),
@@ -385,7 +392,14 @@ class BlockView extends StatelessWidget {
       load: this.actions.picture,
     ),
     final OrderBlockContent order => OrderCard(order: order),
-    ConnectorOfferBlockContent() => const SizedBox.shrink(),
+    final ConnectorOfferBlockContent offer => ValueListenableBuilder(
+      valueListenable: this.actions.homes,
+      builder: (context, homes, _) => ConnectorOfferCard(
+        offer: offer,
+        home: homes.where((home) => home.id == offer.home).firstOrNull,
+        actions: this.actions,
+      ),
+    ),
     TurnEndBlockContent(:final outcome, :final branches) => Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -3045,7 +3059,8 @@ String formatBytes(int bytes) {
 }
 
 /// The agent asks to run a call, why where the client says, and what the call
-/// will do where its tool says: Allow or Deny, then what was answered.
+/// will do where its tool says: Allow or Deny, and Always allow where the
+/// client offers it, then what was answered.
 class ApprovalCard extends StatelessWidget {
   const ApprovalCard({
     super.key,
@@ -3064,6 +3079,10 @@ class ApprovalCard extends StatelessWidget {
     ),
   );
 
+  void alwaysAllow() => this.actions.dispatch(
+    rs.AlwaysAllowIntent(chat: this.actions.chat, call: this.approval.call),
+  );
+
   @override
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
@@ -3075,15 +3094,22 @@ class ApprovalCard extends StatelessWidget {
         : null;
 
     final footer = switch (state) {
-      AskedApprovalState() => Row(
-        mainAxisAlignment: MainAxisAlignment.end,
+      AskedApprovalState() => Wrap(
+        alignment: WrapAlignment.end,
+        spacing: Space.s200,
+        runSpacing: Space.s200,
         children: [
           OutlinedButton(
             onPressed: () => this.answer(false),
             style: smallButton,
             child: const Text("Deny"),
           ),
-          const SizedBox(width: Space.s200),
+          if (this.approval.always)
+            OutlinedButton(
+              onPressed: this.alwaysAllow,
+              style: smallButton,
+              child: const Text("Always allow"),
+            ),
           FilledButton(
             onPressed: () => this.answer(true),
             style: smallButton,
@@ -3346,7 +3372,7 @@ class _Preview extends StatelessWidget {
 /// sign-in starts the home's flow, or that flow, and "Not now". An offer that
 /// names a provider shows that one's button alone. Once the offer is
 /// answered, a quiet line.
-class OfferCard extends StatefulWidget {
+class OfferCard extends StatelessWidget {
   const OfferCard({
     super.key,
     required this.offer,
@@ -3361,39 +3387,155 @@ class OfferCard extends StatefulWidget {
   final BlockActions actions;
 
   @override
-  State<OfferCard> createState() => _OfferCardState();
+  Widget build(BuildContext context) {
+    final offer = this.offer;
+    final (providers, _) = providersOf(this.home);
+    return _OfferFrame(
+      call: offer.call,
+      home: offer.home,
+      view: this.home,
+      state: offer.state,
+      icon: switch (offer.grant) {
+        Grant.mail => LxIcons.mail,
+        Grant.calendar => LxIcons.calendar,
+        Grant.files => LxIcons.folder,
+      },
+      title: offerTitle(offer.grant),
+      reasons: [offer.why, offer.adds].nonNulls.toList(),
+      does: offerLine(offer.grant),
+      actions: this.actions,
+      buttons: (open) => [
+        for (final ConnectableProvider(:provider, :grants)
+            in providers ?? const [])
+          if (grants.contains(offer.grant) &&
+              (offer.provider == null || offer.provider == provider))
+            FilledButton(
+              onPressed: () =>
+                  open(ProviderStep(provider: provider, grants: [offer.grant])),
+              style: smallButton,
+              child: Text(continueWith(provider)),
+            ),
+      ],
+    );
+  }
 }
 
-class _OfferCardState extends State<OfferCard> {
+/// The agent's offer to connect a service to the chat's home, or to sign in
+/// to a connector again, in place of its call: why, in the agent's words,
+/// and what the agent reaches through it; "Not now", and Continue, whose
+/// step before the sign-in starts the home's flow; then how the offer
+/// ended.
+class ConnectorOfferCard extends StatelessWidget {
+  const ConnectorOfferCard({
+    super.key,
+    required this.offer,
+    required this.home,
+    required this.actions,
+  });
+
+  final ConnectorOfferBlockContent offer;
+
+  /// The home whose `connect` it shows, if the client knows it.
+  final HomeView? home;
+  final BlockActions actions;
+
+  @override
+  Widget build(BuildContext context) {
+    final offer = this.offer;
+    final unavailable = this.home?.connect.can is UnavailableConnectableView;
+    return _OfferFrame(
+      call: offer.call,
+      home: offer.home,
+      view: this.home,
+      state: offer.state,
+      icon: LxIcons.plug,
+      title: connectTitle(offer.name, offer.target),
+      reasons: [?offer.why],
+      does: serviceDoes((
+        name: offer.name,
+        host: offer.host,
+        runBy: offer.runBy,
+        what: offer.what,
+      )),
+      actions: this.actions,
+      buttons: (open) => [
+        if (!unavailable)
+          FilledButton(
+            onPressed: () => open(offerStep(offer)),
+            style: smallButton,
+            child: const Text("Continue"),
+          ),
+      ],
+    );
+  }
+}
+
+/// The card of the agent's offer, by call `call`, to connect something to
+/// `home`: its `icon` and `title`, the agent's `reasons` and what
+/// connecting `does`; "Not now" and the `buttons` that open a step before
+/// the sign-in, in their place, which starts the home's flow, or that
+/// flow; then how `state` says it ended, a quiet line.
+class _OfferFrame extends StatefulWidget {
+  const _OfferFrame({
+    required this.call,
+    required this.home,
+    required this.view,
+    required this.state,
+    required this.icon,
+    required this.title,
+    required this.reasons,
+    required this.does,
+    required this.actions,
+    required this.buttons,
+  });
+
+  final String call;
+  final String home;
+
+  /// The home as the client shows it, if it knows the home.
+  final HomeView? view;
+  final rs.OfferState state;
+  final IconData icon;
+  final String title;
+  final List<String> reasons;
+  final String does;
+  final BlockActions actions;
+
+  /// The buttons that each open their step, by `open`.
+  final List<Widget> Function(ValueChanged<ConnectStep> open) buttons;
+
+  @override
+  State<_OfferFrame> createState() => _OfferFrameState();
+}
+
+class _OfferFrameState extends State<_OfferFrame> {
   /// The step before the sign-in, in the buttons' place, while it shows.
   ConnectStep? step;
+
+  /// Shows `step`, unless the card went since, as before a refusal.
+  void show(ConnectStep? step) {
+    if (this.mounted) this.setState(() => this.step = step);
+  }
 
   @override
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
-    final offer = this.widget.offer;
-    final icon = switch (offer.grant) {
-      Grant.mail => LxIcons.mail,
-      Grant.calendar => LxIcons.calendar,
-      Grant.files => LxIcons.folder,
-    };
     Widget quiet(String label) =>
-        _IconLabel(icon: icon, label: label, color: p.fgTertiary);
-    return switch (offer.state) {
-      WaitingOfferState() => this.waiting(context, icon),
+        _IconLabel(icon: this.widget.icon, label: label, color: p.fgTertiary);
+    return switch (this.widget.state) {
+      WaitingOfferState() => this.waiting(context),
       ConnectedOfferState(:final address) => quiet("Connected $address"),
       DeclinedOfferState() => quiet("Not now"),
       MovedOnOfferState() => quiet("Skipped"),
     };
   }
 
-  Widget waiting(BuildContext context, IconData icon) {
+  Widget waiting(BuildContext context) {
     final p = LxPalette.of(context);
-    final offer = this.widget.offer;
-    final dispatch = this.widget.actions.dispatch;
-    final home = offer.home;
-    final flow = this.widget.home?.connect.flow;
-    final (providers, why) = providersOf(this.widget.home);
+    final widget = this.widget;
+    final dispatch = widget.actions.dispatch;
+    final flow = widget.view?.connect.flow;
+    final (_, why) = providersOf(widget.view);
     final secondary = Fonts.fontUI.copyWith(
       color: p.fgSecondary,
       fontSize: Fonts.size200,
@@ -3403,29 +3545,15 @@ class _OfferCardState extends State<OfferCard> {
       OutlinedButton(
         onPressed: () => dispatch(
           rs.ApproveIntent(
-            chat: this.widget.actions.chat,
-            call: offer.call,
+            chat: widget.actions.chat,
+            call: widget.call,
             allow: false,
           ),
         ),
         style: smallButton,
         child: const Text("Not now"),
       ),
-      for (final ConnectableProvider(:provider, :grants)
-          in providers ?? const [])
-        if (grants.contains(offer.grant) &&
-            (offer.provider == null || offer.provider == provider))
-          FilledButton(
-            onPressed: () => this.setState(
-              () => this.step = (
-                provider: provider,
-                grants: [offer.grant],
-                again: null,
-              ),
-            ),
-            style: smallButton,
-            child: Text(continueWith(provider)),
-          ),
+      ...widget.buttons(this.show),
     ];
     final step = this.step;
 
@@ -3441,11 +3569,11 @@ class _OfferCardState extends State<OfferCard> {
         children: [
           Row(
             children: [
-              Icon(icon, size: 18, color: p.fgSecondary),
+              Icon(widget.icon, size: 18, color: p.fgSecondary),
               const SizedBox(width: Space.s200),
               Expanded(
                 child: Text(
-                  offerTitle(offer.grant),
+                  widget.title,
                   style: Fonts.fontUI.copyWith(
                     fontSize: Fonts.size250,
                     fontVariations: [Fonts.weightSemiBold],
@@ -3454,7 +3582,7 @@ class _OfferCardState extends State<OfferCard> {
               ),
             ],
           ),
-          for (final reason in [offer.why, offer.adds].nonNulls)
+          for (final reason in widget.reasons)
             Padding(
               padding: const EdgeInsets.only(top: Space.s100, left: 26),
               child: Text(reason, style: secondary),
@@ -3463,13 +3591,13 @@ class _OfferCardState extends State<OfferCard> {
           if (step == null)
             Padding(
               padding: const EdgeInsets.only(top: Space.s100, left: 26),
-              child: Text(offerLine(offer.grant), style: secondary),
+              child: Text(widget.does, style: secondary),
             ),
           if (flow != null)
             Padding(
               padding: const EdgeInsets.only(top: Space.s300, left: 26),
               child: ConnectFlowStatus(
-                home: home,
+                home: widget.home,
                 flow: flow,
                 dispatch: dispatch,
               ),
@@ -3484,10 +3612,12 @@ class _OfferCardState extends State<OfferCard> {
               Padding(
                 padding: const EdgeInsets.only(top: Space.s300, left: 26),
                 child: ConnectSteps(
-                  home: home,
+                  home: widget.home,
+                  view: widget.view,
                   step: step,
-                  show: (step) => this.setState(() => this.step = step),
+                  show: this.show,
                   dispatch: dispatch,
+                  connect: widget.actions.connect,
                   reveal: true,
                 ),
               )

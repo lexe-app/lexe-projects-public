@@ -1,12 +1,14 @@
 // The words and decisions of connections to the user's mail, calendar and
-// files: the agent's offer to connect one in a chat, and each home's
-// connections in Settings.
+// files: the agent's offer to connect one in a chat, each home's
+// connections in Settings, and the steps before connecting an account or a
+// service.
 
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
+        AgainConnectTarget,
         CompletingConnectState,
         ConnectFlowView,
-        ConnectState,
+        ConnectTarget,
         ConnectableProvider,
         ConnectedConnectState,
         ConnectionProvider,
@@ -95,32 +97,100 @@ const String privacyPolicy = "https://lexe.bot/privacy";
 /// lexe.bot's terms, which the sign-up form links to.
 const String terms = "https://lexe.bot/terms";
 
+/// The step before connecting, in the place of the list that opened it,
+/// then what every connection gives and who gets it.
+sealed class ConnectStep {
+  const ConnectStep({this.refused});
+
+  /// Why the client refused the step once sent, which it says.
+  final String? refused;
+}
+
 /// The step before a sign-in at `provider`, as Google asks before its
 /// consent screen: a row per grant in `grants`, which the user ticks where
-/// there is a choice, then what every connection gives and who gets it.
-/// `again`, the address of the connection it connects again, asks for its
-/// grants alone.
-typedef ConnectStep = ({
-  ConnectionProvider provider,
-  List<Grant> grants,
-  String? again,
+/// there is a choice. `again`, the address of the connection it connects
+/// again, asks for its grants alone.
+final class ProviderStep extends ConnectStep {
+  const ProviderStep({
+    required this.provider,
+    required this.grants,
+    this.again,
+    super.refused,
+  });
+
+  final ConnectionProvider provider;
+  final List<Grant> grants;
+  final String? again;
+}
+
+/// The step before connecting `target`, as `about` says: what the agent
+/// reaches through it, and a pasted API token where its server takes one,
+/// if it `tokens`.
+final class ServiceStep extends ConnectStep {
+  const ServiceStep({
+    required this.target,
+    required this.about,
+    required this.tokens,
+    this.typed = untyped,
+    super.refused,
+  });
+
+  final ConnectTarget target;
+  final ServiceAbout about;
+  final bool tokens;
+
+  /// What the user typed in it before, as a refused step shows it again.
+  final Typed typed;
+}
+
+/// The step before connecting a server by the address that it asks for.
+final class AddressStep extends ConnectStep {
+  const AddressStep({this.typed = untyped, super.refused});
+
+  /// What the user typed in it before, as a refused step shows it again.
+  final Typed typed;
+}
+
+/// What a service's step says of it, each of `host`, `runBy` and `what`
+/// null where its home doesn't say.
+typedef ServiceAbout = ({
+  String name,
+  String? host,
+  String? runBy,
+  String? what,
 });
 
+/// What the user typed in a service's step: a server's address and name,
+/// and a pasted token, if they chose to paste one.
+typedef Typed = ({String url, String name, String? token});
+
+/// A step's fields before the user types in them.
+const Typed untyped = (url: "", name: "", token: null);
+
 /// Whether `step` lets the user choose among its grants.
-bool chooses(ConnectStep step) => step.again == null && step.grants.length > 1;
+bool chooses(ProviderStep step) => step.again == null && step.grants.length > 1;
 
 /// The heading of the choices that connect a new account.
 const String newAccount = "Connect a new account";
 
 /// A step's heading, in the new account's heading's place.
-String stepTitle(ConnectStep step) => switch (step.again) {
-  final again? => "Connect $again again",
-  null => "Connect a ${providerName(step.provider)} account",
+String stepTitle(ConnectStep step) => switch (step) {
+  ProviderStep(:final again?) => "Connect $again again",
+  ProviderStep(:final provider) =>
+    "Connect a ${providerName(provider)} account",
+  ServiceStep(:final about, :final target) => connectTitle(about.name, target),
+  AddressStep() => "Add a service by its address",
+};
+
+/// What connects `name` as `target`: "Connect HEY", "Sign in to HEY again".
+String connectTitle(String name, ConnectTarget target) => switch (target) {
+  AgainConnectTarget() => "Sign in to $name again",
+  _ => "Connect $name",
 };
 
 /// What a step's box says above its grants: nothing above a lone grant
 /// that the user can't untick, whose row says it all.
-String? grantsPrompt(ConnectStep step) {
+String? grantsPrompt(ProviderStep step) {
   if (chooses(step)) return "What can your agent use?";
   return step.grants.length > 1 ? "What your agent can use" : null;
 }
@@ -168,10 +238,12 @@ const List<Disclosed> disclosed = [
       null => (null, null),
     };
 
-/// Whether Settings has anything to say of `home`'s connections: not of one
-/// without any that never said what it can connect, as before it is paired.
+/// Whether Settings has anything to say of `home`'s connections and
+/// connectors: not of one without any that never said what it can connect,
+/// as before it is paired.
 bool showsConnections(HomeView home) =>
     home.connections.isNotEmpty ||
+    home.connectors.isNotEmpty ||
     home.connect.flow != null ||
     home.connect.can != null;
 
@@ -189,22 +261,23 @@ bool startsAgain(ConnectFlowView? flow) => switch (flow?.state) {
   OpenConnectState() => false,
 };
 
-/// The line for a flow `state` at `provider`, or none for a flow that
-/// connected. A failure's line is its error's.
-String? flowLine(ConnectionProvider provider, ConnectState state) =>
-    switch (state) {
-      StartingConnectState() ||
-      CompletingConnectState() => "Opening the sign-in…",
-      OpenConnectState() => "Finish signing in at ${providerName(provider)}.",
-      ExpiredConnectState() =>
-        "The sign-in at ${providerName(provider)} took too long. Choose "
-            "${providerName(provider)} again to start over.",
-      FailedConnectState(:final error) => sentence(error.message),
-      RejectedConnectState(:final why) => sentence(
-        why ?? "${providerName(provider)} refused the sign-in",
-      ),
-      ConnectedConnectState() => null,
-    };
+/// The line for `flow`, at its provider or service, or none for a flow
+/// that connected. A failure's line is its error's.
+String? flowLine(ConnectFlowView flow) {
+  final at = flow.connector ?? providerName(flow.provider);
+  return switch (flow.state) {
+    StartingConnectState() || CompletingConnectState() =>
+      flow.pasted ? "Connecting…" : "Opening the sign-in…",
+    OpenConnectState() => "Finish signing in at $at.",
+    ExpiredConnectState() =>
+      "The sign-in at $at took too long. Choose $at again to start over.",
+    FailedConnectState(:final error) => sentence(error.message),
+    RejectedConnectState(:final why) => sentence(
+      why ?? "$at refused the sign-in",
+    ),
+    ConnectedConnectState() => null,
+  };
+}
 
 /// The line of the home named `home` when it has nothing connected, and is
 /// known to connect nothing.
