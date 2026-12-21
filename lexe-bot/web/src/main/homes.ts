@@ -326,12 +326,17 @@ export function wakeNote(home: HomeView): string | null {
 }
 
 /**
- * A new chat's lead: that what is said and kept is private, or on a home
- * that is the user's own machine, where lexe.bot works.
+ * A new chat's lead: that what is said and kept is private, unless the
+ * home's level says otherwise, or on a home that is the user's own machine,
+ * where lexe.bot works.
  */
 export function newChatLead(home: HomeView | undefined): string {
-  return home?.kind === "machine"
-    ? `lexe.bot works here in the folders that ${home.name} shares with it.`
+  if (home?.kind === "machine") {
+    return `lexe.bot works here in the folders that ${home.name} shares with it.`;
+  }
+  const level = home?.level;
+  return level && level !== "tee"
+    ? "Ask about anything."
     : "Ask about anything. Only you can read your chats and files.";
 }
 

@@ -10,6 +10,7 @@ import { makeBot } from "../bots/makeBot";
 import { newBot, startBot } from "../bots/newBot.svelte";
 import { exportChat } from "../chat/export";
 import { FEEDBACK, shareFeedback } from "../chat/feedback";
+import LevelLock from "../chat/LevelLock.svelte";
 import RenameField from "../chat/RenameField.svelte";
 import { chatMarker } from "../chat/run";
 import { creditLine } from "../credits/out";
@@ -233,6 +234,9 @@ function wake(home: HomeView, button: HTMLElement) {
       <Spinner size={12} />
       <span class="sr-only">(working)</span>
     </span>
+  {/if}
+  {#if chat.level && chat.level !== "tee"}
+    <LevelLock level={chat.level} />
   {/if}
 {/snippet}
 

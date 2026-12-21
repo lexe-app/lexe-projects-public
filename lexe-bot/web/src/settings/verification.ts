@@ -5,6 +5,7 @@
  * check passed, the release log this build pins, or the cloud home's report.
  */
 
+import { tick } from "svelte";
 import type {
   EnclaveCheckView,
   EnclaveReportView,
@@ -18,6 +19,7 @@ import type {
 } from "../../wasm/lexe_bot_wasm.js";
 import { pageUrl } from "../chat/markdown";
 import { dayAndTime, listed, sentence } from "../lib/format";
+import { followLink } from "../lib/router.svelte";
 
 export const INTRO =
   "Cloud runs on lexe.cloud inside a confidential VM, whose hardware keeps " +
@@ -126,6 +128,9 @@ export interface ServiceLines {
   facts: Fact[];
 }
 
+/** A checker's report of a service, unless the checker verified it. */
+type Unverified = Exclude<EnclaveCheckView, { state: "verified" }>;
+
 /**
  * The lines of `check`; `unchecked` is what they say before any check.
  */
@@ -166,7 +171,7 @@ export function modelsLines(
   return {
     reported: `Reported by Cloud on ${at(enclaves.at)}.`,
     services: [
-      serviceLines("Models", models, MODELS_FAILED, at),
+      serviceLines("Models", models, modelsFailed("Cloud"), at),
       ...(search
         ? [serviceLines("Web search", search, SEARCH_FAILED, at)]
         : []),
@@ -181,6 +186,28 @@ export function unreported(since: string): string {
     `release ${since} on, Cloud reports its checker when this device ` +
     "connects to Cloud."
   );
+}
+
+/** What `name`'s checker of the models reports, in this page's words. */
+export function modelsState(check: Unverified, name: string): string {
+  return checkState(check, modelsFailed(name), name);
+}
+
+/**
+ * Follows a link to Settings, calling `onfollow`, and brings Settings'
+ * Verification to the top of the page, as its nav does. A focus alone would
+ * scroll only its heading into view.
+ */
+export async function openVerification(
+  e: MouseEvent,
+  onfollow?: () => void,
+): Promise<void> {
+  if (!followLink(e, "/settings")) return;
+  onfollow?.();
+  await tick();
+  const heading = document.getElementById("verification-title");
+  heading?.closest("section")?.scrollIntoView();
+  heading?.focus({ preventScroll: true });
 }
 
 /**
@@ -211,11 +238,14 @@ const DEV_HOST = fact(
     "trusts any host.",
 );
 
-/** That a cloud home's checker of the models failed, or may have. */
-const MODELS_FAILED =
-  "Cloud has no report from its checker. Nothing goes to a model " +
-  "unchecked, so if the checker has failed, the agent can't answer until " +
-  "the checker recovers.";
+/** That `name`'s checker of the models failed, or may have. */
+function modelsFailed(name: string): string {
+  return (
+    `${name} has no report from its checker. Nothing goes to a model ` +
+    "unchecked, so if the checker has failed, the agent can't answer until " +
+    "the checker recovers."
+  );
+}
 
 /** That a cloud home's checker of web search failed, or may have. */
 const SEARCH_FAILED =
@@ -230,24 +260,27 @@ function serviceLines(
   failed: string,
   at: (ms: number) => string,
 ): ServiceLines {
-  const state = (text: string, warning = false) => ({
-    heading,
-    state: { text, warning },
-    facts: [],
-  });
+  if (check.state === "verified") {
+    return { heading, state: null, facts: reportFacts(check.report, at) };
+  }
+  const warning = check.state === "failed";
+  const state = { text: checkState(check, failed), warning };
+  return { heading, state, facts: [] };
+}
+
+/** What `name`'s checker reports of a service; `failed` says it failed. */
+function checkState(check: Unverified, failed: string, name = "Cloud"): string {
   switch (check.state) {
-    case "verified":
-      return { heading, state: null, facts: reportFacts(check.report, at) };
     case "checking":
-      return state("Cloud's checker is verifying Tinfoil's enclave.");
+      return `${name}'s checker is verifying Tinfoil's enclave.`;
     case "failed":
-      return state(failed, true);
+      return failed;
     case "direct":
-      return state("Cloud sends to the provider directly, with no checker.");
+      return `${name} sends to the provider directly, with no checker.`;
     case "unknown":
-      return state(
-        "Cloud reported a state that this version of the app can't show. " +
-          "Update the app.",
+      return (
+        `${name} reported a state that this version of the app can't show. ` +
+        "Update the app."
       );
   }
 }

@@ -259,6 +259,7 @@ const PAGES = {
     path: "/settings",
     show: waits,
   },
+  levels: { scenario: "signed_in", path: "/", show: levels },
   verification: {
     scenario: "signed_in",
     path: "/settings",
@@ -1534,6 +1535,64 @@ async function liveView({ page, size, shot }) {
   await page.clock.fastForward("03:10");
   await view.getByRole("button", { name: "Resume" }).waitFor();
   await shot("paused");
+}
+
+/**
+ * A chat on Cloud with its closed lock, its sheet and its picker; then the
+ * chat on the laptop, whose row in the list has the open lock, and its sheet.
+ */
+async function levels({ page, size, shot }) {
+  const list = async () => {
+    if (size !== "phone") return;
+    await page.getByRole("button", { name: "Chats and homes" }).click();
+    await page.waitForTimeout(400);
+  };
+  const lock = page.getByRole("button", { name: /^Who can read this chat/ });
+  const dialog = page.getByRole("dialog");
+  const close = dialog.getByRole("button", { name: "Close" });
+  await list();
+  await page.getByRole("link", { name: "Three days in Lisbon" }).click();
+  await lock.waitFor();
+  if (size === "phone") await tapsAt44(lock);
+  await shot("tee");
+  await lock.click();
+  await dialog.getByText("Only you.").waitFor();
+  if (size === "phone") await tapsAt44(close);
+  await shot("tee-sheet");
+  await close.click();
+  await page.getByRole("button", { name: /^Model:/ }).click();
+  await page.getByRole("menu").waitFor();
+  await shot("picker");
+  await page.keyboard.press("Escape");
+  await list();
+  if (size === "phone") await shot("list");
+  await page.getByRole("link", { name: /^Weekly report/ }).click();
+  await lock.waitFor();
+  await shot("unchecked");
+  await lock.click();
+  await dialog.getByText("You, and whoever runs the model.").waitFor();
+  await shot("unchecked-sheet");
+}
+
+/**
+ * Throws unless a tap 21 px from `target`'s centre, each way, lands on it,
+ * as it does on a tap target 44 px across.
+ */
+async function tapsAt44(target) {
+  const box = await target.boundingBox();
+  const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
+  for (const [dx, dy] of [
+    [-21, 0],
+    [21, 0],
+    [0, -21],
+    [0, 21],
+  ]) {
+    const hit = await target.evaluate(
+      (e, [px, py]) => e.contains(document.elementFromPoint(px, py)),
+      [x + dx, y + dy],
+    );
+    if (!hit) throw new Error(`A tap ${dx}, ${dy} from its centre missed`);
+  }
 }
 
 async function send(page, text) {

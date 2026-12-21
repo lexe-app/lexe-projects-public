@@ -13,6 +13,7 @@ import {
   headLine,
   homeAsks,
   homeStatus,
+  newChatLead,
   newComputer,
   noWake,
   removing,
@@ -62,6 +63,21 @@ describe("wakeNote", () => {
     // A new host's step says how long it takes.
     expect(at("booting")).toBe("Keep lexe.bot open until Home starts.");
     expect(wakeNote(home("cloud", { kind: "asleep" }))).toBeNull();
+  });
+});
+
+describe("newChatLead", () => {
+  it("says only the person reads a new chat unless its home's way is open", () => {
+    const cloud = (level: HomeView["level"]) => ({
+      ...home("cloud", { kind: "asleep" }),
+      level,
+    });
+    const own = "Ask about anything. Only you can read your chats and files.";
+    expect(newChatLead(cloud("tee"))).toBe(own);
+    expect(newChatLead(cloud(null))).toBe(own);
+    expect(newChatLead(undefined)).toBe(own);
+    expect(newChatLead(cloud("unchecked"))).toBe("Ask about anything.");
+    expect(newChatLead(cloud("zdr"))).toBe("Ask about anything.");
   });
 });
 

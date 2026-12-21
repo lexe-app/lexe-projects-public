@@ -1,7 +1,5 @@
 <script lang="ts">
-import { tick } from "svelte";
-import { followLink } from "../lib/router.svelte";
-import { HOST_FAILED } from "./verification";
+import { HOST_FAILED, openVerification } from "./verification";
 
 /**
  * The line that says Cloud's server failed this device's last check: a link
@@ -13,22 +11,13 @@ let {
   /** Called once the link is followed, to close the drawer. */
   onnavigate?: () => void;
 } = $props();
-
-/**
- * Follows the link, and brings Settings' Verification to the top of the page,
- * as its nav does. A focus alone would scroll only its heading into view.
- */
-async function open(e: MouseEvent) {
-  if (!followLink(e, "/settings")) return;
-  onnavigate?.();
-  await tick();
-  const heading = document.getElementById("verification-title");
-  heading?.closest("section")?.scrollIntoView();
-  heading?.focus({ preventScroll: true });
-}
 </script>
 
-<a class="host-failed" href="/settings" onclick={open}>
+<a
+  class="host-failed"
+  href="/settings"
+  onclick={(e) => openVerification(e, onnavigate)}
+>
   <span class="mark" aria-hidden="true">✗</span>
   <span>{HOST_FAILED}. <span class="why">See why</span></span>
 </a>

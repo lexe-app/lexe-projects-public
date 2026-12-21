@@ -43,10 +43,12 @@ let refused = $state<string[]>([]);
 
 const id = $derived(chat?.id ?? null);
 const draft = $derived(draftOf(id));
-/** A turn runs that Stop can stop. */
-const stoppable = $derived(
-  !!chat && canStop(chat, views.homes.find((h) => h.id === chat.home)),
+/** The chat's home, or where a new chat goes. */
+const home = $derived(
+  views.homes.find((h) => (chat ? h.id === chat.home : h.selected)),
 );
+/** A turn runs that Stop can stop. */
+const stoppable = $derived(!!chat && canStop(chat, home));
 const touch = window.matchMedia("(pointer: coarse)");
 
 /**
@@ -243,6 +245,8 @@ $effect(() => {
         models={views.models}
         value={model}
         label="Model"
+        home={home ?? null}
+        chatLevel={chat?.level ?? null}
         onpick={pick}
       />
     </div>

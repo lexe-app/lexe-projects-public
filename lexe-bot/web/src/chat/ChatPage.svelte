@@ -61,6 +61,7 @@ import { finePrint } from "./composer";
 import { expanded } from "./expanded.svelte";
 import { exportChat } from "./export";
 import { FEEDBACK, shareFeedback } from "./feedback";
+import { levelIcon, readers } from "./level";
 import RenameField from "./RenameField.svelte";
 import { canStop, routineRunWait, SENDING, sendWait } from "./run";
 import StackView from "./StackView.svelte";
@@ -68,6 +69,7 @@ import StepsView from "./StepsView.svelte";
 import StopButton from "./StopButton.svelte";
 import { switched } from "./switched";
 import VirtualList from "./VirtualList.svelte";
+import WhoCanRead from "./WhoCanRead.svelte";
 import { openLiveView } from "./watch";
 
 /**
@@ -381,6 +383,10 @@ let list = $state<VirtualList<Row>>();
 let jump = $state<{ chat: string; key: string; mark: boolean } | null>(null);
 /** The title's field shows, to rename the chat. */
 let renaming = $state(false);
+/** "Who can read this chat" shows. */
+let reading = $state(false);
+/** The header's lock, which opens it and takes focus back. */
+let lock = $state<HTMLButtonElement>();
 let welcomeTitle = $state<HTMLElement>();
 /** Whether the plan showed, as of the last change. */
 let planShown = false;
@@ -571,6 +577,18 @@ $effect.pre(() => {
           {chat ? chat.title : awaited ? "Chat" : "New chat"}
         {/if}
       </h1>
+      {#if chat?.level}
+        <button
+          bind:this={lock}
+          type="button"
+          class="ghost icon sm level"
+          aria-label="Who can read this chat: {readers(chat.level)}"
+          title="Who can read this chat"
+          onclick={() => (reading = true)}
+        >
+          <Icon name={levelIcon(chat.level)} size={16} />
+        </button>
+      {/if}
       {#if bot && !bot.page}
         <button
           type="button"
@@ -898,6 +916,15 @@ $effect.pre(() => {
       <p class="fine">{finePrint(views.settings)}</p>
     </div>
   {/if}
+
+  {#if reading && chat?.level}
+    <WhoCanRead
+      level={chat.level}
+      {home}
+      opener={lock}
+      onclose={() => (reading = false)}
+    />
+  {/if}
 </div>
 
 <style>
@@ -959,6 +986,12 @@ $effect.pre(() => {
 
   a.bot:hover {
     text-decoration: underline;
+  }
+
+  /* The title's colour, at the title's size. */
+  .level {
+    position: relative;
+    color: inherit;
   }
 
   /* Quieter than the title it follows, until hovered. */
@@ -1184,6 +1217,14 @@ $effect.pre(() => {
     .free-out :global(.stop) {
       width: 2.75rem;
       height: 2.75rem;
+    }
+
+    /* A 44 px tap, into the gap beside it, at the same drawn size: 7 px
+       past each side of the 30 px inside the button's border. */
+    .level::after {
+      content: "";
+      position: absolute;
+      inset: -7px;
     }
 
     .foot {

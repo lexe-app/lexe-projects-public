@@ -250,10 +250,11 @@ describe("the free tier on the fake", () => {
       row.textContent?.replace(/\s+/g, " ").trim(),
       row.disabled,
     ]);
+    const tee = "(who can read it: only you)";
     expect(shown).toEqual([
-      ["DeepSeek V4.1 Flash 1214 Cheapest", false],
-      ["GLM 5.3 With a plan", true],
-      ["Kimi K3.1 Pro With a plan", true],
+      [`DeepSeek V4.1 Flash 1214 ${tee} Cheapest`, false],
+      [`GLM 5.3 ${tee} With a plan`, true],
+      [`Kimi K3.1 Pro ${tee} With a plan`, true],
     ]);
 
     // A pick of it changes nothing, so the settings keep none for a plan.

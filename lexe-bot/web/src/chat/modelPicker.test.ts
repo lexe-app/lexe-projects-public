@@ -1,7 +1,12 @@
 // @vitest-environment happy-dom
 import { flushSync } from "svelte";
 import { describe, expect, it, vi } from "vitest";
-import type { ModelPriceView, ModelView } from "../../wasm/lexe_bot_wasm.js";
+import type {
+  HomeView,
+  ModelPriceView,
+  ModelView,
+  PrivacyLevelView,
+} from "../../wasm/lexe_bot_wasm.js";
 import { render } from "../test/mount.svelte";
 import ModelPicker from "./ModelPicker.svelte";
 
@@ -32,14 +37,28 @@ const CAPTION =
   "Where are Claude and GPT? We offer only models that run in secure " +
   "hardware, where nobody else can read your chats.";
 const PRICES = "How model prices work";
+/** A closed lock's words, and an open one's, to a screen reader. */
+const TEE = "(who can read it: only you)";
+const OPEN = "(who can read it: you, and whoever runs the model)";
+/** A home that checks its way to the models; the fields the lock reads. */
+const CHECKED = { level: "tee" } as HomeView;
 
-/** The picker of `models` with GLM picked, opened. */
-async function opened(models: ModelView[]) {
+/**
+ * The picker of `models` with GLM picked, opened, on `home`, for a chat at
+ * `chatLevel` if given.
+ */
+async function opened(
+  models: ModelView[],
+  home: HomeView | null = CHECKED,
+  chatLevel: PrivacyLevelView | null = null,
+) {
   const onpick = vi.fn();
   const page = render(ModelPicker, {
     models,
     value: GLM.id,
     label: "Model",
+    home,
+    chatLevel,
     onpick,
   });
   page.click("GLM 5.3");
@@ -93,11 +112,11 @@ describe("ModelPicker", () => {
     const { rows } = await opened([FLASH, GLM]);
     expect(rows).toEqual([
       {
-        shown: "DeepSeek V4.1 Flash 1214 Cheapest",
+        shown: `DeepSeek V4.1 Flash 1214 ${TEE} Cheapest`,
         checked: false,
         focused: false,
       },
-      { shown: "GLM 5.3 3.4x the price", checked: true, focused: true },
+      { shown: `GLM 5.3 ${TEE} 3.4x the price`, checked: true, focused: true },
     ]);
     // A screen reader hears each row's words as they show.
     const labelled = document.querySelectorAll("[role^=menuitem][aria-label]");
@@ -108,22 +127,25 @@ describe("ModelPicker", () => {
     const alone = { ...GLM, relative_cost: null };
     const { rows } = await opened([alone, QWEN]);
     // A price that no other compares with ends its row with nothing.
-    expect(rows.map((row) => row.shown)).toEqual(["GLM 5.3"]);
+    expect(rows.map((row) => row.shown)).toEqual([`GLM 5.3 ${TEE}`]);
   });
 
   it("keeps the picked model, without a price too", async () => {
     const unpriced = { ...GLM, relative_cost: null, price: null };
     const { rows } = await opened([FLASH, unpriced, QWEN]);
     expect(rows.map((row) => row.shown)).toEqual([
-      "DeepSeek V4.1 Flash 1214 Cheapest",
-      "GLM 5.3",
+      `DeepSeek V4.1 Flash 1214 ${TEE} Cheapest`,
+      `GLM 5.3 ${TEE}`,
     ]);
   });
 
   it("lists every model while none has a price, and no prices", async () => {
     const unpriced = { ...GLM, relative_cost: null, price: null };
     const { rows } = await opened([unpriced, QWEN]);
-    expect(rows.map((row) => row.shown)).toEqual(["GLM 5.3", "Qwen 3.5 Coder"]);
+    expect(rows.map((row) => row.shown)).toEqual([
+      `GLM 5.3 ${TEE}`,
+      `Qwen 3.5 Coder ${TEE}`,
+    ]);
     expect(parts()).toEqual(["p", "hr", "menuitemradio", "menuitemradio"]);
   });
 
@@ -139,7 +161,7 @@ describe("ModelPicker", () => {
     expect(document.activeElement?.textContent).toContain("DeepSeek");
   });
 
-  it("offers Last used first, after the caption, checked while chosen", async () => {
+  it("offers Last used first, after the caption, checked while chosen, with no locks without a home", async () => {
     const lastUsed = { chosen: true, onpick: vi.fn() };
     const page = render(ModelPicker, {
       models: [FLASH, GLM],
@@ -170,6 +192,7 @@ describe("ModelPicker", () => {
       shown: row.textContent?.replace(/\s+/g, " ").trim(),
       checked: row.getAttribute("aria-checked") === "true",
     }));
+    // Settings' picker, with no home: a new chat's home isn't known there.
     expect(rows).toEqual([
       { shown: "Last used", checked: true },
       { shown: "DeepSeek V4.1 Flash 1214 Cheapest", checked: false },
@@ -231,6 +254,60 @@ describe("ModelPicker", () => {
     }
     expect(lastUsed.onpick).not.toHaveBeenCalled();
     expect(onpick).not.toHaveBeenCalled();
+  });
+
+  it("locks each model as the home a pick runs on sends it", async () => {
+    const direct = { level: "unchecked" } as HomeView;
+    const { page, rows } = await opened([FLASH, GLM], direct);
+    expect(rows.map((row) => row.shown)).toEqual([
+      `DeepSeek V4.1 Flash 1214 ${OPEN} Cheapest`,
+      `GLM 5.3 ${OPEN} 3.4x the price`,
+    ]);
+    // An open lock leaves out the caption that no one else reads the chats.
+    expect(page.lines()).toEqual([]);
+    expect(parts()).toEqual([
+      "menuitemradio",
+      "menuitemradio",
+      "hr",
+      "menuitem",
+    ]);
+  });
+
+  it("locks no model more privately than the chat's level", async () => {
+    const zdr = { ...GLM, level: "zdr" } as const;
+    const { page, rows } = await opened([FLASH, zdr], CHECKED, "unchecked");
+    expect(rows.map((row) => row.shown)).toEqual([
+      `DeepSeek V4.1 Flash 1214 ${OPEN} Cheapest`,
+      `GLM 5.3 ${OPEN} 3.4x the price`,
+    ]);
+    expect(page.lines()).toEqual([]);
+  });
+
+  it("locks each model at its own level in a TEE chat", async () => {
+    const zdr = { ...GLM, level: "zdr" } as const;
+    const { rows } = await opened([FLASH, zdr], CHECKED, "tee");
+    expect(rows.map((row) => row.shown)).toEqual([
+      `DeepSeek V4.1 Flash 1214 ${TEE} Cheapest`,
+      `GLM 5.3 ${OPEN} 3.4x the price`,
+    ]);
+  });
+
+  it("shows no lock while the home's way to the models is unknown", async () => {
+    const { page, rows } = await opened([FLASH, GLM], null);
+    expect(rows.map((row) => row.shown)).toEqual([
+      "DeepSeek V4.1 Flash 1214 Cheapest",
+      "GLM 5.3 3.4x the price",
+    ]);
+    expect(page.lines()).toEqual([CAPTION]);
+  });
+
+  it("leaves out the caption in a chat whose own lock is open", async () => {
+    const { page, rows } = await opened([FLASH, GLM], null, "unchecked");
+    expect(rows.map((row) => row.shown)).toEqual([
+      "DeepSeek V4.1 Flash 1214 Cheapest",
+      "GLM 5.3 3.4x the price",
+    ]);
+    expect(page.lines()).toEqual([]);
   });
 
   it("picks a model and closes", async () => {
