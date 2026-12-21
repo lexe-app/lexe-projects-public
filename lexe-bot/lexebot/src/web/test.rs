@@ -224,6 +224,32 @@ async fn a_search_reads_as_framed_results() {
     assert_eq!(fake.searches(), [asked(KEY), asked("new-key")]);
 }
 
+/// From a request's second search on, a search's results say which of the
+/// request's searches it is, at what each costs, as its description does.
+#[tokio::test]
+async fn a_search_says_which_of_the_requests_it_is() {
+    let (tool, _fake) = web_search().await;
+    let computer = MemoryComputer::new(ComputerState::Ready);
+    let each = "at about 75 credits each.";
+    let said = [
+        None,
+        Some(format!("Search 2 of this request, {each}")),
+        Some(format!("Search 3 of this request, {each}")),
+    ];
+    for (before, said) in said.into_iter().enumerate() {
+        let mut sink = RecordingSink::default();
+        let item = NodeId::from_array([1; 16]);
+        let mut cx = ToolContext::new(&computer, &mut sink, item)
+            .with_ran_before(before);
+        let input = json!({ "query": "quokka diet", "count": 2 });
+        let output = tool.run(input, &mut cx).await.unwrap();
+        let found = serde_json::from_str::<Value>(&output).unwrap();
+        assert_eq!(found["searches"].as_str(), said.as_deref(), "{before}");
+        assert_eq!(found["results"].as_array().unwrap().len(), 2);
+    }
+    assert!(tool.description().contains(" about 75 credits, "));
+}
+
 /// A search that fails, is refused, or is answered too slowly or with
 /// something else says why in words to pass on, which quote neither the
 /// query nor the key. A query or a count out of bounds isn't asked for, as

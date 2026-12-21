@@ -13,7 +13,10 @@
 //! (<https://docs.tinfoil.sh/guides/mcp-websearch>). Nothing here logs a
 //! query, a result or the key.
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{Arc, LazyLock},
+    time::Duration,
+};
 
 use async_trait::async_trait;
 use lexe_bot_agent::tools::{Tool, ToolContext, ToolError, truncate};
@@ -66,6 +69,8 @@ struct Found {
 }
 
 impl WebSearch {
+    /// About what a search costs the user, in credits.
+    const CREDITS: u32 = 75;
     const DEFAULT_COUNT: u8 = 8;
     /// Within the server's 30.
     const MAX_COUNT: u8 = 20;
@@ -100,7 +105,12 @@ impl WebSearch {
         }
     }
 
-    async fn search(&self, input: Value) -> Result<String, String> {
+    /// Searches for `input`, as the request's search `number`.
+    async fn search(
+        &self,
+        input: Value,
+        number: usize,
+    ) -> Result<String, String> {
         let input = super::helpers::input::<Input>(input)?;
         let query = input.query.trim();
         let max_chars = Self::MAX_QUERY_CHARS;
@@ -133,7 +143,17 @@ impl WebSearch {
             ));
         };
         let results = found?.iter().map(helpers::framed).collect::<Vec<_>>();
-        Ok(json!({ "results": results }).to_string())
+        let mut answer = json!({ "results": results });
+        // From a request's second search on, the model is told what its
+        // searches have cost so far.
+        if number > 1 {
+            let credits = Self::CREDITS;
+            answer["searches"] = json!(format!(
+                "Search {number} of this request, at about {credits} credits \
+                 each."
+            ));
+        }
+        Ok(answer.to_string())
     }
 
     /// The search server's URL, once its proxy is ready, or why it isn't.
@@ -219,14 +239,21 @@ impl Tool for WebSearch {
     }
 
     fn description(&self) -> &str {
-        "Search the web. Each result has a page's title, address and \
-         description, and may have its date. Each search costs the user \
-         about 75 credits, often more than the rest of a request. So search \
-         only for what you need, and read a search's results before you \
-         search for the same thing again. Read a page whose address you \
-         know with read_page instead. For a site you know, such as a shop, \
-         an airline, a booking site or a map, go to its own address or its \
-         own search page instead of searching the web for it."
+        static DESCRIPTION: LazyLock<String> = LazyLock::new(|| {
+            let credits = WebSearch::CREDITS;
+            format!(
+                "Search the web. Each result has a page's title, address and \
+                 description, and may have its date. Each search costs the \
+                 user about {credits} credits, often more than the rest of a \
+                 request. So search only for what you need, and read a \
+                 search's results before you search for the same thing \
+                 again. Read a page whose address you know with read_page \
+                 instead. For a site you know, such as a shop, an airline, a \
+                 booking site or a map, go to its own address or its own \
+                 search page instead of searching the web for it."
+            )
+        });
+        &DESCRIPTION
     }
 
     fn schema(&self) -> Value {
@@ -263,9 +290,10 @@ impl Tool for WebSearch {
     async fn run(
         &self,
         input: Value,
-        _: &mut ToolContext<'_>,
+        cx: &mut ToolContext<'_>,
     ) -> Result<String, ToolError> {
-        self.search(input).await.map_err(ToolError::Failed)
+        let number = cx.ran_before() + 1;
+        self.search(input, number).await.map_err(ToolError::Failed)
     }
 }
 

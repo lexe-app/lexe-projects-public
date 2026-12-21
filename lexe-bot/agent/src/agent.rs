@@ -888,7 +888,8 @@ impl Run<'_> {
                 .with_unattended(self.unattended)
                 .with_mode(self.mode)
                 .with_time_zone(time_zone)
-                .with_message(history::message(&self.items));
+                .with_message(history::message(&self.items))
+                .with_ran_before(history::succeeded(&self.items, tool.name()));
             if let Some(bound) = bound {
                 cx = cx.with_bound(bound);
             }

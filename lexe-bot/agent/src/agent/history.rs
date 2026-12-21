@@ -447,6 +447,23 @@ pub(super) fn responses(items: &[Item]) -> usize {
         .count()
 }
 
+/// The calls of tool `name` that succeeded since the user's last message.
+pub(super) fn succeeded(items: &[Item], name: &str) -> usize {
+    // In reverse, each call's result comes just before the call.
+    let mut ok = false;
+    helpers::since_message(items)
+        .filter(|item| match &item.payload {
+            Payload::ToolResult { is_error, .. } => {
+                ok = !is_error;
+                false
+            }
+            Payload::ToolCall { name: called, .. } =>
+                std::mem::take(&mut ok) && called == name,
+            _ => false,
+        })
+        .count()
+}
+
 /// The calls interrupted since the user's last message.
 pub(super) fn interrupted(items: &[Item]) -> usize {
     helpers::since_message(items)

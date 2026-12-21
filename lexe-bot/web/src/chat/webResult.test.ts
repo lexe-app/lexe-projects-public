@@ -18,7 +18,10 @@ const fs = "node:fs";
 const { readFileSync } = await import(/* @vite-ignore */ fs);
 const fixture = JSON.parse(
   readFileSync("../fixtures/web-results.json", "utf8"),
-) as Record<"search" | "page" | "failure" | "unexpected", Fixture> & {
+) as Record<
+  "search" | "counted" | "page" | "failure" | "unexpected",
+  Fixture
+> & {
   addresses: { link: string[]; plain: string[] };
   unmarked: [text: string, shown: string][];
 };
@@ -120,6 +123,15 @@ describe("what a web call found", () => {
     expect(results).toHaveLength(4);
     click("Show all 8 results");
     expect(document.querySelectorAll(".found li")).toHaveLength(8);
+  });
+
+  it("shows the pages of a search that says which of its request's it is", () => {
+    const { results, output } = show("web_search", fixture.counted);
+    expect(results.map(({ title }) => title)).toEqual([
+      "Result 1 for quokka diet",
+      "Result 2 for quokka diet",
+    ]);
+    expect(output).toBeUndefined();
   });
 
   it("shows a read page's title, address and text", () => {

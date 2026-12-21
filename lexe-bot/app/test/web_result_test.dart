@@ -111,6 +111,17 @@ void main() {
     expect(find.textContaining("untrusted"), findsNothing);
   });
 
+  testWidgets(
+    "a search that says which of its request's it is shows its pages",
+    (tester) async {
+      await show(tester, "web_search", "counted");
+      expect(find.text("Result 1 for quokka diet"), findsOne);
+      expect(find.text("Result 2 for quokka diet"), findsOne);
+      final counted = jsonEncode((calls["counted"] as Map)["output"]);
+      expect(find.text(counted), findsNothing);
+    },
+  );
+
   testWidgets("outside markdown's marks drop, HTML is text, only pages link", (
     tester,
   ) async {

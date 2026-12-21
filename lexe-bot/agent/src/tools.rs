@@ -155,6 +155,9 @@ pub struct ToolContext<'a> {
     /// The time zone the call set, for the turn's later calls.
     set_time_zone: Option<Option<String>>,
     message: Option<RecordRef>,
+    /// The calls of the same tool that succeeded since the user's last
+    /// message.
+    ran_before: usize,
     bound: Option<Value>,
     /// Set in the environment of the programs the call runs.
     env: Vec<(String, String)>,
@@ -213,6 +216,7 @@ impl<'a> ToolContext<'a> {
             time_zone: None,
             set_time_zone: None,
             message: None,
+            ran_before: 0,
             bound: None,
             env: Vec::new(),
             effects: Vec::new(),
@@ -301,6 +305,18 @@ impl<'a> ToolContext<'a> {
     /// if one did.
     pub fn message(&self) -> Option<RecordRef> {
         self.message
+    }
+
+    /// The context of a call after `ran_before` calls of its tool succeeded
+    /// since the user's last message.
+    pub fn with_ran_before(self, ran_before: usize) -> Self {
+        Self { ran_before, ..self }
+    }
+
+    /// How many calls of the call's tool succeeded since the user's last
+    /// message: 0 for the turn's first.
+    pub fn ran_before(&self) -> usize {
+        self.ran_before
     }
 
     /// What the call's approval bound, as [`Tool::bind`] read it: `None` for

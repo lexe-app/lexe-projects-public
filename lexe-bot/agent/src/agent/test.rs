@@ -1525,6 +1525,102 @@ async fn the_model_is_asked_to_tell_what_it_found_every_few_steps() {
     }
 }
 
+/// A tool that says how many of its calls succeeded before it, and fails
+/// when asked to.
+struct Counted;
+
+#[async_trait]
+impl Tool for Counted {
+    fn name(&self) -> &str {
+        "counted"
+    }
+
+    fn description(&self) -> &str {
+        "Counts its calls"
+    }
+
+    fn schema(&self) -> Value {
+        json!({ "type": "object" })
+    }
+
+    fn gate(&self, _: Mode, _: &Value) -> Option<Gate> {
+        None
+    }
+
+    async fn run(
+        &self,
+        input: Value,
+        cx: &mut ToolContext<'_>,
+    ) -> Result<String, ToolError> {
+        match input["fail"] == true {
+            true => Err(ToolError::Failed("Failed".to_owned())),
+            false => Ok(cx.ran_before().to_string()),
+        }
+    }
+}
+
+/// A call is told how many calls of its tool succeeded since the user's
+/// last message: neither a failed call nor another tool's counts, and the
+/// user's next message starts the count again.
+#[tokio::test]
+async fn a_call_is_told_how_many_of_its_tool_ran_before_it() {
+    let fail = json!({ "fail": true }).to_string();
+    let echo = shell("echo hi");
+    let replies = [
+        Reply::calls(
+            "",
+            &[
+                ("a", "counted", "{}"),
+                ("b", "counted", &fail),
+                ("c", "shell", &echo),
+            ],
+        ),
+        Reply::calls("", &[("d", "counted", "{}"), ("e", "counted", "{}")]),
+        Reply::text("Done"),
+        Reply::calls("", &[("f", "counted", "{}")]),
+        Reply::text("Again"),
+    ];
+    let endpoint = ScriptedEndpoint::start(replies).await;
+    let mut tools = tools::builtin();
+    tools.push(Arc::new(Counted));
+    let harness = harness_with(&endpoint, tools, None);
+    let computer = computer();
+    // Each result's text, and whether it failed.
+    let results = |sink: &RecordingSink| {
+        payloads(sink)
+            .into_iter()
+            .filter_map(|payload| match payload {
+                Payload::ToolResult {
+                    output, is_error, ..
+                } => Some((history::output_text(&output), is_error)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+
+    let asked = asked("Count");
+    let first = turn(&harness, asked.clone(), Mode::Auto);
+    let sink = RecordingSink::default();
+    let (end, sink, _) = run(&harness, first, &computer, sink, nothing).await;
+    assert_eq!(end.unwrap(), TurnEnd::Done);
+    let ran = [
+        ("0", false),
+        ("Failed", true),
+        ("echo hi", false),
+        ("1", false),
+        ("2", false),
+    ];
+    let ran = ran.map(|(text, failed)| (text.to_owned(), failed));
+    assert_eq!(results(&sink), ran);
+
+    let again = asked_after(&sink.path(&asked), 0xb0, "Count again");
+    let second = turn(&harness, again, Mode::Auto);
+    let sink = RecordingSink::default();
+    let (end, sink, _) = run(&harness, second, &computer, sink, nothing).await;
+    assert_eq!(end.unwrap(), TurnEnd::Done);
+    assert_eq!(results(&sink), [("0".to_owned(), false)]);
+}
+
 #[tokio::test]
 async fn compact_summarizes_a_path() {
     let endpoint =
