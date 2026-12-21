@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type {
   Block,
+  CostView,
   ToolStatus,
   TurnOutcome,
 } from "../../wasm/lexe_bot_wasm.js";
@@ -16,11 +17,12 @@ import {
   lastReplyAt,
   NO_BLOCKS,
   openChat,
+  replyCosts,
   tryAgainFrom,
   turnMessageAt,
 } from "./blocks";
 
-function user(key: string, text = key): Block {
+function user(key: string, text = key, cost: CostView | null = null): Block {
   return {
     key,
     at: 1,
@@ -32,10 +34,18 @@ function user(key: string, text = key): Block {
       mine: true,
       routine: null,
       branches: null,
-      cost: null,
+      cost,
     },
   };
 }
+
+/** What the fake's research request costs. */
+const COST: CostView = {
+  credits: "167 credits",
+  searches: 2,
+  search_credits: "150",
+  model_credits: "17",
+};
 
 const keysOf = (list: BlockList) => list.items.map((b) => b.key);
 const textOf = (list: BlockList, key: string) => {
@@ -617,5 +627,39 @@ describe("foldSteps", () => {
     expect(keys("b")).toEqual(["a-steps", "a-stack"]);
     expect(keys("t")).toEqual(["a-steps"]);
     expect(keys("r")).toEqual([]);
+  });
+
+  it("gives a finished turn's steps what its request cost", () => {
+    const calls = ["a", "b", "c", "d"].map((key) => call(key, {}, null));
+    const items = [user("u1", "u1", COST), ...calls, reply("r"), user("u2")];
+    const steps = (items: Block[], running: boolean) =>
+      foldSteps(foldRepeats(items), running).find((row) => "rows" in row);
+    expect(steps(items, true)).toMatchObject({ key: "a-steps", cost: COST });
+    // A running turn's figure is its run's, not its steps'.
+    const running = [user("u", "u", COST), ...calls];
+    expect(steps(running, true)).toMatchObject({ key: "a-steps", cost: null });
+  });
+});
+
+describe("replyCosts", () => {
+  it("gives a request's figure to its last reply, unless steps show it", () => {
+    const items = [
+      user("u1", "u1", COST),
+      thought("t"),
+      reply("r1"),
+      user("u2", "u2", COST),
+      call("a", {}, null),
+      reply("r2"),
+      user("u3", "u3", COST),
+      reply("r3"),
+      reply("r4"),
+      user("u4"),
+      reply("r5"),
+    ];
+    const costs = replyCosts(foldSteps(foldRepeats(items), false));
+    expect([...costs]).toEqual([
+      ["r1", COST],
+      ["r4", COST],
+    ]);
   });
 });

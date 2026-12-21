@@ -18,6 +18,7 @@ import {
   holders,
   type Line,
   lastReplyAt,
+  replyCosts,
   type Stack,
   type Steps,
   tryAgainFrom,
@@ -280,6 +281,8 @@ const status = $derived.by((): Status | null => {
 
 /** The blocks as rows: each alone, in a stack, or in a turn's steps. */
 const blockRows = $derived(foldSteps(foldRepeats(blocks), running));
+/** What each finished request with no steps cost, by its last reply. */
+const costs = $derived(replyCosts(blockRows));
 
 const rows = $derived.by((): Row[] => {
   const rows: Row[] = [...blockRows];
@@ -571,6 +574,7 @@ $effect.pre(() => {
             {sending}
             endsTurn={endsTurn(blocks, at)}
             lastReply={at === lastReply}
+            cost={costs.get(block.key) ?? null}
             effectsAfter={() => effectsAfter(blocks, at)}
             effectsAfterMessage={() =>
               effectsAfter(blocks, turnMessageAt(blocks, at))}
@@ -607,6 +611,9 @@ $effect.pre(() => {
               {@const { label, detail, note, stuck, action, since } =
                 row.status}
               {@const clock = since == null ? null : waited(since, now())}
+              {@const figure =
+                chat.cost && !stuck ? `about ${chat.cost.credits}` : null}
+              {@const after = [clock, figure].filter((part) => part !== null)}
               <p class={["run", stuck && "stuck"]} tabindex="-1">
                 {#if stuck}
                   <Icon name="alert" size={14} />
@@ -615,7 +622,11 @@ $effect.pre(() => {
                 {/if}
                 <span>
                   <span class={[!stuck && "shimmer"]}>
-                    {label}{clock ? ` · ${clock}` : stuck ? "" : "…"}
+                    {label}{after.length
+                      ? ` · ${after.join(" · ")}`
+                      : stuck
+                        ? ""
+                        : "…"}
                   </span>
                   {#if detail}<span class="muted detail">{detail}</span>{/if}
                   {#if note}<span class="muted note">{note}</span>{/if}

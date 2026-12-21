@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   BlockContent,
   ChatView,
+  CostView,
   MdBlock,
 } from "../../wasm/lexe_bot_wasm.js";
 import { views } from "../lib/views.svelte";
@@ -39,7 +40,7 @@ const reply = (
   branches: null,
 });
 
-const show = (model: string, last = false) =>
+const show = (model: string, last = false, cost: CostView | null = null) =>
   render(Reply, {
     key: "k",
     chat: "c1",
@@ -47,6 +48,7 @@ const show = (model: string, last = false) =>
     running: false,
     endsTurn: true,
     last,
+    cost,
     effectsAfter: () => [],
     effectsAfterMessage: () => [],
   });
@@ -61,6 +63,8 @@ function openMenu(target: Element): HTMLElement[] {
 }
 
 const label = (e: Element) => e.textContent?.trim();
+const textOf = (e: Element | null) =>
+  e?.textContent?.replace(/\s+/g, " ").trim();
 
 /** A touch screen, which has no hover, or a screen with a mouse. */
 function touch(touch: boolean) {
@@ -189,6 +193,36 @@ describe("a reply's actions", () => {
       "New chat from here",
       "Report reply",
     ]);
+  });
+});
+
+describe("what a request with no steps cost", () => {
+  it("follows the model's name, and opens to its lines", () => {
+    const cost: CostView = {
+      credits: "7 credits",
+      searches: 0,
+      search_credits: "0",
+      model_credits: "7",
+    };
+    const { target } = show("m", true, cost);
+    const figure = target.querySelector<HTMLElement>(".actions .cost")!;
+    expect(figure.previousElementSibling?.classList).toContain("model");
+    expect(textOf(figure)).toBe("about 7 credits");
+    expect(target.querySelector(".cost-lines")).toBeNull();
+
+    figure.click();
+    flushSync();
+    expect(figure.getAttribute("aria-expanded")).toBe("true");
+    expect(textOf(target.querySelector(".cost-lines"))).toBe(
+      "About 7 credits The model: 7",
+    );
+    figure.click();
+    flushSync();
+    expect(target.querySelector(".cost-lines")).toBeNull();
+  });
+
+  it("is none without a figure", () => {
+    expect(show("m", true).target.querySelector(".cost")).toBeNull();
   });
 });
 

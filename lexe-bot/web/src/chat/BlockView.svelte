@@ -1,5 +1,5 @@
 <script lang="ts">
-import type { Block } from "../../wasm/lexe_bot_wasm.js";
+import type { Block, CostView } from "../../wasm/lexe_bot_wasm.js";
 import OfferCard from "../connections/OfferCard.svelte";
 import type { Answer } from "../lib/blocks";
 import { followLink } from "../lib/router.svelte";
@@ -34,6 +34,7 @@ let {
   sending = SENDING,
   endsTurn,
   lastReply = false,
+  cost = null,
   effectsAfter,
   effectsAfterMessage,
   answer,
@@ -50,6 +51,8 @@ let {
   endsTurn: boolean;
   /** It is the chat's last reply, whose actions always show. */
   lastReply?: boolean;
+  /** For a turn's last reply: what its request cost, if no steps show it. */
+  cost?: CostView | null;
   /** What the agent did after this block, which a rewind can't undo. */
   effectsAfter: () => string[];
   /**
@@ -111,6 +114,7 @@ function goOn() {
       {content}
       {endsTurn}
       last={lastReply}
+      {cost}
       {effectsAfter}
       {effectsAfterMessage}
     />

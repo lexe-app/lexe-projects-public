@@ -4,7 +4,7 @@
  * changed; a chat that opens starts with none.
  */
 
-import type { Block, Update } from "../../wasm/lexe_bot_wasm.js";
+import type { Block, CostView, Update } from "../../wasm/lexe_bot_wasm.js";
 
 export type BlocksUpdate = Extract<Update, { kind: "blocks" }>;
 
@@ -240,15 +240,16 @@ function repeats({ content }: Block): string | null {
 
 /**
  * A turn's calls, with the thoughts among them, which show as one line until
- * it is opened: how many calls, and how many of them failed. Its key is its
- * first block's, with `-steps`, so that it keeps it as the turn runs on and
- * ends.
+ * it is opened: how many calls, how many of them failed, and once the turn is
+ * over, what its request cost. Its key is its first block's, with `-steps`,
+ * so that it keeps it as the turn runs on and ends.
  */
 export interface Steps {
   key: string;
   rows: (Line | Stack)[];
   calls: number;
   failed: number;
+  cost: CostView | null;
 }
 
 /** The fewest calls a running turn makes before its steps fold. */
@@ -261,7 +262,8 @@ export const FEWEST_RUNNING_STEPS = 4;
  * in the last's place, just above the reply or the turn's end that follows
  * them, and the other blocks among them, such as an effect or an earlier
  * reply, keep theirs. A call that waits for the user is not a step. A turn is
- * finished once a sent message follows it, or once nothing runs.
+ * finished once a sent message follows it, or once nothing runs, and its
+ * steps then hold its message's figure.
  */
 export function foldSteps(
   rows: readonly (Line | Stack)[],
@@ -269,17 +271,19 @@ export function foldSteps(
 ): (Line | Stack | Steps)[] {
   const folded: (Line | Stack | Steps)[] = [];
   let turn: (Line | Stack)[] = [];
+  let cost: CostView | null = null;
   for (const row of rows) {
-    const kind = "block" in row ? row.block.content.kind : null;
-    if (kind !== "user" && kind !== "pending_send") {
+    const content = "block" in row ? row.block.content : null;
+    if (content?.kind !== "user" && content?.kind !== "pending_send") {
       turn.push(row);
       continue;
     }
-    const finished = kind === "user" || !running;
-    folded.push(...(finished ? foldTurn(turn) : foldRunning(turn)), row);
+    const finished = content.kind === "user" || !running;
+    folded.push(...(finished ? foldTurn(turn, cost) : foldRunning(turn)), row);
+    cost = content.kind === "user" ? content.cost : null;
     turn = [];
   }
-  folded.push(...(running ? foldRunning(turn) : foldTurn(turn)));
+  folded.push(...(running ? foldRunning(turn) : foldTurn(turn, cost)));
   return folded;
 }
 
@@ -291,11 +295,17 @@ function foldRunning(turn: (Line | Stack)[]): (Line | Stack | Steps)[] {
   const calls = turn.filter(isStep).flatMap(callsOf).length;
   if (calls < FEWEST_RUNNING_STEPS) return turn;
   const newest = turn.findLastIndex(isStep);
-  return [...foldTurn(turn.slice(0, newest)), ...turn.slice(newest)];
+  return [...foldTurn(turn.slice(0, newest), null), ...turn.slice(newest)];
 }
 
-/** A finished turn's rows, its steps folded if it made a call. */
-function foldTurn(turn: (Line | Stack)[]): (Line | Stack | Steps)[] {
+/**
+ * A finished turn's rows, its steps folded if it made a call, with `cost`,
+ * what its request cost.
+ */
+function foldTurn(
+  turn: (Line | Stack)[],
+  cost: CostView | null,
+): (Line | Stack | Steps)[] {
   const first = turn.findIndex(isStep);
   const end = turn.findLastIndex(isStep) + 1;
   const span = turn.slice(first, end);
@@ -309,6 +319,7 @@ function foldTurn(turn: (Line | Stack)[]): (Line | Stack | Steps)[] {
     rows: steps,
     calls: calls.length,
     failed: calls.filter((call) => call.status === "failed").length,
+    cost,
   };
   return [
     ...turn.slice(0, first),
@@ -316,6 +327,35 @@ function foldTurn(turn: (Line | Stack)[]): (Line | Stack | Steps)[] {
     fold,
     ...turn.slice(end),
   ];
+}
+
+/**
+ * The figure of each finished request whose turn has no steps, by the key of
+ * its last reply, whose actions show it. A turn's steps show their own.
+ */
+export function replyCosts(
+  rows: readonly (Line | Stack | Steps)[],
+): Map<string, CostView> {
+  const costs = new Map<string, CostView>();
+  let cost: CostView | null = null;
+  let reply: string | null = null;
+  const end = () => {
+    if (cost && reply) costs.set(reply, cost);
+  };
+  for (const row of rows) {
+    if ("rows" in row) cost = null;
+    if (!("block" in row)) continue;
+    const { content, key } = row.block;
+    if (content.kind === "user" || content.kind === "pending_send") {
+      end();
+      cost = content.kind === "user" ? content.cost : null;
+      reply = null;
+    } else if (content.kind === "assistant") {
+      reply = key;
+    }
+  }
+  end();
+  return costs;
 }
 
 /**

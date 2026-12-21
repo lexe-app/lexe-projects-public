@@ -1,7 +1,12 @@
 // @vitest-environment happy-dom
 import { flushSync } from "svelte";
 import { afterEach, describe, expect, it } from "vitest";
-import type { Block, ChatView, HomeView } from "../../wasm/lexe_bot_wasm.js";
+import type {
+  Block,
+  ChatView,
+  CostView,
+  HomeView,
+} from "../../wasm/lexe_bot_wasm.js";
 import { NO_BLOCKS } from "../lib/blocks";
 import { chatPath, navigate } from "../lib/router.svelte";
 import { views } from "../lib/views.svelte";
@@ -50,7 +55,8 @@ const chat: ChatView = {
   bot: null,
 };
 
-const message: Block = {
+/** The message, whose request cost `cost`. */
+const ask = (cost: CostView | null = null): Block => ({
   key: "u",
   at: 1,
   content: {
@@ -61,9 +67,10 @@ const message: Block = {
     mine: true,
     routine: null,
     branches: null,
-    cost: null,
+    cost,
   },
-};
+});
+const message = ask();
 /** A call that read `page`, done or failed. */
 const read = (key: string, page: string, failed = false): Block => ({
   key,
@@ -165,6 +172,24 @@ describe("a turn's steps", () => {
       "booking.example",
       "timeout.example",
     ]);
+  });
+
+  it("say what the request cost, and open to its lines first", () => {
+    const cost: CostView = {
+      credits: "167 credits",
+      searches: 2,
+      search_credits: "150",
+      model_credits: "17",
+    };
+    const page = open([ask(cost), ...turn.slice(1)]);
+    expect(words(page.toggle())).toBe("3 steps, 1 failed · about 167 credits");
+    page.toggle()?.click();
+    flushSync();
+    const opened = page.steps()?.querySelector(".body")?.firstElementChild;
+    expect(words(opened)).toBe(
+      "About 167 credits 2 web searches: 150 The model: 17",
+    );
+    expect(page.calls()).toHaveLength(3);
   });
 
   it("say one step as such", () => {

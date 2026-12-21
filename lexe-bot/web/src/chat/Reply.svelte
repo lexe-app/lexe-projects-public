@@ -1,10 +1,12 @@
 <script lang="ts">
-import type { BlockContent } from "../../wasm/lexe_bot_wasm.js";
+import type { BlockContent, CostView } from "../../wasm/lexe_bot_wasm.js";
 import { dispatch, views } from "../lib/views.svelte";
 import { copyWithToast } from "../ui/clipboard";
 import Icon from "../ui/Icon.svelte";
 import Menu from "../ui/Menu.svelte";
 import Branches from "./Branches.svelte";
+import CostLines from "./CostLines.svelte";
+import { expanded } from "./expanded.svelte";
 import Markdown from "./Markdown.svelte";
 import { markdownText } from "./markdown";
 import { confirmPastEffects } from "./past";
@@ -15,9 +17,10 @@ import { tapsActions } from "./reveal";
 /**
  * A reply of the agent's. The last of a turn has its versions, Copy,
  * Regenerate (a new version of the turn), a menu of Fork (a new chat from
- * here) and Report, and the model under it; while it streams, only its
- * versions. The actions show on hover, focus or a tap, while the menu is
- * open, and always under the chat's last reply or with versions.
+ * here) and Report, and the model and what the request cost under it; while
+ * it streams, only its versions. The actions show on hover, focus or a tap,
+ * while the menu is open, and always under the chat's last reply or with
+ * versions. The cost opens to its lines.
  */
 let {
   key,
@@ -25,6 +28,7 @@ let {
   content,
   endsTurn,
   last = false,
+  cost = null,
   effectsAfter,
   effectsAfterMessage,
 }: {
@@ -35,6 +39,8 @@ let {
   endsTurn: boolean;
   /** It is the chat's last reply. */
   last?: boolean;
+  /** What the request cost, which its steps don't show. */
+  cost?: CostView | null;
   /** What the agent did after this, which a fork leaves behind. */
   effectsAfter: () => string[];
   /** What the agent did after its turn's message: Regenerate can't undo it. */
@@ -51,6 +57,10 @@ const model = $derived(
     : (views.models.find((m) => m.id === content.model)?.name ??
         content.model),
 );
+
+/** The cost's lines show, as kept by the reply's key. */
+const costKey = $derived(`${key}-cost`);
+const costShown = $derived(expanded.get(costKey) ?? false);
 
 /** The dialog on reporting the reply is open. */
 let reporting = $state(false);
@@ -128,7 +138,18 @@ async function fork() {
         </button>
       </Menu>
       {#if model}<span class="model">{model}</span>{/if}
+      {#if cost}
+        <button
+          type="button"
+          class="cost"
+          aria-expanded={costShown}
+          onclick={() => expanded.set(costKey, !costShown)}
+        >
+          about {cost.credits}
+        </button>
+      {/if}
     </div>
+    {#if cost && costShown}<CostLines {cost} />{/if}
   {/if}
   {#if reporting}
     <ReportReply node={content.node} onclose={() => (reporting = false)} />
@@ -189,9 +210,23 @@ async function fork() {
     color: var(--text-strong);
   }
 
-  .model {
+  .model,
+  .cost {
     margin-left: var(--space-2);
     color: var(--text-muted);
     font-size: var(--fs-xs);
+  }
+
+  .cost {
+    height: auto;
+    padding: 0;
+    border: 0;
+    background: none;
+    font-weight: inherit;
+  }
+
+  .cost:hover {
+    background: none;
+    color: var(--text-strong);
   }
 </style>

@@ -140,6 +140,26 @@ describe("the row of what the agent is doing", () => {
     expect(words(row())).toMatch(/^Still waiting for the model · 1 min 5 s /);
   });
 
+  it("says what the running request has cost, once it has a figure", () => {
+    vi.useFakeTimers({ now: 100_000 });
+    const { row, setChat } = show();
+    const cost = {
+      credits: "89 credits",
+      searches: 1,
+      search_credits: "75",
+      model_credits: "14",
+    };
+    const waiting_since = 96_000;
+    setChat({ run: "tool", waiting_since });
+    expect(words(row())).toBe("Working…");
+    setChat({ run: "tool", waiting_since, cost });
+    expect(words(row())).toBe("Working · about 89 credits");
+
+    vi.advanceTimersByTime(1_000);
+    flushSync();
+    expect(words(row())).toBe("Working · 5 s · about 89 credits");
+  });
+
   it("shows under an answer that went quiet", () => {
     const { row, setChat } = show([streaming]);
     // The answer as it streams says enough.

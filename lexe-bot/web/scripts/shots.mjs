@@ -723,6 +723,7 @@ const PAGES = {
     path: "/",
     show: feedbackFails,
   },
+  cost: { scenario: "signed_in", path: "/", show: cost },
 };
 
 /** Reads the credit history's next page, from the end of its first. */
@@ -1167,6 +1168,38 @@ async function steps({ page, shot }) {
   await go(page, "/");
   await send(page, "Toil through my notes");
   await messages.getByText("11 steps, 2 failed").waitFor();
+  await shot("running");
+}
+
+/**
+ * What a request cost, each in a new chat: a finished turn's on its steps,
+ * closed and opened; a reply's with no steps, opened under it; a quick
+ * reply's, under a credit, none; then a running turn's so far on its row.
+ */
+async function cost({ page, shot }) {
+  const messages = page.getByRole("region", { name: "Messages" });
+  await send(page, "Research Lisbon in March");
+  const steps = messages.getByRole("button", {
+    name: "2 steps · about 167 credits",
+  });
+  await steps.waitFor();
+  await shot("finished");
+  await steps.click();
+  await messages.getByText("About 167 credits", { exact: true }).waitFor();
+  await shot("opened");
+  await go(page, "/");
+  await send(page, "Mull it over");
+  await messages.getByRole("button", { name: "about 7 credits" }).click();
+  await messages.getByText("The model: 7", { exact: true }).waitFor();
+  await shot("reply");
+  await go(page, "/");
+  await send(page, "A quick one");
+  await messages.getByText("Here is a quick answer").waitFor();
+  await messages.locator(".caret").waitFor({ state: "detached" });
+  await shot("none");
+  await go(page, "/");
+  await send(page, "Toil through my notes");
+  await messages.locator(".run", { hasText: "about 8 credits" }).waitFor();
   await shot("running");
 }
 
