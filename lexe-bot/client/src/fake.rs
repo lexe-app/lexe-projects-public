@@ -3954,7 +3954,7 @@ impl Ctx {
                 self.disconnect(home, Some(re), connection),
             Request::SetBot { name, ghost, pin } =>
                 self.set_bot(home, re, chat(), name, ghost, pin),
-            Request::Unknown => (),
+            Request::RemoveConnector { .. } | Request::Unknown => (),
         }
     }
 

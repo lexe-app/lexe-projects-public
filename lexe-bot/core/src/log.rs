@@ -57,8 +57,8 @@ use crate::{
     api::HomeConfig,
     ghost::Ghost,
     ids::{
-        BlobHash, ChatId, ConnectionId, HomeId, ModelId, NodeId, RoutineId,
-        WriterId,
+        BlobHash, ChatId, ConnectionId, ConnectorId, HomeId, ModelId, NodeId,
+        RoutineId, WriterId,
     },
     text,
 };
@@ -227,6 +227,15 @@ pub enum Body {
         connection: Connection,
         re: Option<RecordRef>,
     },
+    /// From the connector's home: a connector as it is now. The latest for
+    /// an id wins, and a removed one is final.
+    Connector {
+        connector: Connector,
+        re: Option<RecordRef>,
+    },
+    /// From a device: the tools of a home's connector that run without
+    /// asking. The latest for a home and connector wins.
+    ToolAllow(ToolAllow),
     /// From a device: what a key host of lexe.cloud's key service signed it
     /// holds of the cloud home's host secret, which lets lexe.cloud wake the
     /// cloud home with nobody present. The latest for a key host wins.
@@ -720,6 +729,12 @@ pub enum Request {
     Disconnect {
         connection: ConnectionId,
     },
+    /// Removes `connector`: its home revokes its sign-in where the service
+    /// takes that, and forgets it. A kind added after v1, which names no
+    /// chat.
+    RemoveConnector {
+        connector: ConnectorId,
+    },
     /// A kind this version doesn't know.
     #[serde(other)]
     Unknown,
@@ -836,6 +851,100 @@ pub enum ConnectionState {
     /// A state this version doesn't know.
     #[serde(other)]
     Unknown,
+}
+
+/// A home's connector to a service's MCP server, whose sign-in its home
+/// alone holds. Nothing in it is secret. A tool's description and schema
+/// stay out of it, as they are long; its home reads them from the server.
+#[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+pub struct Connector {
+    pub id: ConnectorId,
+    pub home: HomeId,
+    /// The server's MCP address, `https`, as added.
+    pub server: String,
+    /// What the person calls it, such as "HEY": the list's name for a
+    /// listed service, else the name the person gave its address, else the
+    /// address's host.
+    pub name: String,
+    /// The listed service's key, such as `hey`; `None` for an address the
+    /// person added.
+    pub listed: Option<String>,
+    /// The server's tools as its home last listed them, at most
+    /// [`Self::MAX_TOOLS`].
+    pub tools: Vec<ConnectorTool>,
+    pub state: ConnectorState,
+    /// Fields this version doesn't know, kept as they came.
+    #[serde(flatten)]
+    pub rest: Map<String, Value>,
+}
+
+impl Connector {
+    /// The most tools a connector keeps.
+    pub const MAX_TOOLS: usize = 128;
+}
+
+/// A tool of a connector's server.
+#[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+pub struct ConnectorTool {
+    pub name: String,
+    /// Its title, as the server gives it: one line of at most 60
+    /// characters.
+    pub title: Option<String>,
+    /// The server says it changes nothing, which its home believes of a
+    /// listed service's tool alone, unless the list has it always ask.
+    pub read_only: bool,
+    /// The SHA-256 of its definition, to which an allowance is tied. Hex.
+    #[serde(with = "hexstr_or_bytes")]
+    pub hash: [u8; 32],
+}
+
+/// Whether a connector works, tagged by its `kind`.
+#[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ConnectorState {
+    Connected,
+    /// The server refused its sign-in, as `why` says, until the person
+    /// signs in again.
+    SignIn {
+        why: String,
+    },
+    /// Final. `revoked` if the service revoked its sign-in; otherwise its
+    /// home only forgot it.
+    Removed {
+        revoked: bool,
+    },
+    /// A state this version doesn't know.
+    #[serde(other)]
+    Unknown,
+}
+
+impl ConnectorState {
+    /// Whether it is `removed`, which is final.
+    pub fn is_removed(&self) -> bool {
+        matches!(self, Self::Removed { .. })
+    }
+}
+
+/// The tools of a home's connector that run without asking, which only the
+/// person allows, from a device.
+#[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+pub struct ToolAllow {
+    pub home: HomeId,
+    pub connector: ConnectorId,
+    /// Each tool as it was allowed: a tool whose definition changed since
+    /// asks again.
+    pub tools: Vec<AllowedTool>,
+    /// Fields this version doesn't know, kept as they came.
+    #[serde(flatten)]
+    pub rest: Map<String, Value>,
+}
+
+/// A tool allowed as it was, by its [`ConnectorTool::hash`].
+#[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+pub struct AllowedTool {
+    pub name: String,
+    #[serde(with = "hexstr_or_bytes")]
+    pub hash: [u8; 32],
 }
 
 /// Why [`Connection::named`] names no connection.
@@ -1037,8 +1146,10 @@ impl Request {
             | Self::Fork { .. }
             | Self::Routine(_)
             | Self::Disconnect { .. } => Some(false),
-            Self::RunRoutine { .. } | Self::SetBot { .. } | Self::Unknown =>
-                None,
+            Self::RunRoutine { .. }
+            | Self::SetBot { .. }
+            | Self::RemoveConnector { .. }
+            | Self::Unknown => None,
         }
     }
 
@@ -1371,6 +1482,30 @@ mod test {
 
     fn connection_id() -> ConnectionId {
         ConnectionId::from_array([13; 16])
+    }
+
+    fn connector_id() -> ConnectorId {
+        ConnectorId::from_array([14; 16])
+    }
+
+    fn connector() -> Connector {
+        Connector {
+            id: connector_id(),
+            home: home(),
+            server: "https://mcp.hey.com/mcp".to_owned(),
+            name: "HEY".to_owned(),
+            listed: Some("hey".to_owned()),
+            tools: vec![ConnectorTool {
+                name: "list_todos".to_owned(),
+                title: Some("List to-dos".to_owned()),
+                read_only: true,
+                hash: [15; 32],
+            }],
+            state: ConnectorState::SignIn {
+                why: "HEY refused its sign-in".to_owned(),
+            },
+            rest: Map::new(),
+        }
     }
 
     fn connection() -> Connection {
@@ -1763,6 +1898,76 @@ mod test {
                         "state": { "kind": "connected" },
                     },
                     "re": { "writer": "01".repeat(16), "n": 5 },
+                }),
+            ),
+            (
+                Body::Connector {
+                    connector: connector(),
+                    re: None,
+                },
+                json!({
+                    "kind": "connector",
+                    "connector": {
+                        "id": "0e".repeat(16),
+                        "home": "03".repeat(16),
+                        "server": "https://mcp.hey.com/mcp",
+                        "name": "HEY",
+                        "listed": "hey",
+                        "tools": [{
+                            "name": "list_todos",
+                            "title": "List to-dos",
+                            "read_only": true,
+                            "hash": "0f".repeat(32),
+                        }],
+                        "state": {
+                            "kind": "sign_in",
+                            "why": "HEY refused its sign-in",
+                        },
+                    },
+                    "re": null,
+                }),
+            ),
+            (
+                Body::Connector {
+                    connector: Connector {
+                        server: "https://mcp.example.com/".to_owned(),
+                        name: "mcp.example.com".to_owned(),
+                        listed: None,
+                        tools: vec![],
+                        state: ConnectorState::Removed { revoked: true },
+                        ..connector()
+                    },
+                    re: Some(re()),
+                },
+                json!({
+                    "kind": "connector",
+                    "connector": {
+                        "id": "0e".repeat(16),
+                        "home": "03".repeat(16),
+                        "server": "https://mcp.example.com/",
+                        "name": "mcp.example.com",
+                        "listed": null,
+                        "tools": [],
+                        "state": { "kind": "removed", "revoked": true },
+                    },
+                    "re": { "writer": "01".repeat(16), "n": 5 },
+                }),
+            ),
+            (
+                Body::ToolAllow(ToolAllow {
+                    home: home(),
+                    connector: connector_id(),
+                    tools: vec![AllowedTool {
+                        name: "list_todos".to_owned(),
+                        hash: [15; 32],
+                    }],
+                    rest: Map::new(),
+                }),
+                json!({
+                    "kind": "tool_allow",
+                    "home": "03".repeat(16),
+                    "connector": "0e".repeat(16),
+                    "tools": [{ "name": "list_todos", "hash": "0f".repeat(32) }],
                 }),
             ),
             (
@@ -2479,6 +2684,55 @@ mod test {
         assert_eq!(read, Older::Unknown);
     }
 
+    /// A reader from before connectors takes their records as kinds it
+    /// doesn't know, which it counts and skips.
+    #[test]
+    fn an_older_reader_skips_connectors() {
+        /// [`Body`] before connectors, in part.
+        #[derive(Debug, PartialEq, Deserialize)]
+        #[serde(tag = "kind", rename_all = "snake_case")]
+        enum Older {
+            Delete {
+                chat: ChatId,
+            },
+            #[serde(other)]
+            Unknown,
+        }
+        let allow = ToolAllow {
+            home: home(),
+            connector: connector_id(),
+            tools: vec![],
+            rest: Map::new(),
+        };
+        let bodies = [
+            Body::Connector {
+                connector: connector(),
+                re: None,
+            },
+            Body::ToolAllow(allow),
+        ];
+        for body in bodies {
+            let json = serde_json::to_value(body).unwrap();
+            let read = serde_json::from_value::<Older>(json).unwrap();
+            assert_eq!(read, Older::Unknown);
+        }
+    }
+
+    /// A connector from a later release keeps the fields this one doesn't
+    /// know, and reads a state it doesn't know as unknown.
+    #[test]
+    fn a_later_connector_reads_as_far_as_it_can() {
+        let mut json = serde_json::to_value(connector()).unwrap();
+        json["state"] = json!({ "kind": "unknown_paused" });
+        json["unknown_field"] = json!(1);
+        let read = serde_json::from_value::<Connector>(json).unwrap();
+        assert_eq!(read.state, ConnectorState::Unknown);
+        assert_eq!(
+            read.rest,
+            Map::from_iter([("unknown_field".into(), json!(1))])
+        );
+    }
+
     /// A reader takes a name as a label, and a time zone only if it may be
     /// an IANA name.
     #[test]
@@ -2871,6 +3125,12 @@ mod test {
                 json!({ "kind": "disconnect", "connection": "0d".repeat(16) }),
             ),
             (
+                Request::RemoveConnector {
+                    connector: connector_id(),
+                },
+                json!({ "kind": "remove_connector", "connector": "0e".repeat(16) }),
+            ),
+            (
                 Request::SetBot {
                     name: Some("Shopper".to_owned()),
                     ghost: Some(Ghost::new(GhostColor::Sky, GhostShape::Tall)),
@@ -2934,6 +3194,10 @@ mod test {
             pin: None,
         };
         assert_eq!(chat_of(&set_bot), (None, None));
+        let remove = Request::RemoveConnector {
+            connector: connector_id(),
+        };
+        assert_eq!(chat_of(&remove), (None, None));
         assert_eq!(chat_of(&Request::Unknown), (None, None));
     }
 

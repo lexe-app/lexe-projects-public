@@ -229,6 +229,8 @@ impl Body {
             | Self::Routine { .. }
             | Self::Prompt(_)
             | Self::Connection { .. }
+            | Self::Connector { .. }
+            | Self::ToolAllow(_)
             | Self::Deposit(_)
             | Self::Secret(_)
             | Self::Purged { .. }
@@ -373,6 +375,7 @@ impl Request {
             | Self::Routine(_)
             | Self::RunRoutine { .. }
             | Self::Disconnect { .. }
+            | Self::RemoveConnector { .. }
             | Self::Unknown => false,
         }
     }

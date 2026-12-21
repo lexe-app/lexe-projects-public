@@ -1970,6 +1970,8 @@ mod helpers {
             Body::Memory(_) => "memory",
             Body::About(_) => "about",
             Body::Connection { .. } => "connection",
+            Body::Connector { .. } => "connector",
+            Body::ToolAllow(_) => "tool_allow",
             Body::Deposit(_) => "deposit",
             Body::Secret(_) => "secret",
             Body::Purged { .. } => "purged",

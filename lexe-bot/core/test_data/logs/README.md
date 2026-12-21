@@ -92,6 +92,15 @@ The keys are test keys, for these logs alone.
   pinned since the record that pinned it. Pinned bots in the order of the
   latest of the devices' `bot_order` records, which keeps the bots pinned
   as of it, and a home's order rejected.
+- `connectors`: each home's connectors, the latest record for one winning:
+  a listed service and an address the person added, one asked to sign in
+  again, and one removed by a device's `remove_connector`, which the
+  `connector` record that removes it answers, after which it is final.
+  The tools a device allows in `tool_allow` records, the latest for a
+  connector winning. Connectors of another writer, or moved to another
+  home, rejected; and a home's allowance, or one for a connector not
+  known, another home's or removed, rejected. A connector with a state
+  and a field no release knows.
 
 ## Adding samples
 

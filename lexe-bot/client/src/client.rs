@@ -2255,9 +2255,9 @@ impl Account {
         // A request of the user's takes effect only once its home has
         // answered, so it wakes the home, and is the user's use, which makes
         // a computer.
-        // A disconnect, which only its home can do, wakes it too, as does a
-        // routine on, for its home to leave its alarm, but neither makes a
-        // computer.
+        // A disconnect or a connector's removal, which only its home can do,
+        // wakes it too, as does a routine on, for its home to leave its
+        // alarm, but none makes a computer.
         let ready = match &request {
             Request::NewChat { .. }
             | Request::Send { .. }
@@ -2271,7 +2271,7 @@ impl Account {
             | Request::Approve { .. }
             | Request::RunRoutine { .. } =>
                 Some(Effect::Ready { home, make: true }),
-            Request::Disconnect { .. } =>
+            Request::Disconnect { .. } | Request::RemoveConnector { .. } =>
                 Some(Effect::Ready { home, make: false }),
             Request::Routine(routine)
                 if routine.enabled && !routine.deleted =>

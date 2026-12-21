@@ -720,6 +720,7 @@ pub(crate) fn describe(body: &Body) -> String {
             Request::Routine(_) => "the routine",
             Request::RunRoutine { .. } => "the routine's run",
             Request::Disconnect { .. } => "the disconnection",
+            Request::RemoveConnector { .. } => "the connector's removal",
             Request::SetBot { .. } => "the bot",
             Request::Unknown => "the request",
         },
@@ -4472,6 +4473,7 @@ mod helpers {
             Request::Routine(_) => "Couldn't save the routine",
             Request::RunRoutine { .. } => "Couldn't run the routine",
             Request::Disconnect { .. } => "Couldn't disconnect the account",
+            Request::RemoveConnector { .. } => "Couldn't remove the connector",
             Request::SetBot { .. } => "Couldn't change the bot",
             Request::Unknown => "Couldn't finish that",
         };

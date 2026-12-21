@@ -87,6 +87,14 @@ struct Summary {
     routines: Vec<RoutineSummary>,
     /// Each connection's latest `connection` record.
     connections: Vec<Value>,
+    /// Each connector's latest `connector` record. Absent while there are
+    /// none, as in the samples from before them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    connectors: Vec<Value>,
+    /// Each connector's latest `tool_allow` record. Absent while there are
+    /// none, as in the samples from before them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    tool_allows: Vec<Value>,
     /// Each home's secrets that are kept, by home and name, as their latest
     /// `secret` records say. Absent while there are none, as in the samples
     /// from before them.
@@ -377,6 +385,8 @@ impl Sample {
                 })
                 .collect(),
             connections: connections.iter().map(helpers::json).collect(),
+            connectors: model.connectors().map(helpers::json).collect(),
+            tool_allows: model.tool_allows().map(helpers::json).collect(),
             secrets: homes
                 .iter()
                 .flat_map(|home| model.secrets(&home.home))
@@ -501,7 +511,7 @@ mod names {
     /// Every [`Rejection`]. A variant added to it breaks the match in
     /// [`rejection`], beside this list, which must then take it too.
     #[cfg(test)]
-    pub(super) const REJECTIONS: [Rejection; 27] = [
+    pub(super) const REJECTIONS: [Rejection; 29] = [
         Rejection::Unreadable,
         Rejection::Replayed,
         Rejection::Overflow,
@@ -527,6 +537,8 @@ mod names {
         Rejection::RoutineDisabled,
         Rejection::RanAlready,
         Rejection::Disconnected,
+        Rejection::UnknownConnector,
+        Rejection::Removed,
         Rejection::BadPurge,
         Rejection::BadRead,
     ];
@@ -572,6 +584,8 @@ mod names {
             Rejection::RoutineDisabled => "routine_disabled",
             Rejection::RanAlready => "ran_already",
             Rejection::Disconnected => "disconnected",
+            Rejection::UnknownConnector => "unknown_connector",
+            Rejection::Removed => "removed",
             Rejection::BadPurge => "bad_purge",
             Rejection::BadRead => "bad_read",
         }
@@ -680,6 +694,7 @@ mod test {
             ("counts-and-unknowns", 10),
             ("previews", 17),
             ("secrets", 10),
+            ("connectors", 19),
         ];
         let later =
             BTreeSet::from(later.map(|(name, seq)| (name.to_owned(), seq)));
@@ -782,7 +797,7 @@ mod test {
     mod kinds {
         use super::*;
 
-        pub(super) const RECORDS: [&str; 20] = [
+        pub(super) const RECORDS: [&str; 22] = [
             "home",
             "settings",
             "request",
@@ -799,12 +814,14 @@ mod test {
             "memory",
             "about",
             "connection",
+            "connector",
+            "tool_allow",
             "deposit",
             "secret",
             "purged",
             "purge",
         ];
-        pub(super) const REQUESTS: [&str; 13] = [
+        pub(super) const REQUESTS: [&str; 14] = [
             "new_chat",
             "send",
             "set_head",
@@ -818,6 +835,7 @@ mod test {
             "run_routine",
             "disconnect",
             "set_bot",
+            "remove_connector",
         ];
         pub(super) const PAYLOADS: [&str; 7] = [
             "user",
@@ -847,6 +865,8 @@ mod test {
                 Body::Memory(_) => "memory",
                 Body::About(_) => "about",
                 Body::Connection { .. } => "connection",
+                Body::Connector { .. } => "connector",
+                Body::ToolAllow(_) => "tool_allow",
                 Body::Deposit(_) => "deposit",
                 Body::Secret(_) => "secret",
                 Body::Purged { .. } => "purged",
@@ -870,6 +890,7 @@ mod test {
                 Request::RunRoutine { .. } => "run_routine",
                 Request::Disconnect { .. } => "disconnect",
                 Request::SetBot { .. } => "set_bot",
+                Request::RemoveConnector { .. } => "remove_connector",
                 Request::Unknown => "unknown",
             }
         }

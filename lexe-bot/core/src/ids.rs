@@ -57,6 +57,11 @@ pub struct RoutineId(#[serde(with = "hexstr_or_bytes")] [u8; 16]);
 #[derive(Serialize, Deserialize)]
 pub struct ConnectionId(#[serde(with = "hexstr_or_bytes")] [u8; 16]);
 
+/// A connector to a service's MCP server, which its home draws.
+#[derive(Copy, Clone, Eq, PartialEq, Hash, Ord, PartialOrd)]
+#[derive(Serialize, Deserialize)]
+pub struct ConnectorId(#[serde(with = "hexstr_or_bytes")] [u8; 16]);
+
 /// A flow that connects the user's mail or calendar, which the device that
 /// starts it draws.
 #[derive(Copy, Clone, Eq, PartialEq, Hash, Ord, PartialOrd)]
@@ -240,6 +245,7 @@ impl_from_rng!(
     WriterId,
     RoutineId,
     ConnectionId,
+    ConnectorId,
     ConnectFlowId,
     UploadId,
     CopyId
@@ -253,6 +259,7 @@ lexe_byte_array::impl_byte_array!(NodeId, 16);
 lexe_byte_array::impl_byte_array!(WriterId, 16);
 lexe_byte_array::impl_byte_array!(RoutineId, 16);
 lexe_byte_array::impl_byte_array!(ConnectionId, 16);
+lexe_byte_array::impl_byte_array!(ConnectorId, 16);
 lexe_byte_array::impl_byte_array!(ConnectFlowId, 16);
 lexe_byte_array::impl_byte_array!(UploadId, 16);
 lexe_byte_array::impl_byte_array!(CopyId, 16);
@@ -265,6 +272,7 @@ lexe_byte_array::impl_fromstr_fromhex!(NodeId, 16);
 lexe_byte_array::impl_fromstr_fromhex!(WriterId, 16);
 lexe_byte_array::impl_fromstr_fromhex!(RoutineId, 16);
 lexe_byte_array::impl_fromstr_fromhex!(ConnectionId, 16);
+lexe_byte_array::impl_fromstr_fromhex!(ConnectorId, 16);
 lexe_byte_array::impl_fromstr_fromhex!(ConnectFlowId, 16);
 lexe_byte_array::impl_fromstr_fromhex!(UploadId, 16);
 lexe_byte_array::impl_fromstr_fromhex!(CopyId, 16);
@@ -277,6 +285,7 @@ lexe_byte_array::impl_debug_display_as_hex!(NodeId);
 lexe_byte_array::impl_debug_display_as_hex!(WriterId);
 lexe_byte_array::impl_debug_display_as_hex!(RoutineId);
 lexe_byte_array::impl_debug_display_as_hex!(ConnectionId);
+lexe_byte_array::impl_debug_display_as_hex!(ConnectorId);
 lexe_byte_array::impl_debug_display_as_hex!(ConnectFlowId);
 lexe_byte_array::impl_debug_display_as_hex!(UploadId);
 lexe_byte_array::impl_debug_display_as_hex!(CopyId);

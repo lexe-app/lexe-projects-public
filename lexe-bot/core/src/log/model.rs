@@ -20,12 +20,13 @@
 //! The reducer never panics, and a rejected record poisons nothing but
 //! what depends on it, as the nodes a home writes after a rejected one.
 //!
-//! - Devices write `home`, `settings`, `delete`, `read`, `deposit` and
-//!   `bot_order`; a home writing one is rejected. A device may write any
+//! - Devices write `home`, `settings`, `delete`, `read`, `deposit`, `bot_order`
+//!   and `tool_allow`; a home writing one is rejected. A device may write any
 //!   `request`, and a home only one whose record names itself.
 //! - A chat's `chat`, `node`, `head` and `bot` records are its home's, and a
-//!   routine's, a connection's and a secret's are its home's: another writer's
-//!   are rejected. A home is a writer some `home` record named.
+//!   routine's, a connection's, a connector's and a secret's are its home's:
+//!   another writer's are rejected. A home is a writer some `home` record
+//!   named.
 //! - A home's `memory` is a device's or that home's: another home's is
 //!   rejected, as is one for a home unknown or retired. A text longer than
 //!   [`MAX_MEMORY_LEN`] is cut to it, at a character's edge.
@@ -33,7 +34,9 @@
 //!   model notes, for each of its fields, the record that last changed its
 //!   value ([`AboutEntry`]): one that repeats a value changes neither.
 //! - A connection's `disconnected` state is final: a later record for it is
-//!   rejected.
+//!   rejected. So is a connector's `removed` state.
+//! - A `tool_allow` names a known home, not retired, and a connector of that
+//!   home that isn't removed. The latest for them wins ([`Model::tool_allow`]).
 //! - A home's key never changes: a `home` record that names another for a known
 //!   home is rejected.
 //! - Retiring a home is final. It cancels the home's pending requests, and
@@ -125,14 +128,14 @@ use crate::{
     api::PurgeRequest,
     ghost::Ghost,
     ids::{
-        BlobHash, ChatId, ConnectionId, HomeId, ModelId, NodeId, RoutineId,
-        WriterId,
+        BlobHash, ChatId, ConnectionId, ConnectorId, HomeId, ModelId, NodeId,
+        RoutineId, WriterId,
     },
     log::{
-        About, Body, Connection, ConnectionState, Deposit, Home,
-        MAX_MEMORY_LEN, Memory, Node, Payload, Prompt, Record, RecordRef,
-        Request, Routine, RoutineRun, Settings, SignedRecord, UserSecret,
-        erase::Owed,
+        About, Body, Connection, ConnectionState, Connector, ConnectorState,
+        Deposit, Home, MAX_MEMORY_LEN, Memory, Node, Payload, Prompt, Record,
+        RecordRef, Request, Routine, RoutineRun, Settings, SignedRecord,
+        ToolAllow, UserSecret, erase::Owed,
     },
 };
 
@@ -180,6 +183,12 @@ pub struct Model {
     /// The sequence numbers of the record that first wrote each connection
     /// and of the one that disconnected it, if any.
     lifetimes: BTreeMap<ConnectionId, (u64, Option<u64>)>,
+    connectors: BTreeMap<ConnectorId, Connector>,
+    /// The sequence number of the record that last wrote each connector
+    /// connected.
+    connector_connected_at: BTreeMap<ConnectorId, u64>,
+    /// The latest `tool_allow` of each home's connector.
+    tool_allows: BTreeMap<(HomeId, ConnectorId), ToolAllow>,
     /// Each home's secrets, by name, deleted ones included.
     secrets: BTreeMap<(HomeId, String), UserSecret>,
     /// Every request routed, by its name.
@@ -409,7 +418,7 @@ pub enum Rejection {
     BadApproval,
     #[error("A user node's author isn't its request's writer or its home")]
     WrongAuthor,
-    #[error("The chat or routine is another home's")]
+    #[error("The chat, routine or connector is another home's")]
     OtherHome,
     #[error("Names a chat its kind isn't about, or none for a kind that is")]
     WrongChat,
@@ -421,6 +430,10 @@ pub enum Rejection {
     RanAlready,
     #[error("The connection is disconnected")]
     Disconnected,
+    #[error("No such connector")]
+    UnknownConnector,
+    #[error("The connector is removed")]
+    Removed,
     #[error("A purge names a number not below its own, or too many")]
     BadPurge,
     #[error("A read names a number not below its own")]
@@ -463,6 +476,10 @@ enum Answer {
     Connection {
         connection: ConnectionId,
         disconnected: bool,
+    },
+    Connector {
+        connector: ConnectorId,
+        removed: bool,
     },
     Approval {
         call: NodeId,
@@ -517,6 +534,9 @@ impl Model {
             connections: BTreeMap::new(),
             connected_at: BTreeMap::new(),
             lifetimes: BTreeMap::new(),
+            connectors: BTreeMap::new(),
+            connector_connected_at: BTreeMap::new(),
+            tool_allows: BTreeMap::new(),
             secrets: BTreeMap::new(),
             requests: BTreeMap::new(),
             pending: BTreeMap::new(),
@@ -882,6 +902,52 @@ impl Model {
                 }
                 self.connections.insert(connection.id, connection);
                 answered
+            }
+            Body::Connector { connector, re } => {
+                let home = self.home_of(writer).ok_or(Rejection::NotHome)?;
+                if connector.home != home {
+                    return Err(Rejection::NotItsHome);
+                }
+                if let Some(old) = self.connectors.get(&connector.id) {
+                    if old.home != home {
+                        return Err(Rejection::HomeChanged);
+                    }
+                    if old.state.is_removed() {
+                        return Err(Rejection::Removed);
+                    }
+                }
+                let answer = Answer::Connector {
+                    connector: connector.id,
+                    removed: connector.state.is_removed(),
+                };
+                let answered = self.answer(seq, home, re, None, answer);
+                if connector.state == ConnectorState::Connected {
+                    self.connector_connected_at.insert(connector.id, seq);
+                }
+                self.connectors.insert(connector.id, connector);
+                answered
+            }
+            Body::ToolAllow(allow) => {
+                self.check_device(writer)?;
+                match self.homes.get(&allow.home) {
+                    None => return Err(Rejection::UnknownHome),
+                    Some(home) if home.retired =>
+                        return Err(Rejection::HomeRetired),
+                    Some(_) => (),
+                }
+                let connector = self
+                    .connectors
+                    .get(&allow.connector)
+                    .ok_or(Rejection::UnknownConnector)?;
+                if connector.home != allow.home {
+                    return Err(Rejection::OtherHome);
+                }
+                if connector.state.is_removed() {
+                    return Err(Rejection::Removed);
+                }
+                let key = (allow.home, allow.connector);
+                self.tool_allows.insert(key, allow);
+                None
             }
             Body::Secret(secret) => {
                 let home = self.home_of(writer).ok_or(Rejection::NotHome)?;
@@ -1249,6 +1315,10 @@ impl Model {
                 },
             ) => connection == *asked && disconnected,
             (
+                Answer::Connector { connector, removed },
+                Request::RemoveConnector { connector: asked },
+            ) => connector == *asked && removed,
+            (
                 Answer::Approval { call, allow },
                 Request::Approve {
                     call: asked,
@@ -1572,6 +1642,36 @@ impl Model {
         })
     }
 
+    /// A connector as its latest record says, removed or not.
+    pub fn connector(&self, id: &ConnectorId) -> Option<&Connector> {
+        self.connectors.get(id)
+    }
+
+    /// Every connector, removed ones included.
+    pub fn connectors(&self) -> impl Iterator<Item = &Connector> {
+        self.connectors.values()
+    }
+
+    /// The sequence number of the record that last wrote connector `id`
+    /// connected.
+    pub fn connector_connected_at(&self, id: &ConnectorId) -> Option<u64> {
+        self.connector_connected_at.get(id).copied()
+    }
+
+    /// The latest `tool_allow` of `home`'s `connector`, if any.
+    pub fn tool_allow(
+        &self,
+        home: HomeId,
+        connector: ConnectorId,
+    ) -> Option<&ToolAllow> {
+        self.tool_allows.get(&(home, connector))
+    }
+
+    /// Every connector's latest `tool_allow`.
+    pub fn tool_allows(&self) -> impl Iterator<Item = &ToolAllow> {
+        self.tool_allows.values()
+    }
+
     /// `home`'s secret `name` as its latest record says, deleted or not.
     pub fn secret(&self, home: &HomeId, name: &str) -> Option<&UserSecret> {
         self.secrets.get(&(*home, name.to_owned()))
@@ -1782,9 +1882,9 @@ mod test {
         ghost::{GhostColor, GhostShape},
         keys::AgentSecret,
         log::{
-            BlobRef, ConnectionProvider, ConnectionState, Gate, GateReason,
-            Grant, HeldDeposit, HomeKind, KeyHost, Mode, Outcome, Part,
-            Schedule, Usage, erase::HUSK_VERSION,
+            AllowedTool, BlobRef, ConnectionProvider, ConnectionState,
+            ConnectorState, Gate, GateReason, Grant, HeldDeposit, HomeKind,
+            KeyHost, Mode, Outcome, Part, Schedule, Usage, erase::HUSK_VERSION,
         },
     };
 
@@ -2902,6 +3002,139 @@ mod test {
             assert_eq!(rejection, Rejection::Disconnected);
         }
         assert_eq!(log.model.connections().count(), 2);
+    }
+
+    /// Connector `id` of `home`, in `state`, answering `re`.
+    fn connector_body(
+        home: HomeId,
+        id: u8,
+        state: ConnectorState,
+        re: Option<RecordRef>,
+    ) -> Body {
+        let connector = Connector {
+            id: ConnectorId::from_array([id; 16]),
+            home,
+            server: "https://mcp.hey.com/mcp".to_owned(),
+            name: "HEY".to_owned(),
+            listed: Some("hey".to_owned()),
+            tools: vec![],
+            state,
+            rest: Map::new(),
+        };
+        Body::Connector { connector, re }
+    }
+
+    /// A connector's records are its home's alone, and the latest wins. A
+    /// `remove_connector` is answered by the record that says it is removed,
+    /// after which nothing changes it.
+    #[test]
+    fn a_connectors_life() {
+        let mut log = Log::new();
+        log.ok(device(), home_body(other_home(), false));
+        let id = ConnectorId::from_array([1; 16]);
+        let connected = || ConnectorState::Connected;
+        let mine = |state, re| connector_body(home(), 1, state, re);
+
+        let rejection = log.rejects(device(), mine(connected(), None));
+        assert_eq!(rejection, Rejection::NotHome);
+        let rejection = log.rejects(other_home(), mine(connected(), None));
+        assert_eq!(rejection, Rejection::NotItsHome);
+
+        log.ok(home(), mine(connected(), None));
+        let made = log.model.seq();
+        assert_eq!(log.model.connector_connected_at(&id), Some(made));
+        let sign_in = ConnectorState::SignIn {
+            why: "HEY refused its sign-in".to_owned(),
+        };
+        log.ok(home(), mine(sign_in.clone(), None));
+        assert_eq!(log.model.connector(&id).unwrap().state, sign_in);
+        assert_eq!(log.model.connector_connected_at(&id), Some(made));
+        let theirs = connector_body(other_home(), 1, connected(), None);
+        let rejection = log.rejects(other_home(), theirs);
+        assert_eq!(rejection, Rejection::HomeChanged);
+
+        // Only a record that removes the connector answers its
+        // `remove_connector`.
+        let remove = log.request(request_to(
+            home(),
+            None,
+            Request::RemoveConnector { connector: id },
+        ));
+        assert_eq!(pending(&log.model, home()), [remove]);
+        let gone = ConnectorState::Removed { revoked: true };
+        let strays = [
+            mine(connected(), Some(remove)),
+            connector_body(home(), 2, gone.clone(), Some(remove)),
+        ];
+        for stray in strays {
+            log.ok(home(), stray);
+            assert_eq!(pending(&log.model, home()), [remove]);
+            let (_, why) = log.model.stray_answers().last().unwrap();
+            assert_eq!(*why, StrayAnswer::WrongKind);
+        }
+        log.ok(home(), mine(gone.clone(), Some(remove)));
+        assert_eq!(pending(&log.model, home()), []);
+        assert_eq!(log.model.connector(&id).unwrap().state, gone);
+
+        // Removed is final.
+        for state in [connected(), gone] {
+            let rejection = log.rejects(home(), mine(state, None));
+            assert_eq!(rejection, Rejection::Removed);
+        }
+        assert_eq!(log.model.connectors().count(), 2);
+    }
+
+    /// A `tool_allow` is a device's, for a connector of a known home that
+    /// isn't removed, and the latest for the connector wins.
+    #[test]
+    fn a_devices_tool_allows() {
+        let mut log = Log::new();
+        log.ok(device(), home_body(other_home(), false));
+        let id = ConnectorId::from_array([1; 16]);
+        let allow = |home, tools: &[&str]| {
+            let tools = tools.iter().map(|name| AllowedTool {
+                name: (*name).to_owned(),
+                hash: [7; 32],
+            });
+            Body::ToolAllow(ToolAllow {
+                home,
+                connector: id,
+                tools: tools.collect(),
+                rest: Map::new(),
+            })
+        };
+        let allowed = |log: &Log| {
+            let allow = log.model.tool_allow(home(), id).unwrap();
+            let names = allow.tools.iter().map(|tool| tool.name.clone());
+            names.collect::<Vec<_>>()
+        };
+
+        let rejection = log.rejects(device(), allow(home(), &["a"]));
+        assert_eq!(rejection, Rejection::UnknownConnector);
+        let connected = ConnectorState::Connected;
+        log.ok(home(), connector_body(home(), 1, connected, None));
+        let rejection = log.rejects(home(), allow(home(), &["a"]));
+        assert_eq!(rejection, Rejection::NotDevice);
+        let rejection = log.rejects(device(), allow(other_home(), &["a"]));
+        assert_eq!(rejection, Rejection::OtherHome);
+        let nowhere = HomeId::from_array([9; 16]);
+        let rejection = log.rejects(device(), allow(nowhere, &["a"]));
+        assert_eq!(rejection, Rejection::UnknownHome);
+
+        log.ok(device(), allow(home(), &["a", "b"]));
+        log.ok(device(), allow(home(), &["b"]));
+        assert_eq!(allowed(&log), ["b"]);
+        assert_eq!(log.model.tool_allows().count(), 1);
+
+        let removed = ConnectorState::Removed { revoked: false };
+        log.ok(home(), connector_body(home(), 1, removed, None));
+        let rejection = log.rejects(device(), allow(home(), &["a"]));
+        assert_eq!(rejection, Rejection::Removed);
+        assert_eq!(allowed(&log), ["b"]);
+
+        log.ok(device(), home_body(other_home(), true));
+        let rejection = log.rejects(device(), allow(other_home(), &["a"]));
+        assert_eq!(rejection, Rejection::HomeRetired);
     }
 
     /// Routine 1 of `home`, which runs once at 0.
@@ -4465,7 +4698,7 @@ mod test {
             chats.clone(),
             homes.clone(),
             nodes.clone(),
-            0u8..7,
+            0u8..8,
             any::<bool>(),
         )
             .prop_map(|(chat, home, node, kind, about)| {
@@ -4495,6 +4728,9 @@ mod test {
                         name: None,
                         ghost: None,
                         pin: None,
+                    },
+                    6 => Request::RemoveConnector {
+                        connector: ConnectorId::from_array([1; 16]),
                     },
                     _ => Request::Unknown,
                 };
@@ -4551,6 +4787,30 @@ mod test {
             .prop_map(|(home, id, state, re)| {
                 connection_body(home, id, state, re)
             });
+        let connector_states = prop_oneof![
+            Just(ConnectorState::Connected),
+            Just(ConnectorState::Removed { revoked: false }),
+        ];
+        let connectors = (
+            homes.clone(),
+            1u8..3,
+            connector_states,
+            prop::option::of(res.clone()),
+        )
+            .prop_map(|(home, id, state, re)| {
+                connector_body(home, id, state, re)
+            });
+        let tool_allows = (homes.clone(), 1u8..3).prop_map(|(home, id)| {
+            Body::ToolAllow(ToolAllow {
+                home,
+                connector: ConnectorId::from_array([id; 16]),
+                tools: vec![AllowedTool {
+                    name: "list_todos".to_owned(),
+                    hash: [7; 32],
+                }],
+                rest: Map::new(),
+            })
+        });
         // Of each list this release knows, and of a later one.
         let husks = (
             1..=HUSK_VERSION + 1,
@@ -4615,6 +4875,8 @@ mod test {
                 }),
             res.prop_map(ack),
             connections,
+            connectors,
+            tool_allows,
             memories,
             husks,
             purges,

@@ -21,14 +21,15 @@ use serde_json::Map;
 use super::*;
 use crate::{
     ghost::{Ghost, GhostColor, GhostShape},
-    ids::{BlobHash, ConnectionId, RoutineId},
+    ids::{BlobHash, ConnectionId, ConnectorId, RoutineId},
     keys::{AgentSecret, HomeKey},
     log::{
-        About, BlobRef, Connection, ConnectionProvider, ConnectionState,
-        Deposit, Gate, GateReason, Grant, HeldDeposit, Home, HomeKind, KeyHost,
+        About, AllowedTool, BlobRef, Connection, ConnectionProvider,
+        ConnectionState, Connector, ConnectorState, ConnectorTool, Deposit,
+        Gate, GateReason, Grant, HeldDeposit, Home, HomeKind, KeyHost,
         MAX_MEMORY_LEN, Memory, Mode, Node, Outcome, Part, Payload, Prompt,
-        Record, Request, Routine, Schedule, SecretUse, Settings, Usage,
-        UserSecret, WalletBudget,
+        Record, Request, Routine, Schedule, SecretUse, Settings, ToolAllow,
+        Usage, UserSecret, WalletBudget,
         erase::{self, Owed},
         model::NotApplied,
     },
@@ -63,6 +64,7 @@ pub(super) fn logs() -> Vec<Log> {
         reads(),
         tries(),
         bots(),
+        connectors(),
     ]
 }
 
@@ -2963,6 +2965,155 @@ fn bots() -> Log {
     log
 }
 
+fn connectors() -> Log {
+    let mut log = Log::new(
+        "connectors",
+        "Each home's connectors, the latest record for one winning: a listed \
+         service and an address the person added, one asked to sign in \
+         again, and one removed by a device's request, which the record that \
+         removes it answers, after which it is final. The tools a device \
+         allows, the latest for a connector winning. Connectors of another \
+         writer, or moved to another home, rejected; and a home's allowance, \
+         or one for a connector not known, another home's or removed, \
+         rejected. A connector with a state and a field no release knows.",
+        0x11,
+    );
+    let cloud = log.cloud(cloud_home());
+    let mac = log.machine(machine_home(), 0x2c);
+    let (listed, added) = (connector_id(0xc1), connector_id(0xc2));
+
+    let body = home(cloud_home(), HomeKind::Cloud, "Cloud", cloud, false);
+    log.write(d1(), body, "A device adds the cloud home.");
+    let body = home(machine_home(), HomeKind::Machine, "Mac", mac, false);
+    log.write(d1(), body, "And a machine home.");
+    log.write(
+        cloud_home(),
+        connector(hey(listed, cloud_home()), None),
+        "The cloud home connects HEY, a listed service, with two tools.",
+    );
+    let example = Connector {
+        id: added,
+        home: machine_home(),
+        server: "https://mcp.example.com/".to_owned(),
+        name: "Example".to_owned(),
+        listed: None,
+        tools: vec![tool("search", None, false, 0x33)],
+        state: ConnectorState::Connected,
+        rest: Map::new(),
+    };
+    log.write(
+        machine_home(),
+        connector(example.clone(), None),
+        "The machine home connects an address the person added.",
+    );
+    log.write(
+        d1(),
+        allow(cloud_home(), listed, &[("create_todo", 0x32)]),
+        "A device lets one of HEY's tools run without asking,",
+    );
+    log.write(
+        d1(),
+        allow(cloud_home(), listed, &[("create_todo", 0x32), ("x", 0x34)]),
+        "then that and another, the latest winning.",
+    );
+    let sign_in = ConnectorState::SignIn {
+        why: "HEY refused its sign-in".to_owned(),
+    };
+    let body = connector(
+        Connector {
+            state: sign_in,
+            ..hey(listed, cloud_home())
+        },
+        None,
+    );
+    log.write(cloud_home(), body, "HEY refuses the sign-in,");
+    log.write(
+        cloud_home(),
+        connector(hey(listed, cloud_home()), None),
+        "and the person signs in again.",
+    );
+
+    log.reject(
+        d1(),
+        connector(hey(listed, cloud_home()), None),
+        Rejection::NotHome,
+        "A device's connector is rejected,",
+    );
+    log.reject(
+        machine_home(),
+        connector(hey(listed, cloud_home()), None),
+        Rejection::NotItsHome,
+        "as is one for another home,",
+    );
+    log.reject(
+        machine_home(),
+        connector(hey(listed, machine_home()), None),
+        Rejection::HomeChanged,
+        "and one that moves another home's connector to its own.",
+    );
+    log.reject(
+        cloud_home(),
+        allow(cloud_home(), listed, &[]),
+        Rejection::NotDevice,
+        "A home's allowance is rejected,",
+    );
+    log.reject(
+        d1(),
+        allow(cloud_home(), connector_id(0xc9), &[]),
+        Rejection::UnknownConnector,
+        "as is one for a connector not known,",
+    );
+    log.reject(
+        d1(),
+        allow(cloud_home(), added, &[]),
+        Rejection::OtherHome,
+        "and one that names another home's connector.",
+    );
+
+    let remove = Request::RemoveConnector { connector: added };
+    let asked = log.write(
+        d1(),
+        request(machine_home(), None, remove),
+        "A device asks to remove the address's connector.",
+    );
+    let removed = Connector {
+        tools: vec![],
+        state: ConnectorState::Removed { revoked: true },
+        ..example.clone()
+    };
+    log.write(
+        machine_home(),
+        connector(removed, Some(asked)),
+        "Its home revokes the sign-in, and the record answers the request.",
+    );
+    log.reject(
+        machine_home(),
+        connector(example, None),
+        Rejection::Removed,
+        "A removed connector is final,",
+    );
+    log.reject(
+        d1(),
+        allow(machine_home(), added, &[("search", 0x33)]),
+        Rejection::Removed,
+        "and takes no allowance.",
+    );
+
+    log.edited(
+        cloud_home(),
+        connector(hey(connector_id(0xc3), cloud_home()), None),
+        |json| {
+            let connector = &mut json["body"]["connector"];
+            connector["state"] = json!({ "kind": "unknown_paused" });
+            connector["unknown_field"] = json!(true);
+        },
+        Expect::Applied,
+        "A connector with a state no release knows, read as unknown, and a \
+         field no release knows, kept.",
+    );
+    log
+}
+
 fn d1() -> WriterId {
     device(0xd1)
 }
@@ -3006,6 +3157,10 @@ fn routine_id(byte: u8) -> RoutineId {
 
 fn connection_id(byte: u8) -> ConnectionId {
     ConnectionId::from_array([byte; 16])
+}
+
+fn connector_id(byte: u8) -> ConnectorId {
+    ConnectorId::from_array([byte; 16])
 }
 
 // --- Bodies --- //
@@ -3222,6 +3377,57 @@ fn google(id: ConnectionId, home: HomeId) -> Connection {
         grants: vec![Grant::Mail],
         state: ConnectionState::Connected,
     }
+}
+
+fn connector(connector: Connector, re: Option<RecordRef>) -> Body {
+    Body::Connector { connector, re }
+}
+
+/// A connector of `home`'s to HEY, a listed service, with two tools.
+fn hey(id: ConnectorId, home: HomeId) -> Connector {
+    Connector {
+        id,
+        home,
+        server: "https://mcp.hey.com/mcp".to_owned(),
+        name: "HEY".to_owned(),
+        listed: Some("hey".to_owned()),
+        tools: vec![
+            tool("list_todos", Some("List to-dos"), true, 0x31),
+            tool("create_todo", Some("Create a to-do"), false, 0x32),
+        ],
+        state: ConnectorState::Connected,
+        rest: Map::new(),
+    }
+}
+
+/// A connector's tool whose hash is all `byte`.
+fn tool(
+    name: &str,
+    title: Option<&str>,
+    read_only: bool,
+    byte: u8,
+) -> ConnectorTool {
+    ConnectorTool {
+        name: name.to_owned(),
+        title: title.map(str::to_owned),
+        read_only,
+        hash: [byte; 32],
+    }
+}
+
+/// A device's allowance of `connector`'s `tools`, each by its name and the
+/// byte its hash is all of.
+fn allow(home: HomeId, connector: ConnectorId, tools: &[(&str, u8)]) -> Body {
+    let tools = tools.iter().map(|(name, byte)| AllowedTool {
+        name: (*name).to_owned(),
+        hash: [*byte; 32],
+    });
+    Body::ToolAllow(ToolAllow {
+        home,
+        connector,
+        tools: tools.collect(),
+        rest: Map::new(),
+    })
 }
 
 /// A key host whose certificate's key is all `byte`, in a VM if `in_vm`.
