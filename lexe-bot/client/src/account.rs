@@ -3837,9 +3837,8 @@ impl AccountState {
             Some(asked) => asked.ghost,
             None => self.model.bot(&chat).map(|bot| &bot.ghost),
         };
-        let mut asked = shown.cloned().unwrap_or_else(|| {
-            Ghost::suggest(self.model.bots().map(|bot| &bot.ghost))
-        });
+        let mut asked =
+            shown.cloned().unwrap_or_else(|| self.suggested_ghost());
         if let Some(color) = color {
             asked.color = ghost::GhostColor::from(color).into();
         }
@@ -3847,6 +3846,14 @@ impl AccountState {
             asked.shape = ghost::GhostShape::from(shape).into();
         }
         asked
+    }
+
+    /// The ghost a picker suggests for a new bot, beside the log's bots
+    /// except those that asks make chats again.
+    fn suggested_ghost(&self) -> Ghost {
+        let ending = self.ending_bots();
+        let bots = self.model.bots().filter(|bot| !ending.contains(&bot.chat));
+        Ghost::suggest(bots.map(|bot| &bot.ghost))
     }
 
     /// The `set_bot` requests about `chat` not yet answered, in order.
@@ -3864,12 +3871,34 @@ impl AccountState {
             })
     }
 
+    /// The bots that asks make chats again: each a bot, in the log or by an
+    /// earlier ask, when asked to be a chat again.
+    fn ending_bots(&self) -> BTreeSet<ChatId> {
+        let mut bots = BTreeMap::new();
+        let mut ending = BTreeSet::new();
+        for asked in self.unanswered() {
+            let (Some(chat), Request::SetBot { ghost, .. }) =
+                (asked.chat, asked.request)
+            else {
+                continue;
+            };
+            let is_bot = bots
+                .entry(chat)
+                .or_insert_with(|| self.model.bot(&chat).is_some());
+            if *is_bot && ghost.is_none() {
+                ending.insert(chat);
+            }
+            *is_bot = ghost.is_some();
+        }
+        ending
+    }
+
     /// What a UI offers for bots' ghosts, if it shows bots.
     pub fn bots_view(&self) -> Option<BotsView> {
         if !self.bots {
             return None;
         }
-        let free = Ghost::suggest(self.model.bots().map(|bot| &bot.ghost));
+        let free = self.suggested_ghost();
         let colors = ghost::GhostColor::OFFERED.iter().copied();
         let shapes = ghost::GhostShape::OFFERED.iter().copied();
         Some(BotsView {
@@ -3880,7 +3909,8 @@ impl AccountState {
     }
 
     /// Every routine not deleted, as last asked for or written, at `now` in
-    /// unix milliseconds.
+    /// unix milliseconds. A bot that is deleted, or that an ask makes a
+    /// chat again, takes its routines with it, as its home deletes them.
     pub fn routine_views(&self, now: u64) -> Vec<RoutineView> {
         let written = self.model.routines().map(|routine| (routine, false));
         let asked = self.unanswered().filter_map(|asked| match asked.request {
@@ -3891,7 +3921,16 @@ impl AccountState {
             .chain(asked)
             .map(|(routine, pending)| (routine.id, (routine, pending)))
             .collect::<BTreeMap<_, _>>();
-        let routines = routines.into_values().filter(|(r, _)| !r.deleted);
+        let ending = self.ending_bots();
+        let gone = |chat: ChatId| {
+            let deleted =
+                self.model.bot(&chat).is_none() || self.deleting(&chat);
+            let bot_deleted = self.model.was_bot(&chat) && deleted;
+            bot_deleted || ending.contains(&chat)
+        };
+        let routines = routines
+            .into_values()
+            .filter(|(r, _)| !r.deleted && !r.chat.is_some_and(gone));
         let running = self
             .unanswered()
             .filter_map(|asked| match asked.request {
@@ -5683,6 +5722,132 @@ mod test {
         log.write(other_device(), asks(Some(chat()), end));
         assert_eq!(shown(&log), ("Shopper".to_owned(), None));
         assert_eq!(log.state.chat_summaries()[0].bot, None);
+    }
+
+    /// A routine of the open chat: a one-off at `at`, or with `None` one
+    /// that repeats daily.
+    fn in_open_chat(id: u8, at: Option<u64>) -> Body {
+        let schedule = match at {
+            Some(at) => Schedule::At { at },
+            None => Schedule::Cron {
+                expr: "0 9 * * *".to_owned(),
+                tz: "UTC".to_owned(),
+            },
+        };
+        let routine = Routine {
+            id: RoutineId::from_array([id; 16]),
+            home: home(),
+            schedule: schedule.into(),
+            prompt: "Check the prices".to_owned(),
+            name: None,
+            chat: Some(chat()),
+            enabled: true,
+            auto: false,
+            deleted: false,
+            rest: Map::new(),
+        };
+        Body::Routine { routine, re: None }
+    }
+
+    /// The open chat, made a bot by its home, with a routine that repeats
+    /// and a one-off.
+    fn bot_with_routines() -> Log {
+        let mut log = started();
+        let plum = GhostView {
+            color: GhostColor::Plum,
+            shape: GhostShape::Tall,
+        };
+        write_bot(&mut log, Some(plum.into()));
+        for routine in [in_open_chat(1, None), in_open_chat(2, Some(5))] {
+            log.write(home().into(), routine);
+        }
+        log
+    }
+
+    /// How many routines show.
+    fn routines_shown(log: &Log) -> usize {
+        log.state.routine_views(0).len()
+    }
+
+    /// An ask that makes a bot a chat again takes the bot's routines from
+    /// the views at once, as its home deletes them.
+    #[test]
+    fn an_ending_bots_routines_go_at_once() {
+        let mut log = bot_with_routines();
+        assert_eq!(routines_shown(&log), 2);
+
+        let end = Request::SetBot {
+            name: None,
+            ghost: None,
+            pin: None,
+        };
+        log.write(other_device(), asks(Some(chat()), end));
+        assert_eq!(routines_shown(&log), 0);
+    }
+
+    /// An ask that makes a bot a chat again frees the bot's ghost at once,
+    /// for a picker to suggest and a `set_bot` with no ghost to ask for.
+    #[test]
+    fn an_ending_bots_ghost_is_free_at_once() {
+        let mut log = started();
+        log.state.bots = true;
+        let lime = GhostView {
+            color: GhostColor::Lime,
+            shape: GhostShape::Round,
+        };
+        write_bot(&mut log, Some(lime.into()));
+        let free = |log: &Log| log.state.bots_view().expect("Shows").free_ghost;
+        assert_ne!(free(&log), lime);
+
+        let end = Request::SetBot {
+            name: None,
+            ghost: None,
+            pin: None,
+        };
+        log.write(other_device(), asks(Some(chat()), end));
+        assert_eq!(free(&log), lime);
+        let asked = log.state.asked_ghost(chat(), None, None);
+        assert_eq!(asked, Ghost::from(lime));
+    }
+
+    /// A bot's routines show again once its home refuses to make it a chat
+    /// again.
+    #[test]
+    fn a_refused_end_brings_the_routines_back() {
+        let mut log = bot_with_routines();
+        let end = Request::SetBot {
+            name: None,
+            ghost: None,
+            pin: None,
+        };
+        let re = log.write(other_device(), asks(Some(chat()), end));
+        assert_eq!(routines_shown(&log), 0);
+
+        let message = "No".to_owned();
+        let outcome = Outcome::Failed { message };
+        log.write(home().into(), Body::Ack { re, outcome });
+        assert_eq!(routines_shown(&log), 2);
+    }
+
+    /// A deleted bot's routines go from the views, one-offs too, whether
+    /// another device deleted it or this one's delete is on its way. A
+    /// one-off of a deleted chat that was never a bot stays, as its home
+    /// runs it in a new chat.
+    #[test]
+    fn a_deleted_bots_routines_go() {
+        let mut log = bot_with_routines();
+        log.write(other_device(), Body::Delete { chat: chat() });
+        assert_eq!(routines_shown(&log), 0);
+
+        let mut log = bot_with_routines();
+        let delete = Body::Delete { chat: chat() };
+        log.state.write(0, delete, &keys()).unwrap();
+        assert_eq!(routines_shown(&log), 0);
+
+        let mut log = started();
+        log.write(home().into(), in_open_chat(2, Some(5)));
+        log.write(other_device(), Body::Delete { chat: chat() });
+        assert_eq!(routines_shown(&log), 1);
     }
 
     /// The home makes the open chat a bot drawn as `ghost`, or with `None`
