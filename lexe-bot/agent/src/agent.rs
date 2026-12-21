@@ -222,25 +222,49 @@ impl AgentHarness {
     it if a program needs it.";
     const UPLOADS_RULE: &str = "Files the user attaches are saved on your \
     computer under uploads/, at the path each message gives. Read them with \
-    the computer's programs. A cloud computer has pdftotext for a PDF; \
-    pandoc for docx, odt, epub, rtf and html; and python3 with the modules \
-    pypdf, openpyxl, docx and pptx. If pdftotext prints nothing, the PDF is \
-    a scan, so render its pages with `pdftoppm -r 300 -png` and read each \
-    with tesseract";
+    the computer's programs, except pictures. A cloud computer has pdftotext \
+    for a PDF; pandoc for docx, odt, epub, rtf and html; and python3 with \
+    the modules pypdf, openpyxl, docx and pptx. If pdftotext prints nothing, \
+    the PDF is a scan, so render its pages with `pdftoppm -r 300 -png` and \
+    read each with tesseract";
     const ATTACHED_RULE: &str = "Call a file the user attached by its name. \
     Give its path only when they ask where it is.";
     const PATHS_RULE: &str = "Show file paths clearly when working with files";
     /// What the agent is told of the images a message attaches.
     const IMAGE_RULE: &str = "You see the images a message attaches, unless \
-    an image's line says it wasn't shown to you. Then you can't see it: when \
-    asked to look at it, say so plainly, and offer to read its text with \
-    tesseract, which reads English";
-    /// What the rules said of images before the agent saw them. A chat's
-    /// pinned prompt may still say it, so a request says
-    /// [`Self::IMAGE_RULE`] in its place.
+    an image's line says it wasn't shown to you: read them yourself and \
+    answer from what you see. Never open, crop, zoom or convert a picture \
+    with programs of your own to see what it shows; use programs on a \
+    picture only when the user asks you to change it. Where a mark is \
+    unclear, say which and give your best reading. An image that wasn't \
+    shown to you, you can't see: when asked to look at it, say so plainly, \
+    and offer to read its text with tesseract, which reads English";
+    /// Rules that a chat's pinned prompt may still say, each with the rule
+    /// that a request says in its place.
+    const OLD_RULES: [(&str, &str); 3] = [
+        (Self::BLIND_RULE, Self::IMAGE_RULE),
+        (Self::SEEING_RULE, Self::IMAGE_RULE),
+        (Self::PROGRAMS_RULE, Self::UPLOADS_RULE),
+    ];
+    /// What the rules said of images before the agent saw them.
     const BLIND_RULE: &str = "You can't see images, but tesseract can read \
     English text in one. When asked to look at an image, say plainly that \
     you can't see it, and offer to read its text";
+    /// What the rules said of images before the agent was told to read them
+    /// itself.
+    const SEEING_RULE: &str = "You see the images a message attaches, unless \
+    an image's line says it wasn't shown to you. Then you can't see it: when \
+    asked to look at it, say so plainly, and offer to read its text with \
+    tesseract, which reads English";
+    /// What the rules said of attached files before pictures were left out
+    /// of those read with programs.
+    const PROGRAMS_RULE: &str = "Files the user attaches are saved on your \
+    computer under uploads/, at the path each message gives. Read them with \
+    the computer's programs. A cloud computer has pdftotext for a PDF; \
+    pandoc for docx, odt, epub, rtf and html; and python3 with the modules \
+    pypdf, openpyxl, docx and pptx. If pdftotext prints nothing, the PDF is \
+    a scan, so render its pages with `pdftoppm -r 300 -png` and read each \
+    with tesseract";
 
     pub fn new(
         provider: Arc<dyn Provider>,
@@ -1346,9 +1370,10 @@ mod helpers {
         config: ModelConfig,
         shown: &Shown,
     ) -> Request {
-        let (blind, rule) =
-            (AgentHarness::BLIND_RULE, AgentHarness::IMAGE_RULE);
-        let mut system = prompt.system.replace(blind, rule);
+        let mut system = prompt.system.clone();
+        for (old, rule) in AgentHarness::OLD_RULES {
+            system = system.replace(old, rule);
+        }
         for (name, content) in sections {
             add_section(&mut system, name, content);
         }

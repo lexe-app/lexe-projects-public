@@ -1902,14 +1902,27 @@ fn the_prompt_lists_the_tools_and_their_rules() {
     assert_eq!(request.cache_key, Some(turn.path[0].id.to_string()));
 }
 
-/// A chat pinned with the rule from before the model saw images is sent
-/// today's in its place; any other prompt goes as it was pinned.
+/// A chat pinned with the rules from before the model saw images, or from
+/// before it was told to read them itself, is sent today's in their place;
+/// any other prompt goes as it was pinned.
 #[test]
-fn a_chat_pinned_before_images_gets_the_new_rule() {
-    // The rule's end, as chats were pinned with it.
-    let old = "Read each with tesseract. You can't see images, but tesseract \
-               can read English text in one. When asked to look at an image, \
-               say plainly that you can't see it, and offer to read its text";
+fn a_chat_pinned_before_today_gets_the_new_rules() {
+    // The rules, as chats were pinned with them.
+    let uploads = "Files the user attaches are saved on your computer under \
+                   uploads/, at the path each message gives. Read them with \
+                   the computer's programs. A cloud computer has pdftotext \
+                   for a PDF; pandoc for docx, odt, epub, rtf and html; and \
+                   python3 with the modules pypdf, openpyxl, docx and pptx. \
+                   If pdftotext prints nothing, the PDF is a scan, so render \
+                   its pages with `pdftoppm -r 300 -png` and read each with \
+                   tesseract";
+    let blind = "You can't see images, but tesseract can read English text \
+                 in one. When asked to look at an image, say plainly that you \
+                 can't see it, and offer to read its text";
+    let seeing = "You see the images a message attaches, unless an image's \
+                  line says it wasn't shown to you. Then you can't see it: \
+                  when asked to look at it, say so plainly, and offer to \
+                  read its text with tesseract, which reads English";
     let system = |system: String| {
         let prompt = Prompt {
             system,
@@ -1928,10 +1941,18 @@ fn a_chat_pinned_before_images_gets_the_new_rule() {
         );
         request.messages[0].clone()
     };
-    let now = AgentHarness::IMAGE_RULE;
-    let text = format!("<rules>\n- Read each with tesseract. {now}\n</rules>");
-    let pinned = system(format!("<rules>\n- {old}\n</rules>"));
+    let (uploads_now, image_now) =
+        (AgentHarness::UPLOADS_RULE, AgentHarness::IMAGE_RULE);
+
+    // Before the model saw images, one rule ended with the blind one.
+    let pinned = system(format!("<rules>\n- {uploads}. {blind}\n</rules>"));
+    let text = format!("<rules>\n- {uploads_now}. {image_now}\n</rules>");
     assert_eq!(pinned, Message::System { text });
+
+    let pinned = system(format!("<rules>\n- {uploads}\n- {seeing}\n</rules>"));
+    let text = format!("<rules>\n- {uploads_now}\n- {image_now}\n</rules>");
+    assert_eq!(pinned, Message::System { text });
+
     let other = "<rules>\n- Be brief\n</rules>".to_owned();
     let text = other.clone();
     assert_eq!(system(other), Message::System { text });
