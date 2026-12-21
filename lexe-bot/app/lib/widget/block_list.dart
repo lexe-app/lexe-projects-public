@@ -22,7 +22,8 @@ import 'package:lexe_bot/widget/blocks.dart'
         StepsView,
         foldRepeats,
         foldSteps,
-        openRow;
+        openRow,
+        replyCosts;
 
 /// The open chat's blocks. While the user is at the bottom, the list follows
 /// the last block as it streams; once they scroll up, it holds still.
@@ -336,24 +337,30 @@ class BlockListViewState extends State<BlockListView>
     final blocks = this.widget.blocks;
     final keys = this._rows.blockKeys;
     return switch (row) {
-      StepsRow(:final rows, :final calls, :final failed) => StepsView(
-        stepsKey: _Rows.stepsKey(keys[rows.first.start]),
-        calls: calls,
-        failed: failed,
-        rows: [
-          for (final row in rows)
-            KeyedSubtree(
-              key: ValueKey(keys[row.start]),
-              child: this.rowView(row, last: false, stepped: true),
-            ),
-        ],
-      ),
+      StepsRow(:final rows, :final calls, :final failed, :final message) =>
+        StepsView(
+          stepsKey: _Rows.stepsKey(keys[rows.first.start]),
+          calls: calls,
+          failed: failed,
+          message: message == null ? null : blocks[keys[message]],
+          rows: [
+            for (final row in rows)
+              KeyedSubtree(
+                key: ValueKey(keys[row.start]),
+                child: this.rowView(row, last: false, stepped: true),
+              ),
+          ],
+        ),
       BlockRow(:final start, :final end) when end - start == 1 => BlockView(
         block: blocks[keys[start]],
         actions: this.widget.actions,
         last: last,
         editing: keys[start] == this.widget.editing,
         stacked: stepped,
+        request: switch (this._rows.requests[keys[start]]) {
+          final message? => blocks[message],
+          null => null,
+        },
       ),
       BlockRow(:final start, :final end) => StackView(
         stackKey: _Rows.stackKey(keys[start]),
@@ -477,6 +484,10 @@ class _Rows extends ChangeNotifier {
   /// Each row's key: its block's, its stack's, or its steps'.
   List<String> keys = const [];
 
+  /// The message of each request whose turn has no steps, by its turn's
+  /// last reply, which shows what the request cost, as [replyCosts] says.
+  Map<String, String> requests = const {};
+
   /// The calls' blocks, each of which regroups the rows as it changes.
   List<ValueListenable<Block>> _calls = const [];
 
@@ -561,6 +572,11 @@ class _Rows extends ChangeNotifier {
           StepsRow(:final rows) => stepsKey(blockKeys[rows.first.start]),
         },
     ]);
+    final costs = replyCosts(contents, ranges);
+    this.requests = {
+      for (final MapEntry(key: reply, value: message) in costs.entries)
+        blockKeys[reply]: blockKeys[message],
+    };
     this.notifyListeners();
   }
 

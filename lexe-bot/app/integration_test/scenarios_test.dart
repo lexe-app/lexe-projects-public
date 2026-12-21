@@ -524,15 +524,36 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await Scrollable.ensureVisible(start.evaluate().first, alignment: 1.0);
     await h.shoot("109-math-start");
 
-    // A turn's steps folded, each turn in a new chat: a dozen above the note
-    // of a turn stopped at its bound with no reply, then a running turn's
-    // eleven above its newest.
     Future<void> newChat() async {
       await t.back();
       await h.tap(find.text("New chat").first);
       await h.until(find.byType(NewChatWelcome));
     }
 
+    // What a request cost, each in a new chat: a finished turn's on its
+    // steps, closed and opened; a reply's with no steps, opened under it;
+    // and a quick reply's, under a credit, none.
+    await newChat();
+    await t.send("Research Lisbon in March");
+    const steps = "2 steps · about 167 credits";
+    await h.until(find.text(steps));
+    await h.shoot("111-cost-finished");
+    await h.tap(find.text(steps));
+    await h.until(find.text("About 167 credits"));
+    await h.shoot("111-cost-opened");
+    await newChat();
+    await t.send("Mull it over");
+    await h.until(find.text("about 7 credits"));
+    await h.tap(find.text("about 7 credits"));
+    await h.until(find.text("The model: 7"));
+    await h.shoot("111-cost-reply");
+    await newChat();
+    await reply("A quick one", "Here is a quick answer");
+    await h.shoot("111-cost-none");
+
+    // A turn's steps folded, each turn in a new chat: a dozen above the note
+    // of a turn stopped at its bound with no reply, then a running turn's
+    // eleven above its newest, the header saying what it has cost so far.
     await newChat();
     await t.send("Grind through my notes");
     await h.until(find.text("Stopped after 12 steps."));
@@ -541,6 +562,8 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await t.send("Toil through my notes");
     await h.until(find.text("11 steps, 2 failed"));
     await h.shoot("110-steps-running");
+    await h.until(within<ChatHeader>(find.textContaining("about 8 credits")));
+    await h.shoot("111-cost-running");
   },
   "deposit_kept": (t) async {
     final h = t.h;

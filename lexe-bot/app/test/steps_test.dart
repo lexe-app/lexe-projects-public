@@ -1,7 +1,9 @@
 // A finished turn's calls, with the thoughts among them, show as one line
 // above its reply or its end, "3 steps, 1 failed", closed until the user
 // opens it; a running turn's do from its fourth, but the newest. An effect,
-// an earlier reply and a call that waits for the user stay out.
+// an earlier reply and a call that waits for the user stay out. A finished
+// turn's line says what its request cost, which a turn with no steps says
+// under its last reply.
 
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
@@ -20,7 +22,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/widget/blocks.dart'
-    show BlockRow, StepsRow, ToolCallCard, foldRepeats, foldSteps;
+    show BlockRow, StepsRow, ToolCallCard, foldRepeats, foldSteps, replyCosts;
 
 import 'block_list_test.dart' show atTop, landAt, markOf, pumpList;
 import 'fixtures.dart';
@@ -102,6 +104,7 @@ void main() {
           rows: [BlockRow(1, 2), BlockRow(2, 3), BlockRow(4, 5)],
           calls: 3,
           failed: 1,
+          message: 0,
         ),
       );
     });
@@ -194,6 +197,7 @@ void main() {
           ],
           calls: 2,
           failed: 1,
+          message: 0,
         ),
       );
     });
@@ -256,6 +260,48 @@ void main() {
       ];
       expect(rowsOf(blocks, running: true), ["u", "a-steps", "d", "w"]);
     });
+
+    test("gives a finished turn's steps the message of its request", () {
+      final calls = [
+        for (final key in ["a", "b", "c", "d"]) step(key),
+      ];
+      StepsRow stepsOf(List<Block> blocks) {
+        final contents = [for (final block in blocks) block.content];
+        return foldSteps(
+          contents,
+          foldRepeats(contents),
+          running: true,
+        ).whereType<StepsRow>().first;
+      }
+
+      final blocks = [
+        userBlock("u1", "Go"),
+        ...calls,
+        replyBlock("r", "Done."),
+        userBlock("u2", "Again"),
+      ];
+      expect(stepsOf(blocks).message, 0);
+      // A running turn's figure is its run's, not its steps'.
+      expect(stepsOf([userBlock("u", "Go"), ...calls]).message, isNull);
+    });
+  });
+
+  test("replyCosts gives a request's message to its last reply, unless steps "
+      "show what it cost", () {
+    final blocks = [
+      userBlock("u1", "1"),
+      thought("t"),
+      replyBlock("r1", "1"),
+      userBlock("u2", "2"),
+      read("a", "a"),
+      replyBlock("r2", "2"),
+      userBlock("u3", "3"),
+      replyBlock("r3", "3"),
+      replyBlock("r4", "4"),
+    ];
+    final contents = [for (final block in blocks) block.content];
+    final rows = foldSteps(contents, foldRepeats(contents), running: false);
+    expect(replyCosts(contents, rows), {2: 0, 8: 6});
   });
 
   group("a turn's steps", () {
@@ -291,6 +337,35 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(ToolCallCard), findsNWidgets(3));
       expect(find.text("Failed"), findsOne);
+    });
+
+    testWidgets("say what the request cost, and open to its lines first", (
+      tester,
+    ) async {
+      await pumpList(
+        tester,
+        blocks: [
+          userBlock("u", "Plan three days in Lisbon", cost: researchCost),
+          ...turn.sublist(1),
+        ],
+      );
+      const line = "3 steps, 1 failed · about 167 credits";
+      expect(find.text(line), findsOne);
+      expect(find.text("about 167 credits"), findsNothing);
+
+      await tester.tap(find.text(line));
+      await tester.pumpAndSettle();
+      final tops = [
+        for (final text in [
+          "About 167 credits",
+          "2 web searches: 150",
+          "The model: 17",
+        ])
+          tester.getTopLeft(find.text(text)).dy,
+      ];
+      expect(tops, [...tops]..sort());
+      final firstCall = tester.getTopLeft(find.byType(ToolCallCard).first).dy;
+      expect(tops.last < firstCall, isTrue);
     });
 
     testWidgets("say one step as such", (tester) async {

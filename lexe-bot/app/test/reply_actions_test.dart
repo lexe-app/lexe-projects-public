@@ -2,10 +2,11 @@
 // a menu. They show under the chat's last reply, and under another on hover,
 // on keyboard focus, on a tap of the reply or while the menu is open; hidden,
 // they keep their semantics. A reply names its model only where the chat is
-// set to another.
+// set to another, and a turn's last reply, after it, what the request cost
+// where no steps say so, opening to its lines.
 
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
-    show Block, EffectBlockContent, RunView;
+    show Block, CostView, EffectBlockContent, RunView;
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -16,17 +17,18 @@ import 'package:lexe_bot/widget/blocks.dart' show BlockActions, HoverActions;
 import 'fixtures.dart';
 
 /// Two turns, on a phone's platform, in a chat set to `chatModel`, and
-/// `after` the last reply.
+/// `after` the last reply, the last turn's request having cost `cost`.
 Future<void> pump(
   WidgetTester tester, {
   String? chatModel,
   List<Block> after = const [],
+  CostView? cost,
 }) async {
   final t = TestStore()..signIn();
   t.openChat([
     userBlock("u1", "Hi"),
     replyBlock("r1", "Hello"),
-    userBlock("u2", "And?"),
+    userBlock("u2", "And?", cost: cost),
     replyBlock("r2", "That's all"),
     ...after,
   ]);
@@ -175,5 +177,45 @@ void main() {
     expect(find.text("deepseek-v4.1-flash"), findsNWidgets(2));
     await pump(tester, chatModel: "deepseek-v4.1-flash");
     expect(find.text("deepseek-v4.1-flash"), findsNothing);
+  });
+
+  testWidgets("say what a request with no steps cost after the model, and "
+      "open to its lines", (tester) async {
+    final semantics = tester.ensureSemantics();
+    const cost = CostView(
+      credits: "7 credits",
+      searches: 0,
+      searchCredits: "0",
+      modelCredits: "7",
+    );
+    await pump(tester, cost: cost);
+    final figure = find.text("about 7 credits");
+    expect(figure, findsOne);
+    final model = find.text("deepseek-v4.1-flash").last;
+    expect(tester.getTopRight(model).dx < tester.getTopLeft(figure).dx, isTrue);
+    expect(
+      tester.getSemantics(find.bySemanticsLabel("about 7 credits")),
+      isSemantics(
+        isButton: true,
+        hasExpandedState: true,
+        isExpanded: false,
+        hasTapAction: true,
+      ),
+    );
+
+    await tester.tap(figure);
+    await tester.pumpAndSettle();
+    expect(find.text("About 7 credits"), findsOne);
+    expect(find.text("The model: 7"), findsOne);
+    expect(find.textContaining("web search"), findsNothing);
+    await tester.tap(figure);
+    await tester.pumpAndSettle();
+    expect(find.text("About 7 credits"), findsNothing);
+    semantics.dispose();
+  });
+
+  testWidgets("say nothing of a request with no figure", (tester) async {
+    await pump(tester);
+    expect(find.textContaining("credit"), findsNothing);
   });
 }

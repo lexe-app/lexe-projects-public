@@ -669,6 +669,9 @@ class ChatHeader extends StatelessWidget {
         // A run that waits for its halted home to start over has no
         // spinner, nor has a request this device can't send.
         final waits = unsynced?.stuck ?? chat?.run == RunView.halted;
+        // What the running request has cost so far, once it has a figure.
+        final cost = waits ? null : chat?.cost;
+        final figure = cost == null ? "" : " · about ${cost.credits}";
         return Container(
           height: 56,
           padding: EdgeInsets.only(
@@ -726,7 +729,7 @@ class ChatHeader extends StatelessWidget {
                                 label: status,
                                 since: since,
                                 builder: (text) => Text(
-                                  text,
+                                  "$text$figure",
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: Fonts.fontUI.copyWith(

@@ -21,6 +21,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         Branches,
         ConnectableProvider,
         ConnectedOfferState,
+        CostView,
         DeclinedOfferState,
         EffectBlockContent,
         FailedTurnOutcome,
@@ -269,6 +270,7 @@ class BlockView extends StatelessWidget {
     required this.last,
     this.editing = false,
     this.stacked = false,
+    this.request,
   });
 
   final ValueListenable<Block> block;
@@ -282,6 +284,10 @@ class BlockView extends StatelessWidget {
 
   /// A line of a [StackView], or a row of a [StepsView], which sets it out.
   final bool stacked;
+
+  /// For a turn's last reply, if no steps show what its request cost: the
+  /// message that starts the request, whose figure the reply shows.
+  final ValueListenable<Block>? request;
 
   @override
   Widget build(BuildContext context) => ValueListenableBuilder(
@@ -332,6 +338,7 @@ class BlockView extends StatelessWidget {
       blockKey: block.key,
       reply: reply,
       actions: this.actions,
+      request: this.request,
     ),
     final ReasoningBlockContent reasoning => _Reasoning(
       reasoning: reasoning,
@@ -466,29 +473,37 @@ final class BlockRow extends ListRow {
 }
 
 /// A turn's calls, with the thoughts among them, as `rows`, which a
-/// [StepsView] shows as one line until it is opened: how many `calls`, and
-/// how many of them `failed`.
+/// [StepsView] shows as one line until it is opened: how many `calls`, how
+/// many of them `failed`, and once the turn is over, what the request that
+/// block `message` starts cost.
 final class StepsRow extends ListRow {
   const StepsRow({
     required this.rows,
     required this.calls,
     required this.failed,
+    this.message,
   });
 
   final List<BlockRow> rows;
   final int calls;
   final int failed;
+  final int? message;
 
   @override
   bool operator ==(Object other) =>
       other is StepsRow &&
       listEquals(other.rows, this.rows) &&
       other.calls == this.calls &&
-      other.failed == this.failed;
+      other.failed == this.failed &&
+      other.message == this.message;
 
   @override
-  int get hashCode =>
-      Object.hash(Object.hashAll(this.rows), this.calls, this.failed);
+  int get hashCode => Object.hash(
+    Object.hashAll(this.rows),
+    this.calls,
+    this.failed,
+    this.message,
+  );
 }
 
 /// The fewest calls in a row that fold into a stack.
@@ -544,7 +559,7 @@ const fewestRunningSteps = 4;
 /// reply or the turn's end that follows them, and the other blocks among
 /// them, such as an effect or an earlier reply, keep theirs. A call that
 /// waits for the user is not a step. A turn is finished once a sent message
-/// follows it, or once nothing runs.
+/// follows it, or once nothing runs, and its steps then hold its message.
 List<ListRow> foldSteps(
   List<BlockContent> contents,
   List<BlockRow> rows, {
@@ -552,6 +567,7 @@ List<ListRow> foldSteps(
 }) {
   final folded = <ListRow>[];
   var turn = <BlockRow>[];
+  int? message;
   for (final row in rows) {
     final content = contents[row.start];
     if (content is! UserBlockContent && content is! PendingSendBlockContent) {
@@ -561,13 +577,18 @@ List<ListRow> foldSteps(
     final finished = content is UserBlockContent || !running;
     folded
       ..addAll(
-        finished ? _foldTurn(contents, turn) : _foldRunning(contents, turn),
+        finished
+            ? _foldTurn(contents, turn, message: message)
+            : _foldRunning(contents, turn),
       )
       ..add(row);
+    message = content is UserBlockContent ? row.start : null;
     turn = [];
   }
   folded.addAll(
-    running ? _foldRunning(contents, turn) : _foldTurn(contents, turn),
+    running
+        ? _foldRunning(contents, turn)
+        : _foldTurn(contents, turn, message: message),
   );
   return folded;
 }
@@ -585,8 +606,13 @@ List<ListRow> _foldRunning(List<BlockContent> contents, List<BlockRow> turn) {
   ];
 }
 
-/// A finished turn's rows, its steps folded if it made a call.
-List<ListRow> _foldTurn(List<BlockContent> contents, List<BlockRow> turn) {
+/// A finished turn's rows, its steps folded if it made a call, with
+/// `message`, which starts its request.
+List<ListRow> _foldTurn(
+  List<BlockContent> contents,
+  List<BlockRow> turn, {
+  int? message,
+}) {
   bool isStep(BlockRow row) => _isStep(contents, row);
   final first = turn.indexWhere(isStep);
   if (first < 0) return turn;
@@ -603,10 +629,49 @@ List<ListRow> _foldTurn(List<BlockContent> contents, List<BlockRow> turn) {
       rows: steps,
       calls: calls.length,
       failed: calls.where((call) => call.status == ToolStatus.failed).length,
+      message: message,
     ),
     ...turn.sublist(end),
   ];
 }
+
+/// The message of each request whose turn has no steps, by its turn's last
+/// reply, as indexes into `contents`, which `rows` show: that reply's
+/// actions show what the request cost, as a turn's steps do otherwise.
+Map<int, int> replyCosts(List<BlockContent> contents, List<ListRow> rows) {
+  final costs = <int, int>{};
+  int? message;
+  int? reply;
+  void end() {
+    if ((message, reply) case (final int message, final int reply)) {
+      costs[reply] = message;
+    }
+  }
+
+  for (final row in rows) {
+    // The turn's steps show what its request cost.
+    if (row is! BlockRow) {
+      message = null;
+      continue;
+    }
+    final content = contents[row.start];
+    if (content is UserBlockContent || content is PendingSendBlockContent) {
+      end();
+      message = content is UserBlockContent ? row.start : null;
+      reply = null;
+    } else if (content is AssistantBlockContent) {
+      reply = row.start;
+    }
+  }
+  end();
+  return costs;
+}
+
+/// What the request that block `message` starts cost, if it has a figure.
+CostView? _costOf(Block message) => switch (message.content) {
+  UserBlockContent(:final cost) => cost,
+  _ => null,
+};
 
 /// Whether `row`, of blocks that show `contents`, folds into its turn's
 /// steps.
@@ -738,6 +803,7 @@ class StepsView extends StatelessWidget {
     required this.calls,
     required this.failed,
     required this.rows,
+    this.message,
   });
 
   /// Its first block's key, with `-steps`, by which it keeps whether it is
@@ -750,10 +816,28 @@ class StepsView extends StatelessWidget {
   /// Its rows' widgets, each set out by this view.
   final List<Widget> rows;
 
+  /// Once the turn is over, the message that starts its request, whose
+  /// figure it shows.
+  final ValueListenable<Block>? message;
+
   @override
   Widget build(BuildContext context) {
+    final message = this.message;
+    if (message == null) return this.steps(context, null);
+    return ValueListenableBuilder(
+      valueListenable: message,
+      builder: (context, message, _) => this.steps(context, _costOf(message)),
+    );
+  }
+
+  /// The steps, and what their request cost, if it has a figure: on their
+  /// line, and opened, line by line above them.
+  Widget steps(BuildContext context, CostView? cost) {
     final failed = this.failed == 0 ? "" : ", ${this.failed} failed";
-    final label = "${this.calls} step${this.calls == 1 ? "" : "s"}$failed";
+    final figure = cost == null ? "" : " · about ${cost.credits}";
+    final calls = "${this.calls} step${this.calls == 1 ? "" : "s"}";
+    final label = "$calls$failed$figure";
+    final rows = _OpenedRows(children: this.rows);
     return _BlockRow(
       padding: const EdgeInsets.symmetric(vertical: Space.s200),
       child: _Disclosure(
@@ -766,8 +850,51 @@ class StepsView extends StatelessWidget {
             fontVariations: [Fonts.weightMedium],
           ),
         ),
-        child: _OpenedRows(children: this.rows),
+        child: cost == null
+            ? rows
+            : Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.only(
+                      top: Space.s200,
+                      left: Space.s200,
+                    ),
+                    child: CostLines(cost: cost),
+                  ),
+                  rows,
+                ],
+              ),
       ),
+    );
+  }
+}
+
+/// What a request cost, as plain lines: the whole, its web searches' part if
+/// it made any, and the model's.
+class CostLines extends StatelessWidget {
+  const CostLines({super.key, required this.cost});
+
+  final CostView cost;
+
+  @override
+  Widget build(BuildContext context) {
+    final cost = this.cost;
+    final searches = cost.searches == 1
+        ? "1 web search"
+        : "${cost.searches} web searches";
+    final style = Fonts.fontUI.copyWith(
+      color: LxPalette.of(context).fgSecondary,
+      fontSize: Fonts.size200,
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text("About ${cost.credits}", style: style),
+        if (cost.searches > 0)
+          Text("$searches: ${cost.searchCredits}", style: style),
+        Text("The model: ${cost.modelCredits}", style: style),
+      ],
     );
   }
 }
@@ -1327,18 +1454,24 @@ class _EditMessageState extends State<EditMessage> {
 }
 
 /// The agent's reply, with copy, regenerate, fork and report, the last two in
-/// its row's menu. The row is under its turn's last reply alone.
+/// its row's menu. The row is under its turn's last reply alone, and ends
+/// with what the turn's request cost if `request` has a figure and no steps
+/// show it.
 class AssistantMessage extends StatelessWidget {
   const AssistantMessage({
     super.key,
     required this.blockKey,
     required this.reply,
     required this.actions,
+    this.request,
   });
 
   final String blockKey;
   final AssistantBlockContent reply;
   final BlockActions actions;
+
+  /// The message that starts the request, as [BlockView] says.
+  final ValueListenable<Block>? request;
 
   /// Copy and Regenerate.
   List<MessageAction> frequentActions(BuildContext context) => [
@@ -1391,7 +1524,24 @@ class AssistantMessage extends StatelessWidget {
   ];
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => _ReplyCost(
+    request: this.request,
+    builder: (figure, lines) => Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        this.message(context, figure),
+        if (lines != null)
+          Padding(
+            padding: const EdgeInsets.only(top: Space.s100),
+            child: lines,
+          ),
+      ],
+    ),
+  );
+
+  /// The reply and its actions, `figure` last among them.
+  Widget message(BuildContext context, Widget? figure) {
     final p = LxPalette.of(context);
     final streaming = this.reply.streaming;
     const none = <MessageAction>[];
@@ -1399,8 +1549,9 @@ class AssistantMessage extends StatelessWidget {
     final rare = streaming ? none : this.rareActions(context);
     final endsTurn = this.actions.blocks.endsTurn(this.blockKey);
     final branches = this.reply.branches;
-    // One shape, streaming or not, so that a stream's end updates the
-    // reply's widgets rather than building them all again.
+    // One shape, streaming or not, and with a figure or not, so that a
+    // stream's end updates the reply's widgets rather than building them all
+    // again.
     return HoverActions(
       alignment: CrossAxisAlignment.start,
       actions: endsTurn ? frequent : none,
@@ -1440,6 +1591,11 @@ class AssistantMessage extends StatelessWidget {
               ),
             ),
           ),
+        if (figure != null)
+          Padding(
+            padding: const EdgeInsets.only(left: Space.s200),
+            child: figure,
+          ),
       ],
       child: MessageSelection(
         actions: [...frequent, ...rare],
@@ -1450,6 +1606,81 @@ class AssistantMessage extends StatelessWidget {
           blockKey: this.blockKey,
         ),
       ),
+    );
+  }
+}
+
+/// What a reply's request cost, once `request` has a figure: the figure, in
+/// grey as the model's name, which opens and closes the request's
+/// [CostLines], built under the reply by `builder`, kept open as [_KeptOpen]
+/// says.
+class _ReplyCost extends StatefulWidget {
+  const _ReplyCost({required this.request, required this.builder});
+
+  final ValueListenable<Block>? request;
+  final Widget Function(Widget? figure, Widget? lines) builder;
+
+  @override
+  State<_ReplyCost> createState() => _ReplyCostState();
+}
+
+class _ReplyCostState extends State<_ReplyCost> with _KeptOpen {
+  @override
+  void initState() {
+    super.initState();
+    this.widget.request?.addListener(this.changed);
+  }
+
+  @override
+  void didUpdateWidget(_ReplyCost old) {
+    super.didUpdateWidget(old);
+    if (old.request == this.widget.request) return;
+    old.request?.removeListener(this.changed);
+    this.widget.request?.addListener(this.changed);
+  }
+
+  @override
+  void dispose() {
+    this.widget.request?.removeListener(this.changed);
+    super.dispose();
+  }
+
+  void changed() => this.setState(() {});
+
+  void press() {
+    DisclosureToggled(this.context).dispatch(this.context);
+    this.toggle();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final request = this.widget.request;
+    final cost = request == null ? null : _costOf(request.value);
+    if (cost == null) return this.widget.builder(null, null);
+    // A node of its own, as the model's name beside it would merge in.
+    final figure = Semantics(
+      container: true,
+      button: true,
+      expanded: this.open,
+      onTap: this.press,
+      excludeSemantics: true,
+      label: "about ${cost.credits}",
+      child: InkWell(
+        borderRadius: BorderRadius.circular(LxRadius.r200),
+        onTap: this.press,
+        child: Text(
+          "about ${cost.credits}",
+          maxLines: 1,
+          style: Fonts.fontUI.copyWith(
+            color: LxPalette.of(context).fgTertiary,
+            fontSize: Fonts.size100,
+          ),
+        ),
+      ),
+    );
+    return this.widget.builder(
+      figure,
+      this.open ? CostLines(cost: cost) : null,
     );
   }
 }

@@ -22,6 +22,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         ChatView,
         ChatsUpdate,
         ConfirmView,
+        CostView,
         CreditsUpdate,
         CreditsView,
         DeletionView,
@@ -435,7 +436,8 @@ const HaltView halt = HaltView(
   confirm: "The core's question?",
 );
 
-Block userBlock(String key, String text) => Block(
+/// A message of the user's, whose request cost `cost`.
+Block userBlock(String key, String text, {CostView? cost}) => Block(
   key: key,
   at: 1,
   content: UserBlockContent(
@@ -443,7 +445,16 @@ Block userBlock(String key, String text) => Block(
     text: text,
     attachments: const [],
     mine: true,
+    cost: cost,
   ),
+);
+
+/// What the fake's research request costs.
+const CostView researchCost = CostView(
+  credits: "167 credits",
+  searches: 2,
+  searchCredits: "150",
+  modelCredits: "17",
 );
 
 Block replyBlock(String key, String text, {bool streaming = false}) => Block(

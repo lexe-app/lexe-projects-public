@@ -1,7 +1,8 @@
 // A thinking turn whose home has said nothing of it for a while: its chat's
 // header says it still waits for the model, in place of "Thinking", and a
 // note over the composer says what to do, until something comes. Either
-// way, the header counts how long the turn has waited.
+// way, the header counts how long the turn has waited, and says what its
+// request has cost once that has a figure.
 
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
@@ -9,6 +10,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         ChatUpdate,
         ChatView,
         ComputerView,
+        CostView,
         HomesUpdate,
         OnlineHomeState,
         RunView;
@@ -31,8 +33,14 @@ const String quietNote =
 
 const OnlineHomeState online = OnlineHomeState(computer: ComputerView.ready);
 
-/// Chat `a`, its run `run` since `since`, quiet if `quiet`.
-ChatView chatIn(RunView run, {bool quiet = false, int? since}) => ChatView(
+/// Chat `a`, its run `run` since `since`, quiet if `quiet`, its request
+/// having cost `cost` so far.
+ChatView chatIn(
+  RunView run, {
+  bool quiet = false,
+  int? since,
+  CostView? cost,
+}) => ChatView(
   id: "a",
   home: "cloud",
   title: "Look at my notes",
@@ -42,6 +50,7 @@ ChatView chatIn(RunView run, {bool quiet = false, int? since}) => ChatView(
   pending: false,
   held: true,
   browser: false,
+  cost: cost,
 );
 
 /// The app in a window of `size`, signed in, with the cloud home online and
@@ -157,6 +166,43 @@ void main() {
     // The approval's card asks, and the header says nothing.
     await show(RunView.waitingApproval);
     expect(inHeader(find.text("Waiting for you")), findsNothing);
+  });
+
+  testWidgets("the header says what the running request has cost, once it "
+      "has a figure", (tester) async {
+    final t = await pumpThinking(
+      tester,
+      blocks: [userBlock("1", "Look at my notes")],
+    );
+    const cost = CostView(
+      credits: "89 credits",
+      searches: 1,
+      searchCredits: "75",
+      modelCredits: "14",
+    );
+    final since = DateTime.now()
+        .subtract(const Duration(hours: 2))
+        .millisecondsSinceEpoch;
+    Future<void> show({CostView? cost, int? since}) async {
+      t.apply(
+        ChatUpdate(
+          chat: chatIn(RunView.tool, cost: cost, since: since),
+        ),
+      );
+      await tester.pump();
+    }
+
+    await show();
+    expect(inHeader(find.text("Working")), findsOne);
+    await show(cost: cost);
+    expect(inHeader(find.text("Working · about 89 credits")), findsOne);
+    await show(cost: cost, since: since);
+    expect(
+      inHeader(
+        find.textContaining(RegExp(r"^Working · 2 h.* · about 89 credits$")),
+      ),
+      findsOne,
+    );
   });
 
   test("the quiet changes no other run's status", () {
