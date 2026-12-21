@@ -296,6 +296,9 @@ struct Servers {
     /// Wakes the cloud home without its computer for each wake that asks
     /// for that start, as lexe.bot's free tier may pick.
     picks_without_computer: bool,
+    /// The cloud homes' state without their computers, as the account's
+    /// listing gives it.
+    lists_without_computer: Option<DesktopState>,
     /// The cloud home as lexe.cloud has it awake without its computer, on
     /// [`Servers::host`].
     service_only: Option<FakeServiceOnly>,
@@ -1615,7 +1618,10 @@ impl Servers {
             name: put.name.clone(),
             connected: self.lexebots.contains_key(home),
             desktop: None,
-            without_computer: None,
+            without_computer: self
+                .lists_without_computer
+                .filter(|_| put.kind == HomeKind::Cloud)
+                .map(Into::into),
             next_wake: None,
             alarm: self.alarm.clone(),
             deleted: self

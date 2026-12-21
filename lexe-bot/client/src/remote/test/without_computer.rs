@@ -77,6 +77,26 @@ async fn only_a_device_that_may_asks_for_it() {
     assert!(servers.provisioned_without_computer.is_empty());
 }
 
+/// A device whose config doesn't say it may shows a home that another
+/// device woke without its computer as its desktop reads: asleep.
+#[tokio::test]
+async fn only_a_device_that_may_shows_the_wake() {
+    let (client, platform, mut watch) = signed_up().await;
+    let home = cloud_home(&platform).await;
+    watch
+        .until("asleep", state_is(home, HomeState::Asleep))
+        .await;
+    platform.servers().lists_without_computer = Some(DesktopState::Waking);
+    let reads = platform.servers().homes_reads;
+    servers_hold(&platform, "later reads", |s| s.homes_reads > reads + 1).await;
+
+    let shown = client.inner().read(|state| {
+        let account = state.session.account().expect("Unlocked");
+        account.state.home_states.get(&home).cloned()
+    });
+    assert_eq!(shown, Some(HomeState::Asleep));
+}
+
 /// A home already running without its computer, as another device
 /// started it, is joined: its host is given nothing again.
 #[tokio::test]

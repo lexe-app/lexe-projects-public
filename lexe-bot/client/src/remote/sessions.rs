@@ -326,8 +326,11 @@ impl Ctx {
             {
                 continue;
             }
-            // A home woken without its computer has its desktop asleep.
-            let desktop = home.without_computer.or(home.desktop);
+            // A home woken without its computer has its desktop asleep; a
+            // client that may not start one so goes by its desktop alone.
+            let without_computer = self.config.without_computer;
+            let woken = home.without_computer.filter(|_| without_computer);
+            let desktop = woken.or(home.desktop);
             let state = match (home.kind, desktop) {
                 (HomeKind::Cloud, Some(DesktopState::Waking)) =>
                     HomeState::Waking {
