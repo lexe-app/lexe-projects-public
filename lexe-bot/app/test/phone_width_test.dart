@@ -1,6 +1,8 @@
 // A routine's row and a chat's header on a phone 402 wide, in the app's
 // font. Apart from the other tests, as the app's font, once loaded, stays.
 
+import 'dart:ui' show BoxHeightStyle;
+
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
         ChatView,
@@ -35,6 +37,49 @@ Future<void> phone(WidgetTester tester) async {
 RenderParagraph paragraph(WidgetTester tester, String text) =>
     tester.renderObject<RenderParagraph>(find.text(text));
 
+/// Where the middle of `text`'s first line is, down the screen.
+double firstLine(WidgetTester tester, String text) {
+  final shown = paragraph(tester, text);
+  final line = shown
+      .getBoxesForSelection(
+        const TextSelection(baseOffset: 0, extentOffset: 1),
+        boxHeightStyle: BoxHeightStyle.max,
+      )
+      .single;
+  return shown.localToGlobal(Offset(0, (line.top + line.bottom) / 2)).dy;
+}
+
+/// A routine every Friday at 5 PM, named `name`.
+RoutineView routine(String id, String name) => RoutineView(
+  id: id,
+  home: "cloud",
+  schedule: const CronScheduleView(expr: "0 17 * * 5", tz: "UTC"),
+  prompt: "Sort my Downloads into folders",
+  name: name,
+  enabled: true,
+  done: false,
+  auto: true,
+  pending: false,
+  running: false,
+  waitsForDevice: false,
+);
+
+/// The routines page showing `routines`.
+Future<TestStore> routinesPage(
+  WidgetTester tester,
+  List<RoutineView> routines,
+) async {
+  final t = TestStore()..signIn();
+  t.apply(RoutinesUpdate(routines: routines));
+  await tester.pumpWidget(
+    MaterialApp(
+      theme: LxTheme.light(),
+      home: RoutinesPage(store: t.store, onChat: (_) {}),
+    ),
+  );
+  return t;
+}
+
 /// How many lines `text` takes.
 int lines(WidgetTester tester, String text) => paragraph(tester, text)
     .getBoxesForSelection(
@@ -49,32 +94,7 @@ void main() {
       "switch and a menu that runs or deletes it", (tester) async {
     await phone(tester);
     const title = "Tidy my Downloads folder every Friday evening";
-    final t = TestStore()..signIn();
-    t.apply(
-      const RoutinesUpdate(
-        routines: [
-          RoutineView(
-            id: "r",
-            home: "cloud",
-            schedule: CronScheduleView(expr: "0 17 * * 5", tz: "UTC"),
-            prompt: "Sort my Downloads into folders",
-            name: title,
-            enabled: true,
-            done: false,
-            auto: true,
-            pending: false,
-            running: false,
-            waitsForDevice: false,
-          ),
-        ],
-      ),
-    );
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: LxTheme.light(),
-        home: RoutinesPage(store: t.store, onChat: (_) {}),
-      ),
-    );
+    final t = await routinesPage(tester, [routine("r", title)]);
     expect(lines(tester, title), 2);
     expect(paragraph(tester, title).didExceedMaxLines, isFalse);
     // The lines under the title pass under the switch, to the row's end.
@@ -101,6 +121,30 @@ void main() {
     await tester.tap(find.widgetWithText(FilledButton, "Delete"));
     await tester.pumpAndSettle();
     expect(t.dispatched.last, const DeleteRoutineIntent(id: "r"));
+  });
+
+  testWidgets("a routine's icon, switch and menu sit on its title's first "
+      "line, whether or not the title wraps", (tester) async {
+    await phone(tester);
+    const wraps = "Tidy my Downloads folder every Friday evening";
+    const fits = "Water the plants";
+    await routinesPage(tester, [routine("a", wraps), routine("b", fits)]);
+    expect(lines(tester, wraps), 2);
+    expect(lines(tester, fits), 1);
+    for (final title in [wraps, fits]) {
+      final row = find.ancestor(
+        of: find.text(title),
+        matching: find.byType(ListTile),
+      );
+      double middle(Finder finder) =>
+          tester.getCenter(find.descendant(of: row, matching: finder)).dy;
+      // A quarter of a logical pixel is less than a pixel of a phone's
+      // screen, so no one sees it.
+      final onLine = moreOrLessEquals(firstLine(tester, title), epsilon: 0.25);
+      expect(middle(find.byIcon(LxIcons.routines)), onLine);
+      expect(middle(find.byType(Switch)), onLine);
+      expect(middle(find.byTooltip("Routine actions")), onLine);
+    }
   });
 
   testWidgets("a chat's header shows its browser and desktop as icons, "

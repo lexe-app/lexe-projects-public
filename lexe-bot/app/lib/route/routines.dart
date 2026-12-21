@@ -313,33 +313,51 @@ class _RoutineTile extends StatelessWidget {
     // On a phone the switch and a menu of the rest sit on the title's line,
     // so that the title and the lines under it keep the row's width.
     final narrow = MediaQuery.sizeOf(context).width < LxBreakpoints.wide;
+    final icon = switch (state) {
+      RoutineState.running || RoutineState.pending => const Spinner(size: 18),
+      _ => Icon(LxIcons.routines, color: p.fgSecondary),
+    };
     return ListTile(
       onTap: this.onEdit,
       titleAlignment: narrow ? ListTileTitleAlignment.top : null,
-      leading: switch (state) {
-        RoutineState.running || RoutineState.pending => const Spinner(size: 18),
-        _ => Icon(LxIcons.routines, color: p.fgSecondary),
-      },
+      // On a phone the icon's box is as high as [_OnFirstLine]'s and starts
+      // at the title's top, so the icon is centred on the title's first line,
+      // as the switch and the menu are.
+      leading: narrow
+          ? SizedBox(
+              height: kMinInteractiveDimension,
+              child: Center(widthFactor: 1, child: icon),
+            )
+          : icon,
       title: narrow
           ? Row(
+              crossAxisAlignment: CrossAxisAlignment.baseline,
+              textBaseline: TextBaseline.alphabetic,
               children: [
                 Expanded(child: title),
-                ?toggle,
-                MoreMenu(
-                  tooltip: "Routine actions",
-                  color: p.fgSecondary,
-                  items: [
-                    // Left out while a run waits, so that a run isn't asked
-                    // for twice.
-                    if (!routine.running)
-                      MoreMenuItem(LxIcons.run, "Run now", this.onRun),
-                    MoreMenuItem(
-                      LxIcons.delete,
-                      "Delete",
-                      this.onDelete,
-                      destructive: true,
-                    ),
-                  ],
+                _OnFirstLine(
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      ?toggle,
+                      MoreMenu(
+                        tooltip: "Routine actions",
+                        color: p.fgSecondary,
+                        items: [
+                          // Left out while a run waits, so that a run isn't
+                          // asked for twice.
+                          if (!routine.running)
+                            MoreMenuItem(LxIcons.run, "Run now", this.onRun),
+                          MoreMenuItem(
+                            LxIcons.delete,
+                            "Delete",
+                            this.onDelete,
+                            destructive: true,
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
                 ),
               ],
             )
@@ -416,6 +434,27 @@ class _RoutineTile extends StatelessWidget {
             ),
     );
   }
+}
+
+/// `child`, [kMinInteractiveDimension] high, with the baseline of a hidden
+/// line of the ambient text in its middle. So in a row aligned by baseline, a
+/// text's first line is centred on `child`.
+class _OnFirstLine extends StatelessWidget {
+  const _OnFirstLine({required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => SizedBox(
+    height: kMinInteractiveDimension,
+    child: Stack(
+      alignment: Alignment.center,
+      children: [
+        const Opacity(opacity: 0, child: Text(" ")),
+        IgnoreBaseline(child: this.child),
+      ],
+    ),
+  );
 }
 
 /// What a routine's state line says.
