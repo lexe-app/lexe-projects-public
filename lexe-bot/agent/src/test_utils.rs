@@ -20,8 +20,8 @@ use futures_channel::oneshot;
 use futures_core::Stream;
 use image::{ImageEncoder, RgbImage, codecs::jpeg::JpegEncoder};
 use lexe_bot_core::{
-    ids::{ChatId, NodeId},
-    log::{BlobRef, Gate, Mode, Node, Part, Payload},
+    ids::{ChatId, ModelId, NodeId},
+    log::{BlobRef, Gate, Mode, Node, Part, Payload, Usage},
     session::{ComputerState, DeltaField},
 };
 use lexe_byte_array::ByteArray;
@@ -84,6 +84,9 @@ pub enum Step {
     /// Fails the turn as the model provider would, refusing the key as its
     /// account has no credit left.
     NoCredit,
+    /// Asks for a summary, and tells the sink what its call, which no node
+    /// keeps, used.
+    Used { model: ModelId, usage: Usage },
 }
 
 /// The `shell` tool's input.
@@ -318,9 +321,12 @@ impl Harness for ScriptedHarness {
                 }
                 took = true;
             }
-            // Each step but a wait is a response of the model's.
-            if !matches!(step, Step::Wait) {
-                out.asking(Ask::Response).await?;
+            // Each step but a wait asks the model, for a summary or else a
+            // response.
+            match step {
+                Step::Wait => {}
+                Step::Used { .. } => out.asking(Ask::Summary).await?,
+                _ => out.asking(Ask::Response).await?,
             }
             let end = match step {
                 Step::Item { deltas, payload } => {
@@ -346,6 +352,10 @@ impl Harness for ScriptedHarness {
                     None => Some(TurnEnd::Stopped),
                 },
                 Step::NoCredit => return Err(HarnessError::NoCredit),
+                Step::Used { model, usage } => {
+                    out.used(&model, usage).await;
+                    None
+                }
             };
             if let Some(end) = end {
                 return Ok(end);
@@ -378,6 +388,9 @@ pub struct RecordingSink {
     /// The attachments of each message it was asked to put on the
     /// computer, after how many asks.
     pub attached: Vec<(usize, Vec<BlobRef>)>,
+    /// What the turn's calls that no node keeps used, each after how many
+    /// finished nodes.
+    pub used: Vec<(usize, ModelId, Usage)>,
     /// Why it can't put attachments there, while set.
     pub unplaced: Option<String>,
 }
@@ -467,6 +480,11 @@ impl TurnSink for RecordingSink {
         self.entries.extend(harness.map(|entry| (item, entry)));
         // As [`Self::path`] stores it.
         Ok(0)
+    }
+
+    async fn used(&mut self, model: &ModelId, usage: Usage) {
+        let finished = self.finished().len();
+        self.used.push((finished, model.clone(), usage));
     }
 
     async fn attach(

@@ -1658,12 +1658,13 @@ async fn compact_summarizes_a_path() {
 }
 
 /// Once the context reaches `compact_at`, a summary goes on the path before
-/// the next model call, which reads it in place of what it stands for.
+/// the next model call, which reads it in place of what it stands for. What
+/// the summary used goes to the sink after its node.
 #[tokio::test]
 async fn the_path_is_compacted_when_due() {
     let replies = [
         Reply::text("Hello").with_usage(990, 20),
-        Reply::text("We said hi"),
+        Reply::text("We said hi").with_usage(1200, 80),
         Reply::text("Fine"),
     ];
     let endpoint = ScriptedEndpoint::start(replies).await;
@@ -1692,6 +1693,12 @@ async fn the_path_is_compacted_when_due() {
     );
     assert_eq!(payloads[1], assistant("Fine"));
     assert_eq!(sink.asks, [Ask::Summary, Ask::Response]);
+    let used = Usage {
+        input_tokens: 1200,
+        output_tokens: 80,
+        cached_tokens: 0,
+    };
+    assert_eq!(sink.used, [(1, ModelId::from(MODEL), used)]);
     let summarize = &endpoint.requests()[1];
     assert_eq!(summarize["messages"][0]["content"], compact::SYSTEM);
     let after = messages(&endpoint, 2);
@@ -3552,13 +3559,15 @@ async fn a_request_too_long_is_compacted_and_made_again() {
         "{e}"
     );
 
-    // A summary that calls a tool fails the turn, in words of its own.
+    // A summary that calls a tool fails the turn, in words of its own, and
+    // what it used still goes to the sink.
     let call = Reply::calls("", &[("c1", "shell", "{}")]);
     let endpoint = ScriptedEndpoint::start([Reply::too_long(), call]).await;
     let harness = self::harness(&endpoint);
     let summarized = turn(&harness, asked("Hi"), Mode::Ask);
     let sink = RecordingSink::default();
-    let (end, _, _) = run(&harness, summarized, &computer, sink, nothing).await;
+    let (end, sink, _) =
+        run(&harness, summarized, &computer, sink, nothing).await;
     let Err(error @ HarnessError::Summary(_)) = end else {
         panic!("Not a failed summary: {end:?}");
     };
@@ -3567,6 +3576,12 @@ async fn a_request_too_long_is_compacted_and_made_again() {
         "This chat got too long and couldn't be summarized. Try again, or \
          start a new chat."
     );
+    let used = Usage {
+        input_tokens: 100,
+        output_tokens: 10,
+        cached_tokens: 0,
+    };
+    assert_eq!(sink.used, [(0, ModelId::from(MODEL), used)]);
 }
 
 /// A turn asks the model only once its sink lets it. A sink that refuses

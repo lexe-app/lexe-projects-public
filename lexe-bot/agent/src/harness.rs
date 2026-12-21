@@ -18,7 +18,7 @@ use futures_channel::mpsc;
 use futures_core::Stream;
 use lexe_bot_core::{
     ids::{ChatId, ModelId, NodeId, WriterId},
-    log::{BlobRef, Mode, Node, Payload, Prompt, RecordRef},
+    log::{BlobRef, Mode, Node, Payload, Prompt, RecordRef, Usage},
     session::DeltaField,
 };
 use lexe_crypto::ed25519;
@@ -167,6 +167,11 @@ pub trait TurnSink: Send {
         payload: Payload,
         harness: Option<String>,
     ) -> Result<u64, SinkError>;
+
+    /// What a model call that no node keeps used, as a summary's whether or
+    /// not it was stored: `model` is the id the call asked for. Called after
+    /// the summary's node, if any, is finished.
+    async fn used(&mut self, _model: &ModelId, _usage: Usage) {}
 
     /// Puts `attachments`, a user message's, on the computer, each at its
     /// [`uploads::path`](crate::uploads::path), and returns once they are

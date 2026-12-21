@@ -73,7 +73,9 @@ use crate::{
         Ask, Control, Harness, HarnessError, Turn, TurnControl, TurnEnd,
         TurnSink,
     },
-    provider::{Event, Message, Provider, ProviderError, Request, Stop},
+    provider::{
+        Event, Message, Provider, ProviderError, Request, Response, Stop,
+    },
     tools::{self, Bound, Parts, Tool, ToolContext, ToolError},
 };
 
@@ -413,15 +415,16 @@ impl AgentHarness {
         self.tools.iter().find(|tool| tool.name() == name)
     }
 
-    /// A summary of `items`, written by `model` in at most `max_tokens`,
-    /// shown the images `shown` shows.
+    /// `model`'s response to a request for a summary of `items`, in at most
+    /// `max_tokens`, shown the images `shown` shows. [`compact::summary`]
+    /// reads the summary from it.
     async fn summarize(
         &self,
         items: &[Item],
         model: &ModelId,
         max_tokens: u32,
         shown: &Shown,
-    ) -> Result<String, HarnessError> {
+    ) -> Result<Response, HarnessError> {
         let request = Request {
             model: model.clone(),
             messages: vec![
@@ -438,13 +441,7 @@ impl AgentHarness {
         };
         let stream = self.provider.stream(request).await;
         let response = stream.map_err(helpers::provider)?.response().await;
-        let response = response.map_err(helpers::provider)?;
-        match response.stop {
-            Stop::Length => Err(HarnessError::Summary("It was cut off")),
-            _ if !response.calls.is_empty() =>
-                Err(HarnessError::Summary("It called a tool")),
-            _ => Ok(response.text),
-        }
+        response.map_err(helpers::provider)
     }
 }
 
@@ -515,7 +512,7 @@ impl Harness for AgentHarness {
         // With no computer to read them from, it is shown no images.
         let none = Shown::default();
         let summary = self.summarize(&items, &turn.model, max_tokens, &none);
-        let text = summary.await?;
+        let text = compact::summary(summary.await?)?;
         Ok(Payload::Summary { text })
     }
 }
@@ -1163,10 +1160,27 @@ impl Run<'_> {
             self.config.max_tokens,
             shown,
         );
-        let Some(text) = self.ctl.until_stopped(summary).await else {
+        let Some(response) = self.ctl.until_stopped(summary).await else {
             return Ok(Some(TurnEnd::Stopped));
         };
-        let mut text = text?;
+        let response = response?;
+        let used = response.usage.map(|usage| (response.model.clone(), usage));
+        let stored = match compact::summary(response) {
+            Ok(text) => self.store_summary(text).await,
+            Err(refused) => Err(refused),
+        };
+        if let Some((model, usage)) = used {
+            self.out.used(&model, usage).await;
+        }
+        stored.map(|()| None)
+    }
+
+    /// Stores `text`, a summary of the path, ended with the user's latest
+    /// message.
+    async fn store_summary(
+        &mut self,
+        mut text: String,
+    ) -> Result<(), HarnessError> {
         let latest = history::latest_message(&self.items);
         if let Some((_, latest)) = &latest {
             text.push_str(&format!(
@@ -1178,8 +1192,7 @@ impl Run<'_> {
             ..Entry::default()
         });
         let item = self.out.begin();
-        self.finish(item, Payload::Summary { text }, entry).await?;
-        Ok(None)
+        self.finish(item, Payload::Summary { text }, entry).await
     }
 
     /// How the next request shows the images of the path's messages, unless

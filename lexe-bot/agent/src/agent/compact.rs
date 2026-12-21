@@ -9,7 +9,8 @@ use crate::{
         history::{self, Item},
         images::Shown,
     },
-    provider::Message,
+    harness::HarnessError,
+    provider::{Message, Response, Stop},
 };
 
 /// The system prompt of a request for a summary.
@@ -84,6 +85,17 @@ pub(super) fn request(items: &[Item], shown: &Shown) -> Message {
     Message::User {
         text: prompt,
         images,
+    }
+}
+
+/// The summary that `response`, to [`request`], wrote, unless it was cut off
+/// or called a tool.
+pub(super) fn summary(response: Response) -> Result<String, HarnessError> {
+    match response.stop {
+        Stop::Length => Err(HarnessError::Summary("It was cut off")),
+        _ if !response.calls.is_empty() =>
+            Err(HarnessError::Summary("It called a tool")),
+        _ => Ok(response.text),
     }
 }
 
