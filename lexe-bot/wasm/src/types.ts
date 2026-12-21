@@ -775,7 +775,8 @@ max_replica_bytes: number,
  * Whether this client may start a cloud home without its computer, as
  * lexe.bot picks at each wake, and so tells each cloud home how far it
  * read the log, which a home started so waits for before it writes.
- * Off until such starts are tried end to end.
+ * On in staging, where such starts are tried; off in prod until they
+ * are tried end to end.
  */
 without_computer: boolean, 
 /**
