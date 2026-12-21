@@ -1,7 +1,7 @@
 // The bindings, over the real core, which Flutter's build hook builds.
 
 import 'dart:async' show unawaited;
-
+import 'dart:convert' show base64Decode;
 import 'dart:typed_data' show Uint8List;
 
 import 'package:app_rs_dart/ffi/app_rs.dart'
@@ -9,6 +9,7 @@ import 'package:app_rs_dart/ffi/app_rs.dart'
         AppClient,
         FailedCallException,
         FailedOpenException,
+        FeedbackPicture,
         checkPassword,
         initLogs,
         nextLogs;
@@ -107,6 +108,49 @@ void main() {
       throwsA(isA<FailedCallException>()),
     );
   });
+
+  test(
+    "feedback crosses with its pictures, and a refusal comes back",
+    () async {
+      final client = AppClient.fake(scenario: "signed_in", pays: Pays.here);
+      addTearDown(client.dispose);
+      await until(
+        client,
+        (update) =>
+            update is SessionUpdate && update.session is ReadySessionView,
+      );
+
+      // A 1x1 white PNG.
+      final png = base64Decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+"
+        "Av4N70a4AAAAAElFTkSuQmCC",
+      );
+      final shot = FeedbackPicture(
+        name: "shot.png",
+        mediaType: "image/png",
+        data: png,
+      );
+      expect(
+        await client.sendFeedback(text: "Hi", pictures: [shot], chat: null),
+        isNull,
+      );
+
+      final notes = FeedbackPicture(
+        name: "notes.png",
+        mediaType: "image/png",
+        data: Uint8List.fromList([1, 2, 3]),
+      );
+      final refused = await client.sendFeedback(
+        text: "",
+        pictures: [notes],
+        chat: null,
+      );
+      expect(
+        refused?.message,
+        "Couldn't read notes.png as a picture. Remove it and try again.",
+      );
+    },
+  );
 
   // uniffi-dart's returned-buffers fixture, which counts the bytes Rust
   // holds, proves that returned buffers are freed, and this test shows that

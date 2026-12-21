@@ -3,7 +3,7 @@
 import 'dart:convert' show utf8;
 import 'dart:typed_data' show Uint8List;
 
-import 'package:app_rs_dart/ffi/app_rs.dart' show ChatExport;
+import 'package:app_rs_dart/ffi/app_rs.dart' show ChatExport, FeedbackPicture;
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
         AboutView,
@@ -71,6 +71,7 @@ import 'package:lexe_bot/store.dart'
         ClientStore,
         FakeServer,
         ReportReply,
+        SendFeedback,
         Server;
 import 'package:lexe_bot/transfers.dart' show FileCalls, PlatformSaver, Saver;
 import 'package:lexe_bot/updater.dart' show CarriedDrafts;
@@ -112,6 +113,10 @@ class TestStore {
       reportReply: (node, note) {
         this.reported.add((node: node, note: note));
         return this.answerReport(node, note);
+      },
+      sendFeedback: (text, pictures, chat) {
+        this.sentFeedback.add((text: text, pictures: pictures, chat: chat));
+        return this.answerFeedback(text, pictures, chat);
       },
       appleTransactions: (transactions) {
         this.sentApple.add(transactions);
@@ -159,6 +164,13 @@ class TestStore {
 
   /// What a report answers: by default, that it was sent.
   ReportReply answerReport = (node, note) async => null;
+
+  /// Each feedback sent, in order.
+  final List<({String text, List<FeedbackPicture> pictures, String? chat})>
+  sentFeedback = [];
+
+  /// What sending feedback answers: by default, that it was sent.
+  SendFeedback answerFeedback = (text, pictures, chat) async => null;
 
   /// Each call's transactions sent to lexe.bot from Apple, in order.
   final List<List<String>> sentApple = [];

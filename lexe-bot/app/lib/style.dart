@@ -406,6 +406,7 @@ final class LxIcons {
   static const IconData edit = Symbols.edit_rounded;
   static const IconData effect = Symbols.bolt_rounded;
   static const IconData error = Symbols.error_rounded;
+  static const IconData feedback = Symbols.feedback_rounded;
   static const IconData file = Symbols.description_rounded;
   static const IconData files = Symbols.folder_open_rounded;
   static const IconData folder = Symbols.folder_rounded;

@@ -77,6 +77,7 @@ import 'package:lexe_bot/widget/components.dart'
         openPage,
         smallOutlined;
 import 'package:lexe_bot/widget/connections.dart' show HomeConnections;
+import 'package:lexe_bot/widget/feedback.dart' show feedback, shareFeedback;
 import 'package:lexe_bot/widget/homes.dart'
     show
         DiskRow,
@@ -366,8 +367,15 @@ class _SettingsPageState extends State<SettingsPage> {
                 cache: account.fileCache,
                 dispatch: store.dispatch,
               ),
-              // Lock and Sign out apart from the choices above.
+              // Share feedback, on a phone, which has no left bar for it, and
+              // Lock and Sign out, apart from the choices above.
               const SizedBox(height: Space.s300),
+              if (!inDialog)
+                ListTile(
+                  leading: const Icon(LxIcons.feedback),
+                  title: Text(feedback.action),
+                  onTap: () => shareFeedback(context, store.sendFeedback),
+                ),
               ListTile(
                 leading: const Icon(LxIcons.lock),
                 title: const Text("Lock"),

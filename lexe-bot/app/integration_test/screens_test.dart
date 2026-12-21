@@ -2,8 +2,13 @@
 // to the store: the account open elsewhere, a client that failed to start, a
 // wallet's charge that went unanswered, checkable or not, deleting an
 // account with no plan and no credit, and the screens of a server that sends
-// no mail and asks for an invite, as staging's; and the Mac app's updates,
-// from a fake updater. It screenshots each, in light and in dark.
+// no mail and asks for an invite, as staging's; the Mac app's updates, from a
+// fake updater; and the feedback form, as it sends and fails. It screenshots
+// each, in light and in dark.
+
+import 'dart:async' show Completer, unawaited;
+import 'dart:typed_data' show Uint8List;
+import 'dart:ui' as ui;
 
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
@@ -28,13 +33,17 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         SignedOutSessionView,
         UnconfirmedPaymentState,
         UpdateRequiredSessionView;
+import 'package:file_selector/file_selector.dart' show XFile;
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:lexe_bot/app.dart' show UpdateGate;
 import 'package:lexe_bot/logger.dart' as logger;
+import 'package:lexe_bot/route/chat.dart' show ChatPane;
 import 'package:lexe_bot/route/credits.dart' show CreditsPage;
 import 'package:lexe_bot/store.dart' show RemoteServer;
 import 'package:lexe_bot/updater.dart' show FakeUpdater;
+import 'package:lexe_bot/widget/feedback.dart' show FeedbackDialog;
 
 import '../test/fixtures.dart';
 import 'flow_test.dart' show Tour;
@@ -208,7 +217,86 @@ void main() {
       );
       await h.shoot("45-update-ready");
     });
+
+    testWidgets("the feedback form, ${themeMode.name}", (tester) async {
+      sizeWindow(tester);
+      final t = TestStore()..signIn();
+      final h = Harness(tester, themeMode: themeMode, store: t.store);
+      final tour = Tour(h);
+      await h.start();
+
+      // Where it opens with no chat: a phone's Settings.
+      if (!h.wide) {
+        await h.tap(find.byTooltip("Settings"));
+        final row = find.widgetWithText(ListTile, "Share feedback");
+        await tester.ensureVisible(row);
+        await h.shoot("123-feedback-settings");
+        await h.tap(find.byTooltip("Close"));
+        await h.tap(find.text(chatView.title));
+      }
+      t.openChat([
+        userBlock("1", "When is high tide at the harbour today?"),
+        replyBlock("2", "High tide is at 12:40, and low tide at 18:55."),
+      ]);
+      await h.settle();
+      // The left bar's foot, beside the open chat.
+      if (h.wide) await h.shoot("123-feedback-row");
+
+      final shots = [
+        for (final (i, shade) in [0xFFE8ECF2, 0xFFD5DCE6, 0xFFC2CCDA].indexed)
+          XFile.fromData(
+            await plainPng(Color(shade)),
+            path: "Screenshot ${i + 1}.png",
+            mimeType: "image/png",
+          ),
+      ];
+      final sent = Completer<ErrorView?>();
+      t.answerFeedback = (text, pictures, chat) => sent.future;
+      unawaited(
+        showDialog<void>(
+          context: tester.element(find.byType(ChatPane)),
+          builder: (_) => FeedbackDialog(
+            send: t.store.sendFeedback,
+            chat: (id: chatView.id, title: chatView.title, held: true),
+            pickPictures: () async => shots,
+          ),
+        ),
+      );
+      await h.shoot("123-feedback-empty");
+
+      await tour.type(
+        find.descendant(
+          of: find.byType(FeedbackDialog),
+          matching: find.byType(TextField),
+        ),
+        "The tide times are an hour early: the harbour's board says 13:40.",
+      );
+      await tour.hideKeyboard();
+      await h.tap(find.text("Add screenshots"));
+      await h.tap(find.text('Include the chat "${chatView.title}"'));
+      await h.shoot("123-feedback-filled");
+
+      await h.tap(find.text("Send feedback"));
+      await h.shoot("123-feedback-sending", settle: Duration.zero);
+      sent.complete(
+        const ErrorView(
+          kind: ErrorKind.network,
+          message: "Couldn't send. Nothing was lost; try again.",
+        ),
+      );
+      await h.shoot("123-feedback-failed");
+    });
   }
+}
+
+/// A screenshot-sized picture of `color` alone, as a PNG.
+Future<Uint8List> plainPng(Color color) async {
+  final recorder = ui.PictureRecorder();
+  Canvas(recorder).drawColor(color, BlendMode.src);
+  final image = await recorder.endRecording().toImage(1280, 800);
+  final png = await image.toByteData(format: ui.ImageByteFormat.png);
+  image.dispose();
+  return png!.buffer.asUint8List();
 }
 
 /// `t`'s credits, with no plan and no credit.

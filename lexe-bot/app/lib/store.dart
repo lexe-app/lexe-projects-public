@@ -5,7 +5,7 @@ import 'dart:async' show StreamController, unawaited;
 import 'dart:io' show FileSystemException;
 
 import 'package:app_rs_dart/ffi/app_rs.dart'
-    show AppClient, ChatExport, FailedCallException;
+    show AppClient, ChatExport, FailedCallException, FeedbackPicture;
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
         AppleOutcome,
@@ -104,6 +104,15 @@ typedef ExportChat =
 /// couldn't.
 typedef ReportReply = Future<ErrorView?> Function(String node, String note);
 
+/// Sends Lexe feedback of `text`, `pictures`, and chat `chat` if the user
+/// included it: why it couldn't, if it couldn't.
+typedef SendFeedback =
+    Future<ErrorView?> Function(
+      String text,
+      List<FeedbackPicture> pictures,
+      String? chat,
+    );
+
 /// Sends lexe.bot Apple's signed `transactions`, and gives what became of
 /// each, in order. Throws a [FailedCallException] with why it couldn't.
 typedef AppleTransactions =
@@ -124,6 +133,7 @@ class ClientStore {
     this._attach,
     this._exportChat,
     this._reportReply,
+    this._sendFeedback,
     this._appleTransactions,
     this._loadPicture,
     this._fileCalls,
@@ -164,6 +174,8 @@ class ClientStore {
     },
     exportChat: (chat, detail) => client.exportChat(chat: chat, detail: detail),
     reportReply: (node, note) => client.reportReply(node: node, note: note),
+    sendFeedback: (text, pictures, chat) =>
+        client.sendFeedback(text: text, pictures: pictures, chat: chat),
     appleTransactions: (transactions) =>
         client.appleTransactions(transactions: transactions),
     loadPicture: (file) => client.picture(file: file),
@@ -197,6 +209,7 @@ class ClientStore {
   final Attach? _attach;
   final ExportChat? _exportChat;
   final ReportReply? _reportReply;
+  final SendFeedback? _sendFeedback;
   final AppleTransactions? _appleTransactions;
   final Future<Uint8List> Function(AttachmentView file)? _loadPicture;
   final FileCalls? _fileCalls;
@@ -483,6 +496,13 @@ class ClientStore {
   /// it couldn't, if it couldn't. Only a store over a client can.
   Future<ErrorView?> reportReply(String node, String note) =>
       this._reportReply!(node, note);
+
+  /// Sends Lexe feedback, as [SendFeedback]. Only a store over a client can.
+  Future<ErrorView?> sendFeedback(
+    String text,
+    List<FeedbackPicture> pictures,
+    String? chat,
+  ) => this._sendFeedback!(text, pictures, chat);
 
   /// Sends lexe.bot Apple's signed `transactions`, as [AppleTransactions].
   /// Only a store over a client can.

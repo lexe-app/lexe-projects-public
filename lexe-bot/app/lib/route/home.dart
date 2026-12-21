@@ -13,11 +13,12 @@ import 'package:lexe_bot/route/settings.dart' show openSettings;
 import 'package:lexe_bot/route/signed_out.dart' show confirmSignOut;
 import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/style.dart'
-    show LxBreakpoints, LxIcons, LxPalette, Space;
+    show Fonts, LxBreakpoints, LxIcons, LxPalette, LxRadius, Space;
 import 'package:lexe_bot/widget/chats.dart'
     show ChatsList, CreditsLabel, FreeTimeEnding;
 import 'package:lexe_bot/widget/components.dart'
     show LxLogo, Spinner, isApple, isDesktop;
+import 'package:lexe_bot/widget/feedback.dart' show feedback, shareFeedback;
 import 'package:lexe_bot/widget/plan.dart' show PlanWelcome;
 import 'package:lexe_bot/widget/sync.dart'
     show SyncNote, SyncOfflineLine, SyncRefusedBanner;
@@ -186,6 +187,7 @@ class _SidebarFooter extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
+            _FeedbackRow(store: this.store),
             SyncOfflineLine(session: this.store.session),
             FreeTimeEnding(
               credits: this.store.credits,
@@ -219,6 +221,51 @@ class _SidebarFooter extends StatelessWidget {
       ),
     );
   }
+}
+
+/// "Share feedback", muted as the credit below it, which offers the open
+/// chat.
+class _FeedbackRow extends StatelessWidget {
+  const _FeedbackRow({required this.store});
+
+  final ClientStore store;
+
+  Future<void> open(BuildContext context) {
+    final chat = this.store.chat.value;
+    return shareFeedback(
+      context,
+      this.store.sendFeedback,
+      chat: chat == null
+          ? null
+          : (id: chat.id, title: chat.title, held: chat.held),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) => Align(
+    alignment: Alignment.centerLeft,
+    // The sidebar's color hides the page's ink, so the row has its own.
+    child: Material(
+      type: MaterialType.transparency,
+      child: InkWell(
+        onTap: () => this.open(context),
+        borderRadius: BorderRadius.circular(LxRadius.r200),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(
+            horizontal: Space.s100,
+            vertical: Space.s200,
+          ),
+          child: Text(
+            feedback.action,
+            style: Fonts.fontUI.copyWith(
+              color: LxPalette.of(context).fgSecondary,
+              fontSize: Fonts.size200,
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
 }
 
 /// A phone: the chats, from which a chat is pushed.

@@ -35,7 +35,7 @@ import 'package:lexe_bot/route/live_view.dart' show openLiveView;
 import 'package:lexe_bot/route/settings.dart' show openSettings;
 import 'package:lexe_bot/route/signed_out.dart' show confirmSignOut;
 import 'package:lexe_bot/route/verification.dart' show openVerification;
-import 'package:lexe_bot/store.dart' show ClientStore;
+import 'package:lexe_bot/store.dart' show ClientStore, SendFeedback;
 import 'package:lexe_bot/style.dart'
     show Fonts, LxBreakpoints, LxIcons, LxPalette, LxRadius, Space;
 import 'package:lexe_bot/widget/block_list.dart'
@@ -48,6 +48,7 @@ import 'package:lexe_bot/widget/components.dart'
     show LxLogo, ReadableWidth, Spinner, Waited, announce, isDesktop;
 import 'package:lexe_bot/widget/composer.dart' show Composer, ComposerState;
 import 'package:lexe_bot/widget/drop.dart' show DashedOutline, FileDrop;
+import 'package:lexe_bot/widget/feedback.dart' show feedback, shareFeedback;
 import 'package:lexe_bot/widget/homes.dart'
     show
         FailedWakeNotice,
@@ -761,6 +762,7 @@ class ChatHeader extends StatelessWidget {
                   chat: chat,
                   dispatch: store.dispatch,
                   exportChat: store.exportChat,
+                  sendFeedback: store.sendFeedback,
                   erases: erasesDeleted(store.session.value),
                 ),
             ],
@@ -867,6 +869,7 @@ class _ChatMenu extends StatelessWidget {
     required this.chat,
     required this.dispatch,
     required this.exportChat,
+    required this.sendFeedback,
     required this.erases,
   });
 
@@ -875,6 +878,8 @@ class _ChatMenu extends StatelessWidget {
 
   /// Saves a chat as a Markdown file, with `detail`'s detail.
   final Future<void> Function(String chat, ExportDetail detail) exportChat;
+
+  final SendFeedback sendFeedback;
 
   /// Deleting it erases it, as its dialog then says.
   final bool erases;
@@ -885,12 +890,18 @@ class _ChatMenu extends StatelessWidget {
     icon: const Icon(LxIcons.more),
     position: PopupMenuPosition.under,
     onSelected: (choice) {
-      final ChatView(:id, :title) = this.chat;
+      final ChatView(:id, :title, :held) = this.chat;
       switch (choice) {
         case "new":
           this.dispatch(rs.ForkIntent(chat: id));
         case "export":
           chooseExport(context, this.exportChat, id);
+        case "feedback":
+          shareFeedback(
+            context,
+            this.sendFeedback,
+            chat: (id: id, title: title, held: held),
+          );
         case "delete":
           deleteChat(context, this.dispatch, id, title, erases: this.erases);
       }
@@ -901,6 +912,7 @@ class _ChatMenu extends StatelessWidget {
       // Export reads the log, which holds a new chat once its home writes it.
       if (this.chat.held)
         const PopupMenuItem(value: "export", child: Text("Export")),
+      PopupMenuItem(value: "feedback", child: Text(feedback.action)),
       const PopupMenuItem(value: "delete", child: Text("Delete")),
     ],
   );

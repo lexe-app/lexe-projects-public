@@ -289,12 +289,22 @@ void main() {
 
     const newChat = "New chat on this home";
     await show(held: false);
-    expect(await itemsOf(chatMenu), [newChat, "Delete"]);
-    expect(await itemsOf(rowMenu), ["Rename", "Delete"]);
+    expect(await itemsOf(chatMenu), [newChat, "Share feedback", "Delete"]);
+    expect(await itemsOf(rowMenu), ["Rename", "Share feedback", "Delete"]);
 
     await show(held: true);
-    expect(await itemsOf(chatMenu), [newChat, "Export", "Delete"]);
-    expect(await itemsOf(rowMenu), ["Rename", "Export", "Delete"]);
+    expect(await itemsOf(chatMenu), [
+      newChat,
+      "Export",
+      "Share feedback",
+      "Delete",
+    ]);
+    expect(await itemsOf(rowMenu), [
+      "Rename",
+      "Export",
+      "Share feedback",
+      "Delete",
+    ]);
   });
 
   testWidgets("the chat's menu starts a new chat on its home, as the web's: "

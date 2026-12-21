@@ -60,8 +60,8 @@ use lexe_bot_client::{
     },
 };
 use lexe_bot_core::{
-    deploy::Deployment, log::MAX_ATTACHMENTS, seal::MAX_BLOB_DATA_LEN,
-    version::Software,
+    deploy::Deployment, feedback, log::MAX_ATTACHMENTS,
+    seal::MAX_BLOB_DATA_LEN, version::Software,
 };
 use secrecy::Zeroize;
 use tokio::{
@@ -137,6 +137,31 @@ pub struct ChatExport {
     pub name: String,
     /// The text, as UTF-8.
     pub data: Vec<u8>,
+}
+
+/// A picture for [`AppClient::send_feedback`], such as a screenshot: see
+/// [`feedback::FeedbackPicture`].
+#[derive(uniffi::Record)]
+pub struct FeedbackPicture {
+    pub name: String,
+    /// e.g. `image/png`.
+    pub media_type: String,
+    pub data: Vec<u8>,
+}
+
+impl From<FeedbackPicture> for feedback::FeedbackPicture {
+    fn from(picture: FeedbackPicture) -> Self {
+        let FeedbackPicture {
+            name,
+            media_type,
+            data,
+        } = picture;
+        Self {
+            name,
+            media_type,
+            data,
+        }
+    }
 }
 
 /// What a live view shows next: see [`AppLiveView::next`].
@@ -506,6 +531,28 @@ impl AppClient {
         note: String,
     ) -> Option<ErrorView> {
         self.client.report_reply(node, note).await.err()
+    }
+
+    // --- Feedback --- //
+
+    /// Sends Lexe feedback of `text`, `pictures` and chat `chat`, whole, if
+    /// the user included it, made and sealed on the runtime: why it
+    /// couldn't, if it couldn't. See `Client::send_feedback`.
+    pub async fn send_feedback(
+        &self,
+        text: String,
+        pictures: Vec<FeedbackPicture>,
+        chat: Option<String>,
+    ) -> Option<ErrorView> {
+        let pictures = pictures.into_iter().map(Into::into).collect();
+        let client = self.client.clone();
+        let send =
+            async move { client.send_feedback(text, pictures, chat).await };
+        RUNTIME
+            .spawn(send)
+            .await
+            .expect("Sending feedback doesn't panic")
+            .err()
     }
 
     // --- Apple --- //

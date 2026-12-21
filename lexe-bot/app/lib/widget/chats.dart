@@ -18,11 +18,12 @@ import 'package:flutter/services.dart';
 import 'package:lexe_bot/credits.dart'
     show creditLine, freeTimeEnding, needsPlan, standing;
 import 'package:lexe_bot/date_format.dart' as date_format;
-import 'package:lexe_bot/store.dart' show ClientStore;
+import 'package:lexe_bot/store.dart' show ClientStore, SendFeedback;
 import 'package:lexe_bot/style.dart'
     show Fonts, LxIcons, LxPalette, LxRadius, Space;
 import 'package:lexe_bot/widget/components.dart'
     show SectionLabel, Spinner, confirmForGood, isApple, isDesktop;
+import 'package:lexe_bot/widget/feedback.dart' show feedback, shareFeedback;
 import 'package:lexe_bot/widget/homes.dart' show HomeLine, haltOf;
 import 'package:lexe_bot/widget/sync.dart' show erasesDeleted, inFirstSync;
 
@@ -153,6 +154,7 @@ class ChatsList extends StatelessWidget {
                     onOpen: () => this.onOpen(chats[i].id),
                     dispatch: store.dispatch,
                     exportChat: store.exportChat,
+                    sendFeedback: store.sendFeedback,
                     erases: erases,
                   ),
                 ),
@@ -480,7 +482,7 @@ class NewChatTile extends StatelessWidget {
 
 /// A chat in the list: its title, when it last changed, and whether its
 /// agent is working, its turn waits for the user, or its request waits. Its
-/// menu renames, exports and deletes it.
+/// menu renames, exports and deletes it, and shares feedback offering it.
 class ChatTile extends StatelessWidget {
   const ChatTile({
     super.key,
@@ -491,6 +493,7 @@ class ChatTile extends StatelessWidget {
     required this.onOpen,
     required this.dispatch,
     required this.exportChat,
+    required this.sendFeedback,
     required this.erases,
   });
 
@@ -510,6 +513,8 @@ class ChatTile extends StatelessWidget {
   /// Saves a chat as a Markdown file, with `detail`'s detail.
   final Future<void> Function(String chat, ExportDetail detail) exportChat;
 
+  final SendFeedback sendFeedback;
+
   /// Deleting it erases it, as its dialog then says.
   final bool erases;
 
@@ -527,6 +532,7 @@ class ChatTile extends StatelessWidget {
         // Export reads the log, which holds a new chat once its home writes it.
         if (this.chat.held)
           const PopupMenuItem(value: "export", child: Text("Export")),
+        PopupMenuItem(value: "feedback", child: Text(feedback.action)),
         const PopupMenuItem(value: "delete", child: Text("Delete")),
       ],
     );
@@ -536,6 +542,13 @@ class ChatTile extends StatelessWidget {
         await renameChat(context, this.dispatch, this.chat.id, this.chat.title);
       case "export":
         await chooseExport(context, this.exportChat, this.chat.id);
+      case "feedback":
+        final ChatSummary(:id, :title, :held) = this.chat;
+        await shareFeedback(
+          context,
+          this.sendFeedback,
+          chat: (id: id, title: title, held: held),
+        );
       case "delete":
         await deleteChat(
           context,
