@@ -36,12 +36,12 @@ let deleting = $state(false);
 let toggle = $state<HTMLButtonElement>();
 let drawer = $state<HTMLElement>();
 
+/** The page showing: the bots' pages only where the client shows bots. */
 const page = $derived(
   route.page === "chat" ||
     route.page === "settings" ||
     route.page === "routines" ||
-    route.page === "bots" ||
-    route.page === "bot" ||
+    (views.bots && (route.page === "bots" || route.page === "bot")) ||
     route.page === "files" ||
     route.page === "credits"
     ? route.page

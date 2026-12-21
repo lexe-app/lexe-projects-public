@@ -107,6 +107,25 @@ let dragged = $state<string | null>(null);
 const openChat = $derived(
   page === "chat" ? views.chats.find((chat) => chat.id === current) : null,
 );
+/**
+ * The bot whose row takes focus once `shown` says the rows show what was
+ * asked of it, or, if it left the rows, the row at `place`. A change that
+ * doesn't show within 5 s takes no focus.
+ */
+let refocus = $state.raw<{
+  chat: string;
+  place: number;
+  shown: () => boolean;
+} | null>(null);
+
+$effect(() => {
+  if (!refocus?.shown()) return;
+  const { chat, place } = refocus;
+  refocus = null;
+  const links = root.querySelectorAll<HTMLElement>(".bots > li > a");
+  const row = [...links].find((link) => link.dataset.chat === chat);
+  (row ?? links[Math.min(place, links.length - 1)])?.focus();
+});
 
 function go(path: string) {
   navigate(path);
@@ -132,14 +151,33 @@ async function showInSettings(e: MouseEvent, id: string) {
   document.getElementById(id)?.focus();
 }
 
+/** Focuses bot `chat`'s row, or the row at its `place`, once `shown`. */
+function focusOnceShown(chat: string, place: number, shown: () => boolean) {
+  const target = { chat, place, shown };
+  refocus = target;
+  setTimeout(() => {
+    if (refocus === target) refocus = null;
+  }, 5_000);
+}
+
 function pin(chat: string, pin: boolean) {
   const kept = { name: null, color: null, shape: null };
   dispatch({ kind: "set_bot", chat, ...kept, pin });
+  const place = rows.findIndex((row) => row.id === chat);
+  focusOnceShown(chat, place, () => pinned.includes(chat) === pin);
 }
 
 /** Moves the pinned bot `chat` to `place` among the pinned bots. */
 function reorder(chat: string, place: number) {
   dispatch({ kind: "order_bots", bots: moved(pinned, chat, place) });
+  focusOnceShown(chat, place, () => pinned.indexOf(chat) === place);
+}
+
+/** Makes `chat` a bot, and focuses its row as it shows among the bots. */
+async function makeBotOf(chat: ChatSummary) {
+  if (!(await makeBot(chat))) return;
+  // Behind "All N bots" if not in the rows: the last row.
+  focusOnceShown(chat.id, Infinity, () => bots.some((b) => b.id === chat.id));
 }
 
 /**
@@ -237,7 +275,15 @@ function wake(home: HomeView, button: HTMLElement) {
 
   {#if bots.length}
     <h2 class="label" id="bots-label">
-      <a href="/bots" onclick={(e) => follow(e, "/bots")}>Bots</a>
+      <a
+        href="/bots"
+        aria-current={page === "bots" && rows.length === bots.length
+          ? "page"
+          : undefined}
+        onclick={(e) => follow(e, "/bots")}
+      >
+        Bots
+      </a>
     </h2>
     <ul class="chats bots" aria-labelledby="bots-label">
       {#each rows as chat (chat.id)}
@@ -372,8 +418,13 @@ function wake(home: HomeView, button: HTMLElement) {
         </a>
       </div>
       {#if views.bots}
-        <div class={["chat", open && newBot.bot && "current"]}>
-          <button type="button" onclick={() => startBot(onnavigate)}>
+        {@const botOpen = open && !!newBot.bot}
+        <div class={["chat", botOpen && "current"]}>
+          <button
+            type="button"
+            aria-current={botOpen ? "page" : undefined}
+            onclick={() => startBot(onnavigate)}
+          >
             <Icon name="bot" size={16} /> New bot
           </button>
         </div>
@@ -408,7 +459,7 @@ function wake(home: HomeView, button: HTMLElement) {
                   <button
                     type="button"
                     role="menuitem"
-                    onclick={() => makeBot(chat)}
+                    onclick={() => makeBotOf(chat)}
                   >
                     <Icon name="bot" size={16} /> Make this a bot
                   </button>
@@ -742,7 +793,8 @@ function wake(home: HomeView, button: HTMLElement) {
     text-decoration: none;
   }
 
-  .label a:hover {
+  .label a:hover,
+  .label a[aria-current="page"] {
     color: var(--text-strong);
   }
 

@@ -207,7 +207,7 @@ describe("a bot's page", () => {
     expect(name?.getAttribute("maxlength")).toBe("60");
     const buttons = document.querySelectorAll<HTMLElement>("dialog button");
     [...buttons].find((b) => b.textContent?.trim() === "Cancel")?.click();
-    expect(await made).toBeUndefined();
+    expect(await made).toBe(false);
     expect(sent).toEqual([]);
     views.bots = null;
   });

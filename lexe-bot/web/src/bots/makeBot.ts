@@ -37,16 +37,20 @@ export function askForBot(options: {
   });
 }
 
-/** Makes `chat` a bot, with the name and ghost the person picks. */
+/**
+ * Makes `chat` a bot, with the name and ghost the person picks. False if the
+ * person cancels.
+ */
 export async function makeBot(chat: { id: string; title: string }) {
   const bot = await askForBot({
     title: "Make this a bot",
     name: chat.title,
     confirmLabel: "Make it a bot",
   });
-  if (!bot) return;
+  if (!bot) return false;
   const name = bot.name === chat.title ? null : bot.name;
   dispatch({ kind: "set_bot", chat: chat.id, name, ...bot.ghost, pin: null });
+  return true;
 }
 
 /**

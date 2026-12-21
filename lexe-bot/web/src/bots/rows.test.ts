@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { flushSync } from "svelte";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   AccountView,
   BotsView,
@@ -12,6 +12,7 @@ import { connect, views } from "../lib/views.svelte";
 import Sidebar from "../main/Sidebar.svelte";
 import { render } from "../test/mount.svelte";
 import { moved } from "./bots";
+import { newBot } from "./newBot.svelte";
 
 const sent: Record<string, unknown>[] = [];
 connect({
@@ -56,8 +57,15 @@ afterEach(() => {
   views.bots = null;
 });
 
-/** The sidebar, its open chat `current`: its rows' words, by list. */
-function show(chats: ChatSummary[], current: string | null = null) {
+/**
+ * The sidebar, its open chat `current`, on `page`: its rows' words, by list,
+ * each current one marked `*`.
+ */
+function show(
+  chats: ChatSummary[],
+  current: string | null = null,
+  page: "chat" | "bots" = "chat",
+) {
   views.homes = [];
   views.chats = chats;
   const account = {
@@ -66,19 +74,31 @@ function show(chats: ChatSummary[], current: string | null = null) {
     sync: { state: { kind: "live" }, first_sync: false },
     model_consent: true,
   } as unknown as AccountView;
-  const page = render(Sidebar, {
+  const sidebar = render(Sidebar, {
     account,
     current,
-    page: "chat",
+    page,
     onnavigate: () => {},
   });
   const rows = (list: string) =>
     [
-      ...page.target.querySelectorAll(
+      ...sidebar.target.querySelectorAll(
         `ul[aria-labelledby='${list}-label'] .chat > a`,
       ),
     ].map((e) => words(e) + (e.hasAttribute("aria-current") ? "*" : ""));
-  return { ...page, rows };
+  /** The words of each control marked current. */
+  const marked = () =>
+    [...sidebar.target.querySelectorAll("[aria-current]")].map(words);
+  /** Opens the menu of `id`'s row. */
+  const menu = (id: string) => {
+    const link = sidebar.target.querySelector(`a[data-chat='${id}']`);
+    link?.parentElement?.querySelector<HTMLElement>(".trigger")?.click();
+    flushSync();
+  };
+  /** The link of `id`'s row. */
+  const link = (id: string) =>
+    sidebar.target.querySelector<HTMLElement>(`a[data-chat='${id}']`);
+  return { ...sidebar, rows, marked, menu, link };
 }
 
 describe("bots' rows, in the sidebar", () => {
@@ -119,16 +139,11 @@ describe("bots' rows, in the sidebar", () => {
 
   it("move a pinned bot up and down, and pin and unpin", () => {
     views.bots = BOTS;
-    const { target, click } = show([
+    const { target, click, menu } = show([
       chat("a", { pin: 1 }),
       chat("b", { pin: 2 }),
       chat("c", {}),
     ]);
-    const menu = (id: string) => {
-      const row = target.querySelector(`a[data-chat='${id}']`)?.parentElement;
-      row?.querySelector<HTMLElement>(".trigger")?.click();
-      flushSync();
-    };
     menu("a");
     expect(target.textContent).not.toContain("Move up");
     click("Move down");
@@ -246,6 +261,79 @@ describe("bots' rows, in the sidebar", () => {
     expect(drag("dragover", "c").defaultPrevented).toBe(true);
     drag("drop", "c");
     expect(sent).toEqual([{ kind: "order_bots", bots: ["b", "c", "a"] }]);
+  });
+});
+
+describe("bots' rows and focus", () => {
+  it("keep focus on the bot that moved, or the row in its place", () => {
+    views.bots = BOTS;
+    const { click, menu, link } = show([
+      chat("a", { pin: 1 }),
+      chat("b", { pin: 2 }),
+      chat("c", {}),
+    ]);
+    menu("a");
+    click("Move down");
+    views.chats = [chat("b", { pin: 1 }), chat("a", { pin: 2 }), chat("c", {})];
+    flushSync();
+    expect(document.activeElement).toBe(link("a"));
+
+    menu("a");
+    click("Unpin");
+    views.chats = [chat("b", { pin: 1 }), chat("a", {}), chat("c", {})];
+    flushSync();
+    expect(document.activeElement).toBe(link("a"));
+  });
+
+  it("move focus to the next row when the bot leaves the rows", () => {
+    views.bots = BOTS;
+    const rest = [..."bcdefg"].map((id) => chat(id, {}));
+    const { click, menu, link } = show([chat("a", { pin: 1 }), ...rest]);
+    menu("a");
+    click("Unpin");
+    // Unpinned, it last did something, so it is behind "All 7 bots".
+    views.chats = [...rest, chat("a", {})];
+    flushSync();
+    expect(link("a")).toBeNull();
+    expect(document.activeElement).toBe(link("b"));
+  });
+
+  it("focus a chat made a bot on its row among the bots", async () => {
+    views.bots = BOTS;
+    const { menu, link, control } = show([chat("a"), chat("b", {})]);
+    menu("a");
+    control("Make this a bot").click();
+    flushSync();
+    const buttons = document.querySelectorAll<HTMLElement>("dialog button");
+    [...buttons]
+      .find((b) => b.textContent?.trim() === "Make it a bot")!
+      .click();
+    await vi.waitFor(() => expect(sent).toHaveLength(1));
+    views.chats = [chat("a", { pending: true }), chat("b", {})];
+    flushSync();
+    expect(link("a")?.closest("ul")?.getAttribute("aria-labelledby")).toBe(
+      "bots-label",
+    );
+    expect(document.activeElement).toBe(link("a"));
+  });
+
+  it("mark one link current on the Bots page", () => {
+    views.bots = BOTS;
+    const two = [chat("a", { pin: 1 }), chat("b", {})];
+    expect(show(two, null, "bots").marked()).toEqual(["Bots"]);
+
+    document.body.replaceChildren();
+    const seven = [..."abcdefg"].map((id) => chat(id, {}));
+    expect(show(seven, null, "bots").marked()).toEqual(["All 7 bots"]);
+  });
+
+  it("mark New bot current while the new bot waits", () => {
+    views.bots = BOTS;
+    newBot.bot = { name: "Plants", ghost: { color: "lime", shape: "tall" } };
+    expect(show([chat("a")]).marked()).toEqual(["New bot"]);
+    newBot.bot = null;
+    flushSync();
+    expect(show([chat("a")]).marked()).toEqual(["New chat"]);
   });
 });
 
