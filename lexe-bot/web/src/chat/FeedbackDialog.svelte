@@ -1,5 +1,5 @@
 <script lang="ts">
-import { onMount } from "svelte";
+import { onMount, tick } from "svelte";
 import type { ErrorView } from "../../wasm/lexe_bot_wasm.js";
 import { connected } from "../lib/views.svelte";
 import Icon from "../ui/Icon.svelte";
@@ -7,6 +7,7 @@ import Spinner from "../ui/Spinner.svelte";
 import { toast } from "../ui/toast.svelte";
 import {
   FEEDBACK,
+  MAX_PICTURE_BYTES,
   MAX_PICTURES,
   type OfferedChat,
   PICTURE_TYPES,
@@ -14,11 +15,11 @@ import {
 
 /**
  * A modal dialog that sends Lexe feedback: what the person writes, the
- * screenshots they add by its button, a paste or a drop, and `chat` if they
- * tick it. A failure says why and keeps all it held; once sent, it closes
- * and a toast says so. It opens on mount and calls `onclose` once closed, by
- * Cancel, Escape, a click outside or Back, none of which closes it while it
- * sends.
+ * screenshots they add by its button, a paste or a drop, each named by its
+ * place, and `chat` if they tick it. A failure says why and keeps all it
+ * held; once sent, it closes and a toast says so. It opens on mount and
+ * calls `onclose` once closed, by Cancel, Escape, Back or, while it holds
+ * nothing, a click outside, none of which closes it while it sends.
  */
 let { chat, onclose }: { chat: OfferedChat | null; onclose: () => void } =
   $props();
@@ -32,6 +33,8 @@ interface Picture {
 const id = $props.id();
 let dialog: HTMLDialogElement;
 let picker: HTMLInputElement;
+let addButton: HTMLButtonElement;
+let list = $state<HTMLUListElement>();
 let text = $state("");
 let pictures = $state<Picture[]>([]);
 let include = $state(false);
@@ -47,21 +50,32 @@ onMount(() => {
   };
 });
 
-/** Adds the pictures of `files`, up to the most a feedback holds. */
+/**
+ * Adds the pictures of `files`, in order, up to the most a feedback holds,
+ * each of at most `MAX_PICTURE_BYTES`; none is read until it sends. Says why
+ * the first file it skips wasn't added.
+ */
 function add(files: File[]) {
-  const added = files.filter((file) => PICTURE_TYPES.includes(file.type));
-  const room = MAX_PICTURES - pictures.length;
-  if (added.length > room) failed = FEEDBACK.tooMany;
-  else if (added.length < files.length) failed = FEEDBACK.notPicture;
-  else failed = "";
-  for (const file of added.slice(0, room)) {
-    pictures.push({ file, url: URL.createObjectURL(file) });
+  failed = "";
+  for (const file of files) {
+    const place = pictures.length + 1;
+    if (!PICTURE_TYPES.includes(file.type)) failed ||= FEEDBACK.notPicture;
+    else if (place > MAX_PICTURES) failed ||= FEEDBACK.tooMany;
+    else if (file.size > MAX_PICTURE_BYTES) failed ||= FEEDBACK.tooLarge(place);
+    else pictures.push({ file, url: URL.createObjectURL(file) });
   }
 }
 
-function remove(index: number) {
+/**
+ * Removes the picture at `index`, then focuses the remove button of the one
+ * that takes its place, else of the one before it, else "Add screenshots".
+ */
+async function remove(index: number) {
   URL.revokeObjectURL(pictures[index].url);
   pictures.splice(index, 1);
+  await tick();
+  const buttons = list?.querySelectorAll("button");
+  (buttons?.[Math.min(index, pictures.length - 1)] ?? addButton).focus();
 }
 
 function onpick() {
@@ -100,33 +114,53 @@ async function send() {
   sending = true;
   failed = "";
   try {
-    const sent = await Promise.all(
-      pictures.map(
-        async ({ file }) => new Uint8Array(await file.arrayBuffer()),
-      ),
-    );
+    const sent: Uint8Array[] = [];
+    // A file moved or deleted since it was added can't be read.
+    for (const [index, { file }] of pictures.entries()) {
+      const data = await file.arrayBuffer().catch(() => null);
+      if (!data) return fail(FEEDBACK.unread(index + 1));
+      sent.push(new Uint8Array(data));
+    }
     const client = await connected();
     await client.sendFeedback(text, sent, include ? chat?.id : undefined);
-    dialog.close();
+    // Svelte unbinds the dialog once the form is gone.
+    dialog?.close();
     toast({ message: FEEDBACK.sent, tone: "success" });
   } catch (e) {
-    failed = (e as ErrorView).message;
+    fail((e as ErrorView).message);
   } finally {
     sending = false;
   }
+}
+
+/** Says why the send failed: in the form, or in a toast once it is gone. */
+function fail(message: string) {
+  if (dialog?.open) failed = message;
+  else toast({ message, tone: "error" });
 }
 
 function close() {
   if (!sending) dialog.close();
 }
 
-/** Closes on a click on the backdrop, which targets the dialog itself. */
+/**
+ * Closes on a click on the backdrop, which targets the dialog itself, while
+ * the form holds nothing to lose.
+ */
 function closeOnBackdrop(e: MouseEvent) {
-  if (e.target === dialog) close();
+  if (e.target === dialog && empty) close();
+}
+
+/**
+ * Keeps Escape from asking to close while it sends: a browser may let a
+ * second Escape close it past a cancel event it can't cancel.
+ */
+function onkeydown(e: KeyboardEvent) {
+  if (e.key === "Escape" && sending) e.preventDefault();
 }
 </script>
 
-<svelte:window onpopstate={close} />
+<svelte:window onpopstate={close} {onkeydown} />
 
 <!-- The click is on the backdrop; Escape closes a dialog by itself. -->
 <!-- biome-ignore lint/a11y/useKeyWithClickEvents: as above. -->
@@ -161,6 +195,7 @@ function closeOnBackdrop(e: MouseEvent) {
           class="secondary sm"
           disabled={sending || pictures.length >= MAX_PICTURES}
           onclick={() => picker.click()}
+          bind:this={addButton}
         >
           {FEEDBACK.add}
         </button>
@@ -177,14 +212,14 @@ function closeOnBackdrop(e: MouseEvent) {
         />
       </div>
       {#if pictures.length}
-        <ul>
+        <ul bind:this={list}>
           {#each pictures as picture, index (picture.url)}
             <li>
-              <img src={picture.url} alt={picture.file.name} />
+              <img src={picture.url} alt={FEEDBACK.screenshot(index + 1)} />
               <button
                 type="button"
                 class="secondary icon sm"
-                aria-label={FEEDBACK.remove(picture.file.name)}
+                aria-label={FEEDBACK.remove(index + 1)}
                 disabled={sending}
                 onclick={() => remove(index)}
               >

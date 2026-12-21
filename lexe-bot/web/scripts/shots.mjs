@@ -1269,11 +1269,16 @@ async function feedback(ctx) {
   await ctx.shot("sent");
 }
 
-/** The feedback form failing to send, with the server out of reach. */
+/**
+ * The feedback form failing to send, with the server out of reach. Escape,
+ * pressed again and again while it sends, leaves it open.
+ */
 async function feedbackFails(ctx) {
   const dialog = await openFeedback(ctx);
   await fillFeedback(dialog);
   await dialog.getByRole("button", { name: "Send feedback" }).click();
+  await dialog.getByRole("button", { name: "Sending" }).waitFor();
+  for (let i = 0; i < 3; i++) await ctx.page.keyboard.press("Escape");
   await dialog.getByText("Couldn't send. Nothing was lost").waitFor();
   await ctx.shot("failed");
 }

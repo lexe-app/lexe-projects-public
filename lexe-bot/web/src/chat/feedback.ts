@@ -11,6 +11,12 @@ import FeedbackDialog from "./FeedbackDialog.svelte";
 /** The most screenshots a feedback holds, as `Feedback::MAX_PICTURES`. */
 export const MAX_PICTURES = 20;
 
+/**
+ * The largest file a screenshot may be, as a sealed feedback's most,
+ * `lexe_bot_core::feedback::MAX_SEALED_LEN`: 32 MiB.
+ */
+export const MAX_PICTURE_BYTES = 32 * 1024 * 1024;
+
 /** The pictures the client reads. */
 export const PICTURE_TYPES = [
   "image/png",
@@ -27,9 +33,13 @@ export const FEEDBACK = {
   placeholder: "What happened, and what did you expect?",
   add: "Add screenshots",
   count: (count: number) => `${count} of ${MAX_PICTURES}`,
-  remove: (name: string) => `Remove ${name}`,
+  screenshot: (place: number) => `Screenshot ${place}`,
+  remove: (place: number) => `Remove screenshot ${place}`,
   tooMany: `You can add up to ${MAX_PICTURES} screenshots.`,
   notPicture: "Only PNG, JPEG, GIF and WebP pictures can be added.",
+  tooLarge: (place: number) => `Screenshot ${place} is too large to add.`,
+  unread: (place: number) =>
+    `Couldn't read screenshot ${place}. Remove it and add it again.`,
   include: (title: string) => `Include the chat "${title}"`,
   included:
     "Lexe's team will be able to read this whole chat: every message and " +
