@@ -396,7 +396,8 @@ pub enum Scenario {
     RoutineReplied,
     /// Signed in, with two bots on the cloud home, each with a routine that
     /// replied there a few hours ago, a routine that repeats in no bot, and
-    /// a reminder yet to run.
+    /// a reminder yet to run. The only scenario whose client shows bots
+    /// ([`Config::bots`](crate::config::Config::bots)).
     Bots,
     /// Signed in, with the plan broken and the cloud home's computer
     /// deleted three days ago, so that it gets a new one with the plan.
@@ -911,6 +912,9 @@ struct World {
     /// Where this device's user pays, as
     /// [`Config::pays`](crate::config::Config::pays).
     pays: Pays,
+    /// Whether this device's client shows bots, as
+    /// [`Config::bots`](crate::config::Config::bots).
+    bots: bool,
     /// The account's seed.
     seed: [u8; 32],
     /// Signs the devices' records: the seed's account key.
@@ -5538,6 +5542,7 @@ impl World {
             uploads: Vec::new(),
             device: WriterId::from_array([0xd0; 16]),
             pays: Pays::Here,
+            bots: false,
             seed,
             account_key: Keys::from_seed_bytes(seed).account,
             account: AccountNumber::new(2_345_678_900).expect("10 digits"),
@@ -5893,6 +5898,7 @@ impl World {
     /// routine that repeats in no bot, as a home without bots keeps it, and
     /// a reminder yet to run.
     fn bots(&mut self, now: u64) {
+        self.bots = true;
         let cloud = self.homes.values().find(|h| h.kind == HomeKind::Cloud);
         let cloud = cloud.expect("Seeded").id;
         let hour = 60 * 60 * 1000;
@@ -7257,6 +7263,7 @@ impl World {
         state.copies = copies;
         state.device_name = Some(Self::DEVICE_NAME.to_owned());
         state.pays = self.pays;
+        state.bots = self.bots;
         for (i, record) in self.log.iter().enumerate() {
             let _ =
                 state.apply(i as u64 + 1, Some(record.clone()), None, false);
@@ -12532,6 +12539,20 @@ mod test {
             loose.filter_map(|r| r.name.as_deref()).collect::<Vec<_>>();
         loose.sort();
         assert_eq!(loose, ["Plants", "Weekly review"]);
+    }
+
+    /// The client shows bots in `bots` alone, so that elsewhere its views
+    /// offer no ghosts and the screens show no bots.
+    #[tokio::test(start_paused = true)]
+    async fn only_bots_shows_bots() {
+        for (scenario, shows) in
+            [(Scenario::SignedIn, false), (Scenario::Bots, true)]
+        {
+            let client = client(scenario);
+            let mut ui = Ui::new(&client);
+            ui.until("the account", |m| m.settings.is_some()).await;
+            assert_eq!(ui.mirror.bots.is_some(), shows, "{scenario:?}");
+        }
     }
 
     /// The fake home makes a bot a chat again, which deletes its routine,

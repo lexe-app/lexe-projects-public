@@ -48,6 +48,10 @@ pub struct Config {
     /// read the log, which a home started so waits for before it writes.
     /// Off until such starts are tried end to end.
     pub without_computer: bool,
+    /// Whether this client shows bots: above the chats, on a bot's page and
+    /// on the Bots page, which takes the Routines page's place. Off until
+    /// homes move routines into bots (`LEXE_BOT_BOTS`).
+    pub bots: bool,
 }
 
 /// A deployment of lexe.bot and the lexe.cloud it uses.
@@ -103,6 +107,7 @@ impl Config {
             pays: Pays::Here,
             max_replica_bytes: Self::MAX_REPLICA_BYTES,
             without_computer: false,
+            bots: false,
         }
     }
 
@@ -141,6 +146,7 @@ impl Config {
             pays: Pays::Here,
             max_replica_bytes: Self::MAX_REPLICA_BYTES,
             without_computer: false,
+            bots: false,
         }
     }
 }

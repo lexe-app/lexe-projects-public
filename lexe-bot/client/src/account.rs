@@ -199,6 +199,9 @@ pub(crate) struct AccountState {
     /// Where this client's user pays, as
     /// [`Config::pays`](crate::config::Config::pays).
     pub pays: Pays,
+    /// Whether the UI shows bots, as
+    /// [`Config::bots`](crate::config::Config::bots).
+    pub bots: bool,
     pub model: Model,
     /// This device's records the log doesn't have yet, in order of `n`.
     pub outbox: Vec<Outgoing>,
@@ -813,6 +816,7 @@ impl AccountState {
             device,
             device_name: None,
             pays: Pays::Here,
+            bots: false,
             model,
             outbox: Vec::new(),
             recent: VecDeque::new(),
@@ -3831,16 +3835,19 @@ impl AccountState {
             })
     }
 
-    /// What a UI offers for bots' ghosts.
-    pub fn bots_view(&self) -> BotsView {
+    /// What a UI offers for bots' ghosts, if it shows bots.
+    pub fn bots_view(&self) -> Option<BotsView> {
+        if !self.bots {
+            return None;
+        }
         let free = Ghost::suggest(self.model.bots().map(|bot| &bot.ghost));
         let colors = ghost::GhostColor::OFFERED.iter().copied();
         let shapes = ghost::GhostShape::OFFERED.iter().copied();
-        BotsView {
+        Some(BotsView {
             offered_colors: colors.filter_map(GhostColor::of).collect(),
             offered_shapes: shapes.filter_map(GhostShape::of).collect(),
             free_ghost: GhostView::of(&free).expect("Suggests offered ghosts"),
-        }
+        })
     }
 
     /// Every routine not deleted, as last asked for or written, at `now` in
@@ -5567,7 +5574,8 @@ mod test {
     #[test]
     fn free_ghost_follows_offered_order() {
         let mut log = started();
-        let view = log.state.bots_view();
+        log.state.bots = true;
+        let view = log.state.bots_view().expect("Shows bots");
         let colors = ghost::GhostColor::OFFERED.len();
         let shapes = ghost::GhostShape::OFFERED.len();
         assert_eq!(view.offered_colors.len(), colors);
@@ -5578,7 +5586,7 @@ mod test {
         assert_eq!(view.free_ghost, first);
 
         write_bot(&mut log, Some(first.into()));
-        let free = log.state.bots_view().free_ghost;
+        let free = log.state.bots_view().expect("Shows bots").free_ghost;
         assert_eq!(free, pair(GhostColor::Aqua, GhostShape::Tall));
     }
 

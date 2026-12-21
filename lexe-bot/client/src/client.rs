@@ -1588,7 +1588,7 @@ impl State {
             models: state.models.clone(),
             settings: Some(state.settings_view()),
             routines: state.routine_views(now),
-            bots: Some(state.bots_view()),
+            bots: state.bots_view(),
         }
     }
 }

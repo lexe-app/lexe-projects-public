@@ -718,7 +718,13 @@ max_replica_bytes: number,
  * read the log, which a home started so waits for before it writes.
  * Off until such starts are tried end to end.
  */
-without_computer: boolean, };
+without_computer: boolean, 
+/**
+ * Whether this client shows bots: above the chats, on a bot's page and
+ * on the Bots page, which takes the Routines page's place. Off until
+ * homes move routines into bots (`LEXE_BOT_BOTS`).
+ */
+bots: boolean, };
 
 /**
  * What a UI asks before an act that can't be undone.

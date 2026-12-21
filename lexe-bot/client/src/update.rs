@@ -71,7 +71,8 @@ pub enum Update {
         routines: Vec<RoutineView>,
     },
     /// What a UI offers for bots' ghosts; none until the account is
-    /// unlocked.
+    /// unlocked, and in a client that shows no bots
+    /// ([`Config::bots`](crate::config::Config::bots)).
     Bots {
         bots: Option<BotsView>,
     },
