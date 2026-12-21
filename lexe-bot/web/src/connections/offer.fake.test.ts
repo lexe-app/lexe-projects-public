@@ -10,6 +10,8 @@ const PROVIDERS = ["Continue with Google", "Continue with Microsoft"];
 const MAIL =
   "The agent can read your mail and write drafts, and always asks before it " +
   "sends any mail.";
+/** Why the fake agent asks for mail. */
+const MAIL_WHY = "To find Acme's invoice in your mail";
 
 let unmountCard = () => {};
 afterEach(() => {
@@ -60,7 +62,10 @@ async function start(scenario: FakeScenario) {
   /** The cloud home's flow's state, as the card shows it. */
   const flow = () =>
     views.homes.find((home) => home.name === "Cloud")?.connect.flow?.state.kind;
-  /** Opens the chat that `offer_waiting` leaves at its offer. */
+  /**
+   * Opens the chat that `offer_waiting` or `offer_adding` leaves at its
+   * offer.
+   */
   const openAcme = async () => {
     const acme = () => views.chats.find((c) => c.title === "Acme's invoice");
     await until(() => expect(acme()).toBeDefined());
@@ -99,6 +104,21 @@ describe("the agent's offer to connect, on the fake", () => {
       text: "Connected user@example.com",
       lines: ["Connected user@example.com"],
       buttons: [],
+    });
+  });
+
+  it("says why it asks, and what it adds to a connected account", {
+    timeout: 30_000,
+  }, async () => {
+    const { card, openAcme } = await start("offer_adding");
+    await openAcme();
+    expect(card()).toMatchObject({
+      lines: [
+        "To find Acme's invoice in user@example.com",
+        "user@example.com is connected for calendar. This adds mail.",
+        MAIL,
+      ],
+      buttons: ["Not now", "Continue with Google"],
     });
   });
 
@@ -162,7 +182,7 @@ describe("the agent's offer to connect, on the fake", () => {
     ask("Find Acme's invoice in my mail");
     await until(() => expect(offer()).toBeDefined());
     expect(card()).toMatchObject({
-      lines: [MAIL, "Cloud couldn't open your connected accounts."],
+      lines: [MAIL_WHY, MAIL, "Cloud couldn't open your connected accounts."],
       buttons: ["Not now"],
     });
   });
@@ -180,6 +200,7 @@ describe("the agent's offer to connect, on the fake", () => {
     const { text, lines, buttons } = card();
     expect(text).toContain("Connect your calendar");
     expect(lines).toEqual([
+      "To see what's on your calendar",
       "The agent can read and change the events in your calendar.",
       "You said no at Google, so nothing was connected.",
     ]);
@@ -252,7 +273,7 @@ describe("the agent's offer to connect, on the fake", () => {
     ask("Find Acme's invoice in my mail");
     await until(() => expect(offer()).toBeDefined());
     expect(card()).toMatchObject({
-      lines: [MAIL],
+      lines: [MAIL_WHY, MAIL],
       buttons: ["Not now", ...PROVIDERS],
     });
 

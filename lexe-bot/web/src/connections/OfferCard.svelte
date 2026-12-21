@@ -13,9 +13,10 @@ import HomeFlow from "./HomeFlow.svelte";
 
 /**
  * The agent offers to connect the user's mail or calendar to the chat's
- * home: "Not now", and a button per provider, whose step before the sign-in
- * starts the home's flow; then how the offer ended. An offer that names a
- * provider shows that one's button alone.
+ * home: why, in the agent's words, and what it adds to an account connected
+ * already; "Not now", and a button per provider, whose step before the
+ * sign-in starts the home's flow; then how the offer ended. An offer that
+ * names a provider shows that one's button alone.
  */
 let {
   chat,
@@ -55,6 +56,8 @@ function notNow() {
       <Icon name={offer.icon} size={16} />
       <h3 id="{content.call}-title">{offer.title}</h3>
     </header>
+    {#if content.why}<p class="reason">{content.why}</p>{/if}
+    {#if content.adds}<p class="reason">{content.adds}</p>{/if}
     <!-- The step repeats it. -->
     {#if !step}<p class="does">{offer.does}</p>{/if}
     <HomeFlow home={content.home} flow={home?.connect.flow ?? null}>
@@ -125,10 +128,15 @@ function notNow() {
     font-size: var(--fs-sm);
   }
 
+  .reason,
   .does,
   .why {
     color: var(--text-2);
     font-size: var(--fs-sm);
+  }
+
+  .reason {
+    overflow-wrap: anywhere;
   }
 
   .choices {

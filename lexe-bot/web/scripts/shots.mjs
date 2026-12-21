@@ -112,6 +112,8 @@ const SCENARIOS = {
     await shot("sent");
     await drawer(ctx);
   },
+  offer_waiting: (ctx) => offerCard(ctx, /To find Acme's invoice in your/),
+  offer_adding: (ctx) => offerCard(ctx, /This adds mail/),
   sandbox_off_waiting: async (ctx) => {
     const { page, shot } = ctx;
     await drawer(ctx);
@@ -1294,6 +1296,16 @@ async function drawer({ page, size, shot }) {
   await page.getByRole("button", { name: "Chats and homes" }).click();
   await page.waitForTimeout(400);
   await shot("drawer");
+}
+
+/** Opens the chat waiting at an offer, until its card shows `text`. */
+async function offerCard(ctx, text) {
+  const { page, shot } = ctx;
+  await drawer(ctx);
+  await page.getByRole("link", { name: /Acme's invoice/ }).click();
+  await page.getByText(text).waitFor();
+  await page.waitForTimeout(400);
+  await shot("card");
 }
 
 /** Signs out from the account's menu, through its steps. */

@@ -103,6 +103,18 @@ describe("an offer to connect, waiting", () => {
     ]);
   });
 
+  it("says why it asks, and what it adds, under its title", () => {
+    const why = "To look for the Hatch order in ada@example.com";
+    const adds = "ada@example.com is connected for calendar. This adds mail.";
+    const { lines } = card(cloud(READY), { ...offer(), why, adds });
+    expect(lines()).toEqual([
+      why,
+      adds,
+      "The agent can read your mail and write drafts, and always asks before " +
+        "it sends any mail.",
+    ]);
+  });
+
   it("shows the provider it names alone", () => {
     const named = { ...offer(), provider: "microsoft" as const };
     const { buttons, click } = card(cloud(READY), named);
