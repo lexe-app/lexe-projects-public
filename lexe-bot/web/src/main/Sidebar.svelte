@@ -7,6 +7,7 @@ import type {
 } from "../../wasm/lexe_bot_wasm.js";
 import { botRows, botsOf, moved, pinnedIds } from "../bots/bots";
 import { makeBot } from "../bots/makeBot";
+import { newBot, startBot } from "../bots/newBot.svelte";
 import { exportChat } from "../chat/export";
 import RenameField from "../chat/RenameField.svelte";
 import { chatMarker } from "../chat/run";
@@ -44,10 +45,10 @@ import PairForm from "./PairForm.svelte";
 import UpdateNotice from "./UpdateNotice.svelte";
 
 /**
- * The bots, the search of the chats, "New chat" and the chats (each running
- * or waiting marked), the homes and their state, the credit, and the
- * account's menu. In the drawer, each home has one line, which opens it in
- * Settings, and the cloud home's Desktop.
+ * The bots, the search of the chats, "New chat", "New bot" where the client
+ * shows bots, and the chats (each running or waiting marked), the homes and
+ * their state, the credit, and the account's menu. In the drawer, each home
+ * has one line, which opens it in Settings, and the cloud home's Desktop.
  */
 let {
   account,
@@ -341,15 +342,28 @@ function wake(home: HomeView, button: HTMLElement) {
   <!-- While the search has words, the chats it found show in its place. -->
   {#if views.search.kind === "off"}
     {@const open = current === null && page === "chat"}
+    {@const chatOpen = open && !newBot.bot}
     <!-- Over the list, not in it, so that it stays as the list scrolls. -->
-    <div class={["chat", "new", open && "current"]}>
-      <a
-        href="/"
-        aria-current={open ? "page" : undefined}
-        onclick={(e) => follow(e, "/")}
-      >
-        <Icon name="plus" size={16} /> New chat
-      </a>
+    <div class="new">
+      <div class={["chat", chatOpen && "current"]}>
+        <a
+          href="/"
+          aria-current={chatOpen ? "page" : undefined}
+          onclick={(e) => {
+            newBot.bot = null;
+            follow(e, "/");
+          }}
+        >
+          <Icon name="plus" size={16} /> New chat
+        </a>
+      </div>
+      {#if views.bots}
+        <div class={["chat", open && newBot.bot && "current"]}>
+          <button type="button" onclick={() => startBot(onnavigate)}>
+            <Icon name="bot" size={16} /> New bot
+          </button>
+        </div>
+      {/if}
     </div>
     {#if chats.length}
       <ul class="chats" aria-labelledby="chats-label">
@@ -715,7 +729,13 @@ function wake(home: HomeView, button: HTMLElement) {
   }
 
   .new {
+    display: flex;
     flex: none;
+    gap: var(--space-1);
+  }
+
+  .new .chat {
+    flex: 1;
   }
 
   .chat:hover,
@@ -727,7 +747,8 @@ function wake(home: HomeView, button: HTMLElement) {
     background: var(--surface-3);
   }
 
-  .chat a {
+  .chat a,
+  .new button {
     display: flex;
     gap: var(--space-2);
     align-items: center;
@@ -743,9 +764,21 @@ function wake(home: HomeView, button: HTMLElement) {
     outline-offset: -2px;
   }
 
-  /* Its icon under the search's. */
-  .new a {
+  /* Their icons under the search's. */
+  .new a,
+  .new button {
     padding: 0 var(--space-3);
+  }
+
+  .new button {
+    width: 100%;
+    background: transparent;
+    font-weight: inherit;
+  }
+
+  .new .current button {
+    color: var(--text-strong);
+    font-weight: var(--fw-label);
   }
 
   .chat.current a {

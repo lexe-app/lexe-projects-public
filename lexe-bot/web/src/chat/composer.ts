@@ -30,6 +30,15 @@ export function composerKey(
 export const MAX_MESSAGE = 100_000;
 
 /**
+ * The box's placeholder, in a chat or a new one: to the bot named `bot`, or
+ * else to lexe.bot.
+ */
+export function placeholder(inChat: boolean, bot: string | null): string {
+  const name = bot ?? "lexe.bot";
+  return inChat ? `Reply to ${name}` : `Ask ${name} to do something`;
+}
+
+/**
  * Whether pasting `text` over `field`'s selection would take its text past
  * `MAX_MESSAGE`.
  */

@@ -4,7 +4,7 @@ import type {
   SendMode,
   SettingsView,
 } from "../../wasm/lexe_bot_wasm.js";
-import { composerKey, finePrint, type KeyLike } from "./composer";
+import { composerKey, finePrint, type KeyLike, placeholder } from "./composer";
 
 const key = (overrides: Partial<KeyLike>): KeyLike => ({
   key: "Enter",
@@ -60,5 +60,14 @@ describe("finePrint", () => {
 
   it("claims no asking until the settings are read", () => {
     expect(finePrint(null)).toBe("lexe.bot can make mistakes.");
+  });
+});
+
+describe("placeholder", () => {
+  it("names the bot written to, or else lexe.bot", () => {
+    expect(placeholder(true, "Shopper")).toBe("Reply to Shopper");
+    expect(placeholder(false, "Shopper")).toBe("Ask Shopper to do something");
+    expect(placeholder(true, null)).toBe("Reply to lexe.bot");
+    expect(placeholder(false, null)).toBe("Ask lexe.bot to do something");
   });
 });

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { HomeState, HomeView, RunView } from "../../wasm/lexe_bot_wasm.js";
 import { creditsView } from "../test/credits";
-import { canStop, chatMarker, SENDING, sendWait } from "./run";
+import { canStop, chatMarker, routineRunWait, SENDING, sendWait } from "./run";
 
 const chat = (run: RunView, pending = false) => ({ run, pending });
 
@@ -94,6 +94,23 @@ describe("sendWait", () => {
 
   it("says nothing by a halted home's notice", () => {
     expect(sendWait(chat("halted", true), online, credits, false)).toBeNull();
+  });
+});
+
+describe("routineRunWait", () => {
+  it("waits for the run, or for the person at its gate", () => {
+    expect(routineRunWait("thinking", "Shopper")).toEqual({
+      label: "Waits for Shopper's run to finish",
+      busy: true,
+    });
+    expect(routineRunWait("waiting_approval", "Shopper")).toEqual({
+      label: "Answer the request above, or stop the run",
+      busy: false,
+    });
+    expect(routineRunWait("stopping", "Shopper")?.label).toBe(
+      "Waits for Shopper's run to finish",
+    );
+    expect(routineRunWait("idle", "Shopper")).toBeNull();
   });
 });
 

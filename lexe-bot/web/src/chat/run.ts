@@ -5,6 +5,7 @@ import type {
   ChatView,
   CreditsView,
   HomeView,
+  RunView,
 } from "../../wasm/lexe_bot_wasm.js";
 import { waitedFor, waitsForCredit } from "../main/homes";
 
@@ -70,6 +71,19 @@ export function sendWait(
     (state.kind === "no_computer" && state.next === "with_plan");
   if (!held) return SENDING;
   return { label: `Waiting for ${waitedFor(home)}`, busy: false };
+}
+
+/**
+ * What a message waits for in the bot `bot`, behind a routine's run whose
+ * state is `run`: the run's end, or, while the run waits at a call for the
+ * person's answer, the person. Null once the run is over.
+ */
+export function routineRunWait(run: RunView, bot: string): SendWait | null {
+  if (run === "idle" || run === "halted") return null;
+  if (run === "waiting_approval") {
+    return { label: "Answer the request above, or stop the run", busy: false };
+  }
+  return { label: `Waits for ${bot}'s run to finish`, busy: true };
 }
 
 /**

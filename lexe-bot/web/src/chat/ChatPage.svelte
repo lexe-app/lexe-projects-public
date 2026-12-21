@@ -1,8 +1,9 @@
 <script lang="ts">
-import { type Snippet, untrack } from "svelte";
+import { onDestroy, type Snippet, untrack } from "svelte";
 import { MediaQuery } from "svelte/reactivity";
 import type { HomeView } from "../../wasm/lexe_bot_wasm.js";
 import { makeBot } from "../bots/makeBot";
+import { newBot } from "../bots/newBot.svelte";
 import { needsPlan, standing } from "../credits/out";
 import PlanWelcome from "../credits/PlanWelcome.svelte";
 import { freeTimeLine } from "../credits/plan";
@@ -47,6 +48,7 @@ import {
 } from "../main/homes";
 import HostFailedLine from "../settings/HostFailedLine.svelte";
 import { hostFailed } from "../settings/verification";
+import BotGhost from "../ui/BotGhost.svelte";
 import Icon from "../ui/Icon.svelte";
 import Menu from "../ui/Menu.svelte";
 import Spinner from "../ui/Spinner.svelte";
@@ -56,7 +58,7 @@ import { finePrint } from "./composer";
 import { expanded } from "./expanded.svelte";
 import { exportChat } from "./export";
 import RenameField from "./RenameField.svelte";
-import { sendWait } from "./run";
+import { routineRunWait, SENDING, sendWait } from "./run";
 import StackView from "./StackView.svelte";
 import StepsView from "./StepsView.svelte";
 import { switched } from "./switched";
@@ -175,10 +177,43 @@ const freeTime = $derived(
  */
 const composes = $derived(at !== "unread" && !plan && !halt && !awaited);
 
-/** What a message waiting to be sent shows under it. */
-const sending = $derived(
-  chat && sendWait(chat, home, credits, sync?.kind === "refused"),
-);
+/**
+ * The bot the header shows, where the client shows bots: the chat's, with
+ * its page, or the one a new chat starts.
+ */
+const bot = $derived.by(() => {
+  if (!views.bots) return null;
+  if (chat) {
+    if (!chat.bot) return null;
+    const { color, shape } = chat.bot;
+    return { name: chat.title, color, shape, page: botPath(chat.id) };
+  }
+  if (awaited || !newBot.bot) return null;
+  return { name: newBot.bot.name, ...newBot.bot.ghost, page: null };
+});
+/** In a bot, whether its last message is a routine's, so the run is too. */
+const routineRun = $derived.by(() => {
+  if (!bot?.page) return false;
+  const last = blocks.findLast((b) => b.content.kind === "user")?.content;
+  return last?.kind === "user" && last.routine !== null;
+});
+
+// Opening a chat, or leaving the page, drops the new bot.
+$effect(() => {
+  if (routed !== null) newBot.bot = null;
+});
+onDestroy(() => (newBot.bot = null));
+
+/**
+ * What a message waiting to be sent shows under it: in a bot, behind a
+ * routine's run, what it waits for there.
+ */
+const sending = $derived.by(() => {
+  if (!chat) return null;
+  const wait = sendWait(chat, home, credits, sync?.kind === "refused");
+  if (wait !== SENDING || !routineRun) return wait;
+  return routineRunWait(chat.run, chat.title) ?? SENDING;
+});
 
 /** What the agent is doing, unless the last block already shows it. */
 const status = $derived.by((): Status | null => {
@@ -396,7 +431,27 @@ $effect.pre(() => {
     {#if chat && renaming}
       <RenameField {chat} ondone={() => (renaming = false)} />
     {:else}
-      <h1 class="title">{chat ? chat.title : awaited ? "Chat" : "New chat"}</h1>
+      <h1 class="title">
+        {#if bot?.page}
+          {@const page = bot.page}
+          <a
+            class="bot"
+            href={page}
+            title="Bot settings"
+            onclick={(e) => followLink(e, page)}
+          >
+            <BotGhost color={bot.color} shape={bot.shape} size={24} />
+            <span class="name">{bot.name}</span>
+          </a>
+        {:else if bot}
+          <span class="bot">
+            <BotGhost color={bot.color} shape={bot.shape} size={24} />
+            <span class="name">{bot.name}</span>
+          </span>
+        {:else}
+          {chat ? chat.title : awaited ? "Chat" : "New chat"}
+        {/if}
+      </h1>
       {#if chat}
         <button
           type="button"
@@ -706,6 +761,23 @@ $effect.pre(() => {
     font-weight: var(--fw-strong);
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .bot {
+    display: flex;
+    gap: var(--space-2);
+    align-items: center;
+    color: inherit;
+    text-decoration: none;
+  }
+
+  .bot .name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  a.bot:hover {
+    text-decoration: underline;
   }
 
   /* Quieter than the title it follows, until hovered. */

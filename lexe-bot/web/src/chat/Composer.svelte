@@ -1,9 +1,15 @@
 <script lang="ts">
 import { untrack } from "svelte";
 import type { ChatView } from "../../wasm/lexe_bot_wasm.js";
+import { newBot } from "../bots/newBot.svelte";
 import { dispatch, setSettings, views } from "../lib/views.svelte";
 import Icon from "../ui/Icon.svelte";
-import { composerKey, pastedName, pastesPastCap } from "./composer";
+import {
+  composerKey,
+  pastedName,
+  pastesPastCap,
+  placeholder,
+} from "./composer";
 import { draftOf, isImage } from "./drafts.svelte";
 import FileChip from "./FileChip.svelte";
 import ModelPicker from "./ModelPicker.svelte";
@@ -41,6 +47,16 @@ const stoppable = $derived(
   !!chat && canStop(chat, views.homes.find((h) => h.id === chat.home)),
 );
 const touch = window.matchMedia("(pointer: coarse)");
+
+/**
+ * The bot the box writes to, where the client shows bots: the chat's, or the
+ * one a new chat starts.
+ */
+const bot = $derived.by(() => {
+  if (!views.bots) return null;
+  if (chat) return chat.bot && chat.title;
+  return newBot.bot?.name ?? null;
+});
 
 /** A new chat's model, once picked. */
 let picked = $state<string | null>(null);
@@ -85,7 +101,16 @@ function send() {
   if (!draft.sendable) return;
   const text = draft.text.trim();
   const attachments = draft.attachments;
-  dispatch({ kind: "send", chat: id, text, model: picked, attachments });
+  // A new chat's first message starts the new bot, if one waits.
+  const starts = id === null ? newBot.bot : null;
+  dispatch({
+    kind: "send",
+    chat: id,
+    text,
+    model: picked,
+    attachments,
+    ...(starts && { bot: starts }),
+  });
   draft.clear();
   refused = [];
   onsend?.();
@@ -203,7 +228,7 @@ $effect(() => {
     bind:this={textarea}
     bind:value={draft.text}
     rows="1"
-    placeholder={chat ? "Reply to lexe.bot" : "Ask lexe.bot to do something"}
+    placeholder={placeholder(!!chat, bot)}
     {onkeydown}
     {oninput}
     {onfocus}

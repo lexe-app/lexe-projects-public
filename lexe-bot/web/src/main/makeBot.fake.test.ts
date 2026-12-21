@@ -86,3 +86,57 @@ describe("a chat made a bot, on the fake", () => {
     });
   });
 });
+
+describe("a new bot, on the fake", () => {
+  beforeEach(() => vi.resetModules());
+
+  it("starts with the new chat's first message", {
+    timeout: 30_000,
+  }, async () => {
+    const app = await startApp("bots", "/");
+    const { views, target } = app;
+    await app.shows("Shopper");
+
+    app.click("New bot");
+    const dialog = document.querySelector("dialog")!;
+    expect(dialog.querySelector("h2")?.textContent).toBe("New bot");
+    const name = dialog.querySelector<HTMLInputElement>("input:not([type])")!;
+    name.value = "Plants";
+    name.dispatchEvent(new Event("input", { bubbles: true }));
+    dialog.querySelector<HTMLInputElement>("[aria-label='Points']")!.click();
+    app.flushSync();
+    inDialog("Start");
+
+    // The new chat is the bot's, before its first message.
+    await until(() => {
+      app.flushSync();
+      expect(target.querySelector(".chat-head .bot .name")?.textContent).toBe(
+        "Plants",
+      );
+    });
+    const box =
+      target.querySelector<HTMLTextAreaElement>(".composer textarea")!;
+    expect(box.placeholder).toBe("Ask Plants to do something");
+
+    box.value = "Water the plants each morning";
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+    box.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+    );
+    await until(() => {
+      const chat = views.chats.find((c) => c.title === "Plants");
+      expect(chat?.bot).toMatchObject({ shape: "points" });
+      expect(location.pathname).toBe(`/chat/${chat?.id}`);
+    });
+    // Its header links to its page.
+    await until(() => {
+      app.flushSync();
+      const link = target.querySelector(".chat-head a.bot");
+      expect(link?.getAttribute("href")).toMatch(/^\/bot\/[0-9a-f]+$/);
+    });
+    expect(
+      target.querySelector<HTMLTextAreaElement>(".composer textarea")
+        ?.placeholder,
+    ).toBe("Reply to Plants");
+  });
+});

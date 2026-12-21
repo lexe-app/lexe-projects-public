@@ -4,7 +4,9 @@ import { botPath, followLink } from "../lib/router.svelte";
 import { views } from "../lib/views.svelte";
 import Routines from "../routines/Routines.svelte";
 import BotGhost from "../ui/BotGhost.svelte";
+import Icon from "../ui/Icon.svelte";
 import { botsOf, lastRun, looseRoutines, routinesOf } from "./bots";
+import { startBot } from "./newBot.svelte";
 
 /**
  * The Bots page: every bot, with its routines and when each last ran, and
@@ -26,6 +28,9 @@ const loose = $derived(looseRoutines(views.routines, views.chats));
   <header class="bots-head">
     {@render menuButton?.()}
     <h1>All bots</h1>
+    <button type="button" class="ghost sm new-bot" onclick={() => startBot()}>
+      <Icon name="plus" size={16} /> New bot
+    </button>
   </header>
 
   <div class="sections">
@@ -98,6 +103,10 @@ const loose = $derived(looseRoutines(views.routines, views.chats));
   .bots-head h1 {
     font-size: var(--fs-base);
     font-weight: var(--fw-strong);
+  }
+
+  .new-bot {
+    margin-left: auto;
   }
 
   .sections {
