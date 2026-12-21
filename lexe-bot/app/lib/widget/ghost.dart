@@ -1,7 +1,12 @@
 // The ghost of `brand/lexe.bot/mark.svg`, drawn before the name in the
-// wordmark.
+// wordmark, and bots' ghosts.
 
+import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
+    show GhostColor, GhostShape;
 import 'package:flutter/material.dart';
+import 'package:lexe_bot/style.dart' show LxPalette;
+import 'package:lexe_bot/widget/ghost_shapes.dart'
+    show ghostBox, ghostColor, ghostPath, markBox;
 
 /// The ghost before the name in the wordmark, for the name in `fontSize`, in
 /// `color`, in the kit's proportions: the name's l is 30 units tall, the
@@ -61,8 +66,75 @@ class _GhostPainter extends CustomPainter {
       old.fontSize != this.fontSize || old.color != this.color;
 }
 
-/// A path of absolute M, L, Q, C and Z commands, as `_d` has, each with one
-/// set of numbers.
+/// A bot's ghost, `size` across, in its color for the theme. A color this
+/// version doesn't know draws in the secondary grey, and a shape it doesn't
+/// know as lexe.bot's own ghost. Decoration: the bot's name beside it is the
+/// label.
+class BotGhost extends StatelessWidget {
+  const BotGhost({
+    super.key,
+    required this.color,
+    required this.shape,
+    required this.size,
+  });
+
+  final GhostColor? color;
+  final GhostShape? shape;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = this.color;
+    final shape = this.shape;
+    return CustomPaint(
+      size: Size.square(this.size),
+      painter: _BotGhostPainter(
+        path: shape == null
+            ? _GhostPainter._path
+            : _BotGhostPainter._paths[shape]!,
+        box: shape == null ? markBox : ghostBox,
+        color: color == null
+            ? LxPalette.of(context).fgSecondary
+            : ghostColor(color, Theme.of(context).brightness),
+      ),
+    );
+  }
+}
+
+class _BotGhostPainter extends CustomPainter {
+  _BotGhostPainter({
+    required this.path,
+    required this.box,
+    required this.color,
+  });
+
+  final Path path;
+
+  /// The part of `path`'s plane that fills the canvas.
+  final Rect box;
+
+  final Color color;
+
+  /// Each shape's outline, read once.
+  static final Map<GhostShape, Path> _paths = {
+    for (final shape in GhostShape.values) shape: _parse(ghostPath(shape)),
+  };
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas
+      ..scale(size.width / this.box.width)
+      ..translate(-this.box.left, -this.box.top)
+      ..drawPath(this.path, Paint()..color = this.color);
+  }
+
+  @override
+  bool shouldRepaint(_BotGhostPainter old) =>
+      old.path != this.path || old.box != this.box || old.color != this.color;
+}
+
+/// A path of absolute M, L, Q, C and Z commands, as `_d` and `ghostPath`'s
+/// have, each with one set of numbers.
 Path _parse(String d) {
   final tokens = RegExp(
     r"[MLQCZ]|-?\d*\.?\d+",
