@@ -1,0 +1,59 @@
+/**
+ * Sharing feedback: the form that sends Lexe what the person writes, the
+ * screenshots they add and, if they tick it, the chat in view, sealed so that
+ * only Lexe's team can read it.
+ */
+
+import { mount, unmount } from "svelte";
+import type { ChatSummary } from "../../wasm/lexe_bot_wasm.js";
+import FeedbackDialog from "./FeedbackDialog.svelte";
+
+/** The most screenshots a feedback holds, as `Feedback::MAX_PICTURES`. */
+export const MAX_PICTURES = 20;
+
+/** The pictures the client reads. */
+export const PICTURE_TYPES = [
+  "image/png",
+  "image/jpeg",
+  "image/gif",
+  "image/webp",
+];
+
+/** What the form says, as the app's says too. */
+export const FEEDBACK = {
+  action: "Share feedback",
+  title: "Share feedback",
+  label: "Your feedback",
+  placeholder: "What happened, and what did you expect?",
+  add: "Add screenshots",
+  count: (count: number) => `${count} of ${MAX_PICTURES}`,
+  remove: (name: string) => `Remove ${name}`,
+  tooMany: `You can add up to ${MAX_PICTURES} screenshots.`,
+  notPicture: "Only PNG, JPEG, GIF and WebP pictures can be added.",
+  include: (title: string) => `Include the chat "${title}"`,
+  included:
+    "Lexe's team will be able to read this whole chat: every message and " +
+    "reply, and what the agent read and did in it.",
+  foot:
+    "Lexe can't read your chats. This sends only what you put here, with " +
+    "your account number and app version.",
+  cancel: "Cancel",
+  send: "Send feedback",
+  sending: "Sending",
+  sent: "Sent. Thank you.",
+} as const;
+
+/** A chat the form may offer to include. */
+export type OfferedChat = Pick<ChatSummary, "id" | "title" | "held">;
+
+/**
+ * Opens the feedback form, which offers to include `chat` if this device
+ * holds it.
+ */
+export function shareFeedback(chat?: OfferedChat | null): void {
+  const offered = chat?.held ? chat : null;
+  const dialog = mount(FeedbackDialog, {
+    target: document.body,
+    props: { chat: offered, onclose: () => unmount(dialog) },
+  });
+}

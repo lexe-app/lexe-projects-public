@@ -57,6 +57,7 @@ import Composer from "./Composer.svelte";
 import { finePrint } from "./composer";
 import { expanded } from "./expanded.svelte";
 import { exportChat } from "./export";
+import { FEEDBACK, shareFeedback } from "./feedback";
 import RenameField from "./RenameField.svelte";
 import { routineRunWait, SENDING, sendWait } from "./run";
 import StackView from "./StackView.svelte";
@@ -537,6 +538,14 @@ $effect.pre(() => {
               <Icon name="download" size={16} /> Export
             </button>
           {/if}
+          <button
+            type="button"
+            role="menuitem"
+            onclick={() => shareFeedback(chat)}
+          >
+            <Icon name="send" size={16} />
+            {FEEDBACK.action}
+          </button>
           <hr />
           <button
             type="button"

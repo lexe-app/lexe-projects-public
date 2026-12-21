@@ -9,6 +9,7 @@ import { botRows, botsOf, moved, pinnedIds } from "../bots/bots";
 import { makeBot } from "../bots/makeBot";
 import { newBot, startBot } from "../bots/newBot.svelte";
 import { exportChat } from "../chat/export";
+import { FEEDBACK, shareFeedback } from "../chat/feedback";
 import RenameField from "../chat/RenameField.svelte";
 import { chatMarker } from "../chat/run";
 import { creditLine } from "../credits/out";
@@ -47,8 +48,9 @@ import UpdateNotice from "./UpdateNotice.svelte";
 /**
  * The bots, the search of the chats, "New chat", "New bot" where the client
  * shows bots, and the chats (each running or waiting marked), the homes and
- * their state, the credit, and the account's menu. In the drawer, each home
- * has one line, which opens it in Settings, and the cloud home's Desktop.
+ * their state, the credit, "Share feedback" and the account's menu. In the
+ * drawer, each home has one line, which opens it in Settings, and the cloud
+ * home's Desktop.
  */
 let {
   account,
@@ -101,6 +103,10 @@ const routinesLink = $derived(
 );
 /** The pinned bot being dragged to another place among them. */
 let dragged = $state<string | null>(null);
+/** The chat open, which "Share feedback" offers. */
+const openChat = $derived(
+  page === "chat" ? views.chats.find((chat) => chat.id === current) : null,
+);
 
 function go(path: string) {
   navigate(path);
@@ -411,6 +417,14 @@ function wake(home: HomeView, button: HTMLElement) {
                 <button
                   type="button"
                   role="menuitem"
+                  onclick={() => shareFeedback(chat)}
+                >
+                  <Icon name="send" size={16} />
+                  {FEEDBACK.action}
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
                   class="danger"
                   onclick={() => deleteChat(chat)}
                 >
@@ -600,6 +614,13 @@ function wake(home: HomeView, button: HTMLElement) {
         {creditLine(credits)}
       </a>
     {/if}
+    <button
+      type="button"
+      class="ghost feedback"
+      onclick={() => shareFeedback(openChat)}
+    >
+      {FEEDBACK.action}
+    </button>
     <Menu
       label="Account"
       triggerClass="ghost account{page === 'settings' ? ' current' : ''}"
@@ -1134,6 +1155,16 @@ function wake(home: HomeView, button: HTMLElement) {
   .credits.negative,
   .credits.negative:hover {
     color: var(--bad);
+  }
+
+  .feedback {
+    justify-content: flex-start;
+    height: 2rem;
+    padding: 0 var(--space-3);
+    border-radius: var(--radius);
+    color: var(--text-muted);
+    font-size: var(--fs-xs);
+    font-weight: var(--fw-label);
   }
 
   .foot :global(.account) {

@@ -6,6 +6,7 @@
 // focus and whether the page scrolls sideways.
 
 import { mkdir, rm, writeFile } from "node:fs/promises";
+import { crc32, deflateSync } from "node:zlib";
 import { chromium, webkit } from "playwright";
 import { createServer } from "vite";
 
@@ -716,6 +717,12 @@ const PAGES = {
   order: { scenario: "signed_in", path: "/", show: order },
   export: { scenario: "signed_in", path: "/", show: exportChat },
   steps: { scenario: "signed_in", path: "/", show: steps },
+  feedback: { scenario: "signed_in", path: "/", show: feedback },
+  feedback_fails: {
+    scenario: "sync_offline",
+    path: "/",
+    show: feedbackFails,
+  },
 };
 
 /** Reads the credit history's next page, from the end of its first. */
@@ -1212,6 +1219,94 @@ async function exportChat({ page, size, shot }) {
   if (size === "phone") await drawer();
   await page.getByRole("button", { name: `More for ${title}` }).click();
   await shot("row-menu");
+}
+
+/**
+ * The feedback form from a chat's menu: empty, then holding three
+ * screenshots with the chat ticked, sending, and sent.
+ */
+async function feedback(ctx) {
+  const dialog = await openFeedback(ctx);
+  await ctx.shot("empty");
+  await fillFeedback(dialog);
+  await ctx.shot("filled");
+  await dialog.getByRole("button", { name: "Send feedback" }).click();
+  await ctx.shot("sending");
+  await ctx.page.getByText("Sent. Thank you.").waitFor();
+  await ctx.shot("sent");
+}
+
+/** The feedback form failing to send, with the server out of reach. */
+async function feedbackFails(ctx) {
+  const dialog = await openFeedback(ctx);
+  await fillFeedback(dialog);
+  await dialog.getByRole("button", { name: "Send feedback" }).click();
+  await dialog.getByText("Couldn't send. Nothing was lost").waitFor();
+  await ctx.shot("failed");
+}
+
+/** Opens a chat, then the feedback form from its menu. */
+async function openFeedback({ page, size }) {
+  const title = "Tidy Downloads";
+  if (size === "phone") {
+    await page.getByRole("button", { name: "Chats and homes" }).click();
+  }
+  await page.getByRole("link", { name: title }).click();
+  await page.getByRole("main").getByText(title).first().waitFor();
+  await page.getByRole("button", { name: "Chat actions" }).click();
+  await page.getByRole("menuitem", { name: "Share feedback" }).click();
+  const dialog = page.locator("dialog");
+  await dialog.waitFor();
+  return dialog;
+}
+
+/** Writes in the form, adds three plain screenshots and ticks the chat. */
+async function fillFeedback(dialog) {
+  await dialog
+    .getByLabel("Your feedback")
+    .fill("The reply stopped halfway through the list of files.");
+  const shades = [
+    [226, 232, 240],
+    [203, 213, 225],
+    [241, 245, 249],
+  ];
+  await dialog.locator("input[type=file]").setInputFiles(
+    shades.map((shade, i) => ({
+      name: `screenshot-${i + 1}.png`,
+      mimeType: "image/png",
+      buffer: plainPng(1280, 800, shade),
+    })),
+  );
+  await dialog.getByRole("checkbox").check();
+}
+
+/** A PNG `width` by `height` pixels, all of colour `rgb`. */
+function plainPng(width, height, rgb) {
+  const chunk = (type, data) => {
+    const length = Buffer.alloc(4);
+    length.writeUInt32BE(data.length);
+    const body = Buffer.concat([Buffer.from(type), data]);
+    const crc = Buffer.alloc(4);
+    crc.writeUInt32BE(crc32(body));
+    return Buffer.concat([length, body, crc]);
+  };
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(height, 4);
+  // 8 bits a channel, RGB.
+  header.set([8, 2, 0, 0, 0], 8);
+  // Each row: filter 0, then its pixels.
+  const row = Buffer.concat([
+    Buffer.from([0]),
+    Buffer.from(Array.from({ length: width }, () => rgb).flat()),
+  ]);
+  const pixels = Buffer.concat(Array.from({ length: height }, () => row));
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk("IHDR", header),
+    chunk("IDAT", deflateSync(pixels)),
+    chunk("IEND", Buffer.alloc(0)),
+  ]);
 }
 
 /** A question with a button per option, waiting, then answered by a tap. */

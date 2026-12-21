@@ -82,6 +82,7 @@ describe("exporting a chat, on the fake", () => {
     expect(open("Chat actions")).toEqual([
       "New chat on this home",
       "Export",
+      "Share feedback",
       "Delete",
     ]);
     click("Export");
@@ -105,7 +106,12 @@ describe("exporting a chat, on the fake", () => {
     flushSync();
     expect(document.querySelector("body > dialog")).toBeNull();
 
-    expect(open(`More for ${TITLE}`)).toEqual(["Rename", "Export", "Delete"]);
+    expect(open(`More for ${TITLE}`)).toEqual([
+      "Rename",
+      "Export",
+      "Share feedback",
+      "Delete",
+    ]);
     click("Export");
     // A click on the backdrop targets the dialog itself.
     (await asked()).dialog.click();
