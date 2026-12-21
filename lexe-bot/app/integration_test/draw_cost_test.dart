@@ -103,6 +103,10 @@ final Finder commandCard = find.textContaining("find / -name");
 /// The result scenes' search's card, by its title.
 final Finder searchCard = find.textContaining("Searched your mail");
 
+/// The line that the result scenes' finished turn folds its steps under,
+/// the search among them.
+final Finder searchSteps = find.text("1 step");
+
 /// Scrolls the chat to its top, until `there`: a lazy list learns how long
 /// it is as it goes.
 Future<void> toTop(WidgetTester tester, bool Function() there) async {
@@ -167,16 +171,18 @@ final Map<String, Scene> scenes = {
       );
     },
   // A result in one line: drawn as it comes, closed; as the chat opens
-  // again; and opened.
+  // again, in its turn's folded steps; those opened; and it opened.
   for (final size in ["50k", "150k", "400k"])
     "result-$size": (tester, store, step, reopen) async {
       final name = "result-$size";
+      bool card() => searchCard.evaluate().isNotEmpty;
       await step(
         "arrived",
         ended(store, name),
         () => send(store, "render-cost:$name"),
       );
       await reopen("reopened closed", ended(store, name));
+      await step("steps opened", card, () => tester.tap(searchSteps));
       await step("opened", opened, () => tester.tap(searchCard));
       await reopen(
         "reopened open",
@@ -184,19 +190,21 @@ final Map<String, Scene> scenes = {
         marks: {"open": opened},
       );
     },
-  // The same, out of view above a reply: scrolled to, closed; opened; and
-  // scrolled away and back to, open.
+  // The same, out of view above a reply: its steps scrolled to, folded;
+  // those opened; it opened; and scrolled away and back to, open.
   for (final size in ["50k", "150k", "400k"])
     "result-$size-above": (tester, store, step, reopen) async {
       final name = "result-$size-above";
       bool card() => searchCard.evaluate().isNotEmpty;
+      bool steps() => searchSteps.evaluate().isNotEmpty;
       await step(
         "arrived",
         ended(store, name),
         () => send(store, "render-cost:$name"),
       );
-      await reopen("reopened", ended(store, name), marks: {"card": card});
-      await step("scrolled closed", card, () => toTop(tester, card));
+      await reopen("reopened", ended(store, name), marks: {"steps": steps});
+      await step("scrolled closed", steps, () => toTop(tester, steps));
+      await step("steps opened", card, () => tester.tap(searchSteps));
       await step("opened", opened, () => tester.tap(searchCard));
       blockList(tester).position.jumpTo(0);
       await until(() => !card());
