@@ -27,9 +27,11 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
 import 'package:flutter/material.dart' hide Intent;
 import 'package:lexe_bot/date_format.dart' as date_format;
 import 'package:lexe_bot/store.dart' show ClientStore;
-import 'package:lexe_bot/style.dart' show Fonts, LxIcons, LxPalette, Space;
+import 'package:lexe_bot/style.dart'
+    show Fonts, LxBreakpoints, LxIcons, LxPalette, Space;
 import 'package:lexe_bot/widget/components.dart'
     show Spinner, confirmForGood, openPage;
+import 'package:lexe_bot/widget/menu.dart' show MoreMenu, MoreMenuItem;
 import 'package:lexe_bot/widget/sync.dart' show inFirstSync;
 
 /// Opens the routines: a page on a phone, a dialog on a wide screen. Their
@@ -294,17 +296,54 @@ class _RoutineTile extends StatelessWidget {
     final state = RoutineState.of(routine, home: this.home);
     final line = state.line(routine, homeName);
     final name = routine.name ?? "";
+    final title = Text(
+      name.isEmpty ? routine.prompt : name,
+      maxLines: 2,
+      overflow: TextOverflow.ellipsis,
+    );
+    // One that ran once won't run again.
+    final toggle = routine.done
+        ? null
+        : Switch.adaptive(
+            value: routine.enabled,
+            onChanged: routine.schedule is UnknownScheduleView
+                ? null
+                : this.onEnable,
+          );
+    // On a phone the switch and a menu of the rest sit on the title's line,
+    // so that the title and the lines under it keep the row's width.
+    final narrow = MediaQuery.sizeOf(context).width < LxBreakpoints.wide;
     return ListTile(
       onTap: this.onEdit,
+      titleAlignment: narrow ? ListTileTitleAlignment.top : null,
       leading: switch (state) {
         RoutineState.running || RoutineState.pending => const Spinner(size: 18),
         _ => Icon(LxIcons.routines, color: p.fgSecondary),
       },
-      title: Text(
-        name.isEmpty ? routine.prompt : name,
-        maxLines: 2,
-        overflow: TextOverflow.ellipsis,
-      ),
+      title: narrow
+          ? Row(
+              children: [
+                Expanded(child: title),
+                ?toggle,
+                MoreMenu(
+                  tooltip: "Routine actions",
+                  color: p.fgSecondary,
+                  items: [
+                    // Left out while a run waits, so that a run isn't asked
+                    // for twice.
+                    if (!routine.running)
+                      MoreMenuItem(LxIcons.run, "Run now", this.onRun),
+                    MoreMenuItem(
+                      LxIcons.delete,
+                      "Delete",
+                      this.onDelete,
+                      destructive: true,
+                    ),
+                  ],
+                ),
+              ],
+            )
+          : title,
       subtitle: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -345,40 +384,36 @@ class _RoutineTile extends StatelessWidget {
           },
         ],
       ),
-      trailing: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          // One that ran once won't run again.
-          if (!routine.done) ...[
-            Text(
-              switchLabel(routine),
-              style: Fonts.fontUI.copyWith(
-                color: p.fgSecondary,
-                fontSize: Fonts.size100,
-              ),
+      trailing: narrow
+          ? null
+          : Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (toggle != null) ...[
+                  Text(
+                    switchLabel(routine),
+                    style: Fonts.fontUI.copyWith(
+                      color: p.fgSecondary,
+                      fontSize: Fonts.size100,
+                    ),
+                  ),
+                  const SizedBox(width: Space.s200),
+                  toggle,
+                ],
+                // Disabled while a run waits, so it isn't asked for twice.
+                IconButton(
+                  tooltip: "Run now",
+                  onPressed: routine.running ? null : this.onRun,
+                  color: p.fgSecondary,
+                  icon: const Icon(LxIcons.run, size: 20),
+                ),
+                IconButton(
+                  tooltip: "Delete",
+                  onPressed: this.onDelete,
+                  icon: Icon(LxIcons.delete, size: 20, color: p.fgSecondary),
+                ),
+              ],
             ),
-            const SizedBox(width: Space.s200),
-            Switch.adaptive(
-              value: routine.enabled,
-              onChanged: routine.schedule is UnknownScheduleView
-                  ? null
-                  : this.onEnable,
-            ),
-          ],
-          // Disabled while a run waits, so it isn't asked for twice.
-          IconButton(
-            tooltip: "Run now",
-            onPressed: routine.running ? null : this.onRun,
-            color: p.fgSecondary,
-            icon: const Icon(LxIcons.run, size: 20),
-          ),
-          IconButton(
-            tooltip: "Delete",
-            onPressed: this.onDelete,
-            icon: Icon(LxIcons.delete, size: 20, color: p.fgSecondary),
-          ),
-        ],
-      ),
     );
   }
 }
