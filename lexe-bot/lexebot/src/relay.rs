@@ -29,6 +29,7 @@ use tokio_tungstenite::tungstenite::Message;
 
 use crate::{
     backend::{BackendError, Backoff, Pings, Unreachable},
+    connectors::Showing,
     home::Home,
     hub::{ClientId, Hub, Outbound},
     time,
@@ -174,6 +175,11 @@ struct Session {
     client: Option<(ClientId, mpsc::Receiver<(ClientId, Outbound)>)>,
     /// Until the client passes its `Auth`.
     pending: Option<Pending>,
+    /// Whether the client's `Auth` says it shows connectors.
+    shows_connectors: bool,
+    /// Once admitted, if it shows connectors: counts it as one that shows
+    /// an offer's card, while it lasts.
+    showing: Option<Showing>,
     rng: SysRng,
 }
 
@@ -227,6 +233,8 @@ impl Session {
             out: out.clone(),
             client: None,
             pending: Some(pending),
+            shows_connectors: false,
+            showing: None,
             rng,
         }
     }
@@ -305,8 +313,12 @@ impl Session {
             }
         };
         let Some(event) = event else { return true };
-        if let HomeEvent::Authenticated { client, .. } = &event {
+        if let HomeEvent::Authenticated {
+            client, abilities, ..
+        } = &event
+        {
             self.pending = None;
+            self.shows_connectors = abilities.shows_connectors;
             let conn = self.conn;
             match client {
                 Some(client) => tracing::debug!("Session {conn} is {client}"),
@@ -351,8 +363,10 @@ impl Session {
         true
     }
 
-    /// Admits the client, which gets the status first.
+    /// Admits the client, which gets the status first, and counts it while
+    /// it lasts if it shows connectors.
     fn admit(&mut self) {
+        self.showing = self.home.connectors.hello(self.shows_connectors);
         let (tx, rx) = mpsc::channel(Hub::CLIENT_QUEUE);
         let client = self.home.hub.connect(tx);
         self.client = Some((client, rx));

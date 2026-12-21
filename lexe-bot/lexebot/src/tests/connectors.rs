@@ -21,7 +21,9 @@ use lexe_bot_core::{
     ids::{ConnectFlowId, ConnectorId},
     log::{AllowedTool, Connector, ConnectorState, Outcome, ToolAllow},
     offer,
-    session::{ConnectOutcome, ConnectorTarget, SecretValue, ToHome},
+    session::{
+        Abilities, ConnectOutcome, ConnectorTarget, SecretValue, ToHome,
+    },
     vault::{ConnectorEntry, Vault, VaultEntry},
 };
 use reqwest::Url;
@@ -32,10 +34,13 @@ use super::{
     deleted::{RESET_AT, until_idle},
     memory::system,
     refusals::ack,
+    sessions::{RelayClient, device_key},
     *,
 };
 use crate::{
-    connectors::catalog::Listed, secrets::Secrets, test_utils::backend::Route,
+    connectors::{Showing, catalog::Listed},
+    secrets::Secrets,
+    test_utils::backend::Route,
     time,
 };
 
@@ -328,18 +333,26 @@ async fn answer(
     }
 }
 
-/// A device in the home's session, which runs connect flows.
+/// A device in the home's session, which shows connectors and runs connect
+/// flows.
 struct Session<'a> {
     running: &'a Running,
     id: ClientId,
     rx: mpsc::Receiver<(ClientId, Outbound)>,
+    _showing: Option<Showing>,
 }
 
 impl<'a> Session<'a> {
     fn new(running: &'a Running) -> Self {
         let (tx, rx) = mpsc::channel(Hub::CLIENT_QUEUE);
         let id = running.home.hub.connect(tx);
-        Self { running, id, rx }
+        let _showing = running.home.connectors.hello(true);
+        Self {
+            running,
+            id,
+            rx,
+            _showing,
+        }
     }
 
     /// Starts a flow connecting `target`.
@@ -1383,6 +1396,94 @@ async fn an_offer_says_why_it_shows_no_card() {
     for outcome in outcomes {
         assert!(path.contains(&outcome), "{outcome}\n{path:#?}");
     }
+    world.assert_clean().await;
+    running.stop().await;
+}
+
+/// An offer shows its card while a session that says it shows connectors
+/// is open: with no device, or with older devices alone, the agent is told
+/// to have the user open lexe.bot on the web, and with a newer device among
+/// older ones the card asks, until the newer one's session ends. An Allow
+/// where the card doesn't show connects nothing, as the result says.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_offer_waits_for_an_app_that_shows_it() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let offer = r#"{"service":"hey","why":"To find the Acme invoice"}"#;
+    let replies = [
+        Reply::calls("", &[("o1", "offer_connector", offer)]),
+        Reply::text("Web"),
+        Reply::calls("", &[("o2", "offer_connector", offer)]),
+        Reply::text("Web"),
+        Reply::calls("", &[("o3", "offer_connector", offer)]),
+        Reply::text("Later"),
+        Reply::calls("", &[("o4", "offer_connector", offer)]),
+        Reply::text("Nothing"),
+        Reply::calls("", &[("o5", "offer_connector", offer)]),
+        Reply::text("Web"),
+    ];
+    let endpoint = ScriptedEndpoint::start(replies).await;
+    let running = world.start_agent(&endpoint).await;
+    let status = |message: &ToClient| {
+        matches!(message, ToClient::Status { .. }).then_some(())
+    };
+    let refused = |id: &str| {
+        format!(
+            "error {id}: The user's app here can't show this card, so ask \
+             them to open lexe.bot on the web"
+        )
+    };
+
+    let chat = chat_id();
+    world.new_chat(chat, "Find the invoice");
+    let path = path_until(&world, chat, "assistant: Web").await;
+    assert!(path.contains(&refused("o1")), "{path:#?}");
+
+    let mut old = RelayClient::connect(&world, device_key()).await;
+    old.message(status).await;
+    let chat = chat_id();
+    world.new_chat(chat, "Find the invoice");
+    let path = path_until(&world, chat, "assistant: Web").await;
+    assert!(path.contains(&refused("o2")), "{path:#?}");
+
+    let mut also_old = RelayClient::connect(&world, device_key()).await;
+    also_old.message(status).await;
+    let shows = Abilities {
+        shows_connectors: true,
+        ..Abilities::default()
+    };
+    let mut new = RelayClient::connect_with(&world, device_key(), shows).await;
+    new.message(status).await;
+    let chat = chat_id();
+    world.new_chat(chat, "Find the invoice");
+    path_until(&world, chat, "call o3 (gated)").await;
+    world.approve(chat, head(&world.model(), &chat).unwrap(), false);
+    path_until(&world, chat, "assistant: Later").await;
+
+    // An Allow from a device that shows no card, such as the older one's.
+    let chat = chat_id();
+    world.new_chat(chat, "Find the invoice");
+    path_until(&world, chat, "call o4 (gated)").await;
+    world.approve(chat, head(&world.model(), &chat).unwrap(), true);
+    let path = path_until(&world, chat, "assistant: Nothing").await;
+    let nothing = "error o4: Nothing was connected. If the user answered \
+                   where this card can't show, ask them to open lexe.bot on \
+                   the web";
+    assert!(path.iter().any(|line| line == nothing), "{path:#?}");
+
+    // Once the newer device's session ends, no device shows the card.
+    drop(new);
+    let ended = async {
+        while running.home.connectors.can_show() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(PATIENCE, ended)
+        .await
+        .expect("Its session ended");
+    let chat = chat_id();
+    world.new_chat(chat, "Find the invoice");
+    let path = path_until(&world, chat, "assistant: Web").await;
+    assert!(path.contains(&refused("o5")), "{path:#?}");
     world.assert_clean().await;
     running.stop().await;
 }

@@ -109,6 +109,10 @@ pub enum ToHome {
         // compat: Absent from a client older than the field.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         sends_seen: bool,
+        /// The client shows a connector's offer. Absent when false.
+        // compat: Absent from a client older than the field.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        shows_connectors: bool,
     },
     /// Stream this chat's run to me; `None` to stop.
     Watch { chat: Option<ChatId> },
@@ -1247,7 +1251,7 @@ enum ClientState {
         account_key: Box<ed25519::KeyPair>,
         device_key: Box<ed25519::KeyPair>,
         client: Software,
-        sends_seen: bool,
+        abilities: Abilities,
     },
     Open {
         channel: Channel,
@@ -1278,10 +1282,19 @@ pub enum ClientEvent {
     PairFailed,
 }
 
+/// What a client does that an older one doesn't, as its auth says.
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
+pub struct Abilities {
+    /// It sends [`ToHome::Seen`].
+    pub sends_seen: bool,
+    /// It shows a connector's offer.
+    pub shows_connectors: bool,
+}
+
 impl ClientSession {
     /// Starts a session with `home`: queues the first handshake message.
     /// `device_key` is the install's own key pair, `client` what the client
-    /// says it is, and `sends_seen` whether it sends [`ToHome::Seen`].
+    /// says it is, and `abilities` what its auth says it does.
     pub fn new<R: Crng>(
         rng: &mut R,
         psk: &SessionPsk,
@@ -1289,7 +1302,7 @@ impl ClientSession {
         account_key: ed25519::KeyPair,
         device_key: ed25519::KeyPair,
         client: Software,
-        sends_seen: bool,
+        abilities: Abilities,
     ) -> Self {
         let mut handshake = noise::handshake(rng, psk, home, Role::Client);
         let mut message = vec![0u8; noise::HANDSHAKE_LEN];
@@ -1301,7 +1314,7 @@ impl ClientSession {
             account_key: Box::new(account_key),
             device_key: Box::new(device_key),
             client,
-            sends_seen,
+            abilities,
         };
         Self {
             home: *home,
@@ -1406,7 +1419,7 @@ impl ClientSession {
                 account_key,
                 device_key,
                 client,
-                sends_seen,
+                abilities,
             } => {
                 let mut payload = vec![0u8; message.len()];
                 handshake
@@ -1419,7 +1432,8 @@ impl ClientSession {
                     account_sig: account_key.sign_raw(&signed),
                     device_sig: device_key.sign_raw(&signed),
                     client: Some(client),
-                    sends_seen,
+                    sends_seen: abilities.sends_seen,
+                    shows_connectors: abilities.shows_connectors,
                 };
                 channel.send(&auth, out)?;
                 let state = ClientState::Open {
@@ -1551,8 +1565,8 @@ pub enum HomeEvent {
         admitted: bool,
         /// What the client says it is, if it does.
         client: Option<Software>,
-        /// The client says how far it has read the log, in `seen`.
-        sends_seen: bool,
+        /// What the client's auth says it does.
+        abilities: Abilities,
     },
     Message(ToHome),
     /// The device wants to pair: call [`HomeSession::pair`].
@@ -1721,6 +1735,7 @@ impl HomeSession {
                     device_sig,
                     client,
                     sends_seen,
+                    shows_connectors,
                 } = message
                 else {
                     return Err(SessionError::NotAuthenticated);
@@ -1747,7 +1762,10 @@ impl HomeSession {
                     device_pk,
                     admitted,
                     client,
-                    sends_seen,
+                    abilities: Abilities {
+                        sends_seen,
+                        shows_connectors,
+                    },
                 };
                 if admitted {
                     let state = HomeState::Admitted { channel, device_pk };
@@ -2257,7 +2275,7 @@ mod test {
             account_key(0),
             device_key(device),
             app(),
-            false,
+            Abilities::default(),
         )
     }
 
@@ -2270,7 +2288,10 @@ mod test {
             account_key(0),
             device_key(device),
             app(),
-            true,
+            Abilities {
+                sends_seen: true,
+                ..Abilities::default()
+            },
         )
     }
 
@@ -2375,6 +2396,7 @@ mod test {
                 device_sig: device.sign_raw(&signed),
                 client: None,
                 sends_seen: false,
+                shows_connectors: false,
             };
             self.send(&auth, home)
         }
@@ -2500,7 +2522,7 @@ mod test {
                 device_pk: *device_key(1).public_key(),
                 admitted: true,
                 client: Some(app()),
-                sends_seen: false,
+                abilities: Abilities::default(),
             }]
         );
         assert_eq!(home.device_pk(), Some(device_key(1).public_key()));
@@ -2589,7 +2611,7 @@ mod test {
                 account_key(0),
                 device_key(1),
                 app(),
-                false,
+                Abilities::default(),
             );
             let mut home = new_home(&mut rng, None);
             let first = client.outgoing().pop().unwrap();
@@ -2610,7 +2632,7 @@ mod test {
             account_key(1),
             device_key(1),
             app(),
-            false,
+            Abilities::default(),
         );
         let mut home = new_home(&mut rng, None);
         assert_eq!(
@@ -2630,6 +2652,7 @@ mod test {
             device_sig: device_key(2).sign_raw(&signed),
             client: None,
             sends_seen: false,
+            shows_connectors: false,
         };
         assert_eq!(raw.send(&auth, &mut home), Err(SessionError::BadDeviceSig));
 
@@ -2647,6 +2670,7 @@ mod test {
             device_sig: device_key(1).sign_raw(&signed),
             client: None,
             sends_seen: false,
+            shows_connectors: false,
         };
         assert_eq!(
             raw.send(&auth, &mut home),
@@ -2777,7 +2801,7 @@ mod test {
                 device_pk: *device_key(1).public_key(),
                 admitted: true,
                 client: Some(app()),
-                sends_seen: false,
+                abilities: Abilities::default(),
             }]
         );
 
@@ -2795,7 +2819,7 @@ mod test {
                 device_pk: *device_key(2).public_key(),
                 admitted: false,
                 client: Some(app()),
-                sends_seen: false,
+                abilities: Abilities::default(),
             }]
         );
         assert_eq!(home.send(&status()), Err(SessionError::Unexpected));
@@ -3337,12 +3361,12 @@ mod test {
         assert_eq!(newer.unwrap().to_string(), "web/9.0.0 (web)");
     }
 
-    /// An auth from a client older than `sends_seen` says it sends no
-    /// `seen`. A home older than the field reads an auth that has it as it
-    /// reads any field it doesn't know
-    /// (`an_auth_names_its_client_if_the_client_says`).
+    /// An auth from a client older than `sends_seen` or `shows_connectors`
+    /// says it sends no `seen` or shows no connectors. A home older than a
+    /// field reads an auth that has it as it reads any field it doesn't
+    /// know (`an_auth_names_its_client_if_the_client_says`).
     #[test]
-    fn an_older_clients_auth_sends_no_seen() {
+    fn an_older_clients_auth_says_neither() {
         let older = json!({
             "kind": "auth",
             "device_pk": "01".repeat(32),
@@ -3354,6 +3378,7 @@ mod test {
             auth,
             ToHome::Auth {
                 sends_seen: false,
+                shows_connectors: false,
                 ..
             }
         ));
@@ -3371,6 +3396,7 @@ mod test {
                     device_sig: ed25519::Signature::new([3; 64]),
                     client: Some("app/0.1.0 (ios)".parse().unwrap()),
                     sends_seen: false,
+                    shows_connectors: false,
                 },
                 json!({
                     "kind": "auth",
@@ -3387,6 +3413,7 @@ mod test {
                     device_sig: ed25519::Signature::new([3; 64]),
                     client: None,
                     sends_seen: true,
+                    shows_connectors: true,
                 },
                 json!({
                     "kind": "auth",
@@ -3394,6 +3421,7 @@ mod test {
                     "account_sig": "02".repeat(64),
                     "device_sig": "03".repeat(64),
                     "sends_seen": true,
+                    "shows_connectors": true,
                 }),
             ),
             (
@@ -4874,7 +4902,10 @@ mod test {
                 device_pk: *device_key(1).public_key(),
                 admitted: true,
                 client: Some(app()),
-                sends_seen: true,
+                abilities: Abilities {
+                    sends_seen: true,
+                    ..Abilities::default()
+                },
             }]
         );
         for read in [Some(seen_mark()), None] {

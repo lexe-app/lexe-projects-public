@@ -9,7 +9,10 @@ pub(crate) mod tools;
 
 use std::{
     collections::BTreeMap,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -69,6 +72,19 @@ pub(crate) struct Connectors {
     /// The challenges of each connector's server that refused a call for
     /// want of scope, which its next sign-in again asks for too.
     wanted: Mutex<BTreeMap<ConnectorId, Vec<Challenge>>>,
+    /// How many sessions open now show connectors, each counted while its
+    /// [`Showing`] lasts.
+    showing: Arc<AtomicUsize>,
+}
+
+/// A session that shows connectors, counted in [`Connectors::can_show`]
+/// until it ends and drops this.
+pub(crate) struct Showing(Arc<AtomicUsize>);
+
+impl Drop for Showing {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 /// An access token, and when it expires, if the service said.
@@ -168,6 +184,7 @@ impl Connectors {
             refreshes: Mutex::default(),
             servers: Mutex::default(),
             wanted: Mutex::default(),
+            showing: Arc::default(),
         }
     }
 
@@ -175,6 +192,21 @@ impl Connectors {
     /// connections' tools do.
     pub(crate) async fn ready(&self) {
         self.connections.ready().await
+    }
+
+    /// Counts a session, admitted now, that `shows` connectors, until it
+    /// ends and drops what this returns.
+    pub(crate) fn hello(&self, shows: bool) -> Option<Showing> {
+        shows.then(|| {
+            self.showing.fetch_add(1, Ordering::SeqCst);
+            Showing(self.showing.clone())
+        })
+    }
+
+    /// Whether a session that shows connectors is open now, so that an
+    /// offer's card shows.
+    pub(crate) fn can_show(&self) -> bool {
+        self.showing.load(Ordering::SeqCst) > 0
     }
 
     /// This home's connector that `name` names, by its name or its host,

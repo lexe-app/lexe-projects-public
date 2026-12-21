@@ -59,6 +59,11 @@ const UNLISTED: &str = "You add no connector from an address you read: the \
     user adds a service that offer_connector doesn't list by its server's \
     address, under Settings, Connections.";
 
+/// What the agent is told of an offer while no device of the user's that
+/// shows connectors is connected.
+const UNSHOWN: &str = "The user's app here can't show this card, so ask \
+    them to open lexe.bot on the web";
+
 /// A `why` of an offer's, as the tool's schema gives one.
 const EXAMPLE: &str = "To add the Hatch order to your TickTick";
 
@@ -171,10 +176,15 @@ impl OfferConnector {
                 return Err(why);
             }
             offer::why(offer.why.as_deref())?;
-            let connector = self
-                .connected(&offer)
-                .filter(|_| offer.again.is_none())
-                .ok_or("Nothing connects it yet, so offer it again")?;
+            let connected =
+                self.connected(&offer).filter(|_| offer.again.is_none());
+            let Some(connector) = connected else {
+                let why = match self.0.can_show() {
+                    true => "Nothing connects it yet, so offer it again",
+                    false => UNSHOWN,
+                };
+                return Err(why.to_owned());
+            };
             let answer = json!({
                 "connected": connector.name,
                 "tools": connector.tools.len(),
@@ -201,7 +211,10 @@ impl OfferConnector {
                 settling.max_by_key(|c| model.connector_connected_at(&c.id));
             latest.cloned()
         });
-        let connector = connector.ok_or("Nothing was connected")?;
+        let connector = connector.ok_or(
+            "Nothing was connected. If the user answered where this card \
+             can't show, ask them to open lexe.bot on the web",
+        )?;
         let list = self.0.tools(&connector).await?;
         let answer = json!({
             "connected": connector.name,
@@ -274,7 +287,8 @@ impl Tool for OfferConnector {
 
     /// The card asks in every mode, unless the offer names a listed service
     /// that is connected and not `again`, or the home can't show the card,
-    /// or the offer's `why` is unfit, which the result says.
+    /// or no device of the user's can, or the offer's `why` is unfit, which
+    /// the result says.
     fn gate(&self, _: Mode, input: &Value) -> Option<Gate> {
         let offer = Self::parse(&input.to_string())?;
         let unfit = offer::why(offer.why.as_deref()).is_err();
@@ -283,7 +297,7 @@ impl Tool for OfferConnector {
         }
         let connected =
             offer.again.is_none() && self.connected(&offer).is_some();
-        (!connected).then_some(Gate::Approval)
+        (!connected && self.0.can_show()).then_some(Gate::Approval)
     }
 
     async fn ready(&self) {

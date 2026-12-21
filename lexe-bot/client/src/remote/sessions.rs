@@ -18,7 +18,8 @@ use lexe_bot_core::{
     ids::{AccountNumber, ChatId, HomeId},
     log::{Body, HomeKind},
     session::{
-        ClientEvent, ClientSession, PairError, RunState, ToClient, ToHome,
+        Abilities, ClientEvent, ClientSession, PairError, RunState, ToClient,
+        ToHome,
     },
 };
 use lexe_crypto::rng::SysRng;
@@ -833,14 +834,17 @@ impl Ctx {
 
         let device = self.lock().device.as_ref().map(|d| d.key_pair());
         let device = device.ok_or(TaskError::Stopped)?;
-        let sends_seen = self.sends_seen(home);
+        let abilities = Abilities {
+            sends_seen: self.sends_seen(home),
+            ..Abilities::default()
+        };
         let mut session = self.with_keys(|keys| {
             let psk = keys.agent.derive_session_psk(&home);
             let account = keys.seed.derive_account_key_pair();
             let software = self.config.software.clone();
             let rng = &mut SysRng::new();
             ClientSession::new(
-                rng, &psk, &home, account, device, software, sends_seen,
+                rng, &psk, &home, account, device, software, abilities,
             )
         })?;
         let send = |session: &mut ClientSession| {

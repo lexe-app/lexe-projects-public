@@ -11,8 +11,8 @@ use lexe_bot_core::{
     ids::WriterId,
     log::{Body, HomeKind, Mode, Outcome},
     session::{
-        ClientEvent, ClientSession, PairingCode, RunState, SandboxState,
-        ToClient, ToHome,
+        Abilities, ClientEvent, ClientSession, PairingCode, RunState,
+        SandboxState, ToClient, ToHome,
     },
     version::Software,
 };
@@ -44,6 +44,15 @@ impl RelayClient {
         world: &World,
         device_key: ed25519::KeyPair,
     ) -> Self {
+        Self::connect_with(world, device_key, Abilities::default()).await
+    }
+
+    /// Connects as a client whose auth says it does what `abilities` says.
+    pub(super) async fn connect_with(
+        world: &World,
+        device_key: ed25519::KeyPair,
+        abilities: Abilities,
+    ) -> Self {
         let home = world.home;
         let socket = Self::open(world).await;
         let psk = world.account.agent_secret().derive_session_psk(&home);
@@ -54,7 +63,7 @@ impl RelayClient {
             world.account.account_key(),
             device_key,
             Software::this_build(Software::WEB, "web"),
-            false,
+            abilities,
         );
         let mut client = Self { socket, session };
         client.flush().await;
