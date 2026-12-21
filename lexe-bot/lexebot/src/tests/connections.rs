@@ -38,6 +38,7 @@ use crate::{
         ConnectionSource, Connections, OAuthError, OAuthProvider, Redeemed,
         Refreshed, ResolveError, SignIn, TokenError,
     },
+    connectors::catalog::{LIST, Listed},
     home::Home,
     log::{AppendError, HomeLog},
     sandbox::Walls,
@@ -1817,7 +1818,7 @@ async fn without_a_provider_an_offer_says_so() {
     let mut world = World::new(HomeKind::Cloud).await;
     let endpoint = ScriptedEndpoint::start(offering("Not yet, then")).await;
     let running = world.start_agent(&endpoint).await;
-    let none = ConnectionsState::ready(Vec::new());
+    let none = ready_to(Vec::new());
     Client::new(&running).connections(none).await;
 
     let chat = chat_id();
@@ -1866,7 +1867,7 @@ async fn an_offer_of_a_provider_waits_for_it() {
     let mut client = Client::new(&running);
     let providers =
         vec![ConnectionProvider::Google, ConnectionProvider::Microsoft];
-    client.connections(ConnectionsState::ready(providers)).await;
+    client.connections(ready_to(providers)).await;
     google.consent(give(ada()));
     connected(client.connect(&[Grant::Mail]).await);
 
@@ -2005,7 +2006,7 @@ async fn an_offer_of_an_account_waits_for_its_provider() {
         || vec![ConnectionProvider::Google, ConnectionProvider::Microsoft];
     let running = world.start_agent(&endpoint).await;
     let mut client = Client::new(&running);
-    let ready = ConnectionsState::ready(providers());
+    let ready = ready_to(providers());
     client.connections(ready).await;
     google.consent(give(ada()));
     let ada = connected(client.connect(&[Grant::Mail]).await);
@@ -2046,7 +2047,7 @@ async fn an_offer_of_an_account_waits_for_its_provider() {
 
     let running = world.start_agent(&endpoint).await;
     let mut client = Client::new(&running);
-    let ready = ConnectionsState::ready(providers());
+    let ready = ready_to(providers());
     client.connections(ready).await;
     google.consent(give(bob()));
     connected(client.connect(&[Grant::Mail]).await);
@@ -2511,7 +2512,14 @@ fn give(account: GoogleAccount) -> Consent {
 }
 
 fn ready() -> ConnectionsState {
-    ConnectionsState::ready(vec![ConnectionProvider::Google])
+    ready_to(vec![ConnectionProvider::Google])
+}
+
+/// What a home ready to connect `providers` tells its clients: a test's
+/// home offers every listed service.
+fn ready_to(providers: Vec<ConnectionProvider>) -> ConnectionsState {
+    let listed = LIST.iter().map(Listed::shown).collect();
+    ConnectionsState::ready(providers, listed)
 }
 
 fn vault_of(entries: &[&OAuthEntry]) -> Vault {
@@ -2617,7 +2625,7 @@ impl<'a> Client<'a> {
             ..Self::new(running)
         };
         let providers = vec![provider];
-        client.connections(ConnectionsState::ready(providers)).await;
+        client.connections(ready_to(providers)).await;
         client
     }
 

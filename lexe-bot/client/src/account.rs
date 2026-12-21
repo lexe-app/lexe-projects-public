@@ -5089,7 +5089,10 @@ mod test {
         };
         let said = [
             (cloud, unopened),
-            (machine, ConnectionsState::ready(vec![LogProvider::Google])),
+            (
+                machine,
+                ConnectionsState::ready(vec![LogProvider::Google], Vec::new()),
+            ),
         ];
         for (home, state_said) in said {
             let message = ToClient::Connections { state: state_said };

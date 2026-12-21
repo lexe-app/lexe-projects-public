@@ -47,6 +47,7 @@ use crate::{
     cards,
     checker::Checkers,
     connections::{self, ConnectionSource, Connections},
+    connectors::{Connectors, catalog::Listed},
     files::{InFlight, Uploads, trash, watch::Watches},
     home::Home,
     hub::{Hub, HubKind},
@@ -450,7 +451,11 @@ impl Running {
                     // The backend deletes the reset account's vaults, so
                     // what this home holds is the last of its tokens.
                     if let Gone::Reset { .. } = gone {
-                        home.connections.revoke_held().await;
+                        let connectors = home.connectors.revoke_held();
+                        tokio::join!(
+                            home.connections.revoke_held(),
+                            connectors
+                        );
                     }
                     return helpers::forget_gone(&config, &place, gone);
                 }
@@ -796,6 +801,7 @@ impl Running {
             .ok_or_else(|| {
                 "Only Cloud connects mail and calendar for now".to_owned()
             });
+        let listed = Listed::all_offered(&config.backend_url);
         let connections = Arc::new(Connections::new(
             id,
             vault,
@@ -803,6 +809,15 @@ impl Running {
             backend.clone(),
             secrets.clone(),
             wiring.providers(&config, &started.connect),
+            listed.iter().map(|listed| listed.shown()).collect(),
+        ));
+        let connectors = Arc::new(Connectors::new(
+            id,
+            log.clone(),
+            connections.clone(),
+            secrets.clone(),
+            &config.backend_url,
+            listed,
         ));
 
         let connect = match &proxy {
@@ -924,6 +939,7 @@ impl Running {
             pairing,
             secrets,
             connections,
+            connectors,
             sandbox_off,
             folders,
             stopped_turns: Mutex::new(BTreeSet::new()),
@@ -1006,6 +1022,7 @@ impl Running {
             async move {
                 if home.log.checked().await.is_ok() {
                     home.connections.start().await;
+                    home.connectors.start().await;
                 }
             }
         }));

@@ -307,6 +307,7 @@ impl AccountState {
             Some(ConnectionsState::Ready {
                 providers,
                 connectable,
+                ..
             }) => Some(Ok(helpers::connectable(providers, connectable))),
             Some(ConnectionsState::Starting) => from_account(),
             Some(ConnectionsState::Unavailable { why }) => Some(Err(why)),
@@ -538,7 +539,9 @@ pub(crate) mod helpers {
             error: ErrorView::new(ErrorKind::Other, why),
         };
         match outcome {
-            ConnectOutcome::Connected { .. } => ConnectState::Connected,
+            ConnectOutcome::Connected { .. }
+            | ConnectOutcome::ConnectorConnected { .. } =>
+                ConnectState::Connected,
             ConnectOutcome::Failed { why } => failed(&why),
             ConnectOutcome::Expired => ConnectState::Expired,
             ConnectOutcome::Unknown => failed(

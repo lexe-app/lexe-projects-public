@@ -134,35 +134,53 @@ pub(crate) enum McpError {
 }
 
 impl Client {
-    /// A client of the server at `url`, an https URL with a domain name and
-    /// no user or fragment. It reaches public addresses alone, and follows
-    /// no redirect.
-    pub(crate) fn new(url: &str) -> Result<Self, McpError> {
-        let url = Url::parse(url).ok().filter(|url| {
-            url.scheme() == "https"
-                && url.domain().is_some()
-                && url.username().is_empty()
-                && url.password().is_none()
-                && url.fragment().is_none()
-        });
-        let Some(url) = url else {
-            let msg = "A server's address is an https URL with a domain name";
-            return Err(McpError::Failed(msg.to_owned()));
-        };
-        let http = Self::builder()
+    /// The HTTP client of every request to a connector's servers, its
+    /// sign-in's too: it reaches public addresses alone, over https,
+    /// through no proxy, and follows no redirect. Its resolver checks names
+    /// alone, so each URL it is given has a domain name.
+    pub(crate) fn http() -> reqwest::Client {
+        Self::builder()
             .https_only(true)
             .dns_resolver(Arc::new(PublicOnly))
             .build()
-            .expect("A client builds");
+            .expect("A client builds")
+    }
+
+    /// The same, but for a test's servers, over plain HTTP to loopback.
+    #[cfg(test)]
+    pub(crate) fn local_http() -> reqwest::Client {
+        Self::builder().build().expect("A client builds")
+    }
+
+    /// A client of the server at `url` through `http`, [`Self::http`]:
+    /// `url` is a server's [`address`](Self::address).
+    pub(crate) fn new(
+        http: reqwest::Client,
+        url: &str,
+    ) -> Result<Self, McpError> {
+        let Some(url) = Self::address(url) else {
+            let msg = "A server's address is an https URL with a domain name";
+            return Err(McpError::Failed(msg.to_owned()));
+        };
         Ok(Self::with(http, url))
+    }
+
+    /// `url`, if it is a server's address: an https URL with a domain name
+    /// and no user or fragment, or in tests plain HTTP to loopback.
+    pub(crate) fn address(url: &str) -> Option<Url> {
+        Url::parse(url).ok().filter(|url| {
+            let loopback = cfg!(test) && url.host_str() == Some("127.0.0.1");
+            ((url.scheme() == "https" && url.domain().is_some()) || loopback)
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.fragment().is_none()
+        })
     }
 
     /// A client of a test's server at `url`, over plain HTTP to loopback.
     #[cfg(test)]
     fn local(url: &str) -> Self {
-        let url = Url::parse(url).expect("A URL");
-        assert_eq!(url.host_str(), Some("127.0.0.1"));
-        Self::with(Self::builder().build().expect("A client builds"), url)
+        Self::new(Self::local_http(), url).expect("A loopback URL")
     }
 
     fn builder() -> reqwest::ClientBuilder {

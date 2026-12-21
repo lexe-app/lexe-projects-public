@@ -88,6 +88,9 @@ pub(crate) struct OAuthClient {
     /// Secret, and sent in the token requests' form, if the server
     /// registered the client so (`client_secret_post`).
     pub secret: Option<String>,
+    /// When the secret expires, in unix seconds, if the server says; `0`
+    /// for never.
+    pub secret_expires_at: Option<u64>,
 }
 
 /// What a sign-in's URL carries.
@@ -132,6 +135,7 @@ impl Authority {
     /// request with `challenge`, as the server's protected resource
     /// metadata names it: the first it names, or for a listed service, the
     /// one that is its `pinned` issuer. Also what that metadata says.
+    /// `http` is [`Client::http`](super::mcp::Client::http).
     pub(crate) async fn find(
         http: reqwest::Client,
         name: &str,
@@ -146,17 +150,23 @@ impl Authority {
             let resource = Url::parse(&document.resource).ok()?;
             (resource == *server).then_some(document)
         };
+        let unsaid = || {
+            let why = format!("{name}'s server doesn't say where to sign in");
+            AuthError::Failed(why)
+        };
         let found =
             async { Ok(helpers::first(name, &http, urls, accept).await) };
-        let Some(document) = helpers::bounded(name, found).await? else {
-            let why = format!("{name}'s server doesn't say where to sign in");
-            return Err(AuthError::Failed(why));
-        };
+        let document =
+            helpers::bounded(name, found).await?.ok_or_else(unsaid)?;
 
-        let issuer = document.authorization_servers.iter().find(|issuer| {
+        let servers = &document.authorization_servers;
+        let issuer = servers.iter().find(|issuer| {
             pinned.is_none_or(|pinned| helpers::same_issuer(issuer, pinned))
         });
         let Some(issuer) = issuer else {
+            if servers.is_empty() {
+                return Err(unsaid());
+            }
             let why = format!("{name}'s server names another sign-in server");
             return Err(AuthError::Failed(why));
         };
@@ -263,6 +273,7 @@ impl Authority {
         Ok(OAuthClient {
             id: registered.client_id,
             secret,
+            secret_expires_at: registered.client_secret_expires_at,
         })
     }
 
@@ -347,22 +358,21 @@ impl Authority {
         self.token(client, &form).await
     }
 
-    /// Revokes `refresh_token` (RFC 7009), and returns whether the server
-    /// was told, which a server without the endpoint isn't. The token goes
-    /// in the body, so that no error that quotes the URL carries it.
+    /// Revokes `token` (RFC 7009), of the kind `hint` names, as
+    /// `refresh_token`, and returns whether the server was told, which a
+    /// server without the endpoint isn't. The token goes in the body, so
+    /// that no error that quotes the URL carries it.
     pub(crate) async fn revoke(
         &self,
         client: &OAuthClient,
-        refresh_token: &str,
+        token: &str,
+        hint: &str,
     ) -> Result<bool, AuthError> {
         let Some(endpoint) = &self.metadata.revocation_endpoint else {
             return Ok(false);
         };
         let name = &self.name;
-        let form = client.form([
-            ("token", refresh_token),
-            ("token_type_hint", "refresh_token"),
-        ]);
+        let form = client.form([("token", token), ("token_type_hint", hint)]);
         let request = self.http.post(endpoint.clone()).form(&form);
         helpers::bounded(name, async {
             let response = request
@@ -488,6 +498,7 @@ struct ServerDocument {
 struct Registered {
     client_id: String,
     client_secret: Option<String>,
+    client_secret_expires_at: Option<u64>,
     token_endpoint_auth_method: Option<String>,
 }
 
@@ -501,9 +512,9 @@ impl ServerDocument {
         };
         let endpoint = |url: Option<String>| match url {
             None => Ok(None),
-            Some(url) => helpers::secure(&url)
-                .map(Some)
-                .ok_or_else(|| unusable("has an endpoint that isn't https")),
+            Some(url) => helpers::secure(&url).map(Some).ok_or_else(|| {
+                unusable("has an endpoint that isn't https to a domain name")
+            }),
         };
         let required = |url: Option<String>| {
             endpoint(url)?.ok_or_else(|| unusable("lacks an endpoint"))
@@ -647,12 +658,14 @@ mod helpers {
         }
     }
 
-    /// `url`, if it is one a sign-in may use: https with no user or
-    /// fragment, or in tests plain HTTP to loopback.
+    /// `url`, if it is one a sign-in may use: https to a domain name, as
+    /// the client's resolver checks names alone, with no user or fragment,
+    /// or in tests plain HTTP to loopback.
     pub(super) fn secure(url: &str) -> Option<Url> {
         let url = Url::parse(url).ok()?;
         let loopback = cfg!(test) && url.host_str() == Some("127.0.0.1");
-        let https = url.scheme() == "https" || loopback;
+        let https =
+            (url.scheme() == "https" && url.domain().is_some()) || loopback;
         let plain = url.username().is_empty()
             && url.password().is_none()
             && url.fragment().is_none();

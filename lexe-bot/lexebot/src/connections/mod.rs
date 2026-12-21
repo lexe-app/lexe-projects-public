@@ -18,7 +18,8 @@
 //! the next start revokes and drops.
 //!
 //! The vault keeps the user's secrets too (`kept`), whose records follow
-//! their entries in the same way.
+//! their entries in the same way, and the connectors' sign-ins, which the
+//! connectors change through `Connections::hold_vault`.
 
 pub mod calendar;
 pub mod drive;
@@ -55,7 +56,7 @@ use lexe_bot_core::{
         RecordRef, SendMode, Unnamed,
     },
     seal::TooLong,
-    session::ConnectionsState,
+    session::{ConnectionsState, ListedConnector},
     vault::{OAuthEntry, Vault, VaultEntry, VaultError, VaultKey},
 };
 use lexe_crypto::rng::SysRng;
@@ -373,6 +374,8 @@ pub struct Connections {
     /// The providers it connects: those the backend gave a client for that
     /// this version implements.
     providers: Vec<Arc<dyn OAuthProvider>>,
+    /// The services its connectors may be, which its clients are told.
+    listed: Vec<ListedConnector>,
     /// Held across a write and the records that go with it, so that writes
     /// go one at a time, and a connection's state read under it agrees with
     /// its entry.
@@ -402,6 +405,13 @@ enum VaultState {
     /// Version `version` can't be read, as `why` says, so it is never
     /// overwritten.
     Unreadable { version: u64, why: String },
+}
+
+/// The vault, held for a change of the connectors' entries, which waits
+/// for every other change of the vault, and they for it.
+pub(crate) struct HeldVault<'a> {
+    connections: &'a Connections,
+    held: tokio::sync::MutexGuard<'a, VaultState>,
 }
 
 /// Why a write of the vault failed.
@@ -576,7 +586,8 @@ impl Connections {
     const REVOKE_WAIT: Duration = Duration::from_secs(10);
 
     /// The connections of home `home`, which keeps its vault at the backend
-    /// under `vault`'s key, unless `vault` says why it keeps none.
+    /// under `vault`'s key, unless `vault` says why it keeps none, and whose
+    /// connectors may be the services `listed`.
     pub(crate) fn new(
         home: HomeId,
         vault: Result<VaultKey, String>,
@@ -584,6 +595,7 @@ impl Connections {
         backend: Arc<Backend>,
         secrets: Arc<Secrets>,
         providers: Vec<Arc<dyn OAuthProvider>>,
+        listed: Vec<ListedConnector>,
     ) -> Self {
         let learned = watch::channel(vault.is_err()).0;
         let started = watch::channel(vault.is_err()).0;
@@ -591,7 +603,7 @@ impl Connections {
             Ok(key) => (VaultState::Unread, Some(key)),
             Err(why) => (VaultState::Absent { why }, None),
         };
-        let state = watch::channel(Self::shown(&vault, &providers)).0;
+        let state = watch::channel(Self::shown(&vault, &providers, &listed)).0;
         Self {
             home,
             log,
@@ -599,6 +611,7 @@ impl Connections {
             secrets,
             key,
             providers,
+            listed,
             vault: tokio::sync::Mutex::new(vault),
             state,
             tokens: Mutex::new(BTreeMap::new()),
@@ -642,7 +655,7 @@ impl Connections {
 
     /// Resolves once [`Self::start`] has ended, or at once if the home
     /// keeps no vault.
-    async fn until_started(&self) {
+    pub(crate) async fn until_started(&self) {
         let mut started = self.started.subscribe();
         let _ = started.wait_for(|started| *started).await;
     }
@@ -822,6 +835,26 @@ impl Connections {
         self.restart_if_none_left(&mut held);
         self.show(&held);
         Ok(Ok(revoked))
+    }
+
+    /// Waits for the start if it hasn't ended, as a tool does, for a flow
+    /// begun before it, as by the press that woke the home; then says why
+    /// no flow may connect now, if none may.
+    pub(crate) async fn wait_to_connect(&self) -> Result<(), String> {
+        if !*self.started.borrow() {
+            self.ready().await;
+        }
+        self.closed().map_or(Ok(()), Err)
+    }
+
+    /// The vault, held, once no other change of it is under way. It may not
+    /// be read yet, so a change that needs it read waits for
+    /// [`Self::until_started`] first.
+    pub(crate) async fn hold_vault(&self) -> HeldVault<'_> {
+        HeldVault {
+            connections: self,
+            held: self.vault.lock().await,
+        }
     }
 
     /// Cancels flow `flow`, if it is open.
@@ -1031,11 +1064,23 @@ impl Connections {
         }
     }
 
-    /// Learns `vault`'s tokens and the user's secrets in it as secrets,
-    /// which nothing the home sends out carries.
+    /// Learns `vault`'s tokens, its connectors' tokens and client secrets,
+    /// and the user's secrets in it as secrets, which nothing the home sends
+    /// out carries.
     fn learn(&self, vault: &Vault) {
         for entry in helpers::entries(vault) {
             self.secrets.add(&entry.refresh_token);
+        }
+        for entry in vault.connectors() {
+            let access = entry.access_token.as_ref().map(|kept| &kept.token);
+            for token in entry.refresh_token.iter().chain(access) {
+                self.secrets.add(token);
+            }
+        }
+        for client in vault.dcr_clients() {
+            if let Some(secret) = &client.client_secret {
+                self.secrets.add(secret);
+            }
         }
         for entry in vault.secrets() {
             self.secrets.add_user(&entry.value);
@@ -1127,7 +1172,7 @@ impl Connections {
     }
 
     /// Starts a new vault over an unreadable one once the log shows none of
-    /// the home's connections or secrets left.
+    /// the home's connections, connectors or secrets left.
     fn restart_if_none_left(&self, held: &mut VaultState) {
         let VaultState::Unreadable { version, .. } = *held else {
             return;
@@ -1137,7 +1182,10 @@ impl Connections {
                 connection.home == self.home
                     && !connection.state.is_disconnected()
             });
-            connected || model.secrets(&self.home).next().is_some()
+            let added = model.connectors().any(|connector| {
+                connector.home == self.home && !connector.state.is_removed()
+            });
+            connected || added || model.secrets(&self.home).next().is_some()
         });
         if !left {
             tracing::info!("Nothing is left in the vault; starting a new one");
@@ -1150,7 +1198,7 @@ impl Connections {
 
     /// Tells the clients what `held` lets the home do.
     fn show(&self, held: &VaultState) {
-        let state = Self::shown(held, &self.providers);
+        let state = Self::shown(held, &self.providers, &self.listed);
         self.state.send_if_modified(|shown| {
             let changed = *shown != state;
             *shown = state;
@@ -1161,11 +1209,12 @@ impl Connections {
     fn shown(
         held: &VaultState,
         providers: &[Arc<dyn OAuthProvider>],
+        listed: &[ListedConnector],
     ) -> ConnectionsState {
         match held {
             VaultState::Open { .. } => {
                 let providers = providers.iter().map(|p| p.provider());
-                ConnectionsState::ready(providers.collect())
+                ConnectionsState::ready(providers.collect(), listed.to_vec())
             }
             VaultState::Unread => ConnectionsState::Starting,
             VaultState::Absent { why } | VaultState::Unreadable { why, .. } =>
@@ -1365,6 +1414,36 @@ impl ConnectionSource for Connections {
 
     fn send_mode(&self) -> SendMode {
         self.log.read(Home::send_mode)
+    }
+}
+
+impl HeldVault<'_> {
+    /// The vault, if it opened, or else why the home keeps nothing in it.
+    pub(crate) fn open(&self) -> Result<&Vault, String> {
+        match &*self.held {
+            VaultState::Open { vault, .. } => Ok(vault),
+            VaultState::Unread => Err(Connections::STARTING.to_owned()),
+            VaultState::Absent { why } | VaultState::Unreadable { why, .. } =>
+                Err(why.clone()),
+        }
+    }
+
+    /// Writes `change` of the vault, as [`Connections::write`] does.
+    pub(crate) async fn write(
+        &mut self,
+        change: impl Fn(&mut Vault),
+    ) -> Result<(), String> {
+        let connections = self.connections;
+        let written = connections.write(&mut self.held, change).await;
+        written.map_err(|e| e.to_string())
+    }
+
+    /// Starts a new vault over an unreadable one if the log shows nothing
+    /// left in it ([`Connections::restart_if_none_left`]), and tells the
+    /// clients.
+    pub(crate) fn restart_if_none_left(&mut self) {
+        self.connections.restart_if_none_left(&mut self.held);
+        self.connections.show(&self.held);
     }
 }
 

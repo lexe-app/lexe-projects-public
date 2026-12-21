@@ -6,7 +6,10 @@
 //! service is listed only if the probe showed its authorization server, a
 //! client document (CIMD) or registration (DCR), and PKCE with S256.
 
-use lexe_bot_core::deploy::Deployment;
+use lexe_bot_core::{deploy::Deployment, session::ListedConnector};
+use reqwest::Url;
+
+use crate::update;
 
 /// A listed service.
 pub(crate) struct Listed {
@@ -35,10 +38,31 @@ impl Listed {
         LIST.iter().find(|listed| listed.key == key)
     }
 
+    /// The services that a home whose backend is at `backend_url` offers,
+    /// by [`Self::offered`]. A backend of neither deployment, as a test's,
+    /// offers what staging does.
+    pub(crate) fn all_offered(backend_url: &str) -> Vec<&'static Self> {
+        let deployment = update::helpers::deployment(backend_url);
+        let deployment = deployment.unwrap_or(Deployment::Staging);
+        LIST.iter().filter(|l| l.offered(deployment)).collect()
+    }
+
     /// Whether `deployment` offers it: prod, only once its tools that
     /// reach other people are named.
     pub(crate) fn offered(&self, deployment: Deployment) -> bool {
         deployment != Deployment::Prod || self.sends.is_some()
+    }
+
+    /// It as its home tells the clients.
+    pub(crate) fn shown(&self) -> ListedConnector {
+        let server = Url::parse(self.server).expect("A listed URL");
+        ListedConnector {
+            key: self.key.to_owned(),
+            name: self.name.to_owned(),
+            host: server.host_str().unwrap_or_default().to_owned(),
+            run_by: self.run_by.to_owned(),
+            what: self.what.to_owned(),
+        }
     }
 }
 
@@ -293,8 +317,6 @@ pub(crate) const LIST: &[Listed] = &[
 mod test {
     use std::collections::HashSet;
 
-    use reqwest::Url;
-
     use super::*;
 
     /// Each entry's addresses are https and the service's own, and its key
@@ -344,5 +366,12 @@ mod test {
             ..*hey
         };
         assert!(read.offered(Deployment::Prod));
+
+        let prod = Deployment::Prod.origins().backend;
+        assert!(Listed::all_offered(prod).iter().all(|l| l.sends.is_some()));
+        let staging = Deployment::Staging.origins().backend;
+        assert_eq!(Listed::all_offered(staging).len(), LIST.len());
+        assert_eq!(Listed::all_offered("http://127.0.0.1:1").len(), LIST.len());
+        assert_eq!(hey.shown().host, "mcp.hey.com");
     }
 }

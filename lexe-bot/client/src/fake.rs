@@ -7276,11 +7276,14 @@ impl FakeHome {
             runs: BTreeMap::new(),
             streamed: BTreeMap::new(),
             connectable: match kind {
-                HomeKind::Cloud => ConnectionsState::ready(vec![
-                    ConnectionProvider::Google,
-                    ConnectionProvider::Microsoft,
-                    ConnectionProvider::Dropbox,
-                ]),
+                HomeKind::Cloud => ConnectionsState::ready(
+                    vec![
+                        ConnectionProvider::Google,
+                        ConnectionProvider::Microsoft,
+                        ConnectionProvider::Dropbox,
+                    ],
+                    Vec::new(),
+                ),
                 _ => ConnectionsState::Unavailable {
                     why: "Only Cloud connects mail and calendar for now"
                         .to_owned(),

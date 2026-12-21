@@ -341,7 +341,8 @@ fn last(fake: &Shared) -> Got {
 #[test]
 fn a_server_is_https_with_a_domain_name() {
     crate::install_crypto();
-    Client::new("https://mcp.example.com/mcp?x=1").unwrap();
+    let http = Client::http();
+    Client::new(http.clone(), "https://mcp.example.com/mcp?x=1").unwrap();
     let refused = [
         "http://mcp.example.com/mcp",
         "https://203.0.113.7/mcp",
@@ -351,7 +352,7 @@ fn a_server_is_https_with_a_domain_name() {
         "mcp.example.com",
     ];
     for url in refused {
-        assert!(Client::new(url).is_err(), "{url}");
+        assert!(Client::new(http.clone(), url).is_err(), "{url}");
     }
 }
 

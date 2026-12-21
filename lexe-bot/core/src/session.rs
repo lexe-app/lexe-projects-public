@@ -49,7 +49,8 @@ use spake2::{Ed25519Group, Identity, Password, Spake2};
 use crate::{
     enclave::Enclaves,
     ids::{
-        ChatId, ConnectFlowId, ConnectionId, FileHash, HomeId, NodeId, UploadId,
+        ChatId, ConnectFlowId, ConnectionId, ConnectorId, FileHash, HomeId,
+        NodeId, UploadId,
     },
     keys::SessionPsk,
     log::{ConnectionProvider, Grant, SecretUse},
@@ -132,6 +133,14 @@ pub enum ToHome {
         flow: ConnectFlowId,
         provider: ConnectionProvider,
         grants: Vec<Grant>,
+    },
+    /// Start connecting `target`, a service's MCP server, as a `connect`
+    /// does a provider: the home answers alike.
+    // compat: A home older than connectors ignores it, so a client sends
+    // it only to a home whose `connections` list services.
+    ConnectConnector {
+        flow: ConnectFlowId,
+        target: ConnectorTarget,
     },
     /// Forget the flow.
     ConnectCancel { flow: ConnectFlowId },
@@ -583,6 +592,11 @@ pub enum ConnectionsState {
         providers: Vec<ConnectionProvider>,
         #[serde(default)]
         connectable: Vec<Connectable>,
+        /// The services it offers connectors to; `None` from a home that
+        /// connects none.
+        // compat: Absent from a home older than connectors.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        listed: Option<Vec<ListedConnector>>,
     },
     /// It hasn't read its vault yet, so it can't tell. A flow begun now
     /// waits for the read.
@@ -596,8 +610,11 @@ pub enum ConnectionsState {
 
 impl ConnectionsState {
     /// Ready to connect `providers`, each with what this version grants
-    /// there.
-    pub fn ready(providers: Vec<ConnectionProvider>) -> Self {
+    /// there, and connectors to `listed`.
+    pub fn ready(
+        providers: Vec<ConnectionProvider>,
+        listed: Vec<ListedConnector>,
+    ) -> Self {
         let connectable = providers.iter().map(|&provider| Connectable {
             provider,
             grants: provider.grants().to_vec(),
@@ -606,6 +623,7 @@ impl ConnectionsState {
         Self::Ready {
             providers,
             connectable,
+            listed: Some(listed),
         }
     }
 }
@@ -615,6 +633,36 @@ impl ConnectionsState {
 pub struct Connectable {
     pub provider: ConnectionProvider,
     pub grants: Vec<Grant>,
+}
+
+/// A service that a home offers a connector to.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ListedConnector {
+    /// Names it in a [`ConnectorTarget::Listed`].
+    pub key: String,
+    pub name: String,
+    /// Its server's host.
+    pub host: String,
+    /// Who runs its server.
+    pub run_by: String,
+    /// What the agent reaches through it, such as "mail, calendar and
+    /// to-dos".
+    pub what: String,
+}
+
+/// What a `connect_connector` connects, tagged by its `kind`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ConnectorTarget {
+    /// The listed service of `key`.
+    Listed { key: String },
+    /// The server at `url`, an https URL, named `name`, else by its host.
+    Address { url: String, name: Option<String> },
+    /// Connector `connector`, which signs in again.
+    Again { connector: ConnectorId },
+    /// A target this version doesn't know.
+    #[serde(other)]
+    Unknown,
 }
 
 /// A secret's value, as a client sends it to its home, which alone keeps
@@ -652,6 +700,10 @@ pub enum ConnectOutcome {
     /// The log has the connection's record.
     Connected {
         connection: ConnectionId,
+    },
+    /// The log has the connector's record.
+    ConnectorConnected {
+        connector: ConnectorId,
     },
     /// As `why` says, for the user.
     Failed {
@@ -1269,6 +1321,7 @@ impl ClientSession {
             | ToHome::Typing { .. }
             | ToHome::Stop { .. }
             | ToHome::Connect { .. }
+            | ToHome::ConnectConnector { .. }
             | ToHome::ConnectCancel { .. }
             | ToHome::ListFiles { .. }
             | ToHome::ReadFile { .. }
@@ -3370,6 +3423,50 @@ mod test {
                 }),
             ),
             (
+                ToHome::ConnectConnector {
+                    flow: ConnectFlowId::from_array([7; 16]),
+                    target: ConnectorTarget::Listed {
+                        key: "hey".to_owned(),
+                    },
+                },
+                json!({
+                    "kind": "connect_connector",
+                    "flow": "07".repeat(16),
+                    "target": { "kind": "listed", "key": "hey" },
+                }),
+            ),
+            (
+                ToHome::ConnectConnector {
+                    flow: ConnectFlowId::from_array([7; 16]),
+                    target: ConnectorTarget::Address {
+                        url: "https://mcp.example.com/mcp".to_owned(),
+                        name: Some("Example".to_owned()),
+                    },
+                },
+                json!({
+                    "kind": "connect_connector",
+                    "flow": "07".repeat(16),
+                    "target": {
+                        "kind": "address",
+                        "url": "https://mcp.example.com/mcp",
+                        "name": "Example",
+                    },
+                }),
+            ),
+            (
+                ToHome::ConnectConnector {
+                    flow: ConnectFlowId::from_array([7; 16]),
+                    target: ConnectorTarget::Again {
+                        connector: ConnectorId::from_array([8; 16]),
+                    },
+                },
+                json!({
+                    "kind": "connect_connector",
+                    "flow": "07".repeat(16),
+                    "target": { "kind": "again", "connector": "08".repeat(16) },
+                }),
+            ),
+            (
                 ToHome::ConnectCancel {
                     flow: ConnectFlowId::from_array([7; 16]),
                 },
@@ -3892,6 +3989,7 @@ mod test {
                             provider: ConnectionProvider::Google,
                             grants: vec![Grant::Mail, Grant::Files],
                         }],
+                        listed: None,
                     },
                 },
                 json!({
@@ -3902,6 +4000,35 @@ mod test {
                         "connectable": [{
                             "provider": "google",
                             "grants": ["mail", "files"],
+                        }],
+                    },
+                }),
+            ),
+            (
+                ToClient::Connections {
+                    state: ConnectionsState::ready(
+                        Vec::new(),
+                        vec![ListedConnector {
+                            key: "hey".to_owned(),
+                            name: "HEY".to_owned(),
+                            host: "mcp.hey.com".to_owned(),
+                            run_by: "37signals".to_owned(),
+                            what: "mail, calendar and to-dos".to_owned(),
+                        }],
+                    ),
+                },
+                json!({
+                    "kind": "connections",
+                    "state": {
+                        "state": "ready",
+                        "providers": [],
+                        "connectable": [],
+                        "listed": [{
+                            "key": "hey",
+                            "name": "HEY",
+                            "host": "mcp.hey.com",
+                            "run_by": "37signals",
+                            "what": "mail, calendar and to-dos",
                         }],
                     },
                 }),
@@ -3955,6 +4082,22 @@ mod test {
                     "outcome": {
                         "kind": "connected",
                         "connection": "08".repeat(16),
+                    },
+                }),
+            ),
+            (
+                ToClient::ConnectEnded {
+                    flow: ConnectFlowId::from_array([7; 16]),
+                    outcome: ConnectOutcome::ConnectorConnected {
+                        connector: ConnectorId::from_array([8; 16]),
+                    },
+                },
+                json!({
+                    "kind": "connect_ended",
+                    "flow": "07".repeat(16),
+                    "outcome": {
+                        "kind": "connector_connected",
+                        "connector": "08".repeat(16),
                     },
                 }),
             ),
@@ -4862,8 +5005,14 @@ mod test {
         let expected = ConnectionsState::Ready {
             providers,
             connectable: Vec::new(),
+            listed: None,
         };
         assert_eq!(older, expected);
+
+        // A target of a later kind reads as one this version doesn't know.
+        let later = r#"{"kind":"pasted","token":"x"}"#;
+        let later = serde_json::from_str::<ConnectorTarget>(later).unwrap();
+        assert_eq!(later, ConnectorTarget::Unknown);
     }
 
     /// A `connect_open`'s `Debug` shows no part of its link.

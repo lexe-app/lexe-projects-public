@@ -11,6 +11,7 @@ mod catch_up;
 mod chat_only;
 mod chats;
 mod connections;
+mod connectors;
 mod copies;
 mod credit;
 mod deleted;

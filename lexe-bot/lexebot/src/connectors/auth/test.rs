@@ -9,27 +9,35 @@ use axum::{
     Json, Router,
     body::Bytes,
     extract::State,
-    http::{HeaderMap, Method, Uri, header::CONTENT_TYPE},
+    http::{
+        HeaderMap, Method, Uri,
+        header::{CONTENT_TYPE, LOCATION},
+    },
     response::{IntoResponse, Response},
 };
 use serde_json::Value;
 use tokio::net::TcpListener;
 
 use super::*;
+use crate::{connectors::mcp::Client, user_secrets::request::PublicOnly};
 
 /// Where the fake's sign-ins return to.
 const REDIRECT: &str = "https://backend.example/v1/connect/return";
 
-/// The fake: the documents it serves, what it answers each POST, and the
-/// POSTs it got.
+/// The fake: the documents it serves, what it answers each POST, the
+/// paths it redirects, and the requests it got.
 #[derive(Default)]
 struct Fake {
     /// Documents, by path.
     documents: HashMap<String, Value>,
     /// The answer to a POST, by path.
     posts: HashMap<String, (StatusCode, Value)>,
+    /// Where a request to a path is sent instead, by path.
+    redirects: HashMap<String, String>,
     /// Each POST's path and its form or JSON body.
     got: Vec<(String, Value)>,
+    /// Each GET's path.
+    asked: Vec<String>,
 }
 
 type Shared = Arc<Mutex<Fake>>;
@@ -55,6 +63,14 @@ async fn answer(
     let mut fake = fake.lock().unwrap();
     let path = uri.path().to_owned();
     if method == Method::GET {
+        fake.asked.push(path.clone());
+    }
+    if let Some(to) = fake.redirects.get(&path) {
+        let to = to.clone();
+        return (StatusCode::TEMPORARY_REDIRECT, [(LOCATION, to)])
+            .into_response();
+    }
+    if method == Method::GET {
         return match fake.documents.get(&path) {
             Some(document) => Json(document.clone()).into_response(),
             None => StatusCode::NOT_FOUND.into_response(),
@@ -77,11 +93,9 @@ async fn answer(
     }
 }
 
+/// The MCP client's HTTP client, but to loopback over plain HTTP.
 fn http() -> reqwest::Client {
-    reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .unwrap()
+    Client::local_http()
 }
 
 /// An authorization server's metadata at `base`, as `issuer`, which takes
@@ -107,6 +121,10 @@ impl Fake {
 
     fn answers(&mut self, path: &str, status: StatusCode, answer: Value) {
         self.posts.insert(path.to_owned(), (status, answer));
+    }
+
+    fn redirects(&mut self, path: &str, to: &str) {
+        self.redirects.insert(path.to_owned(), to.to_owned());
     }
 }
 
@@ -160,6 +178,7 @@ async fn a_client_by_its_document_signs_in() {
     let client = OAuthClient {
         id: "https://backend.example/v1/connect/client".to_owned(),
         secret: None,
+        secret_expires_at: None,
     };
     let sign_in = SignIn {
         client: &client,
@@ -216,7 +235,12 @@ async fn a_client_by_its_document_signs_in() {
     });
     assert_eq!(last(&fake), ("/token".to_owned(), form));
 
-    assert!(authority.revoke(&client, "r1").await.unwrap());
+    assert!(
+        authority
+            .revoke(&client, "r1", "refresh_token")
+            .await
+            .unwrap()
+    );
     let form = json!({
         "token": "r1",
         "token_type_hint": "refresh_token",
@@ -276,8 +300,14 @@ async fn a_registered_client_signs_in_without_a_refresh_token() {
     let unknown = OAuthClient {
         id: "x".to_owned(),
         secret: None,
+        secret_expires_at: None,
     };
-    assert!(!authority.revoke(&unknown, "r").await.unwrap());
+    assert!(
+        !authority
+            .revoke(&unknown, "r", "refresh_token")
+            .await
+            .unwrap()
+    );
 
     let client = authority.register(REDIRECT).await.unwrap();
     assert_eq!(client.id, "dcr-1");
@@ -365,7 +395,115 @@ async fn metadata_that_doesnt_agree_is_refused() {
     let pinned = Some("https://app.example");
     let challenge = Challenge::default();
     let found = Authority::find(http(), "S", &server, &challenge, pinned);
-    assert!(found.await.is_err());
+    let error = found.await.err().unwrap();
+    assert_eq!(error.to_string(), "S's server names another sign-in server");
+}
+
+/// A server whose metadata names no sign-in server, in an empty list or
+/// none, says it doesn't say where, a pinned issuer or not.
+#[tokio::test]
+async fn a_server_naming_no_sign_in_server_says_so() {
+    let cases = [
+        (Some(json!([])), None),
+        (None, None),
+        (Some(json!([])), Some("https://app.example")),
+    ];
+    for (servers, pinned) in cases {
+        let (fake, base) = serve().await;
+        let server = Url::parse(&format!("{base}/mcp")).unwrap();
+        let mut resource = json!({ "resource": server.as_str() });
+        if let Some(servers) = servers {
+            resource["authorization_servers"] = servers;
+        }
+        let path = "/.well-known/oauth-protected-resource/mcp";
+        fake.lock().unwrap().serves(path, resource);
+        let challenge = Challenge::default();
+        let found = Authority::find(http(), "S", &server, &challenge, pinned);
+        let error = found.await.err().unwrap();
+        let msg = "S's server doesn't say where to sign in";
+        assert_eq!(error.to_string(), msg, "{pinned:?}");
+    }
+}
+
+/// The sign-in's client, the MCP client's, reaches public addresses
+/// alone: a name of a private address is refused as it resolves, and no
+/// URL by IP address is fetched or taken as an endpoint.
+#[tokio::test]
+async fn a_private_address_is_refused() {
+    let (fake, base) = serve().await;
+    let public = Client::http();
+    let port = Url::parse(&base).unwrap().port().unwrap();
+    let named = format!("https://localhost:{port}/as");
+    let refused = public.get(&named).send().await.unwrap_err();
+    assert!(PublicOnly::refused(&refused));
+
+    let by_ip = [
+        "https://10.0.0.1/as",
+        "https://169.254.169.254/as",
+        "https://[fd00::1]/as",
+        "https://93.184.215.14/as",
+    ];
+    for issuer in by_ip.into_iter().chain([named.as_str()]) {
+        let error = Authority::at(public.clone(), "S", issuer).await.err();
+        let msg = "Couldn't find S's sign-in server";
+        assert_eq!(error.unwrap().to_string(), msg, "{issuer}");
+    }
+    let server = Url::parse("https://mcp.example.com/mcp").unwrap();
+    let challenge = Challenge {
+        resource_metadata: Some("https://10.0.0.1/meta".to_owned()),
+        ..Challenge::default()
+    };
+    let found = Authority::find(public, "S", &server, &challenge, None);
+    let msg = "S's server doesn't say where to sign in";
+    assert_eq!(found.await.err().unwrap().to_string(), msg);
+
+    let mut document = metadata(&base, &base);
+    document["token_endpoint"] = json!("https://192.168.1.10/token");
+    let path = "/.well-known/oauth-authorization-server";
+    fake.lock().unwrap().serves(path, document);
+    let error = Authority::at(http(), "S", &base).await.err().unwrap();
+    let msg = "S's sign-in server has an endpoint that isn't https to a \
+               domain name";
+    assert_eq!(error.to_string(), msg);
+}
+
+/// The sign-in follows no redirect: metadata behind one isn't found, and
+/// neither it nor a token endpoint's redirect is followed.
+#[tokio::test]
+async fn a_redirect_is_not_followed() {
+    let (fake, base) = serve().await;
+    {
+        let mut fake = fake.lock().unwrap();
+        fake.serves("/moved", metadata(&base, &base));
+        let path = "/.well-known/oauth-authorization-server";
+        fake.redirects(path, "/moved");
+    }
+    let error = Authority::at(http(), "S", &base).await.err().unwrap();
+    assert_eq!(error.to_string(), "Couldn't find S's sign-in server");
+    let asked = fake.lock().unwrap().asked.clone();
+    let expected = [
+        "/.well-known/oauth-authorization-server",
+        "/.well-known/openid-configuration",
+    ];
+    assert_eq!(asked, expected);
+
+    {
+        let mut fake = fake.lock().unwrap();
+        let path = "/.well-known/openid-configuration";
+        fake.serves(path, metadata(&base, &base));
+        fake.redirects("/token", "/elsewhere");
+        let tokens = json!({ "access_token": "a", "token_type": "bearer" });
+        fake.answers("/elsewhere", StatusCode::OK, tokens);
+    }
+    let authority = Authority::at(http(), "S", &base).await.unwrap();
+    let client = OAuthClient {
+        id: "c".to_owned(),
+        secret: None,
+        secret_expires_at: None,
+    };
+    let error = authority.refresh(&client, "r", "t").await.err().unwrap();
+    assert_eq!(error.to_string(), "S answered 307 Temporary Redirect");
+    assert!(fake.lock().unwrap().got.is_empty());
 }
 
 #[tokio::test]
@@ -385,6 +523,7 @@ async fn a_refusal_says_what_to_do() {
     let client = OAuthClient {
         id: "c".to_owned(),
         secret: Some("s3cret".to_owned()),
+        secret_expires_at: None,
     };
 
     let refused = |status, error: &str| {
@@ -418,12 +557,14 @@ async fn a_refusal_says_what_to_do() {
     let answer = json!({
         "client_id": "c2",
         "client_secret": "s2",
+        "client_secret_expires_at": 1_900_000_000,
         "token_endpoint_auth_method": "client_secret_post",
     });
     let status = StatusCode::CREATED;
     fake.lock().unwrap().answers("/register", status, answer);
     let client = authority.register(REDIRECT).await.unwrap();
     assert_eq!(client.secret.as_deref(), Some("s2"));
+    assert_eq!(client.secret_expires_at, Some(1_900_000_000));
 }
 
 #[test]

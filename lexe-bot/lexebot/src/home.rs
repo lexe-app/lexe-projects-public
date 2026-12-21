@@ -29,6 +29,7 @@ use crate::{
     backend::Backend,
     browser::{self, Browser},
     connections::{Connections, flow},
+    connectors::{self, Connectors},
     files::{
         self, InFlight, Piece, Uploads, trash,
         watch::{self as file_watch, Watches},
@@ -79,6 +80,8 @@ pub struct Home {
     pub secrets: Arc<Secrets>,
     /// Its connections to the user's mail and calendar.
     pub connections: Arc<Connections>,
+    /// Its connectors to services' own MCP servers.
+    pub(crate) connectors: Arc<Connectors>,
     /// Why a machine home's sandbox is off, if it is: every call that runs
     /// a program then asks for approval, whatever the mode.
     pub sandbox_off: Option<String>,
@@ -372,6 +375,7 @@ impl Home {
                 | ToHome::Typing { .. }
                 | ToHome::Stop { .. }
                 | ToHome::Connect { .. }
+                | ToHome::ConnectConnector { .. }
                 | ToHome::ConnectCancel { .. }
                 | ToHome::ListFiles { .. }
                 | ToHome::ReadFile { .. }
@@ -407,6 +411,8 @@ impl Home {
                 provider,
                 grants,
             } => flow::begin(self, client, flow, provider, grants),
+            ToHome::ConnectConnector { flow, target } =>
+                connectors::connect::begin(self, client, flow, target),
             ToHome::ConnectCancel { flow } => self.connections.cancel(&flow),
             ToHome::ListFiles {
                 request,

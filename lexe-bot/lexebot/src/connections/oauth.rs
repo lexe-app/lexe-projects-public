@@ -118,7 +118,7 @@ pub(crate) fn token_error(
 
 /// `error`, the code a sign-in came back refused with, if it is RFC 6749's
 /// or one of `also`, as [`token_error`] reads a token endpoint's.
-pub(super) fn sign_in_error(
+pub(crate) fn sign_in_error(
     error: &str,
     also: &[&'static str],
 ) -> Option<&'static str> {

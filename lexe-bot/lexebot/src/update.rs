@@ -631,11 +631,11 @@ pub fn restart(
     }
 }
 
-mod helpers {
+pub(crate) mod helpers {
     use super::*;
 
     /// The deployment whose backend is at `url`'s origin, if any.
-    pub(super) fn deployment(url: &str) -> Option<Deployment> {
+    pub(crate) fn deployment(url: &str) -> Option<Deployment> {
         let origin = |url: &str| Url::parse(url).ok().map(|url| url.origin());
         let ours = origin(url)?;
         Deployment::ALL.into_iter().find(|deployment| {

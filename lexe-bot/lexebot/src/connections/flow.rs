@@ -1,7 +1,7 @@
 //! A flow that connects the user's mail or calendar (SPEC section 13, "The
-//! flow"), which a device starts in its session, and which lives in the
-//! home's process: one that restarts mid-flow leaves the device's flow to
-//! expire.
+//! flow"), or a connector, which a device starts in its session, and which
+//! lives in the home's process: one that restarts mid-flow leaves the
+//! device's flow to expire.
 
 use std::{panic::AssertUnwindSafe, sync::Arc, time::Duration};
 
@@ -19,7 +19,7 @@ use lexe_hex::hex;
 use lexe_sha256::sha256;
 use tokio::task::AbortHandle;
 
-use super::{ConnectionSource, tools};
+use super::tools;
 use crate::{
     backend::{BackendError, Unreachable},
     home::Home,
@@ -72,7 +72,7 @@ pub(crate) fn begin(
 /// home halted. A device sends a flow again when its session opens, so a
 /// flow already open becomes `client`'s, and `client` gets its URL if it is
 /// out.
-fn open(
+pub(crate) fn open(
     home: &Arc<Home>,
     client: ClientId,
     flow: ConnectFlowId,
@@ -167,12 +167,7 @@ async fn connect(
         let offered = offered.collect::<Vec<_>>().join(", ");
         return failed(&format!("Choose what to connect: {offered}"));
     }
-    // A flow begun before the connections started, as by the press that
-    // woke the home, waits for the start as a tool does.
-    if !*connections.started.borrow() {
-        connections.ready().await;
-    }
-    if let Some(why) = connections.closed() {
+    if let Err(why) = connections.wait_to_connect().await {
         return failed(&why);
     }
 
@@ -184,7 +179,7 @@ async fn connect(
         provider.authorize_url(&grants, state, challenge, &sign_in)
     };
     let refusal_why = |error: &str| provider.refusal_why(error);
-    let Authorized { code, verifier } =
+    let Authorized { code, verifier, .. } =
         match authorize(home, flow, url, refusal_why).await {
             Ok(authorized) => authorized,
             Err(ended) => return ended,
@@ -227,9 +222,11 @@ async fn connect(
 
 /// A sign-in's code, which the provider's redirect carried, and the PKCE
 /// verifier that redeems it. Both are secret.
-struct Authorized {
-    code: String,
-    verifier: String,
+pub(crate) struct Authorized {
+    pub code: String,
+    pub verifier: String,
+    /// The redirect's `iss` (RFC 9207), if it carried one.
+    pub iss: Option<String>,
 }
 
 /// Steps 2 and 3 of the SPEC's flow, which every sign-in takes: opens flow
@@ -237,7 +234,7 @@ struct Authorized {
 /// flow's state and PKCE challenge, and waits for the redirect. A redirect
 /// with an error fails in `refusal_why`'s words for it. `Err` holds how the
 /// flow ends otherwise: `None` if its client left before it got the URL.
-async fn authorize(
+pub(crate) async fn authorize(
     home: &Home,
     flow: ConnectFlowId,
     url: impl FnOnce(&str, &str) -> String,
@@ -275,14 +272,14 @@ async fn authorize(
 
     // Wait for the provider's redirect.
     let mut unreachable = Unreachable::new("a connect flow", &home.backend);
-    let code = loop {
+    let (code, iss) = loop {
         tokio::time::sleep(POLL).await;
         if time::now_secs() >= expires_at {
             return Err(Some(ConnectOutcome::Expired));
         }
         match home.backend.connect_return(home.id(), &state).await {
             Ok(None) => unreachable.reached(),
-            Ok(Some(ConnectReturn::Code { code, .. })) => break code,
+            Ok(Some(ConnectReturn::Code { code, iss })) => break (code, iss),
             Ok(Some(ConnectReturn::Error { error, .. })) =>
                 return Err(failed(&refusal_why(&error))),
             Ok(Some(ConnectReturn::Unknown)) =>
@@ -296,7 +293,11 @@ async fn authorize(
         }
     };
     home.secrets.add(&code);
-    Ok(Authorized { code, verifier })
+    Ok(Authorized {
+        code,
+        verifier,
+        iss,
+    })
 }
 
 /// Sends open flow `flow`'s client `message`, which has the flow's URL, and
@@ -329,7 +330,7 @@ fn yours(grant: Grant) -> &'static str {
 }
 
 /// How a flow that fails for `why` ends.
-fn failed(why: &str) -> Option<ConnectOutcome> {
+pub(crate) fn failed(why: &str) -> Option<ConnectOutcome> {
     Some(ConnectOutcome::Failed {
         why: why.to_owned(),
     })
