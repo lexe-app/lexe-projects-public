@@ -2,9 +2,10 @@
 //! log doesn't have yet, stored as soon as it can be and whatever the sync's
 //! state, so that it survives a restart before it is appended. Each is a
 //! blob sealed under the log key, stored under its `n`, and an index lists
-//! them, with the hashes of those the log took lately and the purges let go
-//! that may land all the same. A record and the index that names it are
-//! stored as one, and only then is it sent.
+//! them, with the hashes of those the log took lately, the purges let go
+//! that may land all the same, and the user's stops held for homes out of
+//! reach. A record and the index that names it are stored as one, and only
+//! then is it sent.
 
 use std::time::Duration;
 
@@ -16,7 +17,11 @@ use futures_util::{
     StreamExt,
     future::{self, Either},
 };
-use lexe_bot_core::{ids::BlobHash, seal::LogKey};
+use lexe_bot_core::{
+    ids::{BlobHash, ChatId},
+    log::RecordRef,
+    seal::LogKey,
+};
 use lexe_byte_array::ByteArray;
 use lexe_crypto::rng::SysRng;
 use serde::{Deserialize, Serialize};
@@ -46,6 +51,10 @@ struct Index {
     /// in an index kept before purges.
     #[serde(default)]
     let_go: Vec<LetGo>,
+    /// [`AccountState::held_stops`](crate::account::AccountState::held_stops):
+    /// none in an index kept before stops were held.
+    #[serde(default)]
+    stops: Vec<(ChatId, RecordRef)>,
 }
 
 impl Ctx {
@@ -127,6 +136,7 @@ impl Ctx {
                 ns: state.outbox.iter().map(|mine| mine.record.n).collect(),
                 recent: state.recent.iter().copied().collect(),
                 let_go: state.let_go.clone(),
+                stops: state.held_stops.iter().map(|(c, r)| (*c, *r)).collect(),
             };
             (new.collect::<Vec<_>>(), index)
         })?;
@@ -235,6 +245,7 @@ impl Ctx {
         state.outbox = outbox;
         state.recent = index.recent.into();
         state.let_go = index.let_go;
+        state.held_stops = index.stops.into_iter().collect();
         Ok(())
     }
 }

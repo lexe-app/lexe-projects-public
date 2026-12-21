@@ -929,6 +929,10 @@ impl Ctx {
                                 ctx.secret_deadline(home, request).await
                             }));
                         }
+                        // The stops asked while the home was out of reach.
+                        if opened {
+                            self.send_held_stops(home, &mut session);
+                        }
                     }
                 }
                 Input::Socket(SocketMessage::Text(text))
@@ -967,6 +971,15 @@ impl Ctx {
                     sent_start_over = self
                         .send_start_over(home, &mut session)
                         .or(sent_start_over),
+                // A stop the session takes is held no longer, and one it
+                // doesn't goes as it opens.
+                Input::Command(Command::Send(ToHome::Stop { chat })) =>
+                    if session.send(&ToHome::Stop { chat }).is_ok() {
+                        self.update_account(|account| {
+                            account.state.held_stops.remove(&chat);
+                        });
+                        self.outbox_changed();
+                    },
                 // A message the session doesn't take now is dropped: it
                 // matters only to the session it was meant for. A flow's
                 // start that went as the session opened goes once.
@@ -1025,6 +1038,16 @@ impl Ctx {
             });
         }));
         Some(asked)
+    }
+
+    /// Sends the stops held for `home`'s chats whose turns are still open,
+    /// as its session opens, and lets go of every stop held for them.
+    fn send_held_stops(&self, home: HomeId, session: &mut ClientSession) {
+        let stops = self.update_account(|a| a.state.take_stops(home));
+        for chat in stops.into_iter().flatten() {
+            let _ = session.send(&ToHome::Stop { chat });
+        }
+        self.outbox_changed();
     }
 
     /// Whether the start over asked of `home` at `asked` still holds.

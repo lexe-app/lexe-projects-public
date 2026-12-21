@@ -113,6 +113,12 @@ pub(crate) enum Effect {
         home: HomeId,
         message: ToHome,
     },
+    /// Sends the stop of `chat`'s turn on `home`'s session: now if it is
+    /// open, else as it opens. The device keeps it held until then.
+    Stop {
+        home: HomeId,
+        chat: ChatId,
+    },
     Wake(HomeId),
     /// Wakes `home` for a request of the user's, a turn the user may soon
     /// start, or its routines, if it is a cloud home that isn't up: unlike
@@ -1693,11 +1699,14 @@ impl Account {
                     },
                 )
             }
+            // Held until its home's session takes it, as a cloud home that
+            // isn't up wakes.
             Intent::Stop { chat } => {
                 let chat = state.known_chat(&chat)?;
                 let home = state.chat_home(&chat).expect("Known");
-                let message = ToHome::Stop { chat };
-                return Ok(vec![Effect::Session { home, message }]);
+                state.hold_stop(chat);
+                let stop = Effect::Stop { home, chat };
+                return Ok(vec![stop, Effect::Ready { home, make: false }]);
             }
             Intent::Rewind { chat, node } => {
                 let (chat, home) = state.known_chat_home(&chat)?;

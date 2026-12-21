@@ -1336,6 +1336,9 @@ pub enum RunView {
     /// A turn waits for its home, which can't take it yet: asleep, waking,
     /// not connected, or its session not open or not yet heard from.
     Queued,
+    /// A turn waits for its home as one queued does, and the user stopped
+    /// it: the home is told once its session opens.
+    Stopping,
     /// The model is answering, or is about to: a turn asked of a home whose
     /// open session was heard from thinks until the home reports it.
     Thinking,

@@ -2448,7 +2448,7 @@ waits_for_device: boolean, };
 /**
  * What the agent is doing in a chat.
  */
-export type RunView = "idle" | "queued" | "thinking" | "tool" | "waiting_approval" | "waking" | "halted";
+export type RunView = "idle" | "queued" | "stopping" | "thinking" | "tool" | "waiting_approval" | "waking" | "halted";
 
 /**
  * Whether a machine home runs the agent's programs in a sandbox, tagged by

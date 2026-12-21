@@ -39,6 +39,7 @@ use lexe_bot_core::{
     ids::{AccountNumber, HomeId},
     keys::{KdfParams, SealedSeed},
     log::{HomeKind, model::Model},
+    session::ToHome,
 };
 use lexe_cloud_core::{api::SiteName, hostd_api::HostdErrorKind};
 use lexe_crypto::{
@@ -505,6 +506,12 @@ impl Backend for Remote {
             }
             Effect::Session { home, message } => {
                 ctx.command(home, Command::Send(message));
+                return;
+            }
+            // The outbox keeps the stop while it is held.
+            Effect::Stop { home, chat } => {
+                ctx.outbox_changed();
+                ctx.command(home, Command::Send(ToHome::Stop { chat }));
                 return;
             }
             Effect::Ready { home, make } => {

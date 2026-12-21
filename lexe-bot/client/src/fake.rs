@@ -1041,7 +1041,7 @@ struct FakeHome {
     /// The chats it works on, one request at a time, and `None` for the
     /// requests about no chat, which it also answers one at a time, in order.
     busy: BTreeSet<Option<ChatId>>,
-    /// The chats whose turn `stop` interrupts.
+    /// The chats whose turn `stop` interrupts, or will as it begins.
     stopping: BTreeSet<ChatId>,
     /// A cloud home's desktop is awake.
     awake: bool,
@@ -1124,6 +1124,18 @@ impl Backend for FakeBackend {
                 // Handled now, so that no delta comes between the client
                 // forgetting what was streamed and the home's replay of it.
                 return ctx.session_message(home, message);
+            }
+            // Held until the home's session takes it, as with a home.
+            Effect::Stop { home, chat } => {
+                if !ctx.lock().home(home).session {
+                    return;
+                }
+                if let Some(client) = ctx.client.upgrade() {
+                    client.update_account(|account| {
+                        account.state.held_stops.remove(&chat);
+                    });
+                }
+                return ctx.session_message(home, ToHome::Stop { chat });
             }
             Effect::Copies(job) => return ctx.do_copy_job(job),
             Effect::WatchAgain(home) => Box::pin(async move {
@@ -3352,14 +3364,14 @@ impl Ctx {
 
     /// Opens this device's session with `home`: it is online, says what it
     /// can connect, answers a start over, watches the open chat, starts the
-    /// flow this device started while it was out of reach, and answers the
-    /// change of its secrets.
+    /// flow this device started while it was out of reach, answers the
+    /// change of its secrets, and takes the stops held for it.
     fn open_session(&self, home: HomeId) {
         let mut world = self.lock();
         world.home(home).session = true;
         let status = world.home(home).status();
         let connections = world.home(home).connections();
-        let (open, start, secret, start_over) = self
+        let (open, start, secret, start_over, stops) = self
             .client
             .upgrade()
             .and_then(|client| {
@@ -3373,7 +3385,8 @@ impl Ctx {
                     let start = state.home_flow_start(home);
                     let secret = state.secret_to_send(home);
                     let start_over = state.starting_over.contains_key(&home);
-                    opened = Some((open, start, secret, start_over));
+                    let stops = state.take_stops(home);
+                    opened = Some((open, start, secret, start_over, stops));
                 });
                 opened
             })
@@ -3397,6 +3410,10 @@ impl Ctx {
         if let Some((_, message)) = secret {
             self.answer_secret(&mut world, home, message);
         }
+        drop(world);
+        for chat in stops {
+            self.session_message(home, ToHome::Stop { chat });
+        }
     }
 
     /// Takes a message from this device's session with `home`.
@@ -3411,11 +3428,15 @@ impl Ctx {
             ToHome::Stop { chat } if fake.busy.contains(&Some(chat)) => {
                 fake.stopping.insert(chat);
             }
-            // A turn waiting for an approval has nothing running to stop.
+            // A turn waiting for an approval has nothing running to stop,
+            // and one not begun stops as it begins, as a home's does.
             ToHome::Stop { chat } => {
                 let taken =
                     |pending: &PendingRequest| fake.taken.contains(&pending.re);
                 let waiting = fake.model.open_turn(&chat).any(taken);
+                if !waiting && fake.model.running(&chat) {
+                    fake.stopping.insert(chat);
+                }
                 drop(world);
                 if waiting {
                     self.end_turn(home, chat, Outcome::Stopped);

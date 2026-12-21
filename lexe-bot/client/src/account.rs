@@ -383,6 +383,9 @@ pub(crate) struct AccountState {
     /// The newest turn request of the user's that each cloud home was
     /// woken for while asleep ([`Self::wake_for_turn`]).
     turn_wakes: BTreeMap<HomeId, RecordRef>,
+    /// The user's stop of each chat's open turn, by the turn's opener, until
+    /// the home's session takes it. The outbox keeps them.
+    pub held_stops: BTreeMap<ChatId, RecordRef>,
     /// The machine homes being deleted, until the log and the server agree
     /// each is gone.
     pub deletions: BTreeMap<HomeId, DeletionState>,
@@ -879,6 +882,7 @@ impl AccountState {
             credit_rechecked: None,
             read_wakes: BTreeMap::new(),
             turn_wakes: BTreeMap::new(),
+            held_stops: BTreeMap::new(),
             sandboxes: BTreeMap::new(),
             lexebots: BTreeMap::new(),
             charged_homes: BTreeSet::new(),
@@ -2133,7 +2137,8 @@ impl AccountState {
     /// What the agent is doing in `chat`: as its home reports it, or else
     /// as the log has its turn, which may wait for the user at a gated call
     /// while its home sleeps. A turn its home hasn't reported thinks while
-    /// the home is heard from, and waits for the home otherwise.
+    /// the home is heard from, and otherwise waits for the home, to run or
+    /// to take the user's stop.
     pub(crate) fn run(&self, chat: &ChatId) -> RunView {
         let reported = self.reported_run(chat);
         // What a reported run took is answered by the time the run ends,
@@ -2154,6 +2159,7 @@ impl AccountState {
                 RunView::WaitingApproval,
             (None, true) if home.is_some_and(|h| self.heard(&h)) =>
                 RunView::Thinking,
+            (None, true) if self.stop_held(chat) => RunView::Stopping,
             (None, true) => RunView::Queued,
             (None, false) => RunView::Idle,
         }
@@ -3193,6 +3199,47 @@ impl AccountState {
             return false;
         };
         self.turn_wakes.insert(home, newest) != Some(newest)
+    }
+
+    /// Holds the user's stop of `chat`'s open turn, if it has one, until
+    /// its home's session takes it.
+    pub fn hold_stop(&mut self, chat: ChatId) {
+        if let Some(opener) = self.opener(&chat) {
+            self.held_stops.insert(chat, opener);
+        }
+    }
+
+    /// Takes the stops held for `home`'s chats, and for chats gone, as its
+    /// session opens: the chats whose stopped turns are still open, to stop.
+    pub fn take_stops(&mut self, home: HomeId) -> Vec<ChatId> {
+        let held = self
+            .held_stops
+            .keys()
+            .copied()
+            .filter(|chat| self.chat_home(chat).is_none_or(|h| h == home))
+            .collect::<Vec<_>>();
+        let open = held
+            .iter()
+            .copied()
+            .filter(|chat| self.stop_held(chat))
+            .collect();
+        for chat in &held {
+            self.held_stops.remove(chat);
+        }
+        open
+    }
+
+    /// Whether the user's stop of `chat`'s open turn is held.
+    fn stop_held(&self, chat: &ChatId) -> bool {
+        let held = self.held_stops.get(chat);
+        held.is_some_and(|held| self.opener(chat) == Some(*held))
+    }
+
+    /// The request that opened `chat`'s open turn, if it has one.
+    fn opener(&self, chat: &ChatId) -> Option<RecordRef> {
+        self.unanswered()
+            .find(|asked| asked.request.is_turn() && asked.chat == Some(*chat))
+            .map(|asked| asked.re)
     }
 
     /// The home that focus wakes: the open chat's, or where a new chat goes.

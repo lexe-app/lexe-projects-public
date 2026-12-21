@@ -28813,7 +28813,16 @@ class RefusedRecoveryChange extends RecoveryChange {
   get hashCode => error.hashCode;
 }
 
-enum RunView { idle, queued, thinking, tool, waitingApproval, waking, halted }
+enum RunView {
+  idle,
+  queued,
+  stopping,
+  thinking,
+  tool,
+  waitingApproval,
+  waking,
+  halted,
+}
 
 class FfiConverterRunView {
   static LiftRetVal<RunView> read(Uint8List buf) {
@@ -28824,14 +28833,16 @@ class FfiConverterRunView {
       case 2:
         return LiftRetVal(RunView.queued, 4);
       case 3:
-        return LiftRetVal(RunView.thinking, 4);
+        return LiftRetVal(RunView.stopping, 4);
       case 4:
-        return LiftRetVal(RunView.tool, 4);
+        return LiftRetVal(RunView.thinking, 4);
       case 5:
-        return LiftRetVal(RunView.waitingApproval, 4);
+        return LiftRetVal(RunView.tool, 4);
       case 6:
-        return LiftRetVal(RunView.waking, 4);
+        return LiftRetVal(RunView.waitingApproval, 4);
       case 7:
+        return LiftRetVal(RunView.waking, 4);
+      case 8:
         return LiftRetVal(RunView.halted, 4);
       default:
         throw UniffiInternalError(
