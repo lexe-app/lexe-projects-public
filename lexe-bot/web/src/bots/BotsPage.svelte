@@ -9,8 +9,9 @@ import { botsOf, looseRoutines, routineLine, routinesOf } from "./bots";
 import { startBot } from "./newBot.svelte";
 
 /**
- * The Bots page: every bot, with its routines and when each last ran, and
- * the routines in no bot, with the form that edits them.
+ * The Bots page: every bot, with its routines and what each did last, and
+ * the routines in no bot, with the form that edits them. While there are
+ * no bots, it is the page of those routines.
  */
 let {
   menuButton,
@@ -22,12 +23,13 @@ let {
 const id = $props.id();
 const bots = $derived(botsOf(views.chats));
 const loose = $derived(looseRoutines(views.routines, views.chats));
+const routinesOnly = $derived(!bots.length && loose.length > 0);
 </script>
 
 <div class="bots-page">
   <header class="bots-head">
     {@render menuButton?.()}
-    <h1>All bots</h1>
+    <h1>{routinesOnly ? "Routines" : "All bots"}</h1>
     <button type="button" class="ghost sm new-bot" onclick={() => startBot()}>
       <Icon name="plus" size={16} /> New bot
     </button>
@@ -85,18 +87,24 @@ const loose = $derived(looseRoutines(views.routines, views.chats));
           </li>
         {/each}
       </ul>
+    {:else if routinesOnly}
+      <div class="loose">
+        <Routines routines={loose} label="Your routines" adds={false} />
+        <p class="lead">
+          Make a chat a bot from its menu, and its routines run there.
+        </p>
+      </div>
     {:else}
       <p class="none">
-        No bots yet. Ask the agent in a chat to do something on a schedule,
-        and the chat becomes a bot.
+        No bots yet. Make one with New bot, or make a chat a bot from its menu.
       </p>
     {/if}
 
-    {#if loose.length}
+    {#if bots.length && loose.length}
       <section class="loose" aria-labelledby="{id}-loose">
         <h2 id="{id}-loose">Not in a bot yet</h2>
         <p class="lead">
-          These routines run as before until their home moves each into a bot.
+          These routines run as before, in no bot.
         </p>
         <Routines routines={loose} label="Routines in no bot" adds={false} />
       </section>

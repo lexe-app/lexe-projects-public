@@ -55,10 +55,7 @@ export function routinesOf(
   return routines.filter((routine) => routine.chat === bot);
 }
 
-/**
- * The routines that post in no bot of `chats`: those of a home that hasn't
- * moved its routines into bots.
- */
+/** The routines that post in no bot of `chats`. */
 export function looseRoutines(
   routines: readonly RoutineView[],
   chats: readonly ChatSummary[],

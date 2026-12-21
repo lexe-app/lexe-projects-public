@@ -171,6 +171,34 @@ describe("the Bots page", () => {
     expect(lines[0]).toMatch(/^Prices Waiting for you since /);
     expect(lines[1]).toMatch(/^Sale Missed .*\. The routine won't run\.$/);
   });
+
+  it("with no bots is the routines' page", () => {
+    views.chats = [summary("a", "Notes")];
+    views.routines = [routine({ chat: "a", name: "Prices" })];
+    const { target, lines } = render(BotsPage, {});
+    expect(target.querySelector("h1")?.textContent).toBe("Routines");
+    const list = target.querySelector("ul[aria-label='Your routines']");
+    expect(list?.querySelector(".title")?.textContent).toBe("Prices");
+    expect(lines().at(-1)).toBe(
+      "Make a chat a bot from its menu, and its routines run there.",
+    );
+    expect(target.textContent).not.toContain("Not in a bot yet");
+    expect(target.textContent).not.toContain("No bots yet");
+  });
+
+  it("says how a chat becomes a bot, and where other routines run", () => {
+    views.chats = [summary("a", "Notes")];
+    views.routines = [];
+    expect(render(BotsPage, {}).lines()).toContain(
+      "No bots yet. Make one with New bot, or make a chat a bot from its menu.",
+    );
+
+    views.chats = [summary("a", "Notes"), summary("b", "Shopper", bot())];
+    views.routines = [routine({ chat: "a", name: "Prices" })];
+    const { text, lines } = render(BotsPage, {});
+    expect(text()).toContain("Not in a bot yet");
+    expect(lines()).toContain("These routines run as before, in no bot.");
+  });
 });
 
 describe("a bot's end", () => {
