@@ -125,6 +125,14 @@ const SCENARIOS = {
     await page.waitForTimeout(400);
     await shot("asks");
   },
+  paying_press_waiting: async (ctx) => {
+    const { page, shot } = ctx;
+    await drawer(ctx);
+    await page.getByRole("link", { name: /A USB-C cable/ }).click();
+    await page.getByText(/This commits your money/).waitFor();
+    await page.waitForTimeout(400);
+    await shot("asks");
+  },
   no_credit: async (ctx) => {
     // A new chat on Cloud, whose wake is refused.
     const { page, shot } = ctx;

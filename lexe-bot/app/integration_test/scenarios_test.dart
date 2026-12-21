@@ -22,8 +22,8 @@
 // refused or deleted elsewhere, the account reset elsewhere, and mail and
 // calendar offered in a chat, connected, skipped, broken and connected again,
 // refused or disconnected, in the chat and in Settings, a call that asks
-// first because its chat read mail, the chats searched, and a chat's export
-// menus.
+// first because its chat read mail, a press that pays at its card, the chats
+// searched, and a chat's export menus.
 // It screenshots each, in light and in dark.
 //
 // `just run-design <scenario>` runs the app in one.
@@ -1262,6 +1262,17 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await h.until(why);
     await t.reveal(why);
     await h.shoot("107-sandbox-off-waiting-card");
+  },
+  // The card names the press and the shop's host, then what it settles.
+  "paying_press_waiting": (t) async {
+    final h = t.h;
+    await ready(t);
+    await t.back();
+    await t.openChat("A USB-C cable");
+    final why = find.text("This commits your money. It can't be taken back.");
+    await h.until(why);
+    await t.reveal(why);
+    await h.shoot("123-paying-press-waiting-card");
   },
   "connection_fails": (t) async {
     final h = t.h;

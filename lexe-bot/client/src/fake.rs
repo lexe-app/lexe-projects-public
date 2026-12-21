@@ -548,6 +548,10 @@ pub enum Scenario {
     /// As [`Scenario::BrowserHandOver`], with the tab's control held by
     /// another device.
     BrowserElsewhere,
+    /// Signed in, with the cloud home awake and a chat on it waiting at the
+    /// agent's press that places an order in its browser, whose approval
+    /// says that it pays and what it settles.
+    PayingPressWaiting,
     /// Signed in, where the cloud home's desktop shows a screen recorded
     /// from a real one, still once drawn.
     DesktopShown,
@@ -866,6 +870,10 @@ impl Client {
                 let cloud = world.wake_cloud();
                 let elsewhere = scenario == Scenario::BrowserElsewhere;
                 world.hand_over_waits(cloud, now, elsewhere);
+            }
+            Scenario::PayingPressWaiting => {
+                let cloud = world.wake_cloud();
+                world.paying_press_waits(cloud, now);
             }
             Scenario::HomeHalted => {
                 let cloud = world.wake_cloud();
@@ -2313,6 +2321,7 @@ impl Ctx {
             | Scenario::SecretsFull
             | Scenario::BrowserHandOver
             | Scenario::BrowserElsewhere
+            | Scenario::PayingPressWaiting
             | Scenario::DesktopShown
             | Scenario::MethodsNoPlan
             | Scenario::Methods
@@ -2489,6 +2498,7 @@ impl Ctx {
             | Scenario::SecretsFull
             | Scenario::BrowserHandOver
             | Scenario::BrowserElsewhere
+            | Scenario::PayingPressWaiting
             | Scenario::DesktopShown
             | Scenario::MethodsNoPlan
             | Scenario::Methods
@@ -5391,6 +5401,10 @@ impl Ctx {
                 let (output, reply) = script::connector_result(&input);
                 (output, false, reply)
             }
+            ("browser_click", true) =>
+                (script::ORDER_PLACED, false, script::ORDER_PLACED_REPLY),
+            ("browser_click", false) =>
+                (denied, true, script::ORDER_KEPT_REPLY),
             (_, true) => (script::WROTE, false, script::SAVED_REPLY),
             (_, false) => (denied, true, script::DENIED_REPLY),
         };
@@ -7033,6 +7047,26 @@ impl World {
         });
     }
 
+    /// A chat on `home` from a few minutes before `now`, waiting at the
+    /// agent's press that places an order at a shop, whose node says what
+    /// the press settles, as [`Scenario::PayingPressWaiting`] has it.
+    fn paying_press_waits(&mut self, home: HomeId, now: u64) {
+        let device = self.device.writer;
+        let mut seed = Seeder::new(self, home, now - 5 * 60 * 1000);
+        seed.new_chat(device, script::ORDER_ASK, "A USB-C cable");
+        let open = seed.tool_call("browser_open", &script::cable(), None, None);
+        seed.tool_result(&open, script::CABLE_OPENED, false);
+        seed.assistant(None, script::CABLE_REPLY);
+        seed.node(Payload::ToolCall {
+            call: "call_order".to_owned(),
+            name: "browser_click".to_owned(),
+            input: script::place_order(),
+            gate: Some(Gate::SignedApproval),
+            reason: Some(GateReason::Pays),
+            preview: Some(script::order_preview()),
+        });
+    }
+
     /// A chat on the cloud home from an hour before `now` whose agent typed
     /// the user's `shop-password` into the shop's sign-in page.
     fn secret_typed(&mut self, now: u64) {
@@ -8239,6 +8273,7 @@ mod script {
         browser::HandOver,
         ids::ModelId,
         log::{Connector, ConnectorTool, Grant, Usage},
+        text,
     };
     use serde_json::{Map, Value, json};
 
@@ -9251,6 +9286,57 @@ Invites: dee@example.com";
 
     pub(super) const EVENT_KEPT_REPLY: &str =
         "Okay, the project sync stays on Friday.";
+
+    /// A message that gets a press that pays, in the agent's browser.
+    pub(super) const ORDER_ASK: &str =
+        "Buy me a USB-C cable for under $15 at shop.example";
+
+    /// A `browser_open` call's input, of the cable's page at the shop.
+    pub(super) fn cable() -> String {
+        json!({ "url": "https://shop.example/usb-c-cable" }).to_string()
+    }
+
+    pub(super) const CABLE_OPENED: &str =
+        "Opened shop.example: Anker USB-C cable · Shop";
+
+    pub(super) const CABLE_REPLY: &str = "The shop has an Anker USB-C cable \
+                                          for $11.99, with $1.02 tax and free \
+                                          delivery on Tuesday: $13.01 in all, \
+                                          on your Visa ending 4242.";
+
+    /// What the press that places [`ORDER_ASK`]'s order settles.
+    const ORDER_SETTLES: &str = "Anker USB-C cable, $13.01 total ($11.99 + \
+                                 $1.02 tax), free delivery Tue, Visa ending \
+                                 4242";
+
+    /// The press that places [`ORDER_ASK`]'s order.
+    pub(super) fn place_order() -> String {
+        json!({
+            "ref": "e12",
+            "element": "Place your order",
+            "pays": true,
+            "settles": ORDER_SETTLES,
+        })
+        .to_string()
+    }
+
+    /// What a home says [`place_order`] will do, as lexebot writes it.
+    pub(super) fn order_preview() -> String {
+        let pressed = "“Place your order”";
+        text::press_preview(pressed, "shop.example", ORDER_SETTLES)
+    }
+
+    pub(super) const ORDER_PLACED: &str = "Clicked button “Place your order”. \
+                                           Went to shop.example: Order placed \
+                                           · Shop";
+
+    pub(super) const ORDER_PLACED_REPLY: &str = "Ordered: order 112-4471, \
+                                                 $13.01 charged to your Visa \
+                                                 ending 4242, arriving \
+                                                 Tuesday.";
+
+    pub(super) const ORDER_KEPT_REPLY: &str =
+        "Okay, I didn't place the order. The cable is still in the cart.";
 
     pub(super) const QUICK_REPLY: &str = "Sure! Here is a quick answer, with \
                                          a [link](https://lexe.app) and some \
@@ -10856,6 +10942,54 @@ mod test {
         ui.until("the command run", ran).await;
     }
 
+    /// The seeded press that places an order asks first, as it pays, and
+    /// its approval says what it settles. Approved, the order is placed.
+    #[tokio::test(start_paused = true)]
+    async fn a_press_that_pays_says_what_it_settles() {
+        let client = client(Scenario::PayingPressWaiting);
+        let mut ui = Ui::new(&client);
+        ui.until("ready", ready).await;
+        let cable = |c: &&ChatSummary| c.title == "A USB-C cable";
+        let chat = ui.mirror.chats.iter().find(cable);
+        let chat = chat.expect("Seeded").id.clone();
+        client.dispatch(Intent::OpenChat { chat: Some(chat) });
+        let approval = |m: &Mirror| {
+            m.blocks.iter().find_map(|block| match &block.content {
+                BlockContent::Approval {
+                    call, why, preview, ..
+                } => Some((call.clone(), why.clone(), preview.clone())),
+                _ => None,
+            })
+        };
+        ui.until("the approval", |m| approval(m).is_some()).await;
+        let (call, why, preview) = approval(&ui.mirror).unwrap();
+        let why = why.as_deref();
+        assert_eq!(
+            why,
+            Some("This commits your money. It can't be taken back.")
+        );
+        let settles = PreviewView {
+            name: "Press “Place your order” on shop.example".to_owned(),
+            detail: None,
+            rows: vec![PreviewRow::Text {
+                text: "Anker USB-C cable, $13.01 total ($11.99 + $1.02 tax), \
+                       free delivery Tue, Visa ending 4242"
+                    .to_owned(),
+            }],
+            notes: Vec::new(),
+        };
+        assert_eq!(preview, Some(settles));
+
+        client.dispatch(Intent::Approve {
+            chat: ui.mirror.chat.as_ref().expect("Open").id.clone(),
+            call,
+            allow: true,
+        });
+        let placed =
+            |m: &Mirror| has(m, |block| finished_with(block, "Ordered: order"));
+        ui.until("the order placed", placed).await;
+    }
+
     /// The seeded change of an event asks first, and its approval says what
     /// the change does, laid out. Approved, it is made.
     #[tokio::test(start_paused = true)]
@@ -11746,6 +11880,7 @@ mod test {
             ("secrets_full", Scenario::SecretsFull),
             ("browser_hand_over", Scenario::BrowserHandOver),
             ("browser_elsewhere", Scenario::BrowserElsewhere),
+            ("paying_press_waiting", Scenario::PayingPressWaiting),
             ("desktop_shown", Scenario::DesktopShown),
             ("methods_no_plan", Scenario::MethodsNoPlan),
             ("methods", Scenario::Methods),

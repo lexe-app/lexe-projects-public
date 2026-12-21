@@ -519,6 +519,29 @@ void main() {
     expect(asked(store)!.why, unsandboxed);
   });
 
+  test("on the fake, a press that pays says what it settles", () async {
+    final store = startFake("paying_press_waiting");
+    await openChat(store, "A USB-C cable");
+    await until(() => asked(store) != null);
+    expect(asked(store)!.name, "browser_click");
+    expect(
+      asked(store)!.why,
+      "This commits your money. It can't be taken back.",
+    );
+    const shown = PreviewView(
+      name: "Press “Place your order” on shop.example",
+      rows: [
+        TextPreviewRow(
+          text:
+              "Anker USB-C cable, \$13.01 total (\$11.99 + \$1.02 tax), free "
+              "delivery Tue, Visa ending 4242",
+        ),
+      ],
+      notes: [],
+    );
+    expect(asked(store)!.preview, shown);
+  });
+
   test("on the fake, a change of an event says what it does", () async {
     final store = startFake("event_change_waiting");
     await openChat(store, "Project sync");
