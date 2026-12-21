@@ -602,6 +602,11 @@ in
       internalInterfaces = [ "ve-*" ];
       inherit (cfg) externalInterface;
     };
+    # Drops what a container sends from an address not routed to its
+    # veth. Sent from another slot's address, it would be masqueraded
+    # out, and the replies would reach that slot. NixOS's default from
+    # 26.11 on, `loose`, takes an address routed anywhere.
+    networking.firewall.checkReversePath = "strict";
 
     networking.nftables = {
       enable = true;
