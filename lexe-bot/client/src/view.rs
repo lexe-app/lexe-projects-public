@@ -1209,7 +1209,7 @@ pub struct ChatSummary {
     /// The agent ended a turn in it, a routine's run included, since the
     /// user last saw it on any device, as `viewing` tells, or, in a chat
     /// they never saw, since the account's first read: a turn that ended
-    /// before then never counts.
+    /// before then never counts, nor does one the user stopped.
     pub unread: bool,
     /// The chat is a bot; `None` for a chat.
     pub bot: Option<BotView>,

@@ -122,6 +122,21 @@ async fn an_offline_read_lands_later() {
     assert_eq!(unseen.reads(&chat), [ended]);
 }
 
+/// A turn the user stopped brings no reply to read, so its chat stays
+/// clear.
+#[tokio::test]
+async fn a_stopped_turn_is_no_new_reply() {
+    let mut unseen = Unseen::new().await;
+    let chat = unseen.chat.clone();
+    unseen.view(Some(&chat));
+    unseen.watch.until("read", |w| !unread(w, &chat)).await;
+    unseen.view(None);
+
+    unseen.stop_a_turn(&chat).await;
+    unseen.next_reply().await;
+    assert!(!unread(&unseen.watch, &chat), "Unread");
+}
+
 /// A device signed up and live, with three chats its cloud home answered:
 /// two before any read, which show nothing unread, of which the user then
 /// saw `first`, and `chat` after, which the user didn't see, so that it
@@ -204,6 +219,41 @@ impl Unseen {
         .await;
         writer.answer(&mut platform.servers(), home);
         asked.expect("Asked").to_string()
+    }
+
+    /// Sends a message to `chat`, whose turn the home ends as the user
+    /// stopped it.
+    async fn stop_a_turn(&self, chat: &str) {
+        self.client.dispatch(Intent::Send {
+            chat: Some(chat.to_owned()),
+            text: "Again".to_owned(),
+            model: None,
+            attachments: Vec::new(),
+            bot: None,
+        });
+        let (platform, writer, home) =
+            (&self.platform, &self.writer, self.home);
+        let mut re = None;
+        poll_until("the request", async || {
+            let model = writer.read(&platform.servers());
+            re = model.pending(&home).next().map(|pending| pending.re);
+            re.is_some()
+        })
+        .await;
+        let ack = Body::Ack {
+            re: re.expect("Asked"),
+            outcome: Outcome::Stopped,
+        };
+        writer.write(&mut platform.servers(), home.into(), ack);
+    }
+
+    /// Has a new chat answered, which comes after all before it in the log,
+    /// and waits until it shows unread.
+    async fn next_reply(&mut self) {
+        let next = self.ask(None, "Next").await;
+        self.watch
+            .until("the next reply", |w| unread(w, &next))
+            .await;
     }
 
     /// Tells the client which chat the user can see.

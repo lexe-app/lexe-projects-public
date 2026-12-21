@@ -464,7 +464,8 @@ pub(crate) struct Mark {
 struct ChatSeqs {
     /// Its newest record.
     newest: u64,
-    /// The ack that ended its last turn, if one did.
+    /// The ack that ended its last turn, if one did, but for a turn the
+    /// user stopped, which brings no reply to read.
     turn_ended: Option<u64>,
 }
 
@@ -1068,6 +1069,13 @@ impl AccountState {
             Body::Ack { .. } => answered.as_ref(),
             _ => None,
         };
+        let stopped = matches!(
+            record.body,
+            Body::Ack {
+                outcome: Outcome::Stopped,
+                ..
+            }
+        );
         let chat = helpers::record_chat(&record.body)
             .or_else(|| acked.and_then(|answered| answered.chat));
         #[cfg(feature = "tape")]
@@ -1075,7 +1083,9 @@ impl AccountState {
         if let Some(chat) = chat {
             let seqs = self.seqs.entry(chat).or_default();
             seqs.newest = seq;
-            if acked.is_some_and(|answered| answered.request.is_turn()) {
+            if acked.is_some_and(|answered| answered.request.is_turn())
+                && !stopped
+            {
                 seqs.turn_ended = Some(seq);
             }
         }
