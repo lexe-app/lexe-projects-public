@@ -65,6 +65,7 @@ pub(super) fn logs() -> Vec<Log> {
         tries(),
         bots(),
         connectors(),
+        usage(),
     ]
 }
 
@@ -3110,6 +3111,118 @@ fn connectors() -> Log {
         Expect::Applied,
         "A connector with a state no release knows, read as unknown, and a \
          field no release knows, kept.",
+    );
+    log
+}
+
+fn usage() -> Log {
+    let mut log = Log::new(
+        "usage",
+        "What a chat's model calls used that no node keeps, as the chat's \
+         home records it: a prefill's and a title's, naming the message, and \
+         a summary's, naming the summary, summed by node and model, \
+         saturating. A device's record, one naming another chat's node, and \
+         one naming a node not known, rejected.",
+        0x12,
+    );
+    let cloud = log.cloud(cloud_home());
+    let (trip, other) = (chat_id(0xf1), chat_id(0xf2));
+    let (message, summary, reply) =
+        (node_id(0xf1), node_id(0xf2), node_id(0xf3));
+    let theirs = node_id(0xf4);
+    let used = |chat, node, model: &str, input_tokens| Body::Usage {
+        chat,
+        node,
+        model: ModelId::from(model),
+        usage: Usage {
+            input_tokens,
+            output_tokens: 10,
+            cached_tokens: 0,
+        },
+    };
+
+    let body = home(cloud_home(), HomeKind::Cloud, "Cloud", cloud, false);
+    log.write(d1(), body, "A device adds the cloud home.");
+    let asked = log.write(
+        d1(),
+        request(cloud_home(), None, new_chat(trip, "Plan a trip")),
+        "A new chat on the cloud home: a turn.",
+    );
+    log.write(
+        cloud_home(),
+        chat(trip, cloud_home(), "Plan a trip", None, None),
+        "The home creates the chat.",
+    );
+    let body = log.node(
+        message,
+        trip,
+        None,
+        user("Plan a trip", vec![], d1(), Some(asked)),
+    );
+    log.write(cloud_home(), body, "The user's message.");
+    log.write(
+        cloud_home(),
+        used(trip, message, "glm-5.3", 2_000),
+        "What the prefills before it used, written with it.",
+    );
+    let text = "So far: a trip.".to_owned();
+    let body =
+        log.node(summary, trip, Some(message), Payload::Summary { text });
+    log.write(cloud_home(), body, "The path compacted.");
+    log.write(
+        cloud_home(),
+        used(trip, summary, "glm-5.3", 8_000),
+        "What the summary used.",
+    );
+    let body = log.node(reply, trip, Some(summary), assistant("Where to?"));
+    log.write(cloud_home(), body, "The model's answer.");
+    log.write(cloud_home(), ack(asked, Outcome::Done), "The turn ends.");
+    log.write(
+        cloud_home(),
+        used(trip, message, "gpt-oss-120b", 300),
+        "What the title used, of another model, after the turn's end.",
+    );
+    log.write(
+        cloud_home(),
+        used(trip, message, "glm-5.3", u64::MAX),
+        "Another prefill's, of the same model as the first, sums with it, \
+         saturating.",
+    );
+
+    let asked = log.write(
+        d1(),
+        request(cloud_home(), None, new_chat(other, "Hello")),
+        "Another new chat.",
+    );
+    log.write(
+        cloud_home(),
+        chat(other, cloud_home(), "Hello", None, None),
+        "The home creates it.",
+    );
+    let body = log.node(
+        theirs,
+        other,
+        None,
+        user("Hello", vec![], d1(), Some(asked)),
+    );
+    log.write(cloud_home(), body, "Its message.");
+    log.reject(
+        d1(),
+        used(trip, message, "glm-5.3", 1),
+        Rejection::NotItsHome,
+        "A device's record is rejected.",
+    );
+    log.reject(
+        cloud_home(),
+        used(trip, theirs, "glm-5.3", 1),
+        Rejection::WrongChat,
+        "So is one naming another chat's node,",
+    );
+    log.reject(
+        cloud_home(),
+        used(trip, node_id(0xf9), "glm-5.3", 1),
+        Rejection::UnknownNode,
+        "and one naming a node not known.",
     );
     log
 }

@@ -1962,6 +1962,7 @@ mod helpers {
             Body::Chat { .. } => "chat",
             Body::Node(_) => "node",
             Body::Head { .. } => "head",
+            Body::Usage { .. } => "usage",
             Body::Bot { .. } => "bot",
             Body::BotOrder { .. } => "bot_order",
             Body::Ack { .. } => "ack",

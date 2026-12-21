@@ -1,0 +1,186 @@
+{
+  "epoch": 0,
+  "seq": 17,
+  "homes": [
+    {
+      "home": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "home_kind": "cloud",
+      "name": "Cloud",
+      "pk": "d87a97c0251a22daf8058436bfe961e64a621c6e7144766d64d6a2ad876734f8",
+      "retired": false
+    }
+  ],
+  "settings": null,
+  "deposits": [],
+  "prompts": [],
+  "chats": [
+    {
+      "chat": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1",
+      "home": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "title": "Plan a trip",
+      "model": null,
+      "head": "f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3",
+      "nodes": [
+        {
+          "id": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1",
+          "chat": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1",
+          "parent": null,
+          "at": 1800000240000,
+          "re": null,
+          "payload": {
+            "kind": "user",
+            "text": "Plan a trip",
+            "attachments": [],
+            "author": "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
+            "from": {
+              "writer": "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
+              "n": 1
+            }
+          },
+          "harness": null
+        },
+        {
+          "id": "f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2",
+          "chat": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1",
+          "parent": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1",
+          "at": 1800000360000,
+          "re": null,
+          "payload": {
+            "kind": "summary",
+            "text": "So far: a trip."
+          },
+          "harness": null
+        },
+        {
+          "id": "f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3",
+          "chat": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1",
+          "parent": "f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2",
+          "at": 1800000480000,
+          "re": null,
+          "payload": {
+            "kind": "assistant",
+            "text": "Where to?",
+            "reasoning": "The user asked.",
+            "model": "glm-5.3",
+            "usage": {
+              "input_tokens": 1000,
+              "output_tokens": 100,
+              "cached_tokens": 500
+            }
+          },
+          "harness": null
+        }
+      ],
+      "usage": [
+        {
+          "node": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1",
+          "model": "glm-5.3",
+          "usage": {
+            "input_tokens": 18446744073709551615,
+            "output_tokens": 20,
+            "cached_tokens": 0
+          }
+        },
+        {
+          "node": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1",
+          "model": "gpt-oss-120b",
+          "usage": {
+            "input_tokens": 300,
+            "output_tokens": 10,
+            "cached_tokens": 0
+          }
+        },
+        {
+          "node": "f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2",
+          "model": "glm-5.3",
+          "usage": {
+            "input_tokens": 8000,
+            "output_tokens": 10,
+            "cached_tokens": 0
+          }
+        }
+      ]
+    },
+    {
+      "chat": "f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2",
+      "home": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "title": "Hello",
+      "model": null,
+      "head": "f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4",
+      "nodes": [
+        {
+          "id": "f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4",
+          "chat": "f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2",
+          "parent": null,
+          "at": 1800000840000,
+          "re": null,
+          "payload": {
+            "kind": "user",
+            "text": "Hello",
+            "attachments": [],
+            "author": "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
+            "from": {
+              "writer": "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
+              "n": 2
+            }
+          },
+          "harness": null
+        }
+      ]
+    }
+  ],
+  "pending": [
+    {
+      "seq": 12,
+      "re": {
+        "writer": "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
+        "n": 2
+      },
+      "home": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "chat": "f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2",
+      "request": {
+        "kind": "new_chat",
+        "chat": "f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2",
+        "text": "Hello",
+        "attachments": [],
+        "model": null
+      },
+      "run": null,
+      "auto": false,
+      "user_node": "f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4"
+    }
+  ],
+  "routines": [],
+  "connections": [],
+  "writers": [
+    {
+      "writer": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "next_n": 13
+    },
+    {
+      "writer": "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
+      "next_n": 4
+    }
+  ],
+  "skips": [],
+  "rejected": [
+    {
+      "seq": 15,
+      "why": "not_its_home"
+    },
+    {
+      "seq": 16,
+      "why": "wrong_chat"
+    },
+    {
+      "seq": 17,
+      "why": "unknown_node"
+    }
+  ],
+  "dropped": {
+    "count": 0,
+    "last": []
+  },
+  "stray_answers": [],
+  "unread": []
+}

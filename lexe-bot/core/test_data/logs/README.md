@@ -101,6 +101,11 @@ The keys are test keys, for these logs alone.
   home, rejected; and a home's allowance, or one for a connector not
   known, another home's or removed, rejected. A connector with a state
   and a field no release knows.
+- `usage`: what a chat's model calls used that no node keeps, in `usage`
+  records from the chat's home: a prefill's and a title's, naming the
+  message, and a summary's, naming the summary, summed by node and model,
+  saturating. A device's record, one naming another chat's node, and one
+  naming a node not known, rejected.
 
 ## Adding samples
 

@@ -23,10 +23,10 @@
 //! - Devices write `home`, `settings`, `delete`, `read`, `deposit`, `bot_order`
 //!   and `tool_allow`; a home writing one is rejected. A device may write any
 //!   `request`, and a home only one whose record names itself.
-//! - A chat's `chat`, `node`, `head` and `bot` records are its home's, and a
-//!   routine's, a connection's, a connector's and a secret's are its home's:
-//!   another writer's are rejected. A home is a writer some `home` record
-//!   named.
+//! - A chat's `chat`, `node`, `head`, `usage` and `bot` records are its home's,
+//!   and a routine's, a connection's, a connector's and a secret's are its
+//!   home's: another writer's are rejected. A home is a writer some `home`
+//!   record named.
 //! - A home's `memory` is a device's or that home's: another home's is
 //!   rejected, as is one for a home unknown or retired. A text longer than
 //!   [`MAX_MEMORY_LEN`] is cut to it, at a character's edge.
@@ -63,6 +63,9 @@
 //! - A node's id is new, and its parent is its chat's head: `None` in an empty
 //!   chat. The node becomes the head. A `head` record moves the head to a known
 //!   node, or empties the chat.
+//! - A `usage` names a known node of its chat. The model keeps, of each node,
+//!   the sum of the `usage` records that name it for each model, saturating
+//!   ([`Model::usage`]), so that many records cost no more than one.
 //! - An approval node's parent is the gated tool call it answers.
 //! - A user node's `author` is the writer of the request it names in `from`, or
 //!   without one, its home.
@@ -135,7 +138,7 @@ use crate::{
         About, Body, Connection, ConnectionState, Connector, ConnectorState,
         Deposit, Home, MAX_MEMORY_LEN, Memory, Node, Payload, Prompt, Record,
         RecordRef, Request, Routine, RoutineRun, Settings, SignedRecord,
-        ToolAllow, UserSecret, erase::Owed,
+        ToolAllow, Usage, UserSecret, erase::Owed,
     },
 };
 
@@ -170,6 +173,8 @@ pub struct Model {
     /// not yet created.
     requested_chats: BTreeMap<ChatId, HomeId>,
     nodes: BTreeMap<NodeId, Entry>,
+    /// The sum of the `usage` records that name each node, by model.
+    usage: BTreeMap<NodeId, BTreeMap<ModelId, Usage>>,
     routines: BTreeMap<RoutineId, Routine>,
     /// The occurrence of each routine last run.
     last_runs: BTreeMap<RoutineId, u64>,
@@ -526,6 +531,7 @@ impl Model {
             reads_from: None,
             requested_chats: BTreeMap::new(),
             nodes: BTreeMap::new(),
+            usage: BTreeMap::new(),
             routines: BTreeMap::new(),
             last_runs: BTreeMap::new(),
             prompts: BTreeMap::new(),
@@ -785,6 +791,23 @@ impl Model {
                     self.answer(seq, home, re, Some(chat), Answer::Head);
                 self.chats.get_mut(&chat).expect("Checked").head = head;
                 answered
+            }
+            Body::Usage {
+                chat,
+                node,
+                model,
+                usage,
+            } => {
+                self.check_chats_home(writer, chat)?;
+                let entry =
+                    self.nodes.get(&node).ok_or(Rejection::UnknownNode)?;
+                if entry.node.chat != chat {
+                    return Err(Rejection::WrongChat);
+                }
+                let sum = self.usage.entry(node).or_default();
+                let sum = sum.entry(model).or_default();
+                *sum = sum.saturating_add(usage);
+                None
             }
             Body::Bot { chat, ghost, pin } => {
                 self.check_chats_home(writer, chat)?;
@@ -1533,6 +1556,20 @@ impl Model {
 
     pub fn node(&self, node: &NodeId) -> Option<&Entry> {
         self.nodes.get(node)
+    }
+
+    /// What the model calls that `usage` records name `node` for used, by
+    /// model, in their ids' order.
+    pub fn usage<'a>(
+        &'a self,
+        node: &NodeId,
+    ) -> impl Iterator<Item = (&'a ModelId, &'a Usage)> + use<'a> {
+        self.usage.get(node).into_iter().flatten()
+    }
+
+    /// The first user node that names `request` in `from`, once written.
+    pub fn user_node(&self, request: &RecordRef) -> Option<NodeId> {
+        self.user_nodes.get(request).copied()
     }
 
     /// The chat's nodes from a root to its head: what the harness runs a
@@ -4397,6 +4434,76 @@ mod test {
         );
     }
 
+    /// What a call of `model` used for `chat`'s node `node`: `input` tokens
+    /// read and one written.
+    fn usage_body(chat: ChatId, node: u8, model: &str, input: u64) -> Body {
+        Body::Usage {
+            chat,
+            node: id(node),
+            model: ModelId::from(model),
+            usage: Usage {
+                input_tokens: input,
+                output_tokens: 1,
+                cached_tokens: 0,
+            },
+        }
+    }
+
+    /// The `usage` records that name a node sum by model, saturating. Only
+    /// the chat's home writes one, of a known node of the chat.
+    #[test]
+    fn usage_sums_by_node_and_model() {
+        let mut log = Log::new();
+        log.ok(device(), home_body(other_home(), false));
+        let (c, d) = (chat(1), chat(2));
+        for (chat, n) in [(c, 1), (d, 2)] {
+            let new = log.request(new_chat(chat));
+            log.ok(home(), chat_body(chat, "Cats", None));
+            log.ok(home(), user(n, chat, None, Some(new)));
+        }
+        let used = |log: &Log, node| {
+            let used = log.model.usage(&id(node));
+            used.map(|(model, usage)| (model.clone(), *usage))
+                .collect::<Vec<_>>()
+        };
+        let usage = |input_tokens, output_tokens| Usage {
+            input_tokens,
+            output_tokens,
+            cached_tokens: 0,
+        };
+
+        log.ok(home(), usage_body(c, 1, "kimi-k3", 5));
+        log.ok(home(), usage_body(c, 1, "glm-5.3", 10));
+        log.ok(home(), usage_body(c, 1, "glm-5.3", u64::MAX));
+        let sums = [
+            (ModelId::from("glm-5.3"), usage(u64::MAX, 2)),
+            (ModelId::from("kimi-k3"), usage(5, 1)),
+        ];
+        assert_eq!(used(&log, 1), sums);
+
+        // Another home's, a device's, one of another chat's node and one of
+        // a node unknown are rejected.
+        let cases = [
+            (other_home().into(), usage_body(c, 1, "glm-5.3", 1)),
+            (device(), usage_body(c, 1, "glm-5.3", 1)),
+            (home().into(), usage_body(c, 2, "glm-5.3", 1)),
+            (home().into(), usage_body(c, 9, "glm-5.3", 1)),
+        ];
+        let rejections = cases
+            .into_iter()
+            .map(|(writer, body)| log.rejects(writer, body))
+            .collect::<Vec<_>>();
+        let expected = [
+            Rejection::NotItsHome,
+            Rejection::NotItsHome,
+            Rejection::WrongChat,
+            Rejection::UnknownNode,
+        ];
+        assert_eq!(rejections, expected);
+        assert_eq!(used(&log, 1), sums);
+        assert!(used(&log, 2).is_empty());
+    }
+
     fn bot_body(chat: ChatId, ghost: Option<Ghost>) -> Body {
         Body::Bot {
             chat,
@@ -4841,6 +4948,9 @@ mod test {
                     .into_iter()
                     .collect(),
             });
+        let usages = (chats.clone(), 0u8..6, any::<u64>()).prop_map(
+            |(chat, node, input)| usage_body(chat, node, "glm", input),
+        );
         let other_homes = prop_oneof![Just(other_home()), Just(third_home()),];
         prop_oneof![
             (other_homes, any::<bool>(), any::<bool>()).prop_map(
@@ -4880,6 +4990,7 @@ mod test {
             memories,
             husks,
             purges,
+            usages,
             Just(Body::Unknown),
         ]
     }

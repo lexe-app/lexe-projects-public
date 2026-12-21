@@ -6,10 +6,11 @@
 //! Devices write *requests* (send this, rewind to there, fork here), the
 //! account's homes and settings, and how far their users saw each chat. A
 //! chat's home alone writes the chat: its nodes, its head, its title and
-//! model, and whether it is a bot. A home takes the requests addressed to
-//! it in the log's order and answers each exactly once, with a record whose
-//! `re` names the request. A request with no answer after it is pending,
-//! and is how a home that just woke finds its work:
+//! model, whether it is a bot, and what its model calls used that no node
+//! keeps. A home takes the requests addressed to it in the log's order and
+//! answers each exactly once, with a record whose `re` names the request. A
+//! request with no answer after it is pending, and is how a home that just
+//! woke finds its work:
 //!
 //! - A turn's requests (`new_chat`, `send`, `edit`, `regenerate`) are answered
 //!   by an `ack` when the turn ends. Until then the chat is running.
@@ -189,6 +190,17 @@ pub enum Body {
         /// `None` for an empty chat.
         head: Option<NodeId>,
         re: Option<RecordRef>,
+    },
+    /// From the chat's home: what a model call for the chat used that no
+    /// node keeps, such as a summary's, a title's or a prefill of the
+    /// provider's cache. It counts in the request whose nodes hold `node`, a
+    /// node of `chat`, and `model` is the id the call asked for. The record
+    /// holds no content, so erasing the chat keeps it.
+    Usage {
+        chat: ChatId,
+        node: NodeId,
+        model: ModelId,
+        usage: Usage,
     },
     /// From the chat's home: that `chat` is a bot, drawn as `ghost`, or with
     /// `None` a chat again. The latest for a chat wins. The record holds no
@@ -590,12 +602,37 @@ pub struct BlobRef {
 }
 
 /// A model's token counts for one response.
-#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[derive(
+    Copy,
+    Clone,
+    Debug,
+    Default,
+    Eq,
+    PartialEq,
+    Hash,
+    Serialize,
+    Deserialize
+)]
 pub struct Usage {
     pub input_tokens: u64,
     pub output_tokens: u64,
     /// Of the input, those read from the provider's cache.
     pub cached_tokens: u64,
+}
+
+impl Usage {
+    /// Each count summed, saturating.
+    pub fn saturating_add(self, other: Self) -> Self {
+        Self {
+            input_tokens: self.input_tokens.saturating_add(other.input_tokens),
+            output_tokens: self
+                .output_tokens
+                .saturating_add(other.output_tokens),
+            cached_tokens: self
+                .cached_tokens
+                .saturating_add(other.cached_tokens),
+        }
+    }
 }
 
 /// A piece of a tool's output, tagged by its `kind`.
@@ -1764,6 +1801,29 @@ mod test {
                 }),
             ),
             (
+                Body::Usage {
+                    chat: chat(),
+                    node: node_id(),
+                    model: ModelId::from("glm-5.3"),
+                    usage: Usage {
+                        input_tokens: 10,
+                        output_tokens: 2,
+                        cached_tokens: 8,
+                    },
+                },
+                json!({
+                    "kind": "usage",
+                    "chat": "02".repeat(16),
+                    "node": "04".repeat(16),
+                    "model": "glm-5.3",
+                    "usage": {
+                        "input_tokens": 10,
+                        "output_tokens": 2,
+                        "cached_tokens": 8,
+                    },
+                }),
+            ),
+            (
                 Body::Bot {
                     chat: chat(),
                     ghost: Some(Ghost::new(GhostColor::Sky, GhostShape::Tall)),
@@ -2722,6 +2782,32 @@ mod test {
             let read = serde_json::from_value::<Older>(json).unwrap();
             assert_eq!(read, Older::Unknown);
         }
+    }
+
+    /// A reader from before `usage` takes the record as a kind it doesn't
+    /// know, which it counts and skips, so that its figures leave the call
+    /// out.
+    #[test]
+    fn an_older_reader_skips_usage() {
+        /// [`Body`] before `usage`, in part.
+        #[derive(Debug, PartialEq, Deserialize)]
+        #[serde(tag = "kind", rename_all = "snake_case")]
+        enum Older {
+            Delete {
+                chat: ChatId,
+            },
+            #[serde(other)]
+            Unknown,
+        }
+        let usage = Body::Usage {
+            chat: chat(),
+            node: node_id(),
+            model: ModelId::from("glm-5.3"),
+            usage: Usage::default(),
+        };
+        let json = serde_json::to_value(usage).unwrap();
+        let read = serde_json::from_value::<Older>(json).unwrap();
+        assert_eq!(read, Older::Unknown);
     }
 
     /// A connector from a later release keeps the fields this one doesn't

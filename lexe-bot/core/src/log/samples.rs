@@ -152,6 +152,19 @@ struct ChatSummary {
     /// as in the samples from before them.
     #[serde(skip_serializing_if = "Option::is_none")]
     seen: Option<u64>,
+    /// What its `usage` records name each node for, by model, in the order
+    /// of `nodes`. Absent while it has none, as in the samples from before
+    /// them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    usage: Vec<UsageSummary>,
+}
+
+/// The sum of the `usage` records that name a node for a model.
+#[derive(Serialize)]
+struct UsageSummary {
+    node: NodeId,
+    model: ModelId,
+    usage: Value,
 }
 
 /// A bot that isn't deleted.
@@ -628,10 +641,17 @@ mod helpers {
 
         // Depth first, so each node's children follow it.
         let mut nodes = Vec::with_capacity(chat.nodes.len());
+        let mut usage = Vec::new();
         let mut next = roots.rev().collect::<Vec<_>>();
         while let Some(id) = next.pop() {
             let found = entry(id);
             nodes.push(json(&found.node));
+            let sums = model.usage(id).map(|(called, used)| UsageSummary {
+                node: *id,
+                model: called.clone(),
+                usage: json(used),
+            });
+            usage.extend(sums);
             let children = found.children.iter().filter(|c| ours.contains(c));
             next.extend(children.rev());
         }
@@ -643,6 +663,7 @@ mod helpers {
             head: chat.head,
             nodes,
             seen: model.seen(&chat.id),
+            usage,
         }
     }
 }
@@ -857,6 +878,7 @@ mod test {
                 Body::Chat { .. } => "chat",
                 Body::Node(_) => "node",
                 Body::Head { .. } => "head",
+                Body::Usage { .. } => "usage",
                 Body::Bot { .. } => "bot",
                 Body::BotOrder { .. } => "bot_order",
                 Body::Ack { .. } => "ack",

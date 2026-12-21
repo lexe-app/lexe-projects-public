@@ -223,6 +223,7 @@ impl Body {
             | Self::Delete { .. }
             | Self::Read { .. }
             | Self::Head { .. }
+            | Self::Usage { .. }
             | Self::Bot { .. }
             | Self::BotOrder { .. }
             | Self::Ack { .. }
@@ -797,6 +798,12 @@ mod test {
                 outcome: Outcome::Done,
             },
             Body::Delete { chat },
+            Body::Usage {
+                chat,
+                node: call,
+                model: ModelId::from("glm-5.3"),
+                usage: Usage::default(),
+            },
             husk,
             Body::Purge {
                 seqs: vec![(1, 1)],
