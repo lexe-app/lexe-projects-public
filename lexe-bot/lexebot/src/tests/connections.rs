@@ -25,7 +25,7 @@ use lexe_bot_core::{
     vault::{OAuthEntry, Vault, VaultEntry, VaultKey},
 };
 use reqwest::{StatusCode, Url};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::{
     deleted::{RESET_AT, until_idle},
@@ -59,6 +59,8 @@ const MAIL: &str = "https://www.googleapis.com/auth/gmail.readonly";
 const SEND: &str = "https://www.googleapis.com/auth/gmail.send";
 const COMPOSE: &str = "https://www.googleapis.com/auth/gmail.compose";
 const CALENDAR: &str = "https://www.googleapis.com/auth/calendar.events";
+/// An offer's `why`.
+const WHY: &str = "To do what you asked";
 
 // --- The vault --- //
 
@@ -1560,7 +1562,8 @@ async fn a_call_the_start_outlasts_is_told_so() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_offer_during_the_start_shows_its_card() {
     let (mut world, _google, _) = waking().await;
-    let offer = [("o1", "offer_connection", "{\"kind\": \"calendar\"}")];
+    let offer = json!({ "kind": "calendar", "why": WHY }).to_string();
+    let offer = [("o1", "offer_connection", offer.as_str())];
     let endpoint = ScriptedEndpoint::start([Reply::calls("", &offer)]).await;
     let (running, chat, _) = starting(&mut world, &endpoint).await;
 
@@ -1722,8 +1725,7 @@ const OFFERED: [&str; 3] =
 
 /// The model's replies: an offer of a connection for mail, then `after`.
 fn offering(after: &str) -> [Reply; 2] {
-    let offer = [("o1", "offer_connection", "{\"kind\": \"mail\"}")];
-    [Reply::calls("", &offer), Reply::text(after)]
+    offering_as(json!({ "kind": "mail" }), after)
 }
 
 /// `OFFERED`, then `rest`.
@@ -1834,9 +1836,12 @@ async fn without_a_provider_an_offer_says_so() {
     running.stop().await;
 }
 
-/// The model's replies: an offer of a connection, `input`, then `after`.
-fn offering_as(input: &str, after: &str) -> [Reply; 2] {
-    let offer = [("o1", "offer_connection", input)];
+/// The model's replies: an offer of a connection, `input` with a `why`,
+/// then `after`.
+fn offering_as(mut input: Value, after: &str) -> [Reply; 2] {
+    input["why"] = json!(WHY);
+    let input = input.to_string();
+    let offer = [("o1", "offer_connection", input.as_str())];
     [Reply::calls("", &offer), Reply::text(after)]
 }
 
@@ -1854,7 +1859,7 @@ async fn an_offer_of_a_provider_waits_for_it() {
         dropbox: None,
     };
     let mut world = world_of(clients, &google.url).await;
-    let input = "{\"kind\": \"mail\", \"provider\": \"microsoft\"}";
+    let input = json!({ "kind": "mail", "provider": "microsoft" });
     let endpoint =
         ScriptedEndpoint::start(offering_as(input, "Connected")).await;
     let running = world.start_agent(&endpoint).await;
@@ -1912,7 +1917,7 @@ async fn an_offer_of_a_provider_waits_for_it() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_offer_of_another_account_waits_for_one() {
     let (mut world, google) = world().await;
-    let input = "{\"kind\": \"mail\", \"another\": true}";
+    let input = json!({ "kind": "mail", "another": true });
     let endpoint =
         ScriptedEndpoint::start(offering_as(input, "Connected")).await;
     let running = world.start_agent(&endpoint).await;
@@ -1939,7 +1944,7 @@ async fn an_offer_of_another_account_waits_for_one() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_offer_of_an_account_suggests_it() {
     let (mut world, google) = world().await;
-    let mend = "{\"kind\": \"mail\", \"account\": \" Ada@Example.com\"}";
+    let mend = json!({ "kind": "mail", "account": " Ada@Example.com" });
     let replies = offering("Connected")
         .into_iter()
         .chain(offering_as(mend, "Mended"));
@@ -1993,7 +1998,7 @@ async fn an_offer_of_an_account_waits_for_its_provider() {
         dropbox: None,
     };
     let mut world = world_of(clients, &google.url).await;
-    let input = "{\"kind\": \"mail\", \"account\": \"ada@example.com\"}";
+    let input = json!({ "kind": "mail", "account": "ada@example.com" });
     let endpoint =
         ScriptedEndpoint::start(offering_as(input, "Connected")).await;
     let providers =
@@ -2061,7 +2066,7 @@ async fn an_offer_of_an_account_waits_for_its_provider() {
 #[tokio::test(flavor = "multi_thread")]
 async fn another_account_settles_an_offer_of_a_broken_one() {
     let (mut world, google) = world().await;
-    let mend = "{\"kind\": \"mail\", \"account\": \"ada@example.com\"}";
+    let mend = json!({ "kind": "mail", "account": "ada@example.com" });
     let endpoint =
         ScriptedEndpoint::start(offering_as(mend, "Connected")).await;
     let running = world.start_agent(&endpoint).await;

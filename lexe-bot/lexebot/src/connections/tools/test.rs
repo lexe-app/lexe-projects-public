@@ -48,6 +48,8 @@ const PROVIDERS: [ConnectionProvider; 2] =
     [ConnectionProvider::Google, ConnectionProvider::Microsoft];
 /// The user's time zone, as their messages give it, unless a test says.
 const USER_TZ: &str = "Europe/Berlin";
+/// An offer's `why`.
+const WHY: &str = "To do what you asked";
 
 /// The fake of a provider, the home's connections to it, and the tools.
 struct World {
@@ -651,6 +653,19 @@ fn unbound(mut path: Vec<Node>, call: NodeId) -> (Vec<Node>, bool) {
     (path, took)
 }
 
+/// `path`, with `why` taken from the input of `call`'s node, as a home
+/// older than `why` planned an offer.
+fn without_why(mut path: Vec<Node>, call: NodeId) -> Vec<Node> {
+    let node = path.iter_mut().find(|node| node.id == call).unwrap();
+    let Payload::ToolCall { input, .. } = &mut node.payload else {
+        panic!("Not a call: {:?}", node.payload);
+    };
+    let mut offer = serde_json::from_str::<Value>(input).unwrap();
+    offer.as_object_mut().unwrap().remove("why").unwrap();
+    *input = offer.to_string();
+    path
+}
+
 /// What the card of `call`, a node on `path`, says, if anything.
 fn card(path: &[Node], call: NodeId) -> Option<String> {
     let node = path.iter().find(|node| node.id == call).unwrap();
@@ -719,14 +734,14 @@ fn each_gate_follows_its_input() {
     let with_bob =
         json!({ "account": "ada@example.com", "attendees": "bob@example.com" });
     let unnamed = json!({ "attendees": ["ada@example.com"] });
-    let mail = json!({ "kind": "mail" });
+    let mail = json!({ "kind": "mail", "why": WHY });
     let cases = [
         ("list_connections", json!({}), None, None),
         ("offer_connection", mail, ask, ask),
         ("disconnect_account", json!({ "account": "a" }), ask, None),
         (
             "offer_connection",
-            json!({ "kind": "contacts" }),
+            json!({ "kind": "contacts", "why": WHY }),
             None,
             None,
         ),
@@ -1056,8 +1071,8 @@ async fn a_missing_scope_says_which_grant() {
 async fn an_offer_asks_unless_connected() {
     let world = World::new().await;
     let offer = world.tool("offer_connection");
-    let (mail, calendar) =
-        (json!({ "kind": "mail" }), json!({ "kind": "calendar" }));
+    let mail = json!({ "kind": "mail", "why": WHY });
+    let calendar = json!({ "kind": "calendar", "why": WHY });
     assert_eq!(offer.gate(Mode::Auto, &mail), Some(Gate::Approval));
     let why = world
         .run("offer_connection", mail.clone())
@@ -1117,11 +1132,12 @@ async fn an_offer_that_names_what_to_connect_asks() {
         .set_providers(&[ConnectionProvider::Google]);
     let offer = world.tool("offer_connection");
     let asks = [
-        json!({ "kind": "mail", "provider": "google" }),
-        json!({ "kind": "mail", "account": " ADA@example.com" }),
-        json!({ "kind": "mail", "another": true }),
+        json!({ "kind": "mail", "why": WHY, "provider": "google" }),
+        json!({ "kind": "mail", "why": WHY, "account": " ADA@example.com" }),
+        json!({ "kind": "mail", "why": WHY, "another": true }),
         json!({
             "kind": "calendar",
+            "why": WHY,
             "account": "ada@example.com",
             "provider": "google",
         }),
@@ -1133,21 +1149,26 @@ async fn an_offer_that_names_what_to_connect_asks() {
 
     let refused = [
         (
-            json!({ "kind": "mail", "provider": "microsoft" }),
+            json!({ "kind": "mail", "why": WHY, "provider": "microsoft" }),
             "This home doesn't connect Microsoft: it connects Google",
         ),
         (
-            json!({ "kind": "mail", "provider": "box" }),
+            json!({ "kind": "mail", "why": WHY, "provider": "box" }),
             "This home doesn't connect that provider: it connects Google",
         ),
         (
-            json!({ "kind": "mail", "account": "bob@example.com" }),
+            json!({
+                "kind": "mail",
+                "why": WHY,
+                "account": "bob@example.com",
+            }),
             "No connection of this home is at bob@example.com: \
              list_connections shows those it has",
         ),
         (
             json!({
                 "kind": "mail",
+                "why": WHY,
                 "account": "ada@example.com",
                 "another": true,
             }),
@@ -1157,6 +1178,7 @@ async fn an_offer_that_names_what_to_connect_asks() {
         (
             json!({
                 "kind": "mail",
+                "why": WHY,
                 "account": "ada@example.com",
                 "provider": "microsoft",
             }),
@@ -1169,6 +1191,39 @@ async fn an_offer_that_names_what_to_connect_asks() {
         let error = world.run("offer_connection", input).await.unwrap_err();
         assert_eq!(error, why);
     }
+}
+
+/// An offer without a fit `why` shows no card and says what to send; an
+/// older call, approved without one, still runs.
+#[tokio::test]
+async fn an_offer_says_why() {
+    let long = "a".repeat(offer::MAX_WHY_CHARS + 1);
+    let world = World::new().await;
+    let offer = world.tool("offer_connection");
+    let unfit = [
+        (json!({ "kind": "mail" }), "Give `why`: "),
+        (json!({ "kind": "mail", "why": " \n" }), "Give `why`: "),
+        (
+            json!({ "kind": "mail", "why": long }),
+            "`why` has 121 characters",
+        ),
+    ];
+    for (input, says) in unfit {
+        assert_eq!(offer.gate(Mode::Auto, &input), None, "{input}");
+        let error = world.run("offer_connection", input).await.unwrap_err();
+        assert!(error.starts_with(says), "{error}");
+    }
+
+    let computer = MemoryComputer::new(ComputerState::Ready);
+    let mail = json!({ "kind": "mail", "why": WHY });
+    let (path, sink, call) =
+        ask(&world, &computer, "offer_connection", mail).await;
+    let path = without_why(path, call);
+    world.connect(&ada(), &[Grant::Mail], MAIL);
+    let connected = approve(&world, &computer, path, &sink, call).await;
+    let (answer, is_error) = result(&connected);
+    assert!(!is_error, "{answer}");
+    assert!(answer.contains("ada@example.com"), "{answer}");
 }
 
 /// `list_connections` answers the providers the home connects, and says

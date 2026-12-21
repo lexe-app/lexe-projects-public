@@ -28,6 +28,7 @@ use lexe_bot_core::{
         Payload, Request, SendMode, Unnamed,
         model::{Chat, Model},
     },
+    offer,
 };
 use lexe_sha256::sha256;
 use serde::{Deserialize, de::DeserializeOwned};
@@ -109,8 +110,11 @@ pub(crate) const THROUGH_TOOLS: &str = "Mail, calendar and cloud files at a \
     only through these tools, never on the computer: don't look for them \
     with shell, search or read, and don't open them in a browser. When the \
     user asks for anything in them, or whether you can reach them, and no \
-    connection grants it, offer one with offer_connection right away: its \
-    card is where the user says yes or no.";
+    connection grants it, offer one with offer_connection right away, \
+    without looking on the computer or asking in prose whether to connect: \
+    first say in a line what you found and why you ask, then call \
+    offer_connection. The turn ends at its card, where the user says yes or \
+    no.";
 
 /// The most files a mail attaches.
 const MAX_FILES: usize = 10;
@@ -160,6 +164,9 @@ struct OfferInput {
     /// One more account, though one grants the kind already.
     #[serde(default)]
     another: bool,
+    /// What the agent will do with the connection, which the card shows.
+    /// An older call has none.
+    why: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -775,6 +782,11 @@ impl OfferConnection {
         if let Some(why) = self.refusal(&offer) {
             return Err(why);
         }
+        // An approved call showed its card, so its `why` was checked; an
+        // older one has none.
+        if !approved {
+            offer::why(offer.why.as_deref())?;
+        }
         let kind = helpers::kind(offer.kind);
         let source = &self.0.source;
         let mut fitting = self.fitting(&offer, named.as_ref()).into_iter();
@@ -837,8 +849,9 @@ impl Tool for OfferConnection {
     fn description(&self) -> &str {
         "Offer the user to connect their mail, calendar or cloud files, when \
          a task needs one that isn't connected or the user asks whether you \
-         can reach it. The user sees a card to connect it, or to decline. If \
-         they connect it, the result says which account it is; if they \
+         can reach it. The user sees a card: its title, your `why`, what the \
+         connection lets you do, a button for each provider and \"Not now\". \
+         If they connect it, the result says which account it is; if they \
          decline, they chose not to for now, so don't offer again unless \
          they ask. While a working connection grants the kind, it answers \
          with that one and shows no card, unless you name what to connect: \
@@ -846,6 +859,12 @@ impl Tool for OfferConnection {
     }
 
     fn schema(&self) -> Value {
+        let (example, max) = (offer::EXAMPLE, offer::MAX_WHY_CHARS);
+        let why = format!(
+            "One short sentence to the user, which the card shows: what you \
+             will do with the connection, as \"{example}\". At most {max} \
+             characters."
+        );
         json!({
             "type": "object",
             "properties": {
@@ -872,8 +891,9 @@ impl Tool for OfferConnection {
                     "description": "True to connect one more account, \
                                     though one grants `kind` already.",
                 },
+                "why": { "type": "string", "description": why },
             },
-            "required": ["kind"],
+            "required": ["kind", "why"],
         })
     }
 
@@ -887,10 +907,11 @@ impl Tool for OfferConnection {
 
     /// The card asks in every mode, unless the offer names nothing and a
     /// connection grants the kind already, or the home can't show the
-    /// card, which the result says.
+    /// card, or the offer's `why` is unfit, which the result says.
     fn gate(&self, _: Mode, input: &Value) -> Option<Gate> {
         let offer = Self::parse(&input.to_string())?;
-        if self.refusal(&offer).is_some() {
+        let unfit = offer::why(offer.why.as_deref()).is_err();
+        if unfit || self.refusal(&offer).is_some() {
             return None;
         }
         let open = offer.names() || self.fitting(&offer, None).is_empty();
