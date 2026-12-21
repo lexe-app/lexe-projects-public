@@ -12,6 +12,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         OutputPart,
         ParagraphMdBlock,
         ReasoningBlockContent,
+        RunView,
         TextInline,
         TextOutputPart,
         ToolCallBlockContent,
@@ -219,11 +220,16 @@ void main() {
   });
 
   group("a stack", () {
+    /// The list of `blocks`, whose turn runs on, so that its stack, the
+    /// turn's newest step, keeps a row of its own.
+    Future<TestStore> pumpRunning(WidgetTester tester, List<Block> blocks) =>
+        pumpList(tester, blocks: blocks, run: RunView.thinking);
+
     testWidgets("shows a run as one line, closed: the call's icon, what "
         "they did, what each did it to, once each, and how many times", (
       tester,
     ) async {
-      await pumpList(tester, blocks: run);
+      await pumpRunning(tester, run);
       for (final text in ["Added an event  Standup, Lunch", " · 4 times"]) {
         expect(
           find.descendant(
@@ -241,7 +247,7 @@ void main() {
     });
 
     testWidgets("of calls that went well shows no status", (tester) async {
-      await pumpList(tester, blocks: run);
+      await pumpRunning(tester, run);
       expect(find.text("Failed"), findsNothing);
       expect(find.textContaining("Exit"), findsNothing);
     });
@@ -249,17 +255,14 @@ void main() {
     testWidgets("of calls that failed says so as a failed call's card does, "
         "but not why, to a screen reader too", (tester) async {
       final semantics = tester.ensureSemantics();
-      await pumpList(
-        tester,
-        blocks: [
-          userBlock("u0", "Which size should I get?"),
-          asked("a", "Which size?"),
-          asked("b", "What size?"),
-          thought("t"),
-          asked("c", "Which size?"),
-          asked("d", "Your size?"),
-        ],
-      );
+      await pumpRunning(tester, [
+        userBlock("u0", "Which size should I get?"),
+        asked("a", "Which size?"),
+        asked("b", "What size?"),
+        thought("t"),
+        asked("c", "Which size?"),
+        asked("d", "Your size?"),
+      ]);
       expect(
         find.descendant(of: stack, matching: find.text(" · 4 times")),
         findsOne,
@@ -288,13 +291,10 @@ void main() {
 
     testWidgets("of commands that failed shows their exit status if each "
         "exited with the same, else \"Failed\"", (tester) async {
-      final t = await pumpList(
-        tester,
-        blocks: [
-          userBlock("u0", "Run the tests."),
-          for (final key in "abc".split("")) tested(key, 2),
-        ],
-      );
+      final t = await pumpRunning(tester, [
+        userBlock("u0", "Run the tests."),
+        for (final key in "abc".split("")) tested(key, 2),
+      ]);
       expect(
         find.descendant(of: stack, matching: find.text("Exit 2")),
         findsOne,
@@ -312,7 +312,7 @@ void main() {
     testWidgets("says how many times, and whether it is open, to a screen "
         "reader", (tester) async {
       final semantics = tester.ensureSemantics();
-      await pumpList(tester, blocks: run);
+      await pumpRunning(tester, run);
       final header = find.bySemanticsLabel("Added an event, 4 times");
       expect(
         tester.getSemantics(header),
@@ -334,7 +334,7 @@ void main() {
 
     testWidgets("opens to show each line as it shows outside a stack, the "
         "thought too, each opening as it does there", (tester) async {
-      await pumpList(tester, blocks: run);
+      await pumpRunning(tester, run);
       await tester.tap(times(4));
       await tester.pumpAndSettle();
       expect(find.byType(ToolCallCard), findsNWidgets(4));
@@ -349,7 +349,7 @@ void main() {
     testWidgets("keeps its key, and stays open, as the run grows", (
       tester,
     ) async {
-      final t = await pumpList(tester, blocks: run);
+      final t = await pumpRunning(tester, run);
       await tester.tap(times(4));
       await tester.pumpAndSettle();
 
@@ -367,13 +367,10 @@ void main() {
 
     testWidgets("holds its line still as it opens and closes at the list's "
         "end", (tester) async {
-      await pumpList(
-        tester,
-        blocks: [
-          for (var i = 0; i < 30; i++) userBlock("u$i", "Message $i"),
-          ...run.sublist(1),
-        ],
-      );
+      await pumpRunning(tester, [
+        for (var i = 0; i < 30; i++) userBlock("u$i", "Message $i"),
+        ...run.sublist(1),
+      ]);
       final (top, _) = tops(tester, "a-stack");
       // It opens, then closes.
       for (var press = 0; press < 2; press++) {
@@ -385,7 +382,8 @@ void main() {
       }
     });
 
-    testWidgets("opens as a search hit goes to a block in it", (tester) async {
+    testWidgets("opens, in its finished turn's steps, as a search hit goes "
+        "to a block in it", (tester) async {
       final t = await pumpList(
         tester,
         blocks: [
@@ -395,11 +393,11 @@ void main() {
         ],
       );
       t.store.openChat("a", at: "c");
-      await landAt(tester, "a-stack", was: "u59");
-      expect(markOf(tester, "a-stack"), 1.0);
+      await landAt(tester, "a-steps", was: "u59");
+      expect(markOf(tester, "a-steps"), 1.0);
       await tester.pumpAndSettle();
       expect(find.byType(ToolCallCard), findsNWidgets(4));
-      expect(atTop(tester, "a-stack"), isTrue);
+      expect(atTop(tester, "a-steps"), isTrue);
     });
   });
 }

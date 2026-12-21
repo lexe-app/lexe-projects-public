@@ -1,6 +1,7 @@
 // A finished turn's calls, with the thoughts among them, show as one line
-// above its reply, "3 steps, 1 failed", closed until the user opens it. An
-// effect, an earlier reply and a call that waits for the user stay out.
+// above its reply or its end, "3 steps, 1 failed", closed until the user
+// opens it; a running turn's do from its fourth, but the newest. An effect,
+// an earlier reply and a call that waits for the user stay out.
 
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
@@ -10,8 +11,12 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         BlockContent,
         EffectBlockContent,
         RunView,
+        StepsTurnOutcome,
+        StoppedTurnOutcome,
         ToolStatus,
-        ToolTitle;
+        ToolTitle,
+        TurnEndBlockContent,
+        TurnOutcome;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/widget/blocks.dart'
@@ -24,6 +29,19 @@ import 'stack_test.dart' show call, thought;
 /// A call that read `page`, done or failed, which folds with no other.
 Block read(String key, String page, {ToolStatus status = ToolStatus.done}) =>
     call(key, page, action: "Read a page", status: status);
+
+/// A call that did a thing of its own, which stacks with no other.
+Block step(String key) => call(key, key, action: "Ran $key");
+
+/// A turn's end, at the step limit unless `outcome` says otherwise.
+Block end(
+  String key, [
+  TurnOutcome outcome = const StepsTurnOutcome(steps: 200),
+]) => Block(
+  key: key,
+  at: 3,
+  content: TurnEndBlockContent(outcome: outcome),
+);
 
 const effect = Block(
   key: "e",
@@ -123,22 +141,14 @@ void main() {
       expect(rowsOf(blocks), ["u", "r1", "w", "p", "a-steps", "r2"]);
     });
 
-    test("leaves a turn whose reply hasn't come, or that only thought", () {
-      expect(
-        rowsOf([
-          userBlock("u", "Go"),
-          replyBlock("r", "On it."),
-          read("a", "a"),
-        ]),
-        ["u", "r", "a"],
-      );
+    test("leaves a turn that only thought", () {
       expect(
         rowsOf([userBlock("u", "Go"), thought("t"), replyBlock("r", "Done.")]),
         ["u", "t", "r"],
       );
     });
 
-    test("leaves the last turn while it runs, and folds those before", () {
+    test("folds the turns before a running one", () {
       List<Block> one(String n) => [
         userBlock("u$n", "Go"),
         read("a$n", n),
@@ -153,7 +163,98 @@ void main() {
         "a2",
         "r2",
       ]);
-      expect(rowsOf(blocks), ["u1", "a1-steps", "r1", "u2", "a2-steps", "r2"]);
+    });
+
+    // The web's blocks.test.ts holds the same cases, in the same order.
+
+    test("folds a turn that ended at the limit with no reply", () {
+      final blocks = [
+        userBlock("u", "Go"),
+        thought("t1"),
+        read("a", "a"),
+        thought("t2"),
+        read("b", "b", status: ToolStatus.failed),
+        end("e"),
+      ];
+      expect(rowsOf(blocks), ["u", "t1-steps", "e"]);
+      final contents = [for (final block in blocks) block.content];
+      final [_, fold, _] = foldSteps(
+        contents,
+        foldRepeats(contents),
+        running: false,
+      );
+      expect(
+        fold,
+        const StepsRow(
+          rows: [
+            BlockRow(1, 2),
+            BlockRow(2, 3),
+            BlockRow(3, 4),
+            BlockRow(4, 5),
+          ],
+          calls: 2,
+          failed: 1,
+        ),
+      );
+    });
+
+    test("folds a turn stopped after a reply and more calls", () {
+      final blocks = [
+        userBlock("u", "Go"),
+        step("a"),
+        replyBlock("r", "On it."),
+        step("b"),
+        step("c"),
+        end("e", const StoppedTurnOutcome()),
+      ];
+      expect(rowsOf(blocks), ["u", "r", "a-steps", "e"]);
+    });
+
+    test("folds all but a running turn's newest step from its fourth", () {
+      List<Block> calls(int n) => [
+        userBlock("u", "Go"),
+        for (var i = 0; i < n; i++) step("c$i"),
+      ];
+      expect(rowsOf(calls(3), running: true), ["u", "c0", "c1", "c2"]);
+      expect(rowsOf(calls(4), running: true), ["u", "c0-steps", "c3"]);
+      expect(rowsOf(calls(5), running: true), ["u", "c0-steps", "c4"]);
+      final contents = [for (final block in calls(4)) block.content];
+      final [_, fold, _] = foldSteps(
+        contents,
+        foldRepeats(contents),
+        running: true,
+      );
+      expect(
+        fold,
+        const StepsRow(
+          rows: [BlockRow(1, 2), BlockRow(2, 3), BlockRow(3, 4)],
+          calls: 3,
+          failed: 0,
+        ),
+      );
+    });
+
+    test("keeps a fold's key from running to finished", () {
+      final blocks = [
+        userBlock("u", "Go"),
+        thought("t"),
+        for (final key in ["a", "b", "c", "d"]) step(key),
+      ];
+      expect(rowsOf(blocks, running: true), ["u", "t-steps", "d"]);
+      expect(rowsOf([...blocks, replyBlock("r", "Done.")]), [
+        "u",
+        "t-steps",
+        "r",
+      ]);
+    });
+
+    test("keeps a waiting call out of a running turn's steps", () {
+      final blocks = [
+        userBlock("u", "Go"),
+        for (final key in ["a", "b", "c", "d"]) step(key),
+        read("w", "w", status: ToolStatus.waiting),
+      ];
+      expect(rowsOf(blocks, running: true), ["u", "a-steps", "d", "w"]);
     });
   });
 
@@ -204,10 +305,24 @@ void main() {
       expect(find.text("1 step"), findsOne);
     });
 
-    testWidgets("show one by one while the turn runs", (tester) async {
+    testWidgets("show one by one while the running turn has three", (
+      tester,
+    ) async {
       await pumpList(tester, blocks: turn, run: RunView.thinking);
       expect(steps, findsNothing);
       expect(find.byType(ToolCallCard), findsNWidgets(3));
+    });
+
+    testWidgets("fold but the newest once the running turn has four", (
+      tester,
+    ) async {
+      await pumpList(
+        tester,
+        blocks: [...turn.sublist(0, 5), read("d", "lisbonlux.example")],
+        run: RunView.thinking,
+      );
+      expect(find.text("3 steps, 1 failed"), findsOne);
+      expect(find.byType(ToolCallCard), findsOne);
     });
 
     testWidgets("open as a search hit goes to a call in them", (tester) async {

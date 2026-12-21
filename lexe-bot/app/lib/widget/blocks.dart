@@ -443,7 +443,7 @@ class _BlockRow extends StatelessWidget {
 
 // --- Calls in a row that did the same thing, and a turn's steps --- //
 
-/// A row of a chat's list: a [BlockRow], or a finished turn's [StepsRow].
+/// A row of a chat's list: a [BlockRow], or a turn's [StepsRow].
 sealed class ListRow {
   const ListRow();
 }
@@ -465,7 +465,7 @@ final class BlockRow extends ListRow {
   int get hashCode => Object.hash(this.start, this.end);
 }
 
-/// A finished turn's calls, with the thoughts among them, as `rows`, which a
+/// A turn's calls, with the thoughts among them, as `rows`, which a
 /// [StepsView] shows as one line until it is opened: how many `calls`, and
 /// how many of them `failed`.
 final class StepsRow extends ListRow {
@@ -534,13 +534,17 @@ String? _repeats(BlockContent content) => switch (content) {
   _ => null,
 };
 
-/// `rows`, of a chat whose blocks show `contents`, with each finished turn's
-/// steps folded into one [StepsRow]. The steps of a turn whose last reply
-/// follows all its calls are the calls and thoughts from its first to the
-/// last before that reply. They fold in the last's place, just above the
-/// reply, and the other blocks among them, such as an effect or an earlier
-/// reply, keep theirs. A call that waits for the user is not a step. A turn
-/// is finished once a sent message follows it, or once nothing runs.
+/// The fewest calls a running turn makes before its steps fold.
+const fewestRunningSteps = 4;
+
+/// `rows`, of a chat whose blocks show `contents`, with each turn's steps
+/// folded into one [StepsRow]: a finished turn's calls and thoughts from its
+/// first to its last, and a running turn's but the newest, once it has made
+/// [fewestRunningSteps] calls. They fold in the last's place, just above the
+/// reply or the turn's end that follows them, and the other blocks among
+/// them, such as an effect or an earlier reply, keep theirs. A call that
+/// waits for the user is not a step. A turn is finished once a sent message
+/// follows it, or once nothing runs.
 List<ListRow> foldSteps(
   List<BlockContent> contents,
   List<BlockRow> rows, {
@@ -556,42 +560,41 @@ List<ListRow> foldSteps(
     }
     final finished = content is UserBlockContent || !running;
     folded
-      ..addAll(finished ? _foldTurn(contents, turn) : turn)
+      ..addAll(
+        finished ? _foldTurn(contents, turn) : _foldRunning(contents, turn),
+      )
       ..add(row);
     turn = [];
   }
-  folded.addAll(running ? turn : _foldTurn(contents, turn));
+  folded.addAll(
+    running ? _foldRunning(contents, turn) : _foldTurn(contents, turn),
+  );
   return folded;
 }
 
-/// A finished turn's rows, its steps folded if its last reply follows them.
+/// A running turn's rows, its steps but the newest folded once it has made
+/// [fewestRunningSteps] calls.
+List<ListRow> _foldRunning(List<BlockContent> contents, List<BlockRow> turn) {
+  bool isStep(BlockRow row) => _isStep(contents, row);
+  final calls = turn.where(isStep).expand((row) => _callsOf(contents, row));
+  if (calls.length < fewestRunningSteps) return turn;
+  final newest = turn.lastIndexWhere(isStep);
+  return [
+    ..._foldTurn(contents, turn.sublist(0, newest)),
+    ...turn.sublist(newest),
+  ];
+}
+
+/// A finished turn's rows, its steps folded if it made a call.
 List<ListRow> _foldTurn(List<BlockContent> contents, List<BlockRow> turn) {
-  Iterable<ToolCallBlockContent> callsOf(BlockRow row) =>
-      contents.getRange(row.start, row.end).whereType<ToolCallBlockContent>();
-  bool isStep(BlockRow row) =>
-      row.end - row.start > 1 ||
-      switch (contents[row.start]) {
-        // A call that did something for good stays out, as an effect does.
-        ToolCallBlockContent(:final status, :final effects) =>
-          status != ToolStatus.waiting && effects.isEmpty,
-        ReasoningBlockContent() => true,
-        _ => false,
-      };
-
-  final reply = turn.lastIndexWhere(
-    (row) => contents[row.start] is AssistantBlockContent,
-  );
+  bool isStep(BlockRow row) => _isStep(contents, row);
   final first = turn.indexWhere(isStep);
-  if (first < 0 ||
-      first > reply ||
-      turn.skip(reply).any((row) => callsOf(row).isNotEmpty)) {
-    return turn;
-  }
+  if (first < 0) return turn;
 
-  final end = turn.sublist(0, reply).lastIndexWhere(isStep) + 1;
+  final end = turn.lastIndexWhere(isStep) + 1;
   final span = turn.sublist(first, end);
   final steps = span.where(isStep).toList();
-  final calls = steps.expand(callsOf).toList();
+  final calls = steps.expand((row) => _callsOf(contents, row)).toList();
   if (calls.isEmpty) return turn;
   return [
     ...turn.sublist(0, first),
@@ -604,6 +607,24 @@ List<ListRow> _foldTurn(List<BlockContent> contents, List<BlockRow> turn) {
     ...turn.sublist(end),
   ];
 }
+
+/// Whether `row`, of blocks that show `contents`, folds into its turn's
+/// steps.
+bool _isStep(List<BlockContent> contents, BlockRow row) =>
+    row.end - row.start > 1 ||
+    switch (contents[row.start]) {
+      // A call that did something for good stays out, as an effect does.
+      ToolCallBlockContent(:final status, :final effects) =>
+        status != ToolStatus.waiting && effects.isEmpty,
+      ReasoningBlockContent() => true,
+      _ => false,
+    };
+
+/// The calls `row`, of blocks that show `contents`, shows.
+Iterable<ToolCallBlockContent> _callsOf(
+  List<BlockContent> contents,
+  BlockRow row,
+) => contents.getRange(row.start, row.end).whereType<ToolCallBlockContent>();
 
 /// Opens the stack, or the turn's steps, keyed `key` in the list's
 /// `storage`, as it next builds.
@@ -708,8 +729,8 @@ class StackView extends StatelessWidget {
   );
 }
 
-/// A finished turn's steps, closed until the user opens it: how many, and
-/// how many failed; then, opened, each row under it as it shows outside.
+/// A turn's steps, closed until the user opens it: how many, and how many
+/// failed; then, opened, each row under it as it shows outside.
 class StepsView extends StatelessWidget {
   const StepsView({
     super.key,

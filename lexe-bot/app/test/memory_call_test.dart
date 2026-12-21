@@ -129,6 +129,9 @@ void main() {
     );
     await tester.pumpAndSettle();
 
+    // The finished turn's call is in its steps, which open first.
+    await tester.tap(find.text("1 step"));
+    await tester.pumpAndSettle();
     await tester.tap(find.text(link));
     await tester.pumpAndSettle();
     expect(
@@ -183,6 +186,9 @@ void main() {
     );
     await tester.pumpAndSettle();
 
+    // The finished turn's call is in its steps, which open first.
+    await tester.tap(find.text("1 step"));
+    await tester.pumpAndSettle();
     await tester.tap(find.text("About you"));
     await tester.pumpAndSettle();
     expect(
@@ -237,6 +243,9 @@ void main() {
     );
     await tester.pumpAndSettle();
 
+    // The finished turn's call is in its steps, which open first.
+    await tester.tap(find.text("1 step"));
+    await tester.pumpAndSettle();
     await tester.tap(find.text(fileLink));
     await tester.pumpAndSettle();
     final files = tester.widget<FilesPage>(find.byType(FilesPage));

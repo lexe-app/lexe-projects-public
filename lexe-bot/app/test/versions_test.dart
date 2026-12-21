@@ -1,6 +1,6 @@
 // A turn's versions show once: under its last reply, or, in a turn with
-// none, under its last call or its end's notice, or under its thought when
-// that is all it shows.
+// none, by its end's notice or under its last call, or under its thought
+// when that is all it shows.
 
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
@@ -11,6 +11,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         ParagraphMdBlock,
         ReasoningBlockContent,
         RunView,
+        StoppedTurnOutcome,
         TextInline,
         ToolCallBlockContent,
         ToolStatus,
@@ -135,14 +136,37 @@ void main() {
     expectVersionsIn<AssistantMessage>(tester);
   });
 
-  testWidgets("a turn with no reply shows them under its last call", (
-    tester,
-  ) async {
+  testWidgets("a turn with no reply shows them by its end's notice, under "
+      "its steps", (tester) async {
+    await pumpBlocks(tester, [
+      userBlock("u", "Look at my notes"),
+      call("c1"),
+      call("c2"),
+      const Block(
+        key: "end",
+        at: null,
+        content: TurnEndBlockContent(
+          outcome: StoppedTurnOutcome(),
+          branches: versions,
+        ),
+      ),
+    ]);
+    expect(find.text("2 steps"), findsOne);
+    expect(find.text("Stopped"), findsOne);
+    expect(find.byType(BranchSwitcher), findsOne);
+    expect(find.text("2 / 2"), findsOne);
+  });
+
+  testWidgets("a turn with neither reply nor notice shows them under its "
+      "last call, once its steps open", (tester) async {
     await pumpBlocks(tester, [
       userBlock("u", "Look at my notes"),
       call("c1"),
       call("c2", branches: versions),
     ]);
+    expect(find.byType(BranchSwitcher), findsNothing);
+    await tester.tap(find.text("2 steps"));
+    await tester.pumpAndSettle();
     expectVersionsIn<ToolCallCard>(tester);
   });
 

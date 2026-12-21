@@ -427,6 +427,9 @@ void main() {
         ),
       ],
     );
+    // The finished turn's call is in its steps, which open first.
+    await tester.tap(find.text("1 step"));
+    await tester.pumpAndSettle();
     await tester.tap(find.byType(ToolCallCard));
     await tester.pumpAndSettle();
     expect(find.text(listing), findsOne);

@@ -523,6 +523,24 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     // The chat's list is reversed, so 1.0 puts the start at the top.
     await Scrollable.ensureVisible(start.evaluate().first, alignment: 1.0);
     await h.shoot("109-math-start");
+
+    // A turn's steps folded, each turn in a new chat: a dozen above the note
+    // of a turn stopped at its bound with no reply, then a running turn's
+    // eleven above its newest.
+    Future<void> newChat() async {
+      await t.back();
+      await h.tap(find.text("New chat").first);
+      await h.until(find.byType(NewChatWelcome));
+    }
+
+    await newChat();
+    await t.send("Grind through my notes");
+    await h.until(find.text("Stopped after 12 steps."));
+    await h.shoot("110-steps-stopped");
+    await newChat();
+    await t.send("Toil through my notes");
+    await h.until(find.text("11 steps, 2 failed"));
+    await h.shoot("110-steps-running");
   },
   "deposit_kept": (t) async {
     final h = t.h;

@@ -38,8 +38,9 @@ import 'package:lexe_bot/widget/blocks.dart'
 /// [BlockListViewState.goTo].
 ///
 /// Three or more calls in a row that did the same thing show as one row, a
-/// [StackView], and so do the thoughts between them. A finished turn's calls
-/// and thoughts show as one row too, a [StepsView], above its reply.
+/// [StackView], and so do the thoughts between them. A turn's calls and
+/// thoughts show as one row too, a [StepsView], above its reply or its end,
+/// all but the newest while it runs.
 class BlockListView extends StatefulWidget {
   const BlockListView({
     super.key,
