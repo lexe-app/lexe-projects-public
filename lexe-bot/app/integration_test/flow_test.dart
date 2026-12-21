@@ -162,9 +162,15 @@ class Tour {
     await this.h.settle(const Duration(milliseconds: 600));
   }
 
+  /// Sends `message`, once the composer holds it, and waits for it to show
+  /// in the chat.
   Future<void> send(String message) async {
     await this.type(this.composerField, message);
+    await this.h.until(
+      find.descendant(of: find.byType(Composer), matching: find.text(message)),
+    );
     await this.h.tap(this.button("Send"));
+    await this.h.until(this.inChat(this.text(message)));
   }
 
   /// Scrolls the chat up until `finder` is built, then into view.
@@ -182,6 +188,16 @@ class Tour {
     // Centered, so that the actions under a message are in view too.
     await Scrollable.ensureVisible(finder.evaluate().first, alignment: 0.5);
     await this.h.settle(const Duration(milliseconds: 300));
+  }
+
+  /// Opens the newest turn's steps, folded under a line such as "2 steps",
+  /// unless `block`, one of them, shows already.
+  Future<void> openSteps(Finder block) async {
+    if (block.evaluate().isNotEmpty) return;
+    final steps = this.inChat(find.textContaining(RegExp(r"^\d+ steps?\b")));
+    await this.reveal(steps);
+    await this.h.tap(steps.last);
+    await this.h.until(block);
   }
 
   /// Does a message's action: from its hover row on a desktop or its row
@@ -338,6 +354,7 @@ class Tour {
     final call = this.inChat(
       find.textContaining(RegExp(r"^Wrote\s+~/notes/summary\.md$")),
     );
+    await this.openSteps(call);
     await this.reveal(call);
     await h.tap(call);
     await h.until(
@@ -409,14 +426,18 @@ class Tour {
 
     await this.openSettings();
     await h.shoot("19-settings");
-    await this.scrollSettingsTo(find.text("New password"));
+    // The password form opens from its button.
+    final open = find.widgetWithText(OutlinedButton, "Change password");
+    await this.scrollSettingsTo(open);
+    await h.tap(open);
     await this.type(this.field("Current password"), password);
     await this.type(this.field("New password"), newPassword);
     await h.until(find.text("Strong password"));
     await this.type(this.field("Confirm new password"), newPassword);
     await this.hideKeyboard();
-    await this.scrollSettingsTo(find.text("Change password"));
-    await h.tap(find.text("Change password"));
+    final change = find.widgetWithText(FilledButton, "Change password");
+    await this.scrollSettingsTo(change);
+    await h.tap(change);
     await h.until(find.text("Password changed"));
     await h.shoot("20-password-changed");
 
@@ -461,8 +482,12 @@ class Tour {
     );
     await h.shoot("25-chats");
 
-    // The cloud home wakes when the composer takes focus, as on a desktop;
-    // else the user wakes it.
+    // The machine home's line opens Settings at its tile, where it pairs.
+    // The cloud home wakes when the composer takes focus, as on a desktop,
+    // else the user wakes it; its tile shows the wake, which its line
+    // doesn't.
+    await h.tap(find.widgetWithText(ListTile, "Work laptop"));
+    await h.until(find.byType(SettingsPage));
     final wake = find.widgetWithText(OutlinedButton, "Wake now");
     if (wake.evaluate().isNotEmpty) await h.tap(wake);
     await h.until(this.text("Waking:"));
@@ -497,6 +522,8 @@ class Tour {
     await h.untilGone(find.byType(AlertDialog));
     await h.until(find.text("Online"));
     await h.shoot("28-paired");
+    await h.tap(this.button("Close"));
+    await h.untilGone(find.byType(SettingsPage));
 
     // The seeded chats: markdown, tool calls, and a report with an effect,
     // branches and a failed turn.
