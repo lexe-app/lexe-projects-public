@@ -60,8 +60,8 @@ use lexe_bot_client::{
     },
 };
 use lexe_bot_core::{
-    deploy::Deployment, feedback, log::MAX_ATTACHMENTS,
-    seal::MAX_BLOB_DATA_LEN, version::Software,
+    deploy::Deployment, log::MAX_ATTACHMENTS, seal::MAX_BLOB_DATA_LEN,
+    version::Software,
 };
 use secrecy::Zeroize;
 use tokio::{
@@ -139,29 +139,15 @@ pub struct ChatExport {
     pub data: Vec<u8>,
 }
 
-/// A picture for [`AppClient::send_feedback`], such as a screenshot: see
-/// [`feedback::FeedbackPicture`].
+/// A picture for [`AppClient::send_feedback`], such as a screenshot, of
+/// which only `data` is sent.
 #[derive(uniffi::Record)]
 pub struct FeedbackPicture {
     pub name: String,
     /// e.g. `image/png`.
     pub media_type: String,
+    /// The picture's file.
     pub data: Vec<u8>,
-}
-
-impl From<FeedbackPicture> for feedback::FeedbackPicture {
-    fn from(picture: FeedbackPicture) -> Self {
-        let FeedbackPicture {
-            name,
-            media_type,
-            data,
-        } = picture;
-        Self {
-            name,
-            media_type,
-            data,
-        }
-    }
 }
 
 /// What a live view shows next: see [`AppLiveView::next`].
@@ -544,7 +530,8 @@ impl AppClient {
         pictures: Vec<FeedbackPicture>,
         chat: Option<String>,
     ) -> Option<ErrorView> {
-        let pictures = pictures.into_iter().map(Into::into).collect();
+        let pictures =
+            pictures.into_iter().map(|picture| picture.data).collect();
         let client = self.client.clone();
         let send =
             async move { client.send_feedback(text, pictures, chat).await };

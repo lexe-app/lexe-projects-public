@@ -2,22 +2,17 @@
 //! sent to lexe.bot with what it holds said in the clear.
 
 use image::{ExtendedColorType, ImageEncoder, codecs::png::PngEncoder};
-use lexe_bot_core::feedback::FeedbackPicture;
 
 use super::*;
 use crate::feedback;
 
 /// A screenshot of 2 by 2 gray pixels.
-fn screenshot() -> FeedbackPicture {
+fn screenshot() -> Vec<u8> {
     let mut data = Vec::new();
     PngEncoder::new(&mut data)
         .write_image(&[90; 16], 2, 2, ExtendedColorType::Rgba8)
         .unwrap();
-    FeedbackPicture {
-        name: "shot.png".to_owned(),
-        media_type: "image/png".to_owned(),
-        data,
-    }
+    data
 }
 
 /// A feedback goes sealed, with its counts in the query, and with the
@@ -49,8 +44,9 @@ async fn a_feedback_is_sealed_and_sent() {
 }
 
 /// lexe.bot's refusal past the day's feedback reaches the caller in its
-/// words; a server from before feedback, and any other failure, say to
-/// try again; and a locked device sends none.
+/// words; its refusal of one too large says what to leave out; a server
+/// from before feedback, and any other failure, say to try again; and a
+/// locked device sends none.
 #[tokio::test]
 async fn a_refused_feedback_says_why() {
     let (client, platform, _watch) = signed_up().await;
@@ -63,6 +59,15 @@ async fn a_refused_feedback_says_why() {
         send().await,
         Err(ErrorView::new(ErrorKind::RateLimited, words))
     );
+
+    // Too large, it says what to leave out.
+    let (status, error) = refused(413, BotErrorKind::TooLong, "Too long");
+    platform.servers().refuse_on = Some(("/v1/feedback", status, error));
+    let sent = client
+        .send_feedback("Hi".to_owned(), vec![screenshot()], None)
+        .await;
+    let msg = "This is too large to send. Remove some screenshots.";
+    assert_eq!(sent, Err(ErrorView::new(ErrorKind::TooLarge, msg)));
 
     let (status, error) = refused(404, BotErrorKind::NotFound, "Not found");
     platform.servers().refuse_on = Some(("/v1/feedback", status, error));

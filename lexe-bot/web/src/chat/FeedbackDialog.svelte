@@ -101,11 +101,9 @@ async function send() {
   failed = "";
   try {
     const sent = await Promise.all(
-      pictures.map(async ({ file }) => ({
-        name: file.name,
-        mediaType: file.type,
-        data: new Uint8Array(await file.arrayBuffer()),
-      })),
+      pictures.map(
+        async ({ file }) => new Uint8Array(await file.arrayBuffer()),
+      ),
     );
     const client = await connected();
     await client.sendFeedback(text, sent, include ? chat?.id : undefined);

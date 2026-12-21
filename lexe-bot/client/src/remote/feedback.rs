@@ -19,6 +19,7 @@ impl Ctx {
         let software = self.config.software.clone();
         let key = self.config.environment.feedback_key();
         let sealed = draft.seal(&*self.platform, software, key).await?;
+        let query = sealed.query;
         match self.put_feedback(sealed).await {
             Ok(FeedbackResponse { id }) => {
                 tracing::info!(id, "Sent feedback");
@@ -28,7 +29,7 @@ impl Ctx {
                 tracing::warn!("Feedback not sent: {e:#}");
                 Err(match e.bot_kind() {
                     Some(BotErrorKind::RateLimited) => e.view(),
-                    Some(BotErrorKind::TooLong) => feedback::too_large(),
+                    Some(BotErrorKind::TooLong) => feedback::too_large(query),
                     _ => feedback::not_sent(),
                 })
             }

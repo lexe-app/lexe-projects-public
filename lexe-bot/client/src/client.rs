@@ -28,7 +28,6 @@ use lexe_bot_core::{
         self, MethodPick, NwcCompleteRequest, PlanCheckoutRequest,
         PlanMethodRequest, ReportRequest, SaveCardRequest, TopUpRequest,
     },
-    feedback::FeedbackPicture,
     ids::{
         AccountNumber, BlobHash, ChatId, HomeId, ModelId, RoutineId, UploadId,
     },
@@ -934,20 +933,22 @@ impl Client {
 
     // --- Feedback --- //
 
-    /// Sends Lexe feedback: `text`, `pictures` such as screenshots, and
-    /// chat `chat`, whole, if the user chose to include it. It needs text
-    /// or a picture, within [`Feedback`]'s limits. The device shrinks the
-    /// pictures and seals it all to Lexe's feedback key, so that lexe.bot
+    /// Sends Lexe feedback: `text`, `pictures`, each the file of a picture
+    /// such as a screenshot, and chat `chat`, whole, if the user chose to
+    /// include it. It needs text or a picture, within [`Feedback`]'s limits.
+    /// The device encodes each picture anew from its pixels alone, named by
+    /// its place, and seals it all to Lexe's feedback key, so that lexe.bot
     /// keeps what it can't read. A picture that can't be read fails by its
-    /// name; past the account's feedback for the day it fails with kind
-    /// `rate_limited`, and too large with kind `too_large`. Any other
-    /// failure says to try again, as nothing was lost.
+    /// place, as "screenshot 2"; past the account's feedback for the day it
+    /// fails with kind `rate_limited`, and too large with kind `too_large`,
+    /// saying what to leave out. Any other failure says to try again, as
+    /// nothing was lost.
     ///
     /// [`Feedback`]: lexe_bot_core::feedback::Feedback
     pub async fn send_feedback(
         &self,
         text: String,
-        pictures: Vec<FeedbackPicture>,
+        pictures: Vec<Vec<u8>>,
         chat: Option<String>,
     ) -> Result<(), ErrorView> {
         let chat = self.inner.read(|state| match state.session.account() {

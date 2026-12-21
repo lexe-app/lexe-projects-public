@@ -20,9 +20,7 @@ use lexe_bot_client::{
 };
 #[cfg(target_arch = "wasm32")]
 use lexe_bot_core::deploy::Deployment;
-use lexe_bot_core::{
-    feedback::FeedbackPicture, log::MAX_ATTACHMENTS, seal::MAX_BLOB_DATA_LEN,
-};
+use lexe_bot_core::{log::MAX_ATTACHMENTS, seal::MAX_BLOB_DATA_LEN};
 use serde::Serialize;
 use wasm_bindgen::prelude::*;
 
@@ -518,10 +516,10 @@ impl Client {
 
     // --- Feedback --- //
 
-    /// Sends Lexe feedback of `text` and `pictures`, each a file's `name`,
-    /// `mediaType` and `data`, with chat `chat` whole if it is given. Throws
-    /// if a picture isn't one of those; the promise rejects with an
-    /// `ErrorView`. See `Client::send_feedback`.
+    /// Sends Lexe feedback of `text` and `pictures`, each a picture's file,
+    /// with chat `chat` whole if it is given. Throws if a picture isn't a
+    /// `Uint8Array`; the promise rejects with an `ErrorView`. See
+    /// `Client::send_feedback`.
     #[wasm_bindgen(
         js_name = sendFeedback,
         unchecked_return_type = "Promise<void>"
@@ -529,16 +527,19 @@ impl Client {
     pub fn send_feedback(
         &self,
         text: String,
-        #[wasm_bindgen(
-            unchecked_param_type = "{ name: string; mediaType: string; data: Uint8Array }[]"
-        )]
-        pictures: Vec<JsValue>,
+        #[wasm_bindgen(unchecked_param_type = "Uint8Array[]")] pictures: Vec<
+            JsValue,
+        >,
         chat: Option<String>,
     ) -> Result<js_sys::Promise, JsError> {
         let pictures = pictures
-            .iter()
-            .map(feedback_picture)
-            .collect::<Result<Vec<_>, _>>()?;
+            .into_iter()
+            .map(|picture| {
+                let picture = picture.dyn_into::<js_sys::Uint8Array>()?;
+                Ok(picture.to_vec())
+            })
+            .collect::<Result<Vec<_>, JsValue>>()
+            .map_err(|_| JsError::new("A picture isn't a Uint8Array"))?;
         let client = self.0.clone();
         Ok(promise(async move {
             client.send_feedback(text, pictures, chat).await
@@ -649,22 +650,6 @@ fn bytes_promise(
     wasm_bindgen_futures::future_to_promise(async move {
         let bytes = answer.await.map_err(|e| to_js(&e))?;
         Ok(js_sys::Uint8Array::from(bytes.as_slice()).into())
-    })
-}
-
-/// `picture`, a JS object of a file's `name`, `mediaType` and `data`, the
-/// last a `Uint8Array`, as a feedback's picture.
-fn feedback_picture(picture: &JsValue) -> Result<FeedbackPicture, JsError> {
-    let field = |key: &str| js_sys::Reflect::get(picture, &key.into()).ok();
-    let text = |key: &str| field(key).and_then(|value| value.as_string());
-    let invalid = || JsError::new("A picture isn't a name, a type and data");
-    Ok(FeedbackPicture {
-        name: text("name").ok_or_else(invalid)?,
-        media_type: text("mediaType").ok_or_else(invalid)?,
-        data: field("data")
-            .and_then(|data| data.dyn_into::<js_sys::Uint8Array>().ok())
-            .ok_or_else(invalid)?
-            .to_vec(),
     })
 }
 

@@ -147,7 +147,7 @@ void main() {
       );
       expect(
         refused?.message,
-        "Couldn't read notes.png as a picture. Remove it and try again.",
+        "Couldn't read screenshot 1 as a picture. Remove it and try again.",
       );
     },
   );

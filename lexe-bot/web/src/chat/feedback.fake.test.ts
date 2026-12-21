@@ -312,14 +312,9 @@ describe("sharing feedback, on the fake", () => {
     shown.button("Send feedback").click();
     await shown.closed();
     await shows("Sent. Thank you.");
-    const picture = (name: string) => ({
-      name,
-      mediaType: "image/png",
-      data: PNG,
-    });
     expect(sent).toHaveBeenLastCalledWith(
       "The reply stopped halfway.",
-      [picture("one.png"), picture("two.png")],
+      [PNG, PNG],
       chat.id,
     );
   });
