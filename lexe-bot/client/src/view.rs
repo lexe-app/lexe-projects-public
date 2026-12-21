@@ -3323,7 +3323,9 @@ impl From<api::AppleOutcome> for AppleOutcome {
             api::AppleOutcome::OtherAccount => Self::OtherAccount,
             api::AppleOutcome::Sandbox => Self::Sandbox,
             api::AppleOutcome::Refused => Self::Refused,
-            api::AppleOutcome::Unknown => Self::Unknown,
+            // The app leaves both unfinished, to be sent again.
+            api::AppleOutcome::Unread | api::AppleOutcome::Unknown =>
+                Self::Unknown,
         }
     }
 }

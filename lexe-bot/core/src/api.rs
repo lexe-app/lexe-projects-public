@@ -1507,6 +1507,9 @@ pub enum AppleOutcome {
     /// product lexe.bot doesn't sell, or Apple refunded it. Nothing was
     /// added.
     Refused,
+    /// It was bought with an offer this server can't read, so nothing was
+    /// added: the app leaves it unfinished, to send it again.
+    Unread,
     /// An outcome this version doesn't know.
     #[serde(other)]
     Unknown,
@@ -5282,10 +5285,17 @@ mod test {
                 AppleOutcome::OtherAccount,
                 AppleOutcome::Sandbox,
                 AppleOutcome::Refused,
+                AppleOutcome::Unread,
             ],
         };
-        let outcomes =
-            ["credited", "already", "other_account", "sandbox", "refused"];
+        let outcomes = [
+            "credited",
+            "already",
+            "other_account",
+            "sandbox",
+            "refused",
+            "unread",
+        ];
         assert_round_trips(&response, json!({ "outcomes": outcomes }));
         let outcome = serde_json::from_value::<AppleOutcome>(json!("held"));
         assert_eq!(outcome.unwrap(), AppleOutcome::Unknown);

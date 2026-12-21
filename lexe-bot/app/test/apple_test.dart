@@ -1,6 +1,6 @@
 // Selling through Apple in the iOS app, with a fake App Store for StoreKit:
 // Apple's prices and buttons, each purchase sent to lexe.bot and finished
-// at Apple once lexe.bot answered for it, Restore purchases, the plan while
+// at Apple once lexe.bot's answer is final, Restore purchases, the plan while
 // Apple renews it, and the delete screen's warning.
 
 import 'package:app_rs_dart/ffi/app_rs.dart' show FailedCallException;
@@ -334,6 +334,33 @@ void main() {
         [unsent.jws],
       ]);
       expect(appStore.finished, [unsent.id]);
+      says(["10,000 credits were added."]);
+    }, variant: ios);
+
+    testWidgets("answered with an outcome this version doesn't know stays "
+        "unfinished at Apple, and goes again on the next return to the app", (
+      tester,
+    ) async {
+      final (:t, :appStore) = await openApple(
+        tester,
+        byApple(AppleRenewal.renews),
+      );
+      final answer = t.answerApple;
+      t.answerApple = (transactions) async => [
+        for (final _ in transactions) AppleOutcome.unknown,
+      ];
+      await tap(tester, r"$11.99");
+      says(["lexe.bot received the purchase."]);
+      final unknown = appStore.pending.single;
+      expect(appStore.finished, isEmpty);
+
+      t.answerApple = answer;
+      await comeBack(tester);
+      expect(t.sentApple, [
+        [unknown.jws],
+        [unknown.jws],
+      ]);
+      expect(appStore.finished, [unknown.id]);
       says(["10,000 credits were added."]);
     }, variant: ios);
 

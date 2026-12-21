@@ -1,7 +1,7 @@
 // Selling through Apple, in the iOS app: StoreKit's prices of the products
 // that lexe.bot's offer names, each purchase from its tap until lexe.bot has
 // added it, and every transaction Apple hands over, sent to lexe.bot and
-// finished at Apple once lexe.bot has answered for it.
+// finished at Apple once lexe.bot's answer for it is final.
 //
 // Until then a transaction stays unfinished, so StoreKit itself keeps it,
 // and hands it over again at the next start. The app also sends those
@@ -330,10 +330,10 @@ class ApplePurchases extends ChangeNotifier {
   }
 
   /// Sends `transactions` to lexe.bot, but those on their way already, and
-  /// finishes at Apple each that lexe.bot answered for. Gives each one's
-  /// outcome by its id; null if lexe.bot couldn't be reached, when they stay
-  /// unfinished for StoreKit to hand over again. Each purchase's line says
-  /// how its product's transaction ended, if `says`.
+  /// finishes at Apple each whose answer is final ([_isFinal]). Gives each
+  /// one's outcome by its id; null if lexe.bot couldn't be reached, when
+  /// they stay unfinished for StoreKit to hand over again. Each purchase's
+  /// line says how its product's transaction ended, if `says`.
   Future<Map<int, AppleOutcome>?> _send(
     List<AppleTransaction> transactions, {
     bool says = true,
@@ -367,6 +367,7 @@ class ApplePurchases extends ChangeNotifier {
       final outcome = outcomes[i];
       answered[transaction.id] = outcome;
       if (says) this._answer(transaction.product, Answered(outcome));
+      if (!_isFinal(outcome)) continue;
       try {
         await this.appStore.finish(transaction.id);
       } catch (e) {
@@ -377,12 +378,15 @@ class ApplePurchases extends ChangeNotifier {
     return answered;
   }
 
-  /// Ends a purchase of `product` started here, if one is under way or
-  /// wasn't sent: says how it ended, but for an approval, which the panel
-  /// shows.
+  /// Ends a purchase of `product` started here, if one is under way, wasn't
+  /// sent, or had an answer that wasn't final: says how it ended, but for an
+  /// approval, which the panel shows.
   void _answer(String product, Purchase ended) {
     switch (this.purchases[product]) {
-      case Buying() || Adding() || Unsent():
+      case Buying() ||
+          Adding() ||
+          Unsent() ||
+          Answered(outcome: AppleOutcome.unknown):
         this._set(product, ended);
       case Waiting():
         this._set(product, null);
@@ -400,3 +404,15 @@ class ApplePurchases extends ChangeNotifier {
     this.notifyListeners();
   }
 }
+
+/// Whether lexe.bot's `outcome` for a transaction is final, so that the
+/// transaction is finished at Apple. One this version doesn't know may ask
+/// for it again, so it stays unfinished, to be sent again.
+bool _isFinal(AppleOutcome outcome) => switch (outcome) {
+  AppleOutcome.credited ||
+  AppleOutcome.already ||
+  AppleOutcome.otherAccount ||
+  AppleOutcome.sandbox ||
+  AppleOutcome.refused => true,
+  AppleOutcome.unknown => false,
+};
