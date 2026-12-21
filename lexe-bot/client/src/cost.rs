@@ -1,8 +1,8 @@
 //! What a request has cost so far, as the client works it out from its
-//! chat's log: each of its model's responses, by its tokens at the model's
-//! price, and each web search that the provider answered, at the offer's
-//! price. A request is a message and the path's nodes after it, up to the
-//! next message.
+//! chat's log: each of its model's responses, and each other call its home
+//! logged in a `usage` record, by its tokens at the model's price, and each
+//! web search that the provider answered, at the offer's price. A request is
+//! a message and the path's nodes after it, up to the next message.
 
 use lexe_bot_core::{
     ids::{ChatId, NodeId},
@@ -64,10 +64,17 @@ impl AccountState {
             return None;
         }
         let replies = &rest[..next.unwrap_or(rest.len())];
+        // The message's own calls, as its title's, are its first request's,
+        // whose first reply is its first child, and not a regenerate's.
+        let first = self.model.node(&message);
+        let first = first.and_then(|entry| entry.children.first());
+        let first_request =
+            replies.first().is_none_or(|reply| Some(&reply.id) == first);
+        let message = first_request.then_some(message);
         // A response its stop or failure left without usage counts as
         // nothing once that ended the request.
         let spared = |last| self.ended_early(chat, last);
-        self.cost(&chat, replies.iter().copied(), spared)
+        self.cost(&chat, message, replies.iter().copied(), spared)
     }
 
     /// What the request that `chat`'s turn runs has cost so far: the path's
@@ -89,11 +96,14 @@ impl AccountState {
         };
         let turn = self.running_turn(chat, message)?;
         // A regenerate's replies are those written after its request, and
-        // not those it replaces.
+        // not those it replaces, nor its message's own calls.
         let replies = replies.into_iter().rev().filter(|e| e.seq > turn.seq);
+        let regenerates = matches!(turn.request, Request::Regenerate { .. });
+        let message = (!regenerates).then_some(message);
         // A response its stop left without usage counts as nothing until
         // the turn's end says.
-        self.cost(chat, replies.map(|entry| &entry.node), |_| true)
+        let replies = replies.map(|entry| &entry.node);
+        self.cost(chat, message, replies, |_| true)
     }
 
     /// The open turn of `chat` whose request is message `message`'s: the
@@ -123,14 +133,17 @@ impl AccountState {
     }
 
     /// What `replies` cost, the nodes of a request of `chat` after its
-    /// message, in path order. `None` where the home isn't charged for its
-    /// models, as a machine home isn't until its status says, or where the
-    /// log can't tell it: a response of a model with no price, a search with
-    /// none, or a response without usage, unless it is the last and `spared`
-    /// says it counts as nothing.
+    /// message, in path order, with the calls that `usage` records name
+    /// them for, and those they name `message` for, if given, of which one
+    /// whose model has no price counts as nothing. `None` where the home
+    /// isn't charged for its models, as a machine home isn't until its
+    /// status says, or where the log can't tell it: a response of a model
+    /// with no price, a search with none, or a response without usage,
+    /// unless it is the last and `spared` says it counts as nothing.
     fn cost<'a>(
         &self,
         chat: &ChatId,
+        message: Option<NodeId>,
         replies: impl IntoIterator<Item = &'a Node>,
         spared: impl FnOnce(NodeId) -> bool,
     ) -> Option<Cost> {
@@ -143,10 +156,12 @@ impl AccountState {
         let mut search_calls = Vec::new();
         // A response without usage, which only the last may be.
         let mut unmetered = None;
+        let mut named = message.into_iter().collect::<Vec<_>>();
         for node in replies {
             if unmetered.is_some() {
                 return None;
             }
+            named.push(node.id);
             match &node.payload {
                 Payload::Assistant {
                     model,
@@ -170,6 +185,15 @@ impl AccountState {
         }
         if unmetered.is_some_and(|last| !spared(last)) {
             return None;
+        }
+        // A call off the path outlives its model's place in the list, as an
+        // old chat's title does, so one with no price counts as nothing.
+        let calls = named.iter().flat_map(|node| self.model.usage(node));
+        for (model, usage) in calls {
+            if let Some(price) = self.prices.get(model) {
+                let pico = price.cost_pico(usage);
+                model_pico = model_pico.saturating_add(pico);
+            }
         }
 
         let search_micro = match searches {
@@ -291,6 +315,18 @@ mod test {
         log.write(home().into(), Body::Ack { re, outcome });
     }
 
+    /// Logs a call of `model` for node `node` that used [`USAGE`], as its
+    /// home logs a summary's, a title's or a prefill's.
+    fn used(log: &mut Log, node: NodeId, model: &str) {
+        let body = Body::Usage {
+            chat: chat(),
+            node,
+            model: ModelId::from(model),
+            usage: USAGE,
+        };
+        log.write(home().into(), body);
+    }
+
     /// What the request of `message` cost, once it is over.
     fn cost(log: &Log, message: NodeId) -> Option<Cost> {
         let path = log.state.model.path(&chat());
@@ -382,6 +418,60 @@ mod test {
             log.state.on_message(home(), status, 0);
             assert_eq!(cost(&log, id(3)).is_some(), charged);
         }
+    }
+
+    /// The calls that `usage` records name a request's nodes for count in
+    /// its figure, as it runs and after: its message's in its first request
+    /// alone, and not in a regenerate's.
+    #[test]
+    fn calls_off_the_path_count_in_their_request() {
+        let mut log = priced(HomeKind::Cloud);
+        let re = ask(&mut log, id(3));
+        used(&mut log, id(3), MODEL);
+        respond(&mut log, id(4), Some(USAGE));
+        used(&mut log, id(4), MODEL);
+        assert_eq!(log.state.running_cost(&chat()), Some(spent(3)));
+        end(&mut log, re, Outcome::Done);
+        used(&mut log, id(3), MODEL);
+        assert_eq!(cost(&log, id(3)), Some(spent(4)));
+
+        let again = Request::Regenerate { node: id(3) };
+        let re = log.write(device(), asks(Some(chat()), again));
+        let head = Body::Head {
+            chat: chat(),
+            head: Some(id(3)),
+            re: None,
+        };
+        log.write(home().into(), head);
+        respond(&mut log, id(5), Some(USAGE));
+        assert_eq!(log.state.running_cost(&chat()), Some(spent(1)));
+        end(&mut log, re, Outcome::Done);
+        assert_eq!(cost(&log, id(3)), Some(spent(1)));
+
+        // A call of a model with no price counts as nothing: the figure
+        // stays.
+        used(&mut log, id(5), "unpriced");
+        assert_eq!(cost(&log, id(3)), Some(spent(1)));
+    }
+
+    /// A `usage` record changes nothing the person sees but the figure: the
+    /// chat keeps its place in the list, and a chat read stays read, as
+    /// when a title's lands after the person read the reply.
+    #[test]
+    fn a_usage_record_leaves_the_chat_as_it_was() {
+        let mut log = priced(HomeKind::Cloud);
+        let re = ask(&mut log, id(3));
+        respond(&mut log, id(4), Some(USAGE));
+        end(&mut log, re, Outcome::Done);
+        let seen = log.state.model.seq();
+        log.write(device(), Body::Read { chat: chat(), seen });
+        assert!(!log.state.unread(&chat()));
+
+        let listed = log.state.chat_summaries();
+        used(&mut log, id(3), MODEL);
+        assert_eq!(log.state.chat_summaries(), listed);
+        assert!(!log.state.unread(&chat()));
+        assert_eq!(cost(&log, id(3)), Some(spent(2)));
     }
 
     /// The running figure is what the turn wrote of the path's last

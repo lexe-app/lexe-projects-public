@@ -2823,8 +2823,9 @@ mod helpers {
 #[cfg(test)]
 mod test {
     use lexe_bot_core::{
+        api::ModelPrice,
         ids::NodeId,
-        log::{Outcome, Part, RecordRef, model::Model},
+        log::{Outcome, Part, RecordRef, Usage, model::Model},
         session::{DeltaField, Run, RunState, ToClient},
     };
     use lexe_byte_array::ByteArray;
@@ -3387,6 +3388,64 @@ mod test {
             harness.message(finished);
             assert_eq!(drawn(&harness), written, "{text:?}");
         }
+    }
+
+    /// A `usage` record that lands once a request is over, as a title's
+    /// does, raises the figure the views were sent on its message.
+    #[test]
+    fn a_usage_record_raises_the_figure_sent() {
+        let mut harness = Harness::new();
+        let model = ModelId::from("glm-5.3");
+        let price = ModelPrice {
+            input_micro: 900_000,
+            output_micro: 2_175_000,
+            cached_input_micro: Some(15_000),
+        };
+        harness.update(|log, _| log.state.prices.insert(model.clone(), price));
+        // 1,252.5 micro-dollars at that price.
+        let usage = Usage {
+            input_tokens: 10_000,
+            output_tokens: 100,
+            cached_tokens: 9_000,
+        };
+        let figure = |harness: &Harness| {
+            let message = id(10).to_string();
+            let (held, _) = &harness.uis[0];
+            held.blocks
+                .iter()
+                .find_map(|block| match &block.content {
+                    BlockContent::User { node, cost, .. }
+                        if *node == message =>
+                        Some(cost.as_ref().map(|cost| cost.credits.clone())),
+                    _ => None,
+                })
+                .flatten()
+        };
+
+        // The running turn of message 10 replies and ends.
+        let reply = Payload::Assistant {
+            text: "Done".to_owned(),
+            reasoning: None,
+            model: model.clone(),
+            usage: Some(usage),
+        };
+        harness.update(|log, _| log.node_at(id(11), 0, reply, None));
+        let re = harness.turns.remove(0);
+        let ack = Body::Ack {
+            re,
+            outcome: Outcome::Done,
+        };
+        harness.update(|log, _| log.write(home().into(), ack));
+        assert_eq!(figure(&harness).as_deref(), Some("2 credits"));
+
+        let body = Body::Usage {
+            chat: chat(),
+            node: id(10),
+            model,
+            usage,
+        };
+        harness.update(|log, _| log.write(home().into(), body));
+        assert_eq!(figure(&harness).as_deref(), Some("3 credits"));
     }
 
     /// Through a seeded mix of changes, each subscriber holds what rendering
