@@ -72,6 +72,12 @@ pub mod samples;
 /// replica, which is a cache of the server's log stamped with this. A reader
 /// that finds another stamp reads the log again from the start. A release
 /// raises it when either changes.
+///
+/// compat: A rebuild starts only from the old replica read whole, so a build
+/// that can't read a newer build's layout fails every unlock until it is
+/// updated, and a release that changes the layout can't be rolled back. Ship
+/// such a change alone, a release ahead of any that might be rolled back, or
+/// first teach the older build's reader the new layout.
 pub const REPLICA_VERSION: u32 = 1;
 
 /// The most bytes of a home's [`Memory`] that its readers keep: a longer

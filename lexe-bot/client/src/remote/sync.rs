@@ -154,6 +154,12 @@ impl Ctx {
                            than this device has";
     const DIFFERS: &str = "lexe.bot's server has a different copy of your \
                            chats than this device has";
+    /// Why an unlock fails whose old replica won't read whole, as one a
+    /// newer build laid out, with the ways out: a newer build reads it, and
+    /// a sign-out drops it.
+    const UNREADABLE: &str = "This device's copy of your chats can't be \
+                              read. Update lexe.bot, or sign out of this \
+                              device and sign in again.";
 
     /// The unlocked account with its replica read, and the outbox the device
     /// kept.
@@ -289,7 +295,11 @@ impl Ctx {
         // goes, so that a rebuild cut short keeps it. A rebuild starts only
         // with that chain: a replica that won't read whole fails the unlock,
         // and the next one tries again.
-        let last = self.replica_mark(log_key, account_pk).await?;
+        let last = self.replica_mark(log_key, account_pk).await;
+        let last = last.map_err(|e| {
+            tracing::error!("Reading the replica to drop failed: {e}");
+            TaskError::other(Self::UNREADABLE)
+        })?;
         let kept = Stamp {
             version: stamp.version,
             epoch,

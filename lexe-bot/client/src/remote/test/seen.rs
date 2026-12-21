@@ -266,6 +266,15 @@ async fn a_rebuild_starts_with_the_old_chain() {
         matches!(w.session, Some(SessionView::Locked { error: Some(_), .. }))
     };
     watch.until("the failed unlock", failed).await;
+    // It says the ways out.
+    let Some(SessionView::Locked {
+        error: Some(error), ..
+    }) = &watch.session
+    else {
+        unreachable!();
+    };
+    let ways_out = "Update lexe.bot, or sign out of this device";
+    assert!(error.message.contains(ways_out), "{}", error.message);
     let last = platform.native.last_log().await.unwrap();
     assert_eq!(last.map(|last| last.seq), Some(3));
 
