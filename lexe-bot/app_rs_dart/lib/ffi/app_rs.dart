@@ -181,90 +181,6 @@ class FfiConverterDesktopViewNext {
   }
 }
 
-class FeedbackPicture {
-  final String name;
-  final String mediaType;
-  final Uint8List data;
-  const FeedbackPicture({
-    required this.name,
-    required this.mediaType,
-    required this.data,
-  });
-  @override
-  operator ==(other) =>
-      identical(this, other) ||
-      other is FeedbackPicture &&
-          name == other.name &&
-          mediaType == other.mediaType &&
-          _uniffiDeepEquals(data, other.data);
-  @override
-  get hashCode => (name, mediaType, _uniffiDeepHash(data)).hashCode;
-}
-
-class FfiConverterFeedbackPicture {
-  static FeedbackPicture lift(RustBuffer buf) {
-    return FfiConverterFeedbackPicture.read(buf.asUint8List()).value;
-  }
-
-  static LiftRetVal<FeedbackPicture> read(Uint8List buf) {
-    int new_offset = buf.offsetInBytes;
-    final name_lifted = FfiConverterString.read(
-      Uint8List.view(buf.buffer, new_offset),
-    );
-    final name = name_lifted.value;
-    new_offset += name_lifted.bytesRead;
-    final mediaType_lifted = FfiConverterString.read(
-      Uint8List.view(buf.buffer, new_offset),
-    );
-    final mediaType = mediaType_lifted.value;
-    new_offset += mediaType_lifted.bytesRead;
-    final data_lifted = FfiConverterUint8List.read(
-      Uint8List.view(buf.buffer, new_offset),
-    );
-    final data = data_lifted.value;
-    new_offset += data_lifted.bytesRead;
-    return LiftRetVal(
-      FeedbackPicture(name: name, mediaType: mediaType, data: data),
-      new_offset - buf.offsetInBytes,
-    );
-  }
-
-  static RustBuffer lower(FeedbackPicture value) {
-    final total_length =
-        FfiConverterString.allocationSize(value.name) +
-        FfiConverterString.allocationSize(value.mediaType) +
-        FfiConverterUint8List.allocationSize(value.data) +
-        0;
-    final buf = Uint8List(total_length);
-    write(value, buf);
-    return toRustBuffer(buf);
-  }
-
-  static int write(FeedbackPicture value, Uint8List buf) {
-    int new_offset = buf.offsetInBytes;
-    new_offset += FfiConverterString.write(
-      value.name,
-      Uint8List.view(buf.buffer, new_offset),
-    );
-    new_offset += FfiConverterString.write(
-      value.mediaType,
-      Uint8List.view(buf.buffer, new_offset),
-    );
-    new_offset += FfiConverterUint8List.write(
-      value.data,
-      Uint8List.view(buf.buffer, new_offset),
-    );
-    return new_offset - buf.offsetInBytes;
-  }
-
-  static int allocationSize(FeedbackPicture value) {
-    return FfiConverterString.allocationSize(value.name) +
-        FfiConverterString.allocationSize(value.mediaType) +
-        FfiConverterUint8List.allocationSize(value.data) +
-        0;
-  }
-}
-
 class FileRange {
   final int offset;
   final int size;
@@ -764,7 +680,7 @@ abstract class AppClientInterface {
   Future<String> restoreTrash({required String home, required String id});
   Future<ErrorView?> sendFeedback({
     required String text,
-    required List<FeedbackPicture> pictures,
+    required List<Uint8List> pictures,
     required String? chat,
   });
   Future<SignupPolicy?> signupPolicy();
@@ -1220,14 +1136,14 @@ class AppClient implements AppClientInterface {
 
   Future<ErrorView?> sendFeedback({
     required String text,
-    required List<FeedbackPicture> pictures,
+    required List<Uint8List> pictures,
     required String? chat,
   }) {
     return uniffiRustCallAsync(
       () => uniffi_lexe_bot_app_rs_fn_method_appclient_send_feedback(
         uniffiClonePointer(),
         FfiConverterString.lower(text),
-        FfiConverterSequenceFeedbackPicture.lower(pictures),
+        FfiConverterSequenceUint8List.lower(pictures),
         FfiConverterOptionalString.lower(chat),
       ),
       ffi_lexe_bot_app_rs_rust_future_poll_rust_buffer,
@@ -2086,51 +2002,6 @@ class FfiConverterSequenceAppleOutcome {
   }
 }
 
-class FfiConverterSequenceFeedbackPicture {
-  static List<FeedbackPicture> lift(RustBuffer buf) {
-    return FfiConverterSequenceFeedbackPicture.read(buf.asUint8List()).value;
-  }
-
-  static LiftRetVal<List<FeedbackPicture>> read(Uint8List buf) {
-    List<FeedbackPicture> res = [];
-    final length = buf.buffer.asByteData(buf.offsetInBytes).getInt32(0);
-    int offset = buf.offsetInBytes + 4;
-    for (var i = 0; i < length; i++) {
-      final ret = FfiConverterFeedbackPicture.read(
-        Uint8List.view(buf.buffer, offset),
-      );
-      offset += ret.bytesRead;
-      res.add(ret.value);
-    }
-    return LiftRetVal(res, offset - buf.offsetInBytes);
-  }
-
-  static int write(List<FeedbackPicture> value, Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, value.length);
-    int offset = buf.offsetInBytes + 4;
-    for (var i = 0; i < value.length; i++) {
-      offset += FfiConverterFeedbackPicture.write(
-        value[i],
-        Uint8List.view(buf.buffer, offset),
-      );
-    }
-    return offset - buf.offsetInBytes;
-  }
-
-  static int allocationSize(List<FeedbackPicture> value) {
-    return value
-            .map((l) => FfiConverterFeedbackPicture.allocationSize(l))
-            .fold(0, (a, b) => a + b) +
-        4;
-  }
-
-  static RustBuffer lower(List<FeedbackPicture> value) {
-    final buf = Uint8List(allocationSize(value));
-    write(value, buf);
-    return toRustBuffer(buf);
-  }
-}
-
 class FfiConverterSequenceLiveInput {
   static List<LiveInput> lift(RustBuffer buf) {
     return FfiConverterSequenceLiveInput.read(buf.asUint8List()).value;
@@ -2213,6 +2084,51 @@ class FfiConverterSequenceString {
   }
 
   static RustBuffer lower(List<String> value) {
+    final buf = Uint8List(allocationSize(value));
+    write(value, buf);
+    return toRustBuffer(buf);
+  }
+}
+
+class FfiConverterSequenceUint8List {
+  static List<Uint8List> lift(RustBuffer buf) {
+    return FfiConverterSequenceUint8List.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<List<Uint8List>> read(Uint8List buf) {
+    List<Uint8List> res = [];
+    final length = buf.buffer.asByteData(buf.offsetInBytes).getInt32(0);
+    int offset = buf.offsetInBytes + 4;
+    for (var i = 0; i < length; i++) {
+      final ret = FfiConverterUint8List.read(
+        Uint8List.view(buf.buffer, offset),
+      );
+      offset += ret.bytesRead;
+      res.add(ret.value);
+    }
+    return LiftRetVal(res, offset - buf.offsetInBytes);
+  }
+
+  static int write(List<Uint8List> value, Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, value.length);
+    int offset = buf.offsetInBytes + 4;
+    for (var i = 0; i < value.length; i++) {
+      offset += FfiConverterUint8List.write(
+        value[i],
+        Uint8List.view(buf.buffer, offset),
+      );
+    }
+    return offset - buf.offsetInBytes;
+  }
+
+  static int allocationSize(List<Uint8List> value) {
+    return value
+            .map((l) => FfiConverterUint8List.allocationSize(l))
+            .fold(0, (a, b) => a + b) +
+        4;
+  }
+
+  static RustBuffer lower(List<Uint8List> value) {
     final buf = Uint8List(allocationSize(value));
     write(value, buf);
     return toRustBuffer(buf);
@@ -3762,7 +3678,7 @@ void _checkApiChecksums() {
     throw UniffiInternalError.panicked("UniFFI API checksum mismatch");
   }
   if (uniffi_lexe_bot_app_rs_checksum_method_appclient_send_feedback() !=
-      24578) {
+      45141) {
     throw UniffiInternalError.panicked("UniFFI API checksum mismatch");
   }
   if (uniffi_lexe_bot_app_rs_checksum_method_appclient_signup_policy() !=

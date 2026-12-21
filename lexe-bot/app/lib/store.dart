@@ -5,7 +5,7 @@ import 'dart:async' show StreamController, unawaited;
 import 'dart:io' show FileSystemException;
 
 import 'package:app_rs_dart/ffi/app_rs.dart'
-    show AppClient, ChatExport, FailedCallException, FeedbackPicture;
+    show AppClient, ChatExport, FailedCallException;
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
         AppleOutcome,
@@ -104,12 +104,12 @@ typedef ExportChat =
 /// couldn't.
 typedef ReportReply = Future<ErrorView?> Function(String node, String note);
 
-/// Sends Lexe feedback of `text`, `pictures`, and chat `chat` if the user
-/// included it: why it couldn't, if it couldn't.
+/// Sends Lexe feedback of `text`, `pictures`, each a picture's file, and
+/// chat `chat` if the user included it: why it couldn't, if it couldn't.
 typedef SendFeedback =
     Future<ErrorView?> Function(
       String text,
-      List<FeedbackPicture> pictures,
+      List<Uint8List> pictures,
       String? chat,
     );
 

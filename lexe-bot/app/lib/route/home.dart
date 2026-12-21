@@ -249,19 +249,23 @@ class _FeedbackRow extends StatelessWidget {
     // The sidebar's color hides the page's ink, so the row has its own.
     child: Material(
       type: MaterialType.transparency,
-      child: InkWell(
-        onTap: () => this.open(context),
-        borderRadius: BorderRadius.circular(LxRadius.r200),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(
-            horizontal: Space.s100,
-            vertical: Space.s200,
-          ),
-          child: Text(
-            feedback.action,
-            style: Fonts.fontUI.copyWith(
-              color: LxPalette.of(context).fgSecondary,
-              fontSize: Fonts.size200,
+      child: Semantics(
+        container: true,
+        button: true,
+        child: InkWell(
+          onTap: () => this.open(context),
+          borderRadius: BorderRadius.circular(LxRadius.r200),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(
+              horizontal: Space.s100,
+              vertical: Space.s200,
+            ),
+            child: Text(
+              feedback.action,
+              style: Fonts.fontUI.copyWith(
+                color: LxPalette.of(context).fgSecondary,
+                fontSize: Fonts.size200,
+              ),
             ),
           ),
         ),

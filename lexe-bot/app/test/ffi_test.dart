@@ -9,7 +9,6 @@ import 'package:app_rs_dart/ffi/app_rs.dart'
         AppClient,
         FailedCallException,
         FailedOpenException,
-        FeedbackPicture,
         checkPassword,
         initLogs,
         nextLogs;
@@ -110,39 +109,39 @@ void main() {
   });
 
   test(
-    "feedback crosses with its pictures, and a refusal comes back",
+    "feedback crosses with its pictures and chat, and a refusal comes back",
     () async {
       final client = AppClient.fake(scenario: "signed_in", pays: Pays.here);
       addTearDown(client.dispose);
-      await until(
+      final updates = await until(
         client,
-        (update) =>
-            update is SessionUpdate && update.session is ReadySessionView,
+        (update) => update is ChatsUpdate && update.chats.isNotEmpty,
       );
+      final chat = updates.whereType<ChatsUpdate>().last.chats.first;
 
       // A 1x1 white PNG.
       final png = base64Decode(
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+"
         "Av4N70a4AAAAAElFTkSuQmCC",
       );
-      final shot = FeedbackPicture(
-        name: "shot.png",
-        mediaType: "image/png",
-        data: png,
-      );
       expect(
-        await client.sendFeedback(text: "Hi", pictures: [shot], chat: null),
+        await client.sendFeedback(text: "Hi", pictures: [png], chat: chat.id),
         isNull,
       );
 
-      final notes = FeedbackPicture(
-        name: "notes.png",
-        mediaType: "image/png",
-        data: Uint8List.fromList([1, 2, 3]),
+      // The chat's id crosses as it was given.
+      final unknown = await client.sendFeedback(
+        text: "Hi",
+        pictures: const [],
+        chat: "no such chat",
       );
+      expect(unknown?.message, "no such chat isn't a valid ID");
+
       final refused = await client.sendFeedback(
         text: "",
-        pictures: [notes],
+        pictures: [
+          Uint8List.fromList([1, 2, 3]),
+        ],
         chat: null,
       );
       expect(

@@ -3,7 +3,7 @@
 import 'dart:convert' show utf8;
 import 'dart:typed_data' show Uint8List;
 
-import 'package:app_rs_dart/ffi/app_rs.dart' show ChatExport, FeedbackPicture;
+import 'package:app_rs_dart/ffi/app_rs.dart' show ChatExport;
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
         AboutView,
@@ -167,7 +167,7 @@ class TestStore {
   ReportReply answerReport = (node, note) async => null;
 
   /// Each feedback sent, in order.
-  final List<({String text, List<FeedbackPicture> pictures, String? chat})>
+  final List<({String text, List<Uint8List> pictures, String? chat})>
   sentFeedback = [];
 
   /// What sending feedback answers: by default, that it was sent.

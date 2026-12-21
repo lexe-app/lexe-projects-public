@@ -1,12 +1,15 @@
 // "Share feedback": the left bar's foot, which offers the open chat, both
 // chat menus, which offer their chat once the device holds it, and a
 // phone's Settings, which offers none, each only where the client can send
-// it; and the form, which takes pictures
-// only, at most 20, holds all while it sends, keeps all on a failure, and
-// sends the chat only if ticked.
+// it; and the form, which takes pictures only, at most 20 of at most 32 MiB,
+// names them by place, holds all while it sends, keeps all on a failure,
+// closes on a tap outside only while empty, and sends the chat only if
+// ticked.
 
-import 'dart:async' show Completer;
+import 'dart:async' show Completer, FutureOr, unawaited;
 import 'dart:convert' show base64Decode;
+import 'dart:io' show FileSystemException;
+import 'dart:typed_data' show Uint8List;
 
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
@@ -24,7 +27,8 @@ import 'package:lexe_bot/app.dart' show LexeBotApp;
 import 'package:lexe_bot/style.dart' show LxTheme;
 import 'package:lexe_bot/widget/chats.dart' show ChatTile;
 import 'package:lexe_bot/widget/components.dart' show Spinner;
-import 'package:lexe_bot/widget/feedback.dart' show FeedbackDialog, feedback;
+import 'package:lexe_bot/widget/feedback.dart'
+    show FeedbackDialog, feedback, maxPictureBytes, shareFeedback;
 
 import 'fixtures.dart';
 
@@ -42,6 +46,18 @@ List<XFile> shots(int count, {int from = 1}) => [
   for (var i = from; i < from + count; i++)
     XFile.fromData(png, path: "shot$i.png", mimeType: "image/png"),
 ];
+
+/// A PNG named `name`, `length` bytes long by its size, whose bytes are
+/// what `read` gives.
+class StubFile extends XFile {
+  StubFile(String name, {required this.read, int? length})
+    : super.fromData(png, path: name, mimeType: "image/png", length: length);
+
+  final Future<Uint8List> Function() read;
+
+  @override
+  Future<Uint8List> readAsBytes() => this.read();
+}
 
 /// The account on prod's client, which has no key to seal feedback to.
 final prodAccount = AccountView(
@@ -73,7 +89,10 @@ Future<TestStore> pumpApp(
 }
 
 /// The form, open over a page, whose picker gives what `picks` holds next.
-Future<TestStore> pumpForm(WidgetTester tester, List<List<XFile>> picks) async {
+Future<TestStore> pumpForm(
+  WidgetTester tester,
+  List<FutureOr<List<XFile>>> picks,
+) async {
   final t = TestStore()..signIn();
   await tester.pumpWidget(
     MaterialApp(
@@ -81,13 +100,11 @@ Future<TestStore> pumpForm(WidgetTester tester, List<List<XFile>> picks) async {
       home: Scaffold(
         body: Builder(
           builder: (context) => TextButton(
-            onPressed: () => showDialog<void>(
-              context: context,
-              builder: (_) => FeedbackDialog(
-                send: t.store.sendFeedback!,
-                chat: (id: "a", title: title, held: true),
-                pickPictures: () async => picks.removeAt(0),
-              ),
+            onPressed: () => shareFeedback(
+              context,
+              t.store.sendFeedback!,
+              chat: (id: "a", title: title, held: true),
+              pickPictures: () async => picks.removeAt(0),
             ),
             child: const Text("Open"),
           ),
@@ -106,8 +123,9 @@ Future<void> tapAndSettle(WidgetTester tester, Finder finder) async {
   await tester.pumpAndSettle();
 }
 
-/// Whether the form shows.
-bool open() => find.byType(FeedbackDialog).evaluate().isNotEmpty;
+/// Whether the form is open, if under another page.
+bool open() =>
+    find.byType(FeedbackDialog, skipOffstage: false).evaluate().isNotEmpty;
 
 /// The form's "Send feedback".
 FilledButton sendButton(WidgetTester tester) =>
@@ -124,6 +142,20 @@ final Finder thumbnails = find.descendant(
   of: find.byType(FeedbackDialog),
   matching: find.byType(Image),
 );
+
+/// The names the form gives its pictures.
+List<String?> names(WidgetTester tester) => [
+  for (final image in tester.widgetList<Image>(thumbnails)) image.semanticLabel,
+];
+
+/// The remove button of screenshot `place`.
+Finder removeButton(int place) => find.ancestor(
+  of: find.byTooltip("Remove screenshot $place"),
+  matching: find.byType(IconButton),
+);
+
+/// The words the form says when the call itself fails.
+const notSent = "Couldn't send. Nothing was lost; try again.";
 
 /// The open menu's "Share feedback", beside the left bar's.
 final Finder menuItem = find.widgetWithText(
@@ -143,7 +175,13 @@ void main() {
   testWidgets("the left bar's foot opens it, offering the open chat", (
     tester,
   ) async {
+    final semantics = tester.ensureSemantics();
     final t = await pumpApp(tester);
+    expect(
+      tester.getSemantics(find.text("Share feedback")),
+      isSemantics(label: "Share feedback", isButton: true),
+    );
+    semantics.dispose();
     await tapAndSettle(tester, find.text("Share feedback"));
     expect(find.text(feedback.title), findsWidgets);
     expect(find.text(include), findsNothing);
@@ -181,6 +219,23 @@ void main() {
     await tapAndSettle(tester, menuItem);
     expect(find.text(include), findsOne);
     await tapAndSettle(tester, find.widgetWithText(TextButton, "Cancel"));
+
+    // Another chat's row offers that chat, not the one open.
+    const other = "Tide tables";
+    t.apply(
+      ChatsUpdate(chats: [chatSummary("a", title), chatSummary("b", other)]),
+    );
+    await tester.pumpAndSettle();
+    await tester.longPress(find.widgetWithText(ChatTile, other));
+    await tester.pumpAndSettle();
+    await tapAndSettle(tester, menuItem);
+    expect(find.text(include), findsNothing);
+    await tapAndSettle(tester, find.text('Include the chat "$other"'));
+    await tester.enterText(field, "Its times are a day off.");
+    await tester.pump();
+    await tapAndSettle(tester, find.text("Send feedback"));
+    expect(open(), isFalse);
+    expect(t.sentFeedback.single.chat, "b");
 
     // A chat the log doesn't hold yet can't be included.
     t.apply(ChatsUpdate(chats: [chatSummary("a", title, held: false)]));
@@ -265,30 +320,47 @@ void main() {
     await tester.enterText(field, "");
     await tapAndSettle(tester, find.text("Add screenshots"));
     expect(find.text("1 of 20"), findsOne);
+    expect(names(tester), ["Screenshot 1"]);
     expect(sendButton(tester).onPressed, isNotNull);
-    await tapAndSettle(tester, find.byTooltip("Remove shot1.png"));
+    await tapAndSettle(tester, find.byTooltip("Remove screenshot 1"));
     expect(thumbnails, findsNothing);
     expect(sendButton(tester).onPressed, isNull);
     expect(t.sentFeedback, isEmpty);
   });
 
-  testWidgets("it takes pictures only, up to 20", (tester) async {
+  testWidgets("it takes pictures only, up to 20 of at most 32 MiB", (
+    tester,
+  ) async {
     final notes = XFile.fromData(
       png,
       path: "notes.txt",
       mimeType: "text/plain",
     );
+    // iOS and macOS give no media type, so the name tells it.
+    final untyped = XFile.fromData(png, path: "shot3.png");
+    final untypedNotes = XFile.fromData(png, path: "notes.txt");
+    final large = StubFile(
+      "large.png",
+      read: () => fail("A file too large was read."),
+      length: maxPictureBytes + 1,
+    );
     await pumpForm(tester, [
-      [...shots(3), notes],
-      shots(18, from: 4),
+      [...shots(2), untyped, notes, untypedNotes],
+      [large, ...shots(1, from: 4)],
+      shots(18, from: 5),
     ]);
     await tapAndSettle(tester, find.text("Add screenshots"));
-    expect(thumbnails, findsExactly(3));
+    expect(names(tester), ["Screenshot 1", "Screenshot 2", "Screenshot 3"]);
     expect(find.text("3 of 20"), findsOne);
     expect(
       find.text("Only PNG, JPEG, GIF and WebP pictures can be added."),
       findsOne,
     );
+
+    // Refused by its size alone, by the place it would take.
+    await tapAndSettle(tester, find.text("Add screenshots"));
+    expect(thumbnails, findsExactly(4));
+    expect(find.text("Screenshot 4 is too large to add."), findsOne);
 
     await tapAndSettle(tester, find.text("Add screenshots"));
     expect(thumbnails, findsExactly(20));
@@ -314,17 +386,16 @@ void main() {
 
     final sent = Completer<ErrorView?>();
     t.answerFeedback = (text, pictures, chat) => sent.future;
+    // A second press, before the button turns off, sends nothing more.
+    await tester.tap(find.text("Send feedback"));
     await tester.tap(find.text("Send feedback"));
     await tester.pump();
+    expect(t.sentFeedback, hasLength(1));
     expect(find.text("Sending"), findsOne);
     expect(find.byType(Spinner), findsOne);
     expect(sendButton(tester).onPressed, isNull);
     expect(tester.widget<TextField>(field).enabled, isFalse);
-    final remove = find.ancestor(
-      of: find.byTooltip("Remove shot1.png"),
-      matching: find.byType(IconButton),
-    );
-    expect(tester.widget<IconButton>(remove).onPressed, isNull);
+    expect(tester.widget<IconButton>(removeButton(1)).onPressed, isNull);
 
     // Neither Back, Cancel nor a tap outside closes it while it sends.
     await tester.binding.handlePopRoute();
@@ -349,22 +420,145 @@ void main() {
     expect(t.sentFeedback, hasLength(2));
     final last = t.sentFeedback.last;
     expect(last.text, "The tide table is a day off.");
-    expect(last.pictures.map((picture) => picture.name), [
-      "shot1.png",
-      "shot2.png",
-      "shot3.png",
-    ]);
-    expect(last.pictures.first.mediaType, "image/png");
-    expect(last.pictures.first.data, png);
+    expect(last.pictures, [png, png, png]);
     expect(last.chat, "a");
   });
 
-  testWidgets("unticked, it sends no chat", (tester) async {
+  testWidgets("a file it can't read is named, and the rest are added", (
+    tester,
+  ) async {
+    final semantics = tester.ensureSemantics();
+    // A platform that takes no announcements.
+    tester.platformDispatcher.accessibilityFeaturesTestValue =
+        const FakeAccessibilityFeatures();
+    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    final moved = StubFile(
+      "moved.png",
+      read: () async => throw const FileSystemException("Gone"),
+    );
+    await pumpForm(tester, [
+      [...shots(1), moved, ...shots(1, from: 3)],
+    ]);
+    await tapAndSettle(tester, find.text("Add screenshots"));
+    expect(names(tester), ["Screenshot 1", "Screenshot 2"]);
+    const unread = "Couldn't read screenshot 2.";
+    expect(find.text(unread), findsOne);
+    // There, it is read out as it shows.
+    final line = tester.getSemantics(find.text(unread));
+    expect(line.getSemanticsData().flagsCollection.isLiveRegion, isTrue);
+    semantics.dispose();
+  });
+
+  testWidgets("send is off while a pick reads, and a pick that ends as it "
+      "sends adds nothing", (tester) async {
+    final read = Completer<Uint8List>();
+    final picked = Completer<List<XFile>>();
+    final t = await pumpForm(tester, [
+      [StubFile("slow.png", read: () => read.future)],
+      picked.future,
+    ]);
+    await tester.enterText(field, "Hi");
+    await tester.pump();
+    await tester.tap(find.text("Add screenshots"));
+    await tester.pump();
+    expect(sendButton(tester).onPressed, isNull);
+    read.complete(png);
+    await tester.pumpAndSettle();
+    expect(thumbnails, findsOne);
+    expect(sendButton(tester).onPressed, isNotNull);
+
+    // Sent while the picker is open, what it gives is dropped.
+    await tester.tap(find.text("Add screenshots"));
+    await tester.pump();
+    final sent = Completer<ErrorView?>();
+    t.answerFeedback = (text, pictures, chat) => sent.future;
+    await tester.tap(find.text("Send feedback"));
+    await tester.pump();
+    picked.complete(shots(2));
+    await tester.pump();
+    sent.complete(const ErrorView(kind: ErrorKind.network, message: notSent));
+    await tester.pumpAndSettle();
+    expect(find.text(notSent), findsOne);
+    expect(thumbnails, findsOne);
+  });
+
+  testWidgets("a send that throws leaves it as it was, saying so", (
+    tester,
+  ) async {
     final t = await pumpForm(tester, []);
     await tester.enterText(field, "Hi");
     await tester.pump();
+    t.answerFeedback = (text, pictures, chat) async =>
+        throw Exception("The call failed.");
     await tapAndSettle(tester, find.text("Send feedback"));
-    expect(t.sentFeedback.single.chat, isNull);
-    expect(t.sentFeedback.single.pictures, isEmpty);
+    expect(open(), isTrue);
+    expect(find.text(notSent), findsOne);
+    expect(tester.widget<TextField>(field).enabled, isTrue);
+    expect(sendButton(tester).onPressed, isNotNull);
+  });
+
+  testWidgets("sent, it closes its own route, under one opened since", (
+    tester,
+  ) async {
+    final t = await pumpForm(tester, []);
+    await tester.enterText(field, "Hi");
+    await tester.pump();
+    final sent = Completer<ErrorView?>();
+    t.answerFeedback = (text, pictures, chat) => sent.future;
+    await tester.tap(find.text("Send feedback"));
+    await tester.pump();
+
+    // As Settings opens from the Mac's menu bar.
+    final navigator = Navigator.of(tester.element(find.byType(FeedbackDialog)));
+    unawaited(
+      navigator.push(
+        MaterialPageRoute<void>(
+          builder: (_) => const Scaffold(body: Text("Above")),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    sent.complete(null);
+    await tester.pumpAndSettle();
+    expect(open(), isFalse);
+    expect(find.text("Above"), findsOne);
+    expect(find.text("Sent. Thank you."), findsOne);
+  });
+
+  testWidgets("a tap outside closes it only while it holds nothing", (
+    tester,
+  ) async {
+    await pumpForm(tester, [shots(1)]);
+    await tester.enterText(field, "Hi");
+    await tester.pump();
+    await tester.tapAt(const Offset(4, 4));
+    await tester.pumpAndSettle();
+    expect(open(), isTrue);
+
+    await tester.enterText(field, "");
+    await tapAndSettle(tester, find.text("Add screenshots"));
+    await tester.tapAt(const Offset(4, 4));
+    await tester.pumpAndSettle();
+    expect(open(), isTrue);
+
+    await tapAndSettle(tester, find.byTooltip("Remove screenshot 1"));
+    await tester.tapAt(const Offset(4, 4));
+    await tester.pumpAndSettle();
+    expect(open(), isFalse);
+  });
+
+  testWidgets("on a phone, a tap anywhere in a thumbnail's corner removes "
+      "it", (tester) async {
+    await pumpForm(tester, [shots(1)]);
+    await tapAndSettle(tester, find.text("Add screenshots"));
+    final thumbnail = tester.getRect(thumbnails);
+    // The button is drawn at the corner, as on a computer.
+    final button = tester.getRect(removeButton(1));
+    expect(button.topRight, thumbnail.topRight + const Offset(-4, 4));
+
+    // A tap past it, within the corner's 48 square.
+    await tester.tapAt(thumbnail.topRight + const Offset(-44, 44));
+    await tester.pumpAndSettle();
+    expect(thumbnails, findsNothing);
   });
 }

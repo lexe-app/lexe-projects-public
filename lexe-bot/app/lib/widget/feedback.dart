@@ -3,8 +3,8 @@
 // Lexe can't read a chat. It says what the web's says.
 
 import 'dart:async' show unawaited;
+import 'dart:typed_data' show Uint8List;
 
-import 'package:app_rs_dart/ffi/app_rs.dart' show FeedbackPicture;
 import 'package:file_selector/file_selector.dart'
     show XFile, XTypeGroup, openFiles;
 import 'package:flutter/material.dart';
@@ -12,11 +12,15 @@ import 'package:lexe_bot/store.dart' show SendFeedback;
 import 'package:lexe_bot/style.dart'
     show Fonts, LxIcons, LxPalette, LxRadius, Space;
 import 'package:lexe_bot/widget/components.dart'
-    show ErrorLine, Spinner, isDesktop;
+    show ErrorLine, Spinner, announce, isDesktop;
 import 'package:mime/mime.dart' show lookupMimeType;
 
 /// The most screenshots a feedback holds, as the core's limit.
 const maxPictures = 20;
+
+/// The largest file a screenshot may be: a sealed feedback's most,
+/// `lexe_bot_core::feedback::MAX_SEALED_LEN`, 32 MiB.
+const maxPictureBytes = 32 * 1024 * 1024;
 
 /// What the form, and the actions that open it, say.
 final feedback = (
@@ -26,9 +30,12 @@ final feedback = (
   placeholder: "What happened, and what did you expect?",
   add: "Add screenshots",
   count: (int n) => "$n of $maxPictures",
-  remove: (String name) => "Remove $name",
+  screenshot: (int place) => "Screenshot $place",
+  remove: (int place) => "Remove screenshot $place",
   tooMany: "You can add up to $maxPictures screenshots.",
   notPicture: "Only PNG, JPEG, GIF and WebP pictures can be added.",
+  tooLarge: (int place) => "Screenshot $place is too large to add.",
+  unread: (int place) => "Couldn't read screenshot $place.",
   include: (String title) => 'Include the chat "$title"',
   included:
       "Lexe's team will be able to read this whole chat: every message and "
@@ -40,6 +47,8 @@ final feedback = (
   send: "Send feedback",
   sending: "Sending",
   sent: "Sent. Thank you.",
+  // As the client's own, should the call itself fail.
+  notSent: "Couldn't send. Nothing was lost; try again.",
 );
 
 /// A chat that the form may offer to include.
@@ -68,21 +77,29 @@ Future<List<XFile>> _openPictures() => openFiles(
   ],
 );
 
-/// Opens the feedback form, which sends by `send` and offers to include
-/// `chat` if it is held.
+/// Opens the feedback form, which sends by `send`, offers to include `chat`
+/// if it is held, and takes the pictures that `pickPictures` gives.
 Future<void> shareFeedback(
   BuildContext context,
   SendFeedback send, {
   OfferedChat? chat,
+  PickPictures pickPictures = _openPictures,
 }) => showDialog<void>(
   context: context,
-  builder: (_) =>
-      FeedbackDialog(send: send, chat: chat != null && chat.held ? chat : null),
+  // The form closes on a tap outside only while it holds nothing.
+  barrierDismissible: false,
+  builder: (_) => FeedbackDialog(
+    send: send,
+    chat: chat != null && chat.held ? chat : null,
+    pickPictures: pickPictures,
+  ),
 );
 
 /// Sends Lexe feedback: what the person writes, the screenshots they add,
-/// and `chat` if they tick it. A failure says why and keeps all it held;
-/// once sent, it closes and says so. It doesn't close while it sends.
+/// each named by its place, and `chat` if they tick it. A failure says why
+/// and keeps all it held; once sent, it closes and says so. It closes on a
+/// tap outside only while it holds nothing, and never while it sends. Open
+/// it by [shareFeedback], whose route leaves that tap to it.
 class FeedbackDialog extends StatefulWidget {
   const FeedbackDialog({
     super.key,
@@ -101,8 +118,13 @@ class FeedbackDialog extends StatefulWidget {
 
 class _FeedbackDialogState extends State<FeedbackDialog> {
   final TextEditingController text = TextEditingController();
-  final List<FeedbackPicture> pictures = [];
+
+  /// The screenshots added, each a picture's file.
+  final List<Uint8List> pictures = [];
   bool include = false;
+
+  /// Whether it reads the files just picked.
+  bool reading = false;
   bool sending = false;
 
   /// Why the last send failed, or why picked files weren't added.
@@ -123,52 +145,86 @@ class _FeedbackDialogState extends State<FeedbackDialog> {
     super.dispose();
   }
 
-  /// Adds the pictures the user picks, up to the most a feedback holds.
+  /// Adds the pictures the user picks, in order, up to the most a feedback
+  /// holds, each of at most [maxPictureBytes], reading none past the room
+  /// left. Says why the first file it skips wasn't added. A pick that ends
+  /// while the form sends adds nothing.
   Future<void> pick() async {
     final picked = await this.widget.pickPictures();
-    final added = <FeedbackPicture>[];
+    if (!this.mounted || picked.isEmpty || this.sending) return;
+    this.setState(() => this.reading = true);
+    final added = <Uint8List>[];
+    String? skipped;
     for (final file in picked) {
+      final place = this.pictures.length + added.length + 1;
+      // iOS and macOS give no media type, so the name tells it there.
       final mediaType = file.mimeType ?? lookupMimeType(file.name);
-      if (mediaType == null || !_pictureTypes.contains(mediaType)) continue;
-      final data = await file.readAsBytes();
-      added.add(
-        FeedbackPicture(name: file.name, mediaType: mediaType, data: data),
-      );
+      if (mediaType == null || !_pictureTypes.contains(mediaType)) {
+        skipped ??= feedback.notPicture;
+      } else if (place > maxPictures) {
+        skipped ??= feedback.tooMany;
+      } else {
+        // A file moved or deleted since it was picked can't be read.
+        try {
+          if (await file.length() > maxPictureBytes) {
+            skipped ??= feedback.tooLarge(place);
+          } else {
+            added.add(await file.readAsBytes());
+          }
+        } on Exception {
+          skipped ??= feedback.unread(place);
+        }
+      }
     }
-    if (!this.mounted || picked.isEmpty) return;
-    final room = maxPictures - this.pictures.length;
+    if (!this.mounted) return;
     this.setState(() {
-      this.failed = added.length > room
-          ? feedback.tooMany
-          : added.length < picked.length
-          ? feedback.notPicture
-          : null;
-      this.pictures.addAll(added.take(room));
+      this.reading = false;
+      this.pictures.addAll(added);
     });
+    this.show(skipped);
   }
 
   Future<void> send() async {
+    if (this.sending) return;
     this.setState(() {
       this.sending = true;
       this.failed = null;
     });
+    final route = ModalRoute.of(this.context)!;
     final chat = this.include ? this.widget.chat?.id : null;
-    final error = await this.widget.send(this.text.text, this.pictures, chat);
-    if (!this.mounted) return;
-    if (error != null) {
-      this.setState(() {
-        this.sending = false;
-        this.failed = error.message;
-      });
-      return;
+    String? failed;
+    try {
+      // So that "Sending" shows before the pictures are copied to the client.
+      await WidgetsBinding.instance.endOfFrame;
+      final error = await this.widget.send(this.text.text, this.pictures, chat);
+      failed = error?.message;
+    } on Exception {
+      failed = feedback.notSent;
+    } finally {
+      if (this.mounted) this.setState(() => this.sending = false);
     }
+    if (!this.mounted) return;
+    if (failed != null) return this.show(failed);
+
+    // Its own route goes, even under one opened above it since.
+    final navigator = Navigator.of(this.context);
     final messenger = ScaffoldMessenger.maybeOf(this.context);
-    Navigator.of(this.context).pop();
+    if (route.isCurrent) {
+      navigator.pop();
+    } else {
+      navigator.removeRoute(route);
+    }
     messenger
       ?..hideCurrentSnackBar()
       ..showSnackBar(
         SnackBar(content: Text(feedback.sent), width: isDesktop ? 280 : null),
       );
+  }
+
+  /// Shows why the last action failed, if it did, and reads it out.
+  void show(String? failed) {
+    this.setState(() => this.failed = failed);
+    if (failed != null) announce(this.context, failed);
   }
 
   @override
@@ -181,125 +237,149 @@ class _FeedbackDialogState extends State<FeedbackDialog> {
     );
     final chat = this.widget.chat;
     final full = this.pictures.length >= maxPictures;
-    return PopScope(
-      canPop: !this.sending,
-      child: AlertDialog(
-        title: Text(feedback.title),
-        // Twenty screenshots and a keyboard may outgrow a phone's screen.
-        scrollable: true,
-        content: SizedBox(
-          width: 420,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              TextField(
-                controller: this.text,
-                enabled: !this.sending,
-                autofocus: isDesktop,
-                minLines: 4,
-                maxLines: 8,
-                textCapitalization: TextCapitalization.sentences,
-                decoration: InputDecoration(
-                  labelText: feedback.label,
-                  hintText: feedback.placeholder,
-                  floatingLabelBehavior: FloatingLabelBehavior.always,
-                ),
+    final dialog = AlertDialog(
+      title: Text(feedback.title),
+      // Twenty screenshots and a keyboard may outgrow a phone's screen.
+      scrollable: true,
+      content: SizedBox(
+        width: 420,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            TextField(
+              controller: this.text,
+              enabled: !this.sending,
+              autofocus: isDesktop,
+              minLines: 4,
+              maxLines: 8,
+              textCapitalization: TextCapitalization.sentences,
+              decoration: InputDecoration(
+                labelText: feedback.label,
+                hintText: feedback.placeholder,
+                floatingLabelBehavior: FloatingLabelBehavior.always,
               ),
+            ),
+            const SizedBox(height: Space.s300),
+            // The count goes under the button where both don't fit.
+            Wrap(
+              spacing: Space.s300,
+              runSpacing: Space.s200,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                OutlinedButton(
+                  onPressed: this.sending || this.reading || full
+                      ? null
+                      : () => unawaited(this.pick()),
+                  child: Text(feedback.add),
+                ),
+                if (this.pictures.isNotEmpty)
+                  Text(feedback.count(this.pictures.length), style: secondary),
+              ],
+            ),
+            if (this.pictures.isNotEmpty) ...[
               const SizedBox(height: Space.s300),
-              // The count goes under the button where both don't fit.
               Wrap(
-                spacing: Space.s300,
+                spacing: Space.s200,
                 runSpacing: Space.s200,
-                crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  OutlinedButton(
-                    onPressed: this.sending || full
-                        ? null
-                        : () => unawaited(this.pick()),
-                    child: Text(feedback.add),
-                  ),
-                  if (this.pictures.isNotEmpty)
-                    Text(
-                      feedback.count(this.pictures.length),
-                      style: secondary,
+                  for (final (i, picture) in this.pictures.indexed)
+                    _Thumbnail(
+                      picture: picture,
+                      place: i + 1,
+                      onRemove: this.sending
+                          ? null
+                          : () =>
+                                this.setState(() => this.pictures.removeAt(i)),
                     ),
                 ],
               ),
-              if (this.pictures.isNotEmpty) ...[
-                const SizedBox(height: Space.s300),
-                Wrap(
-                  spacing: Space.s200,
-                  runSpacing: Space.s200,
-                  children: [
-                    for (final (i, picture) in this.pictures.indexed)
-                      _Thumbnail(
-                        picture: picture,
-                        onRemove: this.sending
-                            ? null
-                            : () => this.setState(
-                                () => this.pictures.removeAt(i),
-                              ),
-                      ),
-                  ],
-                ),
-              ],
-              if (chat != null) ...[
-                const SizedBox(height: Space.s200),
-                CheckboxListTile(
-                  value: this.include,
-                  onChanged: this.sending
-                      ? null
-                      : (ticked) => this.setState(() => this.include = ticked!),
-                  controlAffinity: ListTileControlAffinity.leading,
-                  // The box stays put as the line under it shows.
-                  titleAlignment: ListTileTitleAlignment.top,
-                  contentPadding: EdgeInsets.zero,
-                  title: Text(feedback.include(chat.title)),
-                  subtitle: this.include
-                      ? Text(feedback.included, style: secondary)
-                      : null,
-                ),
-              ],
-              const SizedBox(height: Space.s300),
-              Text(feedback.foot, style: secondary),
-              if (this.failed case final failed?) ...[
-                const SizedBox(height: Space.s300),
-                ErrorLine(failed),
-              ],
             ],
-          ),
+            if (chat != null) ...[
+              const SizedBox(height: Space.s200),
+              CheckboxListTile(
+                value: this.include,
+                onChanged: this.sending
+                    ? null
+                    : (ticked) => this.setState(() => this.include = ticked!),
+                controlAffinity: ListTileControlAffinity.leading,
+                // The box stays put as the line under it shows.
+                titleAlignment: ListTileTitleAlignment.top,
+                contentPadding: EdgeInsets.zero,
+                title: Text(feedback.include(chat.title)),
+                subtitle: this.include
+                    ? Text(feedback.included, style: secondary)
+                    : null,
+              ),
+            ],
+            const SizedBox(height: Space.s300),
+            Text(feedback.foot, style: secondary),
+            if (this.failed case final failed?) ...[
+              const SizedBox(height: Space.s300),
+              // Where the platform takes no announcements, it is read out
+              // as it shows.
+              Semantics(
+                container: true,
+                liveRegion: !MediaQuery.supportsAnnounceOf(context),
+                child: ErrorLine(failed),
+              ),
+            ],
+          ],
         ),
-        actions: [
-          TextButton(
-            onPressed: this.sending ? null : () => Navigator.of(context).pop(),
-            child: Text(feedback.cancel),
+      ),
+      actions: [
+        TextButton(
+          onPressed: this.sending ? null : () => Navigator.of(context).pop(),
+          child: Text(feedback.cancel),
+        ),
+        FilledButton(
+          onPressed: this.sending || this.reading || this.empty
+              ? null
+              : this.send,
+          style: FilledButton.styleFrom(minimumSize: const Size(96, 44)),
+          child: this.sending
+              ? Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Spinner(size: 16),
+                    const SizedBox(width: Space.s200),
+                    Text(feedback.sending),
+                  ],
+                )
+              : Text(feedback.send),
+        ),
+      ],
+    );
+    return PopScope(
+      canPop: !this.sending,
+      child: Stack(
+        children: [
+          // A tap outside the form closes it while it holds nothing to lose.
+          ModalBarrier(
+            dismissible: this.empty,
+            semanticsLabel: MaterialLocalizations.of(
+              context,
+            ).modalBarrierDismissLabel,
           ),
-          FilledButton(
-            onPressed: this.sending || this.empty ? null : this.send,
-            style: FilledButton.styleFrom(minimumSize: const Size(96, 44)),
-            child: this.sending
-                ? Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const Spinner(size: 16),
-                      const SizedBox(width: Space.s200),
-                      Text(feedback.sending),
-                    ],
-                  )
-                : Text(feedback.send),
-          ),
+          dialog,
         ],
       ),
     );
   }
 }
 
-/// A screenshot added, drawn small, with its remove button at its corner.
+/// The screenshot at `place`, drawn small, with its remove button at its
+/// corner.
 class _Thumbnail extends StatelessWidget {
-  const _Thumbnail({required this.picture, required this.onRemove});
+  const _Thumbnail({
+    required this.picture,
+    required this.place,
+    required this.onRemove,
+  });
 
-  final FeedbackPicture picture;
+  /// The picture's file.
+  final Uint8List picture;
+  final int place;
   final VoidCallback? onRemove;
 
   /// Its side, in logical pixels.
@@ -309,6 +389,8 @@ class _Thumbnail extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
     final dpr = MediaQuery.devicePixelRatioOf(context);
+    final padded =
+        Theme.of(context).materialTapTargetSize == MaterialTapTargetSize.padded;
     return SizedBox.square(
       dimension: side,
       child: Stack(
@@ -317,24 +399,42 @@ class _Thumbnail extends StatelessWidget {
           ClipRRect(
             borderRadius: BorderRadius.circular(LxRadius.r200),
             child: Image.memory(
-              this.picture.data,
+              this.picture,
               // Decoded at its drawn size, not a photo's whole.
               cacheWidth: (side * dpr).round(),
               fit: BoxFit.cover,
-              semanticLabel: this.picture.name,
+              semanticLabel: feedback.screenshot(this.place),
               errorBuilder: (_, _, _) => ColoredBox(color: p.border),
             ),
           ),
+          // A phone's tap target is the thumbnail's corner, 48 square, the
+          // button drawn small in it.
+          if (padded)
+            Positioned(
+              top: 0,
+              right: 0,
+              width: kMinInteractiveDimension,
+              height: kMinInteractiveDimension,
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                excludeFromSemantics: true,
+                onTap: this.onRemove,
+              ),
+            ),
           Positioned(
             top: Space.s100,
             right: Space.s100,
             child: IconButton.filledTonal(
-              tooltip: feedback.remove(this.picture.name),
+              tooltip: feedback.remove(this.place),
               onPressed: this.onRemove,
               iconSize: 14,
               visualDensity: VisualDensity.compact,
               constraints: const BoxConstraints.tightFor(width: 24, height: 24),
               padding: EdgeInsets.zero,
+              // Else a phone pads it in place, moving it off the corner.
+              style: IconButton.styleFrom(
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
               icon: const Icon(LxIcons.close),
             ),
           ),

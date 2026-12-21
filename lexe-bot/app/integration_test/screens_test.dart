@@ -2,9 +2,9 @@
 // to the store: the account open elsewhere, a client that failed to start, a
 // wallet's charge that went unanswered, checkable or not, deleting an
 // account with no plan and no credit, and the screens of a server that sends
-// no mail and asks for an invite, as staging's; the Mac app's updates, from a
-// fake updater; and the feedback form, as it sends and fails. It screenshots
-// each, in light and in dark.
+// no mail and asks for an invite; the Mac app's updates, from a fake
+// updater; and the feedback form, as it sends and fails. It screenshots each,
+// in light and in dark.
 
 import 'dart:async' show Completer, unawaited;
 import 'dart:typed_data' show Uint8List;
@@ -43,7 +43,8 @@ import 'package:lexe_bot/route/chat.dart' show ChatPane;
 import 'package:lexe_bot/route/credits.dart' show CreditsPage;
 import 'package:lexe_bot/store.dart' show RemoteServer;
 import 'package:lexe_bot/updater.dart' show FakeUpdater;
-import 'package:lexe_bot/widget/feedback.dart' show FeedbackDialog;
+import 'package:lexe_bot/widget/feedback.dart'
+    show FeedbackDialog, shareFeedback;
 
 import '../test/fixtures.dart';
 import 'flow_test.dart' show Tour;
@@ -254,13 +255,11 @@ void main() {
       final sent = Completer<ErrorView?>();
       t.answerFeedback = (text, pictures, chat) => sent.future;
       unawaited(
-        showDialog<void>(
-          context: tester.element(find.byType(ChatPane)),
-          builder: (_) => FeedbackDialog(
-            send: t.store.sendFeedback!,
-            chat: (id: chatView.id, title: chatView.title, held: true),
-            pickPictures: () async => shots,
-          ),
+        shareFeedback(
+          tester.element(find.byType(ChatPane)),
+          t.store.sendFeedback!,
+          chat: (id: chatView.id, title: chatView.title, held: true),
+          pickPictures: () async => shots,
         ),
       );
       await h.shoot("123-feedback-empty");

@@ -139,17 +139,6 @@ pub struct ChatExport {
     pub data: Vec<u8>,
 }
 
-/// A picture for [`AppClient::send_feedback`], such as a screenshot, of
-/// which only `data` is sent.
-#[derive(uniffi::Record)]
-pub struct FeedbackPicture {
-    pub name: String,
-    /// e.g. `image/png`.
-    pub media_type: String,
-    /// The picture's file.
-    pub data: Vec<u8>,
-}
-
 /// What a live view shows next: see [`AppLiveView::next`].
 #[derive(uniffi::Record)]
 pub struct LiveViewNext {
@@ -521,17 +510,16 @@ impl AppClient {
 
     // --- Feedback --- //
 
-    /// Sends Lexe feedback of `text`, `pictures` and chat `chat`, whole, if
-    /// the user included it, made and sealed on the runtime: why it
-    /// couldn't, if it couldn't. See `Client::send_feedback`.
+    /// Sends Lexe feedback of `text`, `pictures`, each a picture's file, and
+    /// chat `chat`, whole, if the user included it, made and sealed on the
+    /// runtime: why it couldn't, if it couldn't. See
+    /// `Client::send_feedback`.
     pub async fn send_feedback(
         &self,
         text: String,
-        pictures: Vec<FeedbackPicture>,
+        pictures: Vec<Vec<u8>>,
         chat: Option<String>,
     ) -> Option<ErrorView> {
-        let pictures =
-            pictures.into_iter().map(|picture| picture.data).collect();
         let client = self.client.clone();
         let send =
             async move { client.send_feedback(text, pictures, chat).await };
