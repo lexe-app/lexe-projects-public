@@ -50,6 +50,7 @@ mod titles;
 mod trash;
 mod unreliable;
 mod update;
+mod usage;
 mod user_secrets;
 mod versions;
 

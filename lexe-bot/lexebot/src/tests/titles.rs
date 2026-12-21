@@ -216,6 +216,139 @@ async fn a_model_change_during_the_call_is_kept() {
     running.stop().await;
 }
 
+/// A title's use goes to the log in the title's own batch, so that no
+/// write waits ahead of the title: a log that holds every append past the
+/// next record holds both.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_title_goes_with_its_use() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let titles = [Reply::held("Planting", " tomatoes")];
+    let (running, endpoint) = start(&mut world, vec![answer()], titles).await;
+    let chat = chat_id();
+    let new = world.new_chat(chat, "When do I plant tomatoes?");
+    world.answered(new).await;
+    asked(&world, &endpoint, 1).await;
+
+    world.backend.hold_after(world.backend.appended() + 1);
+    endpoint.release();
+    world.backend.wait_held().await;
+    let model = world.model();
+    let first = model.path(&chat)[0].id;
+    assert_eq!(
+        model.chat(&chat).unwrap().title,
+        "When do I plant tomatoes?"
+    );
+    assert_eq!(model.usage(&first).count(), 0);
+
+    world.backend.release();
+    titled(&world, chat, "Planting tomatoes").await;
+    let model = world.model();
+    let used = model.usage(&first).map(|(called, used)| {
+        (called.clone(), used.input_tokens, used.output_tokens)
+    });
+    let glm = ModelId::from("glm-5.3");
+    assert_eq!(used.collect::<Vec<_>>(), [(glm, 100, 10)]);
+    world.assert_clean().await;
+    running.stop().await;
+}
+
+/// A title that comes while a model change of the chat waits, the log slow
+/// to answer the change, hands its use to the writer's line at once, and is
+/// written once the change is answered. Its use is logged once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_title_that_waits_out_a_model_change_logs_its_use_once() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let titles = [Reply::held("Planting", " tomatoes")];
+    let (running, endpoint) = start(&mut world, vec![answer()], titles).await;
+    let chat = chat_id();
+    let new = world.new_chat(chat, "When do I plant tomatoes?");
+    world.answered(new).await;
+    asked(&world, &endpoint, 1).await;
+
+    // The log holds the change's answer, so the change waits as the title
+    // comes.
+    world.backend.hold_after(world.backend.appended());
+    let kimi = ModelId::from("kimi-k3");
+    let model = kimi.clone();
+    let set = world.request(Some(chat), Request::SetModel { model });
+    world.backend.wait_held().await;
+    endpoint.release();
+    let log = &running.home.log;
+    world
+        .until("the title's use in the writer's line", |_| {
+            (log.waiting() == 1).then_some(())
+        })
+        .await;
+
+    world.backend.release();
+    world.answered(set).await;
+    titled(&world, chat, "Planting tomatoes").await;
+    let model = world.model();
+    assert_eq!(model.chat(&chat).unwrap().model, Some(kimi));
+    let first = model.path(&chat)[0].id;
+    let used = model.usage(&first).map(|(called, used)| {
+        (called.clone(), used.input_tokens, used.output_tokens)
+    });
+    let glm = ModelId::from("glm-5.3");
+    assert_eq!(used.collect::<Vec<_>>(), [(glm, 100, 10)]);
+    world.assert_clean().await;
+    running.stop().await;
+}
+
+/// A title the model doesn't give, as an empty answer, leaves the first,
+/// and what its call used is logged all the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_title_not_given_logs_its_use() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let titles = [Reply::text("")];
+    let (running, _endpoint) = start(&mut world, vec![answer()], titles).await;
+    let chat = chat_id();
+    world.new_chat(chat, "When do I plant tomatoes?");
+    let used = world
+        .until("the title's use", |model| {
+            let first = model.path(&chat).first()?.id;
+            let used = model.usage(&first).map(|(called, used)| {
+                (called.clone(), used.input_tokens, used.output_tokens)
+            });
+            let used = used.collect::<Vec<_>>();
+            (!used.is_empty()).then_some(used)
+        })
+        .await;
+    let glm = ModelId::from("glm-5.3");
+    assert_eq!(used, [(glm, 100, 10)]);
+    let title = world.model().chat(&chat).unwrap().title.clone();
+    assert_eq!(title, "When do I plant tomatoes?");
+    world.assert_clean().await;
+    running.stop().await;
+}
+
+/// A chat deleted while the model writes its title gets neither the title
+/// nor a record of what the call used.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chat_deleted_during_the_call_gets_no_record() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let titles = [Reply::held("Planting", " tomatoes"), Reply::text("Peppers")];
+    let scripts = vec![answer(), answer()];
+    let (running, endpoint) = start(&mut world, scripts, titles).await;
+    let chat = chat_id();
+    world.new_chat(chat, "When do I plant tomatoes?");
+    asked(&world, &endpoint, 1).await;
+    world.device.write(&world.backend, Body::Delete { chat });
+    world.read_by(&running).await;
+    endpoint.release();
+
+    let later = chat_id();
+    world.new_chat(later, "When do I plant peppers?");
+    titled(&world, later, "Peppers").await;
+    world.assert_clean().await;
+    let records = test_utils::records(&world.backend, &world.account);
+    let used = records.iter().filter(|record| {
+        matches!(record.body, Body::Usage { chat: of, .. } if of == chat)
+    });
+    assert_eq!(used.count(), 0);
+    running.stop().await;
+}
+
 /// A call that fails, an empty answer and a call that outlasts its bound
 /// each leave the first title, and nothing is said.
 #[tokio::test(flavor = "multi_thread")]
@@ -252,8 +385,9 @@ async fn a_title_that_doesnt_come_leaves_the_first() {
 
 /// The cheapest model the provider serves, its first, writes each chat's
 /// title, whatever the chat's model: a dearer one, named or the default,
-/// or the cheapest itself. Each call is counted under the cheapest, and
-/// each chat stays on its own model, the default's if it named none.
+/// or the cheapest itself. Each call is counted under the cheapest, and in
+/// its chat's first request, and each chat stays on its own model, the
+/// default's if it named none.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_cheapest_model_writes_each_title() {
     let mut world = World::new(HomeKind::Cloud).await;
@@ -273,9 +407,11 @@ async fn the_cheapest_model_writes_each_title() {
         (Some(kimi.clone()), "Peppers?", "Peppers"),
         (Some(glm.clone()), "Beans?", "Beans"),
     ];
+    let mut made = Vec::new();
     for (model, text, title) in chats.clone() {
         let chat = new_chat_on(&mut world, text, model);
         titled(&world, chat, title).await;
+        made.push(chat);
     }
     running.stop().await;
 
@@ -290,6 +426,21 @@ async fn the_cheapest_model_writes_each_title() {
     for (title, model) in on {
         assert_eq!(kept[title].as_ref(), Some(model), "{title}");
     }
+    // Each title's use counts in its chat's first request, at its message.
+    let model = world.model();
+    let counted = made
+        .iter()
+        .map(|chat| {
+            let first = model.path(chat)[0].id;
+            let used = model.usage(&first).map(|(called, used)| {
+                (called.clone(), used.input_tokens, used.output_tokens)
+            });
+            used.collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+    let titled = [(7, 3), (5, 2), (4, 1)]
+        .map(|(input, output)| vec![(glm.clone(), input, output)]);
+    assert_eq!(counted, titled);
     assert_eq!(used(&world), BTreeMap::from([(glm, (16, 6))]));
 }
 

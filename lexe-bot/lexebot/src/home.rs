@@ -11,10 +11,10 @@ use futures_util::FutureExt;
 use lexe_bot_agent::{computer::Computer, harness::Turn};
 use lexe_bot_core::{
     api::HomeConfig,
-    ids::{ChatId, HomeId},
+    ids::{ChatId, HomeId, ModelId, NodeId},
     keys::SessionPsk,
     log::{
-        Body, Mode, Prompt, RecordRef, Request, SendMode,
+        Body, Mode, Prompt, RecordRef, Request, SendMode, Usage,
         model::{Model, PendingRequest},
     },
     secret::Refusal,
@@ -337,6 +337,56 @@ impl Home {
     /// of one.
     pub fn unattended(opener: Option<&PendingRequest>) -> bool {
         opener.is_some_and(|opener| opener.routine().is_some())
+    }
+
+    /// The `usage` records of what `chat`'s prefills used since the last
+    /// were taken, which name `node`, its next user node: the prefills were
+    /// for the request it opens.
+    pub fn prefill_usage(&self, chat: ChatId, node: NodeId) -> Vec<Body> {
+        let used = self.tap.take_prefilled(chat);
+        used.into_iter()
+            .map(|(model, usage)| Body::Usage {
+                chat,
+                node,
+                model,
+                usage,
+            })
+            .collect()
+    }
+
+    /// The `usage` record of what a model call for `chat` that no node keeps
+    /// used, naming `node`, if `model` would take it: the chat is the
+    /// home's and not deleted, and `node` is its own, as in a fork the
+    /// parent's isn't. A rejected record fails its append, though the
+    /// records beside it land, so the guard keeps the title's wait for a
+    /// model change going, and keeps rejections out of the log.
+    pub fn usage_record(
+        &self,
+        model: &Model,
+        chat: ChatId,
+        node: NodeId,
+        called: ModelId,
+        usage: Usage,
+    ) -> Option<Body> {
+        let ours = model.chat(&chat).is_some_and(|it| it.home == self.id());
+        let its = model.node(&node).is_some_and(|it| it.node.chat == chat);
+        (ours && its).then_some(Body::Usage {
+            chat,
+            node,
+            model: called,
+            usage,
+        })
+    }
+
+    /// Hands the log `record`, of [`Self::usage_record`], if the writer's
+    /// line has room, so that it never waits. A full line or a stopped
+    /// writer loses it.
+    pub fn hand_usage(&self, record: Body) {
+        if !self.log.try_hand(vec![record]) {
+            tracing::debug!(
+                "Lost what a call used: the log's writer is full or stopped"
+            );
+        }
     }
 
     /// Prefills the provider's cache for `chat`'s next turn, in the

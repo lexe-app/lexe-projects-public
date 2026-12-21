@@ -152,6 +152,15 @@ impl Batch {
         };
         (batch, Queued { awaited, taken })
     }
+
+    /// A batch of `bodies` that nobody waits for.
+    fn handed(bodies: Vec<Body>) -> Self {
+        Self {
+            bodies,
+            awaited: Weak::new(),
+            sent: None,
+        }
+    }
 }
 
 /// An append, on its way.
@@ -815,15 +824,23 @@ impl HomeLog {
         if bodies.is_empty() {
             return Ok(());
         }
-        let batch = Batch {
-            bodies,
-            awaited: Weak::new(),
-            sent: None,
-        };
         self.writes
-            .send(batch)
+            .send(Batch::handed(bodies))
             .await
             .map_err(|_| AppendError::Stopped)
+    }
+
+    /// Hands `bodies` to the writer as [`Self::hand`] does, if its line has
+    /// room, so that it never waits. Whether the writer took them: a full
+    /// line, or a writer that stopped, loses them.
+    pub fn try_hand(&self, bodies: Vec<Body>) -> bool {
+        bodies.is_empty() || self.writes.try_send(Batch::handed(bodies)).is_ok()
+    }
+
+    /// How many batches wait in the writer's line.
+    #[cfg(test)]
+    pub fn waiting(&self) -> usize {
+        Self::WRITES - self.writes.capacity()
     }
 
     /// The writer: sends the records handed to it, in order, from when the

@@ -26,8 +26,8 @@ use lexe_bot_agent::{
     },
 };
 use lexe_bot_core::{
-    ids::{ChatId, NodeId},
-    log::{BlobRef, Body, Node, Outcome, Payload, RecordRef, Request},
+    ids::{ChatId, ModelId, NodeId},
+    log::{BlobRef, Body, Node, Outcome, Payload, RecordRef, Request, Usage},
     session::{ComputerState, DeltaField, RunState},
 };
 use lexe_crypto::rng::SysRng;
@@ -345,7 +345,7 @@ impl ChatLane {
             .read(|model| plan.turn(model, &rules, chat, &home.prompt));
         let TurnPlan {
             opener,
-            prepare,
+            mut prepare,
             approval,
             steers,
         } = plan;
@@ -363,6 +363,17 @@ impl ChatLane {
                 _ => None,
             })
             .collect::<Vec<_>>();
+        // What prefills used counts in the request of the message they were
+        // for, the opener's.
+        let message = prepare.iter().find_map(|body| match body {
+            Body::Node(node)
+                if matches!(node.payload, Payload::User { .. }) =>
+                Some(node.id),
+            _ => None,
+        });
+        if let Some(message) = message {
+            prepare.extend(home.prefill_usage(chat, message));
+        }
         let preparing = home.log.queue(prepare).await?;
         home.hub.set_run(chat, RunState::Thinking, None);
 
@@ -786,9 +797,13 @@ impl TurnSink for ChatSink {
             harness.map(|harness| secrets.scrub(&harness).into_owned());
         let tie = self.ties.lock().unwrap().remove(&item);
         let mut re = None;
+        // A steered message takes what prefills used, as an opener does.
+        let mut prefilled = Vec::new();
         match (tie, &mut payload) {
-            (Some(Tie::Steer(send)), Payload::User { from, .. }) =>
-                *from = Some(send),
+            (Some(Tie::Steer(send)), Payload::User { from, .. }) => {
+                *from = Some(send);
+                prefilled = self.home.prefill_usage(self.chat, item);
+            }
             (Some(Tie::Approval(approve)), Payload::Approval { .. }) =>
                 re = Some(approve),
             _ => (),
@@ -809,12 +824,14 @@ impl TurnSink for ChatSink {
             payload,
             harness,
         };
+        let mut bodies = vec![Body::Node(node)];
+        bodies.extend(prefilled);
         // A stop cuts short the wait for a node the log is slow to take,
         // whose append goes on. The nodes a harness finishes after the stop
         // are stored as usual.
         let log = self.home.log.clone();
         let mut append: Append =
-            Box::pin(async move { log.append(vec![Body::Node(node)]).await });
+            Box::pin(async move { log.append(bodies).await });
         let stored = if *self.stopped.borrow() {
             append.await
         } else {
@@ -841,6 +858,23 @@ impl TurnSink for ChatSink {
             self.home.write_mark(Marks::AT_TOOL).await;
         }
         Ok(at)
+    }
+
+    /// Hands it to the log naming the chat's head, a node of the turn's
+    /// request, unless that is the parent chat's, as in a fork. A stopping
+    /// home logs none, as it stores no more of the turn.
+    async fn used(&mut self, called: &ModelId, usage: Usage) {
+        if self.home.stopping() {
+            return;
+        }
+        let (home, chat) = (&self.home, self.chat);
+        let record = home.log.read(|model| {
+            let head = model.chat(&chat)?.head?;
+            home.usage_record(model, chat, head, called.clone(), usage)
+        });
+        if let Some(record) = record {
+            home.hand_usage(record);
+        }
     }
 
     /// Nothing of the turn acts until the log is checked and has the

@@ -7,7 +7,7 @@ use std::{sync::Arc, time::Duration};
 
 use lexe_bot_agent::provider::{self, Message, Stop};
 use lexe_bot_core::{
-    ids::{ChatId, HomeId},
+    ids::{ChatId, HomeId, NodeId},
     log::{
         BlobRef, Body, Payload, Request,
         model::{Chat, Model, PendingRequest},
@@ -70,19 +70,20 @@ pub fn retitle(home: &Arc<Home>, chat: ChatId, opener: &PendingRequest) {
     let request =
         home.log
             .read(|model| match due(model, home.id(), chat, &first) {
-                Due::Now(found) | Due::Later(found) => Some(request(
-                    model,
-                    &Rules::of(home),
-                    found,
-                    text,
-                    attachments,
-                )),
+                Due::Now(found) | Due::Later(found) => {
+                    let rules = Rules::of(home);
+                    let request =
+                        request(model, &rules, found, text, attachments);
+                    Some((request, model.user_node(&opener.re)))
+                }
                 Due::Never => None,
             });
-    let Some(request) = request else { return };
+    let Some((request, message)) = request else {
+        return;
+    };
     let home = home.clone();
     tokio::spawn(async move {
-        let titling = write_model_title(&home, chat, &first, request);
+        let titling = write_model_title(&home, chat, message, &first, request);
         tokio::select! {
             () = home.stopped() => (),
             () = home.log.halts() => (),
@@ -191,10 +192,14 @@ fn request(
 
 /// Sends `request`, and writes the title it gets as `chat`'s while the
 /// chat keeps its first title, `first`, and no rename of it waits. Waits
-/// out a model change.
+/// out a model change. What the request used is logged naming `message`,
+/// the chat's first, whether or not the title is taken: in the batch that
+/// writes the title, so that no write waits ahead of it, or else handed
+/// alone, waiting for nothing.
 async fn write_model_title(
     home: &Home,
     chat: ChatId,
+    message: Option<NodeId>,
     first: &str,
     request: provider::Request,
 ) {
@@ -203,12 +208,25 @@ async fn write_model_title(
         Err(error) =>
             return tracing::debug!("No title for chat {chat}: {error:?}"),
     };
+    // The record of what the call used, which the first pass after the
+    // response takes: to ride the title's batch, or else to hand alone.
+    let mut used = message
+        .zip(response.usage)
+        .map(|(message, usage)| (message, response.model.clone(), usage));
+    let mut record = |model: &Model| {
+        let (message, called, usage) = used.take()?;
+        home.usage_record(model, chat, message, called, usage)
+    };
+
     // A title cut off at the token bound may end mid-word.
     let title = match response.stop {
         Stop::Length => None,
         _ => cleaned(&response.text),
     };
     let Some(title) = title.filter(|title| title != first) else {
+        if let Some(record) = home.log.read(record) {
+            home.hand_usage(record);
+        }
         return tracing::debug!("No title for chat {chat}: none given");
     };
 
@@ -216,20 +234,25 @@ async fn write_model_title(
     loop {
         let mut wait = false;
         let written = home.log.append_if(|model| {
-            match due(model, home.id(), chat, first) {
-                Due::Now(found) => vec![Body::Chat {
-                    chat,
-                    home: found.home,
-                    title: title.clone(),
-                    model: found.model.clone(),
-                    re: None,
-                }],
-                Due::Later(_) => {
-                    wait = true;
-                    Vec::new()
+            let record = record(model);
+            let found = match due(model, home.id(), chat, first) {
+                Due::Now(found) => found,
+                not_now => {
+                    wait = matches!(not_now, Due::Later(_));
+                    if let Some(record) = record {
+                        home.hand_usage(record);
+                    }
+                    return Vec::new();
                 }
-                Due::Never => Vec::new(),
-            }
+            };
+            let title = Body::Chat {
+                chat,
+                home: found.home,
+                title: title.clone(),
+                model: found.model.clone(),
+                re: None,
+            };
+            [title].into_iter().chain(record).collect()
         });
         if let Err(error) = written.await {
             return tracing::debug!("No title for chat {chat}: {error}");

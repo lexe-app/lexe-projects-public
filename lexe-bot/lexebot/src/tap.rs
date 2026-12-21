@@ -56,6 +56,9 @@ pub struct Tap {
     usage: Arc<Mutex<BTreeMap<ModelId, Usage>>>,
     /// When each chat was last prefilled.
     prefilled: Mutex<BTreeMap<ChatId, Instant>>,
+    /// What each chat's prefills used since [`Self::take_prefilled`] last
+    /// took it, by model.
+    prefill_used: Mutex<BTreeMap<ChatId, BTreeMap<ModelId, Usage>>>,
     /// Taken out of every request.
     secrets: Arc<Secrets>,
     /// Whether the account may yet lift the key's cap.
@@ -174,6 +177,7 @@ impl Tap {
             sees_images: provider.sees_images.clone(),
             usage: Arc::new(Mutex::new(BTreeMap::new())),
             prefilled: Mutex::new(BTreeMap::new()),
+            prefill_used: Mutex::new(BTreeMap::new()),
             secrets,
             funding,
             slow: slow.map(Arc::new),
@@ -186,6 +190,7 @@ impl Tap {
         self.client.is_poisoned()
             || self.usage.is_poisoned()
             || self.prefilled.is_poisoned()
+            || self.prefill_used.is_poisoned()
             || slow
     }
 
@@ -240,7 +245,8 @@ impl Tap {
     }
 
     /// Prefills the provider's cache with `request`, the chat's next, unless
-    /// the chat was prefilled lately.
+    /// the chat was prefilled lately, and holds what it used for
+    /// [`Self::take_prefilled`].
     pub async fn prefill(&self, chat: ChatId, request: Request) {
         {
             let mut prefilled = self.prefilled.lock().unwrap();
@@ -259,9 +265,27 @@ impl Tap {
         };
         // A prefill doesn't wait out a cap: a refill comes, or the turn's
         // own request waits for it.
-        if let Err(error) = self.ask(request).await {
-            tracing::debug!("Prefill failed: {error:?}");
+        let response = match self.ask(request).await {
+            Ok(response) => response,
+            Err(error) => return tracing::debug!("Prefill failed: {error:?}"),
+        };
+        if let Some(usage) = response.usage {
+            let mut used = self.prefill_used.lock().unwrap();
+            let used = used.entry(chat).or_default();
+            Self::count(used, response.model, usage);
         }
+    }
+
+    /// What `chat`'s prefills used since this last took it, by model.
+    pub fn take_prefilled(&self, chat: ChatId) -> BTreeMap<ModelId, Usage> {
+        let mut used = self.prefill_used.lock().unwrap();
+        used.remove(&chat).unwrap_or_default()
+    }
+
+    /// Whether `chat`'s prefills used anything since it was last taken.
+    #[cfg(test)]
+    pub fn has_prefilled(&self, chat: ChatId) -> bool {
+        self.prefill_used.lock().unwrap().contains_key(&chat)
     }
 
     /// Sends `request`, as aside from a turn, and reads its whole response.
@@ -302,14 +326,8 @@ impl Tap {
         model: ModelId,
         usage: Usage,
     ) {
-        let total = counts.entry(model).or_insert(Usage {
-            input_tokens: 0,
-            output_tokens: 0,
-            cached_tokens: 0,
-        });
-        total.input_tokens += usage.input_tokens;
-        total.output_tokens += usage.output_tokens;
-        total.cached_tokens += usage.cached_tokens;
+        let total = counts.entry(model).or_default();
+        *total = total.saturating_add(usage);
     }
 
     /// Calls the provider with `provider`'s key from now on, as a start
