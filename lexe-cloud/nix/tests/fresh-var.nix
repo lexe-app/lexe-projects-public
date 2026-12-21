@@ -10,6 +10,12 @@
 # each of ten cold boots more. A stand-in for Azure's wire server answers
 # protocol detection alone, which is as far as the agent's daemon needs to
 # get to choose an agent to run.
+#
+# Also checks, at the first boot and after a reboot, that the live PCR 4,
+# 9 and 11 are those `measurements` predicts for the VM's UKI, as the
+# manifest gives them for the image's; and that the ESP's boot-secret
+# mixin is still 4 bytes, so systemd-stub has made no secret
+# (`image.nix`).
 { azureModule, imageModule }:
 { lib, pkgs, ... }:
 let
@@ -81,6 +87,8 @@ in
       useDefaultFilesystems = false;
       fileSystems = lib.mkVMOverride { };
       useEFIBoot = true;
+      # Firmware that measures into the TPM, as Azure's does.
+      efi.OVMF = pkgs.OVMFFull;
       tpm.enable = true;
       memorySize = 2048;
     };
@@ -110,11 +118,12 @@ in
   testScript =
     { nodes, ... }:
     let
-      inherit (nodes.machine.system.build) image;
+      inherit (nodes.machine.system.build) image measurements;
       inherit (nodes.machine.image) filePath;
     in
     # python
     ''
+      import json
       import os
       import subprocess
       import tempfile
@@ -137,6 +146,8 @@ in
       new_dir = "/run/waagent/WALinuxAgent-99.0.0.0"
       trace = "/run/planted-agent-ran"
       agent_log = "/var/log/waagent.log"
+      # The PCRs the manifest would give for this VM's UKI.
+      predicted = json.load(open("${measurements}"))["azure-cvm"]
 
 
       def chosen_agent():
@@ -161,6 +172,18 @@ in
           machine.fail("dumpe2fs -h /dev/mapper/var | grep -w has_journal")
 
 
+      def check_pcrs():
+          """The live PCR 4, 9 and 11 are those predicted, once PCR 11 is
+          final, and the ESP's boot-secret mixin is still 4 bytes."""
+          machine.wait_for_unit("lexe-cloud-measurements.service")
+          for n in (4, 9, 11):
+              want = predicted[f"pcr{n}"]
+              live = machine.succeed(f"tr A-F a-f < /sys/class/tpm/tpm0/pcr-sha256/{n}")
+              assert live.strip() == want, f"PCR {n} is {live.strip()}, predicted {want}"
+          size = machine.succeed("stat -c %s /boot/loader/boot-secret-mixin").strip()
+          assert size == "4", f"the ESP's boot-secret mixin is {size} bytes"
+
+
       def wait_for_var(bound):
           """Waits for this boot's initrd to mount /var, at most `bound` s."""
           deadline = time.monotonic() + bound
@@ -171,6 +194,9 @@ in
 
       machine.start(allow_reboot=True)
       machine.wait_for_unit("multi-user.target")
+
+      with subtest("The live PCRs are those predicted"):
+          check_pcrs()
 
       with subtest("/var is plain dm-crypt with a new ext4"):
           machine.fail("journalctl -b -o cat | grep -i 'ordering cycle'")
@@ -204,6 +230,9 @@ in
 
       machine.reboot()
       machine.wait_for_unit("multi-user.target")
+
+      with subtest("After a reboot, the live PCRs are those predicted"):
+          check_pcrs()
 
       with subtest("After a reboot, /var is new and nothing planted is there"):
           check_var()

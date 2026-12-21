@@ -400,8 +400,9 @@
         tenant-isolation = pkgs.testers.runNixOSTest (
           import ./nix/tests/tenant-isolation.nix { hostModules = hostModules "staging"; }
         );
-        # The image's /var is new at each boot, and the Azure agent runs no
-        # agent planted on its disk, on a VM booted from the image's disk
+        # The image's /var is new at each boot, the Azure agent runs no agent
+        # planted on its disk, and the live PCRs are those the manifest's
+        # measurements predict, on a VM booted from the image's disk
         # (`nix/tests/fresh-var.nix`).
         fresh-var = pkgs.testers.runNixOSTest (
           import ./nix/tests/fresh-var.nix {
