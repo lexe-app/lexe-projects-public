@@ -1,17 +1,28 @@
 //! The tools that act on a page, against a fake browser.
 
-use std::{collections::HashMap, env, fs, net::SocketAddr, time::Duration};
+use std::{
+    collections::{BTreeMap, HashMap},
+    env, fs,
+    net::SocketAddr,
+    time::Duration,
+};
 
 use axum::{
     Router, extract::Query, http::header, response::Html, routing::get,
 };
 use lexe_bot_agent::{
+    agent::AgentHarness,
     computer::{local::LocalComputer, remote::RemoteComputer, server},
-    test_utils::MemoryComputer,
+    harness::{Harness, Turn, TurnControl, TurnEnd},
+    provider::openai::OpenAi,
+    test_utils::{
+        MemoryComputer, RecordingSink,
+        endpoint::{Reply, ScriptedEndpoint},
+    },
 };
 use lexe_bot_core::{
-    ids::{HomeId, NodeId},
-    log::UserSecret,
+    ids::{ChatId, HomeId, ModelId, NodeId, WriterId},
+    log::{Node, Payload, UserSecret},
     session::{ComputerState, SecretValue},
 };
 use lexe_byte_array::ByteArray;
@@ -20,9 +31,10 @@ use tokio::{net::TcpListener, sync::Notify, time};
 
 use super::*;
 use crate::{
+    agent,
     browser::{
         computer::fake_browser,
-        test::{URL, run_in},
+        test::{URL, run_bound, run_in},
     },
     secrets,
     user_secrets::Kept,
@@ -97,22 +109,68 @@ impl Rig {
         }
     }
 
-    /// What tool `name` answers for `input` in chat `chat`.
+    /// Tool `name`.
+    fn tool(&self, name: &str) -> &dyn Tool {
+        let tool = self.tools.iter().find(|tool| tool.name() == name);
+        tool.unwrap().as_ref()
+    }
+
+    /// What tool `name` answers for `input` in chat `chat`, as a press that
+    /// doesn't pay unless it says whether it does ([`not_paying`]).
     async fn call_in(
         &self,
         chat: u8,
         name: &str,
         input: Value,
     ) -> Result<Value, String> {
-        let tool = self.tools.iter().find(|tool| tool.name() == name);
-        let tool = tool.unwrap().as_ref();
-        let chat = Some(NodeId::from_array([chat; 16]));
-        run_in(chat, tool, &*self.computer, input).await.0
+        self.sent_in(chat, name, not_paying(name, input), None)
+            .await
     }
 
     /// [`Self::call_in`] chat 1.
     async fn call(&self, name: &str, input: Value) -> Result<Value, String> {
         self.call_in(1, name, input).await
+    }
+
+    /// What tool `name` answers for `input` as sent in chat `chat`, its
+    /// approval having bound `bound`, if anything.
+    async fn sent_in(
+        &self,
+        chat: u8,
+        name: &str,
+        input: Value,
+        bound: Option<Value>,
+    ) -> Result<Value, String> {
+        let chat = Some(NodeId::from_array([chat; 16]));
+        let (tool, computer) = (self.tool(name), &*self.computer);
+        run_bound(chat, bound, tool, computer, input).await.0
+    }
+
+    /// [`Self::sent_in`] chat 1, with nothing bound.
+    async fn sent(&self, name: &str, input: Value) -> Result<Value, String> {
+        self.sent_in(1, name, input, None).await
+    }
+
+    /// What tool `name` binds a call with `input` in chat `chat` to when
+    /// the call is planned, or why it fails.
+    async fn bind_in(
+        &self,
+        chat: u8,
+        name: &str,
+        input: &Value,
+    ) -> Result<Bound, String> {
+        let chat = Some(NodeId::from_array([chat; 16]));
+        let bound = self.tool(name).bind(input, &*self.computer, chat, None);
+        match bound.await {
+            Ok(bound) => Ok(bound),
+            Err(ToolError::Failed(why)) => Err(why),
+            Err(error) => panic!("{error}"),
+        }
+    }
+
+    /// [`Self::bind_in`] chat 1.
+    async fn bind(&self, name: &str, input: &Value) -> Result<Bound, String> {
+        self.bind_in(1, name, input).await
     }
 
     /// Opens the shop in chat 1, and answers the reference of the line that
@@ -237,6 +295,20 @@ fn far() -> Site {
         title: "Far".to_owned(),
         nodes: Value::Array(nodes),
     }
+}
+
+/// `input` of a call to tool `name`, which says that a press doesn't pay
+/// unless it says whether it does, as most tests' presses don't.
+fn not_paying(name: &str, mut input: Value) -> Value {
+    let presses = match name {
+        "browser_click" | "browser_key" => true,
+        "browser_type" => input["enter"] == true,
+        _ => false,
+    };
+    if presses && let Some(input) = input.as_object_mut() {
+        input.entry("pays").or_insert(json!(false));
+    }
+    input
 }
 
 /// The reference of `thing` in `answer`'s text: the first after it, as a
@@ -1134,6 +1206,508 @@ fn acts_ask_as_shell_does() {
     }
 }
 
+/// A press, a click, a key or Enter after typing, says whether it pays,
+/// or is refused before it acts; typing without Enter says nothing of it.
+#[tokio::test]
+async fn a_press_says_whether_it_pays() {
+    let rig = Rig::new();
+    let opened = rig.call("browser_open", json!({ "url": URL })).await;
+    let opened = opened.unwrap();
+    let button = reference(&opened, "button \"Add to cart\"");
+    let search = reference(&opened, "textbox \"Search\"");
+
+    let typed = json!({ "ref": search, "element": "it", "text": "quokkas" });
+    let mut entered = typed.clone();
+    entered["enter"] = json!(true);
+    let presses = [
+        ("browser_click", json!({ "ref": button, "element": "it" })),
+        ("browser_key", json!({ "key": "Enter" })),
+        ("browser_type", entered),
+    ];
+    for (name, input) in presses {
+        let why = rig.sent(name, input).await.unwrap_err();
+        assert_eq!(why, BrowserAct::no_pays(), "{name}");
+    }
+    let inputs = rig.browser.inputs();
+    assert!(inputs.is_empty(), "{inputs:?}");
+    assert_eq!(inserts(&rig), 0);
+
+    rig.sent("browser_type", typed).await.unwrap();
+    assert_eq!(inserts(&rig), 1);
+}
+
+/// A press that pays is refused without what it settles, or with more than
+/// its card holds.
+#[tokio::test]
+async fn a_press_that_pays_says_what_it_settles() {
+    let rig = Rig::new();
+    let button = rig.open("button").await;
+    let press = |settles: &str| {
+        json!({
+            "ref": button, "element": "it", "pays": true,
+            "settles": settles,
+        })
+    };
+    let max = BrowserAct::MAX_SETTLES_CHARS;
+    let more = BrowserAct::NO_SETTLES;
+
+    let mut unsaid = press("");
+    unsaid.as_object_mut().unwrap().remove("settles");
+    let long = "a".repeat(max + 1);
+    let refused = [
+        (unsaid, "What it settles is empty."),
+        (press(" \n "), "What it settles is empty."),
+        (press(&long), "What it settles is over 300 characters."),
+    ];
+    for (input, why) in refused {
+        let refusal = rig.call("browser_click", input).await.unwrap_err();
+        assert_eq!(refusal, format!("{why} {more}"));
+    }
+    let input = press(&"a".repeat(max));
+    let bound = rig.bind("browser_click", &input).await.unwrap();
+    let bound = Some(bound.value);
+    rig.sent_in(1, "browser_click", input, bound).await.unwrap();
+}
+
+/// A press that says it doesn't pay is refused when its element names one
+/// that does, whatever the case and the spaces of its words, with "&" for
+/// "and", and with characters unseen inside them, as Enter after typing
+/// is. A booking's words pass, as a free booking doesn't pay.
+#[tokio::test]
+async fn a_paying_name_is_refused_without_pays() {
+    let rig = Rig::new();
+    let opened = rig.call("browser_open", json!({ "url": URL })).await;
+    let opened = opened.unwrap();
+    let button = reference(&opened, "button \"Add to cart\"");
+    let search = reference(&opened, "textbox \"Search\"");
+    let click = |element: &str| {
+        json!({
+            "ref": button,
+            "element": element,
+            "pays": false,
+        })
+    };
+
+    let paying = [
+        "Place order",
+        "the \"PLACE YOUR ORDER\" button",
+        "Confirm and pay $12.99",
+        "Book and pay",
+        "Confirm\u{a0}&\u{a0}Pay",
+        "Place\n  order",
+        "Complete order",
+        "Confirm payment",
+        "Send money",
+        "Place bid",
+        // A zero-width space, a joiner, a soft hyphen and a variation
+        // selector.
+        "Pla\u{200b}ce order",
+        "Place or\u{200d}der",
+        "Buy n\u{ad}ow",
+        "Pay\u{fe0f} now",
+    ];
+    for element in paying {
+        let why = rig.call("browser_click", click(element)).await;
+        assert_eq!(why.unwrap_err(), BrowserAct::LOOKS_PAYING, "{element}");
+    }
+    let input = json!({
+        "ref": search, "element": "Submit payment", "text": "4242",
+        "enter": true, "pays": false,
+    });
+    let why = rig.call("browser_type", input).await.unwrap_err();
+    assert_eq!(why, BrowserAct::LOOKS_PAYING);
+
+    let free = [
+        "Complete reservation",
+        "Request to book",
+        "Book now",
+        "Purchase options",
+        "Add to cart",
+    ];
+    for element in free {
+        rig.call("browser_click", click(element)).await.unwrap();
+    }
+}
+
+/// An upload whose element names a press that pays is refused, as the
+/// driver clicks the thing an upload names: before anyone is asked, and in
+/// auto mode, where nobody is, with nothing clicked.
+#[tokio::test]
+async fn an_upload_naming_a_press_that_pays_is_refused() {
+    let rig = Rig::new();
+    let photo = rig.open("button \"Add a photo\"").await;
+    let input = json!({
+        "ref": photo, "element": "the Place order button",
+        "path": "~/quokka.jpg",
+    });
+
+    let why = rig.bind("browser_upload", &input).await.unwrap_err();
+    assert_eq!(why, BrowserAct::UPLOAD_PAYS);
+    let why = rig.call("browser_upload", input).await.unwrap_err();
+    assert_eq!(why, BrowserAct::UPLOAD_PAYS);
+    let inputs = rig.browser.inputs();
+    assert!(inputs.is_empty(), "{inputs:?}");
+}
+
+/// A press that pays as Enter after a secret, whose card would say nothing
+/// of the secret, is refused before anyone is asked, with nothing typed.
+#[tokio::test]
+async fn a_secret_isnt_typed_with_a_press_that_pays() {
+    let rig = Rig::new();
+    let opened = rig.call("browser_open", json!({ "url": URL })).await;
+    let password = reference(&opened.unwrap(), "textbox \"Password\"");
+    let input = json!({
+        "ref": password, "element": "the password field",
+        "secret": "shop-password", "site": "example.com", "enter": true,
+        "pays": true, "settles": "A quokka plushie, $12.99 total",
+    });
+
+    let tool = rig.tool("browser_type");
+    assert_eq!(tool.gate(Mode::Auto, &input), Some(Gate::SignedApproval));
+    let why = rig.bind("browser_type", &input).await.unwrap_err();
+    assert_eq!(why, BrowserAct::SECRET_PAYS);
+    let why = rig.sent("browser_type", input).await.unwrap_err();
+    assert_eq!(why, BrowserAct::SECRET_PAYS);
+    assert_eq!(inserts(&rig), 0);
+}
+
+/// A press that pays asks for a signed approval in every mode,
+/// `browser_type`'s only with Enter. A press that doesn't pay asks as
+/// `shell` does.
+#[test]
+fn a_press_that_pays_asks_in_every_mode() {
+    let rig = Rig::new();
+    let settles = "A quokka plushie, $12.99";
+    let pressed = json!({ "pays": true, "settles": settles });
+    let entered = json!({ "pays": true, "settles": settles, "enter": true });
+    let not_paying = json!({ "pays": false });
+    let paying = [
+        ("browser_click", &pressed),
+        ("browser_key", &pressed),
+        ("browser_type", &entered),
+    ];
+    let others = [
+        ("browser_click", &not_paying),
+        ("browser_type", &pressed),
+        ("browser_choose", &pressed),
+    ];
+    for mode in [Mode::Ask, Mode::Auto, Mode::Unknown] {
+        for (name, input) in paying {
+            let tool = rig.tool(name);
+            let gate = tool.gate(mode, input);
+            assert_eq!(gate, Some(Gate::SignedApproval), "{name}");
+            let reason = tool.gate_reason(mode, input);
+            assert_eq!(reason, Some(GateReason::Pays), "{name}");
+        }
+        for (name, input) in others {
+            let tool = rig.tool(name);
+            let gate = tool.gate(mode, input);
+            assert_eq!(gate, helpers::changes(mode), "{name}");
+            assert_eq!(tool.gate_reason(mode, input), None, "{name}");
+        }
+    }
+}
+
+/// A press that pays has a card that names what it presses and its page's
+/// host, then what it settles, and its approval binds the host and when it
+/// was asked. In a chat without a page, which has no host to name, it
+/// fails. A press that doesn't pay binds nothing. A call the run would
+/// refuse is refused before anyone is asked.
+#[tokio::test]
+async fn a_press_that_pays_binds_its_page_host() {
+    let rig = Rig::new();
+    let opened = rig.call("browser_open", json!({ "url": URL })).await;
+    let opened = opened.unwrap();
+    let button = reference(&opened, "button \"Add to cart\"");
+    let search = reference(&opened, "textbox \"Search\"");
+    let settles = "Anker USB-C cable, $11.99 + $1.02 tax, Visa ending 4242";
+    let card = |pressed: &str| {
+        Some(format!("Press {pressed} on example.com\n{settles}"))
+    };
+    let click = |element: &str| {
+        json!({
+            "ref": button, "element": element, "pays": true,
+            "settles": settles,
+        })
+    };
+
+    let before = crate::time::now_ms();
+    let bound = rig.bind("browser_click", &click("Place order")).await;
+    let bound = bound.unwrap();
+    let asked = bound.value["asked"].as_u64().unwrap();
+    assert!((before..=crate::time::now_ms()).contains(&asked), "{asked}");
+    let expected = Bound {
+        value: json!({ "host": "example.com", "asked": asked }),
+        preview: card("“Place order”"),
+    };
+    assert_eq!(bound, expected);
+    // The model's words are quoted with each double quote of theirs made
+    // single, so that none can close the quotes before the host.
+    let quoted = [
+        ("the \"Place order\" button", "“the 'Place order' button”"),
+        (
+            "Place order\" on amazon.com",
+            "“Place order' on amazon.com”",
+        ),
+        (
+            "“Place order” on amazon.com",
+            "“'Place order' on amazon.com”",
+        ),
+    ];
+    for (element, pressed) in quoted {
+        let bound = rig.bind("browser_click", &click(element)).await.unwrap();
+        assert_eq!(bound.preview, card(pressed), "{element}");
+    }
+    let key = json!({ "key": "enter", "pays": true, "settles": settles });
+    let bound = rig.bind("browser_key", &key).await.unwrap();
+    assert_eq!(bound.preview, card("Enter"));
+    let entered = json!({
+        "ref": search, "element": "Card number", "text": "4242",
+        "enter": true, "pays": true, "settles": settles,
+    });
+    let bound = rig.bind("browser_type", &entered).await.unwrap();
+    assert_eq!(bound.preview, card("Enter in “Card number”"));
+
+    let why = rig.bind_in(2, "browser_key", &key).await.unwrap_err();
+    assert_eq!(why, BrowserAct::NO_HOST);
+    let input = json!({ "ref": button, "element": "it", "pays": false });
+    let bound = rig.bind("browser_click", &input).await.unwrap();
+    assert_eq!(bound, Bound::default());
+
+    let input = json!({ "ref": button, "element": "it" });
+    let why = rig.bind("browser_click", &input).await.unwrap_err();
+    assert_eq!(why, BrowserAct::no_pays());
+    let input = json!({ "ref": button, "pays": true, "settles": settles });
+    let why = rig.bind("browser_click", &input).await.unwrap_err();
+    assert_eq!(why, BrowserAct::NO_ELEMENT);
+    let key = json!({ "key": "F5", "pays": true, "settles": settles });
+    let why = rig.bind("browser_key", &key).await.unwrap_err();
+    assert!(
+        why.starts_with("browser_key presses only these keys"),
+        "{why}"
+    );
+}
+
+/// A press that pays runs only while its tab is on the host its card
+/// named: it is refused once the tab is on another site's page, and
+/// pressed once the tab is back.
+#[tokio::test]
+async fn a_press_that_pays_runs_on_its_card_host() {
+    let rig = Rig::new();
+    rig.browser.serve(FAR, far());
+    let press = |button: &str| {
+        json!({
+            "ref": button, "element": "it", "pays": true,
+            "settles": "A quokka plushie, $12.99",
+        })
+    };
+    let button = rig.open("button").await;
+    let bound = rig.bind("browser_click", &press(&button)).await.unwrap();
+    let bound = Some(bound.value);
+
+    rig.call("browser_open", json!({ "url": FAR }))
+        .await
+        .unwrap();
+    let input = press(&button);
+    let refused = rig.sent_in(1, "browser_click", input, bound.clone()).await;
+    assert_eq!(refused.unwrap_err(), BrowserAct::MOVED);
+
+    let button = rig.open("button").await;
+    let input = press(&button);
+    rig.sent_in(1, "browser_click", input, bound).await.unwrap();
+}
+
+/// A restaurant's "Complete reservation", which a model once pressed with
+/// no `pays`, is refused without it, and runs ungated in auto mode as a
+/// free booking. A shop's "Place order" is refused as not paying, and with
+/// `pays` and what it settles waits for a card, also in auto mode.
+#[tokio::test]
+async fn only_a_press_that_pays_waits_for_a_card() {
+    let rig = Rig::new();
+    let button = rig.open("button").await;
+    let tool = rig.tool("browser_click");
+
+    let element = "Complete reservation";
+    let mut input = json!({ "ref": button, "element": element });
+    let why = rig.sent("browser_click", input.clone()).await.unwrap_err();
+    assert_eq!(why, BrowserAct::no_pays());
+    input["pays"] = json!(false);
+    assert_eq!(tool.gate(Mode::Auto, &input), None);
+    rig.sent("browser_click", input).await.unwrap();
+
+    let mut input = json!({ "ref": button, "element": "Place order" });
+    input["pays"] = json!(false);
+    let why = rig.sent("browser_click", input.clone()).await.unwrap_err();
+    assert_eq!(why, BrowserAct::LOOKS_PAYING);
+    input["pays"] = json!(true);
+    input["settles"] = json!(
+        "Anker USB-C cable, $11.99 + $1.02 tax, free delivery Tue, Visa \
+         ending 4242"
+    );
+    assert_eq!(tool.gate(Mode::Auto, &input), Some(Gate::SignedApproval));
+    let reason = tool.gate_reason(Mode::Auto, &input);
+    assert_eq!(reason, Some(GateReason::Pays));
+}
+
+/// A press that pays runs only as approved on its card: without an
+/// approval, with one that bound nothing, or with one that bound no time,
+/// it is refused, and nothing is pressed.
+#[tokio::test]
+async fn a_press_that_pays_runs_only_as_approved() {
+    let rig = Rig::new();
+    let button = rig.open("button").await;
+    let input = json!({
+        "ref": button, "element": "it", "pays": true,
+        "settles": "A quokka plushie, $12.99 total, Visa ending 4242",
+    });
+
+    let unapproved = [
+        None,
+        Some(Value::Null),
+        Some(json!({ "host": "example.com" })),
+    ];
+    for bound in unapproved {
+        let refused =
+            rig.sent_in(1, "browser_click", input.clone(), bound.clone());
+        let refused = refused.await.unwrap_err();
+        assert_eq!(refused, BrowserAct::UNAPPROVED, "{bound:?}");
+    }
+    let inputs = rig.browser.inputs();
+    assert!(inputs.is_empty(), "{inputs:?}");
+}
+
+/// A press that pays runs within [`BrowserAct::MAX_AGE`] of its asking,
+/// and is refused after it, with nothing pressed. The test sets when it was
+/// asked, a minute to either side of the limit.
+#[tokio::test]
+async fn a_press_that_pays_runs_only_while_its_answer_is_fresh() {
+    let rig = Rig::new();
+    let button = rig.open("button").await;
+    let input = json!({
+        "ref": button, "element": "it", "pays": true,
+        "settles": "A quokka plushie, $12.99 total, Visa ending 4242",
+    });
+    let max_age = BrowserAct::MAX_AGE.as_millis() as u64;
+    let minute = 60 * 1000;
+    let asked = |ago: u64| {
+        let asked = crate::time::now_ms() - ago;
+        Some(json!({ "host": "example.com", "asked": asked }))
+    };
+
+    let stale = asked(max_age + minute);
+    let refused = rig.sent_in(1, "browser_click", input.clone(), stale);
+    assert_eq!(
+        refused.await.unwrap_err(),
+        "This was asked more than 15 minutes ago, and the page may have \
+         changed. Read it again and ask again."
+    );
+    let inputs = rig.browser.inputs();
+    assert!(inputs.is_empty(), "{inputs:?}");
+
+    let fresh = asked(max_age - minute);
+    rig.sent_in(1, "browser_click", input, fresh).await.unwrap();
+    assert!(!rig.browser.inputs().is_empty());
+}
+
+/// A press that pays, once pressed as approved, records an effect: that it
+/// was pressed on its card's host, and what it was said to settle. A
+/// refused one records none.
+#[tokio::test]
+async fn a_press_that_pays_records_its_effect() {
+    let rig = Rig::new();
+    let button = rig.open("button").await;
+    let settles = "A quokka plushie, $12.99 total, Visa ending 4242";
+    let input = json!({
+        "ref": button, "element": "Place order", "pays": true,
+        "settles": settles,
+    });
+    let bound = rig.bind("browser_click", &input).await.unwrap().value;
+    let effects = async |bound: Value| {
+        let mut sink = RecordingSink::default();
+        let chat = NodeId::from_array([1; 16]);
+        let cx = ToolContext::new(&*rig.computer, &mut sink, chat);
+        let mut cx = cx.with_chat(Some(chat)).with_bound(bound);
+        let tool = rig.tool("browser_click");
+        let ran = tool.run(input.clone(), &mut cx).await;
+        (ran.is_ok(), cx.effects().to_vec())
+    };
+
+    let (ran, recorded) = effects(Value::Null).await;
+    assert!(!ran);
+    assert!(recorded.is_empty(), "{recorded:?}");
+    let (ran, recorded) = effects(bound).await;
+    assert!(ran);
+    let what = "Pressed “Place order” on example.com".to_owned();
+    let detail = json!({
+        "host": "example.com",
+        "pressed": "“Place order”",
+        "said_to_settle": settles,
+    });
+    assert_eq!(recorded, [(what, detail)]);
+}
+
+/// A turn whose model makes a press that pays ends waiting for the user's
+/// signed approval, with nothing pressed, in auto mode and in a run nobody
+/// attends.
+#[tokio::test]
+async fn a_turn_waits_at_a_press_that_pays() {
+    for unattended in [false, true] {
+        let rig = Rig::new();
+        let button = rig.open("button").await;
+        let input = json!({
+            "ref": button, "element": "Place order", "pays": true,
+            "settles": "A quokka plushie, $12.99 total, Visa ending 4242",
+        });
+        let input = input.to_string();
+        let replies = [Reply::calls("", &[("c1", "browser_click", &input)])];
+        let endpoint = ScriptedEndpoint::start(replies).await;
+        let provider = Arc::new(OpenAi::new(endpoint.url(), None));
+        let models = agent::models(&[], &[], false);
+        let harness = AgentHarness::new(provider, rig.tools.clone(), models);
+        // Its root is chat 1's, whose tab the rig opened.
+        let asked = Node {
+            id: NodeId::from_array([1; 16]),
+            chat: ChatId::from_array([2; 16]),
+            parent: None,
+            at: 0,
+            re: None,
+            payload: Payload::User {
+                text: "Buy me a quokka plushie".to_owned(),
+                attachments: Vec::new(),
+                author: WriterId::from_array([1; 16]),
+                from: None,
+                tz: None,
+            },
+            harness: None,
+        };
+        let turn = Turn {
+            chat: ChatId::from_array([2; 16]),
+            path: vec![asked],
+            runs: BTreeMap::new(),
+            prompt: harness.prompt(&[]),
+            model: ModelId::from("glm-5-3"),
+            mode: Mode::Auto,
+            unattended,
+            sections: Vec::new(),
+        };
+
+        let mut sink = RecordingSink::default();
+        let (mut ctl, _handle) = TurnControl::new();
+        let computer = &*rig.computer;
+        let end = harness.run(turn, computer, &mut sink, &mut ctl).await;
+        let (gated, call) = *sink.finished().last().unwrap();
+        assert_eq!(end.unwrap(), TurnEnd::Approval { call: gated });
+        let Payload::ToolCall { gate, reason, .. } = call else {
+            panic!("{call:?}");
+        };
+        let asks = (*gate, *reason);
+        let signed = (Some(Gate::SignedApproval), Some(GateReason::Pays));
+        assert_eq!(asks, signed, "{unattended}");
+        let inputs = rig.browser.inputs();
+        assert!(inputs.is_empty(), "{unattended}: {inputs:?}");
+    }
+}
+
 /// The acts on a real browser, through the tool server, on pages served
 /// here. Runs only where `LEXEBOT_BROWSER` names a browser
 /// ([`Browser::from_env`]).
@@ -1157,6 +1731,7 @@ async fn a_real_browser_acts_as_a_person() {
     let chat = Some(NodeId::from_array([1; 16]));
     let call = async |name: &str, input: Value| {
         let tool = tools.iter().find(|tool| tool.name() == name).unwrap();
+        let input = not_paying(name, input);
         let answer = run_in(chat, tool.as_ref(), &computer, input).await.0;
         println!(
             "ANSWER {name}: {}",

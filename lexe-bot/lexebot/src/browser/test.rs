@@ -117,9 +117,24 @@ pub(super) async fn run_in(
     computer: &dyn Computer,
     input: Value,
 ) -> (Result<Value, String>, String) {
+    run_bound(chat, None, tool, computer, input).await
+}
+
+/// [`run_in`], of a call whose approval bound `bound`, if anything.
+pub(super) async fn run_bound(
+    chat: Option<NodeId>,
+    bound: Option<Value>,
+    tool: &dyn Tool,
+    computer: &dyn Computer,
+    input: Value,
+) -> (Result<Value, String>, String) {
     let mut sink = RecordingSink::default();
     let item = NodeId::from_array([1; 16]);
-    let mut cx = ToolContext::new(computer, &mut sink, item).with_chat(chat);
+    let cx = ToolContext::new(computer, &mut sink, item).with_chat(chat);
+    let mut cx = match bound {
+        Some(bound) => cx.with_bound(bound),
+        None => cx,
+    };
     let answer = match tool.run(input, &mut cx).await {
         Ok(output) => Ok(serde_json::from_str(&output).unwrap()),
         Err(ToolError::Failed(why)) => Err(why),

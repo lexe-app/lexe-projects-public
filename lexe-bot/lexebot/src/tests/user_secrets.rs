@@ -658,7 +658,7 @@ async fn a_secret_a_form_sends_is_scrubbed_from_the_address() {
             "browser_type",
             r#"{"ref": "e1", "element": "the email field",
                 "secret": "shop-login", "site": "accounts.example.com",
-                "enter": true}"#
+                "enter": true, "pays": false}"#
                 .to_owned(),
         ),
         ("r1", "browser_read", "{}".to_owned()),

@@ -4,16 +4,27 @@
 //! call's card shows. Each but `browser_back` asks for approval as `shell`
 //! does. `browser_type` also types a secret of the user's by its name into
 //! a field at the site the call names, which the card shows; such a call
-//! asks as `secret_request` does.
+//! asks as `secret_request` does. A press, a click, a key or Enter after
+//! typing, says whether it pays: one that charges the user or commits them
+//! to pay asks in every mode for a signed approval, on a card that names
+//! the page's host and what the press settles. It runs only as approved:
+//! while the tab is on that host, and within [`BrowserAct::MAX_AGE`] of
+//! the asking. Once pressed, it is recorded as an effect.
 //!
 //! [`driver::act`]: lexe_cloud_browser::driver::act
 
-use lexe_bot_agent::tools::shell::ShellTool;
-use lexe_bot_core::log::SecretUse;
+use lexe_bot_agent::{
+    computer::Computer,
+    tools::{Bound, shell::ShellTool},
+};
+use lexe_bot_core::{
+    log::{GateReason, SecretUse},
+    text,
+};
 use lexe_cloud_browser::driver::act::{Act, Admit, Guarded, Key, Typed};
 
 use super::*;
-use crate::user_secrets;
+use crate::{time, user_secrets};
 
 #[cfg(test)]
 mod test;
@@ -47,6 +58,12 @@ struct SecretSites {
     site: String,
     /// Where its sites' pages are.
     reach: Reach,
+}
+
+/// A press that pays, for its card: what it presses, and what it settles.
+struct Press {
+    pressed: String,
+    settles: String,
 }
 
 #[derive(Deserialize)]
@@ -88,7 +105,107 @@ struct UploadInput {
     path: String,
 }
 
+/// What a press says of itself.
+#[derive(Deserialize)]
+struct PressInput {
+    pays: Option<bool>,
+    settles: Option<String>,
+    element: Option<String>,
+    key: Option<String>,
+    /// The name of the secret `browser_type` types before its Enter.
+    secret: Option<String>,
+}
+
 impl BrowserAct {
+    /// The most characters of what a press that pays settles.
+    const MAX_SETTLES_CHARS: usize = 300;
+    /// The most characters of a paying press's element on its card.
+    const MAX_ELEMENT_CHARS: usize = 200;
+    /// The double quotes, straight, curly and others, which a paying press's
+    /// card shows as single ones in its element.
+    const DOUBLE_QUOTES: [char; 9] =
+        ['"', '“', '”', '„', '‟', '″', '＂', '«', '»'];
+    /// What buttons that pay say, matched anywhere in a press's `element`
+    /// as [`Self::names_paying`] reads it. They are a floor under the
+    /// model's own `pays`: a press it says doesn't pay is refused when its
+    /// words name one that does, and so is an upload, as the driver clicks
+    /// the thing an upload names. The floor reads the model's words alone,
+    /// never the page's, so a paying button the model names otherwise
+    /// passes it. No name of a reservation or a booking is here, as a free
+    /// booking must pass with `pays: false`, and a name the floor caught
+    /// would leave the model no honest way to say so.
+    const PAYING: &[&str] = &[
+        // Orders and purchases
+        "place order",
+        "place your order",
+        "submit order",
+        "confirm order",
+        "complete order",
+        "complete purchase",
+        "confirm purchase",
+        "buy now",
+        "place bid",
+        // Payments, and bookings that name theirs
+        "pay now",
+        "confirm and pay",
+        "complete payment",
+        "confirm payment",
+        "submit payment",
+        "send money",
+        "book and pay",
+        "pay and book",
+    ];
+    /// The description of a press's `pays`.
+    const PAYS: &str = "True if this press itself charges the user or \
+                        commits them to pay: it places a paid order, buys a \
+                        ticket, starts a subscription, pays a deposit, or \
+                        books with their card held or a fee for cancelling. \
+                        False for every other press, a free booking and a \
+                        step on the way to paying, such as Add to cart, \
+                        Proceed to checkout or Continue, included. Where the \
+                        page doesn't show whether the press charges, true.";
+    /// The description of a press's `settles`.
+    const SETTLES: &str = "With pays: what the press settles, shown to the \
+                           user when they are asked: what they get, the \
+                           total, what pays and the terms. For example \
+                           'Anker USB-C cable, $13.01 total ($11.99 + $1.02 \
+                           tax), free delivery Tue, Visa ending 4242'.";
+    /// What a press that pays and doesn't say what it settles is told.
+    const NO_SETTLES: &str = "With pays true, give settles: what the user \
+                              gets, the total, what pays and the terms.";
+    /// The refusal of a press that pays and doesn't name what it presses.
+    const NO_ELEMENT: &str = "Give element: what you press in your words, \
+                              which the user's card shows.";
+    /// The refusal of a press that says it doesn't pay and names one that
+    /// does ([`Self::PAYING`]).
+    const LOOKS_PAYING: &str = "This looks like a press that pays. Call it \
+                                again with pays true and what it settles.";
+    /// The refusal of an upload whose `element` names a press that pays
+    /// ([`Self::PAYING`]).
+    const UPLOAD_PAYS: &str = "This names a press that pays, and an upload \
+                               goes into a file field or the file chooser a \
+                               button opens. Give the reference of that field \
+                               or button, and its name.";
+    /// The refusal of a press that pays as Enter after a secret, whose card
+    /// would say nothing of the secret.
+    const SECRET_PAYS: &str = "Type the secret without enter first, then make \
+                               the press that pays as a call of its own.";
+    /// The refusal of a press that pays whose tab left the host its card
+    /// named.
+    const MOVED: &str = "The page has moved to another site since this was \
+                         approved. Read it again.";
+    /// Why a press that pays isn't asked: its tab's address couldn't be
+    /// read, so its card would name no host.
+    const NO_HOST: &str = "Couldn't read the page's address. Read the page \
+                           again.";
+    /// The refusal of a press that pays run with no card's approval.
+    const UNAPPROVED: &str = "A press that pays runs only once the user \
+                              approved its card. Call it again to ask them.";
+    /// How long after its asking a press that pays may still run. A price
+    /// or a cart can change while its card waits, and the card's words are
+    /// from when it was asked.
+    const MAX_AGE: Duration = Duration::from_secs(15 * 60);
+
     /// Each act's tool, with the user's `secrets`, whose sites are where
     /// `reach` says.
     pub(super) fn all(
@@ -118,13 +235,36 @@ impl BrowserAct {
         input: Value,
         cx: &mut ToolContext<'_>,
     ) -> Result<String, ToolError> {
+        let press = self.press(&input).map_err(ToolError::Failed)?;
         let (act, secret) =
             self.input(input).await.map_err(ToolError::Failed)?;
         let chat = helpers::session(cx.chat())?;
-        let computer = &AsMachine(cx.computer().await?);
+        let bound = cx.bound().cloned();
+        let computer = cx.computer().await?;
+        let paid = match press {
+            Some(press) => {
+                let approved = self.approved(bound.as_ref(), computer, chat);
+                let host = approved.await.map_err(ToolError::Failed)?;
+                Some((press, host))
+            }
+            None => None,
+        };
+
+        let computer = &AsMachine(computer);
         let mut say = |text: &str| cx.output(text);
         let outcome = self.driver.act(computer, chat, act, &mut say).await;
         let outcome = outcome.map_err(helpers::tool_error)?;
+        // All we know is that it was pressed on that host, and what the
+        // model said it settles.
+        if let Some((Press { pressed, settles }, host)) = paid {
+            let what = format!("Pressed {pressed} on {host}");
+            let detail = json!({
+                "host": host,
+                "pressed": pressed,
+                "said_to_settle": settles,
+            });
+            cx.effect(what, detail);
+        }
         let mut answer = helpers::outcome(&outcome)?;
         if let Some(name) = secret {
             let typed = format!("The secret {name}, which you don't see.");
@@ -185,11 +325,7 @@ impl BrowserAct {
             }
             Kind::Key => {
                 let input = helpers::input::<KeyInput>(input)?;
-                let key = Key::named(&input.key).ok_or_else(|| {
-                    let names = Key::ALL.map(|key| key.name).join(", ");
-                    format!("browser_key presses only these keys: {names}")
-                })?;
-                Act::Press(key)
+                Act::Press(Self::key(&input.key)?)
             }
             Kind::Back => Act::Back,
             Kind::Upload => {
@@ -201,6 +337,157 @@ impl BrowserAct {
             }
         };
         Ok((act, secret))
+    }
+
+    /// The press that pays a call with `input` makes, if it makes one; or
+    /// why it is refused: a press that doesn't say whether it pays, one that
+    /// pays and doesn't say what it settles or what it presses, one that
+    /// pays as Enter after a secret, or one that says it doesn't pay and
+    /// names one that does ([`Self::PAYING`]). An upload that names one is
+    /// refused too.
+    fn press(&self, input: &Value) -> Result<Option<Press>, String> {
+        if let Kind::Upload = self.kind {
+            let element = input["element"].as_str().unwrap_or_default();
+            return match Self::names_paying(element) {
+                true => Err(Self::UPLOAD_PAYS.to_owned()),
+                false => Ok(None),
+            };
+        }
+        if !self.presses(input) {
+            return Ok(None);
+        }
+        let input = helpers::input::<PressInput>(input.clone())?;
+        let element = input.element.as_deref().unwrap_or_default();
+        match input.pays {
+            None => Err(Self::no_pays()),
+            Some(false) => match Self::names_paying(element) {
+                true => Err(Self::LOOKS_PAYING.to_owned()),
+                false => Ok(None),
+            },
+            Some(true) if input.secret.is_some() =>
+                Err(Self::SECRET_PAYS.to_owned()),
+            Some(true) => {
+                let settles = input.settles.unwrap_or_default();
+                let (what, max) = ("What it settles", Self::MAX_SETTLES_CHARS);
+                let settles = text::checked_label(&settles, what, max)
+                    .map_err(|why| {
+                        let more = Self::NO_SETTLES;
+                        format!("{why} {more}")
+                    })?;
+                // The model's words in quotes no double quote of theirs
+                // can close, so that the host stands after them.
+                let element = || {
+                    let element =
+                        text::cut_label(element, Self::MAX_ELEMENT_CHARS);
+                    let quoted = element.map(|element| {
+                        let single = element.replace(Self::DOUBLE_QUOTES, "'");
+                        format!("“{single}”")
+                    });
+                    quoted.ok_or(Self::NO_ELEMENT)
+                };
+                let pressed = match self.kind {
+                    Kind::Key => {
+                        let key = input.key.as_deref().unwrap_or_default();
+                        Self::key(key)?.name.to_owned()
+                    }
+                    Kind::Type => format!("Enter in {}", element()?),
+                    _ => element()?,
+                };
+                Ok(Some(Press { pressed, settles }))
+            }
+        }
+    }
+
+    /// The refusal of a press that doesn't say whether it pays. It carries
+    /// the whole rule: a chat begun before `pays` keeps the tool
+    /// declarations it began with, so its model learns of `pays` here alone.
+    fn no_pays() -> String {
+        let (pays, settles) = (Self::PAYS, Self::NO_SETTLES);
+        format!("Call it again with pays. pays: {pays} {settles}")
+    }
+
+    /// Whether `element` names a press that pays ([`Self::PAYING`]). It is
+    /// read in lower case, with "&" as "and" and each run of white space, a
+    /// no-break space's too, as one space. Only its letters, digits, white
+    /// space and ASCII's printing characters are read, so that no unseen
+    /// character splits a name.
+    fn names_paying(element: &str) -> bool {
+        let seen = |c: &char| {
+            c.is_alphanumeric() || c.is_whitespace() || c.is_ascii_graphic()
+        };
+        let element = element.chars().filter(seen).collect::<String>();
+        let element = element.to_lowercase().replace('&', " and ");
+        let words = element.split_whitespace().collect::<Vec<_>>().join(" ");
+        Self::PAYING.iter().any(|name| words.contains(name))
+    }
+
+    /// The host a press that pays runs on as its card was approved, or why
+    /// it may not run: it runs with `bound` naming the page's host and when
+    /// it was asked, within [`Self::MAX_AGE`] of that, and on that host in
+    /// `session`'s tab.
+    async fn approved(
+        &self,
+        bound: Option<&Value>,
+        computer: &dyn Computer,
+        session: Option<Session>,
+    ) -> Result<String, String> {
+        let host = bound.and_then(|bound| bound["host"].as_str());
+        let asked = bound.and_then(|bound| bound["asked"].as_u64());
+        let (Some(host), Some(asked)) = (host, asked) else {
+            return Err(Self::UNAPPROVED.to_owned());
+        };
+        let max_age = Self::MAX_AGE;
+        if time::now_ms().saturating_sub(asked) > max_age.as_millis() as u64 {
+            let minutes = max_age.as_secs() / 60;
+            return Err(format!(
+                "This was asked more than {minutes} minutes ago, and the page \
+                 may have changed. Read it again and ask again."
+            ));
+        }
+        match self.host(computer, session).await.as_deref() == Some(host) {
+            true => Ok(host.to_owned()),
+            false => Err(Self::MOVED.to_owned()),
+        }
+    }
+
+    /// Whether a call with `input` presses: a click, a key, or Enter after
+    /// typing.
+    fn presses(&self, input: &Value) -> bool {
+        match self.kind {
+            Kind::Click | Kind::Key => true,
+            Kind::Type => input["enter"] == true,
+            Kind::Choose | Kind::Back | Kind::Upload => false,
+        }
+    }
+
+    /// Whether a call with `input` is a press that pays ([`Self::press`]).
+    fn pays(&self, input: &Value) -> bool {
+        self.presses(input) && input["pays"] == true
+    }
+
+    /// The key named `name`, or why `browser_key` doesn't press it.
+    fn key(name: &str) -> Result<Key, String> {
+        Key::named(name).ok_or_else(|| {
+            let names = Key::ALL.map(|key| key.name).join(", ");
+            format!("browser_key presses only these keys: {names}")
+        })
+    }
+
+    /// The host of the page in `session`'s tab, if its address could be
+    /// read.
+    async fn host(
+        &self,
+        computer: &dyn Computer,
+        session: Option<Session>,
+    ) -> Option<String> {
+        let computer = &AsMachine(computer);
+        let tabs = self.driver.tabs(computer, session, &mut |_| ()).await;
+        let tab = tabs
+            .ok()?
+            .into_iter()
+            .find(|tab| tab.in_use == Some(InUse::Here))?;
+        let url = Url::parse(&tab.url).ok()?;
+        url.host_str().map(str::to_owned)
     }
 
     /// The secret named `name`, to type into a field of a page at `site`:
@@ -250,6 +537,21 @@ impl BrowserAct {
             "properties": properties,
             "required": required,
         })
+    }
+
+    /// Adds to `schema` a press's properties, `pays` and `settles`, with
+    /// `when` before `pays`'s description.
+    fn add_press(schema: &mut Value, when: &str) {
+        let what = Self::PAYS;
+        let properties = &mut schema["properties"];
+        properties["pays"] = json!({
+            "type": "boolean",
+            "description": format!("{when}{what}"),
+        });
+        properties["settles"] = json!({
+            "type": "string",
+            "description": Self::SETTLES,
+        });
     }
 }
 
@@ -303,7 +605,13 @@ impl Tool for BrowserAct {
 
     fn schema(&self) -> Value {
         match self.kind {
-            Kind::Click => Self::thing(json!({})),
+            Kind::Click => {
+                let mut schema = Self::thing(json!({}));
+                Self::add_press(&mut schema, "");
+                // `settles` goes with `pays: true`.
+                schema["required"] = json!(["ref", "element", "pays"]);
+                schema
+            }
             Kind::Type => {
                 let mut schema = Self::thing(json!({
                     "text": {
@@ -330,11 +638,15 @@ impl Tool for BrowserAct {
                     "enter": {
                         "type": "boolean",
                         "default": false,
-                        "description": "Press Enter after it, as to search.",
+                        "description": "Press Enter after it, as to \
+                                        search. With enter, pays is \
+                                        required.",
                     },
                 }));
+                Self::add_press(&mut schema, "Read only with enter. ");
                 // Exactly one of `text` and `secret`, so neither is
-                // required, nor `site`, which goes with `secret`.
+                // required, nor `site`, which goes with `secret`, nor a
+                // press's, read only with `enter`.
                 schema["required"] = json!(["ref", "element"]);
                 schema
             }
@@ -345,16 +657,20 @@ impl Tool for BrowserAct {
                                     shows it.",
                 },
             })),
-            Kind::Key => json!({
-                "type": "object",
-                "properties": {
-                    "key": {
-                        "type": "string",
-                        "enum": Key::ALL.map(|key| key.name),
+            Kind::Key => {
+                let mut schema = json!({
+                    "type": "object",
+                    "properties": {
+                        "key": {
+                            "type": "string",
+                            "enum": Key::ALL.map(|key| key.name),
+                        },
                     },
-                },
-                "required": ["key"],
-            }),
+                    "required": ["key", "pays"],
+                });
+                Self::add_press(&mut schema, "");
+                schema
+            }
             Kind::Back => json!({ "type": "object", "properties": {} }),
             Kind::Upload => Self::thing(json!({
                 "path": {
@@ -381,6 +697,9 @@ impl Tool for BrowserAct {
     }
 
     fn gate(&self, mode: Mode, input: &Value) -> Option<Gate> {
+        if self.pays(input) {
+            return Some(Gate::SignedApproval);
+        }
         match self.kind {
             Kind::Back => None,
             // As `secret_request`'s.
@@ -394,8 +713,32 @@ impl Tool for BrowserAct {
         }
     }
 
+    fn gate_reason(&self, _: Mode, input: &Value) -> Option<GateReason> {
+        self.pays(input).then_some(GateReason::Pays)
+    }
+
     fn runs_programs(&self) -> bool {
         true
+    }
+
+    async fn bind(
+        &self,
+        input: &Value,
+        computer: &dyn Computer,
+        chat: Option<NodeId>,
+        _: Option<&str>,
+    ) -> Result<Bound, ToolError> {
+        let press = self.press(input).map_err(ToolError::Failed)?;
+        let Some(Press { pressed, settles }) = press else {
+            return Ok(Bound::default());
+        };
+        let host = self.host(computer, helpers::session(chat)?).await;
+        let no_host = || ToolError::Failed(Self::NO_HOST.to_owned());
+        let host = host.ok_or_else(no_host)?;
+        Ok(Bound {
+            value: json!({ "host": host, "asked": time::now_ms() }),
+            preview: Some(text::press_preview(&pressed, &host, &settles)),
+        })
     }
 
     async fn run(
