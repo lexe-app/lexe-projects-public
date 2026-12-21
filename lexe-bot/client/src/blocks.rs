@@ -330,13 +330,15 @@ impl Renderer<'_> {
     }
 
     /// Gives each turn's versions to the one block of the turn that shows
-    /// them: its last reply, else its last call, else its end's notice,
-    /// else, once the turn is over, its last thought.
+    /// them: its last reply, else its end's notice, else its last call,
+    /// else, once the turn is over, its last thought. The clients fold a
+    /// turn's calls into its steps, so a turn done with calls alone, with no
+    /// notice, shows them once its steps are opened.
     fn carry_versions(&mut self) {
         let carriers: [fn(&BlockContent) -> bool; 4] = [
             |c| matches!(c, BlockContent::Assistant { .. }),
-            |c| matches!(c, BlockContent::ToolCall { .. }),
             |c| matches!(c, BlockContent::TurnEnd { .. }),
+            |c| matches!(c, BlockContent::ToolCall { .. }),
             |c| matches!(c, BlockContent::Reasoning { .. }),
         ];
         for (message, versions) in std::mem::take(&mut self.turns) {
@@ -5064,10 +5066,10 @@ pub(crate) mod test {
         assert_eq!(reloaded.blocks(chat(), 0), log.blocks());
     }
 
-    /// A turn with no answer shows its versions on its last call, and one
-    /// with neither on its end's notice: a regeneration that failed before
-    /// writing anything leads back to the turn it would have replaced. A
-    /// try that wrote nothing isn't a version once another follows it.
+    /// A turn with no answer shows its versions on its end's notice, else on
+    /// its last call: a regeneration that failed before writing anything
+    /// leads back to the turn it would have replaced. A try that wrote
+    /// nothing isn't a version once another follows it.
     #[test]
     fn a_turn_without_an_answer_shows_its_versions() {
         let node = |n: u8| id(n).to_string();
@@ -5087,14 +5089,22 @@ pub(crate) mod test {
         assert_eq!(log.keys()[2..], [node(3), end(again)]);
         assert_eq!(versions(&mut log), [(end(again), of(1, 2, Some(4), None))]);
 
-        let third = ask_turn(&mut log, regenerate);
+        let third = ask_turn(&mut log, regenerate.clone());
         log.assistant(id(7), "Found it", "");
         ack(&mut log, third, Outcome::Done);
         assert_eq!(versions(&mut log), [(node(7), of(1, 2, Some(4), None))]);
 
+        let fourth = ask_turn(&mut log, regenerate);
+        show_head(&mut log, id(3));
+        call(&mut log, 8, true);
+        ack(&mut log, fourth, Outcome::Done);
+        assert_eq!(log.keys()[2..], [node(3), node(8)]);
+        assert_eq!(versions(&mut log), [(node(8), of(2, 3, Some(7), None))]);
+
         show_head(&mut log, id(6));
         assert_eq!(log.keys()[2..], [node(3), node(4), node(6), end(sent)]);
-        assert_eq!(versions(&mut log), [(node(6), of(0, 2, None, Some(7)))]);
+        let shown = of(0, 3, None, Some(7));
+        assert_eq!(versions(&mut log), [(end(sent), shown)]);
     }
 
     /// While a new version streams, its versions show once a block can

@@ -32,11 +32,14 @@
 //!   approval. A message with "quick" in it gets a short reply, "long" a long
 //!   one, "fail" a turn that fails, "ponder" a thought and no reply, "mull" a
 //!   long thought and a short reply, and "loop" a turn that runs a command over
-//!   and over until it stops at its bound. One with "footnote" in it gets a
-//!   reply that cites its sources in footnotes, and one with "sources" a reply
-//!   with a link and a closing list of sources. A turn waiting for an approval
-//!   goes on once it is answered, or once a message moves past the call, which
-//!   then ends not approved. `stop` stops a turn, waiting or not.
+//!   and over until it stops at its bound. One with "grind" in it gets a dozen
+//!   thoughts and commands, two of which fail, and no reply, then stops at its
+//!   bound; "toil" the same dozen, then thinks on until it is stopped. One with
+//!   "footnote" in it gets a reply that cites its sources in footnotes, and one
+//!   with "sources" a reply with a link and a closing list of sources. A turn
+//!   waiting for an approval goes on once it is answered, or once a message
+//!   moves past the call, which then ends not approved. `stop` stops a turn,
+//!   waiting or not.
 //! - A message with "remember" in it gets a call to `remember`, which keeps the
 //!   message as a new line of its home's memory, unless the settings turn
 //!   memory off. "Cloud"'s memory starts with a few lines.
@@ -4189,6 +4192,10 @@ impl Ctx {
             self.fail(home, chat).await
         } else if words.contains("loop") {
             self.keep_going(home, chat).await
+        } else if words.contains("grind") {
+            self.grind(home, chat, false).await
+        } else if words.contains("toil") {
+            self.grind(home, chat, true).await
         } else if words.contains("fumble") {
             self.fumble(home, chat).await
         } else if words.contains("quick") {
@@ -4558,6 +4565,40 @@ impl Ctx {
         }
         let steps = script::MOST_STEPS;
         Ok(Some(Outcome::Steps { steps }))
+    }
+
+    /// Thinks and runs a dozen commands of its own, two of which fail, with
+    /// no reply, as a model that grinds at a task does. Then it ends the turn
+    /// as stopped at a bound of that many steps, or if it `holds`, thinks on
+    /// until `stop` stops it.
+    async fn grind(
+        &self,
+        home: HomeId,
+        chat: ChatId,
+        holds: bool,
+    ) -> Result<Option<Outcome>, Stopped> {
+        for (thought, command, output, failed) in script::GRIND {
+            self.assistant(home, chat, Some(thought), "").await?;
+            let input = script::shell(command);
+            let call =
+                self.tool_call(home, chat, "shell", &input, None).await?;
+            self.run(home, chat, RunState::Tool);
+            self.tool_result(home, chat, &call, output, failed).await?;
+            self.run(home, chat, RunState::Thinking);
+        }
+        if holds {
+            return Err(self.until_stopped(home, chat).await);
+        }
+        let steps = script::GRIND_STEPS;
+        Ok(Some(Outcome::Steps { steps }))
+    }
+
+    /// Thinks until `stop` stops the turn.
+    async fn until_stopped(&self, home: HomeId, chat: ChatId) -> Stopped {
+        while !self.lock().home(home).stopping.contains(&chat) {
+            self.platform.sleep(Ctx::DELTA_INTERVAL).await;
+        }
+        Stopped
     }
 
     /// Reads three of the user's orders and fails to read a fourth, then
@@ -7943,6 +7984,87 @@ mod script {
     /// The most responses of the model a turn takes, at which a home stops
     /// it.
     pub(super) const MOST_STEPS: u32 = 200;
+
+    /// The steps of a turn that grinds at a task: each a thought, a command,
+    /// what the command printed, and whether it failed.
+    pub(super) const GRIND: [(&str, &str, &str, bool); GRIND_STEPS as usize] = [
+        (
+            "Count the words in each note first.",
+            "wc -w ~/notes/*.md",
+            "  212 ideas.md\n   48 todo.md\n  690 trip.md\n  950 total",
+            false,
+        ),
+        (
+            "Then the open items.",
+            "grep -n TODO ~/notes/todo.md",
+            "3:TODO book the tram tour\n7:TODO renew the passport",
+            false,
+        ),
+        (
+            "A script may tally them already.",
+            "python3 ~/notes/tally.py",
+            "python3: can't open file '/home/agent/notes/tally.py': [Errno 2] \
+             No such file or directory",
+            true,
+        ),
+        (
+            "No script. See what the folder holds.",
+            "ls ~/notes",
+            "ideas.md\ntodo.md\ntrip.md",
+            false,
+        ),
+        (
+            "Read the list whole.",
+            "cat ~/notes/todo.md",
+            "- Groceries\n- TODO book the tram tour\n- Call the bank",
+            false,
+        ),
+        (
+            "Check how the notes changed.",
+            "cd ~/notes && git log --oneline",
+            "fatal: not a git repository (or any of the parent directories): \
+             .git",
+            true,
+        ),
+        (
+            "Count the ideas instead.",
+            "grep -c '^- ' ~/notes/ideas.md",
+            "14",
+            false,
+        ),
+        (
+            "The trip note is the longest. Look at its start.",
+            "head -3 ~/notes/trip.md",
+            "# Lisbon\n\nThree days, mid-March.",
+            false,
+        ),
+        (
+            "Find each mention of Lisbon.",
+            "grep -in lisbon ~/notes/trip.md",
+            "1:# Lisbon\n9:The Lisbon card covers the trams",
+            false,
+        ),
+        (
+            "Put the to-dos in order.",
+            "sort ~/notes/todo.md",
+            "- Call the bank\n- Groceries\n- TODO book the tram tour",
+            false,
+        ),
+        (
+            "Lines per note.",
+            "cd ~/notes && wc -l *.md",
+            "  30 ideas.md\n   9 todo.md\n  88 trip.md\n 127 total",
+            false,
+        ),
+        (
+            "And the newest ideas.",
+            "tail -3 ~/notes/ideas.md",
+            "- A walking map\n- A tile workshop\n- Sunset at the castle",
+            false,
+        ),
+    ];
+    /// How many steps a turn that grinds takes, its bound.
+    pub(super) const GRIND_STEPS: u32 = 12;
 
     pub(super) const LISTING: &str = "\
 total 24
@@ -13477,6 +13599,63 @@ mod test {
             })
         })
         .await;
+    }
+
+    /// A message with "grind" in it gets a dozen thoughts and calls, two of
+    /// them failed, and no reply, then stops at its bound; one with "toil"
+    /// gets the same dozen, then runs on until it is stopped.
+    #[tokio::test(start_paused = true)]
+    async fn grinds_a_dozen_steps_with_no_reply() {
+        let client = client(Scenario::SignedIn);
+        let mut ui = Ui::new(&client);
+        ui.until("ready", ready).await;
+        let send = |text: &str| Intent::Send {
+            chat: None,
+            text: text.to_owned(),
+            model: None,
+            attachments: Vec::new(),
+            bot: None,
+        };
+        let calls = |m: &Mirror| {
+            let statuses = m.blocks.iter().filter_map(|b| match &b.content {
+                BlockContent::ToolCall { status, .. } => Some(*status),
+                _ => None,
+            });
+            let failed = statuses.clone().filter(|s| *s == ToolStatus::Failed);
+            (statuses.count(), failed.count())
+        };
+        let ended = |outcome: TurnOutcome| {
+            move |m: &Mirror| {
+                m.blocks.last().is_some_and(|b| {
+                    b.content
+                        == BlockContent::TurnEnd {
+                            outcome: outcome.clone(),
+                            branches: None,
+                        }
+                })
+            }
+        };
+
+        client.dispatch(send("Grind through my notes"));
+        let steps = script::GRIND_STEPS;
+        ui.until("stopped at its bound", ended(TurnOutcome::Steps { steps }))
+            .await;
+        assert_eq!(calls(&ui.mirror), (12, 2));
+        let reply =
+            |b: &BlockContent| matches!(b, BlockContent::Assistant { .. });
+        assert!(!has(&ui.mirror, reply));
+
+        let first = ui.mirror.chat.clone().unwrap().id;
+        client.dispatch(send("Toil through my notes"));
+        ui.until("a dozen calls", |m| {
+            let other = m.chat.as_ref().is_some_and(|chat| chat.id != first);
+            other && calls(m) == (12, 2)
+        })
+        .await;
+        let chat = ui.mirror.chat.clone().unwrap();
+        assert_ne!(chat.run, RunView::Idle);
+        client.dispatch(Intent::Stop { chat: chat.id });
+        ui.until("stopped", ended(TurnOutcome::Stopped)).await;
     }
 
     /// Settings show at once, and a fixed model stays fixed through a change
