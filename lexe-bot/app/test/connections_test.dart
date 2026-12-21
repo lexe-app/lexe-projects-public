@@ -207,11 +207,14 @@ Finder connectAt(ConnectionProvider provider) => find.byWidgetPredicate(
       widget.semanticsLabel == "Connect a ${providerName(provider)} account",
 );
 
-/// An offer of `grant` on the cloud home, in `state`, naming `provider`.
+/// An offer of `grant` on the cloud home, in `state`, naming `provider`,
+/// with the lines `why` and `adds` under its title.
 Block offerBlock({
   OfferState state = const WaitingOfferState(),
   Grant grant = Grant.mail,
   ConnectionProvider? provider,
+  String? why,
+  String? adds,
 }) => Block(
   key: "offer",
   at: 1,
@@ -220,6 +223,8 @@ Block offerBlock({
     home: "cloud",
     grant: grant,
     provider: provider,
+    why: why,
+    adds: adds,
     state: state,
   ),
 );
@@ -297,13 +302,15 @@ void main() {
   });
 
   group("the offer's card", () {
-    /// Shows an offer in `state`, naming `provider`, with the cloud home's
-    /// `connect`.
+    /// Shows an offer in `state`, naming `provider`, with the lines `why`
+    /// and `adds`, and the cloud home's `connect`.
     Future<TestStore> show(
       WidgetTester tester, {
       OfferState state = const WaitingOfferState(),
       Grant grant = Grant.mail,
       ConnectionProvider? provider,
+      String? why,
+      String? adds,
       HomeConnectView connect = const HomeConnectView(
         can: ReadyConnectableView(providers: both),
       ),
@@ -311,7 +318,13 @@ void main() {
       final t = TestStore()..signIn();
       t.store.homes.value = [cloud(connect), homes.last];
       final block = ValueNotifier(
-        offerBlock(state: state, grant: grant, provider: provider),
+        offerBlock(
+          state: state,
+          grant: grant,
+          provider: provider,
+          why: why,
+          adds: adds,
+        ),
       );
       addTearDown(block.dispose);
       await pumpBlock(tester, t.store, block);
@@ -348,6 +361,25 @@ void main() {
         ),
         const ApproveIntent(chat: "a", call: "call", allow: false),
       ]);
+    });
+
+    testWidgets("says why it asks, and what it adds, under its title", (
+      tester,
+    ) async {
+      const why = "To look for the Hatch order in ada@example.com";
+      const adds = "ada@example.com is connected for calendar. This adds mail.";
+      await show(tester, why: why, adds: adds);
+      final lines = [
+        "Connect your mail",
+        why,
+        adds,
+        "The agent can read your mail and write drafts, and always asks "
+            "before it sends any mail.",
+      ];
+      final tops = [
+        for (final line in lines) tester.getTopLeft(find.text(line)).dy,
+      ];
+      expect(tops, [...tops]..sort());
     });
 
     testWidgets("offers the provider it names alone", (tester) async {
@@ -595,6 +627,8 @@ void main() {
             home: cloudOf(store).id,
             grant: Grant.mail,
             provider: null,
+            why: null,
+            adds: null,
             state: const WaitingOfferState(),
           ),
         ),
@@ -647,7 +681,8 @@ void main() {
       return block;
     }
 
-    /// The id of offer_waiting's chat, "Acme's invoice".
+    /// The id of the chat that offer_waiting and offer_adding seed,
+    /// "Acme's invoice".
     Future<String> acmeChat(WidgetTester tester, ClientStore store) async {
       final id = await tester.runAsync(() async {
         await until(() => store.chats.value.isNotEmpty);
@@ -675,6 +710,24 @@ void main() {
       await tester.tap(find.text("Agree and continue"));
       await waitFor(tester, () => offerIs<ConnectedOfferState>(block));
       expect(find.text("Connected user@example.com"), findsOneWidget);
+    });
+
+    testWidgets("offer_adding: why, and what it adds", (tester) async {
+      final store = await startOn(tester, "offer_adding");
+      final chat = await acmeChat(tester, store);
+      await chatOffer(tester, store, OpenChatIntent(chat: chat));
+      expect(
+        find.text("To find Acme's invoice in user@example.com"),
+        findsOneWidget,
+      );
+      expect(
+        find.text(
+          "user@example.com is connected for calendar. This adds mail.",
+        ),
+        findsOneWidget,
+      );
+      expect(find.text("Continue with Google"), findsOneWidget);
+      expect(find.text("Continue with Microsoft"), findsNothing);
     });
 
     testWidgets("offer_waiting: a message moves past it, Skipped", (

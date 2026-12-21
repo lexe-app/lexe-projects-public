@@ -3086,7 +3086,8 @@ class _Preview extends StatelessWidget {
 }
 
 /// The agent's offer to connect the user's mail or calendar, in place of its
-/// call: a button per provider the home connects at, whose step before the
+/// call: why, in the agent's words, and what it adds to an account connected
+/// already; a button per provider the home connects at, whose step before the
 /// sign-in starts the home's flow, or that flow, and "Not now". An offer that
 /// names a provider shows that one's button alone. Once the offer is
 /// answered, a quiet line.
@@ -3198,6 +3199,11 @@ class _OfferCardState extends State<OfferCard> {
               ),
             ],
           ),
+          for (final reason in [offer.why, offer.adds].nonNulls)
+            Padding(
+              padding: const EdgeInsets.only(top: Space.s100, left: 26),
+              child: Text(reason, style: secondary),
+            ),
           // The step repeats it.
           if (step == null)
             Padding(

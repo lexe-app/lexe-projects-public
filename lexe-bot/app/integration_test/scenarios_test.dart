@@ -1194,6 +1194,19 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await h.shoot("76-offer-waiting-not-now");
     await shootConnections(t, "76-offer-waiting-settings");
   },
+  // The card says why, and what it adds to the calendar's account.
+  "offer_adding": (t) async {
+    final h = t.h;
+    await ready(t);
+    await t.back();
+    await t.openChat("Acme's invoice");
+    final adds = find.text(
+      "user@example.com is connected for calendar. This adds mail.",
+    );
+    await h.until(adds);
+    await t.reveal(find.text("Connect your mail"));
+    await h.shoot("76-offer-adding-card");
+  },
   // The card says why it asks, though the mode runs commands unasked.
   "sandbox_off_waiting": (t) async {
     final h = t.h;
