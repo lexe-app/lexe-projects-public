@@ -5,6 +5,7 @@
  * shared classes. */
 
 @import "../theme/tokens.css";
+@import "./ui/ghosts.css";
 
 /* --- Tokens --- */
 
