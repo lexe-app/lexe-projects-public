@@ -6,8 +6,8 @@ import Disclosure from "./Disclosure.svelte";
 import StackView from "./StackView.svelte";
 
 /**
- * A finished turn's steps, closed until the user opens it: how many, and how
- * many failed; then, opened, each row as it shows outside.
+ * A turn's steps, closed until the user opens it: how many, and how many
+ * failed; then, opened, each row as it shows outside.
  */
 let { steps, line }: { steps: Steps; line: Snippet<[Line]> } = $props();
 

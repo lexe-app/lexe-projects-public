@@ -119,7 +119,7 @@ const turn = [
 const words = (e: Element | null | undefined) =>
   e?.textContent?.replace(/\s+/g, " ").trim();
 
-describe("a finished turn's steps", () => {
+describe("a turn's steps", () => {
   afterEach(() => {
     views.chat = null;
     views.blocks = NO_BLOCKS;
@@ -170,10 +170,17 @@ describe("a finished turn's steps", () => {
     expect(words(page.toggle())).toBe("1 step");
   });
 
-  it("show one by one while the turn runs", () => {
+  it("show one by one while the running turn has three", () => {
     const page = open(turn, "thinking");
     expect(page.steps()).toBeNull();
     expect(page.calls()).toHaveLength(3);
+  });
+
+  it("fold but the newest once the running turn has four", () => {
+    const fourth = read("d", "lisbonlux.example");
+    const page = open([...turn.slice(0, 5), fourth], "thinking");
+    expect(words(page.toggle())).toBe("3 steps, 1 failed");
+    expect(page.calls()).toEqual(["lisbonlux.example"]);
   });
 
   it("open for a link to a call of theirs", async () => {

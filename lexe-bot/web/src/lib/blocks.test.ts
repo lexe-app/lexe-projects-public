@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import type { Block, ToolStatus } from "../../wasm/lexe_bot_wasm.js";
+import type {
+  Block,
+  ToolStatus,
+  TurnOutcome,
+} from "../../wasm/lexe_bot_wasm.js";
 import {
   applyBlocks,
   type BlockList,
@@ -457,6 +461,15 @@ describe("foldSteps", () => {
       state: { kind: "asked", signed: false },
     },
   });
+  /** A turn's end, at the step limit unless `outcome` says otherwise. */
+  const end = (
+    key: string,
+    outcome: TurnOutcome = { kind: "steps", steps: 200 },
+  ): Block => ({
+    key,
+    at: 1,
+    content: { kind: "turn_end", outcome, branches: null },
+  });
   /** Each row of `items`, folded: a line's key, or a fold's or stack's. */
   const rows = (items: Block[], running = false) =>
     foldSteps(foldRepeats(items), running).map((row) =>
@@ -508,14 +521,12 @@ describe("foldSteps", () => {
     ]);
   });
 
-  it("leaves a turn whose reply hasn't come, or that only thought", () => {
-    const calls = [user("u"), reply("r"), call("a", {}, null)];
-    expect(rows(calls)).toEqual(["u", "r", "a"]);
+  it("leaves a turn that only thought", () => {
     const thinking = [user("u"), thought("t"), reply("r")];
     expect(rows(thinking)).toEqual(["u", "t", "r"]);
   });
 
-  it("leaves the last turn while it runs, and folds those before it", () => {
+  it("folds the turns before a running one", () => {
     const turn = (n: string) => [
       user(`u${n}`),
       call(`a${n}`, {}, null),
@@ -530,14 +541,65 @@ describe("foldSteps", () => {
       "a2",
       "r2",
     ]);
-    expect(rows(items)).toEqual([
-      "u1",
-      "a1-steps",
-      "r1",
-      "u2",
-      "a2-steps",
-      "r2",
-    ]);
+  });
+
+  // The app's steps_test.dart holds the same cases, in the same order.
+
+  it("folds a turn that ended at the limit with no reply", () => {
+    const items = [
+      user("u"),
+      thought("t1"),
+      call("a", {}, null),
+      thought("t2"),
+      call("b", { status: "failed" }, null),
+      end("e"),
+    ];
+    expect(rows(items)).toEqual(["u", "t1-steps", "e"]);
+    const [, steps] = foldSteps(foldRepeats(items), false);
+    expect(steps).toMatchObject({ calls: 2, failed: 1 });
+  });
+
+  it("folds a turn stopped after a reply and more calls", () => {
+    const items = [
+      user("u"),
+      call("a", {}, null),
+      reply("r"),
+      call("b", {}, null),
+      call("c", {}, null),
+      end("e", { kind: "stopped" }),
+    ];
+    expect(rows(items)).toEqual(["u", "r", "a-steps", "e"]);
+  });
+
+  it("folds all but a running turn's newest step from its fourth", () => {
+    const turn = (n: number) => [
+      user("u"),
+      ...Array.from({ length: n }, (_, i) => call(`c${i}`, {}, null)),
+    ];
+    expect(rows(turn(3), true)).toEqual(["u", "c0", "c1", "c2"]);
+    expect(rows(turn(4), true)).toEqual(["u", "c0-steps", "c3"]);
+    expect(rows(turn(5), true)).toEqual(["u", "c0-steps", "c4"]);
+    const [, steps] = foldSteps(foldRepeats(turn(4)), true);
+    expect(steps).toMatchObject({ calls: 3, failed: 0 });
+  });
+
+  it("keeps a fold's key from running to finished", () => {
+    const items = [
+      user("u"),
+      thought("t"),
+      ...["a", "b", "c", "d"].map((key) => call(key, {}, null)),
+    ];
+    expect(rows(items, true)).toEqual(["u", "t-steps", "d"]);
+    expect(rows([...items, reply("r")])).toEqual(["u", "t-steps", "r"]);
+  });
+
+  it("keeps a waiting call out of a running turn's steps", () => {
+    const items = [
+      user("u"),
+      ...["a", "b", "c", "d"].map((key) => call(key, {}, null)),
+      call("w", { status: "waiting" }, null),
+    ];
+    expect(rows(items, true)).toEqual(["u", "a-steps", "d", "w"]);
   });
 
   it("finds the rows that hold a block, outermost first", () => {

@@ -715,6 +715,7 @@ const PAGES = {
   products: { scenario: "signed_in", path: "/", show: products },
   order: { scenario: "signed_in", path: "/", show: order },
   export: { scenario: "signed_in", path: "/", show: exportChat },
+  steps: { scenario: "signed_in", path: "/", show: steps },
 };
 
 /** Reads the credit history's next page, from the end of its first. */
@@ -1145,6 +1146,21 @@ async function footnotes({ page, shot }) {
   await send(page, "What's on in Lisbon in March? List your sources.");
   await replied("Sources:");
   await shot("sources");
+}
+
+/**
+ * A turn's steps folded: a dozen above the note of a turn stopped at its
+ * bound with no reply, then a running turn's eleven above its newest.
+ */
+async function steps({ page, shot }) {
+  const messages = page.getByRole("region", { name: "Messages" });
+  await send(page, "Grind through my notes");
+  await messages.getByText("Stopped after 12 steps.").waitFor();
+  await shot("stopped");
+  await go(page, "/");
+  await send(page, "Toil through my notes");
+  await messages.getByText("11 steps, 2 failed").waitFor();
+  await shot("running");
 }
 
 /**

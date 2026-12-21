@@ -402,6 +402,10 @@ describe("a cloud home's secrets, in Settings on the fake", () => {
     [...target.querySelectorAll("a")]
       .find((a) => words(a)?.includes("Signing in to the shop"))
       ?.click();
+    // The call is among the turn's steps, which open to show it.
+    const steps = () => target.querySelector<HTMLElement>(".steps .toggle");
+    await until(() => expect(steps()).not.toBeNull());
+    steps()!.click();
     const titles = () =>
       [...target.querySelectorAll(".toggle")].map((t) => words(t) ?? "");
     const typed = "Typed a secret into accounts.shop.example";

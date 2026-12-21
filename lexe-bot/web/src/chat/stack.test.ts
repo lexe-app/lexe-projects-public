@@ -157,13 +157,21 @@ describe("calls in a row that did the same thing", () => {
     navigate("/", { replace: true });
   });
 
-  /** Chat `c`'s page, showing `items`. */
+  /**
+   * Chat `c`'s page, showing `items`, a finished turn whose steps are opened,
+   * as its calls fold into them.
+   */
   function open(items: Block[]) {
     views.homes = [home];
     views.credits = creditsView(null);
     views.chat = chat;
     views.blocks = { chat: chat.id, items };
     const page = render(ChatPage, { routed: chat.id });
+    const steps = page.target.querySelector<HTMLElement>(".steps .toggle");
+    if (steps?.getAttribute("aria-expanded") === "false") {
+      steps.click();
+      flushSync();
+    }
     const stack = () => page.target.querySelector(".stack");
     const toggle = () => stack()?.querySelector<HTMLElement>(".toggle");
     /** Each line in the stack: its own toggle's words. */

@@ -72,8 +72,11 @@ describe("the browser's live view, on the fake", () => {
       "Done",
       "I couldn't",
     ]);
-    // Its `browser_open` ran, so its card offers no "Watch": the chat's
-    // header opens the tab's view.
+    // Its `browser_open` ran, so its card, among the turn's steps, offers no
+    // "Watch": the chat's header opens the tab's view.
+    const steps = () => target.querySelector<HTMLElement>(".steps .toggle");
+    await until(() => expect(steps()).not.toBeNull());
+    steps()!.click();
     await until(() =>
       expect(target.querySelector(".block.tool_call")).not.toBeNull(),
     );

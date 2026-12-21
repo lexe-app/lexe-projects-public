@@ -239,9 +239,10 @@ function repeats({ content }: Block): string | null {
 }
 
 /**
- * A finished turn's calls, with the thoughts among them, which show as one
- * line until it is opened: how many calls, and how many of them failed. Its
- * key is its first block's, with `-steps`.
+ * A turn's calls, with the thoughts among them, which show as one line until
+ * it is opened: how many calls, and how many of them failed. Its key is its
+ * first block's, with `-steps`, so that it keeps it as the turn runs on and
+ * ends.
  */
 export interface Steps {
   key: string;
@@ -250,14 +251,17 @@ export interface Steps {
   failed: number;
 }
 
+/** The fewest calls a running turn makes before its steps fold. */
+export const FEWEST_RUNNING_STEPS = 4;
+
 /**
- * `rows` with each finished turn's steps folded into one `Steps` row. The
- * steps of a turn whose last reply follows all its calls are the calls and
- * thoughts from its first to the last before that reply. They fold in the
- * last's place, just above the reply, and the other blocks among them, such
- * as an effect or an earlier reply, keep theirs. A call that waits for the
- * user is not a step. A turn is finished once a sent message follows it, or
- * once nothing runs.
+ * `rows` with each turn's steps folded into one `Steps` row: a finished
+ * turn's calls and thoughts from its first to its last, and a running turn's
+ * but the newest, once it has made `FEWEST_RUNNING_STEPS` calls. They fold
+ * in the last's place, just above the reply or the turn's end that follows
+ * them, and the other blocks among them, such as an effect or an earlier
+ * reply, keep theirs. A call that waits for the user is not a step. A turn is
+ * finished once a sent message follows it, or once nothing runs.
  */
 export function foldSteps(
   rows: readonly (Line | Stack)[],
@@ -271,23 +275,29 @@ export function foldSteps(
       turn.push(row);
       continue;
     }
-    folded.push(...(kind === "user" || !running ? foldTurn(turn) : turn), row);
+    const finished = kind === "user" || !running;
+    folded.push(...(finished ? foldTurn(turn) : foldRunning(turn)), row);
     turn = [];
   }
-  folded.push(...(running ? turn : foldTurn(turn)));
+  folded.push(...(running ? foldRunning(turn) : foldTurn(turn)));
   return folded;
 }
 
-/** A finished turn's rows, its steps folded if its last reply follows them. */
-function foldTurn(turn: (Line | Stack)[]): (Line | Stack | Steps)[] {
-  const reply = turn.findLastIndex(
-    (row) => "block" in row && row.block.content.kind === "assistant",
-  );
-  const first = turn.findIndex(isStep);
-  const callAfter = turn.slice(reply).some((row) => callsOf(row).length);
-  if (first < 0 || first > reply || callAfter) return turn;
+/**
+ * A running turn's rows, its steps but the newest folded once it has made
+ * `FEWEST_RUNNING_STEPS` calls.
+ */
+function foldRunning(turn: (Line | Stack)[]): (Line | Stack | Steps)[] {
+  const calls = turn.filter(isStep).flatMap(callsOf).length;
+  if (calls < FEWEST_RUNNING_STEPS) return turn;
+  const newest = turn.findLastIndex(isStep);
+  return [...foldTurn(turn.slice(0, newest)), ...turn.slice(newest)];
+}
 
-  const end = turn.slice(0, reply).findLastIndex(isStep) + 1;
+/** A finished turn's rows, its steps folded if it made a call. */
+function foldTurn(turn: (Line | Stack)[]): (Line | Stack | Steps)[] {
+  const first = turn.findIndex(isStep);
+  const end = turn.findLastIndex(isStep) + 1;
   const span = turn.slice(first, end);
   const steps = span.filter(isStep);
   const calls = steps.flatMap(callsOf);

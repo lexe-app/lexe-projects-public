@@ -90,9 +90,8 @@ interface Status {
 
 /**
  * A row of the list: a block, at its index in the blocks, calls in a row
- * that did the same thing, a finished turn's steps, what the agent is doing
- * after them, or the line that says Cloud's server failed a check, before
- * them.
+ * that did the same thing, a turn's steps, what the agent is doing after
+ * them, or the line that says Cloud's server failed a check, before them.
  */
 type Row =
   | Line
