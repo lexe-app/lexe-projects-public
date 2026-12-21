@@ -41,6 +41,10 @@
 //! - `PUT /v1/account/email`, account: [`SetEmailRequest`] → [`Empty`].
 //! - `DELETE /v1/account/email`, account: [`RemoveEmailRequest`] → [`Empty`].
 //! - `POST /v1/report`, account: [`ReportRequest`] → [`Empty`].
+//! - `PUT /v1/feedback?pictures=<n>&chat=true` ([`FeedbackQuery`]), account: a
+//!   sealed [`Feedback`](crate::feedback::Feedback)'s bytes, at most
+//!   [`MAX_SEALED_LEN`](crate::feedback::MAX_SEALED_LEN) →
+//!   [`FeedbackResponse`].
 //! - `POST /v1/log/append`, account, agent or home: [`AppendRequest`] →
 //!   [`AppendResponse`].
 //! - `GET /v1/log/read`, account, agent or home: [`ReadQuery`] →
@@ -140,6 +144,12 @@
 //! - `GET /v1/admin/free?days=<n>` ([`FreeQuery`]), account (an admin's): →
 //!   [`FreeReport`].
 //! - `GET /v1/admin/status`, account (an admin's): → [`StatusResponse`].
+//! - `GET /v1/admin/feedback?since=<id>` ([`FeedbackListQuery`]), account (an
+//!   admin's or a feedback reader's): → [`FeedbackList`].
+//! - `GET /v1/admin/feedback/{id}`, account (an admin's or a feedback
+//!   reader's): → a sealed feedback's bytes.
+//! - `DELETE /v1/admin/feedback/{id}`, account (an admin's or a feedback
+//!   reader's): → nothing (204).
 //! - `GET /v1/relay/home?home=<id>` ([`HomeQuery`]), agent or home: a WebSocket
 //!   of [`TokenMessage`], then [`RelayMessage`]s.
 //! - `GET /v1/relay/client?home=<id>&wait=true` ([`RelayClientQuery`]),
@@ -790,6 +800,52 @@ impl ReportRequest {
     /// 32 KiB. A device sends the first 32 KiB of a longer reply.
     pub const MAX_REPLY_LEN: usize = 32 * 1024;
     pub const MAX_NOTE_CHARS: usize = 2_000;
+}
+
+// --- Feedback --- //
+
+/// `PUT /v1/feedback?pictures=<n>&chat=true`: what a sealed feedback holds,
+/// in the clear, for the notice that support is mailed. The body is the
+/// sealed bytes. 413 past their most, 429 past the account's feedback for
+/// the day, and 404 where the server keeps none.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct FeedbackQuery {
+    pub pictures: u32,
+    /// Whether it includes a chat.
+    pub chat: bool,
+}
+
+/// The stored feedback's id.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct FeedbackResponse {
+    pub id: u64,
+}
+
+/// `GET /v1/admin/feedback?since=<id>`: the feedback the server keeps.
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct FeedbackListQuery {
+    /// Only the feedback after this one's id.
+    pub since: Option<u64>,
+}
+
+/// The feedback the server keeps, newest first.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct FeedbackList {
+    pub feedback: Vec<FeedbackRow>,
+}
+
+/// A stored feedback, as an admin sees it unopened.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct FeedbackRow {
+    pub id: u64,
+    pub account: AccountNumber,
+    /// Unix seconds.
+    pub received_at: u64,
+    /// The sealed bytes' length.
+    pub sealed_len: u64,
+    /// What its sender said it holds, as in [`FeedbackQuery`].
+    pub pictures: u32,
+    pub chat: bool,
 }
 
 // --- Credits --- //

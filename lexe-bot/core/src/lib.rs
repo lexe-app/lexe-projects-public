@@ -8,6 +8,7 @@
 //! - [`copy`]: the copies a device keeps of a cloud home's files, sealed.
 //! - [`deploy`]: each deployment's origins and release keys.
 //! - [`enclave`]: what a home's checkers verified of the enclaves it calls.
+//! - [`feedback`]: what a person writes Lexe, sealed to Lexe's feedback key.
 //! - [`folders`]: the command that shares a folder of the user's computer.
 //! - [`ghost`]: a bot's ghost, the color and the shape it is drawn as.
 //! - [`ids`]: identifiers for accounts, homes, chats, nodes, writers, routines,
@@ -40,6 +41,7 @@ pub mod browser;
 pub mod copy;
 pub mod deploy;
 pub mod enclave;
+pub mod feedback;
 pub mod folders;
 pub mod ghost;
 pub mod ids;
