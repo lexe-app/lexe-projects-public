@@ -354,7 +354,19 @@ grant: Grant,
  * The provider whose button alone it shows, if the call names one
  * or an account there; else it shows every provider's.
  */
-provider: ConnectionProvider | null, state: OfferState, } | { "kind": "folder_request", 
+provider: ConnectionProvider | null, 
+/**
+ * What the agent will do with the connection, in its words: the
+ * call's `why`, as the tool took it. `None` for an older call.
+ */
+why: string | null, 
+/**
+ * That the account the call names is connected for other grants,
+ * to which this adds its own, from the home's record:
+ * "ada@example.com is connected for calendar. This adds
+ * mail."
+ */
+adds: string | null, state: OfferState, } | { "kind": "folder_request", 
 /**
  * The call's node, which `approve` names.
  */
@@ -1235,7 +1247,7 @@ error: string, };
  * What a fake client starts as, by its name, such as `sync_offline`, so
  * that a UI can show screens that the fake's flows don't reach.
  */
-export type FakeScenario = "signed_out" | "signed_in" | "invite_required" | "sign_up_unfinished" | "code_sign_up" | "code_sign_in" | "code_wrong" | "code_spent" | "email_taken" | "sync_offline" | "sync_refused" | "cloud_start_failed" | "cloud_no_host" | "delete_fails" | "delete_payment_pending" | "deleted_elsewhere" | "reset_elsewhere" | "email_none" | "email_adding" | "email_changing" | "email_refused" | "email_undeliverable" | "no_credit" | "credits_fail" | "deposit_kept" | "deposit_earlier" | "deposit_failed" | "sandbox_in_force" | "sandbox_off" | "sandbox_off_waiting" | "update_ready" | "update_refused" | "plan_none" | "plan_used_up" | "plan_lapsed" | "plan_cancelled" | "plan_comped" | "resume_refused" | "checkout_paid" | "checkout_fails" | "checkout_expires" | "routine_waits" | "routine_missed" | "routine_replied" | "bots" | "computer_deleted" | "computer_deleted_active" | "computer_new" | "wallet_connected" | "wallet_retrying" | "wallet_revoked" | "wallet_expired" | "connect_rejected" | "connect_expires" | "wallet_waits" | "wallet_charge_slow" | "wallet_charge_fails" | "invoice_paid" | "invoice_expires" | "connections_none" | "mail_connected" | "send_auto" | "files_connected" | "connection_broken" | "connection_flow_open" | "connections_unavailable" | "offer_waiting" | "event_change_waiting" | "connection_fails" | "connection_expires" | "home_halted" | "home_unreachable" | "disk_third_used" | "disk_almost_full" | "files_asleep" | "files_change" | "model_quiet" | "secrets_kept" | "secrets_full" | "browser_hand_over" | "browser_elsewhere" | "desktop_shown" | "methods_no_plan" | "methods" | "plan_extra_in_use" | "plan_renewal_off" | "plan_due" | "plan_due_card" | "plan_paused" | "plan_retry_fails" | "plan_ended" | "plan_apple" | "plan_apple_ends" | "plan_apple_then_card" | "plan_apple_retrying";
+export type FakeScenario = "signed_out" | "signed_in" | "invite_required" | "sign_up_unfinished" | "code_sign_up" | "code_sign_in" | "code_wrong" | "code_spent" | "email_taken" | "sync_offline" | "sync_refused" | "cloud_start_failed" | "cloud_no_host" | "delete_fails" | "delete_payment_pending" | "deleted_elsewhere" | "reset_elsewhere" | "email_none" | "email_adding" | "email_changing" | "email_refused" | "email_undeliverable" | "no_credit" | "credits_fail" | "deposit_kept" | "deposit_earlier" | "deposit_failed" | "sandbox_in_force" | "sandbox_off" | "sandbox_off_waiting" | "update_ready" | "update_refused" | "plan_none" | "plan_used_up" | "plan_lapsed" | "plan_cancelled" | "plan_comped" | "resume_refused" | "checkout_paid" | "checkout_fails" | "checkout_expires" | "routine_waits" | "routine_missed" | "routine_replied" | "bots" | "computer_deleted" | "computer_deleted_active" | "computer_new" | "wallet_connected" | "wallet_retrying" | "wallet_revoked" | "wallet_expired" | "connect_rejected" | "connect_expires" | "wallet_waits" | "wallet_charge_slow" | "wallet_charge_fails" | "invoice_paid" | "invoice_expires" | "connections_none" | "mail_connected" | "send_auto" | "files_connected" | "connection_broken" | "connection_flow_open" | "connections_unavailable" | "offer_waiting" | "offer_adding" | "event_change_waiting" | "connection_fails" | "connection_expires" | "home_halted" | "home_unreachable" | "disk_third_used" | "disk_almost_full" | "files_asleep" | "files_change" | "model_quiet" | "secrets_kept" | "secrets_full" | "browser_hand_over" | "browser_elsewhere" | "desktop_shown" | "methods_no_plan" | "methods" | "plan_extra_in_use" | "plan_renewal_off" | "plan_due" | "plan_due_card" | "plan_paused" | "plan_retry_fails" | "plan_ended" | "plan_apple" | "plan_apple_ends" | "plan_apple_then_card" | "plan_apple_retrying";
 
 /**
  * How a wallet or its user ends what waits on it: a flow that connects it,

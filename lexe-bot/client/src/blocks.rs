@@ -17,6 +17,7 @@ use lexe_bot_core::{
     browser::{self, HandOver},
     ids::{ChatId, NodeId},
     log::{self, Gate, GateReason, Node, Part, Payload, RecordRef, Request},
+    offer,
     order::Order,
     pictures::Pictures,
     products::Products,
@@ -677,6 +678,8 @@ impl Renderer<'_> {
             home: home.to_string(),
             grant: connections::helpers::grant_view(offer.grant)?,
             provider: provider.map(connections::helpers::provider_view),
+            why: offer::why(offer.why.as_deref()).ok(),
+            adds: self.state.offer_adds(home, &offer, shown),
             state,
         })
     }
@@ -1789,6 +1792,20 @@ pub(crate) mod test {
             }
         }
 
+        /// What offer `node`'s card says under its title: its `why`, and
+        /// what it adds to a connection.
+        fn offer_lines(
+            &mut self,
+            node: NodeId,
+        ) -> (Option<String>, Option<String>) {
+            let key = node.to_string();
+            let block = self.blocks().into_iter().find(|b| b.key == key);
+            match block.map(|block| block.content) {
+                Some(BlockContent::Offer { why, adds, .. }) => (why, adds),
+                _ => panic!("A card"),
+            }
+        }
+
         /// The block of the call `node`, as an offer's state if it is one.
         fn offer_state(&mut self, node: NodeId) -> Option<OfferState> {
             let key = node.to_string();
@@ -2041,6 +2058,67 @@ pub(crate) mod test {
                 ) => assert_eq!((status, output), (ToolStatus::Failed, vec![])),
                 (kind, other) => panic!("{kind}: {other:?}"),
             }
+        }
+    }
+
+    /// An offer's card shows its `why` as the tool takes it, and none for
+    /// an older call; one naming an account connected for other grants
+    /// says so, as the home's record had it when the offer was made.
+    #[test]
+    fn an_offer_says_why_and_what_it_adds() {
+        use serde_json::json;
+
+        let mut log = started();
+        let google = ConnectionProvider::Google;
+        let ada = "ada@example.com";
+        let grants = vec![Grant::Calendar, Grant::Files];
+        log.connect(connection(home(), 1, google, ada, grants));
+        let long = "a".repeat(offer::MAX_WHY_CHARS + 1);
+        let why = "To look for the Hatch order";
+        let adds = "ada@example.com is connected for calendar and files. \
+                    This adds mail.";
+        let cases = [
+            (json!({ "kind": "mail" }), None, None),
+            (
+                json!({ "kind": "mail", "why": " To look\n" }),
+                Some("To look"),
+                None,
+            ),
+            (json!({ "kind": "mail", "why": long }), None, None),
+            (
+                json!({ "kind": "mail", "why": why, "account": ada }),
+                Some(why),
+                Some(adds),
+            ),
+            (
+                json!({ "kind": "files", "why": why, "account": ada }),
+                Some(why),
+                None,
+            ),
+        ];
+        for (n, (input, why, adds)) in (3..).zip(cases) {
+            let input = input.to_string();
+            log.offer_of(id(n), &input, Some(Gate::Approval));
+            let lines = (why.map(str::to_owned), adds.map(str::to_owned));
+            assert_eq!(log.offer_lines(id(n)), lines, "{input}");
+        }
+
+        // Named before Ada connected, or once she broke, it adds to nothing.
+        let mut log = started();
+        let mail = json!({ "kind": "mail", "why": why, "account": ada });
+        let mail = mail.to_string();
+        log.offer_of(id(3), &mail, Some(Gate::Approval));
+        log.connect(connection(home(), 1, google, ada, vec![Grant::Calendar]));
+        let broken = Connection {
+            state: ConnectionState::Broken {
+                why: "Google refused the grant".to_owned(),
+            },
+            ..connection(home(), 1, google, ada, vec![Grant::Calendar])
+        };
+        log.connect(broken);
+        log.offer_of(id(4), &mail, Some(Gate::Approval));
+        for node in [id(3), id(4)] {
+            assert_eq!(log.offer_lines(node), (Some(why.to_owned()), None));
         }
     }
 

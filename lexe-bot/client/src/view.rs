@@ -1446,6 +1446,14 @@ pub enum BlockContent {
         /// The provider whose button alone it shows, if the call names one
         /// or an account there; else it shows every provider's.
         provider: Option<ConnectionProvider>,
+        /// What the agent will do with the connection, in its words: the
+        /// call's `why`, as the tool took it. `None` for an older call.
+        why: Option<String>,
+        /// That the account the call names is connected for other grants,
+        /// to which this adds its own, from the home's record:
+        /// "ada@example.com is connected for calendar. This adds
+        /// mail."
+        adds: Option<String>,
         state: OfferState,
     },
     /// The agent asks the user to share a folder of the computer, by a

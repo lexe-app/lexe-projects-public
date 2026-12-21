@@ -119,6 +119,9 @@ export const FAKE_SCENARIOS: Record<FakeScenario, string> = {
   connection_flow_open: "Signed in, with a flow open that connects your mail",
   connections_unavailable: "Signed in, where the cloud home connects nothing",
   offer_waiting: "Signed in, with a chat waiting at an offer to connect mail",
+  offer_adding:
+    "Signed in, with a chat waiting at an offer to add mail to a calendar's " +
+    "account",
   event_change_waiting:
     "Signed in, with a chat waiting at a change of an event in your calendar",
   connection_fails: "Signed in, where each flow that connects mail fails",

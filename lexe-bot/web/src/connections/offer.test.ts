@@ -63,6 +63,8 @@ const offer = (
   home: "cloud",
   grant,
   provider: null,
+  why: null,
+  adds: null,
   state,
 });
 

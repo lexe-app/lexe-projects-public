@@ -21868,12 +21868,16 @@ class OfferBlockContent extends BlockContent {
   final String home;
   final Grant grant;
   final ConnectionProvider? provider;
+  final String? why;
+  final String? adds;
   final OfferState state;
   const OfferBlockContent({
     required this.call,
     required this.home,
     required this.grant,
     this.provider,
+    this.why,
+    this.adds,
     required this.state,
   });
   OfferBlockContent._(
@@ -21881,6 +21885,8 @@ class OfferBlockContent extends BlockContent {
     String this.home,
     Grant this.grant,
     ConnectionProvider? this.provider,
+    String? this.why,
+    String? this.adds,
     OfferState this.state,
   );
   static LiftRetVal<OfferBlockContent> read(Uint8List buf) {
@@ -21905,13 +21911,23 @@ class OfferBlockContent extends BlockContent {
     );
     final provider = provider_lifted.value;
     new_offset += provider_lifted.bytesRead;
+    final why_lifted = FfiConverterOptionalString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final why = why_lifted.value;
+    new_offset += why_lifted.bytesRead;
+    final adds_lifted = FfiConverterOptionalString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final adds = adds_lifted.value;
+    new_offset += adds_lifted.bytesRead;
     final state_lifted = FfiConverterOfferState.read(
       Uint8List.view(buf.buffer, new_offset),
     );
     final state = state_lifted.value;
     new_offset += state_lifted.bytesRead;
     return LiftRetVal(
-      OfferBlockContent._(call, home, grant, provider, state),
+      OfferBlockContent._(call, home, grant, provider, why, adds, state),
       new_offset,
     );
   }
@@ -21929,6 +21945,8 @@ class OfferBlockContent extends BlockContent {
         FfiConverterString.allocationSize(home) +
         FfiConverterGrant.allocationSize(grant) +
         FfiConverterOptionalConnectionProvider.allocationSize(provider) +
+        FfiConverterOptionalString.allocationSize(why) +
+        FfiConverterOptionalString.allocationSize(adds) +
         FfiConverterOfferState.allocationSize(state) +
         4;
   }
@@ -21953,6 +21971,14 @@ class OfferBlockContent extends BlockContent {
       provider,
       Uint8List.view(buf.buffer, new_offset),
     );
+    new_offset += FfiConverterOptionalString.write(
+      why,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterOptionalString.write(
+      adds,
+      Uint8List.view(buf.buffer, new_offset),
+    );
     new_offset += FfiConverterOfferState.write(
       state,
       Uint8List.view(buf.buffer, new_offset),
@@ -21968,9 +21994,11 @@ class OfferBlockContent extends BlockContent {
           home == other.home &&
           grant == other.grant &&
           provider == other.provider &&
+          why == other.why &&
+          adds == other.adds &&
           state == other.state;
   @override
-  get hashCode => (call, home, grant, provider, state).hashCode;
+  get hashCode => (call, home, grant, provider, why, adds, state).hashCode;
 }
 
 class FolderRequestBlockContent extends BlockContent {

@@ -456,6 +456,10 @@ pub enum Scenario {
     /// agent's offer to connect the user's mail.
     OfferWaiting,
     /// Signed in, with the cloud home awake, the user's calendar at Google
+    /// connected to it, and a chat on it waiting at the agent's offer to
+    /// connect that account's mail too.
+    OfferAdding,
+    /// Signed in, with the cloud home awake, the user's calendar at Google
     /// connected to it, and a chat on it waiting at the agent's change of
     /// an event, whose approval says which event, what the change does and
     /// whom it emails.
@@ -785,6 +789,14 @@ impl Client {
             Scenario::OfferWaiting => {
                 let cloud = world.wake_cloud();
                 world.offer_waits(cloud, now);
+            }
+            Scenario::OfferAdding => {
+                let cloud = world.wake_cloud();
+                let google = ConnectionProvider::Google;
+                let state = ConnectionState::Connected;
+                let calendar = vec![Grant::Calendar];
+                world.connect(cloud, now - day * 1000, google, calendar, state);
+                world.offer_adds(cloud, now);
             }
             Scenario::EventChangeWaiting => {
                 let cloud = world.wake_cloud();
@@ -2200,6 +2212,7 @@ impl Ctx {
             | Scenario::ConnectionFlowOpen
             | Scenario::ConnectionsUnavailable
             | Scenario::OfferWaiting
+            | Scenario::OfferAdding
             | Scenario::EventChangeWaiting
             | Scenario::ConnectionFails
             | Scenario::ConnectionExpires
@@ -2373,6 +2386,7 @@ impl Ctx {
             | Scenario::ConnectionBroken
             | Scenario::ConnectionsUnavailable
             | Scenario::OfferWaiting
+            | Scenario::OfferAdding
             | Scenario::EventChangeWaiting
             | Scenario::ConnectionFails
             | Scenario::ConnectionExpires
@@ -4602,7 +4616,8 @@ impl Ctx {
                     && c.grants.contains(&kind)
             })
         });
-        let input = json!({ "kind": kind }).to_string();
+        let why = script::offer_why(kind);
+        let input = json!({ "kind": kind, "why": why }).to_string();
         if !granted {
             let reply = match kind {
                 Grant::Calendar => script::OFFER_CALENDAR_REPLY,
@@ -6296,7 +6311,25 @@ impl World {
         let mut seed = Seeder::new(self, home, now - 5 * 60 * 1000);
         seed.new_chat(device, script::OFFER_ASK, "Acme's invoice");
         seed.assistant(None, script::OFFER_MAIL_REPLY);
-        let input = json!({ "kind": Grant::Mail }).to_string();
+        let why = script::offer_why(Grant::Mail);
+        let input = json!({ "kind": Grant::Mail, "why": why }).to_string();
+        seed.tool_call(OFFER_CONNECTION, &input, Some(Gate::Approval), None);
+    }
+
+    /// A chat on `home`, from a few minutes before `now`, waiting at the
+    /// agent's offer to connect the mail of the account its calendar is
+    /// connected at.
+    fn offer_adds(&mut self, home: HomeId, now: u64) {
+        let device = self.device;
+        let mut seed = Seeder::new(self, home, now - 5 * 60 * 1000);
+        seed.new_chat(device, script::OFFER_ASK, "Acme's invoice");
+        seed.assistant(None, script::OFFER_ADDS_REPLY);
+        let input = json!({
+            "kind": Grant::Mail,
+            "account": EMAIL,
+            "why": script::OFFER_ADDS_WHY,
+        });
+        let input = input.to_string();
         seed.tool_call(OFFER_CONNECTION, &input, Some(Gate::Approval), None);
     }
 
@@ -8295,6 +8328,21 @@ I can save a one-page summary of all three to `~/notes/summary.md`.";
     pub(super) const OFFER_FILES_REPLY: &str =
         "I can't see your files yet. Connect them, and I'll look.";
 
+    pub(super) const OFFER_ADDS_REPLY: &str =
+        "Only your calendar is connected. Add your mail, and I'll look.";
+
+    pub(super) const OFFER_ADDS_WHY: &str =
+        "To find Acme's invoice in user@example.com";
+
+    /// What the fake agent says it will do with a connection of `kind`.
+    pub(super) fn offer_why(kind: Grant) -> &'static str {
+        match kind {
+            Grant::Calendar => "To see what's on your calendar",
+            Grant::Files => "To find the file you asked about",
+            _ => "To find Acme's invoice in your mail",
+        }
+    }
+
     pub(super) const ALREADY_CONNECTED: &str = "Connected.";
 
     pub(super) const CONNECTED_REPLY: &str = "Thanks, it's connected. (The \
@@ -9981,7 +10029,8 @@ mod test {
     }
 
     /// Opens the chat waiting at the agent's offer, in
-    /// [`Scenario::OfferWaiting`]; returns the cloud home's id.
+    /// [`Scenario::OfferWaiting`] or [`Scenario::OfferAdding`]; returns the
+    /// cloud home's id.
     async fn open_offer(client: &Client, ui: &mut Ui) -> String {
         ui.until("ready", ready).await;
         let chat = ui.mirror.chats.iter().find(|c| c.title == "Acme's invoice");
@@ -10059,6 +10108,23 @@ mod test {
             connections.is_some_and(|c| c.len() == 1 && c[0].state == gone)
         };
         ui.until("disconnected", went).await;
+    }
+
+    /// An offer's card says why the agent asks, and what it adds to the
+    /// account it names, connected for something else.
+    #[tokio::test(start_paused = true)]
+    async fn an_offer_says_why_and_what_it_adds() {
+        let client = client(Scenario::OfferAdding);
+        let mut ui = Ui::new(&client);
+        open_offer(&client, &mut ui).await;
+        let card = ui.mirror.blocks.iter().find_map(|b| match &b.content {
+            BlockContent::Offer { why, adds, .. } =>
+                Some((why.as_deref(), adds.as_deref())),
+            _ => None,
+        });
+        let adds =
+            "user@example.com is connected for calendar. This adds mail.";
+        assert_eq!(card, Some((Some(script::OFFER_ADDS_WHY), Some(adds))));
     }
 
     /// "Not now" declines an offer, and the turn goes on without it.
@@ -10773,6 +10839,7 @@ mod test {
             ("connection_flow_open", Scenario::ConnectionFlowOpen),
             ("connections_unavailable", Scenario::ConnectionsUnavailable),
             ("offer_waiting", Scenario::OfferWaiting),
+            ("offer_adding", Scenario::OfferAdding),
             ("event_change_waiting", Scenario::EventChangeWaiting),
             ("connection_fails", Scenario::ConnectionFails),
             ("connection_expires", Scenario::ConnectionExpires),

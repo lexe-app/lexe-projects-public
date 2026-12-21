@@ -59,6 +59,8 @@ async function start(scenario: FakeScenario = "connections_none") {
     home: cloud.id,
     grant: "mail",
     provider: null,
+    why: null,
+    adds: null,
     state: { kind: "waiting" },
   } as const;
   const card = mount(Card, { target, props: { chat: "chat", content } });

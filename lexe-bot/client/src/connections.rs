@@ -195,6 +195,34 @@ impl AccountState {
         })
     }
 
+    /// The card's line saying that the connection `offer`'s `account`
+    /// names, as `home`'s record had it at `shown`, is connected for other
+    /// grants: "ada@example.com is connected for calendar. This adds mail."
+    /// `None` if it names none, or one broken or granting the offer's.
+    pub(crate) fn offer_adds(
+        &self,
+        home: HomeId,
+        offer: &helpers::Offer,
+        shown: Option<u64>,
+    ) -> Option<String> {
+        let named = offer.named_at(&self.model, home, shown?)?;
+        let works = named.state == log::ConnectionState::Connected;
+        if !works || named.grants.contains(&offer.grant) {
+            return None;
+        }
+        let adds = helpers::grant_words(offer.grant)?;
+        let others = named.grants.iter().copied();
+        let others = others.filter_map(helpers::grant_words);
+        let others = others.collect::<Vec<_>>().join(" and ");
+        if others.is_empty() {
+            return None;
+        }
+        let name = named.name(&helpers::live(&self.model, home));
+        Some(format!(
+            "{name} is connected for {others}. This adds {adds}."
+        ))
+    }
+
     /// `home`'s connections, by address: each not disconnected, and the one
     /// it disconnected last, while none of the others is to its account.
     pub fn connection_views(&self, home: HomeId) -> Vec<ConnectionView> {
@@ -429,6 +457,9 @@ pub(crate) mod helpers {
         pub grant: log::Grant,
         pub provider: Option<log::ConnectionProvider>,
         pub account: Option<String>,
+        /// What the agent will do with the connection; an older call has
+        /// none.
+        pub why: Option<String>,
     }
 
     impl Offer {
@@ -474,6 +505,17 @@ pub(crate) mod helpers {
     /// What an `offer_connection` call's `input` offers to connect.
     pub(crate) fn offered(input: &str) -> Option<Offer> {
         serde_json::from_str(input).ok()
+    }
+
+    /// `grant` in a sentence's words, as "mail"; `None` for one this
+    /// version doesn't know.
+    pub(super) fn grant_words(grant: log::Grant) -> Option<&'static str> {
+        match grant {
+            log::Grant::Mail => Some("mail"),
+            log::Grant::Calendar => Some("calendar"),
+            log::Grant::Files => Some("files"),
+            log::Grant::Unknown => None,
+        }
     }
 
     /// Whether `a` and `b` are to the same account, as far as the log says.
