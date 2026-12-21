@@ -2,6 +2,7 @@
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  botPath,
   chatPath,
   filesPath,
   navigate,
@@ -20,6 +21,8 @@ describe("parseRoute", () => {
     });
     expect(parseRoute("/settings")).toEqual({ page: "settings" });
     expect(parseRoute("/routines")).toEqual({ page: "routines" });
+    expect(parseRoute("/bots")).toEqual({ page: "bots" });
+    expect(parseRoute("/bot/0a1b2c")).toEqual({ page: "bot", chat: "0a1b2c" });
     expect(parseRoute("/checkout/done")).toEqual({ page: "checkout_done" });
     expect(parseRoute("/connect/nwc/return")).toEqual({
       page: "wallet_return",
@@ -48,6 +51,8 @@ describe("parseRoute", () => {
     expect(parseRoute("/chat/")).toEqual({ page: "not_found" });
     expect(parseRoute("/chat/NOT-HEX")).toEqual({ page: "not_found" });
     expect(parseRoute("/chat/ab/more")).toEqual({ page: "not_found" });
+    expect(parseRoute("/bot/")).toEqual({ page: "not_found" });
+    expect(parseRoute("/bot/NOT-HEX")).toEqual({ page: "not_found" });
     expect(parseRoute("/nope")).toEqual({ page: "not_found" });
   });
 
@@ -57,6 +62,10 @@ describe("parseRoute", () => {
       chat: "ff00",
     });
     expect(parseRoute(chatPath(null))).toEqual({ page: "chat", chat: null });
+  });
+
+  it("round-trips a bot's path", () => {
+    expect(parseRoute(botPath("ff00"))).toEqual({ page: "bot", chat: "ff00" });
   });
 
   it("puts a block's key in a chat's fragment", () => {

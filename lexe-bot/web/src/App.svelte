@@ -248,7 +248,7 @@ $effect(() => {
   const accountPage =
     route.page === "chat"
       ? route.chat !== null
-      : ["settings", "routines", "files", "credits", "add"].includes(
+      : ["settings", "routines", "bots", "bot", "files", "credits", "add"].includes(
           route.page,
         );
   if (accountPage) navigate("/", { replace: true });

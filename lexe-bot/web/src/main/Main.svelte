@@ -2,6 +2,8 @@
 import { tick, untrack } from "svelte";
 import { MediaQuery } from "svelte/reactivity";
 import type { AccountView } from "../../wasm/lexe_bot_wasm.js";
+import BotPage from "../bots/BotPage.svelte";
+import BotsPage from "../bots/BotsPage.svelte";
 import ChatPage from "../chat/ChatPage.svelte";
 import { followSignIn } from "../connections/signIn";
 import CreditsPage from "../credits/CreditsPage.svelte";
@@ -38,6 +40,8 @@ const page = $derived(
   route.page === "chat" ||
     route.page === "settings" ||
     route.page === "routines" ||
+    route.page === "bots" ||
+    route.page === "bot" ||
     route.page === "files" ||
     route.page === "credits"
     ? route.page
@@ -67,6 +71,14 @@ $effect(() => {
 $effect(() => {
   void route;
   if (untrack(() => drawerOpen)) closeDrawer({ refocus: false });
+});
+
+// The Routines page's address, which people kept, goes to the Bots page,
+// which lists the routines where the client shows bots.
+$effect(() => {
+  if (route.page === "routines" && views.bots) {
+    navigate("/bots", { replace: true });
+  }
 });
 
 // A connect click's tab gets its sign-in here, whichever page shows by then.
@@ -156,8 +168,12 @@ function back() {
           {menuButton}
           ondelete={() => (deleting = true)}
         />
-      {:else if route.page === "routines"}
+      {:else if route.page === "routines" && !views.bots}
         <RoutinesPage {menuButton} />
+      {:else if views.bots && (route.page === "bots" || route.page === "routines")}
+        <BotsPage {menuButton} />
+      {:else if views.bots && route.page === "bot"}
+        <BotPage chat={route.chat} {menuButton} />
       {:else if route.page === "files"}
         <FilesPage {route} {menuButton} />
       {:else if route.page === "credits"}

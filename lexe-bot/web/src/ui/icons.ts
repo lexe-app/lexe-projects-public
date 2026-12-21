@@ -59,6 +59,7 @@ export const PATHS = {
   paperclip:
     '<path d="m20.5 11.5-8.3 8.3a5.5 5.5 0 0 1-7.8-7.8l8.6-8.6a3.7 3.7 0 0 1 5.2 5.2l-8.6 8.6a1.8 1.8 0 0 1-2.6-2.6l7.9-7.9"/>',
   pencil: '<path d="M4 20h4L19 9l-4-4L4 16v4Z"/><path d="m13 7 4 4"/>',
+  pin: '<path d="M9 3.5h6M10 3.5V9l-3 4h10l-3-4V3.5M12 13v7.5"/>',
   play: '<path d="M7.5 5v14l11-7Z"/>',
   plus: '<path d="M12 5v14"/><path d="M5 12h14"/>',
   pointer: '<path d="m4 4 7 17 2.5-7.5L21 11Z"/><path d="m13.5 13.5 6 6"/>',

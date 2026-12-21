@@ -48,7 +48,15 @@ let {
   /** The open chat, or the one about to open; null for a new chat. */
   current: string | null;
   /** The page showing, to mark its link. */
-  page: "chat" | "settings" | "routines" | "files" | "credits" | "other";
+  page:
+    | "chat"
+    | "settings"
+    | "routines"
+    | "bots"
+    | "bot"
+    | "files"
+    | "credits"
+    | "other";
   /** Called once a link is followed, to close the drawer. */
   onnavigate: () => void;
   /** Shows a close button, in the drawer. */
@@ -62,6 +70,8 @@ const sync = $derived(account.sync.state);
 let renaming = $state<string>();
 /** The home whose pairing form shows. */
 let pairing = $state<string>();
+/** Where the routines are: on the Bots page, where the client shows bots. */
+const routinesPath = $derived(views.bots ? "/bots" : "/routines");
 
 function go(path: string) {
   navigate(path);
@@ -113,11 +123,12 @@ function wake(home: HomeView, button: HTMLElement) {
 
   <a
     class="nav"
-    href="/routines"
-    aria-current={page === "routines" ? "page" : undefined}
-    onclick={(e) => follow(e, "/routines")}
+    href={routinesPath}
+    aria-current={page === "routines" || page === "bots" ? "page" : undefined}
+    onclick={(e) => follow(e, routinesPath)}
   >
-    <Icon name="clock" size={16} /> Routines
+    <Icon name="clock" size={16} />
+    {views.bots ? "Bots" : "Routines"}
   </a>
   <a
     class="nav"

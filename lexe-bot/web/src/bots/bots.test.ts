@@ -1,0 +1,150 @@
+// @vitest-environment happy-dom
+import { flushSync } from "svelte";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type {
+  BotView,
+  ChatSummary,
+  Client,
+  HomeView,
+  RoutineView,
+} from "../../wasm/lexe_bot_wasm.js";
+import { connect, views } from "../lib/views.svelte";
+import { render } from "../test/mount.svelte";
+import BotPage from "./BotPage.svelte";
+import { botsOf, lastRun, looseRoutines } from "./bots";
+
+const sent: Record<string, unknown>[] = [];
+connect({
+  subscribe() {},
+  dispatch: (intent: Record<string, unknown>) => sent.push(intent),
+} as unknown as Client);
+
+const bot = (change: Partial<BotView> = {}): BotView => ({
+  color: "lime",
+  shape: "round",
+  since: Date.UTC(2026, 11, 12, 12),
+  pin: null,
+  pending: false,
+  ...change,
+});
+
+const summary = (
+  id: string,
+  title: string,
+  botView: BotView | null = null,
+): ChatSummary => ({
+  id,
+  home: "cloud",
+  title,
+  updated_at: 0,
+  run: "idle",
+  pending: false,
+  held: true,
+  unread: false,
+  bot: botView,
+});
+
+function routine(change: Partial<RoutineView> = {}): RoutineView {
+  return {
+    id: "r",
+    home: "cloud",
+    schedule: { kind: "cron", expr: "0 8 * * *", tz: "UTC" },
+    prompt: "Check the price",
+    name: null,
+    chat: null,
+    enabled: true,
+    done: false,
+    auto: false,
+    pending: false,
+    running: false,
+    last_run: null,
+    waiting: null,
+    missed: null,
+    waits_for_device: false,
+    ...change,
+  };
+}
+
+describe("bots", () => {
+  it("are the chats that are bots, in the chats' order", () => {
+    const chats = [
+      summary("a", "Shopper", bot({ pin: 2 })),
+      summary("b", "Lisbon in March"),
+      summary("c", "Plant care", bot()),
+    ];
+    expect(botsOf(chats).map((chat) => chat.title)).toEqual([
+      "Shopper",
+      "Plant care",
+    ]);
+  });
+
+  it("leave out the routines that post in no bot", () => {
+    const chats = [summary("a", "Shopper", bot()), summary("b", "Notes")];
+    const routines = [
+      routine({ id: "in", chat: "a" }),
+      routine({ id: "chat", chat: "b" }),
+      routine({ id: "new", chat: null }),
+    ];
+    expect(looseRoutines(routines, chats).map((r) => r.id)).toEqual([
+      "chat",
+      "new",
+    ]);
+  });
+
+  it("say what a routine did last", () => {
+    const now = Date.UTC(2026, 11, 21, 12);
+    expect(lastRun(routine(), now)).toBe("hasn't run yet");
+    expect(lastRun(routine({ last_run: now - 60_000 }), now)).toMatch(
+      /^last ran \d+:\d\d/,
+    );
+    expect(lastRun(routine({ enabled: false }), now)).toBe(
+      "off, hasn't run yet",
+    );
+  });
+});
+
+describe("a bot's page", () => {
+  beforeEach(() => {
+    const state = { kind: "asleep" };
+    const cloud = { id: "cloud", name: "Cloud", selected: true, state };
+    views.homes = [cloud] as HomeView[];
+  });
+  afterEach(() => {
+    sent.length = 0;
+    views.chats = [];
+    views.routines = [];
+  });
+
+  it("says a routine on Free waits for a device", () => {
+    views.chats = [summary("a", "Shopper", bot())];
+    views.routines = [routine({ chat: "a", waits_for_device: true })];
+    const { lines } = render(BotPage, { chat: "a" });
+    expect(lines()).toContain(
+      "Cloud can't start on its own yet, so the routine waits for one of " +
+        "your devices.",
+    );
+  });
+
+  it("asks for what changes alone", () => {
+    views.chats = [summary("a", "Shopper", bot())];
+    const { click } = render(BotPage, { chat: "a" });
+    click("Pin to top");
+    flushSync();
+    expect(sent).toEqual([
+      {
+        kind: "set_bot",
+        chat: "a",
+        name: null,
+        color: null,
+        shape: null,
+        pin: true,
+      },
+    ]);
+  });
+
+  it("says a chat isn't a bot", () => {
+    views.chats = [summary("b", "Notes")];
+    const { text } = render(BotPage, { chat: "b" });
+    expect(text()).toContain("This chat isn't a bot.");
+  });
+});

@@ -8,6 +8,10 @@ export type Route =
   | { page: "chat"; chat: string | null }
   | { page: "settings" }
   | { page: "routines" }
+  /** Every bot, with its routines, and the routines in no bot. */
+  | { page: "bots" }
+  /** Chat `chat`'s page as a bot. */
+  | { page: "bot"; chat: string }
   /**
    * A home's files, where new chats go if `home` is null: the folder at
    * `path`, on page `pageNumber` of its list, from 1, and the file at
@@ -58,6 +62,7 @@ const PAGES: Record<string, Route> = {
   "/": { page: "chat", chat: null },
   "/settings": { page: "settings" },
   "/routines": { page: "routines" },
+  "/bots": { page: "bots" },
   "/credits": { page: "credits" },
   "/sign-up": { page: "sign_up" },
   "/sign-in": { page: "sign_in" },
@@ -83,6 +88,8 @@ export function parseRoute(path: string, search = ""): Route {
   const trimmed = path.replace(/\/+$/, "") || "/";
   const chat = /^\/chat\/([0-9a-f]+)$/.exec(trimmed);
   if (chat) return { page: "chat", chat: chat[1] };
+  const bot = /^\/bot\/([0-9a-f]+)$/.exec(trimmed);
+  if (bot) return { page: "bot", chat: bot[1] };
   const files = /^\/files(?:\/([0-9a-f]+))?$/.exec(trimmed);
   if (files) {
     const query = new URLSearchParams(search);
@@ -111,6 +118,11 @@ export function parseRoute(path: string, search = ""): Route {
 export function chatPath(chat: string | null, block?: string | null): string {
   const path = chat ? `/chat/${chat}` : "/";
   return block ? `${path}#${encodeURIComponent(block)}` : path;
+}
+
+/** The path of chat `chat`'s page as a bot. */
+export function botPath(chat: string): string {
+  return `/bot/${chat}`;
 }
 
 /**
