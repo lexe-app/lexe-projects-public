@@ -4759,7 +4759,7 @@ impl Credits {
     /// Where the user pays, given the offer ([`Pays::given`]); on the free
     /// tier, nowhere while the offer takes no way to pay for the plan here,
     /// so that its words offer no plan that can't be started.
-    fn pays(&self, pays: Pays) -> Pays {
+    pub(crate) fn pays(&self, pays: Pays) -> Pays {
         let pays = pays.given(&self.offer);
         let sells_none = self.offer.plan_methods.is_empty();
         match self.free.is_some() && pays == Pays::Here && sells_none {

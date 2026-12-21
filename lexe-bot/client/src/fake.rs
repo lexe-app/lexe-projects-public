@@ -131,9 +131,10 @@ use lexe_bot_core::{
         AlarmOutcome, Allowance, AppleOffer, AppleOutcome, ApplePack,
         AppleRenewal, CardStatus, Comeback, CreditEntry,
         CreditKind as CreditEntryKind, CreditsQuery, CreditsResponse,
-        DeletedDesktop, HomeConfig, MethodPick, NwcWallet, Offer, PayMethod,
-        PayMethods, Payment, PaymentPurpose, PaymentState, Period, PlanDue,
-        PlanFailure, PlanMethodRequest, PlanState, PlanStatus, WalletKind,
+        DeletedDesktop, FreePause, FreeStatus, HomeConfig, MethodPick,
+        NwcWallet, Offer, PayMethod, PayMethods, Payment, PaymentPurpose,
+        PaymentState, Period, PlanDue, PlanFailure, PlanMethodRequest,
+        PlanState, PlanStatus, TrialDoor, TrialState, TrialStatus, WalletKind,
         WalletStanding, WalletStatus,
     },
     attach::{DeviceAttach, MachineAttach, MachineHello},
@@ -596,6 +597,20 @@ pub enum Scenario {
     /// As [`Scenario::PlanApple`], with Apple's charge 3 days ago failed:
     /// Apple tries again, and the plan is paused meanwhile.
     PlanAppleRetrying,
+    /// Signed in on the free tier, with no plan, nothing to pay with, no
+    /// credit, and 62 of the day's 100 free credits left, on which a wake
+    /// starts the cloud home without its computer.
+    FreeDayLeft,
+    /// As [`Scenario::FreeDayLeft`], with the day's free credits used up.
+    FreeDaySpent,
+    /// As [`Scenario::FreeDayLeft`], with no email, so that the day's free
+    /// credits are paused until the account adds one, or pays for a trial
+    /// over Lightning.
+    FreeDoor,
+    /// As [`Scenario::FreeDayLeft`], with a trial's 2,500 credits given,
+    /// 2,400 of them left, on which a wake starts the cloud home on its
+    /// computer.
+    FreeTrial,
 }
 
 impl FromStr for Scenario {
@@ -692,6 +707,10 @@ impl Client {
             | Scenario::PlanAppleThenCard
             | Scenario::PlanAppleRetrying =>
                 world.apple_scenario(scenario, now),
+            Scenario::FreeDayLeft
+            | Scenario::FreeDaySpent
+            | Scenario::FreeDoor
+            | Scenario::FreeTrial => world.free_scenario(scenario, now / 1000),
             Scenario::PlanLapsed => {
                 let paid_until = now / 1000 - 40 * day;
                 *plan = PlanStatus {
@@ -981,6 +1000,9 @@ struct World {
     /// The address that the last `set_email` mailed its code to.
     new_email: Option<String>,
     balance_micro: i64,
+    /// The free tier's day and the account's trial, while the account is
+    /// on it; read while it has no active plan ([`World::free_status`]).
+    free: Option<FreeStatus>,
     /// The credit history, newest first.
     history: Vec<CreditEntry>,
     /// The plan, whose `renews` is its user's switch. What the server
@@ -1119,6 +1141,9 @@ struct FakeHome {
     awake: bool,
     /// A cloud home's desktop is waking.
     waking: bool,
+    /// A cloud home last woke without its computer, on the day's free
+    /// credits.
+    woke_without_computer: bool,
     /// A cloud home's last desktop deleted.
     deleted: Option<DeletedDesktop>,
     /// This device has a session with it.
@@ -2297,6 +2322,10 @@ impl Ctx {
             | Scenario::PlanAppleEnds
             | Scenario::PlanAppleThenCard
             | Scenario::PlanAppleRetrying
+            | Scenario::FreeDayLeft
+            | Scenario::FreeDaySpent
+            | Scenario::FreeDoor
+            | Scenario::FreeTrial
             | Scenario::PlanComped
             | Scenario::ResumeRefused
             | Scenario::CheckoutPaid
@@ -2476,6 +2505,10 @@ impl Ctx {
             | Scenario::PlanAppleEnds
             | Scenario::PlanAppleThenCard
             | Scenario::PlanAppleRetrying
+            | Scenario::FreeDayLeft
+            | Scenario::FreeDaySpent
+            | Scenario::FreeDoor
+            | Scenario::FreeTrial
             | Scenario::PlanComped
             | Scenario::ResumeRefused
             | Scenario::CheckoutPaid
@@ -3392,8 +3425,15 @@ impl Ctx {
             fake.waking = true;
             computerless
         };
+        // As lexe.bot picks for a client that asks for a home without its
+        // computer, as this fake's does: the computer while its pool is
+        // above zero, else the home without it while the other pool is.
+        let (on_computer, other) = {
+            let world = self.lock();
+            (world.pool_micro(true) > 0, world.pool_micro(false) > 0)
+        };
         // As the real client shows it: the wake is refused at once.
-        if self.lock().spendable_micro() <= 0 {
+        if !(on_computer || other) {
             let step = WakeStep::Placing;
             self.set_home_state(home, HomeState::Waking { step });
             self.platform.sleep(Self::LATENCY).await;
@@ -3404,7 +3444,7 @@ impl Ctx {
                 (world.credits(now), world.pays)
             };
             let why = credits.why_out();
-            let pays = pays.given(&credits.offer);
+            let pays = credits.pays(pays);
             let free = credits.free.as_ref();
             let error =
                 ErrorView::no_credit(why, credits.balance_micro, free, pays);
@@ -3467,10 +3507,17 @@ impl Ctx {
             let fake = world.home(home);
             fake.waking = false;
             fake.awake = true;
-            fake.computer = ComputerState::Starting;
+            fake.woke_without_computer = !on_computer;
+            // As `lexebot` says it: a home without its computer has none.
+            if on_computer {
+                fake.computer = ComputerState::Starting;
+            }
         }
         self.open_session(home);
         self.poke();
+        if !on_computer {
+            return;
+        }
 
         self.platform.sleep(Duration::from_millis(2500)).await;
         let mut world = self.lock();
@@ -4539,7 +4586,8 @@ impl Ctx {
         let mut world = self.lock();
         world.home(home).stopping.remove(&chat);
         if outcome != Outcome::NoCredit {
-            world.charge(World::TURN_MICRO);
+            let on_computer = world.home(home).on_computer();
+            world.charge(World::TURN_MICRO, on_computer);
         }
         let credits = world.credits(self.platform.now_ms() / 1000);
         drop(world);
@@ -4565,7 +4613,12 @@ impl Ctx {
         if let Some(name) = text.strip_prefix(script::RENDER_COST) {
             return self.render_cost(home, chat, name).await;
         }
-        if self.lock().spendable_micro() <= 0 {
+        let out = {
+            let mut world = self.lock();
+            let on_computer = world.home(home).on_computer();
+            world.pool_micro(on_computer) <= 0
+        };
+        if out {
             return Some(Outcome::NoCredit);
         }
         if self.scenario == Scenario::ModelQuiet
@@ -5955,6 +6008,8 @@ impl Ctx {
 impl World {
     /// What a turn costs, in USD micro-dollars.
     const TURN_MICRO: i64 = 31_250;
+    /// The free tier's day, in USD micro-dollars: 100 credits.
+    const DAILY_MICRO: i64 = 100_000;
     /// How long after the months paid for end a plan's chain breaks.
     const BREAK_SECS: u64 = 45 * 24 * 60 * 60;
     /// How long after the months paid for end a plan that is due spends.
@@ -6002,6 +6057,7 @@ impl World {
             code: None,
             new_email: None,
             balance_micro: 10_000_000,
+            free: None,
             history: Vec::new(),
             plan: Some(PlanStatus {
                 name: Self::PLAN_NAME.to_owned(),
@@ -7340,7 +7396,7 @@ impl World {
             balance_micro: self.balance_micro,
             spendable_micro: self.spendable_micro(),
             plan: self.plan_status(now),
-            free: None,
+            free: self.free_status().cloned(),
             offer: self.offer.clone(),
             wallet: self.default_wallet().map(|w| self.wallet_status(w)),
             methods: PayMethods {
@@ -7795,31 +7851,116 @@ impl World {
         }
     }
 
-    /// What the account may spend, as the server decides it: nothing
-    /// without an active plan, else what is left of the week's allowance,
-    /// and the balance.
+    /// Puts the account on the free tier, as `scenario` has it at `now`, in
+    /// unix seconds: no plan, nothing to pay with, no credit, and the day's
+    /// 100 free credits.
+    fn free_scenario(&mut self, scenario: Scenario, now: u64) {
+        let day = 24 * 60 * 60;
+        self.plan = None;
+        self.methods = PayMethods::default();
+        self.balance_micro = 0;
+        let mut free = FreeStatus {
+            daily_micro: Self::DAILY_MICRO,
+            used_micro: 38_000,
+            resets_at: now - now % day + day,
+            paused: None,
+            trial: TrialStatus {
+                state: None,
+                doors: Vec::new(),
+                micro: 2_500_000,
+            },
+        };
+        match scenario {
+            Scenario::FreeDaySpent => free.used_micro = free.daily_micro,
+            Scenario::FreeDoor => {
+                self.email = None;
+                free.used_micro = 0;
+                free.paused = Some(FreePause::Door);
+                free.trial.doors = vec![TrialDoor::Lightning];
+            }
+            Scenario::FreeTrial => {
+                self.balance_micro = 2_400_000;
+                free.trial.state = Some(TrialState::Granted);
+            }
+            _ => (),
+        }
+        self.free = Some(free);
+    }
+
+    /// What the cloud computer may spend, as the server decides it: with an
+    /// active plan, what is left of the week's allowance, and the balance;
+    /// without one, the balance on the free tier, and else nothing.
     fn spendable_micro(&self) -> i64 {
         let plan = self.plan.as_ref();
         let active = plan.filter(|plan| plan.state == PlanState::Active);
         match active.and_then(|plan| plan.allowance) {
             Some(allowance) =>
                 allowance.micro - allowance.used_micro + self.balance_micro,
+            None if self.free_status().is_some() => self.balance_micro,
             None => 0,
         }
     }
 
-    /// Charges `micro` as the server does: from the week's allowance, then
-    /// the balance down to zero, and what neither covers onto the
-    /// allowance.
-    fn charge(&mut self, micro: i64) {
-        let plan = self.plan.as_mut();
-        let Some(allowance) = plan.and_then(|plan| plan.allowance.as_mut())
-        else {
-            return;
+    /// What usage may spend, as the server decides it: on the cloud
+    /// computer if `on_computer`, else also what is left of the day's free
+    /// credits.
+    fn pool_micro(&self, on_computer: bool) -> i64 {
+        match on_computer {
+            true => self.spendable_micro(),
+            false => self.spendable_micro() + self.day_left_micro(),
+        }
+    }
+
+    /// The free tier's day, as a read finds it: while the account has no
+    /// active plan.
+    fn free_status(&self) -> Option<&FreeStatus> {
+        let plan = self.plan.as_ref();
+        let active = plan.is_some_and(|plan| plan.state == PlanState::Active);
+        self.free.as_ref().filter(|_| !active)
+    }
+
+    /// What is left of the day's free credits, while they aren't paused.
+    fn day_left_micro(&self) -> i64 {
+        let free = self.free_status().filter(|free| free.paused.is_none());
+        free.map_or(0, |free| (free.daily_micro - free.used_micro).max(0))
+    }
+
+    /// Charges `micro` as the server does, for usage on the cloud computer
+    /// if `on_computer`: off it, from what is left of the day's free credits
+    /// first; then the week's allowance; then the balance down to zero, with
+    /// an allowance or on the free tier; and what none covers onto the
+    /// allowance, if there is one.
+    fn charge(&mut self, micro: i64, on_computer: bool) {
+        let day_left = match on_computer {
+            true => 0,
+            false => self.day_left_micro(),
         };
-        let left = (allowance.micro - allowance.used_micro).max(0);
-        let from_balance = (micro - left).clamp(0, self.balance_micro.max(0));
-        allowance.used_micro += micro - from_balance;
+        let plan = self.plan.as_mut();
+        let allowance = plan.and_then(|plan| plan.allowance.as_mut());
+        let allowance_left =
+            allowance.as_ref().map_or(0, |a| a.micro - a.used_micro);
+        let balance = match allowance.is_some() || self.free.is_some() {
+            true => self.balance_micro,
+            false => 0,
+        };
+
+        // Each pays what it can, in order.
+        let mut rest = micro;
+        let mut pay = |left: i64| {
+            let part = rest.min(left.max(0));
+            rest -= part;
+            part
+        };
+        let from_day = pay(day_left);
+        let from_allowance = pay(allowance_left);
+        let from_balance = pay(balance);
+
+        if let Some(allowance) = allowance {
+            allowance.used_micro += from_allowance + rest;
+        }
+        if let Some(free) = &mut self.free {
+            free.used_micro += from_day;
+        }
         self.balance_micro -= from_balance;
     }
 
@@ -7899,6 +8040,9 @@ impl World {
         state.pays = self.pays;
         state.bots = self.bots;
         state.shows_connectors = self.shows_connectors;
+        // As a client that asks for a home without its computer, which only
+        // the free tier's pools tell apart.
+        state.without_computer = true;
         for (i, record) in self.log.iter().enumerate() {
             let _ =
                 state.apply(i as u64 + 1, Some(record.clone()), None, false);
@@ -7959,6 +8103,7 @@ impl FakeHome {
             stops: BTreeMap::new(),
             awake: false,
             waking: false,
+            woke_without_computer: false,
             deleted: None,
             session: false,
             watching: None,
@@ -8068,12 +8213,22 @@ impl FakeHome {
         }
     }
 
+    /// Its usage is the cloud computer's: a cloud home's, unless it last
+    /// woke without its computer.
+    fn on_computer(&self) -> bool {
+        self.kind == HomeKind::Cloud && !self.woke_without_computer
+    }
+
+    /// Its status, as `lexebot` says it: a cloud home woken without its
+    /// computer serves no files.
     fn status(&self) -> ToClient {
         let runs = self.runs.iter().map(|(chat, state)| Run {
             chat: *chat,
             state: *state,
             error: None,
         });
+        let no_computer =
+            self.kind == HomeKind::Cloud && self.woke_without_computer;
         ToClient::Status {
             computer: self.computer,
             runs: runs.collect(),
@@ -8082,12 +8237,12 @@ impl FakeHome {
             update: self.update.clone(),
             halted: self.halted.clone(),
             disk: self.disk,
-            changes_files: true,
-            watches_files: self.kind == HomeKind::Cloud,
-            has_trash: self.kind == HomeKind::Cloud,
+            changes_files: !no_computer,
+            watches_files: self.on_computer(),
+            has_trash: self.on_computer(),
             sets_secret_uses: self.kind == HomeKind::Cloud,
             stops_through: true,
-            no_computer: false,
+            no_computer,
             enclaves: None,
         }
     }
@@ -11986,6 +12141,10 @@ mod test {
             ("plan_apple_ends", Scenario::PlanAppleEnds),
             ("plan_apple_then_card", Scenario::PlanAppleThenCard),
             ("plan_apple_retrying", Scenario::PlanAppleRetrying),
+            ("free_day_left", Scenario::FreeDayLeft),
+            ("free_day_spent", Scenario::FreeDaySpent),
+            ("free_door", Scenario::FreeDoor),
+            ("free_trial", Scenario::FreeTrial),
         ];
         for (name, scenario) in names {
             assert_eq!(name.parse::<Scenario>(), Ok(scenario));
@@ -12422,6 +12581,95 @@ mod test {
                 }
                 _ => unreachable!("Not a case"),
             }
+        }
+    }
+
+    /// Each free scenario shows its day, and why nothing can be spent if
+    /// it can't.
+    #[tokio::test(start_paused = true)]
+    async fn shows_each_free_day() {
+        let cases = [
+            (Scenario::FreeDayLeft, "62 free credits left today", None),
+            (
+                Scenario::FreeDaySpent,
+                "0 free credits left today",
+                Some(WhyOut::DaySpent),
+            ),
+            (Scenario::FreeDoor, "Free", Some(WhyOut::Door)),
+            (Scenario::FreeTrial, "2,400 credits", None),
+        ];
+        for (scenario, line, why_out) in cases {
+            let client = client(scenario);
+            let mut ui = Ui::new(&client);
+            ui.until("the credit", |m| m.credits.is_some()).await;
+            let credits = ui.mirror.credits.clone().unwrap();
+            assert_eq!(credits.why_out, why_out, "{scenario:?}");
+            assert_eq!(credits.out_of_credit, why_out.is_some());
+            assert_eq!(credits.plan, None);
+            let free = credits.free.expect("On the free tier");
+            assert_eq!(free.line, line, "{scenario:?}");
+            let trial = scenario == Scenario::FreeTrial;
+            assert_eq!(free.balance.is_some(), trial, "{scenario:?}");
+        }
+    }
+
+    /// A free account's new chat goes to the cloud home, which wakes
+    /// without its computer on the day's free credits, which its turn
+    /// takes, and serves no files; or on a trial's credit with its
+    /// computer, whose turn takes the balance.
+    #[tokio::test(start_paused = true)]
+    async fn spends_the_free_tiers_pools() {
+        use crate::view::HomeKind;
+
+        let cases = [
+            (Scenario::FreeDayLeft, "31 free credits left today"),
+            (Scenario::FreeTrial, "2,368 credits"),
+        ];
+        for (scenario, line) in cases {
+            let client = client(scenario);
+            let mut ui = Ui::new(&client);
+            ui.until("the credit", |m| m.credits.is_some()).await;
+            let cloud = |m: &Mirror| {
+                m.homes.iter().find(|h| h.kind == HomeKind::Cloud).cloned()
+            };
+            assert!(cloud(&ui.mirror).unwrap().selected, "{scenario:?}");
+            let free_line = |m: &Mirror| {
+                let free = m.credits.as_ref().and_then(|c| c.free.as_ref());
+                free.map(|free| free.line.clone())
+            };
+            let before = free_line(&ui.mirror);
+
+            // A reply that ends the turn, which is charged as it ends.
+            client.dispatch(Intent::Send {
+                chat: None,
+                text: "A quick one".to_owned(),
+                model: None,
+                attachments: Vec::new(),
+                bot: None,
+            });
+            ui.until("answered", |m| {
+                has(m, |b| {
+                    matches!(
+                        b,
+                        BlockContent::Assistant {
+                            streaming: false,
+                            ..
+                        }
+                    )
+                })
+            })
+            .await;
+            // The turn's charge, as the read after it shows.
+            let charged = format!("{scenario:?}'s charge");
+            ui.until(&charged, |m| free_line(m) != before).await;
+            let after = free_line(&ui.mirror);
+            assert_eq!(after.as_deref(), Some(line), "{scenario:?}");
+
+            // Its files, which it serves only on its computer.
+            let files = cloud(&ui.mirror).unwrap().files;
+            let on_computer = scenario == Scenario::FreeTrial;
+            let served = (files.changes_files, files.has_trash);
+            assert_eq!(served, (on_computer, on_computer), "{scenario:?}");
         }
     }
 

@@ -170,6 +170,10 @@ export const FAKE_SCENARIOS: Record<FakeScenario, string> = {
     "Signed in, with the plan paid through Apple, then the Visa renews it",
   plan_apple_retrying:
     "Signed in, with the plan paused while Apple retries its charge",
+  free_day_left: "Signed in on Free, with 62 of the day's 100 credits left",
+  free_day_spent: "Signed in on Free, with the day's credits used up",
+  free_door: "Signed in on Free, with no email, so the day's credits wait",
+  free_trial: "Signed in on Free, with 2,400 of a trial's credits left",
 };
 
 /** `?fake=<name>` named a scenario the fake doesn't have. */
