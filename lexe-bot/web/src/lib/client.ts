@@ -122,6 +122,12 @@ export const FAKE_SCENARIOS: Record<FakeScenario, string> = {
   offer_adding:
     "Signed in, with a chat waiting at an offer to add mail to a calendar's " +
     "account",
+  connectors_connected:
+    "Signed in, with HEY and TickTick connected, TickTick's token refused",
+  connector_offer_waiting:
+    "Signed in, with a chat waiting at an offer to connect HEY",
+  connector_call_waiting:
+    "Signed in, with a chat waiting at a HEY tool's call that sends mail",
   event_change_waiting:
     "Signed in, with a chat waiting at a change of an event in your calendar",
   connection_fails: "Signed in, where each flow that connects mail fails",

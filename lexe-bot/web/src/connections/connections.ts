@@ -75,6 +75,7 @@ export const TERMS = "https://lexe.bot/terms";
  * grants alone.
  */
 export type ConnectStep = {
+  kind: "provider";
   provider: ConnectionProvider;
   grants: Grant[];
   again: string | null;
@@ -154,13 +155,15 @@ export function connectable(
  * without any that never said what it can connect, as before it is paired.
  */
 export function showsConnections(home: HomeView): boolean {
-  return !!(home.connections.length || home.connect.flow || home.connect.can);
+  const { connect } = home;
+  const kept = home.connections.length || home.connectors.length;
+  return !!(kept || connect.flow || connect.can);
 }
 
 /**
- * How a home's flow shows: under way, open at the provider with the link
- * to its sign-in, or the choices that start one, under a line on how the
- * last ended.
+ * How a home's flow shows: under way, open at the provider or service with
+ * the link to its sign-in, or the choices that start one, under a line on
+ * how the last ended.
  */
 export type FlowPanel =
   | { kind: "busy"; line: string }
@@ -170,12 +173,14 @@ export type FlowPanel =
 /** The panel of `flow`, the flow this device runs on a home, if any. */
 export function flowPanel(flow: ConnectFlowView | null): FlowPanel {
   if (!flow) return { kind: "choices", line: null };
-  const at = providerName(flow.provider);
+  const at = flow.connector ?? providerName(flow.provider);
   const { state } = flow;
   switch (state.kind) {
     case "starting":
-    case "completing":
-      return { kind: "busy", line: "Opening the sign-in…" };
+    case "completing": {
+      const line = flow.pasted ? "Connecting…" : "Opening the sign-in…";
+      return { kind: "busy", line };
+    }
     case "open":
       return {
         kind: "open",

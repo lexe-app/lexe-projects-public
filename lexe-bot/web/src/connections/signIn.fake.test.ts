@@ -147,6 +147,27 @@ describe("a provider's sign-in, on the fake", () => {
     expect(tabs[0].closed).toBe(true);
   });
 
+  it("closes the click's tab, and says why, if the core refuses it", {
+    timeout: 30_000,
+  }, async () => {
+    const { signIn, tabs, flow, cloud } = await start("connectors_connected");
+    const refused = vi.fn();
+    const url = "https://me:secret@mcp.example.com/mcp";
+    const target = { kind: "address", url, name: null } as const;
+    signIn.connectConnector(cloud.id, target, null, refused);
+    expect(tabs).toHaveLength(1);
+
+    await until(() =>
+      expect(refused).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          message: "Take the sign-in out of the address and use an API token",
+        }),
+      ),
+    );
+    expect(tabs[0].closed).toBe(true);
+    expect(flow()).toBeNull();
+  });
+
   it("leaves a flow open before the page loaded to Open the sign-in", {
     timeout: 30_000,
   }, async () => {

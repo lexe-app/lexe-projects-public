@@ -2,8 +2,8 @@
 
 /**
  * Stroke paths on a 24px grid, drawn in `currentColor`. Some icons are from
- * Lucide: `card`, `check`, `chevron-down`, `plus`, `wallet`, `wrap-text` and
- * `x`, under the license in `Lucide-LICENSE.txt`.
+ * Lucide: `card`, `check`, `chevron-down`, `plug`, `plus`, `wallet`,
+ * `wrap-text` and `x`, under the license in `Lucide-LICENSE.txt`.
  */
 export const PATHS = {
   alert:
@@ -62,6 +62,7 @@ export const PATHS = {
   pencil: '<path d="M4 20h4L19 9l-4-4L4 16v4Z"/><path d="m13 7 4 4"/>',
   pin: '<path d="M9 3.5h6M10 3.5V9l-3 4h10l-3-4V3.5M12 13v7.5"/>',
   play: '<path d="M7.5 5v14l11-7Z"/>',
+  plug: '<path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/>',
   plus: '<path d="M12 5v14"/><path d="M5 12h14"/>',
   pointer: '<path d="m4 4 7 17 2.5-7.5L21 11Z"/><path d="m13.5 13.5 6 6"/>',
   refresh:

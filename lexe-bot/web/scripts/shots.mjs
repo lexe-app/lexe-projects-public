@@ -724,6 +724,16 @@ const PAGES = {
     show: feedbackFails,
   },
   cost: { scenario: "signed_in", path: "/", show: cost },
+  connectors: {
+    scenario: "connectors_connected",
+    path: "/settings",
+    show: connectors,
+  },
+  connector_allowed: {
+    scenario: "connector_call_waiting",
+    path: "/",
+    show: connectorAllowed,
+  },
 };
 
 /** Reads the credit history's next page, from the end of its first. */
@@ -1455,6 +1465,74 @@ async function offerCard(ctx, text) {
   await page.getByText(text).waitFor();
   await page.waitForTimeout(400);
   await shot("card");
+}
+
+/**
+ * The cloud home's connectors in Settings: the list, the step that adds a
+ * server by its address, refused there and then failed at the server, and
+ * TickTick's step by a pasted token.
+ */
+async function connectors({ page, shot }) {
+  const name = "Add a service by its address";
+  const add = page.getByRole("button", { name }).first();
+  await add.scrollIntoViewIfNeeded();
+  await shot("list");
+
+  await add.click();
+  const address = page.getByLabel("Address", { exact: true });
+  await address.scrollIntoViewIfNeeded();
+  await shot("address");
+  await address.fill("https://me:secret@tasks.example.com/mcp");
+  const agree = page.getByRole("button", { name: "Agree and continue" });
+  await agree.click();
+  await page.getByText("Take the sign-in out of the address").waitFor();
+  await shot("refused");
+  await address.fill("https://tasks.invalid/mcp");
+  await agree.click();
+  const failed = page.getByText("Couldn't connect tasks.invalid.");
+  await failed.waitFor();
+  await failed.scrollIntoViewIfNeeded();
+  await shot("failed");
+
+  await page.getByRole("button", { name: "Sign in to TickTick again" }).click();
+  await page.getByRole("button", { name: "Use an API token instead" }).click();
+  await page.getByLabel("API token").scrollIntoViewIfNeeded();
+  await shot("token");
+}
+
+/**
+ * HEY's tool that sends, which asks every time, then its tool that adds a
+ * to-do, allowed always, as Settings then says.
+ */
+async function connectorAllowed(ctx) {
+  const { page, size, shot } = ctx;
+  const messages = page.getByRole("region", { name: "Messages" });
+  await drawer(ctx);
+  await page.getByRole("link", { name: "Thanking Hatch" }).click();
+  const allow = page.getByRole("button", { name: "Allow", exact: true });
+  await allow.waitFor();
+  await page.waitForTimeout(400);
+  await shot("send");
+  await allow.click();
+  await messages.getByText("Sent. Hatch has your thanks.").waitFor();
+
+  await send(page, "Add a to-do to pay Hatch's invoice");
+  const always = page.getByRole("button", { name: "Always allow" });
+  await always.waitFor();
+  await page.waitForTimeout(400);
+  await shot("todo");
+  await always.click();
+  await messages.getByText("It's on your to-dos at HEY").waitFor();
+
+  if (size === "phone") {
+    await page.getByRole("button", { name: "Chats and homes" }).click();
+  }
+  await page.getByRole("button", { name: "Account" }).click();
+  await page.getByRole("menuitem", { name: "Settings" }).click();
+  await page.getByText("Its tools", { exact: true }).click();
+  const allowed = page.getByText("Always allowed");
+  await allowed.scrollIntoViewIfNeeded();
+  await shot("settings");
 }
 
 /** Signs out from the account's menu, through its steps. */

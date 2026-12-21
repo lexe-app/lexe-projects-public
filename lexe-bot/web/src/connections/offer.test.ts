@@ -44,13 +44,16 @@ function cloud(can: Connect["can"], state?: ConnectState): HomeView {
   const flow = state && {
     provider: "google" as const,
     grants: ["mail" as const],
+    connector: null,
+    pasted: false,
     state,
   };
   return {
     id: "cloud",
     name: "Cloud",
     connections: [],
-    connect: { can, flow: flow ?? null },
+    connectors: [],
+    connect: { can, flow: flow ?? null, listed: null },
   } as unknown as HomeView;
 }
 
@@ -247,10 +250,12 @@ describe("the step before an offer's sign-in", () => {
 });
 
 describe("an offer, as its home's flow goes", () => {
-  it("is busy while the sign-in opens", () => {
-    const { lines, buttons } = card(cloud(READY, { kind: "starting" }));
+  it("is busy while the sign-in opens, which Cancel stops", () => {
+    const { lines, buttons, click } = card(cloud(READY, { kind: "starting" }));
     expect(lines()).toContain("Opening the sign-in…");
-    expect(buttons()).toEqual([]);
+    expect(buttons()).toEqual(["Cancel"]);
+    click("Cancel");
+    expect(sent).toEqual([{ kind: "dismiss_connection", home: "cloud" }]);
   });
 
   it("waits for the sign-in at the provider, which Cancel stops", () => {

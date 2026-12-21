@@ -81,7 +81,10 @@ function announcement(prior: Block | undefined, block: Block): string | null {
       }
       const why = content.why ? ` ${sentence(content.why)}` : "";
       const asks = `The agent asks first: ${titleText(content.title)}.`;
-      return `${asks}${why} Choose Allow or Deny.`;
+      const choices = content.always
+        ? "Allow, Always allow or Deny"
+        : "Allow or Deny";
+      return `${asks}${why} Choose ${choices}.`;
     }
     case "question": {
       const was = prior?.content;

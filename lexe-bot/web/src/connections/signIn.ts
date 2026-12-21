@@ -1,36 +1,75 @@
 /**
- * Signing in at a provider to connect the user's mail or calendar to a
- * home, in the `BlankTab` of the click that asked. Whoever opens a flow's
- * link could sign in with an account of their own in the user's place, so
- * the link goes to that tab alone: never to a route, a log or the page.
+ * Signing in at a provider or a service to connect it to a home, in the
+ * `BlankTab` of the click that asked. Whoever opens a flow's link could
+ * sign in with an account of their own in the user's place, so the link
+ * goes to that tab alone: never to a route, a log or the page. A connect
+ * that the core refuses closes the tab, and its error goes to the click's
+ * form.
  */
 
 import type {
   ConnectionProvider,
+  ConnectTarget,
+  ErrorView,
   Grant,
   HomeView,
+  Intent,
   Secret,
 } from "../../wasm/lexe_bot_wasm.js";
 import { BlankTab } from "../lib/tab";
-import { dispatch } from "../lib/views.svelte";
+import { dispatch, taken } from "../lib/views.svelte";
 
 const signInTab = new BlankTab();
 /**
- * The home whose flow's sign-in the tab waits for. Until the views show
- * that flow start, they show the flow it replaced, so `started` says
- * whether they have.
+ * The home whose flow the last connect started, and whether the tab waits
+ * for its sign-in. Until the views show that flow start, they show the
+ * flow it replaced, so `started` says whether they have.
  */
-let waiting: { home: string; started: boolean } | null = null;
+let waiting: { home: string; tab: boolean; started: boolean } | null = null;
 
-/** On a click: connects `grants` at `provider` on `home`, with a tab. */
+/**
+ * On a click: connects `grants` at `provider` on `home`, with a tab, or
+ * gives `refused` why not.
+ */
 export function connect(
   home: string,
   provider: ConnectionProvider,
   grants: Grant[],
+  refused: (error: ErrorView) => void,
 ): void {
-  signInTab.start();
-  waiting = { home, started: false };
-  dispatch({ kind: "connect", home, provider, grants });
+  const intent = { kind: "connect", home, provider, grants } as const;
+  start(home, true, intent, refused);
+}
+
+/**
+ * On a click: connects `target` on `home` by a pasted `token`, else by a
+ * sign-in, with a tab, or gives `refused` why not.
+ */
+export function connectConnector(
+  home: string,
+  target: ConnectTarget,
+  token: Secret | null,
+  refused: (error: ErrorView) => void,
+): void {
+  const intent = { kind: "connect_connector", home, target, token } as const;
+  start(home, !token, intent, refused);
+}
+
+/** Sends `intent`, which starts `home`'s flow, with a tab if it signs in. */
+function start(
+  home: string,
+  tab: boolean,
+  intent: Intent,
+  refused: (error: ErrorView) => void,
+): void {
+  if (tab) signInTab.start();
+  else signInTab.drop();
+  waiting = { home, tab, started: false };
+  dispatch(intent, (error) => {
+    signInTab.drop();
+    waiting = null;
+    refused(error);
+  });
 }
 
 /**
@@ -42,12 +81,13 @@ export function followSignIn(homes: readonly HomeView[]): void {
   const { home } = waiting;
   const state = homes.find((h) => h.id === home)?.connect.flow?.state;
   if (state?.kind === "starting") {
+    if (!waiting.started) taken();
     waiting.started = true;
     return;
   }
   if (!waiting.started) return;
 
-  if (state?.kind === "open") signInTab.go(state.link);
+  if (state?.kind === "open" && waiting.tab) signInTab.go(state.link);
   else signInTab.drop();
   waiting = null;
 }

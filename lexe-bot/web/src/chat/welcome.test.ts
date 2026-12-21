@@ -30,7 +30,8 @@ const cloud: HomeView = {
   update: null,
   files_gone_before: null,
   connections: [],
-  connect: { can: null, flow: null },
+  connectors: [],
+  connect: { can: null, flow: null, listed: null },
   files: {
     folder: null,
     file: null,

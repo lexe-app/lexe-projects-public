@@ -47,6 +47,8 @@ const approval = (
   preview,
   state,
   why,
+  always: false,
+  always_asks: false,
 });
 
 afterEach(() => vi.useRealTimers());
@@ -69,6 +71,30 @@ describe("an approval's card", () => {
     const { text } = render(Approval, {
       chat: "c",
       content: approval(ASKED, null),
+    });
+    expect(text()).toBe("Allow: Running ls $ ls Deny Allow");
+  });
+
+  it("may allow a connector's tool always, while it asks", () => {
+    const always = (state: Asks["state"]) => ({
+      ...approval(state, null),
+      always: true,
+    });
+    const { text, set } = render(Approval, {
+      chat: "c",
+      content: always(ASKED),
+    });
+    expect(text()).toBe("Allow: Running ls $ ls Deny Always allow Allow");
+
+    set({ content: always({ kind: "answering", allow: true }) });
+    expect(text()).toBe("Allow: Running ls $ ls Allowing…");
+  });
+
+  it("allows a tool that asks every time, or may, only once", () => {
+    // As the core reads a bound call whose home says nothing of the tool.
+    const { text } = render(Approval, {
+      chat: "c",
+      content: { ...approval(ASKED, null), always: false, always_asks: true },
     });
     expect(text()).toBe("Allow: Running ls $ ls Deny Allow");
   });
@@ -221,9 +247,10 @@ describe("an approval's card", () => {
 
   it("is read out with why", () => {
     vi.useFakeTimers();
-    const said = (why: string | null) => {
+    const said = (why: string | null, always = false) => {
       const shown: Block = { key: "a", at: null, content: approval(ASKED) };
-      const block = { ...shown, key: "b", content: approval(ASKED, why) };
+      const content = { ...approval(ASKED, why), always };
+      const block = { ...shown, key: "b", content };
       const before = { chat: "c", items: [shown] };
       announceChanges(before, {
         kind: "blocks",
@@ -239,6 +266,9 @@ describe("an approval's card", () => {
     );
     expect(said(null)).toBe(
       "The agent asks first: Running ls. Choose Allow or Deny.",
+    );
+    expect(said(null, true)).toBe(
+      "The agent asks first: Running ls. Choose Allow, Always allow or Deny.",
     );
   });
 });

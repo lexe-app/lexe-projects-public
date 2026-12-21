@@ -6,7 +6,11 @@ import type {
   ConnectableView,
   ConnectionState,
   ConnectionView,
+  ConnectorStateView,
+  ConnectorView,
   HomeView,
+  ListedConnectorView,
+  Update,
 } from "../../wasm/lexe_bot_wasm.js";
 import { connect } from "../lib/views.svelte";
 import { render } from "../test/mount.svelte";
@@ -22,8 +26,12 @@ const confirmDialog = vi.hoisted(() =>
 vi.mock("../ui/confirm", () => ({ confirmDialog }));
 
 const sent: Record<string, unknown>[] = [];
+/** Gives the page an update, as the core does. */
+let update: (update: Update) => void = () => {};
 connect({
-  subscribe() {},
+  subscribe(apply: (update: Update) => void) {
+    update = apply;
+  },
   dispatch: (intent: Record<string, unknown>) => sent.push(intent),
 } as unknown as Client);
 // `signIn`'s tests cover the link, so here the browser blocks each tab.
@@ -68,13 +76,17 @@ function cloud(
 ): HomeView {
   return {
     id: "cloud",
+    kind: "cloud",
     name: "Cloud",
     connections,
-    connect: { can, flow: null },
+    connectors: [],
+    connect: { can, flow: null, listed: null },
   } as unknown as HomeView;
 }
 
 function section(home: HomeView) {
+  // The steps read the home from the views, as the core gives them.
+  update({ kind: "homes", homes: [home] } as Update);
   const page = render(HomeConnections, { home });
   const { target } = page;
   const words = (e: Element) => e.textContent?.replace(/\s+/g, " ").trim();
@@ -359,6 +371,17 @@ describe("connecting from Settings", () => {
     expect(lines()).toEqual(["Cloud can't connect mail, calendar or files."]);
   });
 
+  it("asks for lexebot updated on a person's own computer to list services", () => {
+    const laptop = { ...cloud(), kind: "machine", name: "Laptop" } as HomeView;
+    expect(section(laptop).lines()).toContain(
+      "Update lexebot on Laptop to connect more services.",
+    );
+    document.body.replaceChildren();
+    // Nothing the user does updates Cloud's, so it says nothing.
+    const { lines } = section(cloud());
+    expect(lines().filter((line) => line?.startsWith("Update"))).toEqual([]);
+  });
+
   it("needs no such line beside a connection", () => {
     const { lines } = section(
       cloud([connection()], { kind: "ready", providers: [] }),
@@ -401,21 +424,329 @@ describe("connecting from Settings", () => {
     home.connect.flow = {
       provider: "microsoft",
       grants: ["mail"],
+      connector: null,
+      pasted: false,
       state: { kind: "starting" },
     };
-    expect(section(home).buttons()).toEqual(["Disconnect"]);
+    expect(section(home).buttons()).toEqual(["Disconnect", "Cancel"]);
   });
 
-  it("shows the home's flow in the steps' place", () => {
+  it("shows the home's flow in the steps' place, with Cancel", () => {
     const home = cloud();
     home.connect.flow = {
       provider: "google",
       grants: ["mail"],
+      connector: null,
+      pasted: false,
       state: { kind: "starting" },
     };
-    const { lines, providers, step } = section(home);
+    const { lines, providers, step, buttons, click } = section(home);
     expect(lines()).toContain("Opening the sign-in…");
     expect(providers()).toEqual([]);
     expect(step()).toBeNull();
+    expect(buttons()).toEqual(["Cancel"]);
+    click("Cancel");
+    expect(sent).toEqual([{ kind: "dismiss_connection", home: "cloud" }]);
+  });
+});
+
+const HEY: ListedConnectorView = {
+  key: "hey",
+  name: "HEY",
+  host: "mcp.hey.com",
+  run_by: "37signals",
+  what: "mail, calendar and to-dos",
+  token_at: null,
+};
+const TICKTICK: ListedConnectorView = {
+  key: "ticktick",
+  name: "TickTick",
+  host: "mcp.ticktick.com",
+  run_by: "TickTick",
+  what: "tasks",
+  token_at: "In the web app: Settings > Account > API Token",
+};
+
+/** The cloud home, listing HEY and TickTick, with `connectors`. */
+function listing(connectors: ConnectorView[] = []): HomeView {
+  const home = cloud([], { kind: "ready", providers: [] });
+  home.connect.listed = [HEY, TICKTICK];
+  return { ...home, connectors };
+}
+
+const hey = (state: ConnectorStateView = { kind: "connected" }) =>
+  ({
+    id: "c1",
+    name: "HEY",
+    host: "mcp.hey.com",
+    listed: "hey",
+    service: HEY,
+    state,
+    tools: [
+      {
+        name: "list_mail",
+        title: "List the mail",
+        asks: false,
+        always_allowed: false,
+      },
+      { name: "add_todo", title: null, asks: true, always_allowed: false },
+    ],
+    removing: false,
+  }) as ConnectorView;
+
+describe("a home's connectors, in Settings", () => {
+  it("shows a connector and its tools, which Disconnect ends", async () => {
+    const { lines, click, target } = section(listing([hey()]));
+    expect(lines()).toContain("HEY");
+    expect(lines()).toContain("mcp.hey.com · 2 tools");
+    const tools = [...target.querySelectorAll(".tool")].map((tool) =>
+      tool.textContent?.replace(/\s+/g, " ").trim(),
+    );
+    expect(tools).toEqual(["List the mail", "add_todo Asks first"]);
+
+    click("Disconnect");
+    await turns();
+    expect(confirmDialog).toHaveBeenCalledWith(
+      expect.objectContaining({ title: "Disconnect HEY?" }),
+    );
+    expect(sent).toEqual([
+      { kind: "remove_connector", home: "cloud", connector: "c1" },
+    ]);
+  });
+
+  it("waits on a Disconnect, and shows one that went with no buttons", () => {
+    const removing = { ...hey(), removing: true };
+    const { control } = section(listing([removing]));
+    expect((control("Disconnecting…") as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+    document.body.replaceChildren();
+
+    const gone = hey({ kind: "removed", revoked: true });
+    const { lines, buttons, target } = section(listing([gone]));
+    expect(lines()).toContain("Disconnected");
+    expect(buttons()).not.toContain("Disconnect");
+    expect(target.querySelector(".tools")).toBeNull();
+  });
+
+  it("lists the services not connected, and a server by its address", () => {
+    const { heading, lines, buttons } = section(listing([hey()]));
+    expect(heading()).toBe("Connect a new account");
+    expect(lines()).toContain("TickTick");
+    expect(lines()).toContain("Tasks");
+    expect(lines()).not.toContain("Mail, calendar and to-dos");
+    expect(lines()).toContain("Another service");
+    expect(lines()).toContain("Paste the address of its MCP server");
+    expect(buttons()).toEqual(["Disconnect", "Connect", "Add"]);
+  });
+
+  it("names each row's connector for a screen reader", () => {
+    const why = "HEY refused its sign-in";
+    const { target } = section(listing([hey({ kind: "sign_in", why })]));
+    const labels = [...target.querySelectorAll("li button")].map((b) =>
+      b.getAttribute("aria-label"),
+    );
+    expect(labels).toEqual([
+      "Sign in to HEY again",
+      "Disconnect HEY",
+      "Connect TickTick",
+      "Add a service by its address",
+    ]);
+  });
+
+  it("says which tools are allowed always, each with Ask again", () => {
+    const allowed = hey();
+    allowed.tools[1].always_allowed = true;
+    allowed.tools[1].asks = false;
+    const { target, click } = section(listing([allowed]));
+    const tools = [...target.querySelectorAll(".tool")].map((tool) =>
+      tool.textContent?.replace(/\s+/g, " ").trim(),
+    );
+    expect(tools).toEqual([
+      "List the mail",
+      "add_todo Always allowed Ask again",
+    ]);
+    const again = target.querySelector(".tool button")!;
+    expect(again.getAttribute("aria-label")).toBe("Ask again before add_todo");
+    click("Ask again");
+    expect(sent).toEqual([
+      { kind: "ask_again", home: "cloud", connector: "c1", tool: "add_todo" },
+    ]);
+  });
+
+  it("connects a listed service by its sign-in, with a tab", () => {
+    const { target, heading, lines, click } = section(listing());
+    target.querySelector<HTMLElement>('[aria-label="Connect HEY"]')!.click();
+    flushSync();
+    expect(heading()).toBe("Connect HEY");
+    expect(lines()).toContain("mcp.hey.com, run by 37signals");
+    expect(target.querySelectorAll(".disclosed li")).toHaveLength(
+      DISCLOSED.length,
+    );
+    // HEY takes no pasted token.
+    expect(() => click("Use an API token instead")).toThrow();
+
+    click("Agree and continue");
+    expect(window.open).toHaveBeenCalledOnce();
+    expect(sent).toEqual([
+      {
+        kind: "connect_connector",
+        home: "cloud",
+        target: { kind: "listed", key: "hey" },
+        token: null,
+      },
+    ]);
+  });
+
+  it("connects by a pasted token, once there is one, with no tab", () => {
+    const { target, click, fill, control, lines } = section(listing());
+    target
+      .querySelector<HTMLElement>('[aria-label="Connect TickTick"]')!
+      .click();
+    flushSync();
+    click("Use an API token instead");
+    expect(lines()).toContain(TICKTICK.token_at);
+    const agree = () => control("Agree and continue") as HTMLButtonElement;
+    expect(agree().disabled).toBe(true);
+    fill("input[type=password]", "tt-secret");
+    expect(agree().disabled).toBe(false);
+
+    click("Agree and continue");
+    expect(window.open).not.toHaveBeenCalled();
+    expect(sent).toEqual([
+      {
+        kind: "connect_connector",
+        home: "cloud",
+        target: { kind: "listed", key: "ticktick" },
+        token: "tt-secret",
+      },
+    ]);
+  });
+
+  it("connects a server by its address, named by the user or its host", () => {
+    const { click, fill, control, heading } = section(listing());
+    click("Add");
+    expect(heading()).toBe("Add a service by its address");
+    const agree = () => control("Agree and continue") as HTMLButtonElement;
+    expect(agree().disabled).toBe(true);
+    fill("input[type=url]", " https://mcp.example.com/mcp ");
+    click("Agree and continue");
+    click("Add");
+    fill("input[type=url]", "https://docs.example.com");
+    fill("input[type=text]", " Docs ");
+    click("Agree and continue");
+    expect(sent).toMatchObject([
+      {
+        kind: "connect_connector",
+        target: {
+          kind: "address",
+          url: "https://mcp.example.com/mcp",
+          name: null,
+        },
+        token: null,
+      },
+      {
+        target: {
+          kind: "address",
+          url: "https://docs.example.com",
+          name: "Docs",
+        },
+      },
+    ]);
+  });
+
+  it("signs in to a connector again, from its row", () => {
+    const why = "HEY refused its sign-in";
+    const { click, heading, lines } = section(
+      listing([hey({ kind: "sign_in", why })]),
+    );
+    expect(lines()).toContain(`${why}.`);
+    click("Sign in again");
+    expect(heading()).toBe("Sign in to HEY again");
+    click("Agree and continue");
+    expect(sent).toEqual([
+      {
+        kind: "connect_connector",
+        home: "cloud",
+        target: { kind: "again", connector: "c1" },
+        token: null,
+      },
+    ]);
+  });
+
+  it("focuses the token's field as it shows, and its button as it goes", () => {
+    const { click, target, lines } = section(listing());
+    click("Add");
+    click("Use an API token instead");
+    const field = target.querySelector("input[type=password]");
+    expect(document.activeElement).toBe(field);
+    expect(lines()).toContain(
+      "Use this if the service gave you a token in place of a sign-in page.",
+    );
+    click("Sign in instead");
+    expect(document.activeElement?.textContent?.trim()).toBe(
+      "Use an API token instead",
+    );
+  });
+
+  it("connects on Enter in a field", () => {
+    const { click, fill, submit } = section(listing());
+    click("Add");
+    fill("input[type=url]", "https://mcp.example.com/mcp");
+    submit();
+    expect(sent).toMatchObject([
+      { kind: "connect_connector", target: { kind: "address" } },
+    ]);
+  });
+
+  it("shows a refusal in place, keeping what was typed", () => {
+    const { click, fill, heading, lines, target } = section(listing());
+    const url = "https://me:secret@mcp.example.com/mcp";
+    click("Add");
+    fill("input[type=url]", url);
+    fill("input[type=text]", "Docs");
+    click("Agree and continue");
+    const message = "Take the sign-in out of the address and use an API token";
+    update({ kind: "error", error: { kind: "other", message } });
+    flushSync();
+
+    expect(heading()).toBe("Add a service by its address");
+    expect(lines()).toContain(`${message}.`);
+    const value = (selector: string) =>
+      target.querySelector<HTMLInputElement>(selector)?.value;
+    expect([value("input[type=url]"), value("input[type=text]")]).toEqual([
+      url,
+      "Docs",
+    ]);
+  });
+
+  it("reads where a connector's token is made as its step shows", () => {
+    const why = "TickTick refused its sign-in";
+    const ticktick = {
+      ...hey({ kind: "sign_in", why }),
+      name: "TickTick",
+      listed: "ticktick",
+      service: { ...TICKTICK, token_at: null },
+    };
+    const { click, set, buttons, lines } = section(listing([ticktick]));
+    click("Sign in again");
+    expect(buttons()).not.toContain("Use an API token instead");
+    const listed = listing([{ ...ticktick, service: TICKTICK }]);
+    update({ kind: "homes", homes: [listed] } as Update);
+    set({ home: listed });
+    click("Use an API token instead");
+    expect(lines()).toContain(TICKTICK.token_at);
+  });
+
+  it("says Connecting… while a pasted token's flow starts", () => {
+    const home = listing();
+    home.connect.flow = {
+      provider: "unknown",
+      grants: [],
+      connector: "TickTick",
+      pasted: true,
+      state: { kind: "starting" },
+    };
+    expect(section(home).lines()).toContain("Connecting…");
   });
 });

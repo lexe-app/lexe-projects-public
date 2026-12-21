@@ -1,6 +1,14 @@
 <script lang="ts">
 import { flushSync } from "svelte";
-import type { ConnectableProvider, Grant } from "../../wasm/lexe_bot_wasm.js";
+import type {
+  ConnectableProvider,
+  ConnectTarget,
+  ErrorView,
+  Grant,
+  ListedConnectorView,
+} from "../../wasm/lexe_bot_wasm.js";
+import { sentence } from "../lib/format";
+import { views } from "../lib/views.svelte";
 import Icon from "../ui/Icon.svelte";
 import {
   type ConnectStep,
@@ -16,34 +24,60 @@ import {
   providerName,
   stepTitle,
 } from "./connections";
-import { connect } from "./signIn";
+import {
+  listedStep,
+  reachLine,
+  type Step,
+  serverLine,
+  serviceDoes,
+  serviceTitle,
+  tokenAt,
+} from "./connectors";
+import { connect, connectConnector } from "./signIn";
 
 /**
  * Connecting an account in two steps, under one heading and in one box,
  * which stay in place as the step changes and only their words do. First a
- * row per provider in `providers`, with what it can connect and Connect;
- * then `step`, in the list's place: a row per grant, which the user ticks
- * where there is a choice, what every connection gives and who gets it, and
- * "Agree and continue", which starts the flow. Cancel goes back to the
- * list, and focuses the button that opened the step.
+ * row per provider in `providers` and per service in `services`, with what
+ * it connects and Connect, then with `services` a row that adds a server by
+ * its address; then `step`, in the list's place: a provider's grants, which
+ * the user ticks where there is a choice, or what the agent reaches through
+ * a service, with a pasted API token where its server takes one, or a
+ * server's address. Then what every connection gives and who gets it, and
+ * "Agree and continue", which starts the flow, as does Enter in a field.
+ * A step the core refuses opens again, saying why, with what was typed.
+ * Cancel goes back to the list, and focuses the button that opened the
+ * step.
  */
 let {
   home,
   providers = [],
+  services = null,
   asked = (p) => firstAsked(p.grants),
   tick = () => {},
   step = $bindable(null),
 }: {
   home: string;
   providers?: ConnectableProvider[];
+  /** The services to list; `null` where the home connects none. */
+  services?: ListedConnectorView[] | null;
   /** What a provider's step ticks. */
   asked?: (p: ConnectableProvider) => Grant[];
   tick?: (p: ConnectableProvider, grant: Grant, on: boolean) => void;
-  step?: ConnectStep | null;
+  step?: Step | null;
 } = $props();
 
+/** The token field's hint, where nobody says where to make one. */
+const TOKEN_HINT =
+  "Use this if the service gave you a token in place of a sign-in page.";
+
 const id = $props.id();
+const shownHome = $derived(views.homes.find((h) => h.id === home));
 let section = $state<HTMLElement>();
+/** A server's address and name, as typed in its step. */
+let address = $state({ url: "", name: "" });
+/** The API token pasted in a service's step, once the user chose to. */
+let token = $state<string | null>(null);
 
 // Focus goes to a step as it opens, so that a screen reader reads its
 // heading.
@@ -56,13 +90,48 @@ function asking(shown: ConnectStep): Grant[] {
   return chooses(shown) ? asked(shown) : shown.grants;
 }
 
-function agree(shown: ConnectStep) {
-  connect(home, shown.provider, asking(shown));
+/** Whether `shown` has what it needs to start. */
+function ready(shown: Step): boolean {
+  if (shown.kind === "provider") return asking(shown).length > 0;
+  if (token !== null && !token.trim()) return false;
+  return shown.kind === "service" || !!address.url.trim();
+}
+
+/**
+ * Starts the flow, and closes the step, which opens again if the core
+ * refuses it. A flow that starts takes the step's place, and the typed
+ * words with it.
+ */
+function agree(e: SubmitEvent, shown: Step) {
+  e.preventDefault();
+  if (!ready(shown)) return;
   step = null;
+  const refuse = (error: ErrorView) => {
+    step = { ...shown, refused: sentence(error.message) };
+  };
+  if (shown.kind === "provider") {
+    connect(home, shown.provider, asking(shown), refuse);
+  } else {
+    const { url, name } = address;
+    const target: ConnectTarget =
+      shown.kind === "service"
+        ? shown.target
+        : { kind: "address", url: url.trim(), name: name.trim() || null };
+    connectConnector(home, target, token, refuse);
+  }
+}
+
+/** Shows the token's field, or takes it away, and focuses what stands. */
+function useToken(on: boolean) {
+  token = on ? "" : null;
+  flushSync();
+  document.getElementById(on ? `${id}-token` : `${id}-use-token`)?.focus();
 }
 
 function cancel(opener: string) {
   step = null;
+  address = { url: "", name: "" };
+  token = null;
   flushSync();
   document.getElementById(opener)?.focus();
 }
@@ -74,62 +143,165 @@ function cancel(opener: string) {
   tabindex="-1"
   bind:this={section}
 >
-  <h5 id="{id}-title">{step ? stepTitle(step) : NEW_ACCOUNT}</h5>
+  <h5 id="{id}-title">
+    {#if !step}
+      {NEW_ACCOUNT}
+    {:else if step.kind === "provider"}
+      {stepTitle(step)}
+    {:else}
+      {serviceTitle(step)}
+    {/if}
+  </h5>
   {#if step}
     {@const shown = step}
-    {@const grants = asking(shown)}
-    {@const prompt = grantsPrompt(shown)}
-    <fieldset class="box">
-      {#if prompt}<legend class="row prompt">{prompt}</legend>{/if}
-      {#each shown.grants as grant (grant)}
-        {@const offer = OFFERS[grant]}
-        {@const label = grantLabel(shown.provider, grant)}
-        {#if chooses(shown)}
-          <label class="row grant">
-            <input
-              type="checkbox"
-              class="tick"
-              checked={grants.includes(grant)}
-              aria-labelledby="{id}-{grant}"
-              aria-describedby="{id}-{grant}-does"
-              onchange={(e) => tick(shown, grant, e.currentTarget.checked)}
-            />
-            <Icon name={offer.icon} size={16} />
-            <span class="name" id="{id}-{grant}">{label}</span>
-            <span class="does" id="{id}-{grant}-does">{offer.does}</span>
-          </label>
-        {:else}
-          <div class="row grant">
-            <Icon name={offer.icon} size={16} />
-            <span class="name">{label}</span>
-            <span class="does">{offer.does}</span>
-          </div>
-        {/if}
-      {/each}
-    </fieldset>
-    <div class="fine">
-      <ul class="disclosed">
-        {#each DISCLOSED as { before, bold, after } (bold)}
-          <li>{before}<strong>{bold}</strong>{after}</li>
-        {/each}
-      </ul>
-      <a href={PRIVACY_POLICY} target="_blank" rel="noreferrer">
-        Privacy policy
-      </a>
-    </div>
-    <div class="buttons">
-      <button
-        type="button"
-        class="sm"
-        disabled={!grants.length}
-        onclick={() => agree(shown)}
-      >
-        Agree and continue
-      </button>
-      <button type="button" class="ghost sm" onclick={() => cancel(shown.opener)}>
-        Cancel
-      </button>
-    </div>
+    <form class="step" onsubmit={(e) => agree(e, shown)}>
+      {#if shown.kind === "provider"}
+        {@const grants = asking(shown)}
+        {@const prompt = grantsPrompt(shown)}
+        <fieldset class="box">
+          {#if prompt}<legend class="row prompt">{prompt}</legend>{/if}
+          {#each shown.grants as grant (grant)}
+            {@const offer = OFFERS[grant]}
+            {@const label = grantLabel(shown.provider, grant)}
+            {#if chooses(shown)}
+              <label class="row grant">
+                <input
+                  type="checkbox"
+                  class="tick"
+                  checked={grants.includes(grant)}
+                  aria-labelledby="{id}-{grant}"
+                  aria-describedby="{id}-{grant}-does"
+                  onchange={(e) => tick(shown, grant, e.currentTarget.checked)}
+                />
+                <Icon name={offer.icon} size={16} />
+                <span class="name" id="{id}-{grant}">{label}</span>
+                <span class="does" id="{id}-{grant}-does">{offer.does}</span>
+              </label>
+            {:else}
+              <div class="row grant">
+                <Icon name={offer.icon} size={16} />
+                <span class="name">{label}</span>
+                <span class="does">{offer.does}</span>
+              </div>
+            {/if}
+          {/each}
+        </fieldset>
+      {:else}
+        {@const at = tokenAt(shown, shownHome)}
+        <div class="box">
+          {#if shown.kind === "service"}
+            {@const server = serverLine(shown.about)}
+            <div class="row service">
+              <p class="name">{shown.about.name}</p>
+              {#if server}<p class="line">{server}</p>{/if}
+              <p class="does">{serviceDoes(shown.about)}</p>
+            </div>
+          {:else}
+            <div class="row fields">
+              <div class="field">
+                <label for="{id}-url">Address</label>
+                <input
+                  id="{id}-url"
+                  type="url"
+                  autocomplete="off"
+                  autocapitalize="none"
+                  spellcheck="false"
+                  placeholder="https://mcp.example.com"
+                  aria-describedby="{id}-url-note"
+                  bind:value={address.url}
+                />
+                <p class="hint" id="{id}-url-note">
+                  Only add a server you trust. Your agent reads whatever it
+                  sends back and may act on it. Don't put a password or key in
+                  the address: use an API token.
+                </p>
+              </div>
+              <div class="field">
+                <label for="{id}-name">Name</label>
+                <input
+                  id="{id}-name"
+                  type="text"
+                  autocomplete="off"
+                  placeholder="Optional"
+                  aria-describedby="{id}-name-note"
+                  bind:value={address.name}
+                />
+                <p class="hint" id="{id}-name-note">
+                  Leave empty to name it after its address.
+                </p>
+              </div>
+              <p class="does">{serviceDoes(null)}</p>
+            </div>
+          {/if}
+          {#if at !== null}
+            <div class="row token">
+              {#if token === null}
+                <button
+                  type="button"
+                  id="{id}-use-token"
+                  class="ghost sm"
+                  onclick={() => useToken(true)}
+                >
+                  Use an API token instead
+                </button>
+              {:else}
+                <div class="field">
+                  <label for="{id}-token">API token</label>
+                  <!-- Not a login: no password manager is to keep it. -->
+                  <input
+                    id="{id}-token"
+                    type="password"
+                    autocomplete="off"
+                    autocapitalize="none"
+                    spellcheck="false"
+                    data-1p-ignore
+                    data-lpignore="true"
+                    data-bwignore
+                    aria-describedby="{id}-token-note"
+                    bind:value={token}
+                  />
+                  <p class="hint" id="{id}-token-note">
+                    {at || TOKEN_HINT}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  class="ghost sm"
+                  onclick={() => useToken(false)}
+                >
+                  Sign in instead
+                </button>
+              {/if}
+            </div>
+          {/if}
+        </div>
+      {/if}
+      <div class="fine">
+        <ul class="disclosed">
+          {#each DISCLOSED as { before, bold, after } (bold)}
+            <li>{before}<strong>{bold}</strong>{after}</li>
+          {/each}
+        </ul>
+        <a href={PRIVACY_POLICY} target="_blank" rel="noreferrer">
+          Privacy policy
+        </a>
+      </div>
+      {#if shown.refused}
+        <p class="error-text" role="alert">{shown.refused}</p>
+      {/if}
+      <div class="buttons">
+        <button type="submit" class="sm" disabled={!ready(shown)}>
+          Agree and continue
+        </button>
+        <button
+          type="button"
+          class="ghost sm"
+          onclick={() => cancel(shown.opener)}
+        >
+          Cancel
+        </button>
+      </div>
+    </form>
   {:else}
     <ul class="box">
       {#each providers as p (p.provider)}
@@ -146,18 +318,61 @@ function cancel(opener: string) {
             class="secondary sm"
             aria-label="Connect a {name} account"
             onclick={() =>
-              (step = { provider: p.provider, grants: p.grants, again: null, opener })}
+              (step = {
+                kind: "provider",
+                provider: p.provider,
+                grants: p.grants,
+                again: null,
+                opener,
+              })}
           >
             Connect
           </button>
         </li>
       {/each}
+      {#if services}
+        {#each services as service (service.key)}
+          {@const opener = `${id}-service-${service.key}`}
+          <li class="row provider">
+            <div class="text">
+              <p class="name">{service.name}</p>
+              <p class="line">{reachLine(service)}</p>
+            </div>
+            <button
+              type="button"
+              id={opener}
+              class="secondary sm"
+              aria-label="Connect {service.name}"
+              onclick={() => (step = listedStep(service, opener))}
+            >
+              Connect
+            </button>
+          </li>
+        {/each}
+        <li class="row provider">
+          <div class="text">
+            <p class="name">Another service</p>
+            <p class="line">Paste the address of its MCP server</p>
+          </div>
+          <button
+            type="button"
+            id="{id}-address"
+            class="secondary sm"
+            aria-label="Add a service by its address"
+            onclick={() =>
+              (step = { kind: "address", opener: `${id}-address` })}
+          >
+            Add
+          </button>
+        </li>
+      {/if}
     </ul>
   {/if}
 </section>
 
 <style>
-  .connect {
+  .connect,
+  .step {
     display: flex;
     flex-direction: column;
     align-self: stretch;
@@ -220,6 +435,31 @@ function cancel(opener: string) {
     font-weight: var(--fw-label);
   }
 
+  /* A service's or a server's: what the agent reaches, or the fields, and
+     what its tools do. */
+  .service {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+  }
+
+  .fields {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+  }
+
+  .token {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--space-2);
+  }
+
+  .token .field {
+    align-self: stretch;
+  }
+
   /* The first step: a provider's name, what it connects, and Connect. */
   .provider {
     display: flex;
@@ -280,6 +520,11 @@ function cancel(opener: string) {
     grid-column: -2;
     color: var(--text-2);
     font-size: var(--fs-xs);
+  }
+
+  .service .does,
+  .fields .does {
+    font-size: var(--fs-sm);
   }
 
   /* A tick: quiet when off, filled with the accent when on. */

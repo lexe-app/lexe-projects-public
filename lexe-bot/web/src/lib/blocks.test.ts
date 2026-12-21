@@ -273,6 +273,8 @@ describe("foldApprovals", () => {
       preview: null,
       state,
       why: null,
+      always: false,
+      always_asks: false,
     },
   });
 
@@ -469,6 +471,8 @@ describe("foldSteps", () => {
       input: "{}",
       preview: null,
       why: null,
+      always: false,
+      always_asks: false,
       state: { kind: "asked", signed: false },
     },
   });

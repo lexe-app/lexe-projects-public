@@ -3,6 +3,7 @@ import type {
   ConnectableProvider,
   ConnectionProvider,
   ConnectionView,
+  ConnectorView,
   Grant,
   HomeView,
 } from "../../wasm/lexe_bot_wasm.js";
@@ -11,7 +12,6 @@ import { confirmDialog } from "../ui/confirm";
 import Icon from "../ui/Icon.svelte";
 import ConnectSteps from "./ConnectSteps.svelte";
 import {
-  type ConnectStep,
   canConnect,
   connectable,
   connectionLine,
@@ -20,23 +20,37 @@ import {
   firstAsked,
   grantsIcon,
 } from "./connections";
+import {
+  againStep,
+  canConnectService,
+  connectorLine,
+  connectorSummary,
+  removeDialog,
+  type Step,
+  services,
+  updateLine,
+} from "./connectors";
 import HomeFlow from "./HomeFlow.svelte";
 
 /**
- * A home's connections to the user's mail, calendar and files, in Settings:
- * each with its state and what can be done with it, then the steps that
- * connect a new account, or why the home can't. Connect again opens the
- * step before its sign-in in the new account's place.
+ * A home's connections to the user's mail, calendar and files, and its
+ * connectors to services, in Settings: each with its state and what can be
+ * done with it, then the steps that connect a new account, or why the home
+ * can't. Connect again, or Sign in again, opens the step before its
+ * sign-in in the new account's place. A connector's tool that the user
+ * allowed always says so, with Ask again.
  */
 let { home }: { home: HomeView } = $props();
 
 const id = $props.id();
 const can = $derived(connectable(home));
 const providers = $derived(can?.kind === "ready" ? can.providers : []);
+const listed = $derived(services(home));
+const update = $derived(updateLine(home));
 /** What the user ticked at each provider, once they tick there. */
 const ticked = $state<Partial<Record<ConnectionProvider, Grant[]>>>({});
 /** The step before a sign-in, while it shows. */
-let step = $state.raw<ConnectStep | null>(null);
+let step = $state.raw<Step | null>(null);
 
 /** What a provider's step ticks. */
 function asked(p: ConnectableProvider): Grant[] {
@@ -54,11 +68,24 @@ async function disconnect(connection: ConnectionView) {
   if (!(await confirmDialog(disconnectDialog(connection)))) return;
   dispatch({ kind: "disconnect", home: home.id, connection: connection.id });
 }
+
+function askAgain(connector: ConnectorView, tool: string) {
+  dispatch({ kind: "ask_again", home: home.id, connector: connector.id, tool });
+}
+
+async function remove(connector: ConnectorView) {
+  if (!(await confirmDialog(removeDialog(connector)))) return;
+  dispatch({
+    kind: "remove_connector",
+    home: home.id,
+    connector: connector.id,
+  });
+}
 </script>
 
 <div class="connections">
   <h4>Connections</h4>
-  {#if home.connections.length}
+  {#if home.connections.length || home.connectors.length}
     <ul>
       {#each home.connections as connection (connection.id)}
         {@const { kind } = connection.state}
@@ -89,6 +116,7 @@ async function disconnect(connection: ConnectionView) {
                   class="secondary sm"
                   onclick={() =>
                     (step = {
+                      kind: "provider",
                       provider: connection.provider,
                       grants: connection.grants,
                       again: connection.address,
@@ -109,17 +137,88 @@ async function disconnect(connection: ConnectionView) {
           {/if}
         </li>
       {/each}
+      {#each home.connectors as connector (connector.id)}
+        {@const { kind } = connector.state}
+        {@const said = connectorLine(connector)}
+        <li>
+          <Icon name="plug" size={16} />
+          <div class="text">
+            <p class="address">{connector.name}</p>
+            <p class="muted small">{connectorSummary(connector)}</p>
+            {#if said}<p class="hint">{said}</p>{/if}
+            {#if connector.tools.length && kind !== "removed"}
+              <details class="tools">
+                <summary>Its tools</summary>
+                {#each connector.tools as tool (tool.name)}
+                  {@const named = tool.title ?? tool.name}
+                  <p class="tool">
+                    <span class="tool-name">{named}</span>
+                    {#if tool.always_allowed}
+                      <span class="asks">Always allowed</span>
+                      <button
+                        type="button"
+                        class="link"
+                        aria-label="Ask again before {named}"
+                        onclick={() => askAgain(connector, tool.name)}
+                      >
+                        Ask again
+                      </button>
+                    {:else if tool.asks}
+                      <span class="asks">Asks first</span>
+                    {/if}
+                  </p>
+                {/each}
+              </details>
+            {/if}
+          </div>
+          {#if kind !== "removed"}
+            <div class="actions">
+              {#if kind === "sign_in" && canConnectService(home)}
+                {@const opener = `${id}-again-${connector.id}`}
+                <button
+                  type="button"
+                  id={opener}
+                  class="secondary sm"
+                  aria-label="Sign in to {connector.name} again"
+                  onclick={() => (step = againStep(connector, opener))}
+                >
+                  Sign in again
+                </button>
+              {/if}
+              <button
+                type="button"
+                class="ghost sm disconnect"
+                aria-label="{connector.removing
+                  ? 'Disconnecting'
+                  : 'Disconnect'} {connector.name}"
+                disabled={connector.removing}
+                onclick={() => remove(connector)}
+              >
+                {connector.removing ? "Disconnecting…" : "Disconnect"}
+              </button>
+            </div>
+          {/if}
+        </li>
+      {/each}
     </ul>
   {/if}
   <HomeFlow home={home.id} flow={home.connect.flow}>
     {#snippet choices()}
       {#if can?.kind === "unavailable"}
         <p class="hint">{can.why}</p>
-      {:else if providers.length}
-        <ConnectSteps home={home.id} {providers} {asked} {tick} bind:step />
+      {:else if providers.length || listed}
+        <ConnectSteps
+          home={home.id}
+          {providers}
+          services={listed}
+          {asked}
+          {tick}
+          bind:step
+        />
       {:else if can && !home.connections.length}
         <p class="hint">{home.name} can't connect mail, calendar or files.</p>
       {/if}
+      {#if update}<p class="hint">{update}</p>{/if}
     {/snippet}
   </HomeFlow>
 </div>
@@ -208,6 +307,35 @@ async function disconnect(connection: ConnectionView) {
     .disconnect:first-child {
       margin-left: calc(-1px - var(--space-3));
     }
+  }
+
+  /* A connector's tools, which the user opens to see which ask first. */
+  .tools {
+    margin-top: var(--space-1);
+    font-size: var(--fs-sm);
+  }
+
+  .tools summary {
+    color: var(--text-2);
+    cursor: pointer;
+  }
+
+  .tool {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 var(--space-2);
+    margin-top: var(--space-1);
+    color: var(--text-2);
+    overflow-wrap: anywhere;
+  }
+
+  .asks,
+  .tool .link {
+    font-size: var(--fs-xs);
+  }
+
+  .asks {
+    color: var(--text-muted);
   }
 
   /* The steps, set apart from the accounts above them. */

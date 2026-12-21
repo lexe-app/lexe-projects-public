@@ -82,8 +82,21 @@ export function connected(): Promise<Client> {
   return client ? Promise.resolve(client) : first.promise;
 }
 
-/** Sends the core what the user did. */
-export function dispatch(intent: Intent): void {
+/**
+ * Where the core's next error goes in place of a toast: to the form that
+ * sent the last intent, which shows its refusal in place, until `taken`.
+ */
+let refusal: ((error: ErrorView) => void) | null = null;
+
+/**
+ * Sends the core what the user did. If it refuses, its error goes to
+ * `refused`, where given, until `taken`.
+ */
+export function dispatch(
+  intent: Intent,
+  refused?: (error: ErrorView) => void,
+): void {
+  refusal = refused ?? null;
   try {
     client?.dispatch(intent);
   } catch (e) {
@@ -94,6 +107,11 @@ export function dispatch(intent: Intent): void {
     else console.error("Intent refused", intent.kind, e);
     toast({ message: "Something went wrong. Try again.", tone: "error" });
   }
+}
+
+/** The core took the intent sent last: an error from now on is another's. */
+export function taken(): void {
+  refusal = null;
 }
 
 /** Changes the account's `settings` by `change`, the rest as they are. */
@@ -182,14 +200,18 @@ function apply(update: Update): void {
     case "password_changed":
       views.passwordChanged = { error: update.error };
       break;
-    case "error":
+    case "error": {
       // The chat asked for may not exist; stay where the core is.
       if (opening !== undefined) {
         opening = undefined;
         followOpenChat();
       }
-      toast({ message: update.error.message, tone: "error" });
+      const refused = refusal;
+      refusal = null;
+      if (refused) refused(update.error);
+      else toast({ message: update.error.message, tone: "error" });
       break;
+    }
   }
 }
 

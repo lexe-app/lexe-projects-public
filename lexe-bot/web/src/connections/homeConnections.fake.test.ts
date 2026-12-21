@@ -8,7 +8,10 @@ vi.mock("../ui/confirm", () => ({ confirmDialog: async () => true }));
 const until = (check: () => void) =>
   vi.waitFor(check, { timeout: 10_000, interval: 10 });
 const words = (e: Element) => e.textContent?.replace(/\s+/g, " ").trim();
-/** The first step: a row per provider, with what it connects. */
+/**
+ * The first step: a row per provider and service, with what it connects,
+ * and one that adds a server by its address.
+ */
 const LIST = {
   lines: [
     "Google",
@@ -17,8 +20,14 @@ const LIST = {
     "Mail, calendar, OneDrive",
     "Dropbox",
     "Files",
+    "HEY",
+    "Mail, calendar and to-dos",
+    "TickTick",
+    "Tasks",
+    "Another service",
+    "Paste the address of its MCP server",
   ],
-  buttons: ["Connect", "Connect", "Connect"],
+  buttons: ["Connect", "Connect", "Connect", "Connect", "Connect", "Add"],
 };
 
 let unmountSection = () => {};

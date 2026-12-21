@@ -7,10 +7,10 @@ import { flowPanel } from "./connections";
 import { openSignIn } from "./signIn";
 
 /**
- * `flow`, the flow this device runs on `home` that connects mail or
- * calendar, as it goes, and `choices` while none does: to start one, or
- * start it again. A flow is the home's, so its cards and Settings all show
- * the same one.
+ * `flow`, the flow this device runs on `home` that connects an account or
+ * a service, as it goes, with Cancel, and `choices` while none does: to
+ * start one, or start it again. A flow is the home's, so its cards and
+ * Settings all show the same one.
  */
 let {
   home,
@@ -29,12 +29,14 @@ const panel = $derived(flowPanel(flow));
       <p class="line">{panel.line}</p>
     {/if}
   </div>
-  {#if panel.kind === "open"}
-    {@const { link } = panel}
+  {#if panel.kind !== "choices"}
     <div class="buttons">
-      <button type="button" class="sm" onclick={() => openSignIn(link)}>
-        Open the sign-in
-      </button>
+      {#if panel.kind === "open"}
+        {@const { link } = panel}
+        <button type="button" class="sm" onclick={() => openSignIn(link)}>
+          Open the sign-in
+        </button>
+      {/if}
       <button
         type="button"
         class="ghost sm"
@@ -43,7 +45,7 @@ const panel = $derived(flowPanel(flow));
         Cancel
       </button>
     </div>
-  {:else if panel.kind === "choices"}
+  {:else}
     {@render choices()}
   {/if}
 </div>

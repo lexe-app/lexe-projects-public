@@ -32,6 +32,11 @@ mod logs;
 #[wasm_bindgen(typescript_custom_section)]
 const TYPES: &str = include_str!("types.ts");
 
+/// Whether the web shows connectors, and so the card of an agent's offer of
+/// one, which each session tells the home.
+#[cfg(target_arch = "wasm32")]
+const SHOWS_CONNECTORS: bool = true;
+
 /// Runs as the module loads.
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen(start)]
@@ -125,7 +130,12 @@ impl Client {
         // `Client` takes an `Arc` on every target.
         #[allow(clippy::arc_with_non_send_sync)]
         let platform = Arc::new(platform);
-        let fake = client::Client::fake(platform, scenario, Pays::Here, false);
+        let fake = client::Client::fake(
+            platform,
+            scenario,
+            Pays::Here,
+            SHOWS_CONNECTORS,
+        );
         Ok(Self(fake))
     }
 
@@ -142,7 +152,11 @@ impl Client {
     ) -> Result<Client, lexe_bot_core::deploy::NoSiteName> {
         use std::sync::Arc;
 
-        use lexe_bot_client::platform::web::WebPlatform;
+        use lexe_bot_client::{config::Config, platform::web::WebPlatform};
+        let config = Config {
+            shows_connectors: SHOWS_CONNECTORS,
+            ..config
+        };
         // `Client` takes an `Arc` on every target.
         #[allow(clippy::arc_with_non_send_sync)]
         let platform = Arc::new(WebPlatform::new());

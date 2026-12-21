@@ -1,5 +1,6 @@
 <script lang="ts">
 import type { Block, CostView } from "../../wasm/lexe_bot_wasm.js";
+import ConnectorOfferCard from "../connections/ConnectorOfferCard.svelte";
 import OfferCard from "../connections/OfferCard.svelte";
 import type { Answer } from "../lib/blocks";
 import { followLink } from "../lib/router.svelte";
@@ -141,6 +142,8 @@ function goOn() {
     <Approval {chat} {content} />
   {:else if content.kind === "offer"}
     <OfferCard {chat} {content} />
+  {:else if content.kind === "connector_offer"}
+    <ConnectorOfferCard {chat} {content} />
   {:else if content.kind === "folder_request"}
     <FolderRequestCard {chat} {content} />
   {:else if content.kind === "question"}

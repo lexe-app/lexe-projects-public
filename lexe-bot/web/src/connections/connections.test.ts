@@ -5,6 +5,7 @@ import type {
   ConnectFlowView,
   ConnectionState,
   ConnectionView,
+  ConnectorView,
   ConnectState,
   HomeView,
 } from "../../wasm/lexe_bot_wasm.js";
@@ -34,11 +35,17 @@ const MICROSOFT: ConnectableProvider = {
 };
 
 const home = (can: HomeView["connect"]["can"]) =>
-  ({ kind: "cloud", connect: { can, flow: null } }) as HomeView;
+  ({
+    kind: "cloud",
+    connectors: [],
+    connect: { can, flow: null, listed: null },
+  }) as unknown as HomeView;
 
 const flow = (state: ConnectState): ConnectFlowView => ({
   provider: "google",
   grants: ["mail"],
+  connector: null,
+  pasted: false,
   state,
 });
 
@@ -76,7 +83,10 @@ describe("showsConnections", () => {
     expect(showsConnections({ ...home(ready), connections: [] })).toBe(true);
     const connections = [{} as ConnectionView];
     expect(showsConnections({ ...silent, connections })).toBe(true);
-    const connect = { can: null, flow: flow({ kind: "starting" }) };
+    const connectors = [{} as ConnectorView];
+    expect(showsConnections({ ...silent, connectors })).toBe(true);
+    const starting = flow({ kind: "starting" });
+    const connect = { can: null, flow: starting, listed: null };
     expect(showsConnections({ ...silent, connect })).toBe(true);
   });
 });
@@ -92,10 +102,25 @@ describe("flowPanel", () => {
     const busy = { kind: "busy", line: "Opening the sign-in…" };
     expect(flowPanel(flow({ kind: "starting" }))).toEqual(busy);
     expect(flowPanel(flow({ kind: "completing" }))).toEqual(busy);
+    // A pasted token needs no sign-in.
+    const pasted = { ...flow({ kind: "starting" }), pasted: true };
+    expect(flowPanel(pasted)).toEqual({ kind: "busy", line: "Connecting…" });
     const open = { kind: "open", link: "secret", expires_at: 0 } as const;
     expect(flowPanel({ ...flow(open), provider: "microsoft" })).toEqual({
       kind: "open",
       line: "Finish signing in at Microsoft.",
+      link: "secret",
+    });
+    const hey: ConnectFlowView = {
+      provider: "unknown",
+      grants: [],
+      connector: "HEY",
+      pasted: false,
+      state: open,
+    };
+    expect(flowPanel(hey)).toEqual({
+      kind: "open",
+      line: "Finish signing in at HEY.",
       link: "secret",
     });
   });
@@ -226,6 +251,7 @@ describe("a connection, in Settings", () => {
 
 describe("the step before a sign-in", () => {
   const step = (change: Partial<ConnectStep> = {}): ConnectStep => ({
+    kind: "provider",
     provider: "google",
     grants: ["mail", "calendar", "files"],
     again: null,

@@ -8,7 +8,8 @@ import { titleText } from "./tool";
 
 /**
  * The agent asks to run a tool: what the call will do, as its tool says,
- * laid out as a small record, and its input; Allow or Deny, then the answer.
+ * laid out as a small record, and its input; Allow or Deny, and for a
+ * connector's tool Always allow, then the answer.
  */
 let {
   chat,
@@ -27,6 +28,10 @@ const preview = $derived(state.kind === "answered" ? null : content.preview);
 
 function answer(allow: boolean) {
   dispatch({ kind: "approve", chat, call: content.call, allow });
+}
+
+function alwaysAllow() {
+  dispatch({ kind: "always_allow", chat, call: content.call });
 }
 </script>
 
@@ -105,6 +110,11 @@ function answer(allow: boolean) {
       <button type="button" class="secondary sm" onclick={() => answer(false)}>
         Deny
       </button>
+      {#if content.always}
+        <button type="button" class="secondary sm" onclick={alwaysAllow}>
+          Always allow
+        </button>
+      {/if}
       <button type="button" class="sm" onclick={() => answer(true)}>
         Allow
       </button>
