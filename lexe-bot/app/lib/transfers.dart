@@ -535,7 +535,9 @@ class Transfers extends ChangeNotifier {
   }
 
   /// Downloads `download`'s file to its place, at once or a range at a
-  /// time, then keeps it there or gives it on.
+  /// time, then keeps it there or gives it on. What was written of a file
+  /// not read whole is no use to anyone, so it is deleted before the
+  /// download reads as failed or gone.
   Future<void> _receive(Download download) async {
     final Download(:id, :home, :path, :to, :data) = download;
     final sink = File(to).openWrite();
@@ -564,7 +566,10 @@ class Transfers extends ChangeNotifier {
       }
       await sink.close();
       whole = read;
-      if (!read) return this._drop(id);
+      if (!read) {
+        await _closeAndDelete(sink, to);
+        return this._drop(id);
+      }
       if (!this.saver.keeps) {
         await this.saver.handOver(to);
         return this._drop(id);
@@ -572,10 +577,8 @@ class Transfers extends ChangeNotifier {
       download.state = const SavedTransfer();
       this._changed();
     } on Object catch (e) {
-      this._fail(download, e);
-    } finally {
-      // What was written of a file not read whole is no use to anyone.
       if (!whole) await _closeAndDelete(sink, to);
+      this._fail(download, e);
     }
   }
 

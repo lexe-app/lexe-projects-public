@@ -2,7 +2,8 @@
 // with progress, a cancel, the question before a file is replaced, a piece
 // that fails, and a file that changes as it downloads.
 
-import 'dart:io' show Directory, File;
+import 'dart:async' show Completer;
+import 'dart:io' show Directory, File, FileSystemEntity;
 import 'dart:typed_data' show BytesBuilder, Uint8List;
 
 import 'package:app_rs_dart/ffi/app_rs.dart' show FileRange, FileWritten;
@@ -95,6 +96,24 @@ void main() {
   }
 
   Transfer only(Transfers transfers) => transfers.all.single;
+
+  /// What `saver`'s folder holds at the first change to `transfers` after
+  /// which `done` holds, as a person would see it then.
+  Future<List<FileSystemEntity>> heldOnce(
+    Transfers transfers,
+    TestSaver saver,
+    bool Function() done,
+  ) {
+    final held = Completer<List<FileSystemEntity>>();
+    void changed() {
+      if (!done()) return;
+      transfers.removeListener(changed);
+      held.complete(saver.folder.listSync());
+    }
+
+    transfers.addListener(changed);
+    return held.future;
+  }
 
   group("an upload", () {
     test(
@@ -274,12 +293,17 @@ void main() {
       final saver = TestSaver();
       final (store, home) = await start(saver: saver);
       final transfers = store.transfers;
+      final held = heldOnce(
+        transfers,
+        saver,
+        () => transfers.all.firstOrNull?.state is FailedTransfer,
+      );
 
       await transfers.download(home, "server.log", 2400000);
       await until(() => only(transfers).state is FailedTransfer);
       final state = only(transfers).state as FailedTransfer;
       expect(state.why, "server.log changed while it was downloading.");
-      expect(saver.folder.listSync(), isEmpty);
+      expect(await held, isEmpty);
     });
 
     test("cancelled mid-way leaves nothing", () async {
@@ -289,9 +313,9 @@ void main() {
 
       await transfers.download(home, "recording.wav", 3481600);
       await until(() => only(transfers).done >= filePiece);
+      final held = heldOnce(transfers, saver, () => transfers.all.isEmpty);
       transfers.cancel(only(transfers).id);
-      await until(() => transfers.all.isEmpty);
-      expect(saver.folder.listSync(), isEmpty);
+      expect(await held, isEmpty);
     });
 
     test("of a file that changes size throws as it reads", () async {
