@@ -386,6 +386,93 @@ async fn a_routine_of_a_deleted_bot_is_deleted() {
     world.assert_clean().await;
 }
 
+/// A one-off due in a bot that was deleted while its home was down. The
+/// home, started again, deletes it with the bot's other routine (rule B),
+/// and runs it nowhere.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deleted_bots_one_off_never_runs() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    world.backend.set_bots(true);
+    let home = world.home;
+    let (running, _) = world.start(Vec::new()).await;
+    let (daily, bot) = bot_of(&mut world, "Prices", "Check the prices").await;
+    running.stop().await;
+
+    let call = Routine {
+        chat: Some(bot),
+        ..routine(home, Schedule::At { at: time::now_ms() }, "Call Ana")
+    };
+    let saved = Body::Routine {
+        routine: call.clone(),
+        re: None,
+    };
+    world.write_as_home(vec![saved]);
+    world
+        .device
+        .write(&world.backend, Body::Delete { chat: bot });
+
+    let (running, _) = world.start(Vec::new()).await;
+    world
+        .until("the routines' deletes", |model| {
+            let deleted = [&daily, &call]
+                .iter()
+                .all(|routine| model.routine(&routine.id).is_none());
+            deleted.then_some(())
+        })
+        .await;
+    running.stop().await;
+    assert_eq!(world.model().chats().count(), 0);
+    world.assert_clean().await;
+}
+
+/// With bots on, a one-off due in a chat that was never a bot, deleted
+/// while its home was down. The home, started again, runs it once in a new
+/// chat, and deletes it once the run's turn ended (rule D).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deleted_chats_one_off_runs_in_a_new_chat() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    world.backend.set_bots(true);
+    let home = world.home;
+    auto_settings(&mut world);
+    let (running, _) = world.start(vec![vec![say("Noted")]]).await;
+    let chat = chat_id();
+    world.new_chat(chat, "Notes");
+    world
+        .path_is(chat, &["user: Notes", "assistant: Noted"])
+        .await;
+    ended(&world, chat).await;
+    running.stop().await;
+
+    let sum = Routine {
+        chat: Some(chat),
+        ..routine(home, Schedule::At { at: time::now_ms() }, "Sum up")
+    };
+    let saved = Body::Routine {
+        routine: sum.clone(),
+        re: None,
+    };
+    world.write_as_home(vec![saved]);
+    world.device.write(&world.backend, Body::Delete { chat });
+
+    let (running, _) = world.start(vec![vec![say("Done")]]).await;
+    let ran = world
+        .until("the run's chat", |model| chat_starting(model, "Sum up"))
+        .await;
+    world
+        .path_is(ran, &["user: Sum up", "assistant: Done"])
+        .await;
+    ended(&world, ran).await;
+    world
+        .until("the one-off's delete", |model| {
+            model.routine(&sum.id).is_none().then_some(())
+        })
+        .await;
+    running.stop().await;
+    let chats = world.model().chats().map(|c| c.id).collect::<Vec<_>>();
+    assert_eq!(chats, [ran]);
+    world.assert_clean().await;
+}
+
 /// A bot deleted while its routine runs ends the run, whether the run's
 /// turn is running or its request waits behind the person's turn: the
 /// home answers neither, writes nothing more in the chat, and deletes the

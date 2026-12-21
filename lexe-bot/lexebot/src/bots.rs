@@ -5,13 +5,13 @@
 //! lives in a bot of its home. The home sweeps its routines there, one
 //! append each, in the lane for requests about no chat, ahead of them, so
 //! that it writes each routine from the log as it holds it then. A one-off
-//! posts in the chat it was made in, whatever that chat is, or with none in
-//! a new chat, and is deleted once its run's turn ended. The rules, by the
-//! letters the design gives them:
+//! posts in the chat it was made in while that chat is live, and otherwise
+//! in a new chat, unless that chat was a bot, and is deleted once its run's
+//! turn ended. The rules, by the letters the design gives them:
 //!
 //! - A: a routine that repeats in a live chat that is no bot makes it a bot,
 //!   named after the routine if it is the chat's only one.
-//! - B: a routine whose bot was deleted is deleted.
+//! - B: a routine whose bot was deleted is deleted, a one-off too.
 //! - C: a routine that repeats in no chat, or in a deleted chat that was no
 //!   bot, moves into a bot of its own: the chat of its latest run while that is
 //!   live and no bot, or else a new one.
@@ -53,6 +53,12 @@ pub fn repeats(routine: &Routine) -> bool {
     matches!(*routine.schedule, Schedule::Cron { .. })
 }
 
+/// Whether `routine` runs only in its bot: it repeats, or its chat is a bot
+/// or was one when deleted.
+pub fn runs_in_bot(model: &Model, routine: &Routine) -> bool {
+    repeats(routine) || routine.chat.is_some_and(|chat| model.was_bot(&chat))
+}
+
 /// The rule that puts `routine` where bots keep it, if it isn't there. A
 /// schedule of a kind the home doesn't know stays where it is.
 pub fn rule(model: &Model, routine: &Routine) -> Option<Rule> {
@@ -66,10 +72,13 @@ pub fn rule(model: &Model, routine: &Routine) -> Option<Rule> {
             // any request of its home runs it, otherwise its run could be
             // noted as sent by a routine since deleted.
             let ran = model.last_run(&routine.id).is_some_and(|ran| ran >= at);
+            let bot_deleted = routine.chat.is_some_and(|chat| {
+                model.was_bot(&chat) && model.bot(&chat).is_none()
+            });
             let running = model
                 .pending(&routine.home)
                 .any(|pending| pending.routine() == Some(routine.id));
-            (ran && !running).then_some(Rule::Delete)
+            ((ran || bot_deleted) && !running).then_some(Rule::Delete)
         }
         Schedule::Cron { .. } => match routine.chat {
             Some(chat) if model.bot(&chat).is_some() => None,

@@ -973,10 +973,10 @@ mod helpers {
 
     /// Writes the request that sends `routine`'s prompt, as the home's own,
     /// marked as `mark` says: in the routine's chat while that is live, and
-    /// otherwise in a new chat. With bots on, a routine that repeats runs
-    /// only in its bot: one whose bot is gone runs nowhere, and waits for
-    /// the sweep to delete it. Returns the asks to run it that the request
-    /// answered.
+    /// otherwise in a new chat. With bots on, a routine that repeats, or was
+    /// made in a bot, runs only in its bot: one whose bot is gone runs
+    /// nowhere, and waits for the sweep. Returns the asks to run it that the
+    /// request answered.
     ///
     /// A run or try by hand, of ask `asked`, acks in the same append every
     /// ask of the routine that waits, so that asks read together make one
@@ -991,7 +991,6 @@ mod helpers {
         asked: Option<RecordRef>,
     ) -> Result<Vec<RecordRef>, AppendError> {
         let home_id = home.id();
-        let in_bot = home.bots && bots::repeats(routine);
         let (run, trial) = match mark {
             Mark::Run(at) => {
                 let run = RoutineRun {
@@ -1010,6 +1009,7 @@ mod helpers {
             trial,
         };
         let mut answered = Vec::new();
+        let mut in_bot = false;
         let written = home
             .log
             .append_if(|model| {
@@ -1019,6 +1019,7 @@ mod helpers {
                 if !runs {
                     return Vec::new();
                 }
+                in_bot = home.bots && bots::runs_in_bot(model, routine);
                 let live = |chat: &ChatId| is_live_chat(model, home_id, chat);
                 let chat = routine.chat.filter(live);
                 if in_bot && chat.is_none() {
@@ -1041,7 +1042,7 @@ mod helpers {
             Ok(_) => (),
             // The log refuses a request in a chat whose deletion the home
             // hadn't read yet, so it is written once more, marked the same,
-            // in a new chat, unless the routine lives in a bot.
+            // in a new chat, unless the routine runs only in its bot.
             Err(AppendError::Rejected(Rejection::ChatDeleted)) if !in_bot => {
                 home.log.append(vec![request(None)]).await?;
             }
