@@ -1,5 +1,5 @@
 import 'dart:async' show Completer;
-import 'dart:convert' show utf8;
+import 'dart:convert' show base64, utf8;
 
 import 'package:app_rs_dart/ffi/app_rs.dart'
     show FailedCallException, maxAttachmentBytes;
@@ -81,6 +81,12 @@ Future<TestStore> pumpComposer(
 
 /// A picked file `name` of five bytes.
 XFile pickedFile(String name) => XFile.fromData(Uint8List(5), path: name);
+
+/// A PNG of 4 by 2 pixels, half transparent.
+final Uint8List png = base64.decode(
+  "iVBORw0KGgoAAAANSUhEUgAAAAQAAAACCAYAAAB/qH1jAAAAEUlEQVR4nGP4z8DQgIwZ0AUA0Y4L"
+  "+S7KWhwAAAAASUVORK5CYII=",
+);
 
 /// Picks the files `pumpComposer` was given.
 Future<void> attach(WidgetTester tester) async {
@@ -1193,6 +1199,34 @@ void main() {
         expect(menu.right, lessThanOrEqualTo(360 - Space.s200));
       });
     }
+  });
+
+  testWidgets("shows a picture as a tile, which its button removes", (
+    tester,
+  ) async {
+    final t = await pumpComposer(
+      tester,
+      picked: [
+        XFile.fromData(png, path: "dot.png", mimeType: "image/png"),
+        pickedFile("notes.txt"),
+      ],
+    );
+    await attach(tester);
+    expect(find.byTooltip("Remove dot.png"), findsOne);
+    expect(find.text("dot.png"), findsNothing);
+    expect(find.text("notes.txt"), findsOne);
+    // No model is listed, so the note shows under the picture, and goes
+    // with it.
+    expect(find.text(imageLine), findsOne);
+
+    await tester.tap(find.byTooltip("Remove dot.png"));
+    await tester.pump();
+    expect(find.byTooltip("Remove dot.png"), findsNothing);
+    expect(find.text(imageLine), findsNothing);
+    expect(
+      [for (final file in t.store.files("a").value) file.name],
+      ["notes.txt"],
+    );
   });
 
   testWidgets("grows to ten lines, then scrolls", (tester) async {

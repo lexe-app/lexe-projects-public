@@ -227,6 +227,7 @@ class _ChatPaneState extends State<ChatPane> {
                             this.list.currentState?.toBottom();
                           },
                           picture: store.picture,
+                          attached: store.attached,
                           report: store.reportReply,
                           blocks: store.blocks,
                           models: store.models,

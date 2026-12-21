@@ -442,39 +442,45 @@ class BlockListViewState extends State<BlockListView>
           opacity: this.hidden ? 0.0 : 1.0,
           child: Stack(
             children: [
-              NotificationListener<ScrollNotification>(
-                onNotification: this.onScroll,
-                child: NotificationListener<DisclosureToggled>(
-                  onNotification: this.onToggled,
-                  child: PageStorage(
-                    bucket: this.storage,
-                    child: ListView.builder(
-                      controller: this.controller,
-                      reverse: true,
-                      physics: physics,
-                      padding: const EdgeInsets.symmetric(vertical: Space.s400),
-                      itemCount: keys.length + (head == null ? 0 : 1),
-                      findChildIndexCallback: (key) =>
-                          this.indexes[(key as ValueKey<String>).value],
-                      itemBuilder: (context, i) {
-                        if (i == keys.length) return head!;
-                        final at = keys.length - 1 - i;
-                        final key = keys[at];
-                        return _AnchorProbe(
-                          key: ValueKey(key),
-                          blockKey: key,
-                          anchor: this.anchor,
-                          child: _Mark(
-                            strength: key == this.marked
-                                ? this.mark
-                                : kAlwaysDismissedAnimation,
-                            child: this.rowView(
-                              this._rows.ranges[at],
-                              last: i == 0,
+              Focus(
+                debugLabel: "Messages",
+                skipTraversal: true,
+                child: NotificationListener<ScrollNotification>(
+                  onNotification: this.onScroll,
+                  child: NotificationListener<DisclosureToggled>(
+                    onNotification: this.onToggled,
+                    child: PageStorage(
+                      bucket: this.storage,
+                      child: ListView.builder(
+                        controller: this.controller,
+                        reverse: true,
+                        physics: physics,
+                        padding: const EdgeInsets.symmetric(
+                          vertical: Space.s400,
+                        ),
+                        itemCount: keys.length + (head == null ? 0 : 1),
+                        findChildIndexCallback: (key) =>
+                            this.indexes[(key as ValueKey<String>).value],
+                        itemBuilder: (context, i) {
+                          if (i == keys.length) return head!;
+                          final at = keys.length - 1 - i;
+                          final key = keys[at];
+                          return _AnchorProbe(
+                            key: ValueKey(key),
+                            blockKey: key,
+                            anchor: this.anchor,
+                            child: _Mark(
+                              strength: key == this.marked
+                                  ? this.mark
+                                  : kAlwaysDismissedAnimation,
+                              child: this.rowView(
+                                this._rows.ranges[at],
+                                last: i == 0,
+                              ),
                             ),
-                          ),
-                        );
-                      },
+                          );
+                        },
+                      ),
                     ),
                   ),
                 ),

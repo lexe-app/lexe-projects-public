@@ -236,6 +236,7 @@ BlockActions actionsOf(ClientStore store) => BlockActions(
   connect: store.connect,
   send: (_) {},
   picture: store.picture,
+  attached: store.attached,
   report: store.reportReply,
   blocks: store.blocks,
   models: store.models,

@@ -79,6 +79,7 @@ import 'package:lexe_bot/store.dart'
         Server;
 import 'package:lexe_bot/transfers.dart' show FileCalls, PlatformSaver, Saver;
 import 'package:lexe_bot/updater.dart' show CarriedDrafts;
+import 'package:lexe_bot/widget/attached.dart' show checkedPicture;
 import 'package:url_launcher_platform_interface/link.dart' show LinkDelegate;
 import 'package:url_launcher_platform_interface/url_launcher_platform_interface.dart'
     show LaunchOptions, UrlLauncherPlatform;
@@ -129,6 +130,14 @@ class TestStore {
       loadPicture: (file) {
         this.downloaded.add(file.hash);
         return this.answerDownload(file.hash);
+      },
+      // As the core does, a download fails for bytes its check refuses.
+      loadAttached: (file) {
+        this.downloaded.add(file.hash);
+        return checkedPicture(
+          file.mediaType,
+          () => this.answerDownload(file.hash),
+        );
       },
       fileCalls: const _NoFileCalls(),
       liveView: liveView,

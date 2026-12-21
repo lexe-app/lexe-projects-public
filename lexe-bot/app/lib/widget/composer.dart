@@ -20,6 +20,7 @@ import 'package:lexe_bot/store.dart'
         UploadingFile;
 import 'package:lexe_bot/style.dart'
     show Fonts, LxIcons, LxPalette, LxRadius, Space;
+import 'package:lexe_bot/widget/attached.dart' show AttachedImage, pictureTypes;
 import 'package:lexe_bot/widget/blocks.dart' show formatBytes;
 import 'package:lexe_bot/widget/components.dart'
     show ErrorLine, Spinner, isApple, isDesktop;
@@ -62,9 +63,9 @@ void sendMessage(
 /// While a turn runs and the composer is empty, its button stops the turn.
 ///
 /// Its attach button picks files, which upload at once and show as chips
-/// above the field until sent; a paste that would take the text past the
-/// core's cap is one such file. Send waits while any uploads, and takes files
-/// with no text.
+/// above the field until sent, or a picture as a tile; a paste that would
+/// take the text past the core's cap is one such file. Send waits while any
+/// uploads, and takes files with no text.
 ///
 /// Under the field, a bar holds the attach button and the model picker, and
 /// Send or Stop. The picker sets the open chat's model, or the model a new
@@ -382,22 +383,7 @@ class ComposerState extends State<Composer> {
                       spacing: Space.s200,
                       runSpacing: Space.s200,
                       children: [
-                        for (final file in files)
-                          _FileChip(
-                            file: file,
-                            onRetry: file.canRetry
-                                ? () => unawaited(
-                                    this.widget.store.retryFile(
-                                      this.draftKey,
-                                      file,
-                                    ),
-                                  )
-                                : null,
-                            onRemove: () => this.widget.store.removeFile(
-                              this.draftKey,
-                              file,
-                            ),
-                          ),
+                        for (final file in files) this.fileOf(context, file),
                       ],
                     ),
                   ],
@@ -415,6 +401,39 @@ class ComposerState extends State<Composer> {
           ],
         ),
       ),
+    );
+  }
+
+  /// A file in the composer: a picture's tile, unless it failed to upload
+  /// or can't be drawn, else its chip.
+  Widget fileOf(BuildContext context, ComposerFile file) {
+    final store = this.widget.store;
+    final chip = _FileChip(
+      file: file,
+      onRetry: file.canRetry
+          ? () => unawaited(store.retryFile(this.draftKey, file))
+          : null,
+      onRemove: () => store.removeFile(this.draftKey, file),
+    );
+    if (!pictureTypes.contains(file.mediaType) || file.state is FailedFile) {
+      return chip;
+    }
+    final px = _PictureTile.side * MediaQuery.devicePixelRatioOf(context);
+    return _PictureTile(
+      file: file,
+      image: AttachedImage(
+        id: switch (file.state) {
+          AttachedFile(:final attachment) => attachment,
+          _ => file,
+        },
+        px: px.ceil(),
+        fill: true,
+        bytes: () => store.composerPicture(file),
+        thumbnails: store.thumbnails,
+        keep: file.state is AttachedFile,
+      ),
+      chip: chip,
+      onRemove: () => store.removeFile(this.draftKey, file),
     );
   }
 
@@ -646,6 +665,80 @@ class _FileChip extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+/// A picture in the composer, cropped to a square tile, with a spinner over
+/// it while it uploads and a button that removes it. A picture that can't
+/// be drawn shows as its file's chip.
+class _PictureTile extends StatelessWidget {
+  const _PictureTile({
+    required this.file,
+    required this.image,
+    required this.chip,
+    required this.onRemove,
+  });
+
+  /// In logical pixels.
+  static const double side = 56;
+
+  /// The remove button's side, and how far its tap target reaches past it.
+  static const double _remove = 22;
+  static const double _reach = (kMinInteractiveDimension - _remove) / 2;
+
+  final ComposerFile file;
+  final ImageProvider image;
+  final Widget chip;
+  final VoidCallback onRemove;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    return Image(
+      image: this.image,
+      width: side,
+      height: side,
+      fit: BoxFit.cover,
+      semanticLabel: this.file.name,
+      frameBuilder: (context, picture, frame, _) => SizedBox.square(
+        dimension: side,
+        child: Stack(
+          children: [
+            Positioned.fill(
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(LxRadius.r300),
+                child: frame == null ? ColoredBox(color: p.sunken) : picture,
+              ),
+            ),
+            if (this.file.state is UploadingFile)
+              const Positioned.fill(
+                child: Center(child: Spinner(label: "Uploading")),
+              ),
+            // Its tap target, of the size Material asks for, reaches past the
+            // tile's corner, so only the part over the tile takes a tap.
+            Positioned(
+              top: Space.s100 / 2 - _reach,
+              right: Space.s100 / 2 - _reach,
+              child: IconButton.filled(
+                tooltip: "Remove ${this.file.name}",
+                onPressed: this.onRemove,
+                iconSize: 14,
+                style: IconButton.styleFrom(
+                  backgroundColor: Colors.black54,
+                  foregroundColor: Colors.white,
+                  fixedSize: const Size.square(_remove),
+                  minimumSize: const Size.square(_remove),
+                  padding: EdgeInsets.zero,
+                  tapTargetSize: MaterialTapTargetSize.padded,
+                ),
+                icon: const Icon(LxIcons.close),
+              ),
+            ),
+          ],
+        ),
+      ),
+      errorBuilder: (_, _, _) => this.chip,
     );
   }
 }

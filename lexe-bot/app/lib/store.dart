@@ -81,6 +81,13 @@ import 'package:lexe_bot/live_view.dart' show OpenLiveView;
 import 'package:lexe_bot/transfers.dart'
     show ClientFileCalls, FileCalls, PlatformSaver, Saver, Transfers, saveFile;
 import 'package:lexe_bot/updater.dart' show CarriedDrafts;
+import 'package:lexe_bot/widget/attached.dart'
+    show
+        AttachedPictures,
+        PictureThumbnails,
+        checkedPicture,
+        isPicture,
+        pictureTypes;
 import 'package:lexe_bot/widget/markdown.dart' show openLink;
 
 /// Text for a composer, by the key of its [ClientStore.drafts].
@@ -140,6 +147,7 @@ class ClientStore {
     this._sendFeedback,
     this._appleTransactions,
     this._loadPicture,
+    this._loadAttached,
     this._fileCalls,
     this._liveView,
     this._desktopView,
@@ -183,6 +191,7 @@ class ClientStore {
     appleTransactions: (transactions) =>
         client.appleTransactions(transactions: transactions),
     loadPicture: (file) => client.picture(file: file),
+    loadAttached: (file) => client.attachedPicture(file: file),
     fileCalls: fileCalls ?? ClientFileCalls(client),
     liveView: (chat, maxWidth) =>
         client.liveView(chat: chat, maxWidth: maxWidth),
@@ -216,6 +225,7 @@ class ClientStore {
   final SendFeedback? _sendFeedback;
   final AppleTransactions? _appleTransactions;
   final Future<Uint8List> Function(AttachmentView file)? _loadPicture;
+  final Future<Uint8List> Function(AttachmentView file)? _loadAttached;
   final FileCalls? _fileCalls;
   final OpenLiveView? _liveView;
   final OpenDesktopView? _desktopView;
@@ -484,10 +494,19 @@ class ClientStore {
       if (!shown()) return;
       FileState state;
       try {
-        final data = await file.read!();
-        state = AttachedFile(
-          await this._attach!(file.name, file.mediaType, data),
-        );
+        final picked = await file.read!();
+        if (!shown()) return;
+        // The picker can give us a path or a buffer that changes later.
+        final picture = pictureTypes.contains(file.mediaType);
+        final data = picture
+            ? Uint8List.fromList(picked).asUnmodifiableView()
+            : picked;
+        final attachment = await this._attach!(file.name, file.mediaType, data);
+        if (!shown()) return;
+        if (picture && isPicture(attachment.mediaType, data)) {
+          this._keepAttachedHere(attachment, data);
+        }
+        state = AttachedFile(attachment);
       } on FailedCallException catch (e) {
         state = FailedFile(e.error.message);
       } on Exception catch (e) {
@@ -528,16 +547,18 @@ class ClientStore {
     } on FailedCallException catch (e) {
       error = e.error;
     } on Exception catch (e) {
-      final why = switch (e) {
-        FileSystemException(:final osError, :final message) =>
-          osError?.message ?? message,
-        _ => "$e",
-      };
-      final message = "The chat couldn't be saved. Reason: $why";
+      final message = "The chat couldn't be saved. Reason: ${_reason(e)}";
       error = ErrorView(kind: ErrorKind.other, message: message);
     }
     if (!this.isClosed) this._errors.add(error);
   }
+
+  /// Why a save failed, for the user.
+  static String _reason(Exception e) => switch (e) {
+    FileSystemException(:final osError, :final message) =>
+      osError?.message ?? message,
+    _ => "$e",
+  };
 
   /// Reports reply `node` to Lexe with `note`, which may be empty. Gives why
   /// it couldn't, if it couldn't. Only a store over a client can.
@@ -594,6 +615,71 @@ class ClientStore {
     return picture;
   }
 
+  PictureThumbnails? _thumbnails;
+  PictureThumbnails get thumbnails => this._thumbnails ??= PictureThumbnails(
+    local: this._localPicture,
+    download: this._loadAttached,
+  );
+
+  /// The pictures that messages carry, scoped to the open chat.
+  AttachedPictures? _attached;
+  AttachedPictures get attached => this._attached ??= AttachedPictures(
+    save: this.savePicture,
+    thumbnails: this.thumbnails,
+  );
+
+  void _leavePictures() {
+    this._attached?.closed.value = true;
+    this._attached = null;
+  }
+
+  /// Checked upload bytes, oldest first. Eviction leaves the same verified
+  /// download path as for a picture sent from another device.
+  final Map<String, ({String mediaType, Uint8List data})> _attachedHere = {};
+
+  void _keepAttachedHere(AttachmentView file, Uint8List data) {
+    this._attachedHere.remove(file.hash);
+    this._attachedHere[file.hash] = (mediaType: file.mediaType, data: data);
+    var bytes = this._attachedHere.values.fold<int>(
+      0,
+      (sum, picture) => sum + picture.data.length,
+    );
+    while (this._attachedHere.length > 64 || bytes > (32 << 20)) {
+      bytes -= this._attachedHere
+          .remove(this._attachedHere.keys.first)!
+          .data
+          .length;
+    }
+  }
+
+  Uint8List? _localPicture(AttachmentView file) {
+    final picture = this._attachedHere[file.hash];
+    if (picture == null || picture.mediaType != file.mediaType) return null;
+    return picture.data;
+  }
+
+  Future<Uint8List> attachedPicture(AttachmentView file) =>
+      this.thumbnails.load(file);
+
+  /// Only a pending upload still reads from the picker.
+  Future<Uint8List> composerPicture(ComposerFile file) => switch (file) {
+    ComposerFile(:final read?) => checkedPicture(file.mediaType, read),
+    ComposerFile(state: AttachedFile(:final attachment)) =>
+      this.attachedPicture(attachment),
+    _ => throw StateError("${file.name} can't be read"),
+  };
+
+  /// Saves `data`, the picture `name`, as [exportChat] saves a chat.
+  Future<void> savePicture(String name, Uint8List data) async {
+    try {
+      await saveFile(this._saver, name, data);
+    } on Exception catch (e) {
+      final message = "The picture couldn't be saved. Reason: ${_reason(e)}";
+      final error = ErrorView(kind: ErrorKind.other, message: message);
+      if (!this.isClosed) this._errors.add(error);
+    }
+  }
+
   /// The client's calls on homes' files. Only a store over a client can.
   FileCalls get fileCalls => this._fileCalls!;
 
@@ -642,6 +728,8 @@ class ClientStore {
     ]) {
       view.dispose();
     }
+    this._files.clear();
+    this._clearPictures(endSession: true);
     unawaited(this._composer.close());
     unawaited(this._errors.close());
     unawaited(this._passwordChanged.close());
@@ -702,7 +790,10 @@ class ClientStore {
           this.newChatModel.value = null;
         }
         // Another chat's blocks are gone; all of the new one's follow.
-        if (chat?.id != this.chat.value?.id) this.blocks.clear();
+        if (chat?.id != this.chat.value?.id) {
+          this._leavePictures();
+          this.blocks.clear();
+        }
         // The client drops a switch asked for while the chat's turn is open.
         if (chat != null &&
             chat.run != RunView.idle &&
@@ -802,6 +893,12 @@ class ClientStore {
       for (final chat in this.chats.value)
         if (!listed.contains(chat.id)) chat.id,
     ];
+    if (dropped.contains(this.chat.value?.id)) {
+      // The gallery can uncover the deleted chat before ChatUpdate arrives.
+      // Remove its rows now so they cannot request their pictures again.
+      this._leavePictures();
+      this.blocks.clear();
+    }
     if (dropped.isNotEmpty) this._forget(dropped);
   }
 
@@ -860,22 +957,37 @@ class ClientStore {
     };
     if (gone) {
       this.newChatModel.value = null;
-      this._forget({...this.drafts.keys, ...this._files.keys});
+      this._forget({
+        ...this.drafts.keys,
+        ...this._files.keys,
+      }, endSession: true);
     }
   }
 
   /// Forgets the drafts under `keys` and their files, and the pictures kept,
   /// which may be theirs.
-  void _forget(Iterable<String> keys) {
+  void _forget(Iterable<String> keys, {bool endSession = false}) {
     for (final key in keys) {
       this.drafts.remove(key);
       // Its composer may still listen, and an upload under way finds its
       // file gone.
       this._files[key]?.value = const [];
     }
-    this._pictures.clear();
+    this._clearPictures(endSession: endSession);
     for (final forget in this._forgetters) {
       forget();
+    }
+  }
+
+  void _clearPictures({required bool endSession}) {
+    this._pictures.clear();
+    this._attachedHere.clear();
+    if (endSession) {
+      this._leavePictures();
+      this._thumbnails?.close();
+      this._thumbnails = null;
+    } else {
+      this._thumbnails?.clear();
     }
   }
 
@@ -965,8 +1077,7 @@ final class ComposerFile {
   final String mediaType;
   final FileState state;
 
-  /// Reads the file picked, to upload it; none for one a rewind gave back
-  /// attached.
+  /// Reads a picked file for upload or retry. Released once attached.
   final Future<Uint8List> Function()? read;
 
   bool get isImage => this.mediaType.startsWith("image/");
@@ -979,7 +1090,7 @@ final class ComposerFile {
     size: this.size,
     mediaType: this.mediaType,
     state: state,
-    read: this.read,
+    read: state is AttachedFile ? null : this.read,
   );
 }
 

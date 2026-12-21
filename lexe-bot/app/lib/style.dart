@@ -474,6 +474,12 @@ final class LxIcons {
   static const IconData search = Symbols.search_rounded;
   static const IconData send = Symbols.arrow_upward_rounded;
   static const IconData settings = Symbols.settings_rounded;
+
+  /// Apple's share icon on its platforms, Android's elsewhere.
+  static IconData get share => switch (defaultTargetPlatform) {
+    TargetPlatform.iOS || TargetPlatform.macOS => Symbols.ios_share_rounded,
+    _ => Symbols.share_rounded,
+  };
   static const IconData shield = Symbols.verified_user_rounded;
   static const IconData stop = Symbols.stop_rounded;
   static const IconData summary = Symbols.compress_rounded;

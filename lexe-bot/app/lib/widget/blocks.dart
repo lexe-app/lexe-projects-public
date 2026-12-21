@@ -96,6 +96,8 @@ import 'package:lexe_bot/style.dart'
     show Fonts, LxIcons, LxPalette, LxRadius, Space;
 import 'package:lexe_bot/tool_calls.dart'
     show FoundPages, ReadPage, WebResult, failureText, webResult, whyFailed;
+import 'package:lexe_bot/widget/attached.dart'
+    show AttachedPictures, MessagePictures, pictureTypes;
 import 'package:lexe_bot/widget/cards.dart'
     show OrderCard, PlaceCards, ProductsCard;
 import 'package:lexe_bot/widget/components.dart'
@@ -135,6 +137,7 @@ class BlockActions {
     this.connect,
     required this.send,
     required this.picture,
+    required this.attached,
     required this.report,
     required this.blocks,
     required this.models,
@@ -164,6 +167,9 @@ class BlockActions {
 
   /// A picture's bytes, downloaded once while kept.
   final LoadPicture picture;
+
+  /// The pictures that messages carry.
+  final AttachedPictures attached;
 
   /// Reports a reply to Lexe.
   final ReportReply report;
@@ -352,6 +358,7 @@ class BlockView extends StatelessWidget {
     PendingSendBlockContent(:final text, :final attachments) => _PendingSend(
       text: text,
       files: attachments,
+      pictures: this.actions.attached,
       wait: this.actions.sending,
     ),
     final AssistantBlockContent reply => AssistantMessage(
@@ -1049,6 +1056,7 @@ class UserMessage extends StatelessWidget {
     Widget message({List<MessageAction>? selection}) => _SentMessage(
       routine: this.user.routine,
       files: this.user.attachments,
+      pictures: this.actions.attached,
       bubble: this.user.text.isEmpty
           ? null
           : _FoldedBubble(text: this.user.text, selection: selection),
@@ -1087,40 +1095,58 @@ class UserMessage extends StatelessWidget {
 }
 
 /// A user's message: the routine whose run sent it, if one did, over the
-/// files it carries, each a chip, over its text's bubble.
+/// pictures it carries, then its other files, each a chip, over its text's
+/// bubble.
 class _SentMessage extends StatelessWidget {
-  const _SentMessage({this.routine, required this.files, required this.bubble});
+  const _SentMessage({
+    this.routine,
+    required this.files,
+    required this.pictures,
+    required this.bubble,
+  });
 
   final RoutineRef? routine;
   final List<AttachmentView> files;
+  final AttachedPictures pictures;
 
   /// None for a message of files alone.
   final Widget? bubble;
 
   @override
-  Widget build(BuildContext context) => Column(
-    crossAxisAlignment: CrossAxisAlignment.end,
-    mainAxisSize: MainAxisSize.min,
-    children: [
-      if (this.routine case final routine?) ...[
-        Text(
-          switch (routine.name) {
-            final name? => "Routine: $name",
-            null => "Routine",
-          },
-          style: Fonts.fontUI.copyWith(
-            color: LxPalette.of(context).fgSecondary,
-            fontSize: Fonts.size100,
-          ),
-        ),
-        const SizedBox(height: Space.s100),
-      ],
-      if (this.files.isNotEmpty) _MessageFiles(files: this.files),
-      if (this.files.isNotEmpty && this.bubble != null)
-        const SizedBox(height: Space.s200),
+  Widget build(BuildContext context) {
+    bool drawn(AttachmentView file) => pictureTypes.contains(file.mediaType);
+    final pictures = this.files.where(drawn).toList();
+    final others = this.files.where((file) => !drawn(file)).toList();
+    final parts = [
+      if (pictures.isNotEmpty)
+        MessagePictures(files: pictures, pictures: this.pictures),
+      if (others.isNotEmpty) _MessageFiles(files: others),
       ?this.bubble,
-    ],
-  );
+    ];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.end,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (this.routine case final routine?) ...[
+          Text(
+            switch (routine.name) {
+              final name? => "Routine: $name",
+              null => "Routine",
+            },
+            style: Fonts.fontUI.copyWith(
+              color: LxPalette.of(context).fgSecondary,
+              fontSize: Fonts.size100,
+            ),
+          ),
+          const SizedBox(height: Space.s100),
+        ],
+        for (final (i, part) in parts.indexed) ...[
+          if (i > 0) const SizedBox(height: Space.s200),
+          part,
+        ],
+      ],
+    );
+  }
 }
 
 /// The files a user's message carries, on the right.
@@ -1139,24 +1165,31 @@ class _MessageFiles extends StatelessWidget {
           alignment: WrapAlignment.end,
           spacing: Space.s200,
           runSpacing: Space.s200,
-          children: [
-            for (final file in this.files)
-              DecoratedBox(
-                decoration: BoxDecoration(
-                  color: LxPalette.of(context).userBubble,
-                  borderRadius: BorderRadius.circular(LxRadius.r300),
-                ),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: Space.s300,
-                    vertical: Space.s200,
-                  ),
-                  child: FileChip(file: file),
-                ),
-              ),
-          ],
+          children: [for (final file in this.files) SentFileChip(file: file)],
         ),
       ),
+    ),
+  );
+}
+
+/// A file a user's message carries, as a chip in its bubble's colour.
+class SentFileChip extends StatelessWidget {
+  const SentFileChip({super.key, required this.file});
+
+  final AttachmentView file;
+
+  @override
+  Widget build(BuildContext context) => DecoratedBox(
+    decoration: BoxDecoration(
+      color: LxPalette.of(context).userBubble,
+      borderRadius: BorderRadius.circular(LxRadius.r300),
+    ),
+    child: Padding(
+      padding: const EdgeInsets.symmetric(
+        horizontal: Space.s300,
+        vertical: Space.s200,
+      ),
+      child: FileChip(file: this.file),
     ),
   );
 }
@@ -1328,11 +1361,13 @@ class _PendingSend extends StatelessWidget {
   const _PendingSend({
     required this.text,
     required this.files,
+    required this.pictures,
     required this.wait,
   });
 
   final String text;
   final List<AttachmentView> files;
+  final AttachedPictures pictures;
 
   /// What it waits for, if anything.
   final SendWait? wait;
@@ -1347,6 +1382,7 @@ class _PendingSend extends StatelessWidget {
           opacity: 0.6,
           child: _SentMessage(
             files: this.files,
+            pictures: this.pictures,
             bubble: this.text.isEmpty ? null : _FoldedBubble(text: this.text),
           ),
         ),

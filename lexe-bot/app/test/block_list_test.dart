@@ -40,14 +40,15 @@ Block reply(String key, int lines, {bool streaming = true}) => replyBlock(
 );
 
 /// A chat of 30 messages and a reply, or of `blocks`, with animations off if
-/// `still`, and its turn in `run`.
+/// `still`, and its turn in `run`, in `store` if one is given.
 Future<TestStore> pumpList(
   WidgetTester tester, {
   List<Block>? blocks,
   bool still = false,
   RunView run = RunView.idle,
+  TestStore? store,
 }) async {
-  final t = TestStore()..signIn();
+  final t = (store ?? TestStore())..signIn();
   t.openChat(
     blocks ??
         [
@@ -70,6 +71,7 @@ Future<TestStore> pumpList(
             dispatch: t.store.dispatch,
             send: (_) {},
             picture: t.store.picture,
+            attached: t.store.attached,
             report: t.store.reportReply,
             blocks: t.store.blocks,
             models: t.store.models,

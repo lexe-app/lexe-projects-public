@@ -41,6 +41,7 @@ Future<void> pumpCard(
             dispatch: t.store.dispatch,
             send: (text) => sent?.add(text),
             picture: t.store.picture,
+            attached: t.store.attached,
             report: t.store.reportReply,
             blocks: t.store.blocks,
             models: t.store.models,

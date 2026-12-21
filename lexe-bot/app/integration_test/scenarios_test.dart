@@ -22,11 +22,15 @@
 // refused or deleted elsewhere, the account reset elsewhere, and mail and
 // calendar offered in a chat, connected, skipped, broken and connected again,
 // refused or disconnected, in the chat and in Settings, a call that asks
-// first because its chat read mail, a press that pays at its card, the chats
+// first because its chat read mail, a press that pays at its card, a chat's
+// photos, one in the viewer, and two dropped on its composer, the chats
 // searched, and a chat's export menus.
 // It screenshots each, in light and in dark.
 //
 // `just run-design <scenario>` runs the app in one.
+
+import 'dart:io' show Directory, File;
+import 'dart:ui' as ui;
 
 import 'package:app_rs_dart/ffi/app_rs.dart' show AppClient;
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
@@ -43,9 +47,11 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         SendMode,
         SendView,
         WakingHomeState;
+import 'package:file_selector/file_selector.dart' show XFile;
 import 'package:flutter/gestures.dart' show kSecondaryButton;
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart' show timeDilation;
+import 'package:flutter/services.dart' show MethodCall, StandardMethodCodec;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:lexe_bot/logger.dart' as logger;
@@ -55,18 +61,20 @@ import 'package:lexe_bot/route/credits.dart' show CreditsPage;
 import 'package:lexe_bot/route/routines.dart' show RoutinesPage;
 import 'package:lexe_bot/route/settings.dart' show SettingsPage;
 import 'package:lexe_bot/route/verification.dart' show VerificationPage;
+import 'package:lexe_bot/route/viewer.dart' show PictureViewer;
 import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/widget/block_list.dart' show BlockListView;
 import 'package:lexe_bot/widget/blocks.dart' show CreditCallout;
 import 'package:lexe_bot/widget/chats.dart'
     show ChatSearchField, ChatTile, SearchHitTile;
 import 'package:lexe_bot/widget/components.dart' show ErrorLine, isDesktop;
-import 'package:lexe_bot/widget/composer.dart' show Composer;
+import 'package:lexe_bot/widget/composer.dart' show Composer, ComposerState;
 import 'package:lexe_bot/widget/homes.dart'
     show DiskRow, HaltNotice, HomeTile, UnreachableNotice, haltOf;
 import 'package:lexe_bot/widget/memory.dart' show HomeMemory;
 
 import '../test/fake.dart' show TestSaver;
+import 'files_test.dart' show drag;
 import 'flow_test.dart' show Tour, password;
 import 'harness.dart';
 
@@ -1249,6 +1257,52 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await h.shoot("76-connection-broken-connected");
     await shootConnections(t, "76-connection-broken-settings-connected");
   },
+  // A turned photo and three pictures in a chat, the photo in the viewer,
+  // and two pictures dropped on the composer.
+  "photos": (t) async {
+    final h = t.h;
+    await ready(t);
+    await t.back();
+    await t.openChat("A mug for the office");
+    // The chat opens at its end, on the three pictures, with the mug above
+    // them, out of a phone's view.
+    bool shown(String name) =>
+        drawn(find.bySemanticsLabel("Picture $name")) == 1;
+    await h.untilThat(
+      "the pictures",
+      () => ["blue.png", "green.png", "red.png"].every(shown),
+    );
+    await h.shoot("125-photos-three");
+    final mug = find.bySemanticsLabel("Picture my-mug.jpg");
+    await t.reveal(mug);
+    await h.untilThat("the mug", () => shown("my-mug.jpg"));
+    await h.shoot("125-photos-one");
+
+    await h.tap(mug);
+    await h.untilThat(
+      "the viewer's photo",
+      () => drawn(find.byType(PictureViewer)) == 1,
+    );
+    await h.shoot("125-photos-viewer");
+    await h.tap(find.byTooltip("Close"));
+    await h.untilGone(find.byType(PictureViewer));
+
+    final folder = Directory.systemTemp.createTempSync("photos");
+    addTearDown(() => folder.deleteSync(recursive: true));
+    final paths = [
+      await drawPicture("${folder.path}/sea.png", const Color(0xFF3B82C4)),
+      await drawPicture("${folder.path}/sand.png", const Color(0xFFD9B26F)),
+    ];
+    if (isDesktop) {
+      await dropFiles(h, find.byType(ChatPane), paths);
+    } else {
+      final composer = h.tester.state<ComposerState>(find.byType(Composer));
+      await composer.take([for (final path in paths) XFile(path)]);
+    }
+    await h.until(find.byTooltip("Remove sand.png"));
+    await h.untilGone(find.bySemanticsLabel("Uploading"));
+    await h.shoot("125-photos-composer");
+  },
   "connection_flow_open": (t) async {
     final h = t.h;
     await ready(t);
@@ -1392,6 +1446,38 @@ Future<void> openDebug(Tour t, {bool shoot = false}) async {
   await h.until(find.text("Show the first chat again"));
   await h.settle();
   if (shoot) await h.shoot("124-debug");
+}
+
+/// How many pictures under `within` are drawn.
+int drawn(Finder within) => find
+    .descendant(of: within, matching: find.byType(RawImage))
+    .evaluate()
+    .where((element) => (element.widget as RawImage).image != null)
+    .length;
+
+/// Writes a PNG of `color`, 640 by 480, to `path`, and gives `path`.
+Future<String> drawPicture(String path, Color color) async {
+  final recorder = ui.PictureRecorder();
+  Canvas(recorder).drawColor(color, BlendMode.src);
+  final image = await recorder.endRecording().toImage(640, 480);
+  final png = await image.toByteData(format: ui.ImageByteFormat.png);
+  image.dispose();
+  await File(path).writeAsBytes(png!.buffer.asUint8List());
+  return path;
+}
+
+/// Drops the files at `paths` on the middle of `over`, as desktop_drop's
+/// platform side would.
+Future<void> dropFiles(Harness h, Finder over, List<String> paths) async {
+  await drag(h, "entered", over);
+  await drag(h, "updated", over);
+  final call = MethodCall("performOperation", paths);
+  await h.tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+    "desktop_drop",
+    const StandardMethodCodec().encodeMethodCall(call),
+    (_) {},
+  );
+  await h.settle();
 }
 
 /// Waits for the account and its credit, and on a phone opens a new chat:

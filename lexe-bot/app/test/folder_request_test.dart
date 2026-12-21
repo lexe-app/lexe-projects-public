@@ -55,6 +55,7 @@ Future<List<rs.Intent>> pumpCard(
             dispatch: sent.add,
             send: (_) {},
             picture: t.store.picture,
+            attached: t.store.attached,
             report: t.store.reportReply,
             blocks: t.store.blocks,
             models: t.store.models,
