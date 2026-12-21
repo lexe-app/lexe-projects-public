@@ -6,6 +6,7 @@ import type {
   HomeView,
 } from "../../wasm/lexe_bot_wasm.js";
 import { botRows, botsOf, moved, pinnedIds } from "../bots/bots";
+import { makeBot } from "../bots/makeBot";
 import { exportChat } from "../chat/export";
 import RenameField from "../chat/RenameField.svelte";
 import { chatMarker } from "../chat/run";
@@ -375,6 +376,15 @@ function wake(home: HomeView, button: HTMLElement) {
                 >
                   <Icon name="pencil" size={16} /> Rename
                 </button>
+                {#if views.bots}
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onclick={() => makeBot(chat)}
+                  >
+                    <Icon name="bot" size={16} /> Make this a bot
+                  </button>
+                {/if}
                 {#if chat.held}
                   <button
                     type="button"

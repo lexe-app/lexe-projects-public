@@ -1,22 +1,27 @@
 /** Intents that ask the user first. */
 
 import type { SettingsView } from "../../wasm/lexe_bot_wasm.js";
+import { routinesOf, routinesStop } from "../bots/bots";
 import { confirmDialog } from "../ui/confirm";
 import { day } from "./format";
 import { dispatch, erasesDeleted, views } from "./views.svelte";
 
 /**
  * Deletes `chat`, once the user confirms. Only while lexe.bot erases deleted
- * chats does the dialog say it is erased, and can't be undone.
+ * chats does the dialog say it is erased, and can't be undone. A bot's
+ * routines go with it, and the dialog says so.
  */
 export async function deleteChat(chat: { id: string; title: string }) {
+  const removed = erasesDeleted()
+    ? "The chat is erased from all your devices and from lexe.bot's " +
+      "server, and can't be undone. What the agent did stays done."
+    : "The chat is removed from all your devices. What the agent did " +
+      "stays done.";
+  const bot = views.bots && views.chats.find((c) => c.id === chat.id)?.bot;
+  const stops = bot && routinesStop(routinesOf(views.routines, chat.id).length);
   const ok = await confirmDialog({
     title: `Delete “${chat.title}”?`,
-    body: erasesDeleted()
-      ? "The chat is erased from all your devices and from lexe.bot's " +
-        "server, and can't be undone. What the agent did stays done."
-      : "The chat is removed from all your devices. What the agent did " +
-        "stays done.",
+    body: stops ? `${stops} ${removed}` : removed,
     confirmLabel: "Delete",
   });
   if (ok) dispatch({ kind: "delete", chat: chat.id });

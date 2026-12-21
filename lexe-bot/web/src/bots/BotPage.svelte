@@ -8,8 +8,9 @@ import { dispatch, views } from "../lib/views.svelte";
 import Routines from "../routines/Routines.svelte";
 import BotGhost from "../ui/BotGhost.svelte";
 import Icon from "../ui/Icon.svelte";
-import { routinesOf } from "./bots";
+import { chatAgainLine, routinesOf } from "./bots";
 import GhostPicker from "./GhostPicker.svelte";
+import { endBot } from "./makeBot";
 
 /**
  * A bot's page: its ghost and name, which the person can change, its pin,
@@ -108,6 +109,20 @@ function set(change: Partial<Extract<Intent, { kind: "set_bot" }>>) {
         <h2 id="{id}-routines">Routines</h2>
         <Routines {routines} bot={summary} label="Routines" />
       </section>
+
+      <section class="end">
+        <button
+          type="button"
+          class="ghost"
+          aria-describedby="{id}-end"
+          onclick={() => endBot(summary)}
+        >
+          Make it a chat again
+        </button>
+        <p id="{id}-end" class="end-line">
+          {chatAgainLine(routines.length)}
+        </p>
+      </section>
     {:else if summary}
       <p class="none">This chat isn't a bot.</p>
     {:else}
@@ -204,5 +219,23 @@ function set(change: Partial<Extract<Intent, { kind: "set_bot" }>>) {
 
   .none {
     color: var(--text-muted);
+  }
+
+  .end {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+    align-items: flex-start;
+    padding-top: var(--space-6);
+    border-top: 1px solid var(--border);
+  }
+
+  .end button {
+    margin-left: calc(-1 * var(--space-3));
+  }
+
+  .end-line {
+    color: var(--text-muted);
+    font-size: var(--fs-sm);
   }
 </style>

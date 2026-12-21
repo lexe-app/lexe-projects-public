@@ -8,10 +8,11 @@ import type {
   HomeView,
   RoutineView,
 } from "../../wasm/lexe_bot_wasm.js";
+import { deleteChat } from "../lib/actions";
 import { connect, views } from "../lib/views.svelte";
 import { render } from "../test/mount.svelte";
 import BotPage from "./BotPage.svelte";
-import { botsOf, lastRun, looseRoutines } from "./bots";
+import { botsOf, chatAgainLine, lastRun, looseRoutines } from "./bots";
 
 const sent: Record<string, unknown>[] = [];
 connect({
@@ -100,6 +101,46 @@ describe("bots", () => {
     expect(lastRun(routine({ enabled: false }), now)).toBe(
       "off, hasn't run yet",
     );
+  });
+});
+
+describe("a bot's end", () => {
+  afterEach(() => {
+    views.bots = null;
+    views.chats = [];
+    views.routines = [];
+  });
+
+  it("keeps the conversation, and says which routines stop", () => {
+    expect(chatAgainLine(0)).toBe("Keeps the conversation.");
+    expect(chatAgainLine(1)).toBe("Keeps the conversation; its routine stops.");
+    expect(chatAgainLine(2)).toBe(
+      "Keeps the conversation; its 2 routines stop.",
+    );
+  });
+
+  it("by its delete says which routines stop", async () => {
+    views.bots = {
+      offered_colors: ["lime"],
+      offered_shapes: ["round"],
+      free_ghost: { color: "lime", shape: "round" },
+    };
+    views.chats = [summary("a", "Shopper", bot())];
+    views.routines = [
+      routine({ id: "1", chat: "a" }),
+      routine({ id: "2", chat: "a" }),
+    ];
+    const answered = deleteChat(views.chats[0]);
+    flushSync();
+    expect(document.querySelector("dialog h2")?.textContent).toBe(
+      "Delete “Shopper”?",
+    );
+    expect(document.querySelector("dialog p")?.textContent).toMatch(
+      /^Its 2 routines stop\. The chat is /,
+    );
+    document.querySelector<HTMLElement>("dialog .ghost")?.click();
+    await answered;
+    expect(sent).toEqual([]);
   });
 });
 

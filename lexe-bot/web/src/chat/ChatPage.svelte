@@ -2,6 +2,7 @@
 import { type Snippet, untrack } from "svelte";
 import { MediaQuery } from "svelte/reactivity";
 import type { HomeView } from "../../wasm/lexe_bot_wasm.js";
+import { makeBot } from "../bots/makeBot";
 import { needsPlan, standing } from "../credits/out";
 import PlanWelcome from "../credits/PlanWelcome.svelte";
 import { freeTimeLine } from "../credits/plan";
@@ -24,7 +25,13 @@ import {
 } from "../lib/blocks";
 import { now } from "../lib/clock.svelte";
 import { waited } from "../lib/format";
-import { followLink, router, takeFragment } from "../lib/router.svelte";
+import {
+  botPath,
+  followLink,
+  navigate,
+  router,
+  takeFragment,
+} from "../lib/router.svelte";
 import { awaitsSync, dispatch, views } from "../lib/views.svelte";
 import HaltNotice from "../main/HaltNotice.svelte";
 import {
@@ -449,6 +456,23 @@ $effect.pre(() => {
           >
             <Icon name="branch" size={16} /> New chat on this home
           </button>
+          {#if views.bots && chat.bot}
+            <button
+              type="button"
+              role="menuitem"
+              onclick={() => navigate(botPath(chat.id))}
+            >
+              <Icon name="settings" size={16} /> Bot settings
+            </button>
+          {:else if views.bots}
+            <button
+              type="button"
+              role="menuitem"
+              onclick={() => makeBot(chat)}
+            >
+              <Icon name="bot" size={16} /> Make this a bot
+            </button>
+          {/if}
           {#if chat.held}
             <button
               type="button"
