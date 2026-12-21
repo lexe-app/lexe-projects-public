@@ -6278,10 +6278,11 @@ impl World {
     }
 
     /// Two bots on the cloud home, the older pinned, each the chat of a
-    /// routine whose run, a few hours before `now`, in unix milliseconds,
-    /// replied there, as the home's sweep then left them. Beside them, a
-    /// routine that repeats in no bot, as a home without bots keeps it, and
-    /// a reminder yet to run.
+    /// routine whose run began there a few hours before `now`, in unix
+    /// milliseconds, as the home's sweep then left them. The pinned bot's
+    /// run replied, and the other's waits for the person to approve a call.
+    /// Beside them, a routine that repeats in no bot, as a home without bots
+    /// keeps it, and a reminder yet to run.
     fn bots(&mut self, now: u64) {
         self.bots = true;
         let cloud = self.homes.values().find(|h| h.kind == HomeKind::Cloud);
@@ -6313,8 +6314,10 @@ impl World {
                     cron("0 8 * * *"),
                     "Check the price of a return flight to Lisbon in March.",
                 ),
-                "Return flights to Lisbon in March start at 182 euros, 14 \
-                 less than yesterday.",
+                Some(
+                    "Return flights to Lisbon in March start at 182 euros, \
+                     14 less than yesterday.",
+                ),
                 GhostView {
                     color: GhostColor::Lime,
                     shape: GhostShape::Round,
@@ -6329,8 +6332,7 @@ impl World {
                     cron("30 7 * * 1-5"),
                     "Tell me what's on my calendar today.",
                 ),
-                "Two meetings today: the design review at 10:00, and lunch \
-                 with Sam at 12:30.",
+                None,
                 GhostView {
                     color: GhostColor::Orchid,
                     shape: GhostShape::Waves,
@@ -6345,8 +6347,17 @@ impl World {
             let mut seed = Seeder::new(self, cloud, at);
             let chat = seed.chat;
             seed.routine_run(routine.clone(), at, &name);
-            seed.assistant(None, reply);
-            seed.ack(Outcome::Done);
+            match reply {
+                Some(reply) => {
+                    seed.assistant(None, reply);
+                    seed.ack(Outcome::Done);
+                }
+                None => {
+                    let agenda = script::shell("khal list today");
+                    let gate = Some(Gate::Approval);
+                    seed.tool_call("shell", &agenda, gate, None);
+                }
+            }
             let ghost = Some(ghost.into());
             seed.write(cloud.into(), Body::Bot { chat, ghost, pin });
             let routine = Routine {
@@ -13136,7 +13147,8 @@ mod test {
     }
 
     /// In `bots`, the two bots show among the chats, the pinned one first,
-    /// with their ghosts, and the routines in no bot show with no chat.
+    /// with their ghosts, and Morning brief's routine waits in its bot. The
+    /// routines in no bot show with no chat.
     #[tokio::test(start_paused = true)]
     async fn bots_show_among_the_chats() {
         let client = client(Scenario::Bots);
@@ -13152,6 +13164,14 @@ mod test {
             bots.collect::<Vec<_>>(),
             [("Shopper", lime, true), ("Morning brief", orchid, false)],
         );
+        let mut chats = ui.mirror.chats.iter();
+        let brief = chats.find(|c| c.title == "Morning brief").expect("A bot");
+        assert_eq!(brief.run, RunView::WaitingApproval);
+        let routines = ui.mirror.routines.iter();
+        let waiting = routines
+            .filter_map(|r| Some((r.name.clone()?, r.waiting.clone()?.chat)))
+            .collect::<Vec<_>>();
+        assert_eq!(waiting, [("Morning brief".to_owned(), brief.id.clone())]);
         let routines = ui.mirror.routines.iter();
         let loose = routines.filter(|routine| routine.chat.is_none());
         let mut loose =
