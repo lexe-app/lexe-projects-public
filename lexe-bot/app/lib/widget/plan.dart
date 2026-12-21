@@ -34,7 +34,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:lexe_bot/apple.dart'
-    show ApplePurchases, applePurchasesOf, manageAtApple;
+    show ApplePlan, ApplePurchases, applePurchasesOf, manageAtApple;
 import 'package:lexe_bot/credits.dart'
     show
         Choice,
@@ -264,7 +264,7 @@ class _PlanPanelState extends State<PlanPanel> {
     Widget? startButton(
       String label, {
       required bool wide,
-      String Function(String price)? hint,
+      String Function(String price, int freeMonths)? hint,
     }) => apple != null
         ? AppleStart(
             apple: apple,
@@ -304,10 +304,7 @@ class _PlanPanelState extends State<PlanPanel> {
             padding: const EdgeInsets.only(bottom: Space.s200),
             child: Text(last, style: soft),
           ),
-        _Offer(
-          offer: credits.offer,
-          apple: apple?.price(credits.offer.apple!.planProduct),
-        ),
+        _Offer(offer: credits.offer, apple: apple?.plan),
         if (choosing)
           Padding(
             padding: const EdgeInsets.only(top: Space.s200),
@@ -339,7 +336,7 @@ class _PlanPanelState extends State<PlanPanel> {
           else if (startButton(
                 "Restart the plan",
                 wide: false,
-                hint: (price) => appleRestartHint(credits.offer, price),
+                hint: appleRestartHint,
               )
               case final button?)
             Align(alignment: Alignment.centerLeft, child: button),
@@ -451,10 +448,7 @@ class _PlanPanelState extends State<PlanPanel> {
           ),
         Balanced(
           child: Text(
-            termsLine(
-              credits.offer,
-              apple: apple?.price(credits.offer.apple!.planProduct),
-            ),
+            termsLine(credits.offer, apple: apple?.plan),
             style: soft,
           ),
         ),
@@ -586,7 +580,7 @@ class _PlanPanelState extends State<PlanPanel> {
           apple: apple,
           credits: credits,
           label: "Subscribe",
-          hint: (price) => appleRenewHint(price, until),
+          hint: (price, free) => appleRenewHint(price, free, until),
           wide: false,
           web: null,
         ),
@@ -698,13 +692,12 @@ class _Headline extends StatelessWidget {
 
 /// The plan on offer: its price, large, with what that covers beside it,
 /// what is paid after, then under a rule what the plan includes. Where the
-/// app sells through Apple, at Apple's price, `apple`, once StoreKit says
-/// it.
+/// app sells through Apple, as Apple sells it, `apple`.
 class _Offer extends StatelessWidget {
   const _Offer({required this.offer, this.apple});
 
   final OfferView offer;
-  final String? apple;
+  final ApplePlan? apple;
 
   @override
   Widget build(BuildContext context) {
@@ -1124,7 +1117,9 @@ class AppleStart extends StatelessWidget {
   /// The web app's origin, where the web sells the plan.
   final String? web;
 
-  final String Function(String price)? hint;
+  /// What the plan's charge at `price` pays for, with the months free of
+  /// Apple's offer to this Apple account.
+  final String Function(String price, int freeMonths)? hint;
 
   @override
   Widget build(BuildContext context) {
@@ -1147,7 +1142,9 @@ class AppleStart extends StatelessWidget {
           )
         else ...[
           if ((this.hint, price) case (final hint?, final price?))
-            Balanced(child: Text(hint(price), style: soft)),
+            Balanced(
+              child: Text(hint(price, apple.planFreeMonths), style: soft),
+            ),
           _AppleBuy(
             apple: apple,
             product: product,
@@ -1184,7 +1181,7 @@ class _ApplePacks extends StatelessWidget {
     if (packs.isEmpty) return const SizedBox.shrink();
     // Until StoreKit answers, if it can't, or if this Apple account can't
     // buy, one line says so for all of them.
-    if (apple.prices == null || apple.failed || apple.canBuy == false) {
+    if (apple.products == null || apple.failed || apple.canBuy == false) {
       return Padding(
         padding: const EdgeInsets.only(top: Space.s300),
         child: _AppleBuy(
@@ -1258,7 +1255,7 @@ class _AppleBuy extends StatelessWidget {
     if (apple.canBuy == false) {
       return Text("Purchases are turned off on this device.", style: soft);
     }
-    if (apple.failed || (apple.prices != null && price == null)) {
+    if (apple.failed || (apple.products != null && price == null)) {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         spacing: Space.s200,

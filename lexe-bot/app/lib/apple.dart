@@ -1,7 +1,8 @@
 // Selling through Apple, in the iOS app: StoreKit's prices of the products
-// that lexe.bot's offer names, each purchase from its tap until lexe.bot has
-// added it, and every transaction Apple hands over, sent to lexe.bot and
-// finished at Apple once lexe.bot's answer for it is final.
+// that lexe.bot's offer names and the months free of the plan's offer, each
+// purchase from its tap until lexe.bot has added it, and every transaction
+// Apple hands over, sent to lexe.bot and finished at Apple once lexe.bot's
+// answer for it is final.
 //
 // Until then a transaction stays unfinished, so StoreKit itself keeps it,
 // and hands it over again at the next start. The app also sends those
@@ -20,8 +21,9 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         RecoveryCodeSessionView,
         SignedOutSessionView;
 import 'package:flutter/widgets.dart' show AppLifecycleListener, ChangeNotifier;
+import 'package:in_app_purchase_storekit/store_kit_2_wrappers.dart' as sk2;
 import 'package:lexe_bot/app_store.dart'
-    show AppStore, AppStoreError, AppleTransaction, Bought;
+    show AppStore, AppStoreError, AppleProduct, AppleTransaction, Bought;
 import 'package:lexe_bot/logger.dart' as logger;
 import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/widget/markdown.dart' show openLink;
@@ -40,6 +42,36 @@ const appleSubscriptions = "https://apps.apple.com/account/subscriptions";
 /// sheet where the app sells through Apple, else Apple's page.
 Future<void> manageAtApple(ClientStore store) =>
     applePurchasesOf(store)?.manage() ?? openLink(appleSubscriptions);
+
+/// The plan as Apple sells it: StoreKit's price, null until it says, and
+/// the months free that its introductory offer gives this Apple account.
+typedef ApplePlan = ({String? price, int freeMonths});
+
+/// The months free that `intro`, the introductory offer of a subscription
+/// at `price`, gives as lexe.bot credits them: paid up front at `price`,
+/// for 2 to 12 whole months or a year, of which the first is paid for. 0
+/// for any other offer.
+int introFreeMonths(sk2.SK2SubscriptionOffer intro, double price) {
+  if (intro.paymentMode != sk2.SK2SubscriptionOfferPaymentMode.payUpFront ||
+      intro.periodCount != 1 ||
+      intro.price != price) {
+    return 0;
+  }
+  final months = switch (intro.period) {
+    sk2.SK2SubscriptionPeriod(
+      unit: sk2.SK2SubscriptionPeriodUnit.month,
+      :final value,
+    ) =>
+      value,
+    sk2.SK2SubscriptionPeriod(
+      unit: sk2.SK2SubscriptionPeriodUnit.year,
+      value: 1,
+    ) =>
+      12,
+    _ => 0,
+  };
+  return months >= 2 && months <= 12 ? months - 1 : 0;
+}
 
 /// A purchase started by a tap here, of one product: under way, or how it
 /// ended.
@@ -128,9 +160,14 @@ class ApplePurchases extends ChangeNotifier {
   /// Whether this Apple account may buy; null until asked.
   bool? canBuy;
 
-  /// StoreKit's price of each product it sells, by id; null until read, or
-  /// if it couldn't be.
-  Map<String, String>? prices;
+  /// Each product StoreKit sells, by id; null until read, or if it couldn't
+  /// be.
+  Map<String, AppleProduct>? products;
+
+  /// The months free that the plan's introductory offer gives this Apple
+  /// account ([introFreeMonths]): 0 until StoreKit says, or without an
+  /// offer that it may take.
+  int planFreeMonths = 0;
 
   /// StoreKit couldn't be read.
   bool failed = false;
@@ -168,7 +205,16 @@ class ApplePurchases extends ChangeNotifier {
   };
 
   /// The price of `product`, once StoreKit said it.
-  String? price(String product) => this.prices?[product];
+  String? price(String product) => this.products?[product]?.price;
+
+  /// The plan as Apple sells it.
+  ApplePlan get plan => (
+    price: switch (this.offer) {
+      final offer? => this.price(offer.planProduct),
+      null => null,
+    },
+    freeMonths: this.planFreeMonths,
+  );
 
   /// Buys `product` for the account, once those unfinished are sent, whose
   /// answers its line then doesn't say.
@@ -215,8 +261,9 @@ class ApplePurchases extends ChangeNotifier {
     await this._send(unfinished, says: says);
   }
 
-  /// Reads what Apple sells, at what price, and whether the Apple account
-  /// pays for another lexe.bot account's plan.
+  /// Reads what Apple sells, at what price, the months free of the plan's
+  /// offer, and whether the Apple account pays for another lexe.bot
+  /// account's plan.
   Future<void> load() async {
     final offer = this.offer;
     if (offer == null) return;
@@ -224,10 +271,11 @@ class ApplePurchases extends ChangeNotifier {
     this.notifyListeners();
     try {
       this.canBuy = await this.appStore.available();
-      this.prices = await this.appStore.prices([
+      this.products = await this.appStore.products([
         offer.planProduct,
         for (final pack in offer.packs) pack.product,
       ]);
+      this.planFreeMonths = await this._freeMonths(offer.planProduct);
       await this._checkOthers(offer);
     } catch (e) {
       logger.warn("Couldn't read the App Store: $e");
@@ -291,6 +339,22 @@ class ApplePurchases extends ChangeNotifier {
 
   void _resumed() => unawaited(this.flush());
 
+  /// The months free that `plan`'s introductory offer gives this Apple
+  /// account, once StoreKit says it may take the offer; else 0.
+  Future<int> _freeMonths(String plan) async {
+    final product = this.products?[plan];
+    final intro = product?.intro;
+    if (product == null || intro == null) return 0;
+    final free = introFreeMonths(intro, product.amount);
+    if (free == 0) return 0;
+    try {
+      return await this.appStore.introEligible(plan) ? free : 0;
+    } catch (e) {
+      logger.warn("Couldn't ask the App Store about $plan's offer: $e");
+      return 0;
+    }
+  }
+
   /// Whether the Apple account pays for a plan that names another lexe.bot
   /// account, or none. Apple writes a token in capitals.
   Future<void> _checkOthers(AppleOfferView offer) async {
@@ -338,7 +402,8 @@ class ApplePurchases extends ChangeNotifier {
     List<AppleTransaction> transactions, {
     bool says = true,
   }) async {
-    if (this.offer == null) return null;
+    final offer = this.offer;
+    if (offer == null) return null;
     final sent = [
       for (final transaction in transactions)
         if (this._sending.add(transaction.id)) transaction,
@@ -374,6 +439,13 @@ class ApplePurchases extends ChangeNotifier {
         // It comes again, and lexe.bot answers that it has it.
         logger.warn("Couldn't finish transaction ${transaction.id}: $e");
       }
+    }
+
+    // An Apple account takes the plan's offer once, so ask again after any
+    // transaction of the plan.
+    if (sent.any((transaction) => transaction.product == offer.planProduct)) {
+      this.planFreeMonths = await this._freeMonths(offer.planProduct);
+      this.notifyListeners();
     }
     return answered;
   }

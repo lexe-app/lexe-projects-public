@@ -83,6 +83,7 @@ import 'package:lexe_bot/apple.dart'
     show
         Adding,
         Answered,
+        ApplePlan,
         Buying,
         NoneRestored,
         PlanRestored,
@@ -220,12 +221,12 @@ typedef PlanOffer = ({
   List<String> includes,
 });
 
-/// The plan to start, from `offer`, at Apple's price `apple` where the app
-/// sells through Apple. Where the app sells nothing, its price a month
+/// The plan to start, from `offer`, as Apple sells it, `apple`, where the
+/// app sells through Apple. Where the app sells nothing, its price a month
 /// alone: no months free, and no way to cancel.
-PlanOffer planOffer(OfferView offer, {String? apple}) {
+PlanOffer planOffer(OfferView offer, {ApplePlan? apple}) {
   final price = planPriceOf(offer, apple: apple);
-  final free = sells(offer) ? offer.planFreeMonths : 0;
+  final free = _firstFree(offer, apple);
   const cancel = "Cancel any time.";
   return (
     price: price,
@@ -285,10 +286,11 @@ EndedWords endedWords(EndedPlanStanding ended, {DateTime? now}) {
   );
 }
 
-/// Over Apple's button that restarts an ended plan: Apple's charge pays for
-/// a month from its day, with no months owed.
-String appleRestartHint(OfferView offer, String price) =>
-    "$price pays for the plan from today.${_firstMonths(offer)}";
+/// Over Apple's button that restarts an ended plan: Apple's charge at
+/// `price` pays for a month from its day, with no months owed, and its
+/// offer's `free` months after it.
+String appleRestartHint(String price, int free) =>
+    "$price pays for the plan from today.${_firstMonths(free)}";
 
 /// Over the restart's buttons: what its price pays for.
 String restartHint(
@@ -302,7 +304,7 @@ String restartHint(
       ? "${comeback.price} pays for the plan until $until."
       : "${comeback.price} pays for ${comeback.months} months, from "
             "${_date(on, now)} to $until.";
-  return "$pays${_firstMonths(offer)}";
+  return "$pays${_firstMonths(_firstFree(offer, null))}";
 }
 
 /// Where a plan stands, first: while paid for, due, or retried by Apple.
@@ -332,21 +334,29 @@ String headline(CreditsView credits, {DateTime? now}) {
   }
 }
 
-/// What the plan costs and gives, under where it stands, at Apple's price
-/// `apple` where the app sells through Apple.
-String termsLine(OfferView offer, {String? apple}) {
+/// What the plan costs and gives, under where it stands, as Apple sells it,
+/// `apple`, where the app sells through Apple.
+String termsLine(OfferView offer, {ApplePlan? apple}) {
   final terms = switch (planPriceOf(offer, apple: apple)) {
     final price? => "The plan is $price a month, and includes ${offer.weekly}.",
     null => "The plan includes ${offer.weekly}.",
   };
-  return "$terms${_firstMonths(offer)}";
+  return "$terms${_firstMonths(_firstFree(offer, apple))}";
 }
 
-/// The plan's price a month where the app sells it: Apple's, `apple`, which
-/// is null until StoreKit says it, where it sells through Apple; else the
-/// offer's.
-String? planPriceOf(OfferView offer, {String? apple}) =>
-    sellsThroughApple(offer) ? apple : offer.planPrice;
+/// The plan's price a month where the app sells it: Apple's, which is null
+/// until StoreKit says it, where it sells through Apple; else the offer's.
+String? planPriceOf(OfferView offer, {ApplePlan? apple}) =>
+    sellsThroughApple(offer) ? apple?.price : offer.planPrice;
+
+/// The months free with a first payment where the app sells the plan: those
+/// of Apple's offer to this Apple account, where it sells through Apple;
+/// else the card's and the wallet's.
+int _firstFree(OfferView offer, ApplePlan? apple) => sellsThroughApple(offer)
+    ? (apple?.freeMonths ?? 0)
+    : takesPayment
+    ? offer.planFreeMonths
+    : 0;
 
 /// A plan's payment that is due, as its card says it: `bad` once paused,
 /// else a warning; why it failed, when it is tried again, and whether it
@@ -489,14 +499,10 @@ const endNow = (
   confirmLabel: "End the plan",
 );
 
-/// The months free with a first payment, said after a price's line, if the
-/// offer has any and the app sells the plan.
-String _firstMonths(OfferView offer) => switch (offer.planFreeMonths) {
-  _ when !sells(offer) => "",
-  0 => "",
-  final free =>
-    " You get your first ${_months(free)} months for the price of one.",
-};
+/// The months free with a first payment, `free`, said after a price's line.
+String _firstMonths(int free) => free == 0
+    ? ""
+    : " You get your first ${_months(free)} months for the price of one.";
 
 /// How many months a first payment buys with `free` free ones, in words.
 String _months(int free) => free == 1 ? "two" : "${free + 1}";
@@ -634,11 +640,18 @@ DueCard? appleRetryCard(CreditsView credits, {DateTime? now}) {
   return null;
 }
 
-/// Under Apple's button that renews a plan paid until `until`: what it pays
-/// for, as Apple's month follows the months paid.
-String appleRenewHint(String price, int until, {DateTime? now}) =>
-    "$price now pays for the month from ${_date(until, now)}, and the App "
-    "Store renews it each month.";
+/// Under Apple's button that renews a plan paid until `until`: what its
+/// charge at `price` pays for, as Apple's month, and its offer's `free`
+/// months after it, follow the months paid.
+String appleRenewHint(String price, int free, int until, {DateTime? now}) {
+  final from = _date(until, now);
+  if (free == 0) {
+    return "$price now pays for the month from $from, and the App Store "
+        "renews it each month.";
+  }
+  return "$price now pays for ${_months(free)} months from $from, and the "
+      "App Store renews it each month after.";
+}
 
 /// What a test build's purchase says, as its server refuses it.
 const sandboxLine =

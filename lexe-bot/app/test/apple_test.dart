@@ -25,9 +25,11 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         WhyOut;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:in_app_purchase_storekit/store_kit_2_wrappers.dart' as sk2;
 import 'package:lexe_bot/app_store.dart' show FakeAppStore, FakeBuy;
 import 'package:lexe_bot/appearance.dart' show Appearance, AppearanceScope;
-import 'package:lexe_bot/apple.dart' show ApplePurchases, appleSubscriptions;
+import 'package:lexe_bot/apple.dart'
+    show ApplePurchases, appleSubscriptions, introFreeMonths;
 import 'package:lexe_bot/credits.dart'
     show appStoreMethod, otherAccountLine, refusedLine, sandboxLine, unreadLine;
 import 'package:lexe_bot/route/credits.dart' show CreditsPage;
@@ -49,8 +51,9 @@ const token = "5b6f3f0e-0c1f-4d5e-9a5f-3c1d2e4f6a7b";
 const planProduct = "bot.lexe.plan.monthly";
 const pack10k = "bot.lexe.credit.10k";
 
-/// The offer, which Apple sells too: the plan, and two packs.
-const appleOffer = OfferView(
+/// The offer, which Apple sells too: the plan, and two packs; a first
+/// payment by card or wallet has `planFreeMonths` free.
+OfferView appleOfferWith({int planFreeMonths = 0}) => OfferView(
   planPrice: r"$25",
   allowance: "5,000 credits",
   weekly: "5,000 weekly credits",
@@ -61,9 +64,9 @@ const appleOffer = OfferView(
   topUpMaxCents: 100000,
   topUpMax: r"$1,000",
   lexeReadOnly: false,
-  planFreeMonths: 0,
+  planFreeMonths: planFreeMonths,
   searchPrice: "75 credits",
-  apple: AppleOfferView(
+  apple: const AppleOfferView(
     accountToken: token,
     planProduct: planProduct,
     packs: [
@@ -73,9 +76,82 @@ const appleOffer = OfferView(
   ),
 );
 
-/// No plan.
-CreditsView none() =>
-    creditsView(WhyOut.noPlan, balanceMicro: 0, offer: appleOffer);
+/// The offer, with no months free.
+final appleOffer = appleOfferWith();
+
+/// No plan, with the offer's `planFreeMonths`.
+CreditsView none({int planFreeMonths = 0}) => creditsView(
+  WhyOut.noPlan,
+  balanceMicro: 0,
+  offer: appleOfferWith(planFreeMonths: planFreeMonths),
+);
+
+/// A plan that ended three days ago.
+CreditsView ended() => creditsView(
+  WhyOut.ended,
+  balanceMicro: 0,
+  plan: PlanView(
+    name: "lexe.bot",
+    standing: EndedPlanStanding(
+      on_: day(-3),
+      free: false,
+      comeback: ComebackView(
+        months: 1,
+        price: r"$25",
+        paidUntil: day(27),
+        breaksAt: day(42),
+      ),
+    ),
+  ),
+  offer: appleOffer,
+);
+
+/// The plan's introductory offer of `period`, as Apple writes it (`P2M`),
+/// paid as `mode`, at `price` for each of its `count` periods.
+sk2.SK2SubscriptionOffer intro(
+  String period, {
+  sk2.SK2SubscriptionOfferPaymentMode mode =
+      sk2.SK2SubscriptionOfferPaymentMode.payUpFront,
+  double price = 29.99,
+  int count = 1,
+}) {
+  final match = RegExp(r"^P(\d+)([DWMY])$").firstMatch(period)!;
+  return sk2.SK2SubscriptionOffer(
+    price: price,
+    type: sk2.SK2SubscriptionOfferType.introductory,
+    period: sk2.SK2SubscriptionPeriod(
+      value: int.parse(match[1]!),
+      unit: switch (match[2]) {
+        "D" => sk2.SK2SubscriptionPeriodUnit.day,
+        "W" => sk2.SK2SubscriptionPeriodUnit.week,
+        "M" => sk2.SK2SubscriptionPeriodUnit.month,
+        _ => sk2.SK2SubscriptionPeriodUnit.year,
+      },
+    ),
+    periodCount: count,
+    paymentMode: mode,
+  );
+}
+
+/// Offers that buy no months free, as lexe.bot credits them, by what they
+/// are.
+final noMonthsFree = {
+  for (final period in ["P1M", "P0M", "P13M", "P2Y", "P3D", "P2W"])
+    period: intro(period),
+  "2 periods of P2M": intro("P2M", count: 2),
+  "P2M at another price": intro("P2M", price: 39.99),
+  "a free trial": intro(
+    "P1M",
+    mode: sk2.SK2SubscriptionOfferPaymentMode.freeTrial,
+    price: 0,
+  ),
+  "pay as you go": intro(
+    "P1M",
+    mode: sk2.SK2SubscriptionOfferPaymentMode.payAsYouGo,
+    price: 19.99,
+    count: 3,
+  ),
+};
 
 /// A plan paid until [until], whose subscription at Apple stands as
 /// `renewal`, which the Visa renews after if `card`. While Apple renews it,
@@ -603,28 +679,135 @@ void main() {
     }, variant: ios);
 
     testWidgets("restarts an ended plan from today", (tester) async {
-      final credits = creditsView(
-        WhyOut.ended,
-        balanceMicro: 0,
-        plan: PlanView(
-          name: "lexe.bot",
-          standing: EndedPlanStanding(
-            on_: day(-3),
-            free: false,
-            comeback: ComebackView(
-              months: 1,
-              price: r"$25",
-              paidUntil: day(27),
-              breaksAt: day(42),
-            ),
-          ),
-        ),
-        offer: appleOffer,
-      );
-      await openApple(tester, credits);
+      await openApple(tester, ended());
       says([r"$29.99 pays for the plan from today."]);
       expect(find.text("Restart the plan"), findsOneWidget);
     }, variant: ios);
+  });
+
+  group("Apple's offer", () {
+    const twoMonths = "You get your first two months for the price of one.";
+
+    /// Whether any text promises months free.
+    void promisesNone() {
+      for (final words in ["your first", "for the price of one"]) {
+        expect(
+          find.textContaining(words, findRichText: true),
+          findsNothing,
+          reason: words,
+        );
+      }
+    }
+
+    testWidgets("paid up front for two months at the plan's price promises "
+        "them on each of the plan's lines, once this Apple account may "
+        "take it", (tester) async {
+      final (:t, appStore: _) = await openApple(
+        tester,
+        none(),
+        appStore: FakeAppStore(intro: intro("P2M")),
+      );
+      expect(
+        find.text(r"$29.99 for your first two months", findRichText: true),
+        findsOneWidget,
+      );
+      says([r"Then $29.99 a month. Cancel any time."]);
+
+      t.apply(CreditsUpdate(credits: byApple(null)));
+      await settle(tester);
+      says([
+        "The plan is \$29.99 a month, and includes 5,000 weekly credits. "
+            "$twoMonths",
+        "\$29.99 now pays for two months from ${dayOf(until)}, and the App "
+            "Store renews it each month after.",
+      ]);
+
+      t.apply(CreditsUpdate(credits: ended()));
+      await settle(tester);
+      says(["\$29.99 pays for the plan from today. $twoMonths"]);
+    }, variant: ios);
+
+    testWidgets("of a year promises 12 months", (tester) async {
+      await openApple(
+        tester,
+        none(),
+        appStore: FakeAppStore(intro: intro("P1Y")),
+      );
+      expect(
+        find.text(r"$29.99 for your first 12 months", findRichText: true),
+        findsOneWidget,
+      );
+    }, variant: ios);
+
+    final promisesNothing = <String, FakeAppStore Function()>{
+      "this Apple account may not take it": () =>
+          FakeAppStore(intro: intro("P2M"), eligible: false),
+      "StoreKit can't say whether this Apple account may take it": () =>
+          FakeAppStore(intro: intro("P2M"), eligible: null),
+      "there is none": FakeAppStore.new,
+      for (final MapEntry(key: what, value: offer) in noMonthsFree.entries)
+        "it is $what": () => FakeAppStore(intro: offer),
+    };
+    for (final MapEntry(key: why, value: appStore) in promisesNothing.entries) {
+      testWidgets("promises nothing where $why", (tester) async {
+        final (:t, appStore: _) = await openApple(
+          tester,
+          none(),
+          appStore: appStore(),
+        );
+        expect(
+          find.text(r"$29.99 a month", findRichText: true),
+          findsOneWidget,
+        );
+        promisesNone();
+
+        t.apply(CreditsUpdate(credits: byApple(null)));
+        await settle(tester);
+        says([
+          "\$29.99 now pays for the month from ${dayOf(until)}, and the App "
+              "Store renews it each month.",
+        ]);
+        promisesNone();
+
+        t.apply(CreditsUpdate(credits: ended()));
+        await settle(tester);
+        says([r"$29.99 pays for the plan from today."]);
+        promisesNone();
+      }, variant: ios);
+    }
+
+    testWidgets("is asked about again after a purchase of the plan, which "
+        "uses it up", (tester) async {
+      final appStore = FakeAppStore(intro: intro("P2M"));
+      await openApple(tester, none(), appStore: appStore);
+      expect(
+        find.text(r"$29.99 for your first two months", findRichText: true),
+        findsOneWidget,
+      );
+
+      appStore.eligible = false;
+      await tap(tester, "Subscribe");
+      expect(appStore.finished, hasLength(1));
+      expect(find.text(r"$29.99 a month", findRichText: true), findsOneWidget);
+      promisesNone();
+    }, variant: ios);
+
+    testWidgets("alone promises months through Apple, whatever the card's "
+        "and the wallet's", (tester) async {
+      await openApple(tester, none(planFreeMonths: 1));
+      expect(find.text(r"$29.99 a month", findRichText: true), findsOneWidget);
+      promisesNone();
+    }, variant: ios);
+
+    test("buys months free as lexe.bot credits them: paid up front at the "
+        "plan's price, for 2 to 12 whole months or a year", () {
+      expect(introFreeMonths(intro("P2M"), 29.99), 1);
+      expect(introFreeMonths(intro("P12M"), 29.99), 11);
+      expect(introFreeMonths(intro("P1Y"), 29.99), 11);
+      for (final MapEntry(key: what, value: offer) in noMonthsFree.entries) {
+        expect(introFreeMonths(offer, 29.99), 0, reason: what);
+      }
+    });
   });
 
   group("deleting the account", () {

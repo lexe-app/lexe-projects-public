@@ -21,6 +21,15 @@ typedef AppleTransaction = ({
   String jws,
 });
 
+/// A product that StoreKit sells: its price in the storefront's currency,
+/// `$29.99`, and as a number, `29.99`; and a subscription's introductory
+/// offer, if it has one.
+typedef AppleProduct = ({
+  String price,
+  double amount,
+  sk2.SK2SubscriptionOffer? intro,
+});
+
 /// How Apple's sheet ended a purchase. A purchase's transaction comes
 /// through [AppStore.transactions].
 enum Bought { purchased, pending, cancelled }
@@ -41,9 +50,12 @@ abstract interface class AppStore {
   /// Whether this Apple account may buy, which Screen Time can forbid.
   Future<bool> available();
 
-  /// StoreKit's price of each of `products` that it sells, by id, in the
-  /// storefront's currency: `$29.99`.
-  Future<Map<String, String>> prices(List<String> products);
+  /// Each of `products` that StoreKit sells, by id.
+  Future<Map<String, AppleProduct>> products(List<String> products);
+
+  /// Whether this Apple account may take the introductory offer of
+  /// subscription `product`. Throws if StoreKit can't say.
+  Future<bool> introEligible(String product);
 
   /// Opens Apple's sheet to buy `product` for the lexe.bot account of
   /// `token`. Throws an [AppStoreError] if the App Store couldn't sell.
@@ -81,10 +93,24 @@ class StoreKitAppStore implements AppStore {
   Future<bool> available() => sk2.AppStore().canMakePayments();
 
   @override
-  Future<Map<String, String>> prices(List<String> products) async => {
+  Future<Map<String, AppleProduct>> products(List<String> products) async => {
     for (final product in await sk2.SK2Product.products(products))
-      product.id: product.displayPrice,
+      product.id: (
+        price: product.displayPrice,
+        amount: product.price,
+        // The plugin lists the introductory offer among the promotional ones.
+        intro: product.subscription?.promotionalOffers
+            .where(
+              (offer) =>
+                  offer.type == sk2.SK2SubscriptionOfferType.introductory,
+            )
+            .firstOrNull,
+      ),
   };
+
+  @override
+  Future<bool> introEligible(String product) =>
+      sk2.SK2Product.isIntroductoryOfferEligible(product);
 
   @override
   Future<Bought> buy(String product, String token) async {
@@ -168,30 +194,54 @@ class StoreKitAppStore implements AppStore {
 /// How the fake ends each purchase: as Apple's sheet ends it, or failing.
 enum FakeBuy { purchased, pending, cancelled, failed, unfinished }
 
-/// An App Store that tests and the `design` flavor script: its prices, how
-/// each purchase ends, and the Apple account's transactions, which it signs
-/// as the core's fake reads them, `fake-jws:` and their JSON. It records
-/// what the app asked of it.
+/// An App Store that tests and the `design` flavor script: its prices, the
+/// plan's introductory offer, how each purchase ends, and the Apple
+/// account's transactions, which it signs as the core's fake reads them,
+/// `fake-jws:` and their JSON. It records what the app asked of it.
 class FakeAppStore implements AppStore {
   FakeAppStore({
-    Map<String, String>? prices,
     this.canBuy = true,
     this.answers = true,
     this.ends = FakeBuy.purchased,
     this.sandbox = false,
-  }) : this.shelf = prices ?? FakeAppStore.usPrices;
+    this.intro,
+    this.eligible = true,
+  });
 
-  /// The App Store's US prices of the core fake's products.
+  /// The App Store's US prices of the core fake's products, in dollars.
   static const usPrices = {
-    "bot.lexe.plan.monthly": r"$29.99",
-    "bot.lexe.credit.10k": r"$11.99",
-    "bot.lexe.credit.25k": r"$29.99",
-    "bot.lexe.credit.50k": r"$59.99",
-    "bot.lexe.credit.100k": r"$119.99",
+    "bot.lexe.plan.monthly": 29.99,
+    "bot.lexe.credit.10k": 11.99,
+    "bot.lexe.credit.25k": 29.99,
+    "bot.lexe.credit.50k": 59.99,
+    "bot.lexe.credit.100k": 119.99,
   };
 
-  /// What it sells, at what price.
-  Map<String, String> shelf;
+  /// An introductory offer paid up front: `months` whole months, or a year
+  /// for 12, for `price`.
+  static sk2.SK2SubscriptionOffer upFront(int months, double price) =>
+      sk2.SK2SubscriptionOffer(
+        price: price,
+        type: sk2.SK2SubscriptionOfferType.introductory,
+        period: months == 12
+            ? const sk2.SK2SubscriptionPeriod(
+                value: 1,
+                unit: sk2.SK2SubscriptionPeriodUnit.year,
+              )
+            : sk2.SK2SubscriptionPeriod(
+                value: months,
+                unit: sk2.SK2SubscriptionPeriodUnit.month,
+              ),
+        periodCount: 1,
+        paymentMode: sk2.SK2SubscriptionOfferPaymentMode.payUpFront,
+      );
+
+  /// The plan's introductory offer, if it has one.
+  sk2.SK2SubscriptionOffer? intro;
+
+  /// Whether this Apple account may take [intro]; null where StoreKit
+  /// can't say.
+  bool? eligible;
 
   /// Whether this Apple account may buy.
   bool canBuy;
@@ -259,10 +309,22 @@ class FakeAppStore implements AppStore {
   Future<bool> available() async => this.canBuy;
 
   @override
-  Future<Map<String, String>> prices(List<String> products) async {
+  Future<Map<String, AppleProduct>> products(List<String> products) async {
     if (!this.answers) throw const AppStoreError("No answer");
-    return {for (final product in products) product: ?this.shelf[product]};
+    return {
+      for (final product in products)
+        if (FakeAppStore.usPrices[product] case final amount?)
+          product: (
+            price: "\$${amount.toStringAsFixed(2)}",
+            amount: amount,
+            intro: product.contains(".plan.") ? this.intro : null,
+          ),
+    };
   }
+
+  @override
+  Future<bool> introEligible(String product) async =>
+      this.eligible ?? (throw const AppStoreError("No answer"));
 
   @override
   Future<Bought> buy(String product, String token) async {

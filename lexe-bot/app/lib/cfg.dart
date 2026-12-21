@@ -84,8 +84,9 @@ const String fakeStorefront = String.fromEnvironment(
 /// How the `design` flavor's App Store ends each purchase on iOS, as
 /// `--dart-define=LEXE_BOT_FAKE_APPLE=<how>` says: `purchased` unless told,
 /// `pending`, `cancelled`, `failed` or `unfinished`; `sandbox`, purchased in
-/// Apple's sandbox; `off`, where the Apple account may not buy; or `silent`,
-/// where StoreKit gives no prices.
+/// Apple's sandbox; `offer`, where the plan's introductory offer gives two
+/// months for the price of one; `off`, where the Apple account may not buy;
+/// or `silent`, where StoreKit gives no prices.
 const String fakeApple = String.fromEnvironment(
   "LEXE_BOT_FAKE_APPLE",
   defaultValue: "purchased",
@@ -97,6 +98,7 @@ const String fakeApple = String.fromEnvironment(
 final AppStore appStore = flavor == "design"
     ? switch (fakeApple) {
         "sandbox" => FakeAppStore(sandbox: true),
+        "offer" => FakeAppStore(intro: FakeAppStore.upFront(2, 29.99)),
         "off" => FakeAppStore(canBuy: false),
         "silent" => FakeAppStore(answers: false),
         final how => FakeAppStore(ends: FakeBuy.values.byName(how)),
