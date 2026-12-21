@@ -1,6 +1,11 @@
 <script lang="ts">
 import { tick } from "svelte";
-import type { AccountView, HomeView } from "../../wasm/lexe_bot_wasm.js";
+import type {
+  AccountView,
+  ChatSummary,
+  HomeView,
+} from "../../wasm/lexe_bot_wasm.js";
+import { botRows, botsOf, moved, pinnedIds } from "../bots/bots";
 import { exportChat } from "../chat/export";
 import RenameField from "../chat/RenameField.svelte";
 import { chatMarker } from "../chat/run";
@@ -8,12 +13,18 @@ import { creditLine } from "../credits/out";
 import { freeTimeEnding } from "../credits/plan";
 import { openDesktopView } from "../desktop/open";
 import { deleteChat, signOut } from "../lib/actions";
-import { chatPath, followLink, navigate } from "../lib/router.svelte";
+import {
+  botPath,
+  chatPath,
+  followLink,
+  navigate,
+} from "../lib/router.svelte";
 import { dispatch, views } from "../lib/views.svelte";
 import HostFailedLine from "../settings/HostFailedLine.svelte";
 import { homeTitle } from "../settings/sections";
 import { hostFailed } from "../settings/verification";
 import AccountNumber from "../ui/AccountNumber.svelte";
+import BotGhost from "../ui/BotGhost.svelte";
 import ClientBadge from "../ui/ClientBadge.svelte";
 import Ghost from "../ui/Ghost.svelte";
 import Icon from "../ui/Icon.svelte";
@@ -32,10 +43,10 @@ import PairForm from "./PairForm.svelte";
 import UpdateNotice from "./UpdateNotice.svelte";
 
 /**
- * The search of the chats, "New chat" and the chats (each running or waiting
- * marked), the homes and their state, the credit, and the account's menu.
- * In the drawer, each home has one line, which opens it in Settings, and
- * the cloud home's Desktop.
+ * The bots, the search of the chats, "New chat" and the chats (each running
+ * or waiting marked), the homes and their state, the credit, and the
+ * account's menu. In the drawer, each home has one line, which opens it in
+ * Settings, and the cloud home's Desktop.
  */
 let {
   account,
@@ -70,8 +81,24 @@ const sync = $derived(account.sync.state);
 let renaming = $state<string>();
 /** The home whose pairing form shows. */
 let pairing = $state<string>();
-/** Where the routines are: on the Bots page, where the client shows bots. */
-const routinesPath = $derived(views.bots ? "/bots" : "/routines");
+/** The bots above the chats, where the client shows bots. */
+const bots = $derived(views.bots ? botsOf(views.chats) : []);
+const rows = $derived(botRows(bots));
+const pinned = $derived(pinnedIds(bots));
+/** The chats in the chats' rows: where the client shows bots, the rest. */
+const chats = $derived(
+  views.bots ? views.chats.filter((chat) => !chat.bot) : views.chats,
+);
+/**
+ * The link to the routines: the Routines page's, or, where the client shows
+ * bots, the Bots page's while no bot's row leads there, for the routines in
+ * no bot.
+ */
+const routinesLink = $derived(
+  !views.bots ? "/routines" : !bots.length && views.routines.length ? "/bots" : null,
+);
+/** The pinned bot being dragged to another place among them. */
+let dragged = $state<string | null>(null);
 
 function go(path: string) {
   navigate(path);
@@ -97,12 +124,66 @@ async function showInSettings(e: MouseEvent, id: string) {
   document.getElementById(id)?.focus();
 }
 
+function pin(chat: string, pin: boolean) {
+  const kept = { name: null, color: null, shape: null };
+  dispatch({ kind: "set_bot", chat, ...kept, pin });
+}
+
+/** Moves the pinned bot `chat` to `place` among the pinned bots. */
+function reorder(chat: string, place: number) {
+  dispatch({ kind: "order_bots", bots: moved(pinned, chat, place) });
+}
+
+function ondragstart(e: DragEvent, chat: string) {
+  dragged = chat;
+  e.dataTransfer?.setData("text/plain", chat);
+  if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
+}
+
+/** A pinned bot dragged over another pinned bot's row may drop there. */
+function ondragover(e: DragEvent, chat: string) {
+  if (dragged && pinned.includes(chat)) e.preventDefault();
+}
+
+function ondrop(e: DragEvent, chat: string) {
+  if (!dragged || !pinned.includes(chat)) return;
+  e.preventDefault();
+  if (dragged !== chat) reorder(dragged, pinned.indexOf(chat));
+  dragged = null;
+}
+
 /** Wakes `home`, whose button goes as it wakes: focus goes to its row. */
 function wake(home: HomeView, button: HTMLElement) {
   dispatch({ kind: "wake", home: home.id });
   button.closest("li")?.querySelector<HTMLElement>(".home-row")?.focus();
 }
 </script>
+
+{#snippet markers(chat: ChatSummary)}
+  {@const marker = chatMarker(chat)}
+  {#if chat.unread}
+    <span class="marker new" title="New reply">
+      <span class="dot" aria-hidden="true"></span>
+      <span class="sr-only">(new reply)</span>
+    </span>
+  {/if}
+  {#if marker === "pending"}
+    <span class="marker" title="Waiting for the chat's home">
+      <Icon name="clock" size={14} />
+      <span class="sr-only">(waiting for the chat's home)</span>
+    </span>
+  {:else if marker === "you"}
+    <span class="marker you" title="Waiting for you">
+      <span class="dot" aria-hidden="true"></span>
+      <span class="sr-only">(waiting for you)</span>
+    </span>
+  {:else if marker === "working"}
+    <span class="marker running" title="Working">
+      <Spinner size={12} />
+      <span class="sr-only">(working)</span>
+    </span>
+  {/if}
+{/snippet}
 
 <nav class="sidebar" aria-label="Chats and homes" bind:this={root}>
   <div class="head">
@@ -121,15 +202,17 @@ function wake(home: HomeView, button: HTMLElement) {
     {/if}
   </div>
 
-  <a
-    class="nav"
-    href={routinesPath}
-    aria-current={page === "routines" || page === "bots" ? "page" : undefined}
-    onclick={(e) => follow(e, routinesPath)}
-  >
-    <Icon name="clock" size={16} />
-    {views.bots ? "Bots" : "Routines"}
-  </a>
+  {#if routinesLink}
+    {@const link = routinesLink}
+    <a
+      class="nav"
+      href={link}
+      aria-current={page === "routines" || page === "bots" ? "page" : undefined}
+      onclick={(e) => follow(e, link)}
+    >
+      <Icon name="clock" size={16} /> Routines
+    </a>
+  {/if}
   <a
     class="nav"
     href="/files"
@@ -138,6 +221,119 @@ function wake(home: HomeView, button: HTMLElement) {
   >
     <Icon name="folder" size={16} /> Files
   </a>
+
+  {#if bots.length}
+    <h2 class="label" id="bots-label">
+      <a href="/bots" onclick={(e) => follow(e, "/bots")}>Bots</a>
+    </h2>
+    <ul class="chats bots" aria-labelledby="bots-label">
+      {#each rows as chat (chat.id)}
+        {@const open =
+          chat.id === current && (page === "chat" || page === "bot")}
+        {@const place = pinned.indexOf(chat.id)}
+        <!-- A pinned bot drags to another pinned bot's place. -->
+        <li
+          class={["chat", open && "current", dragged === chat.id && "dragged"]}
+          draggable={place >= 0 && renaming !== chat.id}
+          ondragstart={(e) => ondragstart(e, chat.id)}
+          ondragover={(e) => ondragover(e, chat.id)}
+          ondrop={(e) => ondrop(e, chat.id)}
+          ondragend={() => (dragged = null)}
+        >
+          {#if renaming === chat.id}
+            <RenameField {chat} ondone={() => renamed(chat.id)} />
+          {:else}
+            <a
+              href={chatPath(chat.id)}
+              data-chat={chat.id}
+              aria-current={open ? "page" : undefined}
+              onclick={(e) => follow(e, chatPath(chat.id))}
+            >
+              <BotGhost color={chat.bot.color} shape={chat.bot.shape} size={18} />
+              <span class="title">{chat.title}</span>
+              {@render markers(chat)}
+              {#if place >= 0}
+                <span class="marker pin" title="Pinned">
+                  <Icon name="pin" size={14} />
+                  <span class="sr-only">(pinned)</span>
+                </span>
+              {/if}
+            </a>
+            <Menu label="More for {chat.title}">
+              <button
+                type="button"
+                role="menuitem"
+                onclick={() => go(botPath(chat.id))}
+              >
+                <Icon name="settings" size={16} /> Bot settings
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onclick={() => pin(chat.id, place < 0)}
+              >
+                <Icon name="pin" size={16} />
+                {place < 0 ? "Pin to top" : "Unpin"}
+              </button>
+              {#if place > 0}
+                <button
+                  type="button"
+                  role="menuitem"
+                  onclick={() => reorder(chat.id, place - 1)}
+                >
+                  <Icon name="arrow-up" size={16} /> Move up
+                </button>
+              {/if}
+              {#if place >= 0 && place < pinned.length - 1}
+                <button
+                  type="button"
+                  role="menuitem"
+                  onclick={() => reorder(chat.id, place + 1)}
+                >
+                  <Icon name="arrow-down" size={16} /> Move down
+                </button>
+              {/if}
+              <button
+                type="button"
+                role="menuitem"
+                onclick={() => (renaming = chat.id)}
+              >
+                <Icon name="pencil" size={16} /> Rename
+              </button>
+              {#if chat.held}
+                <button
+                  type="button"
+                  role="menuitem"
+                  onclick={() => exportChat(chat.id)}
+                >
+                  <Icon name="download" size={16} /> Export
+                </button>
+              {/if}
+              <button
+                type="button"
+                role="menuitem"
+                class="danger"
+                onclick={() => deleteChat(chat)}
+              >
+                <Icon name="trash" size={16} /> Delete
+              </button>
+            </Menu>
+          {/if}
+        </li>
+      {/each}
+      {#if rows.length < bots.length}
+        <li class={["chat", "all", page === "bots" && "current"]}>
+          <a
+            href="/bots"
+            aria-current={page === "bots" ? "page" : undefined}
+            onclick={(e) => follow(e, "/bots")}
+          >
+            All {bots.length} bots
+          </a>
+        </li>
+      {/if}
+    </ul>
+  {/if}
 
   <h2 class="label" id="chats-label">Chats</h2>
   <ChatSearch current={page === "chat" ? current : null} {onnavigate} />
@@ -154,11 +350,10 @@ function wake(home: HomeView, button: HTMLElement) {
         <Icon name="plus" size={16} /> New chat
       </a>
     </div>
-    {#if views.chats.length}
+    {#if chats.length}
       <ul class="chats" aria-labelledby="chats-label">
-        {#each views.chats as chat (chat.id)}
+        {#each chats as chat (chat.id)}
           {@const open = chat.id === current && page === "chat"}
-          {@const marker = chatMarker(chat)}
           <li class={["chat", open && "current"]}>
             {#if renaming === chat.id}
               <RenameField {chat} ondone={() => renamed(chat.id)} />
@@ -170,28 +365,7 @@ function wake(home: HomeView, button: HTMLElement) {
                 onclick={(e) => follow(e, chatPath(chat.id))}
               >
                 <span class="title">{chat.title}</span>
-                {#if chat.unread}
-                  <span class="marker new" title="New reply">
-                    <span class="dot" aria-hidden="true"></span>
-                    <span class="sr-only">(new reply)</span>
-                  </span>
-                {/if}
-                {#if marker === "pending"}
-                  <span class="marker" title="Waiting for the chat's home">
-                    <Icon name="clock" size={14} />
-                    <span class="sr-only">(waiting for the chat's home)</span>
-                  </span>
-                {:else if marker === "you"}
-                  <span class="marker you" title="Waiting for you">
-                    <span class="dot" aria-hidden="true"></span>
-                    <span class="sr-only">(waiting for you)</span>
-                  </span>
-                {:else if marker === "working"}
-                  <span class="marker running" title="Working">
-                    <Spinner size={12} />
-                    <span class="sr-only">(working)</span>
-                  </span>
-                {/if}
+                {@render markers(chat)}
               </a>
               <Menu label="More for {chat.title}">
                 <button
@@ -227,7 +401,7 @@ function wake(home: HomeView, button: HTMLElement) {
     <!-- A first sync lists only the chats made here until it ends. -->
     {#if account.sync.first_sync}
       <p class="none">Loading chats…</p>
-    {:else if !views.chats.length}
+    {:else if !chats.length}
       <p class="none">Your chats will show here.</p>
     {/if}
   {/if}
@@ -499,6 +673,32 @@ function wake(home: HomeView, button: HTMLElement) {
     overflow-y: auto;
   }
 
+  /* Over the chats, which scroll under them. */
+  .bots {
+    flex: none;
+    min-height: 0;
+    overflow-y: visible;
+  }
+
+  .label a {
+    color: inherit;
+    text-decoration: none;
+  }
+
+  .label a:hover {
+    color: var(--text-strong);
+  }
+
+  .chat.dragged {
+    opacity: 0.5;
+  }
+
+  /* Under the bots' names, past their ghosts. */
+  .all a {
+    padding-left: calc(var(--space-2) + 18px + var(--space-2));
+    color: var(--text-muted);
+  }
+
   .chat {
     position: relative;
     border-radius: var(--radius);
@@ -559,6 +759,12 @@ function wake(home: HomeView, button: HTMLElement) {
 
   .marker.running {
     color: var(--accent);
+  }
+
+  /* The pin, in a column of its own, after the dot for news. */
+  .marker.pin {
+    justify-content: center;
+    width: 14px;
   }
 
   /* Waiting for the user: the dot, in the spinner's place. A reply the user

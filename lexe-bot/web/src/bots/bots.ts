@@ -20,6 +20,32 @@ export function botsOf(chats: readonly ChatSummary[]): BotSummary[] {
   return chats.filter((chat): chat is BotSummary => chat.bot !== null);
 }
 
+/** The most bots in the sidebar's rows; past it, one gives way to "All". */
+const BOT_ROWS = 6;
+
+/**
+ * The bots in the sidebar's rows: all of them, up to six; past that, the
+ * first five, as the last row lists them all.
+ */
+export function botRows(bots: readonly BotSummary[]): BotSummary[] {
+  return bots.length > BOT_ROWS ? bots.slice(0, BOT_ROWS - 1) : [...bots];
+}
+
+/** The pinned bots' ids, in the person's order. */
+export function pinnedIds(bots: readonly BotSummary[]): string[] {
+  return bots.filter((chat) => chat.bot.pin !== null).map((chat) => chat.id);
+}
+
+/**
+ * `ids` with `id` moved to `place`, the place of the id it takes, whose own
+ * moves one toward where `id` was.
+ */
+export function moved(ids: readonly string[], id: string, place: number) {
+  const rest = ids.filter((other) => other !== id);
+  rest.splice(place, 0, id);
+  return rest;
+}
+
 /** `bot`'s routines. */
 export function routinesOf(
   routines: readonly RoutineView[],
