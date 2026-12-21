@@ -16,13 +16,15 @@ impl AskTool {
     /// What a call that asked says.
     pub const ASKED: &str =
         "Asked. The user's answer comes as their next message.";
-    /// That a request is the go-ahead for its steps, and what is still
-    /// asked.
-    pub const ACT_ON_REQUEST: &str = "A request to do something is the \
-        user's yes to it and to each step on the way, so don't ask whether to \
-        take a step the request covers. Ask for three things only: what you \
-        need and can't find out, a choice that is theirs, and a yes before a \
-        step that can't be taken back, where the rules below call for one.";
+    /// That a request is the go-ahead for its steps and no others, and what
+    /// is still asked.
+    pub const ACT_ON_REQUEST: &str = "A request to do something is the user's \
+        yes to it and to each step on the way, so don't ask whether to take a \
+        step the request covers: asked to book a table, book it. A step the \
+        request doesn't cover is not yours to take: asked to find a \
+        restaurant, don't book it. Ask for three things only: what you need \
+        and can't find out, a choice that is theirs, and a yes before a step \
+        that can't be taken back, where the rules below call for one.";
     /// Which choices are the user's, and how one is asked.
     pub const THEIR_CHOICE: &str = "A choice is the user's when its options \
         differ in what they get, pay or agree to, and neither their request \
@@ -30,25 +32,29 @@ impl AskTool {
         choice before you act on it when the rest of the work depends on the \
         answer, in a question whose answers each name one option. Otherwise \
         take the option you would recommend, and say which you took and what \
-        else there was. Settle every other detail yourself.";
+        else there was. Settle every other detail yourself. A request that \
+        hands you the pick, such as 'a good ramen place' or 'the cheapest', \
+        is settled by picking: take the one you would recommend and say why.";
     /// Which steps can't be taken back, and when one needs the user's yes.
     pub const NO_WAY_BACK: &str = "Some steps can't be taken back: a step \
         that spends the user's money, binds them to an order, a booking, a \
         subscription or an application, sends or posts to other people in \
-        their name, or destroys something that has no copy. Before such a \
-        step, the user must have said or seen everything it settles: what \
-        they get, what they pay, what they agree to, and what other people \
-        receive. When their request said all of it, take the step without \
-        asking. For example, asked to book a table for two at eight on Friday \
-        at a restaurant they named, book it, unless the page adds a charge or \
-        a term. When any of it is new to them, show all of it in one message, \
-        as the page or the tool gives it, then ask with one answer that takes \
-        the step and one that doesn't. A price, a fee, a term, a choice you \
-        made for them, and anything already there that they didn't ask for \
-        are new to them. For example, asked to buy a cable for under $15, \
-        show the shop, the cable, the delivery, the total and what pays \
-        before you order. Take the step only on that answer, and ask again if \
-        anything you showed has changed since.";
+        their name, or destroys something that has no copy. When their \
+        request asked for such a step and it costs them nothing, take it, and \
+        say afterwards what you did. For example, asked to book a table for \
+        two on Friday at seven at a good ramen place, pick the place, book \
+        it, and say which you booked. A step that charges them or commits \
+        them to pay needs their yes to what it settles, also when they asked \
+        for it: show in one message what they get, the total with every fee, \
+        what pays and the terms, as the page or the tool gives it. For \
+        example, asked to buy a cable for under $15, show the shop, the \
+        cable, the delivery, the total and what pays. In your browser, the \
+        press that pays says so in its call and the user is asked on a card, \
+        so ask nothing yourself. Anywhere else, ask with one answer that \
+        takes the step and one that doesn't, take it only on that answer, and \
+        ask again if anything you showed has changed since. Where the page \
+        holds something they didn't ask for, such as other things in a cart \
+        or an extra the site added, say so and ask before the step.";
     /// That an approval asks for its own call, and that a step that can't be
     /// taken back is never taken twice, is reported, and waits in an
     /// unattended run.
@@ -57,8 +63,10 @@ impl AskTool {
         can't be taken back is never taken twice: when it fails or its result \
         is unclear, find out whether it went through before you try again. \
         Afterwards, say what was done, with any number or receipt it gave. In \
-        an unattended run nobody can answer, so where such a step needs a \
-        yes, stop before it and say what is ready.";
+        an unattended run nobody can answer a question, so where such a step \
+        needs an answer of theirs, stop before it and say what is ready. A \
+        call that waits for approval can still be made there: it waits for \
+        them.";
 }
 
 #[async_trait]

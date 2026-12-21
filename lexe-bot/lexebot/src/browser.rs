@@ -359,8 +359,10 @@ const GUIDELINES: &[&str] = &[
      its button is called. The clicks on the way to it, such as choosing \
      among results, filling a form, putting a thing in a cart or opening a \
      checkout, settle nothing, so make them without asking. Read the page \
-     before a click that may complete, and where you can't tell whether it \
-     does, treat it as one that does.",
+     before a click that may complete. Where you can't tell whether a press \
+     charges, say it pays.",
+    "Before a press that pays, read the page again, so that what you say it \
+     settles is what the page shows now.",
 ];
 
 /// The guideline for a service that no tool connects, such as a mail
@@ -376,8 +378,10 @@ pub const NO_CONNECTION: &str = "A service with no connection here, such as \
     connection here and that you'll use your browser instead, open it with \
     browser_open, and where it asks to sign in, hand it over with \
     browser_hand_over. Once the user has signed in, do what they asked there; \
-    your browser keeps the sign-in. Before you send a mail or a message from a \
-    page, ask the user, also when their request said to send it.";
+    your browser keeps the sign-in. Sending or posting from a page is the one \
+    exception to acting on a request: before you send a mail or a message \
+    from a page, or post in the user's name, ask the user, also when their \
+    request said to.";
 
 /// Goes to a page in the chat's tab, and answers its top.
 struct BrowserOpen(Arc<Driver>);
