@@ -524,9 +524,10 @@ impl Tool for AlwaysAsk {
         &self,
         input: &Value,
         computer: &dyn Computer,
+        chat: Option<NodeId>,
         time_zone: Option<&str>,
     ) -> Result<Bound, ToolError> {
-        self.0.bind(input, computer, time_zone).await
+        self.0.bind(input, computer, chat, time_zone).await
     }
 
     async fn run(

@@ -12,7 +12,10 @@ use lexe_bot_agent::{
     computer::Computer,
     tools::{Bound, Tool, ToolContext, ToolError},
 };
-use lexe_bot_core::log::{Gate, GateReason, Mode};
+use lexe_bot_core::{
+    ids::NodeId,
+    log::{Gate, GateReason, Mode},
+};
 use reqwest::Url;
 use serde_json::Value;
 
@@ -146,10 +149,11 @@ impl Tool for GuardedShell {
         &self,
         input: &Value,
         computer: &dyn Computer,
+        chat: Option<NodeId>,
         time_zone: Option<&str>,
     ) -> Result<Bound, ToolError> {
         self.check(input)?;
-        self.shell.bind(input, computer, time_zone).await
+        self.shell.bind(input, computer, chat, time_zone).await
     }
 
     async fn run(

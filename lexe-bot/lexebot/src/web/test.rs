@@ -888,7 +888,7 @@ async fn the_guarded_shell_asks_as_the_shell_does() {
         assert_eq!(shell.gate(mode, &input), ShellTool.gate(mode, &input));
     }
     let computer = MemoryComputer::new(ComputerState::Ready);
-    let bound = shell.bind(&input, &computer, None).await;
+    let bound = shell.bind(&input, &computer, None, None).await;
     let why = match bound {
         Err(ToolError::Failed(why)) => why,
         other => panic!("{other:?}"),

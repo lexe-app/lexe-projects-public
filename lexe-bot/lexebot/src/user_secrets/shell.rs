@@ -12,6 +12,7 @@ use lexe_bot_agent::{
     tools::{Bound, Tool, ToolContext, ToolError, shell::ShellTool},
 };
 use lexe_bot_core::{
+    ids::NodeId,
     log::{Gate, GateReason, Mode, SecretUse},
     secret,
 };
@@ -107,9 +108,10 @@ impl Tool for SecretShell {
         &self,
         input: &Value,
         computer: &dyn Computer,
+        chat: Option<NodeId>,
         time_zone: Option<&str>,
     ) -> Result<Bound, ToolError> {
-        self.shell.bind(input, computer, time_zone).await
+        self.shell.bind(input, computer, chat, time_zone).await
     }
 
     async fn run(

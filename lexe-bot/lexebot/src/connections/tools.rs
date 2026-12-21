@@ -928,6 +928,7 @@ impl Tool for OfferConnection {
         &self,
         input: &Value,
         _: &dyn Computer,
+        _: Option<NodeId>,
         _: Option<&str>,
     ) -> Result<Bound, ToolError> {
         let named = Self::parse(&input.to_string()).and_then(|offer| {
@@ -1523,6 +1524,7 @@ impl Tool for DraftMail {
         &self,
         input: &Value,
         computer: &dyn Computer,
+        _: Option<NodeId>,
         _: Option<&str>,
     ) -> Result<Bound, ToolError> {
         helpers::bind(input, computer).await.map(Bound::from)
@@ -1626,6 +1628,7 @@ impl Tool for SendMail {
         &self,
         input: &Value,
         computer: &dyn Computer,
+        _: Option<NodeId>,
         _: Option<&str>,
     ) -> Result<Bound, ToolError> {
         helpers::bind(input, computer).await.map(Bound::from)
@@ -2320,6 +2323,7 @@ impl Tool for UpdateEvent {
         &self,
         input: &Value,
         _: &dyn Computer,
+        _: Option<NodeId>,
         time_zone: Option<&str>,
     ) -> Result<Bound, ToolError> {
         let planned = self.plan(input.clone(), time_zone).await;
@@ -2494,6 +2498,7 @@ impl Tool for DeleteEvent {
         &self,
         input: &Value,
         _: &dyn Computer,
+        _: Option<NodeId>,
         time_zone: Option<&str>,
     ) -> Result<Bound, ToolError> {
         let planned = self.plan(input.clone()).await;

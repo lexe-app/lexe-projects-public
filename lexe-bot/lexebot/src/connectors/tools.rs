@@ -310,6 +310,7 @@ impl Tool for OfferConnector {
         &self,
         input: &Value,
         _: &dyn Computer,
+        _: Option<NodeId>,
         _: Option<&str>,
     ) -> Result<Bound, ToolError> {
         let again = Self::parse(&input.to_string())
@@ -550,6 +551,7 @@ impl Tool for CallConnectorTool {
         &self,
         input: &Value,
         _: &dyn Computer,
+        _: Option<NodeId>,
         _: Option<&str>,
     ) -> Result<Bound, ToolError> {
         let call = helpers::input::<CallInput>(input.clone())

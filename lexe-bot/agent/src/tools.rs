@@ -106,13 +106,15 @@ pub trait Tool: Send + Sync {
 
     /// What a gated call with `input` binds its approval to, and what it
     /// will do, as [`Bound`] says, read on `computer` when the call is
-    /// planned, before anyone is asked, for a user in IANA zone
-    /// `time_zone`, as [`ToolContext::time_zone`] gives it. A failure fails
-    /// the call, and nobody is asked.
+    /// planned, before anyone is asked, in the chat whose root is `chat`
+    /// and for a user in IANA zone `time_zone`, as [`ToolContext::chat`]
+    /// and [`ToolContext::time_zone`] give them. A failure fails the call,
+    /// and nobody is asked.
     async fn bind(
         &self,
         _input: &Value,
         _computer: &dyn Computer,
+        _chat: Option<NodeId>,
         _time_zone: Option<&str>,
     ) -> Result<Bound, ToolError> {
         Ok(Bound::default())

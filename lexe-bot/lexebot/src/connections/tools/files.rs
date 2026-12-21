@@ -13,7 +13,10 @@ use lexe_bot_agent::{
     computer::{Computer, ComputerError, MAX_WRITE},
     tools::{self as agent_tools, Bound, Tool, ToolContext, ToolError},
 };
-use lexe_bot_core::log::{ConnectionProvider, Gate, Grant, Mode};
+use lexe_bot_core::{
+    ids::NodeId,
+    log::{ConnectionProvider, Gate, Grant, Mode},
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -710,6 +713,7 @@ impl Tool for UploadFile {
         &self,
         input: &Value,
         computer: &dyn Computer,
+        _: Option<NodeId>,
         _: Option<&str>,
     ) -> Result<Bound, ToolError> {
         let input = helpers::input::<UploadInput>(input.clone())

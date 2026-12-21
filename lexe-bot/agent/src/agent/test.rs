@@ -2893,6 +2893,7 @@ impl Tool for Binds {
         &self,
         _: &Value,
         computer: &dyn Computer,
+        _: Option<NodeId>,
         _: Option<&str>,
     ) -> Result<Bound, ToolError> {
         let read = computer.read(Path::new("a.txt"), None).await;
@@ -3045,6 +3046,7 @@ impl Tool for Previews {
         &self,
         input: &Value,
         _: &dyn Computer,
+        _: Option<NodeId>,
         _: Option<&str>,
     ) -> Result<Bound, ToolError> {
         Ok(Bound {

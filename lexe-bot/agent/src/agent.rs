@@ -761,8 +761,12 @@ impl Run<'_> {
         let bound = match gate {
             Some(Gate::Approval | Gate::SignedApproval) => {
                 let time_zone = self.time_zone();
-                let bind =
-                    tool.bind(&input, self.computer, time_zone.as_deref());
+                let bind = tool.bind(
+                    &input,
+                    self.computer,
+                    self.chat,
+                    time_zone.as_deref(),
+                );
                 match self.ctl.until_stopped(bind).await {
                     Some(Ok(bound)) => bound,
                     Some(Err(e)) => return self.unbound(index, &call, e).await,
