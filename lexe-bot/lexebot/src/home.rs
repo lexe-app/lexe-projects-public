@@ -354,7 +354,7 @@ impl Home {
         if !cloud || !self.in_use.report_due(now) {
             return;
         }
-        let working = self.in_use.working();
+        let working = self.in_use.working(now);
         match self.backend.report_busy(self.id(), working).await {
             Ok(()) => self.in_use.reported(now),
             Err(error) =>

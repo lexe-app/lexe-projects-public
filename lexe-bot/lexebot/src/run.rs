@@ -1632,23 +1632,31 @@ mod helpers {
         }
     }
 
-    /// Notes a person's act as each request a device wrote at the home
-    /// arrives, and at start if one waits, as the one whose wake started it.
+    /// Notes each request a device wrote at the home as it arrives, and at
+    /// start if one waits, as the one whose wake started it: a person's act,
+    /// and work until a lane takes it or it is answered.
     pub(super) async fn watch_requests(home: Arc<Home>) {
         let mut applied = home.log.subscribe();
-        let own = WriterId::from(home.id());
+        let id = home.id();
+        let own = WriterId::from(id);
         let mut seen = 0;
         loop {
-            let newest = home.log.read(|model| {
-                model
-                    .pending(&home.id())
-                    .filter(|pending| pending.re.writer != own)
-                    .map(|pending| pending.seq)
-                    .max()
+            let (newest, waits) = home.log.read(|model| {
+                let requests = || {
+                    model
+                        .pending(&id)
+                        .filter(|pending| pending.re.writer != own)
+                        .map(|pending| pending.seq)
+                };
+                (requests().max(), requests().any(|seq| seq == seen))
             });
-            if let Some(seq) = newest.filter(|seq| *seq > seen) {
-                home.in_use.person_acted(Instant::now());
-                seen = seq;
+            match newest.filter(|seq| *seq > seen) {
+                Some(seq) => {
+                    home.in_use.requested(seq, Instant::now());
+                    seen = seq;
+                }
+                None if !waits => home.in_use.answered(seen),
+                None => (),
             }
             if applied.changed().await.is_err() {
                 return;

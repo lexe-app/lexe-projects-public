@@ -254,9 +254,9 @@ impl ChatLane {
                 let stopped = opener.is_some_and(|opener| {
                     self.home.stopped_turn(model, opener)
                 });
-                (!stopped).then_some(next)
+                (!stopped).then_some((next, model.seq()))
             });
-            let Some(next) = next else {
+            let Some((next, read)) = next else {
                 self.wait(None).await?;
                 continue;
             };
@@ -277,7 +277,7 @@ impl ChatLane {
                 Plan::Stop(opener) => self.end_stopped(opener).await,
                 Plan::Answer(_) if !checked => self.home.log.checked().await,
                 Plan::Answer(answers) => self.home.answer(answers).await,
-                Plan::Turn(turn) => self.run_turn(*turn).await,
+                Plan::Turn(turn) => self.run_turn(*turn, read).await,
             };
             settle(&self.home, requests, result).await?;
         }
@@ -321,12 +321,17 @@ impl ChatLane {
     }
 
     /// Runs the chat's open turn to its end: prepares it, hands it the
-    /// steers and the approval it takes, and stops it when asked.
+    /// steers and the approval it takes, and stops it when asked. `read` is
+    /// the last seq its plan read.
     ///
     /// The preparation goes to the writer, and the turn starts at once on
     /// what the preparation will leave, which its sink stores nothing
     /// before.
-    async fn run_turn(&mut self, plan: TurnPlan) -> Result<(), AppendError> {
+    async fn run_turn(
+        &mut self,
+        plan: TurnPlan,
+        read: u64,
+    ) -> Result<(), AppendError> {
         let (home, chat) = (self.home.clone(), self.chat);
         let rules = Rules::of(&home);
         let turn = home
@@ -338,8 +343,9 @@ impl ChatLane {
             approval,
             steers,
         } = plan;
-        // In use until it ends, or waits at its gate.
-        let _running = home.in_use.turn();
+        // In use until it ends, or waits at its gate. The requests its plan
+        // read are no longer work.
+        let _running = home.in_use.turn(read);
         // Stops sent before the turn began stop nothing.
         while self.stops.try_recv().is_ok() {}
         let nodes = prepare

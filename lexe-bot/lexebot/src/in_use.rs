@@ -12,9 +12,10 @@ use std::{
 
 use tokio::sync::Notify;
 
-/// Whether the home is in use: a turn runs, a connect flow is open, or a
-/// person acted within [`Self::PERSON_WINDOW`]. A turn waiting at a gate for
-/// its approval doesn't run, and nobody may be there to give it.
+/// Whether the home is in use: it works, or a person acted within
+/// [`Self::PERSON_WINDOW`]. It works while a turn runs, a connect flow is
+/// open, or a device's request waits for a lane. A turn waiting at a gate
+/// for its approval doesn't run, and nobody may be there to give it.
 #[derive(Default)]
 pub struct InUse {
     /// How many turns run, and connect flows are open, now.
@@ -22,6 +23,8 @@ pub struct InUse {
     /// When a person last acted: a session's focus, typing or stop, or a
     /// request a device wrote.
     person_at: Mutex<Option<Instant>>,
+    /// The requests devices wrote, as far as they are work.
+    requests: Mutex<Requests>,
     /// When it last reported being in use, since a check last found it out
     /// of use.
     reported_at: Mutex<Option<Instant>>,
@@ -32,6 +35,21 @@ pub struct InUse {
 /// A running turn or an open flow, until dropped.
 pub struct Busy<'a>(&'a InUse);
 
+/// The requests devices wrote. The newest is work until a lane takes it
+/// ([`InUse::turn`]) or it is answered, for at most
+/// [`InUse::PERSON_WINDOW`], so that one no lane takes, as at a halt, can't
+/// keep the home awake. Only the newest is kept, so an older one still
+/// waiting for its lane stops being work once a newer one is taken or
+/// answered. The person's window still covers it, and should the home
+/// sleep, the person's next act or its alarm wakes it again.
+#[derive(Default)]
+struct Requests {
+    /// The newest's seq, and when it arrived.
+    newest: Option<(u64, Instant)>,
+    /// The seq through which lanes took them, or the newest is answered.
+    taken: u64,
+}
+
 impl InUse {
     /// How long after a person's latest act the home stays in use.
     pub const PERSON_WINDOW: Duration = Duration::from_secs(2 * 60);
@@ -40,22 +58,34 @@ impl InUse {
 
     /// Whether a panic poisoned one of its locks.
     pub(crate) fn is_poisoned(&self) -> bool {
-        self.person_at.is_poisoned() || self.reported_at.is_poisoned()
+        self.person_at.is_poisoned()
+            || self.requests.is_poisoned()
+            || self.reported_at.is_poisoned()
     }
 
     /// Notes that a person acted at `at`.
     pub fn person_acted(&self, at: Instant) {
-        let idle = !self.at(at);
-        let mut person_at = self.person_at.lock().unwrap();
-        *person_at = Some(person_at.map_or(at, |before| before.max(at)));
-        if idle {
-            self.began.notify_one();
-        }
+        self.acted(at, None);
     }
 
-    /// Notes a turn that runs until the guard drops.
-    pub fn turn(&self) -> Busy<'_> {
-        self.busy()
+    /// Notes that request `seq`, the newest a device wrote, arrived at `at`:
+    /// a person's act, and work until a lane takes it ([`Self::turn`]) or
+    /// it is answered ([`Self::answered`]).
+    pub fn requested(&self, seq: u64, at: Instant) {
+        self.acted(at, Some(seq));
+    }
+
+    /// Notes that request `seq`, the newest a device wrote, is answered.
+    pub fn answered(&self, seq: u64) {
+        self.take(seq);
+    }
+
+    /// Notes a turn that runs until the guard drops, whose lane took the
+    /// requests through `seq`, the last its plan read.
+    pub fn turn(&self, seq: u64) -> Busy<'_> {
+        let busy = self.busy();
+        self.take(seq);
+        busy
     }
 
     /// Notes a connect flow open until the guard drops.
@@ -70,6 +100,26 @@ impl InUse {
             self.began.notify_one();
         }
         Busy(self)
+    }
+
+    /// Notes a person's act at `at`, and the device's request `seq` if it
+    /// is one, which is work by the time the reports are woken.
+    fn acted(&self, at: Instant, request: Option<u64>) {
+        let idle = !self.at(at);
+        if let Some(seq) = request {
+            self.requests.lock().unwrap().newest = Some((seq, at));
+        }
+        let mut person_at = self.person_at.lock().unwrap();
+        *person_at = Some(person_at.map_or(at, |before| before.max(at)));
+        if idle {
+            self.began.notify_one();
+        }
+    }
+
+    /// Takes the requests through `seq` off the home's work.
+    fn take(&self, seq: u64) {
+        let mut requests = self.requests.lock().unwrap();
+        requests.taken = requests.taken.max(seq);
     }
 
     /// Resolves once the home comes into use, or at once if it did while
@@ -97,19 +147,32 @@ impl InUse {
         *self.reported_at.lock().unwrap() = Some(now);
     }
 
-    /// Whether a turn runs or a connect flow is open now, which keeps the
-    /// home in use beside a person's recent act.
-    pub fn working(&self) -> bool {
-        self.busy.load(Ordering::Relaxed) > 0
+    /// Whether the home works at `now`, which keeps it in use beside a
+    /// person's recent act.
+    pub fn working(&self, now: Instant) -> bool {
+        // A turn is busy before it takes the requests, so the count is read
+        // after them.
+        let waits = self.requests.lock().unwrap().wait(now);
+        waits || self.busy.load(Ordering::Relaxed) > 0
     }
 
     /// Whether the home is in use at `now`.
     pub fn at(&self, now: Instant) -> bool {
         let person_at = *self.person_at.lock().unwrap();
-        self.working()
+        self.working(now)
             || person_at.is_some_and(|at| {
                 now.saturating_duration_since(at) < Self::PERSON_WINDOW
             })
+    }
+}
+
+impl Requests {
+    /// Whether the newest waits for a lane at `now`.
+    fn wait(&self, now: Instant) -> bool {
+        self.newest.is_some_and(|(seq, at)| {
+            seq > self.taken
+                && now.saturating_duration_since(at) < InUse::PERSON_WINDOW
+        })
     }
 }
 
@@ -131,15 +194,46 @@ mod test {
         let t = Instant::now();
         assert!(!in_use.at(t));
 
-        let turn = in_use.turn();
+        let turn = in_use.turn(0);
         let flow = in_use.flow();
         assert!(in_use.at(t + Duration::from_secs(86_400)));
-        assert!(in_use.working());
+        assert!(in_use.working(t));
         drop(turn);
         assert!(in_use.at(t));
         drop(flow);
         assert!(!in_use.at(t));
-        assert!(!in_use.working());
+        assert!(!in_use.working(t));
+    }
+
+    #[test]
+    fn a_request_works_until_a_lane_takes_it_or_it_is_answered() {
+        let in_use = InUse::default();
+        let t = Instant::now();
+        let secs = |n| t + Duration::from_secs(n);
+        let woken = || in_use.begins().now_or_never().is_some();
+
+        // On an idle home, it wakes the reports, as work; for its person's
+        // while at most.
+        in_use.requested(5, t);
+        assert!(woken());
+        assert!(in_use.working(secs(119)));
+        assert!(!in_use.working(secs(120)));
+
+        // A turn whose plan read it takes it, and it stays taken once the
+        // turn waits at its gate.
+        drop(in_use.turn(5));
+        assert!(!in_use.working(t));
+
+        // So does a turn whose plan read it before its note, and an answer.
+        // An older request's answer leaves it.
+        drop(in_use.turn(7));
+        in_use.requested(7, secs(1));
+        assert!(!in_use.working(secs(1)));
+        in_use.requested(9, secs(2));
+        in_use.answered(8);
+        assert!(in_use.working(secs(2)));
+        in_use.answered(9);
+        assert!(!in_use.working(secs(2)));
     }
 
     #[test]
@@ -153,10 +247,10 @@ mod test {
         in_use.person_acted(t);
         assert!(in_use.at(ms(60_000 + 119_999)));
         assert!(!in_use.at(ms(60_000 + 120_001)));
-        assert!(!in_use.working());
+        assert!(!in_use.working(t));
 
         // A running turn counts past it.
-        let _turn = in_use.turn();
+        let _turn = in_use.turn(0);
         assert!(in_use.at(ms(60_000 + 120_001)));
     }
 
@@ -167,7 +261,7 @@ mod test {
         let secs = |n| t + Duration::from_secs(n);
         assert!(!in_use.report_due(t));
 
-        let turn = in_use.turn();
+        let turn = in_use.turn(0);
         assert!(in_use.report_due(secs(1)));
         in_use.reported(secs(1));
         assert!(!in_use.report_due(secs(60)));
@@ -177,7 +271,7 @@ mod test {
         // In use again, it reports at once.
         drop(turn);
         assert!(!in_use.report_due(secs(62)));
-        let _turn = in_use.turn();
+        let _turn = in_use.turn(0);
         assert!(in_use.report_due(secs(63)));
     }
 
@@ -191,7 +285,7 @@ mod test {
 
         // A turn on an idle home wakes them, with a report due; a flow or a
         // person's act beside it doesn't.
-        let turn = in_use.turn();
+        let turn = in_use.turn(0);
         assert!(woken());
         assert!(in_use.report_due(t));
         let flow = in_use.flow();

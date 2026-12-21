@@ -3,7 +3,7 @@
 
 use std::time::Instant;
 
-use super::*;
+use super::{chat_only::vouch, *};
 use crate::in_use::InUse;
 
 /// A cloud home is in use while a turn runs, but not at its gate, and for
@@ -90,6 +90,85 @@ async fn a_request_waiting_at_start_puts_the_home_in_use() {
     world.answered(new).await;
     let later = Instant::now() + Duration::from_secs(60);
     assert!(home.in_use.at(later));
+    running.stop().await;
+}
+
+/// A device's request that no lane has taken is work, which the home says
+/// at once: here a new chat, whose turn a home without a computer runs only
+/// once a device vouches for its log. Once its turn is answered, the home
+/// works no more.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_no_lane_took_is_work() {
+    let mut world = World::without_computer().await;
+    let (running, _) = world.start(vec![vec![say("Hello")]]).await;
+    let home = running.home.clone();
+    let new = world.new_chat(chat_id(), "hi");
+    let report = world
+        .until("a busy report", |_| world.backend.busy_reports().pop())
+        .await;
+    assert_eq!(report.working, Some(true));
+    assert!(home.in_use.working(Instant::now()));
+
+    vouch(&running, None);
+    world.answered(new).await;
+    world
+        .until("its end", |_| {
+            (!home.in_use.working(Instant::now())).then_some(())
+        })
+        .await;
+    running.stop().await;
+}
+
+/// A turn's lane takes its request off the home's work: at its gate, with
+/// its request still open, the home doesn't work, and says so.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turns_lane_takes_its_request_off_the_work() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let (running, _) = world.start(vec![vec![gated("c1", "ls")]]).await;
+    let home = running.home.clone();
+    let chat = chat_id();
+    let new = world.new_chat(chat, "list my files");
+    world
+        .until("the gate", |model| {
+            let gated = path(model, &chat).last()? == "call c1 (gated)";
+            let idle = !home.in_use.working(Instant::now());
+            (gated && idle).then_some(())
+        })
+        .await;
+    let model = world.model();
+    assert!(model.pending(&world.home).any(|pending| pending.re == new));
+
+    // The minute's report says it doesn't work.
+    home.report_busy(Instant::now() + InUse::REPORT_EVERY).await;
+    let reports = world.backend.busy_reports();
+    assert_eq!(reports.last().unwrap().working, Some(false));
+    running.stop().await;
+}
+
+/// A turn waiting at its gate is no work, as before: here at its second,
+/// after a device's approval of its first, which its lane took with the
+/// turn.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_at_its_gate_is_no_work() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let scripts = vec![vec![gated("c1", "ls")], vec![gated("c2", "ls")]];
+    let (running, _) = world.start(scripts).await;
+    let home = running.home.clone();
+    let chat = chat_id();
+    world.new_chat(chat, "list my files");
+    let gate = |name: &'static str| {
+        let home = home.clone();
+        move |model: &Model| {
+            let gated = path(model, &chat).last()? == name;
+            let idle = !home.in_use.working(Instant::now());
+            (gated && idle).then(|| head(model, &chat)).flatten()
+        }
+    };
+    let call = world.until("the first gate", gate("call c1 (gated)")).await;
+    world.approve(chat, call, true);
+    world
+        .until("the second gate", gate("call c2 (gated)"))
+        .await;
     running.stop().await;
 }
 
