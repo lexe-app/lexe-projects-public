@@ -837,6 +837,11 @@ input[type="checkbox"] {
   background: var(--surface-2);
 }
 
+/* Faded as a disabled button is, without its hover. */
+.menu [role^="menuitem"]:disabled {
+  background: none;
+}
+
 .menu [role="menuitem"].danger {
   color: var(--bad);
 }

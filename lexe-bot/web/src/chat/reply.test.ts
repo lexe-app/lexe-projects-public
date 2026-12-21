@@ -95,6 +95,7 @@ describe("the model under a reply", () => {
         relative_cost: null,
         price: null,
         sees_images: true,
+        with_plan: null,
       },
     ];
     const { target } = show("deepseek-v4-1-flash");
@@ -112,6 +113,7 @@ describe("the model under a reply", () => {
         relative_cost: null,
         price: null,
         sees_images: false,
+        with_plan: null,
       },
     ];
     const { target } = show("deepseek-v4-1-flash");

@@ -10,8 +10,9 @@ import { shiftInside } from "./place";
  * role="menuitem">` (or a link with that role); add `class="danger"` for
  * destructive ones. A choice of one among several takes
  * `role="menuitemradio"` and `aria-checked` instead, and the menu opens on
- * the checked one. Choosing an item closes the menu. It opens downward, or
- * upward where only that fits, and moves sideways to stay inside the page.
+ * the checked one. The keys pass over a disabled item. Choosing an item
+ * closes the menu. It opens downward, or upward where only that fits, and
+ * moves sideways to stay inside the page.
  */
 let {
   label,
@@ -42,8 +43,10 @@ let up = $state(false);
 /** How far the menu moves sideways, in pixels, to stay inside the page. */
 let shift = $state(0);
 
+/** The items the keys move between: those not disabled. */
 function items(): HTMLElement[] {
-  return [...(menu?.querySelectorAll<HTMLElement>('[role^="menuitem"]') ?? [])];
+  const selector = '[role^="menuitem"]:not(:disabled)';
+  return [...(menu?.querySelectorAll<HTMLElement>(selector) ?? [])];
 }
 
 async function show() {

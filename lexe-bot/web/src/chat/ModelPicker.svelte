@@ -8,9 +8,12 @@ import Menu from "../ui/Menu.svelte";
 
 /**
  * Picks a model: a button naming the picked one opens a menu of `models`,
- * each with its price against the cheapest model's, and where they have
+ * each with its price against the cheapest model's, or "With a plan" for one
+ * the free tier doesn't run, which can't be picked, and where they have
  * prices, "How model prices work", which opens a dialog of them. With
- * `lastUsed`, "Last used" is a choice too, above the models.
+ * `lastUsed`, "Last used" is a choice too, above the models. On the free
+ * tier, whose homes run its one model, a pick changes nothing, so the picks
+ * kept for a plan stay.
  */
 let {
   models,
@@ -36,6 +39,8 @@ const picked = $derived(
     ? "Last used"
     : (models.find((m) => m.id === value)?.name ?? "Default model"),
 );
+/** On the free tier, which fixes the model. */
+const fixed = $derived(models.some((m) => m.with_plan));
 /** The dialog of the models' prices is open. */
 let explaining = $state(false);
 </script>
@@ -62,7 +67,7 @@ let explaining = $state(false);
         type="button"
         role="menuitemradio"
         aria-checked={lastUsed.chosen}
-        onclick={lastUsed.onpick}
+        onclick={() => fixed || lastUsed?.onpick()}
       >
         <Icon name="check" size={16} />
         <span class="name">Last used</span>
@@ -73,11 +78,14 @@ let explaining = $state(false);
         type="button"
         role="menuitemradio"
         aria-checked={!lastUsed?.chosen && model.id === value}
-        onclick={() => onpick(model.id)}
+        disabled={model.with_plan !== null}
+        onclick={() => fixed || onpick(model.id)}
       >
         <Icon name="check" size={16} />
         <span class="name">{model.name}</span>
-        {#if model.relative_cost !== null}
+        {#if model.with_plan}
+          <span class="cost">{model.with_plan}</span>
+        {:else if model.relative_cost !== null}
           <span class="cost">{relativePrice(model.relative_cost)}</span>
         {/if}
       </button>

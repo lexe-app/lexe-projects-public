@@ -7595,6 +7595,7 @@ class ModelView {
   final double? relativeCost;
   final ModelPriceView? price;
   final bool seesImages;
+  final String? withPlan;
   const ModelView({
     required this.id,
     required this.name,
@@ -7602,6 +7603,7 @@ class ModelView {
     this.relativeCost,
     this.price,
     required this.seesImages,
+    this.withPlan,
   });
   @override
   operator ==(other) =>
@@ -7612,10 +7614,11 @@ class ModelView {
           default_ == other.default_ &&
           relativeCost == other.relativeCost &&
           price == other.price &&
-          seesImages == other.seesImages;
+          seesImages == other.seesImages &&
+          withPlan == other.withPlan;
   @override
   get hashCode =>
-      (id, name, default_, relativeCost, price, seesImages).hashCode;
+      (id, name, default_, relativeCost, price, seesImages, withPlan).hashCode;
 }
 
 class FfiConverterModelView {
@@ -7655,6 +7658,11 @@ class FfiConverterModelView {
     );
     final seesImages = seesImages_lifted.value;
     new_offset += seesImages_lifted.bytesRead;
+    final withPlan_lifted = FfiConverterOptionalString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final withPlan = withPlan_lifted.value;
+    new_offset += withPlan_lifted.bytesRead;
     return LiftRetVal(
       ModelView(
         id: id,
@@ -7663,6 +7671,7 @@ class FfiConverterModelView {
         relativeCost: relativeCost,
         price: price,
         seesImages: seesImages,
+        withPlan: withPlan,
       ),
       new_offset - buf.offsetInBytes,
     );
@@ -7676,6 +7685,7 @@ class FfiConverterModelView {
         FfiConverterOptionalDouble64.allocationSize(value.relativeCost) +
         FfiConverterOptionalModelPriceView.allocationSize(value.price) +
         FfiConverterBool.allocationSize(value.seesImages) +
+        FfiConverterOptionalString.allocationSize(value.withPlan) +
         0;
     final buf = Uint8List(total_length);
     write(value, buf);
@@ -7708,6 +7718,10 @@ class FfiConverterModelView {
       value.seesImages,
       Uint8List.view(buf.buffer, new_offset),
     );
+    new_offset += FfiConverterOptionalString.write(
+      value.withPlan,
+      Uint8List.view(buf.buffer, new_offset),
+    );
     return new_offset - buf.offsetInBytes;
   }
 
@@ -7718,6 +7732,7 @@ class FfiConverterModelView {
         FfiConverterOptionalDouble64.allocationSize(value.relativeCost) +
         FfiConverterOptionalModelPriceView.allocationSize(value.price) +
         FfiConverterBool.allocationSize(value.seesImages) +
+        FfiConverterOptionalString.allocationSize(value.withPlan) +
         0;
   }
 }

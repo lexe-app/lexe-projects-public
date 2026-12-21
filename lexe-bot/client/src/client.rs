@@ -1606,7 +1606,7 @@ impl State {
             homes: state.home_views(),
             credits: state.credits_view(),
             credit_history: state.credit_history_view(),
-            models: state.models.clone(),
+            models: state.model_views(),
             settings: Some(state.settings_view()),
             routines: state.routine_views(now),
             bots: state.bots_view(),

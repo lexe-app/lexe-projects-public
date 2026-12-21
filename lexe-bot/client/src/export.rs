@@ -802,6 +802,7 @@ mod test {
             relative_cost: None,
             price: None,
             sees_images: false,
+            with_plan: None,
         }];
         (log, re)
     }

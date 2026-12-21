@@ -421,6 +421,9 @@ pub(crate) struct AccountState {
     pub models: Vec<ModelView>,
     /// What lexe.bot charges for each of `models` it prices.
     pub prices: BTreeMap<ModelId, ModelPrice>,
+    /// The model of `models` that a home on the free tier runs, as the
+    /// server marks it, if it does.
+    pub free_model: Option<ModelId>,
     /// Where the copy of the log is, as the backend reports it.
     pub sync: SyncState,
     /// Whether lexe.bot erases deletes, as the log's last read or live
@@ -921,6 +924,7 @@ impl AccountState {
             deleted: BTreeSet::new(),
             models: Vec::new(),
             prices: BTreeMap::new(),
+            free_model: None,
             sync: SyncState::Connecting,
             erases: false,
             first_sync: false,
@@ -1009,6 +1013,8 @@ impl AccountState {
             Some((model.id.clone(), price))
         });
         self.prices = prices.collect();
+        let free = response.models.iter().find(|model| model.free);
+        self.free_model = free.map(|model| model.id.clone());
         self.models = ModelView::list(response);
     }
 
@@ -2796,9 +2802,14 @@ impl AccountState {
     }
 
     /// The model the turns of a chat that names `model` run on, as its home
-    /// picks it: `model` while the server lists it, else the settings' while
-    /// listed, else the default. `None` while the client lists none.
+    /// picks it: on the free tier, the one model its homes run
+    /// ([`Self::free_tier_model`]); else `model` while the server lists it,
+    /// else the settings' while listed, else the default. `None` while the
+    /// client lists none.
     fn turn_model(&self, model: Option<&ModelId>) -> Option<String> {
+        if let Some(free) = self.free_tier_model() {
+            return Some(free.0.clone());
+        }
         let setting = self.settings().and_then(|s| s.model.as_ref());
         let listed = |id: &&ModelId| self.models.iter().any(|m| m.id == id.0);
         let default = || self.models.iter().find(|m| m.default).map(|m| &m.id);
@@ -2809,6 +2820,28 @@ impl AccountState {
             .map(|id| &id.0)
             .or_else(default)
             .cloned()
+    }
+
+    /// The one model the account's homes run, while it is on the free tier
+    /// and the server marks one: whatever a chat or the settings pick,
+    /// which stays for when a plan starts.
+    fn free_tier_model(&self) -> Option<&ModelId> {
+        self.shown_credits()?.free.as_ref()?;
+        self.free_model.as_ref()
+    }
+
+    /// The models a user may choose, as a picker shows them: on the free
+    /// tier, each but the one its homes run as a plan's
+    /// ([`ModelView::with_plan`]).
+    pub fn model_views(&self) -> Vec<ModelView> {
+        let free = self.free_tier_model();
+        let view = |model: &ModelView| ModelView {
+            with_plan: free
+                .filter(|free| free.0 != model.id)
+                .map(|_| "With a plan".to_owned()),
+            ..model.clone()
+        };
+        self.models.iter().map(view).collect()
     }
 
     /// Whether `chat` has a browser call, on any of its branches, which
@@ -5856,6 +5889,7 @@ mod test {
             relative_cost: None,
             price: None,
             sees_images: false,
+            with_plan: None,
         };
         log.state.models = vec![model("glm-5.3"), model("kimi-k3")];
         assert_eq!(shown(&log), both("glm-5.3", "glm-5.3"));
@@ -5868,6 +5902,107 @@ mod test {
         assert_eq!(shown(&log), both("glm-5.3", "glm-5.3"));
         name(&mut log, "kimi-k3");
         assert_eq!(shown(&log), both("kimi-k3", "glm-5.3"));
+    }
+
+    /// On the free tier, a chat, a chat being made and a new chat show the
+    /// one model its homes run, whatever they or the settings pick, and a
+    /// picker shows the others as a plan's. The settings keep their pick,
+    /// which a plan runs again.
+    #[test]
+    fn the_free_tier_runs_its_one_model() {
+        let mut log = started();
+        // Chats being made: a new chat that picks a model, and a fork.
+        let made = ChatId::from_array([0xc2; 16]);
+        let forked = ChatId::from_array([0xc3; 16]);
+        let making = |log: &mut Log| {
+            let [made, forked] = [made, forked].map(|id| {
+                log.state.open = Some(id);
+                log.state.chat_view().unwrap().model
+            });
+            log.state.open = Some(chat());
+            (made, forked)
+        };
+        let shown = |log: &Log| {
+            let chat = log.state.chat_view().unwrap().model;
+            let settings = log.state.settings_view();
+            let models = log.state.model_views().into_iter();
+            let with_plan = models.map(|m| m.with_plan);
+            let with_plan = with_plan.collect::<Vec<_>>();
+            (chat, settings.new_chat_model, settings.model, with_plan)
+        };
+        let model = |id: &str, free: bool| api::ModelInfo {
+            id: ModelId::from(id),
+            name: id.to_owned(),
+            list_price: None,
+            price: None,
+            sees_images: false,
+            free,
+        };
+        log.state.set_models(ModelsResponse {
+            models: vec![model("glm-5.3", true), model("kimi-k3", false)],
+            default: ModelId::from("glm-5.3"),
+        });
+        let kimi = || Some(ModelId::from("kimi-k3"));
+        let (mode, send) = (Mode::default(), LogSendMode::default());
+        let settings = log.state.new_settings(kimi(), false, mode, send, true);
+        log.write(other_device(), Body::Settings(settings));
+        let opened = Body::Chat {
+            chat: chat(),
+            home: home(),
+            title: "Hi".to_owned(),
+            model: kimi(),
+            re: None,
+        };
+        log.write(home().into(), opened);
+        let new_chat = Request::NewChat {
+            chat: made,
+            text: "Hey".to_owned(),
+            attachments: Vec::new(),
+            model: kimi(),
+            tz: None,
+        };
+        log.write(other_device(), asks(None, new_chat));
+        let fork = Request::Fork {
+            chat: forked,
+            from_chat: chat(),
+            head: None,
+        };
+        log.write(other_device(), asks(None, fork));
+        let picked = Some("kimi-k3".to_owned());
+        let picks = |id: &str| (Some(id.to_owned()), Some(id.to_owned()));
+
+        // Before any credit shows, and off the free tier, the picks run.
+        let (chat, new_chat, setting, with_plan) = shown(&log);
+        assert_eq!((chat, new_chat), picks("kimi-k3"));
+        assert_eq!((setting, with_plan), (picked.clone(), vec![None, None]));
+        log.state.read_credit(credits(5_000_000));
+        assert_eq!(shown(&log).3, [None, None]);
+
+        assert_eq!(making(&mut log), picks("kimi-k3"));
+
+        log.state.read_credit(free(0, None, 0));
+        let (chat, new_chat, setting, with_plan) = shown(&log);
+        assert_eq!((chat, new_chat), picks("glm-5.3"));
+        let plan = Some("With a plan".to_owned());
+        assert_eq!((setting, with_plan), (picked.clone(), vec![None, plan]));
+        assert_eq!(making(&mut log), picks("glm-5.3"));
+
+        // From Free to a plan, the picks run again.
+        log.state.read_credit(credits(5_000_000));
+        let (chat, new_chat, setting, with_plan) = shown(&log);
+        assert_eq!((chat, new_chat), picks("kimi-k3"));
+        assert_eq!((setting, with_plan), (picked, vec![None, None]));
+        assert_eq!(making(&mut log), picks("kimi-k3"));
+        log.state.read_credit(free(0, None, 0));
+
+        // A server from before marks none, and the picks run.
+        log.state.set_models(ModelsResponse {
+            models: vec![model("glm-5.3", false), model("kimi-k3", false)],
+            default: ModelId::from("glm-5.3"),
+        });
+        let (chat, new_chat, _, with_plan) = shown(&log);
+        assert_eq!((chat, new_chat), picks("kimi-k3"));
+        assert_eq!(with_plan, [None, None]);
     }
 
     /// A chat that its home makes a bot shows so in its summary and its

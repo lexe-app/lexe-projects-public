@@ -214,6 +214,7 @@ const PAGES = {
     show: () => {},
   },
   free_stop: { scenario: "free_day_left", path: "/", show: freeStop },
+  free_models: { scenario: "free_day_left", path: "/", show: modelMenu },
   plan_portal: { scenario: "signed_in", path: "/credits", show: portal },
   search: { scenario: "signed_in", path: "/", show: search },
   checkout_paid: {
@@ -1584,6 +1585,14 @@ async function freeChat(ctx) {
     .waitFor();
   await page.waitForTimeout(400);
   await shot("chat");
+}
+
+/** Opens the new chat's menu of models. */
+async function modelMenu({ page, shot }) {
+  await page.getByRole("button", { name: /^Model: / }).click();
+  await page.getByRole("menu").waitFor();
+  await page.waitForTimeout(200);
+  await shot("menu");
 }
 
 /** Opens the chat waiting at an offer, until its card shows `text`. */

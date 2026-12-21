@@ -2172,7 +2172,13 @@ price: ModelPriceView | null,
  * It sees the images a message attaches. One that doesn't is given each
  * image's file alone, which a composer says.
  */
-sees_images: boolean, };
+sees_images: boolean, 
+/**
+ * On the free tier, whose homes run one model alone, what a picker
+ * shows of each other model, which can't be picked: `With a plan`.
+ * `None` for a model the account's homes run.
+ */
+with_plan: string | null, };
 
 /**
  * A bot that a new chat becomes at once.
@@ -2944,9 +2950,9 @@ model: string | null,
  */
 model_fixed: boolean, 
 /**
- * The model a new chat runs on unless one is picked for it: `model`
- * while the server lists it, else the default. `None` while the client
- * lists none.
+ * The model a new chat runs on unless one is picked for it: on the
+ * free tier, the one its homes run; else `model` while the server
+ * lists it, else the default. `None` while the client lists none.
  */
 new_chat_model: string | null, mode: ApprovalMode, send: SendView, 
 /**

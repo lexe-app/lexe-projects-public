@@ -214,6 +214,37 @@ describe("the free tier on the fake", () => {
     expect(text()).not.toContain("You have 2,400 credits");
   });
 
+  it("runs the cheapest model, the others a plan's", async () => {
+    const { target, flushSync, views } = await start("free_day_left");
+    const picker = () =>
+      target.querySelector<HTMLElement>('.foot [aria-label^="Model: "]');
+    await until(() => expect(picker()).not.toBeNull());
+    expect(picker()?.getAttribute("aria-label")).toBe(
+      "Model: DeepSeek V4.1 Flash 1214",
+    );
+    picker()?.click();
+    flushSync();
+    const rows = [
+      ...target.querySelectorAll<HTMLButtonElement>("[role=menuitemradio]"),
+    ];
+    const shown = rows.map((row) => [
+      row.textContent?.replace(/\s+/g, " ").trim(),
+      row.disabled,
+    ]);
+    expect(shown).toEqual([
+      ["DeepSeek V4.1 Flash 1214 Cheapest", false],
+      ["GLM 5.3 With a plan", true],
+      ["Kimi K3.1 Pro With a plan", true],
+    ]);
+
+    // A pick of it changes nothing, so the settings keep none for a plan.
+    expect(views.settings?.model).toBeNull();
+    rows[0].click();
+    flushSync();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(views.settings?.model).toBeNull();
+  });
+
   it("says when routines on Cloud run", { timeout: 30_000 }, async () => {
     const { shows } = await start("free_day_left", "/routines");
     await shows(
@@ -234,6 +265,8 @@ describe("a plan account on the fake", () => {
     await until(() => expect(app.composer()).not.toBeNull());
     expect(app.limit()).toBeNull();
     expect(app.text()).not.toContain("free credits");
+    await until(() => expect(app.views.models.length).toBeGreaterThan(0));
+    expect(app.views.models.some((model) => model.with_plan)).toBe(false);
     app.unload();
 
     const page = await start("signed_in", "/credits");

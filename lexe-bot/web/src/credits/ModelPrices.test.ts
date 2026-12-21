@@ -15,6 +15,7 @@ const model = (name: string, price: ModelView["price"]): ModelView => ({
   relative_cost: null,
   price,
   sees_images: false,
+  with_plan: null,
 });
 const MODELS = [
   model("Flash", {

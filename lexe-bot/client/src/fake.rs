@@ -9840,9 +9840,9 @@ I'll email this to the team.";
 
     /// The models the fake offers, each at its provider's list price for
     /// input, cached input and output, in micro-dollars per million tokens,
-    /// and priced at 1.5 times that: the default, which is the cheapest and
-    /// sees images, two that cost about 3.4 and 9.8 times as much, and one
-    /// without a price.
+    /// and priced at 1.5 times that: the default, which is the cheapest,
+    /// sees images and is the one a home on the free tier runs, two that
+    /// cost about 3.4 and 9.8 times as much, and one without a price.
     pub(super) fn models() -> ModelsResponse {
         let model = |id: &str, name: &str, list: Option<[u64; 3]>| {
             let price = |[input, cached, output]: [u64; 3]| ModelPrice {
@@ -9856,7 +9856,7 @@ I'll email this to the team.";
                 list_price: list.map(price),
                 price: list.map(|list| price(list.map(|micro| micro * 3 / 2))),
                 sees_images: id == MODEL,
-                free: false,
+                free: id == MODEL,
             }
         };
         ModelsResponse {
@@ -12611,6 +12611,39 @@ mod test {
             assert_eq!(free.line, line, "{scenario:?}");
             let trial = scenario == Scenario::FreeTrial;
             assert_eq!(free.balance.is_some(), trial, "{scenario:?}");
+        }
+    }
+
+    /// On the free tier, the fake's homes run its cheapest model alone,
+    /// which a new chat shows, and a picker shows the others as a plan's.
+    /// A plan account's picker shows each as its own.
+    #[tokio::test]
+    async fn runs_one_model_on_the_free_tier() {
+        let plan = Some("With a plan".to_owned());
+        for (scenario, free) in
+            [(Scenario::FreeDayLeft, true), (Scenario::SignedIn, false)]
+        {
+            let client = client(scenario);
+            let mut ui = Ui::new(&client);
+            let shown = |m: &Mirror| {
+                m.credits.is_some()
+                    && m.settings.is_some()
+                    && !m.models.is_empty()
+            };
+            ui.until("the models", shown).await;
+            for model in &ui.mirror.models {
+                let id = &model.id;
+                let expected = match free && id != script::MODEL {
+                    true => plan.clone(),
+                    false => None,
+                };
+                assert_eq!(model.with_plan, expected, "{scenario:?} {id}");
+            }
+            if free {
+                let settings = ui.mirror.settings.as_ref().unwrap();
+                let new_chat = settings.new_chat_model.as_deref();
+                assert_eq!(new_chat, Some(script::MODEL));
+            }
         }
     }
 

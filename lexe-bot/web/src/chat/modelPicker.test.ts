@@ -22,6 +22,7 @@ const model = (
   relative_cost,
   price,
   sees_images: false,
+  with_plan: null,
 });
 const FLASH = model("DeepSeek V4.1 Flash 1214", 1);
 const GLM = model("GLM 5.3", 3.43);
@@ -175,6 +176,60 @@ describe("ModelPicker", () => {
     ]);
     all[0].click();
     expect(lastUsed.onpick).toHaveBeenCalled();
+  });
+
+  it("shows a plan's model on the free tier, which no pick reaches", async () => {
+    const onpick = vi.fn();
+    const page = render(ModelPicker, {
+      models: [FLASH, { ...GLM, with_plan: "With a plan" }],
+      value: FLASH.id,
+      label: "Model",
+      onpick,
+    });
+    page.click("DeepSeek V4.1 Flash 1214");
+    await vi.waitFor(() =>
+      expect(document.activeElement?.role).toBe("menuitemradio"),
+    );
+    const all = [
+      ...document.querySelectorAll<HTMLButtonElement>("[role=menuitemradio]"),
+    ];
+    expect(
+      all.map((row) => row.textContent?.replace(/\s+/g, " ").trim()),
+    ).toEqual(["DeepSeek V4.1 Flash 1214 Cheapest", "GLM 5.3 With a plan"]);
+    expect(all.map((row) => row.disabled)).toEqual([false, true]);
+
+    // The keys pass over it.
+    document.activeElement?.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }),
+    );
+    expect(document.activeElement?.textContent?.trim()).toBe(PRICES);
+    all[1].click();
+    expect(onpick).not.toHaveBeenCalled();
+  });
+
+  it("changes nothing by a pick on the free tier, so a plan's stay", async () => {
+    const lastUsed = { chosen: false, onpick: vi.fn() };
+    const onpick = vi.fn();
+    const page = render(ModelPicker, {
+      models: [FLASH, { ...GLM, with_plan: "With a plan" }],
+      value: FLASH.id,
+      label: "Model for new chats",
+      lastUsed,
+      onpick,
+    });
+    // Last used, then the model the free tier runs.
+    for (const row of [0, 1]) {
+      page.click("DeepSeek V4.1 Flash 1214");
+      await vi.waitFor(() =>
+        expect(document.activeElement?.role).toBe("menuitemradio"),
+      );
+      document
+        .querySelectorAll<HTMLElement>("[role=menuitemradio]")
+        [row].click();
+      flushSync();
+    }
+    expect(lastUsed.onpick).not.toHaveBeenCalled();
+    expect(onpick).not.toHaveBeenCalled();
   });
 
   it("picks a model and closes", async () => {

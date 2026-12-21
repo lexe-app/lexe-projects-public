@@ -432,6 +432,7 @@ describe("a model picked in the composer", () => {
     relative_cost: null,
     price: null,
     sees_images: true,
+    with_plan: null,
   };
   const GLM: ModelView = { ...FLASH, id: "glm-5.3", name: "GLM 5.3" };
   /** The settings, naming `model` for new chats, with the rest they need. */
