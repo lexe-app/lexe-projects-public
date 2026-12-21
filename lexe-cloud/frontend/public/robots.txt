@@ -1,0 +1,7 @@
+# lexe.cloud
+# The signed-in app and the API hold nothing for a crawler.
+User-agent: *
+Disallow: /app
+Disallow: /admin
+Disallow: /connect/
+Disallow: /api/
