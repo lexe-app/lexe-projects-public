@@ -23,7 +23,8 @@ export function render<Props extends Record<string, unknown>>(
 ) {
   const props = $state(initial);
   const target = document.body.appendChild(document.createElement("div"));
-  mounted.push(mount(component, { target, props }));
+  const app = mount(component, { target, props });
+  mounted.push(app);
   flushSync();
   const set = (change: Partial<Props>) => {
     Object.assign(props, change);
@@ -59,5 +60,11 @@ export function render<Props extends Record<string, unknown>>(
       ?.requestSubmit();
     flushSync();
   };
-  return { target, text, lines, control, click, fill, submit, set };
+  /** Unmounts the component, as leaving its page does. */
+  const leave = () => {
+    mounted.splice(mounted.indexOf(app), 1);
+    unmount(app);
+    flushSync();
+  };
+  return { target, text, lines, control, click, fill, submit, set, leave };
 }

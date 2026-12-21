@@ -1,6 +1,10 @@
 <script lang="ts">
-import type { Snippet } from "svelte";
-import type { Intent } from "../../wasm/lexe_bot_wasm.js";
+import { onDestroy, type Snippet } from "svelte";
+import type {
+  GhostColor,
+  GhostShape,
+  Intent,
+} from "../../wasm/lexe_bot_wasm.js";
 import RenameField from "../chat/RenameField.svelte";
 import { day } from "../lib/format";
 import { chatPath, followLink } from "../lib/router.svelte";
@@ -33,12 +37,37 @@ const home = $derived(views.homes.find((h) => h.id === summary?.home));
 const routines = $derived(routinesOf(views.routines, chat));
 /** The name's field shows, to rename the bot. */
 let renaming = $state(false);
+/**
+ * The ghost picked and not yet asked for, which is asked for 600 ms after
+ * the last pick, so that each arrow key doesn't wake the home, or at once as
+ * the page goes.
+ */
+let picked = $state<{ color?: GhostColor; shape?: GhostShape } | null>(null);
+let pickTimer: ReturnType<typeof setTimeout> | undefined;
+const ghost = $derived({
+  color: picked?.color ?? bot?.color ?? null,
+  shape: picked?.shape ?? bot?.shape ?? null,
+});
 
 /** Changes the bot by `change`, the rest of it as it is. */
 function set(change: Partial<Extract<Intent, { kind: "set_bot" }>>) {
   const kept = { name: null, color: null, shape: null, pin: null };
   dispatch({ kind: "set_bot", chat, ...kept, ...change });
 }
+
+function pick(change: { color?: GhostColor; shape?: GhostShape }) {
+  picked = { ...picked, ...change };
+  clearTimeout(pickTimer);
+  pickTimer = setTimeout(sendPicked, 600);
+}
+
+function sendPicked() {
+  clearTimeout(pickTimer);
+  if (picked) set(picked);
+  picked = null;
+}
+
+onDestroy(sendPicked);
 </script>
 
 <div class="bot-page">
@@ -58,7 +87,7 @@ function set(change: Partial<Extract<Intent, { kind: "set_bot" }>>) {
   <div class="sections">
     {#if summary && bot}
       <div class="hero">
-        <BotGhost color={bot.color} shape={bot.shape} size={80} />
+        <BotGhost color={ghost.color} shape={ghost.shape} size={80} />
         <div class="who">
           <div class="name">
             {#if renaming}
@@ -87,17 +116,22 @@ function set(change: Partial<Extract<Intent, { kind: "set_bot" }>>) {
           <p class="since">
             A bot since {day(bot.since)}{home ? `, on ${home.name}` : ""}
           </p>
+          {#if bot.pending}
+            <p class="pending">
+              Not saved yet. Waiting for {home?.name ?? "its home"}.
+            </p>
+          {/if}
         </div>
       </div>
 
       {#if views.bots}
         <GhostPicker
-          color={bot.color}
-          shape={bot.shape}
+          color={ghost.color}
+          shape={ghost.shape}
           colors={views.bots.offered_colors}
           shapes={views.bots.offered_shapes}
-          oncolor={(color) => set({ color })}
-          onshape={(shape) => set({ shape })}
+          oncolor={(color) => pick({ color })}
+          onshape={(shape) => pick({ shape })}
         />
       {/if}
 
@@ -199,7 +233,8 @@ function set(change: Partial<Extract<Intent, { kind: "set_bot" }>>) {
     font-weight: var(--fw-strong);
   }
 
-  .since {
+  .since,
+  .pending {
     color: var(--text-muted);
     font-size: var(--fs-sm);
   }

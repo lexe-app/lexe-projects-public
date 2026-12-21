@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { flushSync } from "svelte";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   BotView,
   ChatSummary,
@@ -225,6 +225,48 @@ describe("a bot's page", () => {
     flushSync();
     expect(text()).toBe("This bot isn't here. It may be deleted.");
     views.session = null;
+  });
+
+  it("asks for the ghost once the picks settle, or as the page goes", () => {
+    vi.useFakeTimers();
+    views.bots = {
+      offered_colors: ["lime", "sky", "pink"],
+      offered_shapes: ["round", "tall"],
+      free_ghost: { color: "lime", shape: "round" },
+      max_name_chars: 60,
+    };
+    views.chats = [summary("a", "Shopper", bot())];
+    const { target, leave } = render(BotPage, { chat: "a" });
+    const pick = (name: string) => {
+      target.querySelector<HTMLInputElement>(`[aria-label='${name}']`)?.click();
+      flushSync();
+    };
+    const asked = (color: string | null, shape: string | null) => ({
+      kind: "set_bot",
+      chat: "a",
+      name: null,
+      color,
+      shape,
+      pin: null,
+    });
+    pick("Sky");
+    pick("Tall");
+    vi.advanceTimersByTime(599);
+    expect(sent).toEqual([]);
+    vi.advanceTimersByTime(1);
+    expect(sent).toEqual([asked("sky", "tall")]);
+
+    pick("Pink");
+    leave();
+    expect(sent).toEqual([asked("sky", "tall"), asked("pink", null)]);
+    vi.useRealTimers();
+    views.bots = null;
+  });
+
+  it("says a change waits for the bot's home", () => {
+    views.chats = [summary("a", "Shopper", bot({ pending: true }))];
+    const { lines } = render(BotPage, { chat: "a" });
+    expect(lines()).toContain("Not saved yet. Waiting for Cloud.");
   });
 
   it("says a chat isn't a bot", () => {
