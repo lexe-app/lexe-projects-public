@@ -967,6 +967,73 @@ async fn a_stopped_turn_finishes_its_closing_nodes() {
     running.stop().await;
 }
 
+/// A stop that finds a turn open before its lane begins it, as one sent to
+/// a home just woken may, stops the turn as it begins: the log keeps the
+/// message, and nothing of the reply.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_before_the_lane_begins_the_turn_stops_it() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let scripts = vec![vec![say("Reply")], vec![say("Reply")]];
+    let (running, _) = world.start(scripts).await;
+    let home = running.home.clone();
+    let (a, b) = (chat_id(), chat_id());
+
+    // A lane held for chat a keeps the home from beginning its turn until
+    // the stop has found it open.
+    let (held, _stops) = mpsc::unbounded_channel();
+    home.lanes.lock().unwrap().insert(Some(a), held);
+    let new = world.new_chat(a, "in a");
+    world
+        .until("a's turn open at the home", |_| {
+            home.log.read(|model| model.running(&a)).then_some(())
+        })
+        .await;
+    home.stop(a);
+    home.lanes.lock().unwrap().remove(&Some(a));
+
+    // Another chat's request has the home look for work again.
+    let other = world.new_chat(b, "in b");
+    world.answered(new).await;
+    world.answered(other).await;
+    assert_eq!(outcome(&world, new), Some(Outcome::Stopped));
+    world.path_is(a, &["user: in a"]).await;
+    world.path_is(b, &["user: in b", "assistant: Reply"]).await;
+    world.assert_clean().await;
+    running.stop().await;
+}
+
+/// A stop that finds no turn open stops nothing, and the stop of the turn
+/// before stops no later one: the chat's next turn runs to its end.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_after_the_turn_stops_nothing() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let scripts = vec![vec![say("Working"), Step::Wait], vec![say("Again")]];
+    let (running, _) = world.start(scripts).await;
+    let c = chat_id();
+
+    let new = world.new_chat(c, "hi");
+    world.path_is(c, &["user: hi", "assistant: Working"]).await;
+    running.home.stop(c);
+    world.answered(new).await;
+    assert_eq!(outcome(&world, new), Some(Outcome::Stopped));
+
+    // Stopped again once the home has read the turn's end.
+    world.read_by(&running).await;
+    running.home.stop(c);
+    let again = world.send(c, "again");
+    world.answered(again).await;
+    assert_eq!(outcome(&world, again), Some(Outcome::Done));
+    let expected = [
+        "user: hi",
+        "assistant: Working",
+        "user: again",
+        "assistant: Again",
+    ];
+    world.path_is(c, &expected).await;
+    world.assert_clean().await;
+    running.stop().await;
+}
+
 /// A rename, a model change, a stop and another chat's turn, each written
 /// while the backend holds back a turn's append, wait on no one: the stop
 /// reaches the turn at once, and the rest are answered once the backend

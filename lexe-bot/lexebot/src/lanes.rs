@@ -352,8 +352,10 @@ impl ChatLane {
         // In use until it ends, or waits at its gate. The requests its plan
         // read are no longer work.
         let _running = home.in_use.turn(read);
-        // Stops sent before the turn began stop nothing.
+        // Stops sent before the turn began stop nothing, unless they found
+        // it open.
         while self.stops.try_recv().is_ok() {}
+        let asked = home.asked_stops.lock().unwrap().remove(&chat);
         let nodes = prepare
             .iter()
             .filter_map(|body| match body {
@@ -375,7 +377,7 @@ impl ChatLane {
         let moved = home
             .log
             .read(|model| plan::head_move_behind(model, &opener));
-        if moved {
+        if moved || asked == Some(opener.re) {
             handed.stop();
         }
         let mut sink = ChatSink {

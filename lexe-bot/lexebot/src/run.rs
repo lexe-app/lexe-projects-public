@@ -950,6 +950,7 @@ impl Running {
             folders,
             stopped_turns: Mutex::new(BTreeSet::new()),
             lanes: Mutex::new(BTreeMap::new()),
+            asked_stops: Mutex::new(BTreeMap::new()),
             in_use: InUse::default(),
             clock,
             files: InFlight::default(),

@@ -93,6 +93,9 @@ pub struct Home {
     pub stopped_turns: Mutex<BTreeSet<RecordRef>>,
     /// Each lane at work, to stop its chat's run.
     pub lanes: Mutex<BTreeMap<LaneKey, mpsc::UnboundedSender<()>>>,
+    /// The open turn that each chat's last stop found, by its opener: a lane
+    /// that begins the turn after the stop, and so drops it, stops the turn.
+    pub asked_stops: Mutex<BTreeMap<ChatId, RecordRef>>,
     /// Whether the home is in use, which a cloud home reports.
     pub in_use: InUse,
     /// Times the start's steps, which a cloud home reports.
@@ -132,8 +135,15 @@ impl Home {
         self.config.home
     }
 
-    /// Stops `chat`'s run, if it has one.
+    /// Stops `chat`'s run, if it has one. A turn the stop finds open, but
+    /// that its lane hasn't begun, stops as the lane begins it.
     pub fn stop(&self, chat: ChatId) {
+        let open = self
+            .log
+            .read(|model| Some(model.open_turn(&chat).next()?.re));
+        if let Some(opener) = open {
+            self.asked_stops.lock().unwrap().insert(chat, opener);
+        }
         if let Some(lane) = self.lanes.lock().unwrap().get(&Some(chat)) {
             let _ = lane.send(());
         }
@@ -257,6 +267,7 @@ impl Home {
         pairing
             || self.stopped_turns.is_poisoned()
             || self.lanes.is_poisoned()
+            || self.asked_stops.is_poisoned()
             || self.hub.is_poisoned()
             || self.log.is_poisoned()
             || self.tap.is_poisoned()
