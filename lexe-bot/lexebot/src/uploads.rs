@@ -32,8 +32,8 @@ pub async fn place(home: &Home, attachments: &[BlobRef]) -> Result<(), String> {
         let name = uploads::name(first.name.as_deref());
         return Err(format!(
             "Couldn't open {name}: without a computer, lexe.bot can't open \
-             attachments. Send your message without it, or add credit or \
-             start the plan to give your agent a computer."
+             attachments. Send your message without it, or start the plan \
+             to give your agent a computer."
         ));
     }
     for attachment in attachments {

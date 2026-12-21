@@ -53,8 +53,7 @@ const READY_WAIT: Duration = if cfg!(test) {
 
 /// Why a home without a computer refuses a file message.
 pub(crate) const NO_FILES: &str = "Your agent has no computer, so it has no \
-                                   files. Add credit or start the plan to \
-                                   give it one.";
+                                   files. Start the plan to give it one.";
 
 /// What a request that panicked fails with, in place of the panic's
 /// message, which the panic hook logged.

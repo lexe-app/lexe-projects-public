@@ -143,12 +143,12 @@ impl AgentHarness {
     files, or open what the user attaches. A routine runs only while the \
     user has lexe.bot open on a device, and one that comes due while it is \
     closed runs when they next open it.\n\n\
-    The paid plan, or credit the user adds, gives you a computer in the \
-    cloud for all of this. When a request needs it, say plainly what you \
-    can't do, do what you can without it, and add that the plan or added \
-    credit would give you a computer. Say this at most once in a chat, and \
-    not again once the user has answered it or let it pass. Don't bring it \
-    up for a request you can do without the computer.\n\n\
+    The paid plan gives you a computer in the cloud for all of this. When \
+    a request needs it, say plainly what you can't do, do what you can \
+    without it, and add that the plan would give you a computer. Say this \
+    at most once in a chat, and not again once the user has answered it \
+    or let it pass. Don't bring it up for a request you can do without \
+    the computer.\n\n\
     If this chat's tools include ones that work on the computer, such as \
     shell, read or browser_open, don't call them.";
     /// The most responses of the model a turn takes since the user's last
@@ -415,7 +415,7 @@ impl AgentHarness {
              none. Don't call it, or another tool that needs the computer, \
              again in this chat. Tell the user what you couldn't do, and do \
              what you can without it. If you haven't yet in this chat, say \
-             once that the plan or added credit would let you."
+             once that the plan would let you."
         )
     }
 

@@ -225,8 +225,8 @@ async fn an_attachment_without_a_computer_is_refused_with_words() {
     );
     world.answered(new).await;
     let why = "Couldn't open notes.txt: without a computer, lexe.bot can't \
-               open attachments. Send your message without it, or add \
-               credit or start the plan to give your agent a computer.";
+               open attachments. Send your message without it, or start \
+               the plan to give your agent a computer.";
     assert_eq!(helpers::failure(&world, new).as_deref(), Some(why));
     world.path_is(chat, &["user: Read this"]).await;
     running.stop().await;
