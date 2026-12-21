@@ -1,8 +1,8 @@
 {
   description = "lexe.cloud: a confidential-VM host running one NixOS container per desktop, with lexe.bot as its agent profile";
 
-  # The Lexe monorepo's nixos-26.05 revision, so binary cache hits are shared.
-  inputs.nixpkgs.url = "github:NixOS/nixpkgs/6f06d204d8f2d8761d9da78778745974a3216381";
+  # nixos-26.11, at its head of 2026-12-20.
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/1fbe61b5b2777efca71359c92e61e1a638760997";
 
   outputs =
     { self, nixpkgs }:

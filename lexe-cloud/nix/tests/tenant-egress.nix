@@ -119,11 +119,10 @@ in
         interface = "eth1";
       };
       networking.nameservers = [ router.primaryIPAddress ];
-      # As `image.nix`: containers bind these in, from a host with no Nix.
-      systemd.tmpfiles.rules = [
-        "d /nix/var/nix/db 0755 root root -"
-        "d /nix/var/nix/daemon-socket 0755 root root -"
-      ];
+      # Containers bind in the host's Nix database, which nothing here makes:
+      # registering the store image's paths fails, as the image is read-only.
+      # The Nix daemon makes its socket's directory itself.
+      systemd.tmpfiles.rules = [ "d /nix/var/nix/db 0755 root root -" ];
       virtualisation = {
         cores = 4;
         memorySize = 3072;

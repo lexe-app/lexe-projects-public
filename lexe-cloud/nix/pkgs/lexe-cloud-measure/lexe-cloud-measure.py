@@ -15,7 +15,8 @@ off, read after systemd's `ready` boot phase:
 - PCR 11: systemd-stub's name and contents of each UKI section, then
   systemd-pcrphase's boot phases.
 
-Follows systemd-stub 260 (src/boot/stub.c, cpio.c) and Linux's EFI stub.
+Follows systemd-stub 262 (src/boot/stub.c, cpio.c) and Linux's EFI stub,
+from an ESP that keeps the stub from adding a boot secret (`image.nix`).
 UKI sections that would change any of this are refused, not modelled.
 """
 

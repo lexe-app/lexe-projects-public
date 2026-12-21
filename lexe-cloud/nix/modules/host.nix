@@ -328,6 +328,8 @@ in
         imports = [ cfg.tenantModule ];
         # Reuse the host's package set, and with it its unfree allowlist.
         nixpkgs.pkgs = pkgs;
+        # Its Nix talks to the host's daemon, which an image has none of.
+        nix.daemon.enable = config.nix.daemon.enable;
         networking.nameservers = [ (gateway s) ];
         system.stateVersion = config.system.stateVersion;
       };
@@ -761,7 +763,7 @@ in
     # journal, which would keep them on /var in the clear. So the journal
     # stays in /run, and no log survives a reboot; the machine ID, new at
     # each boot, already hid earlier boots' logs.
-    services.journald.storage = "volatile";
+    services.journald.settings.Journal.Storage = "volatile";
 
     # With `map` ownership, files container root creates are owned by host
     # root on disk, setuid ones included; keep them from host users.

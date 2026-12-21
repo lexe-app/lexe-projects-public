@@ -34,6 +34,7 @@ let
   nvpcrs = [
     "cryptsetup"
     "hardware"
+    "login"
     "verity"
   ];
 in
@@ -47,16 +48,24 @@ in
   system.image.id = "lexe-cloud";
 
   image.repart = {
+    enable = true;
     verityStore = {
       enable = true;
       inherit ukiPath;
     };
     partitions = {
-      ${partitionIds.esp}.repartConfig = {
-        Type = "esp";
-        Format = "vfat";
-        Label = "esp";
-        SizeMinBytes = "256M";
+      ${partitionIds.esp} = {
+        repartConfig = {
+          Type = "esp";
+          Format = "vfat";
+          Label = "esp";
+          SizeMinBytes = "256M";
+        };
+        # systemd-stub would pass Linux a per-machine secret in an initrd
+        # of its own, which Linux measures into PCR 9, so PCR 9 could not
+        # be predicted. While the ESP's mixin for the secret is shorter
+        # than the secret, the stub neither makes nor passes one.
+        contents."/loader/boot-secret-mixin".source = pkgs.writeText "boot-secret-mixin" "none";
       };
       # 4K blocks for the store and its hash tree, not the disk's 512-byte
       # sectors: libblkid does not recognise erofs with 512-byte blocks, and
@@ -107,8 +116,8 @@ in
   system.etc.overlay.enable = true;
   services.userborn.enable = true;
 
-  # The ESP only holds the UKI. Mounting it read-only here also keeps
-  # systemd's GPT auto-generator from mounting it writable.
+  # The ESP only holds what the boot reads. Mounting it read-only here also
+  # keeps systemd's GPT auto-generator from mounting it writable.
   fileSystems."/boot" = {
     device = "/dev/disk/by-partlabel/esp";
     fsType = "vfat";
@@ -201,13 +210,6 @@ in
   environment.etc = lib.genAttrs (map (n: "nvpcr/${n}.nvpcr") nvpcrs) (_: {
     source = "/dev/null";
   });
-
-  # nixos-containers bind the host's Nix database and daemon socket into
-  # every container; with no Nix on the host they need only exist.
-  systemd.tmpfiles.rules = [
-    "d /nix/var/nix/db 0755 root root -"
-    "d /nix/var/nix/daemon-socket 0755 root root -"
-  ];
 
   # A production image has no login at all; debug-access.nix adds one.
   users.allowNoPasswordLogin = true;
