@@ -650,6 +650,12 @@ const refusedLine =
     "lexe.bot couldn't accept this purchase, so nothing was added. Write to "
     "us at support@lexe.bot, or ask Apple for a refund.";
 
+/// What a purchase or a restore says while lexe.bot can't add it yet, as
+/// it was bought with an offer that lexe.bot doesn't read.
+const unreadLine =
+    "Apple took your payment, but lexe.bot hasn't added it yet. It tries "
+    "again each time you open the app, so don't buy it again.";
+
 /// What the plan says while the Apple account pays for another lexe.bot
 /// account's plan, or once a purchase or a restore found it does.
 const otherAccountLine =
@@ -681,6 +687,7 @@ const otherAccountLine =
       ),
       Answered(outcome: AppleOutcome.sandbox) => (line: sandboxLine, bad: true),
       Answered(outcome: AppleOutcome.refused) => (line: refusedLine, bad: true),
+      Answered(outcome: AppleOutcome.unread) => (line: unreadLine, bad: false),
       Answered(outcome: AppleOutcome.unknown) => (
         line: "lexe.bot received the purchase.",
         bad: false,
@@ -722,6 +729,7 @@ const otherAccountLine =
   ),
   PlanRestored(outcome: AppleOutcome.sandbox) => (line: sandboxLine, bad: true),
   PlanRestored(outcome: AppleOutcome.refused) => (line: refusedLine, bad: true),
+  PlanRestored(outcome: AppleOutcome.unread) => (line: unreadLine, bad: false),
   PlanRestored(outcome: AppleOutcome.unknown) => (
     line: "lexe.bot received your App Store subscription.",
     bad: false,

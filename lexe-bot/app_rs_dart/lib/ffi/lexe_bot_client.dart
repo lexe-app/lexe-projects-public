@@ -20343,7 +20343,15 @@ class RefusedAccountDeletion extends AccountDeletion {
   get hashCode => error.hashCode;
 }
 
-enum AppleOutcome { credited, already, otherAccount, sandbox, refused, unknown }
+enum AppleOutcome {
+  credited,
+  already,
+  otherAccount,
+  sandbox,
+  refused,
+  unread,
+  unknown,
+}
 
 class FfiConverterAppleOutcome {
   static LiftRetVal<AppleOutcome> read(Uint8List buf) {
@@ -20360,6 +20368,8 @@ class FfiConverterAppleOutcome {
       case 5:
         return LiftRetVal(AppleOutcome.refused, 4);
       case 6:
+        return LiftRetVal(AppleOutcome.unread, 4);
+      case 7:
         return LiftRetVal(AppleOutcome.unknown, 4);
       default:
         throw UniffiInternalError(

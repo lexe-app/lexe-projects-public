@@ -2,34 +2,32 @@
 
 use super::*;
 
-/// Purchases go to lexe.bot in calls of 10, each answered in order, and the
-/// account is read after them, so the credit they added shows.
+/// Purchases go to lexe.bot in calls of 10, each answered in order, one it
+/// can't read yet as `Unread` and one of an outcome this version doesn't
+/// know as `Unknown`, and the account is read after them, so the credit
+/// they added shows.
 #[tokio::test]
 async fn sends_purchases_in_calls_of_ten() {
     let (client, platform, mut watch) = signed_up().await;
     let balance = platform.servers().balance_micro;
 
-    let names = [
-        "credited",
-        "already",
-        "other_account",
-        "sandbox",
-        "refused",
-        "held",
+    let named = [
+        ("credited", AppleOutcome::Credited),
+        ("already", AppleOutcome::Already),
+        ("other_account", AppleOutcome::OtherAccount),
+        ("sandbox", AppleOutcome::Sandbox),
+        ("refused", AppleOutcome::Refused),
+        ("unread", AppleOutcome::Unread),
+        ("held", AppleOutcome::Unknown),
     ];
-    let sent = (0..12)
-        .map(|n| format!("{}:{n}", names[n % names.len()]))
-        .collect::<Vec<_>>();
+    let (sent, answers) = (0..12)
+        .map(|n| {
+            let (name, outcome) = named[n % named.len()];
+            (format!("{name}:{n}"), outcome)
+        })
+        .unzip::<_, _, Vec<_>, Vec<_>>();
     let outcomes = client.apple_transactions(sent.clone()).await.unwrap();
-    let each = [
-        AppleOutcome::Credited,
-        AppleOutcome::Already,
-        AppleOutcome::OtherAccount,
-        AppleOutcome::Sandbox,
-        AppleOutcome::Refused,
-        AppleOutcome::Unknown,
-    ];
-    assert_eq!(outcomes, [each, each].concat());
+    assert_eq!(outcomes, answers);
     let calls = platform.servers().apple_calls.clone();
     assert_eq!(calls.iter().map(Vec::len).collect::<Vec<_>>(), [10, 2]);
     assert_eq!(calls.concat(), sent);

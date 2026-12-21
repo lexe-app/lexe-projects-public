@@ -3314,6 +3314,9 @@ pub enum AppleOutcome {
     Sandbox,
     /// lexe.bot refused it, so nothing was added.
     Refused,
+    /// Bought with an offer lexe.bot can't read yet, so nothing was added:
+    /// the app leaves it unfinished, to send it again.
+    Unread,
     /// An outcome this version doesn't know.
     Unknown,
 }
@@ -3326,9 +3329,8 @@ impl From<api::AppleOutcome> for AppleOutcome {
             api::AppleOutcome::OtherAccount => Self::OtherAccount,
             api::AppleOutcome::Sandbox => Self::Sandbox,
             api::AppleOutcome::Refused => Self::Refused,
-            // The app leaves both unfinished, to be sent again.
-            api::AppleOutcome::Unread | api::AppleOutcome::Unknown =>
-                Self::Unknown,
+            api::AppleOutcome::Unread => Self::Unread,
+            api::AppleOutcome::Unknown => Self::Unknown,
         }
     }
 }

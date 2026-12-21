@@ -383,10 +383,9 @@ class ApplePurchases extends ChangeNotifier {
   /// approval, which the panel shows.
   void _answer(String product, Purchase ended) {
     switch (this.purchases[product]) {
-      case Buying() ||
-          Adding() ||
-          Unsent() ||
-          Answered(outcome: AppleOutcome.unknown):
+      case Buying() || Adding() || Unsent():
+        this._set(product, ended);
+      case Answered(:final outcome) when !_isFinal(outcome):
         this._set(product, ended);
       case Waiting():
         this._set(product, null);
@@ -406,13 +405,14 @@ class ApplePurchases extends ChangeNotifier {
 }
 
 /// Whether lexe.bot's `outcome` for a transaction is final, so that the
-/// transaction is finished at Apple. One this version doesn't know may ask
-/// for it again, so it stays unfinished, to be sent again.
+/// transaction is finished at Apple. One lexe.bot can't add yet, or one
+/// this version doesn't know, which may ask for it again, stays unfinished,
+/// to be sent again.
 bool _isFinal(AppleOutcome outcome) => switch (outcome) {
   AppleOutcome.credited ||
   AppleOutcome.already ||
   AppleOutcome.otherAccount ||
   AppleOutcome.sandbox ||
   AppleOutcome.refused => true,
-  AppleOutcome.unknown => false,
+  AppleOutcome.unread || AppleOutcome.unknown => false,
 };

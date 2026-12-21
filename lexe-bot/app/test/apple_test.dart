@@ -29,7 +29,7 @@ import 'package:lexe_bot/app_store.dart' show FakeAppStore, FakeBuy;
 import 'package:lexe_bot/appearance.dart' show Appearance, AppearanceScope;
 import 'package:lexe_bot/apple.dart' show ApplePurchases, appleSubscriptions;
 import 'package:lexe_bot/credits.dart'
-    show appStoreMethod, otherAccountLine, refusedLine, sandboxLine;
+    show appStoreMethod, otherAccountLine, refusedLine, sandboxLine, unreadLine;
 import 'package:lexe_bot/route/credits.dart' show CreditsPage;
 import 'package:lexe_bot/route/delete_account.dart' show appleKeepsCharging;
 import 'package:lexe_bot/route/settings.dart' show SettingsPage;
@@ -364,6 +364,35 @@ void main() {
       says(["10,000 credits were added."]);
     }, variant: ios);
 
+    testWidgets("of the plan that lexe.bot can't add yet says so, stays "
+        "unfinished at Apple, and goes again on each return to the app", (
+      tester,
+    ) async {
+      final (:t, :appStore) = await openApple(tester, none());
+      final answer = t.answerApple;
+      t.answerApple = (transactions) async => [
+        for (final _ in transactions) AppleOutcome.unread,
+      ];
+      await tap(tester, "Subscribe");
+      says([unreadLine]);
+      final unread = appStore.pending.single;
+      expect(appStore.finished, isEmpty);
+
+      await comeBack(tester);
+      says([unreadLine]);
+      expect(appStore.finished, isEmpty);
+
+      t.answerApple = answer;
+      await comeBack(tester);
+      expect(t.sentApple, [
+        [unread.jws],
+        [unread.jws],
+        [unread.jws],
+      ]);
+      expect(appStore.finished, [unread.id]);
+      expect(find.text(unreadLine), findsNothing);
+    }, variant: ios);
+
     testWidgets("that couldn't reach lexe.bot goes first before the next "
         "purchase of its product, which StoreKit would refuse otherwise", (
       tester,
@@ -438,6 +467,20 @@ void main() {
       t.answerApple = (_) async => [AppleOutcome.otherAccount];
       await tap(tester, "Restore purchases");
       says([otherAccountLine]);
+    }, variant: ios);
+
+    testWidgets("says when lexe.bot can't add the Apple account's plan yet, "
+        "and leaves it unfinished", (tester) async {
+      final (:t, :appStore) = await openApple(tester, none());
+      final plan = appStore.transaction(planProduct, token);
+      appStore.subscriptions.add(plan);
+      t.answerApple = (_) async => [AppleOutcome.unread];
+      await tap(tester, "Restore purchases");
+      expect(t.sentApple, [
+        [plan.jws],
+      ]);
+      says([unreadLine]);
+      expect(appStore.finished, isEmpty);
     }, variant: ios);
 
     testWidgets("stays while the Apple account pays for another account's "
