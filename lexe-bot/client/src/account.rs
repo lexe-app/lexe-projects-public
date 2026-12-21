@@ -380,6 +380,9 @@ pub(crate) struct AccountState {
     /// The cloud homes that the credit's read again under way wakes, if it
     /// finds the account may spend, each with whether to make it a computer.
     read_wakes: BTreeMap<HomeId, bool>,
+    /// The newest turn request of the user's that each cloud home was
+    /// woken for while asleep ([`Self::wake_for_turn`]).
+    turn_wakes: BTreeMap<HomeId, RecordRef>,
     /// The machine homes being deleted, until the log and the server agree
     /// each is gone.
     pub deletions: BTreeMap<HomeId, DeletionState>,
@@ -875,6 +878,7 @@ impl AccountState {
             refused_wake: None,
             credit_rechecked: None,
             read_wakes: BTreeMap::new(),
+            turn_wakes: BTreeMap::new(),
             sandboxes: BTreeMap::new(),
             lexebots: BTreeMap::new(),
             charged_homes: BTreeSet::new(),
@@ -3157,6 +3161,38 @@ impl AccountState {
             self.typing = TypingHint::Armed;
         }
         true
+    }
+
+    /// Whether cloud home `home`, asleep, is to be woken for a turn of the
+    /// user's that waits on it: a request for one that the home hasn't
+    /// answered, in the log or the outbox, as when its computer went to
+    /// sleep mid-turn. Once for the newest such request, so that a home
+    /// asleep again under it stays asleep until the user acts. A routine's
+    /// turn is its home's own, which the home's alarm goes on with.
+    pub fn wake_for_turn(&mut self, home: HomeId) -> bool {
+        let logged = self
+            .model
+            .pending(&home)
+            .filter(|pending| {
+                pending.routine().is_none() && pending.request.is_turn()
+            })
+            .max_by_key(|pending| pending.seq)
+            .map(|pending| pending.re);
+        // The outbox's are newer than the log's.
+        let outbox = self.outbox.iter().rev().find_map(|mine| {
+            let record = &mine.record;
+            let Body::Request {
+                home: to, request, ..
+            } = &record.body
+            else {
+                return None;
+            };
+            (*to == home && request.is_turn()).then(|| record.as_ref())
+        });
+        let Some(newest) = outbox.or(logged) else {
+            return false;
+        };
+        self.turn_wakes.insert(home, newest) != Some(newest)
     }
 
     /// The home that focus wakes: the open chat's, or where a new chat goes.

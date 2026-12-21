@@ -180,6 +180,7 @@ mod seen;
 mod sign_up;
 mod taken;
 mod tokens;
+mod turn_wakes;
 mod unauthorized;
 mod update;
 mod user_secrets;

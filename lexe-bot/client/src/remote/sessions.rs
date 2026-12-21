@@ -599,7 +599,9 @@ impl Ctx {
     }
 
     /// Shows `state` for `home`, which has no session open, unless it shows
-    /// why its start failed: only a wake, or its session, says more.
+    /// why its start failed: only a wake, or its session, says more. A home
+    /// asleep under a turn of the user's is woken for it, once
+    /// ([`AccountState::wake_for_turn`]).
     fn show_idle(&self, home: HomeId, state: HomeState) {
         let waking = matches!(state, HomeState::Waking { .. });
         {
@@ -610,7 +612,14 @@ impl Ctx {
                 return;
             }
         }
-        self.set_home_state(home, state);
+        let asleep = state == HomeState::Asleep;
+        let wake = self.update_account(|account| {
+            account.state.set_home_state(home, state);
+            asleep && account.state.wake_for_turn(home)
+        });
+        if wake == Some(true) {
+            self.make_ready(home, true);
+        }
     }
 
     /// Shows `home` connecting, unless it shows why its session failed,
