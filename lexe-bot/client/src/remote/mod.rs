@@ -58,7 +58,7 @@ use crate::{
     intent::{Intent, Secret},
     keys::{Device, Keys},
     platform::{
-        BoxFuture, DEVICE_SECRET, Lease, MaybeSendSync, Platform,
+        self, BoxFuture, DEVICE_SECRET, Lease, MaybeSendSync, Platform,
         PlatformError, SeedKept,
     },
     remote::{
@@ -80,6 +80,7 @@ mod cloud;
 mod copies;
 mod credits;
 mod desktop;
+mod feedback;
 mod home_keys;
 mod http;
 mod outbox;
@@ -474,6 +475,12 @@ impl Backend for Remote {
                 Box::pin(async move {
                     let sent = ctx.report(report).await;
                     let _ = answer.send(sent.map_err(|e| e.view()));
+                })
+            }
+            Effect::Feedback { draft, answer } => {
+                let ctx = ctx.clone();
+                Box::pin(async move {
+                    let _ = answer.send(ctx.send_feedback(draft).await);
                 })
             }
             Effect::AppleTransactions {
@@ -1439,13 +1446,9 @@ impl Ctx {
         &self,
         work: impl FnOnce() -> T + Send + 'static,
     ) -> Result<T, TaskError> {
-        let (tx, rx) = futures_channel::oneshot::channel();
-        let work = Box::new(move || {
-            let _ = tx.send(work());
-        });
-        self.platform.run_blocking(work).await;
-        rx.await
-            .map_err(|_| TaskError::other("A task on this device failed"))
+        platform::blocking(&*self.platform, work)
+            .await
+            .ok_or_else(|| TaskError::other("A task on this device failed"))
     }
 
     // --- Tokens --- //

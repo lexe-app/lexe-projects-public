@@ -31,7 +31,7 @@ lexe-bot-core = { path = "../core" }
 lexe-byte-array = { workspace = true }
 lexe-cloud-attest = { path = "../../lexe-cloud/attest", default-features = false }
 lexe-cloud-core = { path = "../../lexe-cloud/core" }
-lexe-crypto = { workspace = true }
+lexe-crypto = { workspace = true, features = ["hpke"] }
 lexe-hex = { workspace = true }
 lexe-serde = { workspace = true }
 lexe-sha256 = { workspace = true }
@@ -43,6 +43,8 @@ der = { workspace = true }
 fast_qr = { workspace = true }
 futures-channel = { workspace = true }
 futures-core = { workspace = true }
+# The pictures of a feedback, shrunk before they are sealed.
+image = { workspace = true }
 miniz_oxide = { workspace = true }
 pulldown-cmark = { workspace = true }
 ring = { workspace = true }
@@ -117,7 +119,6 @@ lexe-bot-core = { path = "../core", features = ["test-utils"] }
 
 futures-channel = { workspace = true, features = ["sink"] }
 futures-util = { workspace = true }
-image = { workspace = true }
 jiff = { workspace = true }
 proptest = { workspace = true }
 rcgen = { workspace = true }

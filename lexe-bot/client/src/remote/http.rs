@@ -218,13 +218,13 @@ impl Http {
     }
 
     /// Puts `bytes` at `path`, unless that takes longer than `timeout`.
-    pub async fn put_bytes(
+    pub async fn put_bytes<T: DeserializeOwned>(
         &self,
         path: &str,
         bytes: Vec<u8>,
         token: &str,
         timeout: Duration,
-    ) -> Result<(), ApiError> {
+    ) -> Result<T, ApiError> {
         let request = Request {
             method: Method::Put,
             path,
@@ -234,8 +234,8 @@ impl Http {
             max_response_len: Self::MAX_RESPONSE,
             timeout,
         };
-        self.fetch(request).await?;
-        Ok(())
+        let body = self.fetch(request).await?;
+        self.parse(&body)
     }
 
     /// The bytes at `path`, at most `max` of them, unless they take longer
@@ -277,7 +277,12 @@ impl Http {
             timeout: HTTP_TIMEOUT,
         };
         let body = self.fetch(request).await?;
-        serde_json::from_slice(&body).map_err(|e| ApiError::Malformed {
+        self.parse(&body)
+    }
+
+    /// `body`, a success's, as JSON.
+    fn parse<T: DeserializeOwned>(&self, body: &[u8]) -> Result<T, ApiError> {
+        serde_json::from_slice(body).map_err(|e| ApiError::Malformed {
             server: self.server,
             message: e.to_string(),
         })

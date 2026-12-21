@@ -6,7 +6,11 @@ use std::time::Duration;
 
 use futures_channel::mpsc::UnboundedReceiver;
 use futures_util::StreamExt;
-use lexe_bot_core::{api::BotErrorKind, ids::BlobHash, seal::MAX_BLOB_LEN};
+use lexe_bot_core::{
+    api::{BotErrorKind, Empty},
+    ids::BlobHash,
+    seal::MAX_BLOB_LEN,
+};
 use lexe_crypto::rng::SysRng;
 
 use super::{Ctx, TaskError};
@@ -19,7 +23,7 @@ use crate::{
 impl Ctx {
     /// How long a blob's upload or download may take: 32 MiB at about half
     /// a megabit a second.
-    const BLOB_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+    pub(super) const BLOB_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
     /// Uploads each of `files` in turn, and answers for it. lexe.bot takes
     /// two uploads of an account's at once and refuses a third, so one at a
@@ -73,7 +77,7 @@ impl Ctx {
         let path = format!("/blob/{}", sealed.hash);
         let timeout = Self::BLOB_TIMEOUT;
         self.bot
-            .put_bytes(&path, sealed.data, &token, timeout)
+            .put_bytes::<Empty>(&path, sealed.data, &token, timeout)
             .await?;
         Ok(AttachmentView {
             hash: sealed.hash.to_string(),

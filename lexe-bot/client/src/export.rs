@@ -17,6 +17,7 @@
 use std::collections::HashSet;
 
 use lexe_bot_core::{
+    feedback::FeedbackChat,
     ids::ModelId,
     log::{BlobRef, GateReason, Node, Part, Payload, Usage, model::Chat},
 };
@@ -45,6 +46,18 @@ impl AccountState {
         Ok(match detail {
             ExportDetail::Normal => self.normal_file(chat),
             ExportDetail::Debug => self.debug_file(chat),
+        })
+    }
+
+    /// Chat `chat`, whole, for a feedback: its file at
+    /// [`ExportDetail::Debug`].
+    pub fn feedback_chat(&self, chat: &str) -> Result<FeedbackChat, ErrorView> {
+        let held = self.held_chat(chat)?;
+        Ok(FeedbackChat {
+            id: held.id,
+            title: held.title.clone(),
+            model: held.model.clone(),
+            export: self.debug_file(held).text,
         })
     }
 

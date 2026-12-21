@@ -90,6 +90,10 @@
 //!   through when asked again. [`RENEWAL_LINK`] stops a plan that renews, and
 //!   [`NO_RENEWAL_LINK`] finds that nothing renews. Every other token is a dead
 //!   link. A used link is dead too, until the client starts again.
+//! - Feedback is shrunk and sealed to dev's key as the remote does it, a while
+//!   later, and dropped. It fails as the network would in
+//!   [`Scenario::SyncOffline`], and past 10 sends since the client started, as
+//!   the server's limit for the day does.
 //! - Signing up needs an invite only in [`Scenario::InviteRequired`], where the
 //!   waiting list is open: a join mails nothing, and the mailed links' tokens
 //!   are fixed. [`WAITLIST_CONFIRM_LINK`] confirms the address, as often as it
@@ -151,6 +155,7 @@ use lexe_bot_core::{
         ToClient, ToHome,
     },
     text,
+    version::Software,
 };
 use lexe_byte_array::ByteArray;
 use lexe_cloud_core::{
@@ -170,7 +175,7 @@ use crate::{
         RefusedWake,
     },
     client::{Account, Backend, Client, Effect, File, Inner, Session, State},
-    config::Pays,
+    config::{Environment, Pays},
     connections::{
         ConnectFlow,
         helpers::{OFFER_CONNECTION, offered},
@@ -179,6 +184,7 @@ use crate::{
     credit,
     desktop_view::{DesktopAnswer, DesktopFailure},
     email::check_email,
+    feedback::{self, Draft},
     intent::{Intent, Secret},
     keys::Keys,
     password::check_password,
@@ -243,6 +249,8 @@ pub const RENEWAL_LINK: &str = "renewal";
 pub const NO_RENEWAL_LINK: &str = "no-renewal";
 pub const WAITLIST_CONFIRM_LINK: &str = "confirm";
 pub const WAITLIST_LEAVE_LINK: &str = "leave";
+/// The feedback the server takes from an account in a day.
+const FEEDBACK_PER_DAY: u32 = 10;
 
 /// The pretend key host of lexe.cloud's key service that the fake offers,
 /// by its certificate key.
@@ -950,6 +958,8 @@ struct World {
     blobs: BTreeMap<BlobHash, Vec<u8>>,
     /// The ids of Apple's transactions applied.
     apple_applied: BTreeSet<String>,
+    /// How many feedback were sent, up to [`FEEDBACK_PER_DAY`].
+    feedback_sent: u32,
 }
 
 /// A sign-up or a sign-in by email, awaiting the code mailed to `email`.
@@ -1268,6 +1278,9 @@ impl Backend for FakeBackend {
             Effect::Report { answer, .. } => Box::pin(async move {
                 ctx.platform.sleep(Ctx::LATENCY).await;
                 let _ = answer.send(Ok(()));
+            }),
+            Effect::Feedback { draft, answer } => Box::pin(async move {
+                let _ = answer.send(ctx.send_feedback(draft).await);
             }),
             Effect::AppleTransactions {
                 transactions,
@@ -2933,6 +2946,25 @@ impl Ctx {
             });
         }
         outcomes
+    }
+
+    /// Seals `draft` as the remote does, then drops it, a while later.
+    async fn send_feedback(&self, draft: Draft) -> Result<(), ErrorView> {
+        let software = Software::this_build(Software::WEB, "fake");
+        let key = Environment::Dev.feedback_key();
+        draft.seal(&*self.platform, software, key).await?;
+        self.platform.sleep(Self::LATENCY).await;
+        if self.scenario == Scenario::SyncOffline {
+            return Err(feedback::not_sent());
+        }
+        let mut world = self.lock();
+        if world.feedback_sent == FEEDBACK_PER_DAY {
+            let msg = "You have sent a lot of feedback today. Try again \
+                       tomorrow.";
+            return Err(ErrorView::new(ErrorKind::RateLimited, msg));
+        }
+        world.feedback_sent += 1;
+        Ok(())
     }
 
     /// Removes the wallet whose id is `id` as the server does, a while
@@ -5545,6 +5577,7 @@ impl World {
             used_links: BTreeSet::new(),
             blobs: BTreeMap::new(),
             apple_applied: BTreeSet::new(),
+            feedback_sent: 0,
         }
     }
 

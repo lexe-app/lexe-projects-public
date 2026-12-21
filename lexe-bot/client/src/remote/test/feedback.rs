@@ -1,0 +1,77 @@
+//! Feedback: sealed on the device to the environment's feedback key, and
+//! sent to lexe.bot with what it holds said in the clear.
+
+use image::{ExtendedColorType, ImageEncoder, codecs::png::PngEncoder};
+use lexe_bot_core::feedback::FeedbackPicture;
+
+use super::*;
+use crate::feedback;
+
+/// A screenshot of 2 by 2 gray pixels.
+fn screenshot() -> FeedbackPicture {
+    let mut data = Vec::new();
+    PngEncoder::new(&mut data)
+        .write_image(&[90; 16], 2, 2, ExtendedColorType::Rgba8)
+        .unwrap();
+    FeedbackPicture {
+        name: "shot.png".to_owned(),
+        media_type: "image/png".to_owned(),
+        data,
+    }
+}
+
+/// A feedback goes sealed, with its counts in the query, and with the
+/// chat in view if asked.
+#[tokio::test]
+async fn a_feedback_is_sealed_and_sent() {
+    let (client, platform, mut watch) = signed_up().await;
+    let home = *platform.servers().homes.keys().next().unwrap();
+    let (chat, _, _) =
+        an_answered_chat(&client, &platform, &mut watch, home).await;
+
+    let text = "The tide table says three.";
+    let pictures = vec![screenshot()];
+    let chat = Some(chat.to_string());
+    let sent = client.send_feedback(text.to_owned(), pictures, chat).await;
+    assert_eq!(sent, Ok(()));
+    let sent = client
+        .send_feedback(text.to_owned(), Vec::new(), None)
+        .await;
+    assert_eq!(sent, Ok(()));
+
+    let servers = platform.servers();
+    let queries = servers.feedback.iter().map(|(query, _)| query.as_str());
+    let queries = queries.collect::<Vec<_>>();
+    assert_eq!(queries, ["pictures=1&chat=true", "pictures=0&chat=false"]);
+    for (_, sealed) in &servers.feedback {
+        assert!(!sealed.windows(text.len()).any(|w| w == text.as_bytes()));
+    }
+}
+
+/// lexe.bot's refusal past the day's feedback reaches the caller in its
+/// words; a server from before feedback, and any other failure, say to
+/// try again; and a locked device sends none.
+#[tokio::test]
+async fn a_refused_feedback_says_why() {
+    let (client, platform, _watch) = signed_up().await;
+    let send = || client.send_feedback("Hi".to_owned(), Vec::new(), None);
+
+    let words = "You have sent a lot of feedback today. Try again tomorrow.";
+    let (status, error) = refused(429, BotErrorKind::RateLimited, words);
+    platform.servers().refuse_on = Some(("/v1/feedback", status, error));
+    assert_eq!(
+        send().await,
+        Err(ErrorView::new(ErrorKind::RateLimited, words))
+    );
+
+    let (status, error) = refused(404, BotErrorKind::NotFound, "Not found");
+    platform.servers().refuse_on = Some(("/v1/feedback", status, error));
+    assert_eq!(send().await, Err(feedback::not_sent()));
+
+    let (locked, _) = super::client();
+    let sent = locked
+        .send_feedback("Hi".to_owned(), Vec::new(), None)
+        .await;
+    assert_eq!(sent, Err(ErrorView::locked()));
+    assert!(platform.servers().feedback.is_empty());
+}

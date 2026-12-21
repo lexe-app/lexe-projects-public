@@ -229,6 +229,20 @@ pub trait Platform: MaybeSendSync + 'static {
     fn newer_layout(&self) -> BoxFuture<'static, ()>;
 }
 
+/// Runs `work` by [`Platform::run_blocking`], and gives back its result:
+/// `None` if it never finished.
+pub(crate) async fn blocking<T: Send + 'static>(
+    platform: &dyn Platform,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    let (tx, rx) = futures_channel::oneshot::channel();
+    let work = Box::new(move || {
+        let _ = tx.send(work());
+    });
+    platform.run_blocking(work).await;
+    rx.await.ok()
+}
+
 /// A copy of a home's file or folder, as a [`Platform`] keeps it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SealedCopy {

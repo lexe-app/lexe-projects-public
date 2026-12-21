@@ -28,6 +28,7 @@ use lexe_bot_core::{
         self, MethodPick, NwcCompleteRequest, PlanCheckoutRequest,
         PlanMethodRequest, ReportRequest, SaveCardRequest, TopUpRequest,
     },
+    feedback::FeedbackPicture,
     ids::{
         AccountNumber, BlobHash, ChatId, HomeId, ModelId, RoutineId, UploadId,
     },
@@ -50,6 +51,7 @@ use crate::{
     copies::CopyJob,
     desktop_screen::DesktopScreen,
     desktop_view::{DesktopAnswer, DesktopHost, DesktopStream, DesktopView},
+    feedback::Draft,
     files::{Call, FileRangeView, FileWrittenView, TrashEntryView},
     intent::{ConnectHow, Intent, Secret},
     keys::Keys,
@@ -284,6 +286,11 @@ pub(crate) enum Effect {
     // A reply's report, as `Client::report_reply` asks: it answers.
     Report {
         report: ReportRequest,
+        answer: Answer<()>,
+    },
+    // Feedback, as `Client::send_feedback` asks: it answers.
+    Feedback {
+        draft: Draft,
         answer: Answer<()>,
     },
     // The iPhone app's purchases, as `Client::apple_transactions` asks: it
@@ -923,6 +930,34 @@ impl Client {
                 None => Err(ErrorView::locked()),
             })?;
         self.ask(|answer| Effect::Report { report, answer }).await
+    }
+
+    // --- Feedback --- //
+
+    /// Sends Lexe feedback: `text`, `pictures` such as screenshots, and
+    /// chat `chat`, whole, if the user chose to include it. It needs text
+    /// or a picture, within [`Feedback`]'s limits. The device shrinks the
+    /// pictures and seals it all to Lexe's feedback key, so that lexe.bot
+    /// keeps what it can't read. A picture that can't be read fails by its
+    /// name; past the account's feedback for the day it fails with kind
+    /// `rate_limited`, and too large with kind `too_large`. Any other
+    /// failure says to try again, as nothing was lost.
+    ///
+    /// [`Feedback`]: lexe_bot_core::feedback::Feedback
+    pub async fn send_feedback(
+        &self,
+        text: String,
+        pictures: Vec<FeedbackPicture>,
+        chat: Option<String>,
+    ) -> Result<(), ErrorView> {
+        let chat = self.inner.read(|state| match state.session.account() {
+            Some(account) => chat
+                .map(|chat| account.state.feedback_chat(&chat))
+                .transpose(),
+            None => Err(ErrorView::locked()),
+        })?;
+        let draft = Draft::new(text, pictures, chat)?;
+        self.ask(|answer| Effect::Feedback { draft, answer }).await
     }
 
     /// Sends `transactions`, the purchases that StoreKit gave the iPhone

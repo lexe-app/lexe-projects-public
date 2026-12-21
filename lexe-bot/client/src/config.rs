@@ -1,8 +1,12 @@
 //! What a client is built for: everything that differs by deployment and
 //! that no server may choose for it.
 
-use lexe_bot_core::{api::Offer, deploy::Deployment, version::Software};
+use lexe_bot_core::{
+    api::Offer, deploy::Deployment, feedback, version::Software,
+};
+use lexe_byte_array::ByteArray;
 use lexe_cloud_core::log::LogPolicy;
+use lexe_crypto::hpke;
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "ts")]
 use ts_rs::TS;
@@ -141,6 +145,19 @@ impl Config {
     }
 }
 
+impl Environment {
+    /// The key its feedback is sealed to: none in prod until its key pair
+    /// is made, so that prod sends none.
+    pub(crate) fn feedback_key(self) -> Option<hpke::PublicKey> {
+        let key = match self {
+            Self::Dev => Some(feedback::DEV_KEY),
+            Self::Staging => Some(feedback::STAGING_KEY),
+            Self::Prod => feedback::PROD_KEY,
+        };
+        key.map(hpke::PublicKey::from_array)
+    }
+}
+
 impl Pays {
     /// Where the user pays, given the server's `offer`: through Apple only
     /// while the offer sells through Apple, and otherwise elsewhere.
@@ -177,5 +194,15 @@ mod test {
             assert_eq!(log.log_name, format!("{cloud}/releases"));
             assert!(!log.allow_debug);
         }
+    }
+
+    /// Prod has no feedback key until its key pair is made: this changes
+    /// with [`feedback::PROD_KEY`].
+    #[test]
+    fn prod_sends_no_feedback_yet() {
+        assert_eq!(Environment::Prod.feedback_key(), None);
+        let dev = Environment::Dev.feedback_key().unwrap();
+        let staging = Environment::Staging.feedback_key().unwrap();
+        assert_ne!(dev, staging);
     }
 }

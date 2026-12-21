@@ -65,6 +65,7 @@ mod email;
 mod export;
 #[cfg(feature = "fake")]
 pub mod fake;
+mod feedback;
 mod folders;
 mod keys;
 mod live_output;

@@ -162,6 +162,7 @@ mod desktop_view;
 mod disk;
 mod enclaves;
 mod erase;
+mod feedback;
 mod files;
 mod first_sync;
 mod halted;
@@ -312,6 +313,8 @@ struct Servers {
     wake_timings: Vec<(HomeId, WakeTimings)>,
     /// The reports of replies, in order.
     reports: Vec<ReportRequest>,
+    /// The feedback sent, in order: its query and its sealed bytes.
+    feedback: Vec<(String, Vec<u8>)>,
     /// The iPhone app's purchases, by call, in order.
     apple_calls: Vec<Vec<String>>,
     /// Answers a call with the iPhone app's purchases with an outcome too
@@ -855,6 +858,11 @@ impl Servers {
                     self.reports.push(parse::<ReportRequest>(&body)?);
                     Ok(json!({}))
                 }),
+            (Method::Put, "/v1/feedback") => bot_account(bearer).map(|_| {
+                let query = path.split_once('?').map_or("", |(_, q)| q);
+                self.feedback.push((query.to_owned(), body.clone()));
+                json!({ "id": self.feedback.len() })
+            }),
             (Method::Post, "/v1/apple/transactions") =>
                 bot_account(bearer).and_then(|_| self.apple_transactions(&body)),
             (Method::Post, "/api/v1/auth") => self.cloud_auth(&body, now),
