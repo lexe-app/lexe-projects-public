@@ -2,8 +2,8 @@
 // above its reply or its end, "3 steps, 1 failed", closed until the user
 // opens it; a running turn's do from its fourth, but the newest. An effect,
 // an earlier reply and a call that waits for the user stay out. A finished
-// turn's line says what its request cost, which a turn with no steps says
-// under its last reply.
+// turn's line says what its request cost, which a call logged later raises
+// in place, and which a turn with no steps says under its last reply.
 
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
@@ -11,6 +11,8 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         AskedApprovalState,
         Block,
         BlockContent,
+        BlocksUpdate,
+        CostView,
         EffectBlockContent,
         RunView,
         StepsTurnOutcome,
@@ -344,7 +346,7 @@ void main() {
     testWidgets("say what the request cost, and open to its lines first", (
       tester,
     ) async {
-      await pumpList(
+      final t = await pumpList(
         tester,
         blocks: [
           userBlock("u", "Plan three days in Lisbon", cost: researchCost),
@@ -368,6 +370,21 @@ void main() {
       expect(tops, [...tops]..sort());
       final firstCall = tester.getTopLeft(find.byType(ToolCallCard).first).dy;
       expect(tops.last < firstCall, isTrue);
+
+      // A call logged after the turn, as its title's, raises the figure
+      // and its lines in place.
+      const raised = CostView(
+        credits: "170 credits",
+        searches: 2,
+        searchCredits: "150",
+        modelCredits: "20",
+      );
+      final message = userBlock("u", "Plan three days in Lisbon", cost: raised);
+      t.apply(BlocksUpdate(chat: "a", blocks: [message]));
+      await tester.pumpAndSettle();
+      expect(find.text("3 steps, 1 failed · about 170 credits"), findsOne);
+      expect(find.text("About 170 credits"), findsOne);
+      expect(find.text("The model: 20"), findsOne);
     });
 
     testWidgets("say one step as such", (tester) async {

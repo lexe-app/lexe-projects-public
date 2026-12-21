@@ -3,10 +3,11 @@
 // on keyboard focus, on a tap of the reply or while the menu is open; hidden,
 // they keep their semantics. A reply names its model only where the chat is
 // set to another, and a turn's last reply, after it, what the request cost
-// where no steps say so, opening to its lines.
+// where no steps say so, opening to its lines, which a call logged later
+// raises in place.
 
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
-    show Block, CostView, EffectBlockContent, RunView;
+    show Block, BlocksUpdate, CostView, EffectBlockContent, RunView;
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -18,7 +19,7 @@ import 'fixtures.dart';
 
 /// Two turns, on a phone's platform, in a chat set to `chatModel`, and
 /// `after` the last reply, the last turn's request having cost `cost`.
-Future<void> pump(
+Future<TestStore> pump(
   WidgetTester tester, {
   String? chatModel,
   List<Block> after = const [],
@@ -62,6 +63,7 @@ Future<void> pump(
     ),
   );
   await tester.pumpAndSettle();
+  return t;
 }
 
 /// The reply that says `text`.
@@ -188,7 +190,7 @@ void main() {
       searchCredits: "0",
       modelCredits: "7",
     );
-    await pump(tester, cost: cost);
+    final t = await pump(tester, cost: cost);
     final figure = find.text("about 7 credits");
     expect(figure, findsOne);
     final model = find.text("deepseek-v4.1-flash").last;
@@ -208,9 +210,23 @@ void main() {
     expect(find.text("About 7 credits"), findsOne);
     expect(find.text("The model: 7"), findsOne);
     expect(find.textContaining("web search"), findsNothing);
-    await tester.tap(figure);
+
+    // A call logged after the turn, as its title's, raises the figure and
+    // its lines in place.
+    const raised = CostView(
+      credits: "8 credits",
+      searches: 0,
+      searchCredits: "0",
+      modelCredits: "8",
+    );
+    final message = userBlock("u2", "And?", cost: raised);
+    t.apply(BlocksUpdate(chat: "a", blocks: [message]));
     await tester.pumpAndSettle();
-    expect(find.text("About 7 credits"), findsNothing);
+    expect(find.text("About 8 credits"), findsOne);
+    expect(find.text("The model: 8"), findsOne);
+    await tester.tap(find.text("about 8 credits"));
+    await tester.pumpAndSettle();
+    expect(find.text("About 8 credits"), findsNothing);
     semantics.dispose();
   });
 

@@ -191,6 +191,17 @@ describe("a turn's steps", () => {
       "About 167 credits 2 web searches: 150 The model: 17",
     );
     expect(page.calls()).toHaveLength(3);
+
+    // A call logged after the turn, as its title's, raises the figure and
+    // its lines in place.
+    const raised = { ...cost, credits: "170 credits", model_credits: "20" };
+    views.blocks = { chat: chat.id, items: [ask(raised), ...turn.slice(1)] };
+    flushSync();
+    expect(words(page.toggle())).toBe("3 steps, 1 failed · about 170 credits");
+    const lines = page.steps()?.querySelector(".body")?.firstElementChild;
+    expect(words(lines)).toBe(
+      "About 170 credits 2 web searches: 150 The model: 20",
+    );
   });
 
   it("say one step as such", () => {
