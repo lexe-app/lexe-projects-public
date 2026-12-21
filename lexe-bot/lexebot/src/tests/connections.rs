@@ -2526,7 +2526,10 @@ fn vault_of(entries: &[&OAuthEntry]) -> Vault {
 fn entries(vault: &Vault) -> Vec<&OAuthEntry> {
     let entries = vault.entries.iter().filter_map(|entry| match entry {
         VaultEntry::OAuth(entry) => Some(entry),
-        VaultEntry::Secret(_) | VaultEntry::Unknown(_) => None,
+        VaultEntry::Secret(_)
+        | VaultEntry::Connector(_)
+        | VaultEntry::DcrClient(_)
+        | VaultEntry::Unknown(_) => None,
     });
     entries.collect()
 }

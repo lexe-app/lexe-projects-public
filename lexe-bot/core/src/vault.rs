@@ -1,6 +1,6 @@
-//! A home's vault: the secrets of its connections and the secrets the user
-//! keeps there, as one JSON document, which the backend keeps sealed under
-//! the home's [`VaultKey`].
+//! A home's vault: the secrets of its connections and connectors and the
+//! secrets the user keeps there, as one JSON document, which the backend
+//! keeps sealed under the home's [`VaultKey`].
 //!
 //! `{ "format": 1, "entries": [...] }`. A home that rewrites the vault keeps
 //! what it doesn't know as it came: an entry of a kind or provider it doesn't
@@ -18,7 +18,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
 
 use crate::{
-    ids::{ConnectionId, HomeId},
+    ids::{ConnectionId, ConnectorId, HomeId},
     keys::AgentSecret,
     log::{ConnectionProvider, Lossless, SecretUse, model::Model},
     seal::{self, OpenError, TooLong},
@@ -39,14 +39,19 @@ pub struct Vault {
     pub rest: Map<String, Value>,
 }
 
-/// A connection's secrets, a secret of the user's, or an entry this version
-/// can't read, kept whole.
+/// A connection's secrets, a secret of the user's, a connector's sign-in, a
+/// client registered for connectors, or an entry this version can't read,
+/// kept whole.
 #[derive(Clone, PartialEq)]
 pub enum VaultEntry {
     /// `"kind": "oauth"`.
     OAuth(OAuthEntry),
     /// `"kind": "secret"`.
     Secret(SecretEntry),
+    /// `"kind": "connector"`.
+    Connector(ConnectorEntry),
+    /// `"kind": "dcr_client"`.
+    DcrClient(DcrClientEntry),
     Unknown(Value),
 }
 
@@ -75,6 +80,56 @@ pub struct SecretEntry {
     pub value: String,
     pub uses: Vec<Lossless<SecretUse>>,
     pub sites: Vec<String>,
+    /// Fields this version doesn't know, kept as they came.
+    #[serde(flatten)]
+    pub rest: Map<String, Value>,
+}
+
+/// A connector's sign-in at its server's authorization server.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConnectorEntry {
+    pub connector: ConnectorId,
+    /// The authorization server's `issuer`, as its metadata gives it.
+    pub issuer: String,
+    /// The `resource` its tokens are for: the server's canonical address.
+    pub resource: String,
+    /// The client that signed in: lexe.bot's, by its client document's
+    /// address, or one registered at the issuer, whose `dcr_client` entry
+    /// holds it.
+    pub client_id: String,
+    /// Secret. `None` if the server gave none.
+    pub refresh_token: Option<String>,
+    /// Kept only when no refresh token came, until it expires.
+    pub access_token: Option<KeptToken>,
+    /// The scopes the server gave.
+    pub scopes: Vec<String>,
+    /// Fields this version doesn't know, kept as they came.
+    #[serde(flatten)]
+    pub rest: Map<String, Value>,
+}
+
+/// An access token kept in the vault.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct KeptToken {
+    /// Secret.
+    pub token: String,
+    /// When it expires, in unix milliseconds; `None` if the server didn't
+    /// say.
+    pub expires_at: Option<u64>,
+}
+
+/// A client this home registered at an authorization server, which every
+/// connector signing in there shares.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct DcrClientEntry {
+    pub issuer: String,
+    pub redirect_uri: String,
+    pub client_id: String,
+    /// Secret, if the server gave one, though the home asks for none.
+    pub client_secret: Option<String>,
+    /// When the secret expires, in unix seconds as the server says; `None`
+    /// or `0` for never.
+    pub client_secret_expires_at: Option<u64>,
     /// Fields this version doesn't know, kept as they came.
     #[serde(flatten)]
     pub rest: Map<String, Value>,
@@ -199,11 +254,63 @@ impl Vault {
         changed || self.entries.len() != before
     }
 
+    /// Takes out the entries of connectors that the log, as `model` reads
+    /// it, doesn't show as `home`'s, or shows removed, as [`Self::prune`]
+    /// does connections', and returns them, for their sign-ins to be
+    /// revoked.
+    pub fn prune_connectors(
+        &mut self,
+        model: &Model,
+        home: &HomeId,
+    ) -> Vec<ConnectorEntry> {
+        let exists = |entry: &ConnectorEntry| {
+            model.connector(&entry.connector).is_some_and(|connector| {
+                connector.home == *home && !connector.state.is_removed()
+            })
+        };
+        let mut pruned = Vec::new();
+        for entry in mem::take(&mut self.entries) {
+            match entry {
+                VaultEntry::Connector(entry) if !exists(&entry) =>
+                    pruned.push(entry),
+                entry => self.entries.push(entry),
+            }
+        }
+        pruned
+    }
+
     /// The user's secrets.
     pub fn secrets(&self) -> impl Iterator<Item = &SecretEntry> {
         self.entries.iter().filter_map(|entry| match entry {
             VaultEntry::Secret(entry) => Some(entry),
             _ => None,
+        })
+    }
+
+    /// The connectors' sign-ins.
+    pub fn connectors(&self) -> impl Iterator<Item = &ConnectorEntry> {
+        self.entries.iter().filter_map(|entry| match entry {
+            VaultEntry::Connector(entry) => Some(entry),
+            _ => None,
+        })
+    }
+
+    /// The clients registered for connectors.
+    pub fn dcr_clients(&self) -> impl Iterator<Item = &DcrClientEntry> {
+        self.entries.iter().filter_map(|entry| match entry {
+            VaultEntry::DcrClient(client) => Some(client),
+            _ => None,
+        })
+    }
+
+    /// The client registered at `issuer` for `redirect_uri`, if any.
+    pub fn dcr_client(
+        &self,
+        issuer: &str,
+        redirect_uri: &str,
+    ) -> Option<&DcrClientEntry> {
+        self.dcr_clients().find(|client| {
+            client.issuer == issuer && client.redirect_uri == redirect_uri
         })
     }
 
@@ -249,6 +356,8 @@ impl Vault {
 impl VaultEntry {
     const OAUTH: &str = "oauth";
     const SECRET: &str = "secret";
+    const CONNECTOR: &str = "connector";
+    const DCR_CLIENT: &str = "dcr_client";
 }
 
 impl SecretEntry {
@@ -277,6 +386,16 @@ impl Serialize for VaultEntry {
             .serialize(serializer),
             Self::Secret(entry) => Tagged {
                 kind: Self::SECRET,
+                entry,
+            }
+            .serialize(serializer),
+            Self::Connector(entry) => Tagged {
+                kind: Self::CONNECTOR,
+                entry,
+            }
+            .serialize(serializer),
+            Self::DcrClient(entry) => Tagged {
+                kind: Self::DCR_CLIENT,
                 entry,
             }
             .serialize(serializer),
@@ -312,7 +431,18 @@ impl<'de> Deserialize<'de> for VaultEntry {
             let fields = of_kind(Self::SECRET)?;
             serde_json::from_value::<SecretEntry>(fields).ok()
         };
-        let known = oauth.or_else(|| secret().map(Self::Secret));
+        let connector = || {
+            let fields = of_kind(Self::CONNECTOR)?;
+            serde_json::from_value::<ConnectorEntry>(fields).ok()
+        };
+        let dcr_client = || {
+            let fields = of_kind(Self::DCR_CLIENT)?;
+            serde_json::from_value::<DcrClientEntry>(fields).ok()
+        };
+        let known = oauth
+            .or_else(|| secret().map(Self::Secret))
+            .or_else(|| connector().map(Self::Connector))
+            .or_else(|| dcr_client().map(Self::DcrClient));
         Ok(known.unwrap_or(Self::Unknown(value)))
     }
 }
@@ -334,6 +464,8 @@ impl fmt::Debug for VaultEntry {
         match self {
             Self::OAuth(entry) => entry.fmt(f),
             Self::Secret(entry) => entry.fmt(f),
+            Self::Connector(entry) => entry.fmt(f),
+            Self::DcrClient(entry) => entry.fmt(f),
             Self::Unknown(_) => f.write_str("Unknown(..)"),
         }
     }
@@ -361,6 +493,30 @@ impl fmt::Debug for OAuthEntry {
     }
 }
 
+/// Redacts the tokens, and what this version doesn't know.
+impl fmt::Debug for ConnectorEntry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ConnectorEntry")
+            .field("connector", &self.connector)
+            .field("issuer", &self.issuer)
+            .field("resource", &self.resource)
+            .field("client_id", &self.client_id)
+            .field("scopes", &self.scopes)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Redacts the secret, and what this version doesn't know.
+impl fmt::Debug for DcrClientEntry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DcrClientEntry")
+            .field("issuer", &self.issuer)
+            .field("redirect_uri", &self.redirect_uri)
+            .field("client_id", &self.client_id)
+            .finish_non_exhaustive()
+    }
+}
+
 #[cfg(test)]
 mod test {
     use lexe_crypto::{
@@ -374,8 +530,8 @@ mod test {
     use crate::{
         ids::WriterId,
         log::{
-            Body, Connection, ConnectionState, Grant, Home, HomeKind, Record,
-            SignedRecord, UserSecret,
+            Body, Connection, ConnectionState, Connector, ConnectorState,
+            Grant, Home, HomeKind, Record, SignedRecord, UserSecret,
         },
     };
 
@@ -408,6 +564,30 @@ mod test {
             value: "sk_live_0123456789".to_owned(),
             uses: uses.iter().map(|used| (*used).into()).collect(),
             sites: sites.iter().map(|site| site.to_string()).collect(),
+            rest: Map::new(),
+        }
+    }
+
+    fn connector(connector: u8) -> ConnectorEntry {
+        ConnectorEntry {
+            connector: ConnectorId::from_array([connector; 16]),
+            issuer: "https://app.hey.com".to_owned(),
+            resource: "https://mcp.hey.com/mcp".to_owned(),
+            client_id: "https://app.lexe.bot/v1/connect/client".to_owned(),
+            refresh_token: Some("hey-refresh".to_owned()),
+            access_token: None,
+            scopes: vec!["read".to_owned(), "write".to_owned()],
+            rest: Map::new(),
+        }
+    }
+
+    fn dcr_client() -> DcrClientEntry {
+        DcrClientEntry {
+            issuer: "https://auth.atlassian.com".to_owned(),
+            redirect_uri: "https://app.lexe.bot/v1/connect/return".to_owned(),
+            client_id: "dcr-client-1".to_owned(),
+            client_secret: Some("dcr-secret".to_owned()),
+            client_secret_expires_at: Some(0),
             rest: Map::new(),
         }
     }
@@ -677,6 +857,160 @@ mod test {
         assert!(old.prune(&model, &home()).is_empty());
     }
 
+    /// Pins a connector's entry and a registered client's, which keep a
+    /// field this version doesn't know.
+    #[test]
+    fn connector_entries_json_snapshot() {
+        let kept = ConnectorEntry {
+            refresh_token: None,
+            access_token: Some(KeptToken {
+                token: "hey-access".to_owned(),
+                expires_at: Some(1_800_000_000_000),
+            }),
+            ..connector(7)
+        };
+        let vault = vault(vec![
+            VaultEntry::Connector(connector(7)),
+            VaultEntry::Connector(kept),
+            VaultEntry::DcrClient(dcr_client()),
+        ]);
+        let json = json!({
+            "format": 1,
+            "entries": [
+                {
+                    "kind": "connector",
+                    "connector": "07".repeat(16),
+                    "issuer": "https://app.hey.com",
+                    "resource": "https://mcp.hey.com/mcp",
+                    "client_id": "https://app.lexe.bot/v1/connect/client",
+                    "refresh_token": "hey-refresh",
+                    "access_token": null,
+                    "scopes": ["read", "write"],
+                },
+                {
+                    "kind": "connector",
+                    "connector": "07".repeat(16),
+                    "issuer": "https://app.hey.com",
+                    "resource": "https://mcp.hey.com/mcp",
+                    "client_id": "https://app.lexe.bot/v1/connect/client",
+                    "refresh_token": null,
+                    "access_token": {
+                        "token": "hey-access",
+                        "expires_at": 1_800_000_000_000u64,
+                    },
+                    "scopes": ["read", "write"],
+                },
+                {
+                    "kind": "dcr_client",
+                    "issuer": "https://auth.atlassian.com",
+                    "redirect_uri": "https://app.lexe.bot/v1/connect/return",
+                    "client_id": "dcr-client-1",
+                    "client_secret": "dcr-secret",
+                    "client_secret_expires_at": 0,
+                },
+            ],
+        });
+        assert_eq!(json_of(&vault), json);
+        assert_eq!(from(json).unwrap(), vault);
+        assert_eq!(vault.connectors().count(), 2);
+        let issuer = "https://auth.atlassian.com";
+        let redirect = "https://app.lexe.bot/v1/connect/return";
+        assert_eq!(vault.dcr_client(issuer, redirect), Some(&dcr_client()));
+        assert_eq!(vault.dcr_client(issuer, "https://lexe.bot/"), None);
+
+        let mut newer = json_of(&vault);
+        newer["entries"][0]["dpop"] = json!(true);
+        newer["entries"][2]["software_id"] = json!("lexe.bot");
+        let read = from(newer.clone()).unwrap();
+        assert_eq!(read.connectors().count(), 2);
+        assert_eq!(json_of(&read), newer);
+    }
+
+    /// An old vault's entries for connectors that the log shows removed, or
+    /// doesn't show as its home's, are taken out; the rest stay.
+    #[test]
+    fn the_log_decides_which_connectors_exist() {
+        let account = ed25519::KeyPair::from_seed(&[3; 32]);
+        let other_home = HomeId::from_array([2; 16]);
+        let home_key = |home: HomeId| {
+            ed25519::KeyPair::from_seed(&[home.as_array()[0] + 3; 32])
+        };
+        let mut model = Model::new(*account.public_key(), 0);
+        let mut apply = |key: &ed25519::KeyPair, writer: WriterId, body| {
+            let n = model.next_n(&writer);
+            let record = Record {
+                v: Record::VERSION,
+                epoch: 0,
+                writer,
+                n,
+                at: 0,
+                body,
+            };
+            let seq = model.seq() + 1;
+            model.apply(seq, SignedRecord::sign(key, record)).unwrap();
+        };
+
+        // A device adds both homes, and each writes its connectors.
+        let device = WriterId::from_array([0xd0; 16]);
+        for home in [home(), other_home] {
+            let record = Home {
+                home,
+                home_kind: HomeKind::Cloud.into(),
+                name: "Cloud".to_owned(),
+                pk: *home_key(home).public_key(),
+                retired: false,
+                rest: Map::new(),
+            };
+            apply(&account, device, Body::Home(record));
+        }
+        let connected = ConnectorState::Connected;
+        let sign_in = ConnectorState::SignIn {
+            why: "Refused".to_owned(),
+        };
+        let gone = ConnectorState::Removed { revoked: true };
+        let records = [
+            (home(), 1, connected.clone()),
+            (home(), 2, sign_in),
+            (home(), 3, connected.clone()),
+            (home(), 3, gone),
+            (other_home, 4, connected),
+        ];
+        for (home, id, state) in records {
+            let connector = Connector {
+                id: ConnectorId::from_array([id; 16]),
+                home,
+                server: "https://mcp.hey.com/mcp".to_owned(),
+                name: "HEY".to_owned(),
+                listed: Some("hey".to_owned()),
+                tools: vec![],
+                state,
+                rest: Map::new(),
+            };
+            let body = Body::Connector {
+                connector,
+                re: None,
+            };
+            apply(&home_key(home), home.into(), body);
+        }
+
+        // Connector 5 has no record.
+        let entries =
+            [1, 2, 3, 4, 5].map(|id| VaultEntry::Connector(connector(id)));
+        let mut old = vault(entries.into());
+        old.entries.push(VaultEntry::DcrClient(dcr_client()));
+        old.entries.push(VaultEntry::OAuth(oauth(9)));
+        let pruned = old.prune_connectors(&model, &home());
+        assert_eq!(pruned, [3, 4, 5].map(connector));
+        let kept = vault(vec![
+            VaultEntry::Connector(connector(1)),
+            VaultEntry::Connector(connector(2)),
+            VaultEntry::DcrClient(dcr_client()),
+            VaultEntry::OAuth(oauth(9)),
+        ]);
+        assert_eq!(old, kept);
+        assert!(old.prune_connectors(&model, &home()).is_empty());
+    }
+
     /// Pins a secret's entry, which keeps what this version doesn't know of
     /// it: a field, and a use.
     #[test]
@@ -785,10 +1119,19 @@ mod test {
         let unknown = json!({ "kind": "password", "password": "app-secret" });
         let mut kept = secret("stripe-key", &[SecretUse::Program], &[]);
         kept.rest.insert("pin".to_owned(), json!("kept-secret"));
+        let access = ConnectorEntry {
+            access_token: Some(KeptToken {
+                token: "hey-access".to_owned(),
+                expires_at: None,
+            }),
+            ..connector(8)
+        };
         let mut vault = vault(vec![
             VaultEntry::OAuth(entry),
             VaultEntry::Unknown(unknown),
             VaultEntry::Secret(kept),
+            VaultEntry::Connector(access),
+            VaultEntry::DcrClient(dcr_client()),
         ]);
         vault.rest.insert("pin".to_owned(), json!("rest-secret"));
         let shown = format!("{vault:?}");
@@ -799,11 +1142,16 @@ mod test {
             "rest-secret",
             "sk_live",
             "kept-secret",
+            "hey-refresh",
+            "hey-access",
+            "dcr-secret",
         ];
         for secret in secrets {
             assert!(!shown.contains(secret), "{shown}");
         }
         assert!(shown.contains("stripe-key"), "{shown}");
         assert!(shown.contains(&"07".repeat(16)), "{shown}");
+        assert!(shown.contains(&"08".repeat(16)), "{shown}");
+        assert!(shown.contains("dcr-client-1"), "{shown}");
     }
 }

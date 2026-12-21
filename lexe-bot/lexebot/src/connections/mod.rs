@@ -946,7 +946,10 @@ impl Connections {
                 VaultEntry::OAuth(e) =>
                     e.connection != id
                         && !helpers::is_account(e, provider, subject),
-                VaultEntry::Secret(_) | VaultEntry::Unknown(_) => true,
+                VaultEntry::Secret(_)
+                | VaultEntry::Connector(_)
+                | VaultEntry::DcrClient(_)
+                | VaultEntry::Unknown(_) => true,
             });
             vault.entries.push(VaultEntry::OAuth(entry));
         };
@@ -1424,7 +1427,10 @@ mod helpers {
     pub(super) fn entries(vault: &Vault) -> impl Iterator<Item = &OAuthEntry> {
         vault.entries.iter().filter_map(|entry| match entry {
             VaultEntry::OAuth(entry) => Some(entry),
-            VaultEntry::Secret(_) | VaultEntry::Unknown(_) => None,
+            VaultEntry::Secret(_)
+            | VaultEntry::Connector(_)
+            | VaultEntry::DcrClient(_)
+            | VaultEntry::Unknown(_) => None,
         })
     }
 
