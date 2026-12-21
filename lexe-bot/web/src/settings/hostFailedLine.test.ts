@@ -187,6 +187,7 @@ describe("the failed-check line on a chat's page", () => {
     model: null,
     run: "idle",
     model_quiet: false,
+    cost: null,
     waiting_since: null,
     pending: false,
     held: true,
@@ -205,6 +206,7 @@ describe("the failed-check line on a chat's page", () => {
       mine: true,
       routine: null,
       branches: null,
+      cost: null,
     },
   };
 

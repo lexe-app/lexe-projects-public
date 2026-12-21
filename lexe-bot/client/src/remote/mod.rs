@@ -68,7 +68,7 @@ use crate::{
     },
     search,
     verification::{Host, Verification},
-    view::{AttachmentView, ErrorKind, ErrorView, HomeState, ModelView},
+    view::{AttachmentView, ErrorKind, ErrorView, HomeState},
 };
 
 mod accounts;
@@ -1328,8 +1328,7 @@ impl Ctx {
             .bot
             .get::<ModelsResponse>("/models", Some(&token))
             .await?;
-        let models = ModelView::list(response);
-        self.update_account(|account| account.state.models = models);
+        self.update_account(|account| account.state.set_models(response));
         Ok(())
     }
 

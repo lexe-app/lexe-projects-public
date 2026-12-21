@@ -42,6 +42,7 @@ const chat: ChatView = {
   model: null,
   run: "idle",
   model_quiet: false,
+  cost: null,
   waiting_since: null,
   pending: false,
   held: true,
@@ -60,6 +61,7 @@ const message: Block = {
     mine: true,
     routine: null,
     branches: null,
+    cost: null,
   },
 };
 type Call = Extract<Block["content"], { kind: "tool_call" }>;

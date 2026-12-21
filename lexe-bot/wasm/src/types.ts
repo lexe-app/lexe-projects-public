@@ -256,7 +256,12 @@ mine: boolean,
  * Sent by a routine's run or a try of it, not by the person: that
  * routine.
  */
-routine: RoutineRef | null, branches: Branches | null, } | { "kind": "pending_send", text: string, attachments: Array<AttachmentView>, } | { "kind": "assistant", node: string, markdown: Array<MdBlock>, 
+routine: RoutineRef | null, branches: Branches | null, 
+/**
+ * What the request that this message starts cost, once it is over.
+ * While it runs, the chat's `cost` has it.
+ */
+cost: CostView | null, } | { "kind": "pending_send", text: string, attachments: Array<AttachmentView>, } | { "kind": "assistant", node: string, markdown: Array<MdBlock>, 
 /**
  * Still being written.
  */
@@ -613,6 +618,10 @@ waiting_since: number | null,
  */
 model_quiet: boolean, 
 /**
+ * What the request that the run works on has cost so far.
+ */
+cost: CostView | null, 
+/**
  * Asked for, not yet made, and waiting for its home as a `queued` turn
  * does.
  */
@@ -816,6 +825,33 @@ export type CopyView = {
  * in unix milliseconds.
  */
 matched_at: number, };
+
+/**
+ * What a request cost, as the client works it out from its chat's log: its
+ * model's responses and its web searches, at their prices. A request has
+ * one once it has cost a credit, unless the client can't tell it, as for a
+ * response with no usage. The charge is the provider's count, which comes a
+ * minute or more later, so a UI says "about" before it. It leaves out the
+ * computer's awake time and data sent, which are charged whether or not a
+ * request runs.
+ */
+export type CostView = { 
+/**
+ * The whole, rounded up: `167 credits`.
+ */
+credits: string, 
+/**
+ * The web searches it counts, each charged at the offer's price.
+ */
+searches: number, 
+/**
+ * The searches' part, in credits, without the unit: `150`.
+ */
+search_credits: string, 
+/**
+ * The model's part, in credits rounded up, without the unit: `17`.
+ */
+model_credits: string, };
 
 /**
  * A country, for a list to pick from.

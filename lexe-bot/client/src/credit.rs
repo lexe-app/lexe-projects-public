@@ -49,11 +49,17 @@ pub(crate) fn price_words(micro: u64) -> String {
     helpers::counted(helpers::credits_up(micro))
 }
 
-/// A price of `micro` USD micro-dollars per million tokens, in credits per
-/// million tokens, without the unit: whole credits, rounded up as
-/// [`price_words`]: `2,175`.
-pub(crate) fn per_tokens(micro: u64) -> String {
+/// `micro` USD micro-dollars charged, as a part of a price whose unit is
+/// said once for the whole: whole credits, rounded up as [`price_words`],
+/// without the unit: `375`.
+pub(crate) fn part_words(micro: u64) -> String {
     helpers::grouped(helpers::credits_up(micro))
+}
+
+/// A price of `micro` USD micro-dollars per million tokens, in credits per
+/// million tokens, without the unit, as [`part_words`]: `2,175`.
+pub(crate) fn per_tokens(micro: u64) -> String {
+    part_words(micro)
 }
 
 /// A price of `micro` USD micro-dollars per million tokens, in credits per
@@ -200,15 +206,16 @@ mod test {
     #[test]
     fn says_prices_toward_more_credit() {
         let cases = [
-            (0, "0 credits"),
-            (1, "1 credit"),
-            (1_000, "1 credit"),
-            (1_001, "2 credits"),
-            (75_000, "75 credits"),
-            (2_175_000, "2,175 credits"),
+            (0, "0 credits", "0"),
+            (1, "1 credit", "1"),
+            (1_000, "1 credit", "1"),
+            (1_001, "2 credits", "2"),
+            (75_000, "75 credits", "75"),
+            (2_175_000, "2,175 credits", "2,175"),
         ];
-        for (micro, expected) in cases {
-            assert_eq!(price_words(micro), expected, "{micro}");
+        for (micro, price, part) in cases {
+            assert_eq!(price_words(micro), price, "{micro}");
+            assert_eq!(part_words(micro), part, "{micro}");
         }
     }
 

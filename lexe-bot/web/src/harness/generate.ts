@@ -96,6 +96,7 @@ export function generateBlocks(count: number, seed = 1): Block[] {
         mine: true,
         routine: null,
         branches: null,
+        cost: null,
       },
     });
     if (next() < 0.4) {

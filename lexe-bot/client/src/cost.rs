@@ -1,0 +1,416 @@
+//! What a request has cost so far, as the client works it out from its
+//! chat's log: each of its model's responses, by its tokens at the model's
+//! price, and each web search that the provider answered, at the offer's
+//! price. A request is a message and the path's nodes after it, up to the
+//! next message.
+
+use lexe_bot_core::{
+    ids::{ChatId, NodeId},
+    log::{Node, Payload, Request, model::PendingRequest},
+};
+
+use crate::{
+    account::AccountState,
+    credit,
+    view::{CostView, TurnOutcome},
+};
+
+/// The tool whose calls the provider charges as web searches.
+const WEB_SEARCH: &str = "web_search";
+
+/// One USD micro-dollar, in the pico-dollars that
+/// [`ModelPrice::cost_pico`](lexe_bot_core::api::ModelPrice::cost_pico)
+/// gives.
+const MICRO_PICO: u128 = 1_000_000;
+
+/// What a request has cost so far.
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) struct Cost {
+    /// Its model's responses' part, in USD micro-dollars, rounded up.
+    pub model_micro: u64,
+    /// Its web searches that the provider answered.
+    pub searches: u32,
+    /// Their part, in USD micro-dollars.
+    pub search_micro: u64,
+}
+
+impl Cost {
+    /// As the views show it, once it is a credit.
+    pub(crate) fn view(&self) -> Option<CostView> {
+        let micro = self.model_micro.saturating_add(self.search_micro);
+        (micro >= credit::CREDIT_MICRO.unsigned_abs()).then(|| CostView {
+            credits: credit::price_words(micro),
+            searches: self.searches,
+            search_credits: credit::part_words(self.search_micro),
+            model_credits: credit::part_words(self.model_micro),
+        })
+    }
+}
+
+impl AccountState {
+    /// What the request of `chat`'s message `message` cost, `rest` being
+    /// the path after the message: `None` while it runs
+    /// ([`Self::running_cost`]), or where [`Self::cost`] can't tell it.
+    pub(crate) fn request_cost(
+        &self,
+        chat: ChatId,
+        message: NodeId,
+        rest: &[&Node],
+    ) -> Option<Cost> {
+        let next = rest
+            .iter()
+            .position(|node| matches!(node.payload, Payload::User { .. }));
+        if next.is_none() && self.running_turn(&chat, message).is_some() {
+            return None;
+        }
+        let replies = &rest[..next.unwrap_or(rest.len())];
+        // A response its stop or failure left without usage counts as
+        // nothing once that ended the request.
+        let spared = |last| self.ended_early(chat, last);
+        self.cost(&chat, replies.iter().copied(), spared)
+    }
+
+    /// What the request that `chat`'s turn runs has cost so far: the path's
+    /// last, unless it is over. `None` where [`Self::cost`] can't tell it.
+    pub(crate) fn running_cost(&self, chat: &ChatId) -> Option<Cost> {
+        if !self.model.running(chat) {
+            return None;
+        }
+        // The path's last request, back from its head to its message.
+        let mut replies = Vec::new();
+        let mut next = self.model.chat(chat)?.head;
+        let message = loop {
+            let entry = self.model.node(&next?)?;
+            if let Payload::User { .. } = entry.node.payload {
+                break entry.node.id;
+            }
+            replies.push(entry);
+            next = entry.node.parent;
+        };
+        let turn = self.running_turn(chat, message)?;
+        // A regenerate's replies are those written after its request, and
+        // not those it replaces.
+        let replies = replies.into_iter().rev().filter(|e| e.seq > turn.seq);
+        // A response its stop left without usage counts as nothing until
+        // the turn's end says.
+        self.cost(chat, replies.map(|entry| &entry.node), |_| true)
+    }
+
+    /// The open turn of `chat` whose request is message `message`'s: the
+    /// one that wrote it, or a regenerate of it.
+    fn running_turn(
+        &self,
+        chat: &ChatId,
+        message: NodeId,
+    ) -> Option<&PendingRequest> {
+        self.model.open_turn(chat).find(|turn| match turn.request {
+            Request::Regenerate { node } => node == message,
+            _ => turn.user_node == Some(message),
+        })
+    }
+
+    /// Whether a turn of `chat` ended early at node `last`: stopped, failed
+    /// or out of credit.
+    fn ended_early(&self, chat: ChatId, last: NodeId) -> bool {
+        self.turn_end(chat, Some(last)).is_some_and(|end| {
+            matches!(
+                end.outcome,
+                TurnOutcome::Stopped
+                    | TurnOutcome::Failed { .. }
+                    | TurnOutcome::NoCredit { .. }
+            )
+        })
+    }
+
+    /// What `replies` cost, the nodes of a request of `chat` after its
+    /// message, in path order. `None` where the home isn't charged for its
+    /// models, as a machine home isn't until its status says, or where the
+    /// log can't tell it: a response of a model with no price, a search with
+    /// none, or a response without usage, unless it is the last and `spared`
+    /// says it counts as nothing.
+    fn cost<'a>(
+        &self,
+        chat: &ChatId,
+        replies: impl IntoIterator<Item = &'a Node>,
+        spared: impl FnOnce(NodeId) -> bool,
+    ) -> Option<Cost> {
+        let home = self.chat_home(chat)?;
+        if !self.is_cloud(&home) && !self.charged_homes.contains(&home) {
+            return None;
+        }
+
+        let (mut model_pico, mut searches) = (0u128, 0u32);
+        let mut search_calls = Vec::new();
+        // A response without usage, which only the last may be.
+        let mut unmetered = None;
+        for node in replies {
+            if unmetered.is_some() {
+                return None;
+            }
+            match &node.payload {
+                Payload::Assistant {
+                    model,
+                    usage: Some(usage),
+                    ..
+                } => {
+                    let pico = self.prices.get(model)?.cost_pico(usage);
+                    model_pico = model_pico.saturating_add(pico);
+                }
+                Payload::Assistant { usage: None, .. } =>
+                    unmetered = Some(node.id),
+                Payload::ToolCall { call, name, .. } if name == WEB_SEARCH =>
+                    search_calls.push(call),
+                Payload::ToolResult {
+                    call,
+                    is_error: false,
+                    ..
+                } if search_calls.contains(&call) => searches += 1,
+                _ => (),
+            }
+        }
+        if unmetered.is_some_and(|last| !spared(last)) {
+            return None;
+        }
+
+        let search_micro = match searches {
+            0 => 0,
+            _ => {
+                let each = self.shown_credits()?.offer.search_micro?;
+                each.saturating_mul(u64::from(searches))
+            }
+        };
+        let model_micro = model_pico.div_ceil(MICRO_PICO);
+        Some(Cost {
+            model_micro: u64::try_from(model_micro).unwrap_or(u64::MAX),
+            searches,
+            search_micro,
+        })
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use lexe_bot_core::{
+        api::ModelPrice,
+        enclave::{EnclaveCheck, Enclaves},
+        ids::ModelId,
+        log::{Body, HomeKind, Outcome, Part, RecordRef, Usage},
+        session::{ComputerState, ToClient},
+    };
+
+    use super::*;
+    use crate::blocks::test::{Log, asks, chat, device, home, id, started_on};
+
+    const MODEL: &str = "glm-5.3";
+
+    /// What each response uses: 1,000 tokens read afresh, 9,000 from the
+    /// cache and 100 written, which cost 1,252.5 micro-dollars at its
+    /// model's price.
+    const USAGE: Usage = Usage {
+        input_tokens: 10_000,
+        output_tokens: 100,
+        cached_tokens: 9_000,
+    };
+
+    /// A chat started on a home of `kind`, its model priced.
+    fn priced(kind: HomeKind) -> Log {
+        let mut log = started_on(Log::with_home(kind));
+        let price = ModelPrice {
+            input_micro: 900_000,
+            output_micro: 2_175_000,
+            cached_input_micro: Some(15_000),
+        };
+        log.state.prices.insert(ModelId::from(MODEL), price);
+        log
+    }
+
+    /// What `responses` of [`USAGE`] cost.
+    fn spent(responses: u128) -> Cost {
+        let model_micro = (1_252_500_000 * responses).div_ceil(MICRO_PICO);
+        Cost {
+            model_micro: u64::try_from(model_micro).unwrap(),
+            searches: 0,
+            search_micro: 0,
+        }
+    }
+
+    /// Asks for a turn, whose message the home writes as node `message`.
+    fn ask(log: &mut Log, message: NodeId) -> RecordRef {
+        let text = "Go on".to_owned();
+        let request = Request::Send {
+            text: text.clone(),
+            attachments: Vec::new(),
+            tz: None,
+        };
+        let re = log.write(device(), asks(Some(chat()), request));
+        let user = Payload::User {
+            text,
+            attachments: Vec::new(),
+            author: device(),
+            from: Some(re),
+            tz: None,
+        };
+        log.node_at(message, 0, user, None);
+        re
+    }
+
+    fn respond(log: &mut Log, node: NodeId, usage: Option<Usage>) {
+        let response = Payload::Assistant {
+            text: "Sure".to_owned(),
+            reasoning: None,
+            model: ModelId::from(MODEL),
+            usage,
+        };
+        log.node_at(node, 0, response, None);
+    }
+
+    fn search(log: &mut Log, node: NodeId, call: &str) {
+        let payload = Payload::ToolCall {
+            call: call.to_owned(),
+            name: WEB_SEARCH.to_owned(),
+            input: "{}".to_owned(),
+            gate: None,
+            reason: None,
+            preview: None,
+        };
+        log.node_at(node, 0, payload, None);
+    }
+
+    fn found(log: &mut Log, node: NodeId, call: &str, is_error: bool) {
+        let payload = Payload::ToolResult {
+            call: call.to_owned(),
+            output: vec![Part::Text {
+                text: "{}".to_owned(),
+            }],
+            is_error,
+        };
+        log.node_at(node, 0, payload, None);
+    }
+
+    fn end(log: &mut Log, re: RecordRef, outcome: Outcome) {
+        log.write(home().into(), Body::Ack { re, outcome });
+    }
+
+    /// What the request of `message` cost, once it is over.
+    fn cost(log: &Log, message: NodeId) -> Option<Cost> {
+        let path = log.state.model.path(&chat());
+        let at = path.iter().position(|node| node.id == message).unwrap();
+        log.state.request_cost(chat(), message, &path[at + 1..])
+    }
+
+    /// A response without usage leaves its request no figure, unless it is
+    /// the last of a request that its stop, failure or want of credit ended.
+    #[test]
+    fn a_response_without_usage_counts_only_where_it_ended_the_request() {
+        let mut log = priced(HomeKind::Cloud);
+        let re = ask(&mut log, id(3));
+        respond(&mut log, id(4), Some(USAGE));
+        respond(&mut log, id(5), None);
+        assert_eq!(log.state.running_cost(&chat()), Some(spent(1)));
+        end(&mut log, re, Outcome::Stopped);
+        assert_eq!(cost(&log, id(3)), Some(spent(1)));
+
+        let re = ask(&mut log, id(6));
+        respond(&mut log, id(7), Some(USAGE));
+        respond(&mut log, id(8), None);
+        end(&mut log, re, Outcome::Done);
+        assert_eq!(cost(&log, id(6)), None);
+
+        let re = ask(&mut log, id(9));
+        respond(&mut log, id(10), None);
+        respond(&mut log, id(11), Some(USAGE));
+        assert_eq!(log.state.running_cost(&chat()), None);
+        end(&mut log, re, Outcome::Stopped);
+        assert_eq!(cost(&log, id(9)), None);
+
+        // The first exchange's reply, from before usage was kept.
+        assert_eq!(cost(&log, id(1)), None);
+        assert_eq!(cost(&log, id(3)), Some(spent(1)));
+    }
+
+    /// A search counts once the provider answered it: one that failed or
+    /// has no answer counts as nothing, and one answered needs a price.
+    #[test]
+    fn a_search_counts_once_answered() {
+        let mut log = priced(HomeKind::Cloud);
+        let re = ask(&mut log, id(3));
+        respond(&mut log, id(4), Some(USAGE));
+        search(&mut log, id(5), "call_1");
+        found(&mut log, id(6), "call_1", true);
+        search(&mut log, id(7), "call_2");
+        end(&mut log, re, Outcome::Stopped);
+        assert_eq!(cost(&log, id(3)), Some(spent(1)));
+
+        let re = ask(&mut log, id(8));
+        search(&mut log, id(9), "call_3");
+        found(&mut log, id(10), "call_3", false);
+        end(&mut log, re, Outcome::Done);
+        assert_eq!(cost(&log, id(8)), None);
+    }
+
+    /// A machine home's requests have a figure only while its status says
+    /// it calls its models through a checker, as on lexe.bot's provider.
+    #[test]
+    fn a_machine_home_has_a_figure_while_its_models_are_charged() {
+        let mut log = priced(HomeKind::Machine);
+        let re = ask(&mut log, id(3));
+        respond(&mut log, id(4), Some(USAGE));
+        end(&mut log, re, Outcome::Done);
+        assert_eq!(cost(&log, id(3)), None);
+
+        let checks = [EnclaveCheck::Checking, EnclaveCheck::Direct];
+        for models in checks {
+            let charged = models != EnclaveCheck::Direct;
+            let status = ToClient::Status {
+                computer: ComputerState::Ready,
+                runs: Vec::new(),
+                sandbox: None,
+                lexebot: None,
+                update: None,
+                halted: None,
+                disk: None,
+                changes_files: false,
+                watches_files: false,
+                has_trash: false,
+                sets_secret_uses: false,
+                no_computer: false,
+                enclaves: Some(Enclaves {
+                    models,
+                    search: None,
+                }),
+            };
+            log.state.on_message(home(), status, 0);
+            assert_eq!(cost(&log, id(3)).is_some(), charged);
+        }
+    }
+
+    /// The running figure is what the turn wrote of the path's last
+    /// request: a regenerate's counts not the replies it replaces.
+    #[test]
+    fn a_running_figure_counts_what_its_turn_wrote() {
+        let mut log = priced(HomeKind::Cloud);
+        let re = ask(&mut log, id(3));
+        respond(&mut log, id(4), Some(USAGE));
+        assert_eq!(cost(&log, id(3)), None);
+        assert_eq!(log.state.running_cost(&chat()), Some(spent(1)));
+        end(&mut log, re, Outcome::Done);
+        assert_eq!(cost(&log, id(3)), Some(spent(1)));
+        assert_eq!(log.state.running_cost(&chat()), None);
+
+        let again = Request::Regenerate { node: id(3) };
+        let re = log.write(device(), asks(Some(chat()), again));
+        assert_eq!(cost(&log, id(3)), None);
+        assert_eq!(log.state.running_cost(&chat()), Some(spent(0)));
+        let head = Body::Head {
+            chat: chat(),
+            head: Some(id(3)),
+            re: None,
+        };
+        log.write(home().into(), head);
+        respond(&mut log, id(5), Some(USAGE));
+        respond(&mut log, id(6), Some(USAGE));
+        assert_eq!(log.state.running_cost(&chat()), Some(spent(2)));
+        end(&mut log, re, Outcome::Done);
+        assert_eq!(cost(&log, id(3)), Some(spent(2)));
+    }
+}

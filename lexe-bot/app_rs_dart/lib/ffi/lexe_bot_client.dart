@@ -3823,6 +3823,7 @@ class ChatView {
   final RunView run;
   final int? waitingSince;
   final bool modelQuiet;
+  final CostView? cost;
   final bool pending;
   final bool held;
   final bool browser;
@@ -3835,6 +3836,7 @@ class ChatView {
     required this.run,
     this.waitingSince,
     required this.modelQuiet,
+    this.cost,
     required this.pending,
     required this.held,
     required this.browser,
@@ -3851,6 +3853,7 @@ class ChatView {
           run == other.run &&
           waitingSince == other.waitingSince &&
           modelQuiet == other.modelQuiet &&
+          cost == other.cost &&
           pending == other.pending &&
           held == other.held &&
           browser == other.browser &&
@@ -3864,6 +3867,7 @@ class ChatView {
     run,
     waitingSince,
     modelQuiet,
+    cost,
     pending,
     held,
     browser,
@@ -3913,6 +3917,11 @@ class FfiConverterChatView {
     );
     final modelQuiet = modelQuiet_lifted.value;
     new_offset += modelQuiet_lifted.bytesRead;
+    final cost_lifted = FfiConverterOptionalCostView.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final cost = cost_lifted.value;
+    new_offset += cost_lifted.bytesRead;
     final pending_lifted = FfiConverterBool.read(
       Uint8List.view(buf.buffer, new_offset),
     );
@@ -3942,6 +3951,7 @@ class FfiConverterChatView {
         run: run,
         waitingSince: waitingSince,
         modelQuiet: modelQuiet,
+        cost: cost,
         pending: pending,
         held: held,
         browser: browser,
@@ -3960,6 +3970,7 @@ class FfiConverterChatView {
         FfiConverterRunView.allocationSize(value.run) +
         FfiConverterOptionalUInt64.allocationSize(value.waitingSince) +
         FfiConverterBool.allocationSize(value.modelQuiet) +
+        FfiConverterOptionalCostView.allocationSize(value.cost) +
         FfiConverterBool.allocationSize(value.pending) +
         FfiConverterBool.allocationSize(value.held) +
         FfiConverterBool.allocationSize(value.browser) +
@@ -4000,6 +4011,10 @@ class FfiConverterChatView {
       value.modelQuiet,
       Uint8List.view(buf.buffer, new_offset),
     );
+    new_offset += FfiConverterOptionalCostView.write(
+      value.cost,
+      Uint8List.view(buf.buffer, new_offset),
+    );
     new_offset += FfiConverterBool.write(
       value.pending,
       Uint8List.view(buf.buffer, new_offset),
@@ -4027,6 +4042,7 @@ class FfiConverterChatView {
         FfiConverterRunView.allocationSize(value.run) +
         FfiConverterOptionalUInt64.allocationSize(value.waitingSince) +
         FfiConverterBool.allocationSize(value.modelQuiet) +
+        FfiConverterOptionalCostView.allocationSize(value.cost) +
         FfiConverterBool.allocationSize(value.pending) +
         FfiConverterBool.allocationSize(value.held) +
         FfiConverterBool.allocationSize(value.browser) +
@@ -4623,6 +4639,109 @@ class FfiConverterConnectionView {
         FfiConverterConnectionState.allocationSize(value.state) +
         FfiConverterSequenceString.allocationSize(value.alsoOn) +
         FfiConverterOptionalString.allocationSize(value.revokeAt) +
+        0;
+  }
+}
+
+class CostView {
+  final String credits;
+  final int searches;
+  final String searchCredits;
+  final String modelCredits;
+  const CostView({
+    required this.credits,
+    required this.searches,
+    required this.searchCredits,
+    required this.modelCredits,
+  });
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is CostView &&
+          credits == other.credits &&
+          searches == other.searches &&
+          searchCredits == other.searchCredits &&
+          modelCredits == other.modelCredits;
+  @override
+  get hashCode => (credits, searches, searchCredits, modelCredits).hashCode;
+}
+
+class FfiConverterCostView {
+  static CostView lift(RustBuffer buf) {
+    return FfiConverterCostView.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<CostView> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final credits_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final credits = credits_lifted.value;
+    new_offset += credits_lifted.bytesRead;
+    final searches_lifted = FfiConverterUInt32.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final searches = searches_lifted.value;
+    new_offset += searches_lifted.bytesRead;
+    final searchCredits_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final searchCredits = searchCredits_lifted.value;
+    new_offset += searchCredits_lifted.bytesRead;
+    final modelCredits_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final modelCredits = modelCredits_lifted.value;
+    new_offset += modelCredits_lifted.bytesRead;
+    return LiftRetVal(
+      CostView(
+        credits: credits,
+        searches: searches,
+        searchCredits: searchCredits,
+        modelCredits: modelCredits,
+      ),
+      new_offset - buf.offsetInBytes,
+    );
+  }
+
+  static RustBuffer lower(CostView value) {
+    final total_length =
+        FfiConverterString.allocationSize(value.credits) +
+        FfiConverterUInt32.allocationSize(value.searches) +
+        FfiConverterString.allocationSize(value.searchCredits) +
+        FfiConverterString.allocationSize(value.modelCredits) +
+        0;
+    final buf = Uint8List(total_length);
+    write(value, buf);
+    return toRustBuffer(buf);
+  }
+
+  static int write(CostView value, Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    new_offset += FfiConverterString.write(
+      value.credits,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterUInt32.write(
+      value.searches,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterString.write(
+      value.searchCredits,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterString.write(
+      value.modelCredits,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset - buf.offsetInBytes;
+  }
+
+  static int allocationSize(CostView value) {
+    return FfiConverterString.allocationSize(value.credits) +
+        FfiConverterUInt32.allocationSize(value.searches) +
+        FfiConverterString.allocationSize(value.searchCredits) +
+        FfiConverterString.allocationSize(value.modelCredits) +
         0;
   }
 }
@@ -21094,6 +21213,7 @@ class UserBlockContent extends BlockContent {
   final bool mine;
   final RoutineRef? routine;
   final Branches? branches;
+  final CostView? cost;
   const UserBlockContent({
     required this.node,
     required this.text,
@@ -21101,6 +21221,7 @@ class UserBlockContent extends BlockContent {
     required this.mine,
     this.routine,
     this.branches,
+    this.cost,
   });
   UserBlockContent._(
     String this.node,
@@ -21109,6 +21230,7 @@ class UserBlockContent extends BlockContent {
     bool this.mine,
     RoutineRef? this.routine,
     Branches? this.branches,
+    CostView? this.cost,
   );
   static LiftRetVal<UserBlockContent> read(Uint8List buf) {
     int new_offset = buf.offsetInBytes;
@@ -21142,8 +21264,21 @@ class UserBlockContent extends BlockContent {
     );
     final branches = branches_lifted.value;
     new_offset += branches_lifted.bytesRead;
+    final cost_lifted = FfiConverterOptionalCostView.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final cost = cost_lifted.value;
+    new_offset += cost_lifted.bytesRead;
     return LiftRetVal(
-      UserBlockContent._(node, text, attachments, mine, routine, branches),
+      UserBlockContent._(
+        node,
+        text,
+        attachments,
+        mine,
+        routine,
+        branches,
+        cost,
+      ),
       new_offset,
     );
   }
@@ -21163,6 +21298,7 @@ class UserBlockContent extends BlockContent {
         FfiConverterBool.allocationSize(mine) +
         FfiConverterOptionalRoutineRef.allocationSize(routine) +
         FfiConverterOptionalBranches.allocationSize(branches) +
+        FfiConverterOptionalCostView.allocationSize(cost) +
         4;
   }
 
@@ -21194,6 +21330,10 @@ class UserBlockContent extends BlockContent {
       branches,
       Uint8List.view(buf.buffer, new_offset),
     );
+    new_offset += FfiConverterOptionalCostView.write(
+      cost,
+      Uint8List.view(buf.buffer, new_offset),
+    );
     return new_offset;
   }
 
@@ -21206,7 +21346,8 @@ class UserBlockContent extends BlockContent {
           _uniffiDeepEquals(attachments, other.attachments) &&
           mine == other.mine &&
           routine == other.routine &&
-          branches == other.branches;
+          branches == other.branches &&
+          cost == other.cost;
   @override
   get hashCode => (
     node,
@@ -21215,6 +21356,7 @@ class UserBlockContent extends BlockContent {
     mine,
     routine,
     branches,
+    cost,
   ).hashCode;
 }
 
@@ -32603,6 +32745,52 @@ class FfiConverterOptionalCopyView {
     }
     buf[0] = 1;
     return FfiConverterCopyView.write(
+          value,
+          Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
+        ) +
+        1;
+  }
+}
+
+class FfiConverterOptionalCostView {
+  static CostView? lift(RustBuffer buf) {
+    return FfiConverterOptionalCostView.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<CostView?> read(Uint8List buf) {
+    if (ByteData.view(buf.buffer, buf.offsetInBytes).getInt8(0) == 0) {
+      return LiftRetVal(null, 1);
+    }
+    final result = FfiConverterCostView.read(
+      Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
+    );
+    return LiftRetVal<CostView?>(result.value, result.bytesRead + 1);
+  }
+
+  static int allocationSize([CostView? value]) {
+    if (value == null) {
+      return 1;
+    }
+    return FfiConverterCostView.allocationSize(value) + 1;
+  }
+
+  static RustBuffer lower(CostView? value) {
+    if (value == null) {
+      return toRustBuffer(Uint8List.fromList([0]));
+    }
+    final length = FfiConverterOptionalCostView.allocationSize(value);
+    final buf = Uint8List(length);
+    FfiConverterOptionalCostView.write(value, buf);
+    return toRustBuffer(buf);
+  }
+
+  static int write(CostView? value, Uint8List buf) {
+    if (value == null) {
+      buf[0] = 0;
+      return 1;
+    }
+    buf[0] = 1;
+    return FfiConverterCostView.write(
           value,
           Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
         ) +

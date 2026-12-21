@@ -57,6 +57,7 @@ const queued: ChatView = {
   model: null,
   run: "queued",
   model_quiet: false,
+  cost: null,
   waiting_since: null,
   pending: false,
   held: true,

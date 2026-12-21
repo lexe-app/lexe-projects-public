@@ -47,6 +47,7 @@ const taken: ChatView = {
   model: null,
   run: "thinking",
   model_quiet: false,
+  cost: null,
   waiting_since: null,
   pending: false,
   held: false,

@@ -36,10 +36,12 @@
 //!   thoughts and commands, two of which fail, and no reply, then stops at its
 //!   bound; "toil" the same dozen, then thinks on until it is stopped. One with
 //!   "footnote" in it gets a reply that cites its sources in footnotes, and one
-//!   with "sources" a reply with a link and a closing list of sources. A turn
+//!   with "sources" a reply with a link and a closing list of sources. One with
+//!   "research" in it gets two web searches and a reply, each response having
+//!   used a known count of tokens, so that a test can tell what it cost. A turn
 //!   waiting for an approval goes on once it is answered, or once a message
 //!   moves past the call, which then ends not approved. `stop` stops a turn,
-//!   waiting or not.
+//!   waiting or not, and a response it stops keeps no usage, as a home's.
 //! - A message with "remember" in it gets a call to `remember`, which keeps the
 //!   message as a new line of its home's memory, unless the settings turn
 //!   memory off. "Cloud"'s memory starts with a few lines.
@@ -4206,6 +4208,8 @@ impl Ctx {
             self.say(home, chat, script::FOOTNOTED_REPLY).await
         } else if words.contains("sources") {
             self.say(home, chat, script::SOURCES_REPLY).await
+        } else if words.contains("research") {
+            self.research(home, chat).await
         } else if words.contains("formula") {
             self.say(home, chat, script::MATH_REPLY).await
         } else if words.contains("ponder") {
@@ -4288,6 +4292,31 @@ impl Ctx {
     ) -> Result<Option<Outcome>, Stopped> {
         let (reasoning, reply) = (script::long_thought(), script::MULLED_REPLY);
         self.assistant(home, chat, Some(&reasoning), reply).await?;
+        Ok(Some(Outcome::Done))
+    }
+
+    /// Searches the web twice, then replies, each response having used what
+    /// [`script::RESEARCH_USAGE`] says.
+    async fn research(
+        &self,
+        home: HomeId,
+        chat: ChatId,
+    ) -> Result<Option<Outcome>, Stopped> {
+        let [first, second, last] = script::RESEARCH_USAGE;
+        let searches = [first, second].into_iter().zip(script::LISBON_SEARCHES);
+        for (usage, (query, title, url)) in searches {
+            self.assistant_using(home, chat, None, "", usage).await?;
+            let input = json!({ "query": query }).to_string();
+            let call = self
+                .tool_call(home, chat, "web_search", &input, None)
+                .await?;
+            self.run(home, chat, RunState::Tool);
+            let found = script::found(title, url);
+            self.tool_result(home, chat, &call, &found, false).await?;
+            self.run(home, chat, RunState::Thinking);
+        }
+        let reply = script::RESEARCH_REPLY;
+        self.assistant_using(home, chat, None, reply, last).await?;
         Ok(Some(Outcome::Done))
     }
 
@@ -5055,6 +5084,25 @@ impl Ctx {
         reasoning: Option<&str>,
         text: &str,
     ) -> Result<(), Stopped> {
+        let usage = Usage {
+            input_tokens: 2_000,
+            output_tokens: 200,
+            cached_tokens: 1_800,
+        };
+        self.assistant_using(home, chat, reasoning, text, usage)
+            .await
+    }
+
+    /// Likewise, as a response that used `usage`, which it keeps unless it
+    /// is stopped, as a home keeps none of a stopped response.
+    async fn assistant_using(
+        &self,
+        home: HomeId,
+        chat: ChatId,
+        reasoning: Option<&str>,
+        text: &str,
+        usage: Usage,
+    ) -> Result<(), Stopped> {
         let id = NodeId::from_rng(&mut SysRng::new());
         let (reasoning, mut ended) = match reasoning {
             Some(reasoning) => {
@@ -5074,11 +5122,7 @@ impl Ctx {
             text: streamed,
             reasoning,
             model: ModelId::from(script::MODEL),
-            usage: Some(Usage {
-                input_tokens: 2_000,
-                output_tokens: 200,
-                cached_tokens: 1_800,
-            }),
+            usage: ended.is_ok().then_some(usage),
         };
         self.node(home, chat, id, payload, None);
         ended
@@ -7181,7 +7225,7 @@ impl World {
             ConnectionProvider::Microsoft,
             ConnectionProvider::Dropbox,
         ]);
-        state.models = script::models();
+        state.set_models(script::models());
         state.sync = SyncState::Live;
         Account {
             number: self.account,
@@ -7580,12 +7624,11 @@ mod script {
         api::{ModelInfo, ModelPrice, ModelsResponse},
         browser::HandOver,
         ids::ModelId,
-        log::Grant,
+        log::{Grant, Usage},
     };
     use serde_json::{Map, Value, json};
 
     use super::EMAIL;
-    use crate::view::ModelView;
 
     /// The model the fake agent claims to be.
     pub(super) const MODEL: &str = "deepseek-v4.1-flash";
@@ -8616,6 +8659,31 @@ In colour, \(\textcolor{red}{x + y}\) is drawn without it, and with a link, \(\h
         json!({ "results": [page] }).to_string()
     }
 
+    /// What each response of a "research" request used: the two that
+    /// search, then the reply. The first reads the chat afresh, and each
+    /// after it reads what came before from the provider's cache.
+    pub(super) const RESEARCH_USAGE: [Usage; 3] = [
+        Usage {
+            input_tokens: 12_000,
+            output_tokens: 150,
+            cached_tokens: 0,
+        },
+        Usage {
+            input_tokens: 14_000,
+            output_tokens: 120,
+            cached_tokens: 12_000,
+        },
+        Usage {
+            input_tokens: 16_000,
+            output_tokens: 600,
+            cached_tokens: 14_000,
+        },
+    ];
+
+    pub(super) const RESEARCH_REPLY: &str = "Lisbon is mild in March, with \
+                                             some rain, and Alfama is the \
+                                             place to eat.";
+
     pub(super) const LISBON_REASONING: &str = "March in Lisbon: mild, some \
                                               rain. Group the days by \
                                               neighborhood to keep the walks \
@@ -8763,7 +8831,7 @@ I'll email this to the team.";
     /// and priced at 1.5 times that: the default, which is the cheapest and
     /// sees images, two that cost about 3.4 and 9.8 times as much, and one
     /// without a price.
-    pub(super) fn models() -> Vec<ModelView> {
+    pub(super) fn models() -> ModelsResponse {
         let model = |id: &str, name: &str, list: Option<[u64; 3]>| {
             let price = |[input, cached, output]: [u64; 3]| ModelPrice {
                 input_micro: input,
@@ -8778,7 +8846,7 @@ I'll email this to the team.";
                 sees_images: id == MODEL,
             }
         };
-        ModelView::list(ModelsResponse {
+        ModelsResponse {
             models: vec![
                 model(
                     MODEL,
@@ -8798,7 +8866,7 @@ I'll email this to the team.";
                 model("qwen3.5-coder", "Qwen 3.5 Coder", None),
             ],
             default: ModelId::from(MODEL),
-        })
+        }
     }
 
     /// A shell call's input.
@@ -9044,6 +9112,7 @@ mod test {
     };
 
     mod browser;
+    mod cost;
     mod desktop;
     mod files;
     mod methods;

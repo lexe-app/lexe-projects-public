@@ -397,6 +397,10 @@ impl Renderer<'_> {
                 mine: self.state.is_mine(node),
                 routine: self.state.run_of(node),
                 branches: self.branches(node),
+                cost: self
+                    .state
+                    .request_cost(self.chat, node.id, rest)
+                    .and_then(|cost| cost.view()),
             },
             Payload::Assistant {
                 text,
@@ -1404,7 +1408,7 @@ pub(crate) mod test {
         }
 
         /// As [`Self::new`], its home of `kind`.
-        fn with_home(kind: HomeKind) -> Self {
+        pub(crate) fn with_home(kind: HomeKind) -> Self {
             let mut log = Self {
                 state: Self::empty(),
                 seq: 0,
@@ -1582,7 +1586,7 @@ pub(crate) mod test {
     }
 
     /// A chat created on `log`'s home, with a first exchange.
-    fn started_on(mut log: Log) -> Log {
+    pub(crate) fn started_on(mut log: Log) -> Log {
         let request = Request::NewChat {
             chat: chat(),
             text: "Hi".to_owned(),

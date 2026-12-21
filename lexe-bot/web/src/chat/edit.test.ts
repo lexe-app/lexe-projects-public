@@ -39,6 +39,7 @@ function editing() {
       mine: true,
       routine: null,
       branches: null,
+      cost: null,
     },
   };
   const shown = render(BlockView, {
@@ -99,6 +100,7 @@ function fromRoutine(routine: RoutineRef, effects: string[] = []) {
       mine: false,
       routine,
       branches: null,
+      cost: null,
     },
   };
   return render(BlockView, {
@@ -186,6 +188,7 @@ describe("a message's actions", () => {
         mine: true,
         routine: null,
         branches: null,
+        cost: null,
       },
     };
     const shown = render(BlockView, {

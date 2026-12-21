@@ -26,6 +26,7 @@ const user = (text: string): BlockContent => ({
   mine: true,
   routine: null,
   branches: null,
+  cost: null,
 });
 
 /** `content` as a chat's block, shown. */

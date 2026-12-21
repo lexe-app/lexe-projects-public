@@ -15,11 +15,12 @@ use lexe_bot_core::{
     api::{
         self, Account as BotAccount, AlarmOutcome, Allowance, CardStatus,
         CreditEntry, CreditKind as CreditEntryKind, CreditsResponse,
-        DeletedDesktop, MethodPick, Offer, PayMethods, Payment, Period,
-        PlanCheckoutRequest, PlanDue, PlanStatus, ReportRequest,
-        SaveCardRequest, TopUpRequest, WalletStatus,
+        DeletedDesktop, MethodPick, ModelPrice, ModelsResponse, Offer,
+        PayMethods, Payment, Period, PlanCheckoutRequest, PlanDue, PlanStatus,
+        ReportRequest, SaveCardRequest, TopUpRequest, WalletStatus,
     },
     attach::{AttachFlow, DeviceAttach, MachineHello},
+    enclave::EnclaveCheck,
     ghost::{self, Ghost},
     ids::{
         BlobHash, ChatId, ConnectionId, HomeId, ModelId, NodeId, RoutineId,
@@ -362,6 +363,10 @@ pub(crate) struct AccountState {
     pub sandboxes: BTreeMap<HomeId, SandboxState>,
     /// What each home's `lexebot` is, as it last said. No view shows it.
     pub lexebots: BTreeMap<HomeId, Software>,
+    /// The homes whose last status said they call their models through a
+    /// checker, as homes on lexe.bot's models do, which it charges for. A
+    /// cloud home is charged whatever it says.
+    pub charged_homes: BTreeSet<HomeId>,
     /// The last wake refused for want of credit, which focus doesn't repeat
     /// until the account may spend more.
     pub refused_wake: Option<RefusedWake>,
@@ -380,6 +385,8 @@ pub(crate) struct AccountState {
     pub deleted: BTreeSet<HomeId>,
     /// The models a user may choose.
     pub models: Vec<ModelView>,
+    /// What lexe.bot charges for each of `models` it prices.
+    pub prices: BTreeMap<ModelId, ModelPrice>,
     /// Where the copy of the log is, as the backend reports it.
     pub sync: SyncState,
     /// Whether lexe.bot erases deletes, as the log's last read or live
@@ -864,9 +871,11 @@ impl AccountState {
             read_wakes: BTreeMap::new(),
             sandboxes: BTreeMap::new(),
             lexebots: BTreeMap::new(),
+            charged_homes: BTreeSet::new(),
             deletions: BTreeMap::new(),
             deleted: BTreeSet::new(),
             models: Vec::new(),
+            prices: BTreeMap::new(),
             sync: SyncState::Connecting,
             erases: false,
             first_sync: false,
@@ -944,6 +953,17 @@ impl AccountState {
         let _ = self.model.apply_unreadable(seq);
         self.unsigned += 1;
         self.forged_before += u64::from(dropped);
+    }
+
+    /// Sets the models a user may choose, as the server lists them, with
+    /// their prices.
+    pub(crate) fn set_models(&mut self, response: ModelsResponse) {
+        let prices = response.models.iter().filter_map(|model| {
+            let price = model.price.clone()?;
+            Some((model.id.clone(), price))
+        });
+        self.prices = prices.collect();
+        self.models = ModelView::list(response);
     }
 
     /// Sets where the copy of the log is. Going live opens a computer's
@@ -1357,8 +1377,7 @@ impl AccountState {
                 has_trash,
                 sets_secret_uses,
                 no_computer: _,
-                // The session keeps a cloud home's, for Settings.
-                enclaves: _,
+                enclaves,
             } => {
                 self.files_status(home, changes_files, has_trash);
                 self.watch_status(home, watches_files);
@@ -1370,6 +1389,14 @@ impl AccountState {
                 match lexebot {
                     Some(lexebot) => self.lexebots.insert(home, lexebot),
                     None => self.lexebots.remove(&home),
+                };
+                // Whether lexe.bot charges it for its models. The session
+                // keeps a cloud home's enclaves whole, for Settings.
+                let charged =
+                    enclaves.is_some_and(|e| e.models != EnclaveCheck::Direct);
+                match charged {
+                    true => self.charged_homes.insert(home),
+                    false => self.charged_homes.remove(&home),
                 };
                 // A status that the home sends as it stops to restart leaves
                 // it restarting.
@@ -2629,6 +2656,7 @@ impl AccountState {
                 run,
                 waiting_since,
                 model_quiet,
+                cost: self.running_cost(&id).and_then(|cost| cost.view()),
                 pending: false,
                 held: true,
                 browser: self.is_cloud(&chat.home) && self.called_browser(chat),
@@ -2660,6 +2688,7 @@ impl AccountState {
             run,
             waiting_since,
             model_quiet,
+            cost: None,
             pending: self.pending(&id),
             held: false,
             browser: false,

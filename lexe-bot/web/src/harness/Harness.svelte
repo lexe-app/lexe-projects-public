@@ -37,6 +37,7 @@ function stream() {
       mine: true,
       routine: null,
       branches: null,
+      cost: null,
     },
   };
   const next = streamingReply(key, replies);

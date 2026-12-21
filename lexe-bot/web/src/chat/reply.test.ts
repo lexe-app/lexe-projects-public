@@ -124,6 +124,7 @@ describe("the model under a reply", () => {
       model: "glm-5.3",
       run: "idle",
       model_quiet: false,
+      cost: null,
       waiting_since: null,
       pending: false,
       held: false,

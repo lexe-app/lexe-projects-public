@@ -1226,6 +1226,8 @@ pub struct ChatView {
     /// The run is `thinking`, and its home has said nothing of this chat for
     /// 20 s since `waiting_since`.
     pub model_quiet: bool,
+    /// What the request that the run works on has cost so far.
+    pub cost: Option<CostView>,
     /// Asked for, not yet made, and waiting for its home as a `queued` turn
     /// does.
     pub pending: bool,
@@ -1237,6 +1239,27 @@ pub struct ChatView {
     pub browser: bool,
     /// The chat is a bot; `None` for a chat.
     pub bot: Option<BotView>,
+}
+
+/// What a request cost, as the client works it out from its chat's log: its
+/// model's responses and its web searches, at their prices. A request has
+/// one once it has cost a credit, unless the client can't tell it, as for a
+/// response with no usage. The charge is the provider's count, which comes a
+/// minute or more later, so a UI says "about" before it. It leaves out the
+/// computer's awake time and data sent, which are charged whether or not a
+/// request runs.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct CostView {
+    /// The whole, rounded up: `167 credits`.
+    pub credits: String,
+    /// The web searches it counts, each charged at the offer's price.
+    pub searches: u32,
+    /// The searches' part, in credits, without the unit: `150`.
+    pub search_credits: String,
+    /// The model's part, in credits rounded up, without the unit: `17`.
+    pub model_credits: String,
 }
 
 /// The search of the chats, tagged by its `kind`. It runs on this device,
@@ -1360,6 +1383,9 @@ pub enum BlockContent {
         /// routine.
         routine: Option<RoutineRef>,
         branches: Option<Branches>,
+        /// What the request that this message starts cost, once it is over.
+        /// While it runs, the chat's `cost` has it.
+        cost: Option<CostView>,
     },
     /// A message sent and not yet in the chat. Its home's answer replaces
     /// it with a `user` block.

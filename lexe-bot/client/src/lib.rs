@@ -60,6 +60,7 @@ pub mod zones;
 mod account;
 mod blocks;
 mod connections;
+mod cost;
 mod email;
 mod export;
 #[cfg(feature = "fake")]

@@ -50,6 +50,7 @@ const user = (text: string, attachments: AttachmentView[]): BlockContent => ({
   mine: true,
   routine: null,
   branches: null,
+  cost: null,
 });
 
 /** `content` as a chat's block, shown. */

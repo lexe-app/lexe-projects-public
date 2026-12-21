@@ -32,6 +32,7 @@ function user(key: string, text = key): Block {
       mine: true,
       routine: null,
       branches: null,
+      cost: null,
     },
   };
 }
