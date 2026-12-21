@@ -175,7 +175,10 @@ function back() {
       {:else if views.bots && (route.page === "bots" || route.page === "routines")}
         <BotsPage {menuButton} />
       {:else if views.bots && route.page === "bot"}
-        <BotPage chat={route.chat} {menuButton} />
+        <!-- Anew for each bot, so that a form open on one closes. -->
+        {#key route.chat}
+          <BotPage chat={route.chat} {menuButton} />
+        {/key}
       {:else if route.page === "files"}
         <FilesPage {route} {menuButton} />
       {:else if route.page === "credits"}

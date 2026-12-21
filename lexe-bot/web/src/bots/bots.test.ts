@@ -7,6 +7,7 @@ import type {
   Client,
   HomeView,
   RoutineView,
+  SessionView,
 } from "../../wasm/lexe_bot_wasm.js";
 import { deleteChat } from "../lib/actions";
 import { connect, views } from "../lib/views.svelte";
@@ -208,6 +209,22 @@ describe("a bot's page", () => {
     expect(await made).toBeUndefined();
     expect(sent).toEqual([]);
     views.bots = null;
+  });
+
+  it("waits for the sync before it says a bot is gone", () => {
+    const session = (kind: "connecting" | "live") =>
+      ({
+        kind: "ready",
+        account: { sync: { state: { kind }, first_sync: false } },
+      }) as SessionView;
+    views.session = session("connecting");
+    const { text } = render(BotPage, { chat: "a" });
+    expect(text()).toBe("Loading…");
+
+    views.session = session("live");
+    flushSync();
+    expect(text()).toBe("This bot isn't here. It may be deleted.");
+    views.session = null;
   });
 
   it("says a chat isn't a bot", () => {

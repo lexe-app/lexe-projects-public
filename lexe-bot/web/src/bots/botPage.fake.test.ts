@@ -1,6 +1,14 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { startApp } from "../test/app";
 import { startFake } from "../test/fake";
+
+// The fake, which the app's test starts itself, rather than the app's own.
+const makeClient = vi.hoisted(() => vi.fn(() => new Promise(() => {})));
+vi.mock("../lib/client", async (actual) => ({
+  ...(await actual<object>()),
+  makeClient,
+}));
 
 const until = (check: () => void) =>
   vi.waitFor(check, { timeout: 10_000, interval: 10 });
@@ -80,6 +88,34 @@ describe("a bot's page, on the fake", () => {
     control("Unpin")?.click();
     await until(() => expect(bot()?.pin).toBeNull());
     expect(text()).toContain("Pin to top");
+  });
+
+  it("closes a routine's form as another bot's page opens", {
+    timeout: 30_000,
+  }, async () => {
+    vi.resetModules();
+    const bots = await startFake("bots");
+    await until(() => expect(bots.views.routines.length).toBeGreaterThan(0));
+    const [shopper, brief] = ["Shopper", "Morning brief"].map(
+      (title) => bots.views.chats.find((c) => c.title === title)!.id,
+    );
+    unmountPage();
+    vi.resetModules();
+    const app = await startApp("bots", `/bot/${shopper}`);
+    await app.shows("Check the price of a return flight");
+    const routines = JSON.stringify(app.views.routines);
+
+    app.target
+      .querySelector<HTMLElement>("[aria-label='Edit routine']")!
+      .click();
+    app.flushSync();
+    expect(app.text()).toContain("Edit routine");
+    history.pushState(null, "", `/bot/${brief}`);
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    await app.shows("Tell me what's on my calendar today.");
+    expect(app.text()).not.toContain("Edit routine");
+    expect(app.target.querySelector("form button[type='submit']")).toBeNull();
+    expect(JSON.stringify(app.views.routines)).toBe(routines);
   });
 
   it("adds a routine that posts in the bot", {

@@ -4,7 +4,7 @@ import type { Intent } from "../../wasm/lexe_bot_wasm.js";
 import RenameField from "../chat/RenameField.svelte";
 import { day } from "../lib/format";
 import { chatPath, followLink } from "../lib/router.svelte";
-import { dispatch, views } from "../lib/views.svelte";
+import { awaitsSync, dispatch, views } from "../lib/views.svelte";
 import Routines from "../routines/Routines.svelte";
 import BotGhost from "../ui/BotGhost.svelte";
 import Icon from "../ui/Icon.svelte";
@@ -31,10 +31,6 @@ const summary = $derived(views.chats.find((c) => c.id === chat));
 const bot = $derived(summary?.bot ?? null);
 const home = $derived(views.homes.find((h) => h.id === summary?.home));
 const routines = $derived(routinesOf(views.routines, chat));
-/** A first sync lists only the chats made here until it ends. */
-const firstSync = $derived(
-  views.session?.kind === "ready" && views.session.account.sync.first_sync,
-);
 /** The name's field shows, to rename the bot. */
 let renaming = $state(false);
 
@@ -127,7 +123,9 @@ function set(change: Partial<Extract<Intent, { kind: "set_bot" }>>) {
       <p class="none">This chat isn't a bot.</p>
     {:else}
       <p class="none">
-        {firstSync ? "Loading…" : "This bot isn't here. It may be deleted."}
+        {awaitsSync(chat)
+          ? "Loading…"
+          : "This bot isn't here. It may be deleted."}
       </p>
     {/if}
   </div>
