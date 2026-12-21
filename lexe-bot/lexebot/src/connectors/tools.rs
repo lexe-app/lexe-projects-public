@@ -754,6 +754,7 @@ mod test {
             domains: &["mail.example"],
             always_ask: &["pay"],
             sends: Some(&["send_email"]),
+            token_at: None,
         };
         let tool = |name: &str, read_only| ConnectorTool {
             name: name.to_owned(),

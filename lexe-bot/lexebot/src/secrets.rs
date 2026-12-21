@@ -36,7 +36,7 @@ impl Secrets {
     pub const MARKER: &str = "[secret]";
     /// The shortest value taken as a secret, so that no short common text
     /// is ever taken for one.
-    const MIN_LEN: usize = 16;
+    pub(crate) const MIN_LEN: usize = 16;
 
     pub fn new(values: impl IntoIterator<Item = String>) -> Self {
         let secrets = Self(RwLock::new(Vec::new()));

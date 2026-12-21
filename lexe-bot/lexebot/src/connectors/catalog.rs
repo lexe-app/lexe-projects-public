@@ -30,6 +30,9 @@ pub(crate) struct Listed {
     pub always_ask: &'static [&'static str],
     /// Its tools that reach other people, `None` until they are read.
     pub sends: Option<&'static [&'static str]>,
+    /// Where a person makes an API token that its server takes in place of
+    /// a sign-in, if its page says it takes one.
+    pub token_at: Option<&'static str>,
 }
 
 impl Listed {
@@ -62,6 +65,7 @@ impl Listed {
             host: server.host_str().unwrap_or_default().to_owned(),
             run_by: self.run_by.to_owned(),
             what: self.what.to_owned(),
+            token_at: self.token_at.map(str::to_owned),
         }
     }
 }
@@ -79,9 +83,11 @@ pub(crate) const LIST: &[Listed] = &[
         domains: &["hey.com"],
         always_ask: &[],
         sends: None,
+        token_at: None,
     },
     // https://help.ticktick.com/articles/7438129581631995904, probed
-    // 2026-12-20: DCR, S256, no refresh tokens.
+    // 2026-12-20: DCR, S256, no refresh tokens. The page says its server
+    // takes the API token too.
     Listed {
         key: "ticktick",
         name: "TickTick",
@@ -92,6 +98,9 @@ pub(crate) const LIST: &[Listed] = &[
         domains: &["ticktick.com"],
         always_ask: &[],
         sends: None,
+        token_at: Some(
+            "In the web app: Settings > Account & Security > API Token",
+        ),
     },
     // https://airtable.com/developers/agents/mcp/getting-started, probed
     // 2026-12-20: CIMD and DCR, S256.
@@ -105,6 +114,7 @@ pub(crate) const LIST: &[Listed] = &[
         domains: &["airtable.com"],
         always_ask: &[],
         sends: None,
+        token_at: None,
     },
     // https://developer.calendly.com/docs/mcp/calendly-mcp-server, probed
     // 2026-12-20: DCR, S256.
@@ -118,6 +128,7 @@ pub(crate) const LIST: &[Listed] = &[
         domains: &["calendly.com"],
         always_ask: &[],
         sends: None,
+        token_at: None,
     },
     // https://developer.clickup.com/docs/connect-an-ai-assistant-to-clickups-mcp-server,
     // probed 2026-12-20: CIMD and DCR, S256.
@@ -131,6 +142,7 @@ pub(crate) const LIST: &[Listed] = &[
         domains: &["clickup.com"],
         always_ask: &[],
         sends: None,
+        token_at: None,
     },
     // https://developers.cloudflare.com/agents/model-context-protocol/mcp-servers-for-cloudflare/,
     // probed 2026-12-20: CIMD and DCR, S256.
@@ -144,6 +156,7 @@ pub(crate) const LIST: &[Listed] = &[
         domains: &["cloudflare.com"],
         always_ask: &[],
         sends: None,
+        token_at: None,
     },
     // https://dev.evernote.com/mcp, probed 2026-12-20: DCR, S256.
     Listed {
@@ -156,6 +169,7 @@ pub(crate) const LIST: &[Listed] = &[
         domains: &["evernote.com"],
         always_ask: &[],
         sends: None,
+        token_at: None,
     },
     // https://www.fastmail.com/blog/an-mcp-server-for-fastmail/, probed
     // 2026-12-20: CIMD and DCR, S256.
@@ -169,6 +183,7 @@ pub(crate) const LIST: &[Listed] = &[
         domains: &["fastmail.com"],
         always_ask: &[],
         sends: None,
+        token_at: None,
     },
     // https://docs.fireflies.ai/getting-started/mcp-configuration, probed
     // 2026-12-20: CIMD and DCR, S256.
@@ -182,6 +197,7 @@ pub(crate) const LIST: &[Listed] = &[
         domains: &["fireflies.ai"],
         always_ask: &[],
         sends: None,
+        token_at: None,
     },
     // https://www.granola.ai/blog/granola-mcp, probed 2026-12-20: CIMD and
     // DCR, S256.
@@ -195,6 +211,7 @@ pub(crate) const LIST: &[Listed] = &[
         domains: &["granola.ai"],
         always_ask: &[],
         sends: None,
+        token_at: None,
     },
     // https://linear.app/docs/mcp, probed 2026-12-20: CIMD and DCR, S256.
     Listed {
@@ -207,6 +224,7 @@ pub(crate) const LIST: &[Listed] = &[
         domains: &["linear.app"],
         always_ask: &[],
         sends: None,
+        token_at: None,
     },
     // https://docs.mercury.com/docs/connecting-mercury-mcp, probed
     // 2026-12-20: CIMD and DCR, S256. Its tools that move money, as
@@ -226,6 +244,7 @@ pub(crate) const LIST: &[Listed] = &[
             "approveReimbursement",
         ],
         sends: None,
+        token_at: None,
     },
     // https://developers.notion.com/guides/mcp/get-started-with-mcp, probed
     // 2026-12-20: CIMD and DCR, S256.
@@ -239,6 +258,7 @@ pub(crate) const LIST: &[Listed] = &[
         domains: &["notion.com"],
         always_ask: &[],
         sends: None,
+        token_at: None,
     },
     // https://docs.stripe.com/mcp, probed 2026-12-20: DCR, S256. Its tools
     // that move money, as that page listed them on 2026-12-21, always ask:
@@ -258,6 +278,7 @@ pub(crate) const LIST: &[Listed] = &[
             "stripe_api_write",
         ],
         sends: None,
+        token_at: None,
     },
     // https://www.todoist.com/help/todoist/todoist-and-ai/connect-todoist-to-an-ai-assistant-xMSzFfHng,
     // probed 2026-12-20: CIMD and DCR, S256.
@@ -271,6 +292,7 @@ pub(crate) const LIST: &[Listed] = &[
         domains: &["todoist.com", "todoist.net"],
         always_ask: &[],
         sends: None,
+        token_at: None,
     },
     // https://github.com/atlassian/trello-mcp-server, probed 2026-12-20:
     // CIMD and DCR, S256, at Atlassian's authorization server.
@@ -284,6 +306,7 @@ pub(crate) const LIST: &[Listed] = &[
         domains: &["trello.com", "atlassian.com"],
         always_ask: &[],
         sends: None,
+        token_at: None,
     },
     // https://docs.wise.com/mcp/wise-mcp, probed 2026-12-20: CIMD alone,
     // S256. That page said on 2026-12-21 that its tools move no money: they
@@ -298,6 +321,7 @@ pub(crate) const LIST: &[Listed] = &[
         domains: &["wise.com"],
         always_ask: &[],
         sends: None,
+        token_at: None,
     },
     // https://dev.wix.com/docs/sdk/articles/use-the-wix-mcp/about-the-wix-mcp,
     // probed 2026-12-20: DCR, S256.
@@ -311,6 +335,7 @@ pub(crate) const LIST: &[Listed] = &[
         domains: &["wix.com"],
         always_ask: &[],
         sends: None,
+        token_at: None,
     },
     // https://wordpress.com/support/mcp/mcp-server/, probed 2026-12-20:
     // DCR, S256.
@@ -324,6 +349,7 @@ pub(crate) const LIST: &[Listed] = &[
         domains: &["wordpress.com"],
         always_ask: &[],
         sends: None,
+        token_at: None,
     },
 ];
 

@@ -1,15 +1,17 @@
 //! A flow that connects a connector, as `connections::flow` connects a
 //! provider: the server's challenge names its sign-in, which the person
-//! signs in to through the backend, and the home keeps the sign-in.
+//! signs in to through the backend, and the home keeps the sign-in. A
+//! server that takes an API token may connect by one the person pasted.
 
 use std::sync::Arc;
 
 use lexe_bot_core::{
     ids::ConnectFlowId,
-    session::{ConnectOutcome, ConnectorTarget},
+    session::{ConnectOutcome, ConnectorTarget, SecretValue},
 };
 
 use super::{
+    Connectors, SignedIn, Target,
     auth::{AuthError, Authority, SignIn},
     mcp::{self, McpError, challenge::Challenge},
 };
@@ -20,28 +22,37 @@ use crate::{
     },
     home::Home,
     hub::ClientId,
+    secrets::Secrets,
 };
 
-/// Starts flow `flow` for client `client`: connecting `target`.
+/// The longest token a person may paste, so that [`Connectors::MAX`] of
+/// them fill about half the vault.
+const MAX_TOKEN: usize = 2048;
+
+/// Starts flow `flow` for client `client`: connecting `target`, by `token`
+/// if the person pasted one.
 pub(crate) fn begin(
     home: &Arc<Home>,
     client: ClientId,
     flow: ConnectFlowId,
     target: ConnectorTarget,
+    token: Option<SecretValue>,
 ) {
     let connecting = {
         let home = home.clone();
-        async move { connect(&home, flow, target).await }
+        async move { connect(&home, flow, target, token).await }
     };
     flow::open(home, client, flow, connecting);
 }
 
-/// Connects `target` as flow `flow`. `None` if the flow's client left
-/// before it got the URL, whose flow then expires.
+/// Connects `target` as flow `flow`, by `token` if given, else by a
+/// sign-in. `None` if the flow's client left before it got the URL, whose
+/// flow then expires.
 async fn connect(
     home: &Home,
     flow: ConnectFlowId,
     target: ConnectorTarget,
+    token: Option<SecretValue>,
 ) -> Option<ConnectOutcome> {
     let connectors = &home.connectors;
     if let Err(why) = home.connections.wait_to_connect().await {
@@ -51,6 +62,9 @@ async fn connect(
         Ok(target) => target,
         Err(why) => return flow::failed(&why),
     };
+    if let Some(token) = token {
+        return paste(home, &target, token.expose().trim()).await;
+    }
     let name = &target.name;
 
     // The server's challenge names its sign-in. One that refuses without
@@ -135,23 +149,84 @@ async fn connect(
     if let Some(refresh_token) = &tokens.refresh_token {
         home.secrets.add(refresh_token);
     }
-    let keeping =
-        connectors.keep(&target, &authority, &resource, &signer, tokens);
-    let connector = match keeping.await {
-        Ok(connector) => connector,
-        Err(why) => return flow::failed(&why),
-    };
-    // The record lists the tools, for the clients and the gates.
-    if let Some(kept) = connectors.live(&connector)
-        && let Err(why) = connectors.tools(&kept).await
+    let signed_in = SignedIn::new(&authority, &resource, &signer, tokens);
+    helpers::finish(connectors, &target, signed_in).await
+}
+
+/// Connects `target` by `token`, an API token the person pasted, once its
+/// server takes it.
+async fn paste(
+    home: &Home,
+    target: &Target,
+    token: &str,
+) -> Option<ConnectOutcome> {
+    let connectors = &home.connectors;
+    let name = &target.name;
+    home.secrets.add(token);
+    if target
+        .listed
+        .is_some_and(|listed| listed.token_at.is_none())
     {
-        tracing::warn!("Failed to list a connector's tools: {why}");
+        let why = format!("{name} takes no pasted token, so sign in");
+        return flow::failed(&why);
     }
-    Some(ConnectOutcome::ConnectorConnected { connector })
+    if let Err(why) = helpers::check_token(token) {
+        return flow::failed(&why);
+    }
+
+    let server = target.server.as_str();
+    let listing = match mcp::Client::new(connectors.http.clone(), server) {
+        Ok(client) => client.list_tools(Some(token)).await,
+        Err(e) => return flow::failed(&e.to_string()),
+    };
+    if let Err(e) = listing {
+        let why = match e {
+            McpError::SignIn(_) => format!("{name} refused the token"),
+            e => format!("Couldn't connect {name}. {e}"),
+        };
+        return flow::failed(&why);
+    }
+    let signed_in = SignedIn::pasted(&target.server, token);
+    helpers::finish(connectors, target, signed_in).await
 }
 
 mod helpers {
     use super::*;
+
+    /// Keeps `signed_in` for `target` and lists the tools in the record,
+    /// for the clients and the gates: how a flow ends once it has a
+    /// sign-in.
+    pub(super) async fn finish(
+        connectors: &Connectors,
+        target: &Target,
+        signed_in: SignedIn,
+    ) -> Option<ConnectOutcome> {
+        let connector = match connectors.keep(target, signed_in).await {
+            Ok(connector) => connector,
+            Err(why) => return flow::failed(&why),
+        };
+        if let Some(kept) = connectors.live(&connector)
+            && let Err(why) = connectors.tools(&kept).await
+        {
+            tracing::warn!("Failed to list a connector's tools: {why}");
+        }
+        Some(ConnectOutcome::ConnectorConnected { connector })
+    }
+
+    /// Why `token` can't be a pasted bearer token, if it can't: one is
+    /// visible ASCII, long enough that the home scrubs it, and at most
+    /// [`MAX_TOKEN`] bytes.
+    pub(super) fn check_token(token: &str) -> Result<(), String> {
+        let (min, max) = (Secrets::MIN_LEN, MAX_TOKEN);
+        let fits = (min..=max).contains(&token.len())
+            && token.bytes().all(|byte| byte.is_ascii_graphic());
+        match fits {
+            true => Ok(()),
+            false => Err(format!(
+                "A token is {min} to {max} characters, with no spaces"
+            )),
+        }
+    }
 
     /// Why a sign-in at `name` came back refused with `error`.
     pub(super) fn refusal_why(name: &str, error: &str) -> String {

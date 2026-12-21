@@ -411,8 +411,11 @@ impl Home {
                 provider,
                 grants,
             } => flow::begin(self, client, flow, provider, grants),
-            ToHome::ConnectConnector { flow, target } =>
-                connectors::connect::begin(self, client, flow, target),
+            ToHome::ConnectConnector {
+                flow,
+                target,
+                token,
+            } => connectors::connect::begin(self, client, flow, target, token),
             ToHome::ConnectCancel { flow } => self.connections.cancel(&flow),
             ToHome::ListFiles {
                 request,

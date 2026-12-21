@@ -135,12 +135,17 @@ pub enum ToHome {
         grants: Vec<Grant>,
     },
     /// Start connecting `target`, a service's MCP server, as a `connect`
-    /// does a provider: the home answers alike.
+    /// does a provider: the home answers alike. With `token`, an API token
+    /// the person pasted, the home connects by it in place of a sign-in.
     // compat: A home older than connectors ignores it, so a client sends
     // it only to a home whose `connections` list services.
     ConnectConnector {
         flow: ConnectFlowId,
         target: ConnectorTarget,
+        // compat: A home older than pasted tokens ignores it, and asks for
+        // a sign-in.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        token: Option<SecretValue>,
     },
     /// Forget the flow.
     ConnectCancel { flow: ConnectFlowId },
@@ -648,6 +653,12 @@ pub struct ListedConnector {
     /// What the agent reaches through it, such as "mail, calendar and
     /// to-dos".
     pub what: String,
+    /// Where a person makes an API token that its server takes in place of
+    /// a sign-in, if it takes one, such as "In the web app: Settings >
+    /// Account & Security > API Token".
+    // compat: Absent from a home older than pasted tokens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_at: Option<String>,
 }
 
 /// What a `connect_connector` connects, tagged by its `kind`.
@@ -3428,6 +3439,7 @@ mod test {
                     target: ConnectorTarget::Listed {
                         key: "hey".to_owned(),
                     },
+                    token: None,
                 },
                 json!({
                     "kind": "connect_connector",
@@ -3442,6 +3454,7 @@ mod test {
                         url: "https://mcp.example.com/mcp".to_owned(),
                         name: Some("Example".to_owned()),
                     },
+                    token: None,
                 },
                 json!({
                     "kind": "connect_connector",
@@ -3459,11 +3472,13 @@ mod test {
                     target: ConnectorTarget::Again {
                         connector: ConnectorId::from_array([8; 16]),
                     },
+                    token: Some(SecretValue::new("api-token-0123".to_owned())),
                 },
                 json!({
                     "kind": "connect_connector",
                     "flow": "07".repeat(16),
                     "target": { "kind": "again", "connector": "08".repeat(16) },
+                    "token": "api-token-0123",
                 }),
             ),
             (
@@ -4014,6 +4029,7 @@ mod test {
                             host: "mcp.hey.com".to_owned(),
                             run_by: "37signals".to_owned(),
                             what: "mail, calendar and to-dos".to_owned(),
+                            token_at: None,
                         }],
                     ),
                 },

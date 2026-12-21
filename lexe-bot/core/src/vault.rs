@@ -89,17 +89,19 @@ pub struct SecretEntry {
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct ConnectorEntry {
     pub connector: ConnectorId,
-    /// The authorization server's `issuer`, as its metadata gives it.
+    /// The authorization server's `issuer`, as its metadata gives it;
+    /// empty for a token the person pasted, which none made.
     pub issuer: String,
     /// The `resource` its tokens are for: the server's canonical address.
     pub resource: String,
     /// The client that signed in: lexe.bot's, by its client document's
     /// address, or one registered at the issuer, whose `dcr_client` entry
-    /// holds it.
+    /// holds it; empty for a pasted token.
     pub client_id: String,
     /// Secret. `None` if the server gave none.
     pub refresh_token: Option<String>,
-    /// Kept only when no refresh token came, until it expires.
+    /// Kept only when no refresh token came, until it expires; a pasted
+    /// token never does.
     pub access_token: Option<KeptToken>,
     /// The scopes the server gave.
     pub scopes: Vec<String>,
@@ -364,6 +366,13 @@ impl SecretEntry {
     /// Whether it may be used as `used`.
     pub fn is_for(&self, used: SecretUse) -> bool {
         self.uses.iter().any(|kept| **kept == used)
+    }
+}
+
+impl ConnectorEntry {
+    /// Whether it keeps a token the person pasted.
+    pub fn is_pasted(&self) -> bool {
+        self.issuer.is_empty()
     }
 }
 

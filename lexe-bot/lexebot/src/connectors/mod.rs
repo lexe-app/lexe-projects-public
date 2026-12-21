@@ -105,6 +105,19 @@ struct Signer {
     registered: Option<DcrClientEntry>,
 }
 
+/// A sign-in that a flow keeps: its vault entry's own fields, the client
+/// it registered, and its access token for memory.
+struct SignedIn {
+    issuer: String,
+    resource: String,
+    client_id: String,
+    refresh_token: Option<String>,
+    access_token: Option<KeptToken>,
+    scopes: Vec<String>,
+    registered: Option<DcrClientEntry>,
+    access: Access,
+}
+
 impl Connectors {
     /// The most connectors a home keeps, which its vault has room for.
     const MAX: usize = 16;
@@ -516,18 +529,14 @@ impl Connectors {
         }
     }
 
-    /// Keeps the sign-in that `tokens`, of `signer`'s client at `authority`
-    /// for `resource`, make for `target`: as the connector it signs in
-    /// again, or the live one at its server, which keep their ids, or as a
-    /// new one. Writes the vault, with the client if it was registered,
-    /// then the record.
+    /// Keeps `signed_in` for `target`: as the connector it signs in again,
+    /// or the live one at its server, which keep their ids, or as a new
+    /// one. Writes the vault, with the client if it was registered, then
+    /// the record.
     async fn keep(
         &self,
         target: &Target,
-        authority: &Authority,
-        resource: &Resource,
-        signer: &Signer,
-        tokens: Tokens,
+        signed_in: SignedIn,
     ) -> Result<ConnectorId, String> {
         let failed = |why: String| {
             tracing::warn!("Failed to keep a connector: {why}");
@@ -550,32 +559,17 @@ impl Connectors {
             |connector| connector.id,
         );
 
-        // An access token is kept only when no refresh token renews it.
-        let access_token = match tokens.refresh_token {
-            Some(_) => None,
-            None => Some(KeptToken {
-                token: tokens.access_token.clone(),
-                expires_at: tokens.expires_in.map(|secs| {
-                    time::now_ms().saturating_add(secs.saturating_mul(1000))
-                }),
-            }),
-        };
-        let scopes = match &tokens.scope {
-            Some(scope) =>
-                scope.split_whitespace().map(str::to_owned).collect(),
-            None => resource.scopes.clone(),
-        };
         // The entry replaces the connector's, keeping what this version
         // doesn't know of its own, and a registration replaces the
         // issuer's.
         let entry = |vault: &Vault| ConnectorEntry {
             connector: id,
-            issuer: authority.metadata.issuer.clone(),
-            resource: resource.resource.clone(),
-            client_id: signer.client.id.clone(),
-            refresh_token: tokens.refresh_token.clone(),
-            access_token: access_token.clone(),
-            scopes: scopes.clone(),
+            issuer: signed_in.issuer.clone(),
+            resource: signed_in.resource.clone(),
+            client_id: signed_in.client_id.clone(),
+            refresh_token: signed_in.refresh_token.clone(),
+            access_token: signed_in.access_token.clone(),
+            scopes: signed_in.scopes.clone(),
             rest: vault
                 .connectors()
                 .find(|e| e.connector == id)
@@ -584,7 +578,7 @@ impl Connectors {
         };
         let keep = |vault: &mut Vault| {
             let entry = entry(vault);
-            let registered = signer.registered.as_ref();
+            let registered = signed_in.registered.as_ref();
             vault.entries.retain(|e| match e {
                 VaultEntry::Connector(e) => e.connector != id,
                 VaultEntry::DcrClient(client) =>
@@ -629,7 +623,7 @@ impl Connectors {
         // The sign-in may be another account's, so nothing of the last
         // one's is kept.
         self.forget(&id);
-        self.tokens.lock().unwrap().insert(id, Access::of(&tokens));
+        self.tokens.lock().unwrap().insert(id, signed_in.access);
         Ok(id)
     }
 
@@ -679,6 +673,10 @@ impl Connectors {
     /// has one, else its access token, giving up after
     /// [`Self::REVOKE_WAIT`], and returns whether the service was told.
     async fn revoke(&self, vault: &Vault, entry: &ConnectorEntry) -> bool {
+        // No authorization server made a pasted token, so none revokes it.
+        if entry.is_pasted() {
+            return false;
+        }
         let id = entry.connector;
         let refresh = entry.refresh_token.as_ref();
         let refresh = refresh.map(|token| (token, "refresh_token"));
@@ -827,10 +825,12 @@ impl Connectors {
             Some(refresh_token) =>
                 self.refresh(connector, &entry, &client, refresh_token)
                     .await?,
-            None => match entry.access_token.map(Access::kept) {
+            None => match entry.access_token.clone().map(Access::kept) {
                 Some(kept) if usable(&kept) => kept,
                 _ => {
                     let why = match refused {
+                        Some(_) if entry.is_pasted() =>
+                            "The service refused the token",
                         Some(_) => "The service refused its sign-in",
                         None => "The sign-in expired",
                     };
@@ -966,6 +966,65 @@ impl Access {
     fn is_live(&self) -> bool {
         self.expires_at
             .is_none_or(|at| Instant::now() + Connectors::RENEW_BEFORE < at)
+    }
+}
+
+impl SignedIn {
+    /// The sign-in that `tokens`, of `signer`'s client at `authority` for
+    /// `resource`, make.
+    fn new(
+        authority: &Authority,
+        resource: &Resource,
+        signer: &Signer,
+        tokens: Tokens,
+    ) -> Self {
+        // An access token is kept only when no refresh token renews it.
+        let access_token = match tokens.refresh_token {
+            Some(_) => None,
+            None => Some(KeptToken {
+                token: tokens.access_token.clone(),
+                expires_at: tokens.expires_in.map(|secs| {
+                    time::now_ms().saturating_add(secs.saturating_mul(1000))
+                }),
+            }),
+        };
+        let scopes = match &tokens.scope {
+            Some(scope) =>
+                scope.split_whitespace().map(str::to_owned).collect(),
+            None => resource.scopes.clone(),
+        };
+        Self {
+            issuer: authority.metadata.issuer.clone(),
+            resource: resource.resource.clone(),
+            client_id: signer.client.id.clone(),
+            access: Access::of(&tokens),
+            refresh_token: tokens.refresh_token,
+            access_token,
+            scopes,
+            registered: signer.registered.clone(),
+        }
+    }
+
+    /// The sign-in of `token`, pasted for the server at `server`, which no
+    /// authorization server made: it names no issuer or client, and the
+    /// vault keeps the token, which never expires.
+    fn pasted(server: &Url, token: &str) -> Self {
+        Self {
+            issuer: String::new(),
+            resource: server.to_string(),
+            client_id: String::new(),
+            refresh_token: None,
+            access_token: Some(KeptToken {
+                token: token.to_owned(),
+                expires_at: None,
+            }),
+            scopes: Vec::new(),
+            registered: None,
+            access: Access {
+                token: token.to_owned(),
+                expires_at: None,
+            },
+        }
     }
 }
 

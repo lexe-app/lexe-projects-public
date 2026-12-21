@@ -1,6 +1,7 @@
 //! Connectors: a home connects a fake service's MCP server through its
-//! sign-in, keeps the sign-in, signs in again, and removes it; the agent
-//! lists and calls the server's tools, and offers a connector.
+//! sign-in or by a pasted token, keeps the sign-in, signs in again, and
+//! removes it; the agent lists and calls the server's tools, and offers a
+//! connector.
 
 use std::collections::HashMap;
 
@@ -20,7 +21,7 @@ use lexe_bot_core::{
     ids::{ConnectFlowId, ConnectorId},
     log::{AllowedTool, Connector, ConnectorState, Outcome, ToolAllow},
     offer,
-    session::{ConnectOutcome, ConnectorTarget, ToHome},
+    session::{ConnectOutcome, ConnectorTarget, SecretValue, ToHome},
     vault::{ConnectorEntry, Vault, VaultEntry},
 };
 use reqwest::Url;
@@ -120,6 +121,13 @@ impl FakeService {
     /// Has its MCP server take no token from now on.
     fn refuse(&self) {
         self.state.lock().unwrap().refuses = true;
+    }
+
+    /// An API token made at the service, which its MCP server takes.
+    fn make_token(&self) -> String {
+        let token = "api-token-made-at-the-service".to_owned();
+        self.state.lock().unwrap().live.push(token.clone());
+        token
     }
 }
 
@@ -276,8 +284,22 @@ impl<'a> Session<'a> {
 
     /// Starts a flow connecting `target`.
     fn begin(&self, target: ConnectorTarget) -> ConnectFlowId {
+        self.begin_with(target, None)
+    }
+
+    /// Starts a flow connecting `target`, by `token` if given.
+    fn begin_with(
+        &self,
+        target: ConnectorTarget,
+        token: Option<&str>,
+    ) -> ConnectFlowId {
         let flow = ConnectFlowId::from_rng(&mut SysRng::new());
-        let connect = ToHome::ConnectConnector { flow, target };
+        let token = token.map(|token| SecretValue::new(token.to_owned()));
+        let connect = ToHome::ConnectConnector {
+            flow,
+            target,
+            token,
+        };
         self.running.home.take(self.id, connect);
         flow
     }
@@ -330,10 +352,17 @@ impl<'a> Session<'a> {
     /// How a flow connecting `target` ends, which ends before a sign-in.
     async fn refused(&mut self, target: ConnectorTarget) -> String {
         let flow = self.begin(target);
-        match self.ended(flow).await {
-            ConnectOutcome::Failed { why } => why,
-            outcome => panic!("Not refused: {outcome:?}"),
-        }
+        refusal(self.ended(flow).await)
+    }
+
+    /// How a flow connecting `target` by `token`, as pasted, ends.
+    async fn paste(
+        &mut self,
+        target: ConnectorTarget,
+        token: &str,
+    ) -> ConnectOutcome {
+        let flow = self.begin_with(target, Some(token));
+        self.ended(flow).await
     }
 }
 
@@ -356,6 +385,13 @@ fn connected(outcome: ConnectOutcome) -> ConnectorId {
     match outcome {
         ConnectOutcome::ConnectorConnected { connector } => connector,
         outcome => panic!("Not connected: {outcome:?}"),
+    }
+}
+
+fn refusal(outcome: ConnectOutcome) -> String {
+    match outcome {
+        ConnectOutcome::Failed { why } => why,
+        outcome => panic!("Not refused: {outcome:?}"),
     }
 }
 
@@ -702,6 +738,111 @@ async fn a_flow_says_why_it_cant_connect() {
     for (target, why) in refusals {
         assert_eq!(session.refused(target).await, why);
     }
+    running.stop().await;
+}
+
+/// A pasted token connects an address with no sign-in: the vault keeps it,
+/// as a secret, and the record the tools it lists. Once the service
+/// refuses it, the connector is to sign in again, and a removal tells the
+/// service nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pasted_token_connects_without_a_sign_in() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let service = FakeService::start().await;
+    let token = service.make_token();
+    let (running, _) = world.start(Vec::new()).await;
+    let mut session = Session::new(&running);
+
+    let named = address(&service, Some("Tasks"));
+    let id = connected(session.paste(named, &format!(" {token}\n")).await);
+    let connector = world
+        .until("the tools", |model| {
+            let connector = model.connector(&id)?;
+            (!connector.tools.is_empty()).then(|| connector.clone())
+        })
+        .await;
+    assert_eq!(connector.name, "Tasks");
+    assert_eq!(connector.state, ConnectorState::Connected);
+    assert_eq!(connector.tools.len(), 2);
+    assert!(service.tokens().is_empty());
+    assert_eq!(service.registrations(), 0);
+
+    let (_, vault) = world.vault();
+    let found = entries(&vault);
+    let [entry] = found[..] else {
+        panic!("Not one entry: {vault:?}");
+    };
+    assert!(entry.is_pasted());
+    assert_eq!(entry.client_id, "");
+    assert_eq!(entry.refresh_token, None);
+    let kept = entry.access_token.as_ref().unwrap();
+    assert_eq!(kept.token, token);
+    assert_eq!(kept.expires_at, None);
+    assert_eq!(running.home.secrets.scrub(&token), Secrets::MARKER);
+
+    service.refuse();
+    let listing = running.home.connectors.tools(&connector).await;
+    let Err(why) = listing else {
+        panic!("Listed with a refused token");
+    };
+    assert_eq!(
+        why,
+        "The service refused the token. Tasks is signed out: offer it with \
+         offer_connector, with again: \"Tasks\", so that the user signs in \
+         again"
+    );
+    let signed_out = |state: &ConnectorState| *state != connector.state;
+    let connector = world.connector(id, signed_out).await;
+    let why = "The service refused the token".to_owned();
+    assert_eq!(connector.state, ConnectorState::SignIn { why });
+
+    let re = world.request(None, Request::RemoveConnector { connector: id });
+    world.answered(re).await;
+    let removed = |state: &ConnectorState| state.is_removed();
+    let connector = world.connector(id, removed).await;
+    assert_eq!(connector.state, ConnectorState::Removed { revoked: false });
+    assert!(service.revocations().is_empty());
+    let (_, vault) = world.vault();
+    assert!(entries(&vault).is_empty());
+    world.assert_clean().await;
+    running.stop().await;
+}
+
+/// A pasted token connects nothing that its server refuses, nor a listed
+/// service whose page names no token, nor text that is no token, which the
+/// home scrubs all the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pasted_token_is_refused() {
+    let world = World::new(HomeKind::Cloud).await;
+    let service = FakeService::start().await;
+    let (running, _) = world.start(Vec::new()).await;
+    let mut session = Session::new(&running);
+
+    let unknown = "api-token-the-service-never-made";
+    let hey = ConnectorTarget::Listed {
+        key: "hey".to_owned(),
+    };
+    let no_token = "A token is 16 to 2048 characters, with no spaces";
+    let refusals = [
+        (
+            address(&service, Some("Tasks")),
+            unknown,
+            "Tasks refused the token",
+        ),
+        (hey, unknown, "HEY takes no pasted token, so sign in"),
+        (address(&service, None), "too-short", no_token),
+        (
+            address(&service, None),
+            "an api token with spaces",
+            no_token,
+        ),
+    ];
+    for (target, token, why) in refusals {
+        assert_eq!(refusal(session.paste(target, token).await), why);
+    }
+    assert_eq!(running.home.secrets.scrub(unknown), Secrets::MARKER);
+    let (_, vault) = world.vault();
+    assert!(entries(&vault).is_empty());
     running.stop().await;
 }
 
