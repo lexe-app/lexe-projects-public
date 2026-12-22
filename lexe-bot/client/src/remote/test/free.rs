@@ -6,6 +6,7 @@
 use lexe_bot_core::api::{FreePause, TrialStatus};
 
 use super::*;
+use crate::desktop_view::{DesktopClosed, DesktopViewEvent, LOOK_EVERY};
 
 /// The free tier's day of 100 credits, with `used_micro` of them used,
 /// paused for `paused` if it is.
@@ -107,6 +108,28 @@ async fn only_a_device_that_may_wakes_on_the_days_credits() {
     });
     poll_until("the refused wake", async || wakes() == (1, 0)).await;
     assert!(platform.servers().provisioned_without_computer.is_empty());
+}
+
+/// With the day's credits left and no balance, the cloud home would wake
+/// without the computer that its desktop runs on, so a view of the desktop
+/// closes at once and wakes nothing.
+#[tokio::test]
+async fn the_desktop_closes_on_a_home_without_its_computer() {
+    let (client, platform, _watch, home) =
+        free_account(without_computer(), day(38_000, None), 0).await;
+    let view = client.desktop_view(&home.to_string());
+    let closed = DesktopViewEvent::Closed {
+        cause: DesktopClosed::WithoutComputer,
+        why: "On free credits, Cloud runs without its computer, so it has no \
+              desktop. A computer comes with the plan."
+            .to_owned(),
+    };
+    assert_eq!(view.next().await, closed);
+    tokio::time::sleep(LOOK_EVERY * 5).await;
+    let servers = platform.servers();
+    let wakes = (servers.refused_wakes, servers.wakes);
+    assert_eq!((wakes, servers.computerless_wakes), ((0, 0), 0));
+    assert!(servers.provisioned_without_computer.is_empty());
 }
 
 /// Once the day's credits and the balance are spent, nothing wakes, and the

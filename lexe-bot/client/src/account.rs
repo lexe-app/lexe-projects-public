@@ -3645,6 +3645,23 @@ impl AccountState {
         }
     }
 
+    /// Whether cloud home `home` runs without its computer. While the home
+    /// is online, its last status says. Otherwise, lexe.bot starts the home
+    /// without its computer at the next wake when this client may ask for
+    /// that and the credit shown leaves only the other pool to spend.
+    pub fn runs_without_computer(&self, home: &HomeId) -> bool {
+        match self.home_state(home, HomeKind::Cloud) {
+            HomeState::Online { .. } =>
+                self.homes_without_computer.contains(home),
+            HomeState::NoComputer { .. } => false,
+            _ =>
+                self.without_computer
+                    && self
+                        .shown_credits()
+                        .is_some_and(Credits::wakes_without_computer),
+        }
+    }
+
     /// What focus, a request of the user's, or a routine does about waking
     /// cloud home `home`, at `now`, in unix milliseconds, making it a
     /// computer if `make`. It wakes the home at once unless the credit
@@ -5237,6 +5254,13 @@ impl Credits {
     /// ([`Self::wake_micro`]).
     fn wakes(&self, without_computer: bool) -> bool {
         self.wake_micro(without_computer) > 0
+    }
+
+    /// Whether the other pool can pay for a wake of a cloud home and the
+    /// computer's pool can't. A client that may start the home without its
+    /// computer then starts the home without it.
+    fn wakes_without_computer(&self) -> bool {
+        !self.wakes(false) && self.wakes(true)
     }
 
     /// Whether the free tier's day's credits wait for a device of the
@@ -8750,11 +8774,12 @@ mod test {
     }
 
     /// With the free tier's day's credits left and no balance, the cloud
-    /// home wakes only on a client that can start it without its computer.
+    /// home wakes only on a client that can start it without its computer,
+    /// and runs without it, until the home is online and its status says.
     /// Elsewhere it can't wake, and a new chat goes to the machine home.
-    /// Once they are spent, a refused wake stands until they come back. An
-    /// account on a plan, out of credit, still has new chats go to the
-    /// cloud home.
+    /// Once the day's credits are spent, a refused wake stands until they
+    /// come back. An account on a plan, out of credit, still has new chats
+    /// go to the cloud home.
     #[test]
     fn the_days_credits_wake_a_home_without_its_computer() {
         const CREDIT: i64 = credit::CREDIT_MICRO;
@@ -8762,13 +8787,27 @@ mod test {
         state.selected = None;
         state.read_credit(free(38 * CREDIT, None, 0));
         assert!(state.cannot_wake(&cloud));
+        assert!(!state.runs_without_computer(&cloud));
         assert!(!state.wakes_on_ready());
         assert_eq!(state.new_chat_home(), Some(machine));
 
         state.without_computer = true;
         assert!(!state.cannot_wake(&cloud));
+        assert!(state.runs_without_computer(&cloud));
         assert!(state.wakes_on_ready());
         assert_eq!(state.new_chat_home(), Some(cloud));
+
+        // Online, the home runs as its status says. Asleep with a balance,
+        // the home wakes on its computer.
+        let computer = ComputerView::Absent;
+        state.set_home_state(cloud, HomeState::Online { computer });
+        assert!(!state.runs_without_computer(&cloud));
+        state.homes_without_computer.insert(cloud);
+        assert!(state.runs_without_computer(&cloud));
+        state.set_home_state(cloud, HomeState::Asleep);
+        state.read_credit(free(38 * CREDIT, None, 2_400 * CREDIT));
+        assert!(!state.runs_without_computer(&cloud));
+        state.read_credit(free(38 * CREDIT, None, 0));
 
         state.refused_wake = Some(RefusedWake::Unread);
         state.read_credit(free(100 * CREDIT, None, 0));

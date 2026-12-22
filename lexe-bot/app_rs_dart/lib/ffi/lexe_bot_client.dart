@@ -12225,6 +12225,7 @@ enum DesktopClosed {
   untrusted,
   notCloud,
   cannotWake,
+  withoutComputer,
   failed,
 }
 
@@ -12247,6 +12248,8 @@ class FfiConverterDesktopClosed {
       case 7:
         return LiftRetVal(DesktopClosed.cannotWake, 4);
       case 8:
+        return LiftRetVal(DesktopClosed.withoutComputer, 4);
+      case 9:
         return LiftRetVal(DesktopClosed.failed, 4);
       default:
         throw UniffiInternalError(

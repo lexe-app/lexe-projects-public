@@ -551,7 +551,8 @@ class _DesktopViewPageState extends State<DesktopViewPage> {
   }
 
   /// Why the view closed, and what the person can do about it: wake a
-  /// desktop that slept, or see the credit that a wake wants.
+  /// desktop that slept, see the credit that a wake wants, or see the plan
+  /// that brings Cloud's computer.
   Widget closedNote(
     BuildContext context,
     ({DesktopClosed cause, String why}) closed,
@@ -561,10 +562,18 @@ class _DesktopViewPageState extends State<DesktopViewPage> {
     final home = store.home(this.widget.home);
     final credits = store.readCredit;
     final stuck = closed.cause == DesktopClosed.cannotWake && home != null;
+    // Cloud without its computer is no fault, so its note is plain text.
+    final bare = closed.cause == DesktopClosed.withoutComputer;
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        ErrorLine(closed.why),
+        if (bare)
+          Text(
+            closed.why,
+            style: Fonts.fontUI.copyWith(fontSize: Fonts.size200, height: 1.35),
+          )
+        else
+          ErrorLine(closed.why),
         if (stuck) ...[
           const SizedBox(height: Space.s200),
           Text(
@@ -581,6 +590,13 @@ class _DesktopViewPageState extends State<DesktopViewPage> {
             onPressed: this.seeCredit,
             style: smallButton,
             child: const Text("See your credit"),
+          ),
+        ] else if (bare) ...[
+          const SizedBox(height: Space.s300),
+          OutlinedButton(
+            onPressed: this.seeCredit,
+            style: smallButton,
+            child: const Text("See the plan"),
           ),
         ] else if (closed.cause == DesktopClosed.slept) ...[
           const SizedBox(height: Space.s300),

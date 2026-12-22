@@ -1,7 +1,7 @@
 // The view of a cloud home's desktop over a scripted view: its words on the
 // way to the screen, control and its lapse, the keys by their codes and
-// those that leave the screen, a sleep and a desktop that can't wake,
-// hiding; and "Desktop" in a cloud chat's header.
+// those that leave the screen, a sleep, a desktop that can't wake and
+// Cloud without its computer, hiding; and "Desktop" in a cloud chat's header.
 
 import 'dart:async' show Completer, unawaited;
 import 'dart:typed_data' show Uint8List;
@@ -38,6 +38,7 @@ import 'package:lexe_bot/live_view.dart' show codeKeyDown, keysSentinel;
 import 'package:lexe_bot/route/chat.dart' show ChatHeader;
 import 'package:lexe_bot/route/desktop_view.dart' show DesktopViewPage;
 import 'package:lexe_bot/style.dart' show LxTheme;
+import 'package:lexe_bot/widget/components.dart' show ErrorLine;
 import 'package:lexe_bot/widget/live_stage.dart' show LiveStage;
 
 import 'fixtures.dart';
@@ -497,6 +498,25 @@ void main() {
     );
     expect(find.text("Cloud can't wake."), findsOne);
     expect(find.text("See your credit"), findsOne);
+    expect(find.text("Wake Cloud"), findsNothing);
+  });
+
+  testWidgets("a desktop of Cloud without its computer offers the plan", (
+    tester,
+  ) async {
+    final [view] = await pumpDesktop(tester);
+    await tell(
+      tester,
+      view,
+      const ClosedDesktopScreenEvent(
+        cause: DesktopClosed.withoutComputer,
+        why: "Cloud has no computer.",
+      ),
+    );
+    expect(find.text("Cloud has no computer."), findsOne);
+    expect(find.byType(ErrorLine), findsNothing);
+    expect(find.text("See the plan"), findsOne);
+    expect(find.text("See your credit"), findsNothing);
     expect(find.text("Wake Cloud"), findsNothing);
   });
 

@@ -76,6 +76,8 @@ let step = $state<DesktopStep | null>(null);
 let closed = $state<{ cause: DesktopClosed; why: string } | null>(null);
 /** Why the home can't wake, in its row's words, once the view closed so. */
 let stuck = $state<HomeStatus | null>(null);
+/** Whether Cloud runs without its computer, which the plan brings. */
+const bare = $derived(closed?.cause === "without_computer");
 let controlling = $state(false);
 /** In control, the wait for input, which gives control back as it ends. */
 let lapse: ReturnType<typeof setTimeout> | undefined;
@@ -330,7 +332,7 @@ never moves: what a state doesn't show still holds its place. -->
     <div class="screen" class:view-only={!controlling} bind:this={target}></div>
     {#if closed}
       <div class="over">
-        <div class="callout" class:quiet={!!stuck} role="note">
+        <div class="callout" class:quiet={!!stuck || bare} role="note">
           <Icon name="alert" size={16} />
           <div>
             <p>{closed.why}</p>
@@ -343,6 +345,10 @@ never moves: what a state doesn't show still holds its place. -->
         {#if stuck?.action}
           <a class="button secondary" href="/credits" onclick={seeCredit}>
             See your credit
+          </a>
+        {:else if bare}
+          <a class="button secondary" href="/credits" onclick={seeCredit}>
+            See the plan
           </a>
         {:else if closed.cause === "slept"}
           <button

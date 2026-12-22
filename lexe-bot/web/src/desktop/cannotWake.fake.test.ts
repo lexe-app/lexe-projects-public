@@ -120,6 +120,28 @@ describe("the desktop of a home no wake can help, on the fake", () => {
   });
 });
 
+describe("the desktop of Cloud without its computer, on the fake", () => {
+  it("says the plan brings the computer, waking nothing, with the plan", {
+    timeout: 60_000,
+  }, async () => {
+    const { view, closed, waited } = await openDesktop(
+      "free_day_left",
+      "asleep",
+    );
+    expect(await closed()).toEqual({
+      words:
+        "On free credits, Cloud runs without its computer, so it has no " +
+        "desktop. A computer comes with the plan. See the plan",
+      controls: ["See the plan"],
+    });
+    expect(waited()).toBe(false);
+
+    view()!.querySelector<HTMLAnchorElement>(".over a")!.click();
+    await until(() => expect(view()).toBeNull());
+    expect(location.pathname).toBe("/credits");
+  });
+});
+
 describe("the desktop of a halted home, on the fake", () => {
   // A halt stops the agent, not the computer, so the view goes on to ask the
   // host for the desktop, which the fake has none of.

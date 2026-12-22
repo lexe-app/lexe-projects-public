@@ -77,6 +77,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::{
+    account::AccountState,
     client::{Effect, Inner},
     platform::{Socket, SocketMessage},
     view::{ComputerView, ErrorView, HomeState},
@@ -214,6 +215,9 @@ pub enum DesktopClosed {
     /// out of credit or with no computer. A UI may follow `why` with the
     /// reason in the home's own words, as its row says it.
     CannotWake,
+    /// The cloud home runs, or would wake, without the computer that the
+    /// desktop runs on, as it does on the free tier's credits.
+    WithoutComputer,
     /// Anything else, which `why` says.
     Failed,
 }
@@ -358,8 +362,8 @@ impl DesktopView {
             if !account.state.is_cloud(&home) {
                 return Err((DesktopClosed::NotCloud, words::NOT_CLOUD.into()));
             }
-            if account.state.cannot_wake(&home) {
-                return Err(cannot_wake());
+            if let Some(closing) = stuck(&account.state, &home) {
+                return Err(closing);
             }
             Ok((home, account.epoch))
         });
@@ -660,14 +664,14 @@ impl View {
                 let state = &account.state;
                 unlocked.then(|| {
                     let shown = state.home_states.get(&home).cloned();
-                    (shown, !state.cannot_wake(&home))
+                    (shown, stuck(state, &home))
                 })
             });
-            let Some((state, wakes)) = read else {
+            let Some((state, stuck)) = read else {
                 return Err(locked());
             };
-            if !wakes {
-                return Err(cannot_wake());
+            if let Some(closing) = stuck {
+                return Err(closing);
             }
             // The first look found that a wake can help, so it asks for one.
             if !waited {
@@ -1017,9 +1021,18 @@ fn locked() -> Closing {
     (DesktopClosed::Failed, ErrorView::locked().message)
 }
 
-/// Why a view closes for a home that no wake can help.
-fn cannot_wake() -> Closing {
-    (DesktopClosed::CannotWake, words::CANNOT_WAKE.into())
+/// Why a view of cloud home `home` closes before asking the host, if the
+/// view closes then: no wake can help the home, or the home runs without
+/// its computer.
+fn stuck(state: &AccountState, home: &HomeId) -> Option<Closing> {
+    let (cause, why) = if state.cannot_wake(home) {
+        (DesktopClosed::CannotWake, words::CANNOT_WAKE)
+    } else if state.runs_without_computer(home) {
+        (DesktopClosed::WithoutComputer, words::WITHOUT_COMPUTER)
+    } else {
+        return None;
+    };
+    Some((cause, why.into()))
 }
 
 mod words {
@@ -1032,6 +1045,11 @@ mod words {
     pub(super) const NOT_CLOUD: &str = "Only Cloud has a desktop.";
     pub(super) const UNWOKEN: &str = "The desktop didn't wake. Try again.";
     pub(super) const CANNOT_WAKE: &str = "The desktop can't wake now.";
+    pub(super) const WITHOUT_COMPUTER: &str = "On free credits, Cloud \
+                                               runs without its computer, \
+                                               so it has no desktop. A \
+                                               computer comes with the \
+                                               plan.";
     /// As the home's row says of a failed computer.
     pub(super) const COMPUTER_FAILED: &str =
         "Cloud's computer failed to start.";
