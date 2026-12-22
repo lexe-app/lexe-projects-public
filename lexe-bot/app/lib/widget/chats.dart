@@ -577,6 +577,8 @@ class ChatTile extends StatelessWidget {
       date_format.formatRelativeTime(chat.updatedAt),
       ?this.home,
     ].join(" · ");
+    final theme = Theme.of(context);
+    final density = theme.visualDensity;
 
     // Its highlight is ink, which the nearest Material paints. The sidebar's
     // color hides the page's, so the tile has its own.
@@ -600,15 +602,31 @@ class ChatTile extends StatelessWidget {
             ),
             contentPadding: const EdgeInsets.symmetric(horizontal: Space.s300),
             onTap: this.onOpen,
-            title: Text(
-              chat.title,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
-            subtitle: Text(
-              subtitle,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
+            // Both lines are the title, which a tile centers. A title and a
+            // subtitle it sets at fixed baselines, which are low in the
+            // shorter row that a desktop's density gives. The row is as high
+            // as a dense tile with a subtitle, and its lines as far apart.
+            minTileHeight: 64 + density.baseSizeAdjustment.dy,
+            title: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              spacing: 5 + density.vertical * 2,
+              children: [
+                Text(chat.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+                // Styled as the tile styles a dense subtitle.
+                AnimatedDefaultTextStyle(
+                  style: theme.listTileTheme.subtitleTextStyle!.copyWith(
+                    color: this.selected ? p.foreground : null,
+                    fontSize: Fonts.size100,
+                  ),
+                  duration: kThemeChangeDuration,
+                  child: Text(
+                    subtitle,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ],
             ),
             trailing: _markers(
               p,
