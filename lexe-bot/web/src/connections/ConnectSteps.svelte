@@ -111,8 +111,7 @@ function agree(e: SubmitEvent, shown: Step) {
   // Read before the step closes, which takes them.
   const typed = { url, name: serverName, token };
   step = null;
-  const refuse = (error: ErrorView) => {
-    const refused = sentence(error.message);
+  const refuse = (refused: ErrorView) => {
     step =
       shown.kind === "provider"
         ? { ...shown, refused }
@@ -164,6 +163,8 @@ function cancel(opener: string) {
   </h5>
   {#if step}
     {@const shown = step}
+    {@const refused = shown.refused && sentence(shown.refused.message)}
+    {@const badUrl = shown.refused?.kind === "server_address" && refused}
     <!-- No check by the browser: the core answers in its own words. -->
     <form class="step" novalidate onsubmit={(e) => agree(e, shown)}>
       {#if shown.kind === "provider"}
@@ -218,9 +219,17 @@ function cancel(opener: string) {
                   autocapitalize="none"
                   spellcheck="false"
                   placeholder="https://mcp.example.com"
-                  aria-describedby="{id}-url-note"
+                  aria-invalid={!!badUrl}
+                  aria-describedby={badUrl
+                    ? `${id}-url-error ${id}-url-note`
+                    : `${id}-url-note`}
                   bind:value={url}
                 />
+                {#if badUrl}
+                  <p class="error-text" id="{id}-url-error" role="alert">
+                    {badUrl}
+                  </p>
+                {/if}
                 <p class="hint" id="{id}-url-note">
                   Only add a server you trust. Your agent reads whatever it
                   sends back and may act on it. Don't put a password or key in
@@ -297,8 +306,8 @@ function cancel(opener: string) {
           Privacy policy
         </a>
       </div>
-      {#if shown.refused}
-        <p class="error-text" role="alert">{shown.refused}</p>
+      {#if refused && !badUrl}
+        <p class="error-text" role="alert">{refused}</p>
       {/if}
       <div class="buttons">
         <button type="submit" class="sm" disabled={!ready(shown)}>

@@ -710,8 +710,8 @@ describe("a home's connectors, in Settings", () => {
     ]);
   });
 
-  it("shows a refusal in place, keeping what was typed", () => {
-    const { click, fill, heading, lines, target } = section(listing());
+  it("shows a refused address by its field, keeping what was typed", () => {
+    const { click, fill, heading, target } = section(listing());
     const url = "https://me:secret@mcp.example.com/mcp";
     click("Add");
     fill("input[type=url]", url);
@@ -720,11 +720,19 @@ describe("a home's connectors, in Settings", () => {
     fill("input[type=password]", "tok");
     click("Agree and continue");
     const message = "Take the sign-in out of the address and use an API token";
-    update({ kind: "error", error: { kind: "other", message } });
+    update({ kind: "error", error: { kind: "server_address", message } });
     flushSync();
 
     expect(heading()).toBe("Add a service by its address");
-    expect(lines()).toContain(`${message}.`);
+    const address = target.querySelector("input[type=url]")!;
+    const said = [...target.querySelectorAll(".error-text")];
+    expect(said.map((line) => line.textContent?.trim())).toEqual([
+      `${message}.`,
+    ]);
+    expect(said[0].previousElementSibling).toBe(address);
+    expect(address.getAttribute("aria-invalid")).toBe("true");
+    const describedBy = address.getAttribute("aria-describedby")!.split(" ");
+    expect(describedBy).toContain(said[0].id);
     const value = (selector: string) =>
       target.querySelector<HTMLInputElement>(selector)?.value;
     const fields = ["url", "text", "password"];
@@ -733,6 +741,22 @@ describe("a home's connectors, in Settings", () => {
       "Docs",
       "tok",
     ]);
+  });
+
+  it("says any other refusal above the buttons", () => {
+    const { click, fill, lines, target } = section(listing());
+    click("Add");
+    fill("input[type=url]", "https://mcp.example.com/mcp");
+    click("Agree and continue");
+    const message = "This home doesn't offer that service";
+    update({ kind: "error", error: { kind: "other", message } });
+    flushSync();
+
+    expect(lines()).toContain(`${message}.`);
+    const said = target.querySelector(".error-text")!;
+    expect(said.nextElementSibling?.className).toContain("buttons");
+    const address = target.querySelector("input[type=url]")!;
+    expect(address.getAttribute("aria-invalid")).toBe("false");
   });
 
   it("sends no token typed for another service's step", () => {

@@ -8,6 +8,7 @@ import type {
   BlockContent,
   ConnectorView,
   ConnectTarget,
+  ErrorView,
   HomeView,
   ListedConnectorView,
 } from "../../wasm/lexe_bot_wasm.js";
@@ -56,7 +57,7 @@ export type Typed = { url: string; name: string; token: string | null };
  * The step before a sign-in, a provider's or a service's, with why the core
  * refused it, once sent.
  */
-export type Step = (ConnectStep | ServiceStep) & { refused?: string };
+export type Step = (ConnectStep | ServiceStep) & { refused?: ErrorView };
 
 /** What `step` opens with typed: nothing, unless the core refused it. */
 export function typedIn(step: Step | null): Typed {
