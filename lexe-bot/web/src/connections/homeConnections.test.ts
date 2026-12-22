@@ -463,6 +463,15 @@ describe("connecting from Settings", () => {
     return home;
   }
 
+  it("says how the last flow ended as an error, heard once", () => {
+    const { target } = section(failed());
+    const said = target.querySelector(".error-text");
+    expect(said?.textContent).toBe("Google is down.");
+    // The panel's live region says it, with no alert to say it again.
+    expect(said?.parentElement?.getAttribute("aria-live")).toBe("polite");
+    expect(target.querySelector("[role=alert]")).toBeNull();
+  });
+
   it("takes away how the last flow ended as a step opens", () => {
     const { open, step } = section(failed());
     expect(sent).toEqual([]);

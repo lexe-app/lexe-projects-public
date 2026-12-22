@@ -9,8 +9,8 @@ import { openSignIn } from "./signIn";
 /**
  * `flow`, the flow this device runs on `home` that connects an account or
  * a service, as it goes, with Cancel, and `choices` while none does: to
- * start one, or start it again. A flow is the home's, so its cards and
- * Settings all show the same one.
+ * start one, or start it again, under how the last one ended. A flow is the
+ * home's, so its cards and Settings all show the same one.
  */
 let {
   home,
@@ -25,8 +25,10 @@ const panel = $derived(flowPanel(flow));
   <div class="status" aria-live="polite">
     {#if panel.kind === "busy"}
       <p class="busy"><Spinner size={14} /> {panel.line}</p>
-    {:else if panel.line}
+    {:else if panel.kind === "open"}
       <p class="line">{panel.line}</p>
+    {:else if panel.line}
+      <p class="error-text">{panel.line}</p>
     {/if}
   </div>
   {#if panel.kind !== "choices"}
@@ -61,6 +63,11 @@ const panel = $derived(flowPanel(flow));
    * no room. */
   .status:not(:empty) {
     margin-bottom: var(--space-2);
+  }
+
+  /* How the last flow ended, set apart from the choices under it. */
+  .status:has(> .error-text) {
+    margin-bottom: var(--space-3);
   }
 
   .line {
