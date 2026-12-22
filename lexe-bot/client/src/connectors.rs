@@ -1442,7 +1442,10 @@ pub(crate) mod test {
             (preview.expect("A preview"), shows_input)
         };
         let lines = |lines: &[&str]| {
-            lines.iter().map(|line| line.to_string()).collect::<Vec<_>>()
+            lines
+                .iter()
+                .map(|line| line.to_string())
+                .collect::<Vec<_>>()
         };
         let text = |text: &str| PreviewRow::Text {
             text: text.to_owned(),
