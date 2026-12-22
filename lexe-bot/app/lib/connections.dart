@@ -261,6 +261,11 @@ bool startsAgain(ConnectFlowView? flow) => switch (flow?.state) {
   OpenConnectState() => false,
 };
 
+/// Whether `flow` ended with a line saying how, which a step that opens
+/// takes away.
+bool saysEnded(ConnectFlowView? flow) =>
+    flow != null && startsAgain(flow) && flowLine(flow) != null;
+
 /// The line for `flow`, at its provider or service, or none for a flow
 /// that connected. A failure's line is its error's.
 String? flowLine(ConnectFlowView flow) {

@@ -81,6 +81,7 @@ import 'package:lexe_bot/connections.dart'
         offerLine,
         offerTitle,
         providersOf,
+        saysEnded,
         startsAgain;
 import 'package:lexe_bot/connectors.dart' show offerStep, serviceDoes;
 import 'package:lexe_bot/date_format.dart' as date_format;
@@ -3549,9 +3550,15 @@ class _OfferFrameState extends State<_OfferFrame> {
   /// The step before the sign-in, in the buttons' place, while it shows.
   ConnectStep? step;
 
-  /// Shows `step`, unless the card went since, as before a refusal.
+  /// Shows `step`, unless the card went since, as before a refusal. A step
+  /// that opens takes away how the home's last flow ended.
   void show(ConnectStep? step) {
-    if (this.mounted) this.setState(() => this.step = step);
+    if (!this.mounted) return;
+    final widget = this.widget;
+    if (step != null && saysEnded(widget.view?.connect.flow)) {
+      widget.actions.dispatch(rs.DismissConnectionIntent(home: widget.home));
+    }
+    this.setState(() => this.step = step);
   }
 
   @override

@@ -602,6 +602,18 @@ void main() {
       expect(find.text("Continue with Google"), findsOneWidget);
     });
 
+    testWidgets("takes away how its flow ended as a step opens", (
+      tester,
+    ) async {
+      const error = ErrorView(kind: ErrorKind.other, message: "Google is down");
+      final t = await show(
+        tester,
+        connect: flowIn(const FailedConnectState(error: error)),
+      );
+      await tap(tester, "Continue with Google");
+      expect(t.dispatched, [const DismissConnectionIntent(home: "cloud")]);
+    });
+
     testWidgets("once answered, says how in one quiet line", (tester) async {
       const address = ConnectedOfferState(address: "user@example.com");
       await show(tester, state: address);
@@ -1336,6 +1348,19 @@ void main() {
         findsOneWidget,
       );
       expect(connectAt(google), findsOneWidget);
+    });
+
+    testWidgets("takes away how the last flow ended as a step opens", (
+      tester,
+    ) async {
+      const error = ErrorView(kind: ErrorKind.other, message: "Google is down");
+      final sent = await show(
+        tester,
+        cloud(flowIn(const FailedConnectState(error: error))),
+      );
+      await open(tester, google);
+      expect(find.text("Connect a Google account"), findsOneWidget);
+      expect(sent, [const DismissConnectionIntent(home: "cloud")]);
     });
   });
 

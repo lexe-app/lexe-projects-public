@@ -61,6 +61,7 @@ import 'package:lexe_bot/connections.dart'
         privacyPolicy,
         providerName,
         providersOf,
+        saysEnded,
         sentence,
         startsAgain,
         stepTitle,
@@ -931,9 +932,15 @@ class _HomeConnectionsState extends State<HomeConnections> {
   /// The step before a sign-in, while it shows.
   ConnectStep? step;
 
-  /// Shows `step`, unless Settings closed since, as before a refusal.
+  /// Shows `step`, unless Settings closed since, as before a refusal. A step
+  /// that opens takes away how the home's last flow ended.
   void show(ConnectStep? step) {
-    if (this.mounted) this.setState(() => this.step = step);
+    if (!this.mounted) return;
+    final home = this.widget.home;
+    if (step != null && saysEnded(home.connect.flow)) {
+      this.widget.dispatch(DismissConnectionIntent(home: home.id));
+    }
+    this.setState(() => this.step = step);
   }
 
   /// What a provider's step ticks.
