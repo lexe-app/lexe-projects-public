@@ -203,7 +203,7 @@ async function remove(connector: ConnectorView) {
     </ul>
   {/if}
   <HomeFlow home={home.id} flow={home.connect.flow}>
-    {#snippet choices()}
+    {#snippet choices(focus)}
       {#if can?.kind === "unavailable"}
         <p class="hint">{can.why}</p>
       {:else if providers.length || listed}
@@ -213,6 +213,7 @@ async function remove(connector: ConnectorView) {
           services={listed}
           {asked}
           {tick}
+          onstart={focus}
           bind:step
         />
       {:else if can && !home.connections.length}

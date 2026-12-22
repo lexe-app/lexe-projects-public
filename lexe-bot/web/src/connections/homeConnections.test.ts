@@ -479,6 +479,17 @@ describe("connecting from Settings", () => {
     expect(step()).not.toBeNull();
     expect(sent).toEqual([{ kind: "dismiss_connection", home: "cloud" }]);
   });
+
+  it("focuses the flow's panel on Agree and continue", () => {
+    const { open, click, target } = section(cloud());
+    open("Google");
+    click("Agree and continue");
+    const status = target.querySelector("[aria-live]");
+    expect(document.activeElement).toBe(status);
+    // Empty until the flow starts, so its line is heard once, as the live
+    // region's.
+    expect(status?.textContent?.trim()).toBe("");
+  });
 });
 
 const HEY: ListedConnectorView = {

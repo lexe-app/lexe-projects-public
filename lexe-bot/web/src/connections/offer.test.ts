@@ -266,6 +266,13 @@ describe("the step before an offer's sign-in", () => {
     expect(text()).toContain(`${message}.`);
     expect(buttons()).toEqual(["Agree and continue", "Cancel"]);
   });
+
+  it("focuses the flow's panel on Agree and continue", () => {
+    const { target, click } = card(cloud(READY));
+    click("Continue with Google");
+    click("Agree and continue");
+    expect(document.activeElement).toBe(target.querySelector("[aria-live]"));
+  });
 });
 
 describe("an offer to connect a service", () => {

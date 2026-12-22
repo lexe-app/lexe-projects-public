@@ -16,13 +16,21 @@ let {
   home,
   flow,
   choices,
-}: { home: string; flow: ConnectFlowView | null; choices: Snippet } = $props();
+}: {
+  home: string;
+  flow: ConnectFlowView | null;
+  /** Given `focus`, which a flow's start calls, for its line to be heard. */
+  choices: Snippet<[focus: () => void]>;
+} = $props();
 
 const panel = $derived(flowPanel(flow));
+let status = $state<HTMLElement>();
 </script>
 
 <div class="flow">
-  <div class="status" aria-live="polite">
+  <!-- Focused empty as a flow starts, so its line is heard once, as the
+       live region's. -->
+  <div class="status" aria-live="polite" tabindex="-1" bind:this={status}>
     {#if panel.kind === "busy"}
       <p class="busy"><Spinner size={14} /> {panel.line}</p>
     {:else if panel.kind === "open"}
@@ -48,7 +56,7 @@ const panel = $derived(flowPanel(flow));
       </button>
     </div>
   {:else}
-    {@render choices()}
+    {@render choices(() => status?.focus())}
   {/if}
 </div>
 
@@ -68,6 +76,16 @@ const panel = $derived(flowPanel(flow));
   /* How the last flow ended, set apart from the choices under it. */
   .status:has(> .error-text) {
     margin-bottom: var(--space-3);
+  }
+
+  /* A ring only after the keyboard. */
+  .status:focus {
+    outline: none;
+  }
+
+  .status:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: var(--space-1);
   }
 
   .line {

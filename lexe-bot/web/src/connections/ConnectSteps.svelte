@@ -57,6 +57,7 @@ let {
   services = null,
   asked = (p) => firstAsked(p.grants),
   tick = () => {},
+  onstart = () => {},
   step = $bindable(null),
 }: {
   home: string;
@@ -66,6 +67,8 @@ let {
   /** What a provider's step ticks. */
   asked?: (p: ConnectableProvider) => Grant[];
   tick?: (p: ConnectableProvider, grant: Grant, on: boolean) => void;
+  /** Called as Agree closes the step to start its flow. */
+  onstart?: () => void;
   step?: Step | null;
 } = $props();
 
@@ -120,6 +123,7 @@ function agree(e: SubmitEvent, shown: Step) {
   // Read before the step closes, which takes them.
   const typed = { url, name: serverName, token };
   step = null;
+  onstart();
   const refuse = (refused: ErrorView) => {
     step =
       shown.kind === "provider"

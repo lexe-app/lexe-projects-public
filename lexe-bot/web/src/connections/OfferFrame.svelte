@@ -61,9 +61,9 @@ function notNow() {
     <!-- The step repeats it. -->
     {#if !step}<p class="does">{does}</p>{/if}
     <HomeFlow {home} flow={shown?.connect.flow ?? null}>
-      {#snippet choices()}
+      {#snippet choices(focus)}
         {#if step}
-          <ConnectSteps {home} bind:step />
+          <ConnectSteps {home} onstart={focus} bind:step />
         {:else}
           <div class="choices">
             {#if can?.kind === "unavailable"}<p class="why">{can.why}</p>{/if}
