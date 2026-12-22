@@ -55,7 +55,7 @@ use tokio::{
 use url::Url;
 
 use self::{
-    act::{Act, Pressed},
+    act::{Act, Check, Pressed},
     download::{Downloading, Taking},
     live::{Calling, Live},
 };
@@ -723,7 +723,36 @@ impl Driver {
         &self,
         computer: &dyn Machine,
         session: Option<Session>,
+        act: Act,
+        say: &mut (dyn FnMut(&str) + Send),
+    ) -> Result<Outcome, DriverError> {
+        self.act_with(computer, session, act, None, say).await
+    }
+
+    /// Does `act` as [`Self::act`] does, but presses only what `check` lets
+    /// it, as [`Self::pressed`] names it once the thing is found: a click,
+    /// a key, or the Enter after a text. `check` is given `None` where
+    /// nothing could be named, and the act may still press something there
+    /// ([`Self::pressed`]). The page may still change what it presses
+    /// between the check and the press. Other acts are unchecked.
+    pub async fn act_checked(
+        &self,
+        computer: &dyn Machine,
+        session: Option<Session>,
+        act: Act,
+        check: &Check<'_>,
+        say: &mut (dyn FnMut(&str) + Send),
+    ) -> Result<Outcome, DriverError> {
+        self.act_with(computer, session, act, Some(check), say)
+            .await
+    }
+
+    async fn act_with(
+        &self,
+        computer: &dyn Machine,
+        session: Option<Session>,
         mut act: Act,
+        check: Option<&Check<'_>>,
         say: &mut (dyn FnMut(&str) + Send),
     ) -> Result<Outcome, DriverError> {
         if let Act::Upload { path, .. } = &mut act {
@@ -735,7 +764,7 @@ impl Driver {
             let target = open.session_tab(session).await?;
             let target = target.ok_or_else(|| open.words.no_tab())?;
             open.arrive(&target).await?;
-            open.act(computer, session, &target, act).await
+            open.act(computer, session, &target, act, check).await
         }
         .await;
         using.keep(computer).await;

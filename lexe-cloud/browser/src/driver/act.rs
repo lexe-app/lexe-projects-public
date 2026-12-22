@@ -119,6 +119,14 @@ pub trait Admit: Send + Sync {
     fn field(&self, url: &str) -> Result<(), String>;
 }
 
+/// The caller's check of what a press presses, as [`Driver::pressed`] names
+/// it, made once its thing is found and before the mouse or the key goes
+/// ([`Driver::act_checked`]). A refusal is a sentence for a model, which the
+/// act fails with. Its `None` means only that nothing could be named: the
+/// act may still press something ([`Driver::pressed`]).
+pub type Check<'a> =
+    dyn Fn(Option<&Pressed>) -> Result<(), String> + Send + Sync + 'a;
+
 /// What a press would press, as the page names it ([`Driver::pressed`]). A
 /// press that names none may still press something.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -347,16 +355,18 @@ impl Open {
                            can't be acted on: read the page again.";
 
     /// Does `act` in `target`'s tab, `session`'s, then waits for what it set
-    /// off. In a tab that crashed, only a reload and a step back, which take
-    /// it elsewhere, are done.
+    /// off, but presses only what `check` lets it, if given
+    /// ([`Driver::act_checked`]). In a tab that crashed, only a reload and a
+    /// step back, which take it elsewhere, are done.
     pub(super) async fn act(
         &mut self,
         computer: &dyn Machine,
         session: Option<Session>,
         target: &TargetId,
         act: Act,
+        check: Option<&Check<'_>>,
     ) -> Result<Outcome, DriverError> {
-        let cdp = self.cdp.clone();
+        let (cdp, max_bytes) = (self.cdp.clone(), self.config.max_read);
         let cdp_session = self.tab(target)?.session.clone();
         let crashed = match Self::unless_crashed(&cdp, &cdp_session) {
             Err(crashed) if !matches!(act, Act::Reload | Act::Back) =>
@@ -365,25 +375,31 @@ impl Open {
         };
         let mut taking = self.downloading.take(&cdp).await?;
         let tab = self.tab(target)?;
-        let main = match crashed {
+        let tree = match crashed {
             // Its main frame's id is its target's, and it shows no document.
-            true => page::Frame {
-                id: page::FrameId(target.0.clone()),
-                loader_id: page::LoaderId(String::new()),
-                url: String::new(),
-                mime_type: String::new(),
+            true => page::FrameTree {
+                frame: page::Frame {
+                    id: page::FrameId(target.0.clone()),
+                    loader_id: page::LoaderId(String::new()),
+                    url: String::new(),
+                    mime_type: String::new(),
+                },
+                child_frames: Vec::new(),
             },
             false => {
                 let tree = page::GetFrameTree {};
                 let tree = cdp.call(Some(&cdp_session), &tree).await;
-                tree.map_err(helpers::failed)?.frame_tree.frame
+                tree.map_err(helpers::failed)?.frame_tree
             }
         };
+        let main = &tree.frame;
         let mut events = cdp.events();
         let give_up = Instant::now() + Driver::LOAD;
 
         let did = match act {
             Act::Press(key) => {
+                let pressed = Pressed::of_key(&cdp, tab, &tree, key, max_bytes);
+                Self::checked(check, pressed).await?;
                 Self::press(&cdp, &cdp_session, key.stroke).await?;
                 None
             }
@@ -409,39 +425,41 @@ impl Open {
                 }
                 let thing = match reference {
                     Some(reference) =>
-                        Some(Thing::find(&cdp, tab, &main, &reference).await?),
+                        Some(Thing::find(&cdp, tab, main, &reference).await?),
                     None => None,
                 };
                 Self::scroll(&cdp, tab, thing.as_ref(), (dx, dy)).await?;
                 thing.map(|thing| thing.label)
             }
             Act::Hover { reference } => {
-                let thing = Thing::find(&cdp, tab, &main, &reference).await?;
+                let thing = Thing::find(&cdp, tab, main, &reference).await?;
                 let at = Self::point(&cdp, tab, &thing.session, thing.node);
                 let moved = Self::left(MouseEventKind::Moved, at.await?, false);
                 Self::send_input(&cdp, &tab.session, vec![moved]).await?;
                 Some(thing.label)
             }
             Act::Drag { from, to } => {
-                let from = Thing::find(&cdp, tab, &main, &from).await?;
+                let from = Thing::find(&cdp, tab, main, &from).await?;
                 // A select-all, then a drag, would copy what it holds to
                 // where it shows.
                 let hides = "It hides what it holds, so no drag starts on it.";
                 from.check(!from.hides, hides)?;
-                let to = Thing::find(&cdp, tab, &main, &to).await?;
+                let to = Thing::find(&cdp, tab, main, &to).await?;
                 Self::drag(&cdp, tab, &from, &to).await?;
                 Some(from.label)
             }
             Act::Check { reference, checked } => {
-                let thing = Thing::find(&cdp, tab, &main, &reference).await?;
+                let thing = Thing::find(&cdp, tab, main, &reference).await?;
                 Self::set_checked(&cdp, tab, &thing, checked).await?;
                 Some(thing.label)
             }
             Act::Click { reference } => {
-                let thing = Thing::find(&cdp, tab, &main, &reference).await?;
+                let thing = Thing::find(&cdp, tab, main, &reference).await?;
                 let disabled = "It is disabled, so a click would do nothing \
                                 now.";
                 thing.check(!thing.disabled, disabled)?;
+                let pressed = Pressed::clicked(&cdp, tab, main, &thing);
+                Self::checked(check, pressed).await?;
                 Self::click(&cdp, tab, &thing.session, thing.node).await?;
                 Some(thing.label)
             }
@@ -450,26 +468,30 @@ impl Open {
                 text,
                 enter,
             } => {
-                let thing = Thing::find(&cdp, tab, &main, &reference).await?;
+                let thing = Thing::find(&cdp, tab, main, &reference).await?;
                 match &text {
                     Typed::Text(text) =>
                         Self::type_into(&cdp, tab, &thing, text).await?,
                     Typed::Guarded(guarded) =>
-                        guarded.type_into(&cdp, tab, &main, &thing).await?,
+                        guarded.type_into(&cdp, tab, main, &thing).await?,
                 }
                 if enter {
+                    // The text may have changed what Enter presses.
+                    let pressed =
+                        Pressed::entered(&cdp, tab, main, &thing, max_bytes);
+                    Self::checked(check, pressed).await?;
                     let enter = Key::named_stroke("Enter");
                     Self::press(&cdp, &tab.session, enter).await?;
                 }
                 Some(thing.label)
             }
             Act::Choose { reference, option } => {
-                let thing = Thing::find(&cdp, tab, &main, &reference).await?;
+                let thing = Thing::find(&cdp, tab, main, &reference).await?;
                 Self::choose(&cdp, tab, &thing, &option).await?;
                 Some(thing.label)
             }
             Act::Upload { reference, path } => {
-                let thing = Thing::find(&cdp, tab, &main, &reference).await?;
+                let thing = Thing::find(&cdp, tab, main, &reference).await?;
                 Self::upload(&cdp, tab, &thing, path).await?;
                 Some(thing.label)
             }
@@ -487,6 +509,18 @@ impl Open {
         let mut outcome = after.await?;
         outcome.happened.downloads = taking.finish(computer).await;
         Ok(outcome)
+    }
+
+    /// Refuses, with its sentence, what `check` refuses of what `pressed`
+    /// names, if there is a check; else `pressed` isn't asked.
+    async fn checked(
+        check: Option<&Check<'_>>,
+        pressed: impl Future<Output = Result<Option<Pressed>, DriverError>>,
+    ) -> Result<(), DriverError> {
+        let Some(check) = check else {
+            return Ok(());
+        };
+        check(pressed.await?.as_ref()).map_err(DriverError::Failed)
     }
 
     /// What an act in `target`'s tab, whose document was `before`, came to,
@@ -1361,9 +1395,7 @@ impl Pressed {
         match act {
             Act::Click { reference } => {
                 let thing = Thing::find(cdp, tab, main, reference).await?;
-                Self::of(cdp, tab, main, &thing.session, thing.node)
-                    .await
-                    .map(Some)
+                Self::clicked(cdp, tab, main, &thing).await
             }
             Act::Press(key) =>
                 Self::of_key(cdp, tab, tree, *key, max_bytes).await,
@@ -1390,6 +1422,17 @@ impl Pressed {
         let names = Open::names(cdp, &tab.refs, session).await?;
         let (ax, root) = Open::rooted(cdp, session, node).await?;
         Ok(Self::new(&ax, &root, &names, main))
+    }
+
+    /// What a click on `thing` presses: the thing.
+    async fn clicked(
+        cdp: &Cdp,
+        tab: &Tab,
+        main: &page::Frame,
+        thing: &Thing,
+    ) -> Result<Option<Self>, DriverError> {
+        let pressed = Self::of(cdp, tab, main, &thing.session, thing.node);
+        pressed.await.map(Some)
     }
 
     /// What `key` presses in `tab`, whose frame tree is `tree`: for Enter or

@@ -1,3 +1,5 @@
+use std::sync::Mutex;
+
 use serde_json::json;
 
 use super::*;
@@ -556,6 +558,85 @@ async fn a_frames_focused_button_is_named(root_focused: bool) {
     }
 }
 
+/// A check that compares what a click presses with what `pressed` named
+/// refuses a button the page relabelled in between, with its sentence and
+/// before the mouse goes; the same button, as it was, is clicked.
+#[tokio::test]
+async fn a_check_refuses_a_relabelled_button() {
+    let (browser, computer) = FakeBrowser::on_machine();
+    let url = "https://example.com/";
+    let shop = |name| page("Shop", vec![node(2, "button", name, &[])]);
+    browser.serve(url, shop("Continue"));
+    let driver = test_driver();
+    let on = &*computer;
+    let lines = open(&driver, on, url).await.unwrap().text.view(View::Full);
+    let click = || Act::Click {
+        reference: reference(&lines, "Continue"),
+    };
+    let named = pressed(&driver, on, &click()).await.unwrap();
+    let changed = "The page changed what this presses.";
+    let compare = |now: Option<&Pressed>| match now == named.as_ref() {
+        true => Ok(()),
+        false => Err(changed.to_owned()),
+    };
+
+    browser.serve(url, shop("Place order and pay"));
+    let refused = checked(&driver, on, click(), &compare).await;
+    assert!(matches!(refused, Err(DriverError::Failed(why)) if why == changed));
+    assert!(browser.inputs().is_empty(), "{:?}", browser.inputs());
+
+    browser.serve(url, shop("Continue"));
+    checked(&driver, on, click(), &compare).await.unwrap();
+    assert!(browser.inputs().contains(&"mousePressed".to_owned()));
+}
+
+/// A check sees what a key presses, and what the Enter after a text does,
+/// before the key goes, and its refusal keeps the key from going.
+#[tokio::test]
+async fn a_check_comes_before_the_key() {
+    let (browser, computer) = FakeBrowser::on_machine();
+    let url = "https://example.com/";
+    let nodes = vec![
+        node(1, "RootWebArea", "Shop", &[2]),
+        node(2, "form", "", &[3, 4]),
+        field(3, "textbox", "Card"),
+        node(4, "button", "Place order", &[]),
+    ];
+    let site = Site {
+        title: "Shop".to_owned(),
+        nodes: Value::Array(nodes),
+    };
+    browser.serve(url, site);
+    browser.mark_focus();
+    let driver = test_driver();
+    let on = &*computer;
+    let lines = open(&driver, on, url).await.unwrap().text.view(View::Full);
+    let seen = Mutex::new(Vec::new());
+    let refuse = |pressed: Option<&Pressed>| {
+        seen.lock().unwrap().push(pressed.map(|p| p.name.clone()));
+        Err("No.".to_owned())
+    };
+    let enters = || {
+        let keys = browser.sent("Input.dispatchKeyEvent");
+        let enters = keys.iter().filter(|key| key["params"]["key"] == "Enter");
+        enters.count()
+    };
+
+    let typed = Act::Type {
+        reference: reference(&lines, "Card"),
+        text: Typed::Text("4242".to_owned()),
+        enter: true,
+    };
+    let refused = checked(&driver, on, typed, &refuse).await;
+    assert!(matches!(refused, Err(DriverError::Failed(why)) if why == "No."));
+    let enter = Act::Press(Key::named("Enter").unwrap());
+    let refused = checked(&driver, on, enter, &refuse).await;
+    assert!(matches!(refused, Err(DriverError::Failed(why)) if why == "No."));
+    let order = Some("Place order".to_owned());
+    assert_eq!(*seen.lock().unwrap(), [order.clone(), order]);
+    assert_eq!(enters(), 0);
+}
+
 /// A page titled `title`, of `nodes` under its root.
 fn page(title: &str, nodes: Vec<Value>) -> Site {
     let ids = nodes.iter().map(|node| node["backendDOMNodeId"].as_u64());
@@ -591,6 +672,18 @@ async fn pressed(
     act: &Act,
 ) -> Result<Option<Pressed>, DriverError> {
     driver.pressed(computer, None, act, &mut |_| ()).await
+}
+
+/// Does `act` in session `None`'s tab, pressing only what `check` lets it.
+async fn checked(
+    driver: &Driver,
+    computer: &dyn Machine,
+    act: Act,
+    check: &Check<'_>,
+) -> Result<Outcome, DriverError> {
+    driver
+        .act_checked(computer, None, act, check, &mut |_| ())
+        .await
 }
 
 /// Opens a new tab in session `None`, at `url` if one is given.
