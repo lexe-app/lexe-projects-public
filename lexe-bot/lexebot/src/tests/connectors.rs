@@ -43,7 +43,7 @@ use super::{
 use crate::{
     connectors::{self, Showing, catalog::Listed},
     secrets::Secrets,
-    test_utils::backend::Route,
+    test_utils::{Lines, backend::Route},
     time,
 };
 
@@ -1068,6 +1068,49 @@ async fn a_token_the_home_cant_keep_is_refused() {
     running.stop().await;
 }
 
+/// A listing warns of each tool that a listed service's rules name and its
+/// server doesn't list as it changes the record's tools, and not while they
+/// stay as they are.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_listing_warns_of_a_gone_tool_as_the_record_changes() {
+    let world = World::new(HomeKind::Cloud).await;
+    let service = FakeService::start().await;
+    let connector = Connector {
+        listed: Some("hey".to_owned()),
+        ..world.connector_at(&service.server(), ConnectorState::Connected)
+    };
+    world.write_as_home(vec![record(connector.clone())]);
+    let vault = Vault {
+        entries: vec![entry(&service, connector.id, &refresh_token(0))],
+        rest: Default::default(),
+    };
+    world.set_vault(1, &vault);
+    let (running, _) = world.start(Vec::new()).await;
+    // A listing takes its token from the vault, which the start opens.
+    running.home.connections.until_started().await;
+
+    // The fake lists none of the tools that HEY's rules name.
+    let hey = Listed::find("hey").unwrap();
+    let named = hey.sends.unwrap().len() + hey.others.len();
+    let (lines, _logging) = Lines::capture();
+    let warned = || {
+        let lines = lines.lines().into_iter();
+        lines
+            .filter(|line| line.contains("which the catalog names"))
+            .count()
+    };
+    let connectors = &running.home.connectors;
+    connectors.tools(&connector).await.unwrap();
+    assert_eq!(warned(), named);
+    connectors.tools(&connector).await.unwrap();
+    assert_eq!(warned(), named);
+    service.change();
+    connectors.tools(&connector).await.unwrap();
+    assert_eq!(warned(), 2 * named);
+    world.assert_clean().await;
+    running.stop().await;
+}
+
 /// A connector's name is its alone among the home's, whatever the case:
 /// an address that would share one is refused until it gets another,
 /// while signing in again or adding the same server again keeps it. A
@@ -1673,9 +1716,10 @@ async fn a_changed_tool_is_refused() {
 /// path, case or port, is held to that service's rules: a tool that the
 /// list has always ask, or that may change something while the service's
 /// sending tools are unread, asks whatever the user allows, and one that
-/// reaches other people takes a signed approval. Its read-only tools ask
-/// until allowed, as only the listed service's are trusted. An address at
-/// another host is held to none.
+/// reaches other people, or may change something while the service names
+/// it neither a sending tool nor another tool, takes a signed approval.
+/// Its read-only tools ask until allowed, as only the listed service's are
+/// trusted. An address at another host is held to none.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_address_at_a_listed_host_keeps_its_rules() {
     let mut world = World::new(HomeKind::Cloud).await;
@@ -1717,7 +1761,7 @@ async fn an_address_at_a_listed_host_keeps_its_rules() {
     };
     let (asks, signed) = (Some(Gate::Approval), Some(Gate::SignedApproval));
     let stripe = [asks, asks, asks, asks];
-    let hey = [asks, asks, asks, signed];
+    let hey = [signed, signed, asks, signed];
     assert_eq!(gates(), [stripe, stripe, stripe, hey, [asks; 4]]);
 
     // Every tool allowed: only what the rules let the user allow runs.
@@ -1728,7 +1772,7 @@ async fn an_address_at_a_listed_host_keeps_its_rules() {
     }
     world.read_by(&running).await;
     let stripe = [asks, asks, None, asks];
-    let hey = [None, None, None, signed];
+    let hey = [signed, signed, None, signed];
     assert_eq!(gates(), [stripe, stripe, stripe, hey, [None; 4]]);
     world.assert_clean().await;
     running.stop().await;

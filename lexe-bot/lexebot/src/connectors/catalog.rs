@@ -6,8 +6,12 @@
 //! service is listed only if the probe showed its authorization server, a
 //! client document (CIMD) or registration (DCR), and PKCE with S256.
 
+use std::collections::HashSet;
+
 use lexe_bot_core::{
-    deploy::Deployment, log::Connector, session::ListedConnector,
+    deploy::Deployment,
+    log::{Connector, ConnectorTool},
+    session::ListedConnector,
 };
 use reqwest::Url;
 
@@ -32,6 +36,11 @@ pub(crate) struct Listed {
     /// its documentation, while each of its tools that may change something
     /// asks every time.
     pub sends: Option<&'static [&'static str]>,
+    /// Its other tools, which reach no one else, reads included, read from
+    /// where `sends` was, and empty while `sends` is `None`. Any tool that
+    /// neither names and its server doesn't mark read-only is held to reach
+    /// other people ([`Self::may_send`]), as one added later might.
+    pub others: &'static [&'static str],
     /// Where a person makes an API token that its server takes in place of
     /// a sign-in, if its page says it takes one.
     pub token_at: Option<&'static str>,
@@ -60,6 +69,45 @@ impl Listed {
     pub(crate) fn ruling(connector: &Connector) -> Option<&'static Self> {
         let named = connector.listed.as_deref().and_then(Self::find);
         named.or_else(|| Self::at(&connector.server))
+    }
+
+    /// Whether its rules hold `tool` to reach other people: `sends` names
+    /// it, or, once `sends` is read, it isn't marked read-only and `others`
+    /// doesn't name it.
+    pub(crate) fn may_send(&self, tool: &ConnectorTool) -> bool {
+        let name = tool.name.as_str();
+        self.sends.is_some_and(|sends| {
+            sends.contains(&name)
+                || (!tool.read_only && !self.others.contains(&name))
+        })
+    }
+
+    /// Whether `tool` asks whatever the user allows under its rules: it may
+    /// reach other people ([`Self::may_send`]), the list has it always ask,
+    /// or it may change something while `sends` is unread, as any such
+    /// might reach other people.
+    pub(crate) fn always_asks(&self, tool: &ConnectorTool) -> bool {
+        self.may_send(tool)
+            || self.always_ask.contains(&tool.name.as_str())
+            || (self.sends.is_none() && !tool.read_only)
+    }
+
+    /// Warns of each tool that its `sends` or `others` names and `listed`,
+    /// the names its server lists, lacks, as a renamed or removed tool
+    /// would be. Its rules already hold a renamed tool to reach other
+    /// people unless its server marks it read-only.
+    pub(crate) fn warn_unlisted<'a>(
+        &self,
+        listed: impl IntoIterator<Item = &'a str>,
+    ) {
+        let listed = listed.into_iter().collect::<HashSet<_>>();
+        let named = self.sends.unwrap_or_default().iter().chain(self.others);
+        let service = self.name;
+        for tool in named.filter(|tool| !listed.contains(*tool)) {
+            tracing::warn!(
+                "{service} lists no tool {tool}, which the catalog names"
+            );
+        }
     }
 
     /// The services that a home whose backend is at `backend_url` offers,
@@ -95,7 +143,8 @@ impl Listed {
 pub(crate) const LIST: &[Listed] = &[
     // https://www.hey.com/ai/, probed 2026-12-20: CIMD and DCR, S256. Its
     // tools that reach other people, as https://www.hey.com/ai/tools/ listed
-    // them on 2026-12-21, are its `sends`.
+    // them on 2026-12-21, are its `sends`, and its other tools, as that
+    // page listed them on 2026-12-22, its `others`.
     Listed {
         key: "hey",
         name: "HEY",
@@ -105,6 +154,51 @@ pub(crate) const LIST: &[Listed] = &[
         issuer: "https://app.hey.com",
         always_ask: &[],
         sends: Some(&["send_draft"]),
+        others: &[
+            "get_me",
+            "get_hey_guide",
+            "get_by_url",
+            "get_imbox",
+            "get_feed",
+            "get_paper_trail",
+            "get_reply_later",
+            "get_set_aside",
+            "get_bubble_up",
+            "search_mail",
+            "get_thread",
+            "get_message",
+            "list_drafts",
+            "get_draft",
+            "list_labels",
+            "get_screener",
+            "list_contacts",
+            "get_contact",
+            "list_calendars",
+            "get_calendar_items",
+            "get_day",
+            "get_week",
+            "create_draft",
+            "reply_draft",
+            "update_draft",
+            "delete_draft",
+            "move_to_imbox",
+            "move_to_feed",
+            "move_to_paper_trail",
+            "move_to_reply_later",
+            "move_to_set_aside",
+            "mark_seen",
+            "mark_unseen",
+            "schedule_bubble_up",
+            "cancel_bubble_up",
+            "add_label",
+            "remove_label",
+            "screen_out_sender",
+            "create_todo",
+            "update_todo",
+            "complete_todo",
+            "uncomplete_todo",
+            "delete_todo",
+        ],
         token_at: None,
     },
     // https://help.ticktick.com/articles/7438129581631995904, probed
@@ -119,6 +213,7 @@ pub(crate) const LIST: &[Listed] = &[
         issuer: "https://ticktick.com/",
         always_ask: &[],
         sends: None,
+        others: &[],
         token_at: Some(
             "In the web app: Settings > Account & Security > API Token",
         ),
@@ -126,7 +221,8 @@ pub(crate) const LIST: &[Listed] = &[
     // https://airtable.com/developers/agents/mcp/getting-started, probed
     // 2026-12-20: CIMD and DCR, S256. Its tools that reach other people, as
     // https://airtable.com/developers/agents/mcp/tools listed them on
-    // 2026-12-21, are its `sends`.
+    // 2026-12-21, are its `sends`, and its other tools, as that page listed
+    // them on 2026-12-22, its `others`.
     Listed {
         key: "airtable",
         name: "Airtable",
@@ -141,12 +237,53 @@ pub(crate) const LIST: &[Listed] = &[
             "update_automation",
             "create_interface",
         ]),
+        others: &[
+            "delete_automation",
+            "fetch_automation_input_data",
+            "get_automation",
+            "get_create_automation_instructions",
+            "list_automations",
+            "create_base",
+            "list_bases",
+            "list_permission_sets",
+            "search_bases",
+            "create_field",
+            "update_field",
+            "get_form_schema",
+            "delete_interface",
+            "delete_page",
+            "list_records_for_page",
+            "get_record_for_page",
+            "get_page_layout",
+            "describe_page_element",
+            "describe_page_type",
+            "describe_custom_element",
+            "list_pages_for_base",
+            "get_custom_element_documentation",
+            "create_records_for_table",
+            "delete_records_for_table",
+            "display_records_for_table",
+            "list_records_for_table",
+            "revert_action",
+            "search_candidate_linked_records",
+            "search_records",
+            "update_records_for_table",
+            "create_table",
+            "delete_table",
+            "get_table_schema",
+            "list_views_for_table",
+            "list_tables_for_base",
+            "update_table",
+            "list_workspaces",
+            "list_external_accounts",
+        ],
         token_at: None,
     },
     // https://developer.calendly.com/docs/mcp/calendly-mcp-server, probed
     // 2026-12-20: DCR, S256. Its tools that reach other people, as
     // https://developer.calendly.com/docs/mcp/supported-tools listed them on
-    // 2026-12-21, are its `sends`.
+    // 2026-12-21, are its `sends`, and its other tools, as that page listed
+    // them on 2026-12-22, its `others`.
     Listed {
         key: "calendly",
         name: "Calendly",
@@ -164,6 +301,54 @@ pub(crate) const LIST: &[Listed] = &[
             "shares-create_share",
             "scheduling_links-create_single_use_scheduling_link",
         ]),
+        others: &[
+            "event_types-create_event_type",
+            "event_types-update_event_type",
+            "event_types-list_event_types",
+            "event_types-get_event_type",
+            "event_types-list_event_type_available_times",
+            "event_types-list_event_type_availability_schedule",
+            "event_types-update_event_type_availability_schedule",
+            "locations-list_user_meeting_locations",
+            "meetings-list_events",
+            "meetings-get_event",
+            "meetings-list_event_invitees",
+            "meetings-get_event_invitee",
+            "availability-list_user_availability_schedules",
+            "availability-get_user_availability_schedule",
+            "availability-list_user_busy_times",
+            "meetings-get_invitee_no_show",
+            "meetings-delete_invitee_no_show",
+            "routing_forms-list_routing_forms",
+            "routing_forms-get_routing_form",
+            "routing_forms-list_routing_form_submissions",
+            "routing_forms-get_routing_form_submission",
+            "users-get_current_user",
+            "users-get_user",
+            "organizations-get_organization",
+            "organizations-list_organization_memberships",
+            "organizations-get_organization_membership",
+            "organizations-list_organization_invitations",
+            "notetaker-list_recaps",
+            "notetaker-get_recap",
+            "notetaker-get_recap_transcript",
+            "contacts-list_contacts",
+            "contacts-get_contact",
+            "contacts-list_custom_fields",
+            "contacts-create_custom_field",
+            "contacts-create_contact",
+            "contacts-update_contact",
+            "contacts-delete_contact",
+            "contact_lists-get_contact_lists",
+            "contact_lists-create_contact_list",
+            "contact_lists-update_contact_list",
+            "contact_lists-add_contacts_to_list",
+            "contact_lists-remove_contacts_from_list",
+            "notes-get_notes",
+            "notes-create_note",
+            "list_calendly_skills",
+            "load_calendly_skill",
+        ],
         token_at: None,
     },
     // https://developer.clickup.com/docs/connect-an-ai-assistant-to-clickups-mcp-server,
@@ -177,6 +362,7 @@ pub(crate) const LIST: &[Listed] = &[
         issuer: "https://mcp.clickup.com",
         always_ask: &[],
         sends: None,
+        others: &[],
         token_at: None,
     },
     // https://developers.cloudflare.com/agents/model-context-protocol/mcp-servers-for-cloudflare/,
@@ -190,6 +376,7 @@ pub(crate) const LIST: &[Listed] = &[
         issuer: "https://mcp.cloudflare.com",
         always_ask: &[],
         sends: None,
+        others: &[],
         token_at: None,
     },
     // https://dev.evernote.com/mcp, probed 2026-12-20: DCR, S256.
@@ -202,6 +389,7 @@ pub(crate) const LIST: &[Listed] = &[
         issuer: "https://accounts.evernote.com",
         always_ask: &[],
         sends: None,
+        others: &[],
         token_at: None,
     },
     // https://www.fastmail.com/blog/an-mcp-server-for-fastmail/, probed
@@ -215,6 +403,7 @@ pub(crate) const LIST: &[Listed] = &[
         issuer: "https://api.fastmail.com",
         always_ask: &[],
         sends: None,
+        others: &[],
         token_at: None,
     },
     // https://docs.fireflies.ai/getting-started/mcp-configuration, probed
@@ -228,6 +417,7 @@ pub(crate) const LIST: &[Listed] = &[
         issuer: "https://api.fireflies.ai/",
         always_ask: &[],
         sends: None,
+        others: &[],
         token_at: None,
     },
     // https://www.granola.ai/blog/granola-mcp, probed 2026-12-20: CIMD and
@@ -241,6 +431,7 @@ pub(crate) const LIST: &[Listed] = &[
         issuer: "https://mcp-auth.granola.ai",
         always_ask: &[],
         sends: None,
+        others: &[],
         token_at: None,
     },
     // https://linear.app/docs/mcp, probed 2026-12-20: CIMD and DCR, S256.
@@ -253,6 +444,7 @@ pub(crate) const LIST: &[Listed] = &[
         issuer: "https://mcp.linear.app",
         always_ask: &[],
         sends: None,
+        others: &[],
         token_at: None,
     },
     // https://docs.mercury.com/docs/connecting-mercury-mcp, probed
@@ -272,6 +464,7 @@ pub(crate) const LIST: &[Listed] = &[
             "approveReimbursement",
         ],
         sends: None,
+        others: &[],
         token_at: None,
     },
     // https://developers.notion.com/guides/mcp/get-started-with-mcp, probed
@@ -285,6 +478,7 @@ pub(crate) const LIST: &[Listed] = &[
         issuer: "https://mcp.notion.com",
         always_ask: &[],
         sends: None,
+        others: &[],
         token_at: None,
     },
     // https://docs.stripe.com/mcp, probed 2026-12-20: DCR, S256. Its tools
@@ -304,12 +498,14 @@ pub(crate) const LIST: &[Listed] = &[
             "stripe_api_write",
         ],
         sends: None,
+        others: &[],
         token_at: None,
     },
     // https://www.todoist.com/help/todoist/todoist-and-ai/connect-todoist-to-an-ai-assistant-xMSzFfHng,
     // probed 2026-12-20: CIMD and DCR, S256. Its tools that reach other
     // people, which its server's source, https://github.com/Doist/todoist-ai,
-    // marked open world on 2026-12-21, are its `sends`.
+    // marked open world on 2026-12-21, are its `sends`, and its other tools
+    // there on 2026-12-22, its `others`.
     Listed {
         key: "todoist",
         name: "Todoist",
@@ -330,6 +526,53 @@ pub(crate) const LIST: &[Listed] = &[
             "add-template",
             "update-template",
         ]),
+        others: &[
+            "add-filters",
+            "add-folders",
+            "add-labels",
+            "add-projects",
+            "add-sections",
+            "analyze-project-health",
+            "complete-tasks",
+            "delete-object",
+            "fetch",
+            "fetch-object",
+            "find-activity",
+            "find-comments",
+            "find-completed-tasks",
+            "find-filters",
+            "find-folders",
+            "find-labels",
+            "find-project-collaborators",
+            "find-projects",
+            "find-reminders",
+            "find-sections",
+            "find-tasks",
+            "find-tasks-by-date",
+            "find-templates",
+            "get-overview",
+            "get-productivity-stats",
+            "get-project-activity-stats",
+            "get-project-health",
+            "get-user-status",
+            "get-workspace-insights",
+            "import-into-project",
+            "list-workspaces",
+            "project-management",
+            "project-move",
+            "reorder-objects",
+            "reschedule-tasks",
+            "search",
+            "uncomplete-tasks",
+            "update-comments",
+            "update-filters",
+            "update-folders",
+            "update-labels",
+            "update-projects",
+            "update-sections",
+            "user-info",
+            "view-attachment",
+        ],
         token_at: None,
     },
     // https://github.com/atlassian/trello-mcp-server, probed 2026-12-20:
@@ -343,6 +586,7 @@ pub(crate) const LIST: &[Listed] = &[
         issuer: "https://auth.atlassian.com/VCeDsk8ZHncYF1g234fKtc4lNipbBhu3",
         always_ask: &[],
         sends: None,
+        others: &[],
         token_at: None,
     },
     // https://docs.wise.com/mcp/wise-mcp, probed 2026-12-20: CIMD alone,
@@ -357,6 +601,7 @@ pub(crate) const LIST: &[Listed] = &[
         issuer: "https://mcp.wise.com",
         always_ask: &[],
         sends: None,
+        others: &[],
         token_at: None,
     },
     // https://dev.wix.com/docs/sdk/articles/use-the-wix-mcp/about-the-wix-mcp,
@@ -370,6 +615,7 @@ pub(crate) const LIST: &[Listed] = &[
         issuer: "https://mcp.wix.com",
         always_ask: &[],
         sends: None,
+        others: &[],
         token_at: None,
     },
     // https://wordpress.com/support/mcp/mcp-server/, probed 2026-12-20:
@@ -383,6 +629,7 @@ pub(crate) const LIST: &[Listed] = &[
         issuer: "https://public-api.wordpress.com",
         always_ask: &[],
         sends: None,
+        others: &[],
         token_at: None,
     },
 ];
@@ -399,15 +646,15 @@ mod helpers {
 
 #[cfg(test)]
 mod test {
-    use std::collections::HashSet;
-
     use lexe_bot_core::log::ConnectorState;
     use lexe_byte_array::ByteArray;
 
     use super::*;
+    use crate::test_utils::Lines;
 
     /// Each entry's addresses are https, without a query, and its key,
-    /// name and server's host are its alone.
+    /// name and server's host are its alone. Its `others` wait for its
+    /// `sends`, and the two name each tool once.
     #[test]
     fn the_list_holds() {
         let keys = LIST.iter().map(|listed| listed.key).collect::<Vec<_>>();
@@ -429,6 +676,14 @@ mod test {
             assert!(ours(listed.issuer), "{key}");
             let at = Listed::at(listed.server).map(|at| at.key);
             assert_eq!(at, Some(key), "{key}");
+            let sends = listed.sends.unwrap_or_default();
+            assert!(
+                listed.sends.is_some() || listed.others.is_empty(),
+                "{key}"
+            );
+            let named = sends.iter().chain(listed.others);
+            let named_len = sends.len() + listed.others.len();
+            assert_eq!(named.collect::<HashSet<_>>().len(), named_len, "{key}");
         }
     }
 
@@ -440,6 +695,7 @@ mod test {
         assert!(Listed::find("nope").is_none());
         let unread = Listed {
             sends: None,
+            others: &[],
             ..*hey
         };
         assert!(unread.offered(Deployment::Staging));
@@ -499,5 +755,30 @@ mod test {
         // A listed service's key names it wherever its server moves.
         assert_eq!(ruling("https://new.hey.example", Some("hey")), Some("hey"));
         assert_eq!(ruling("https://mcp.hey.com", Some("gone")), Some("hey"));
+    }
+
+    /// A home warns of each tool that a listed service's `sends` or
+    /// `others` names and its server doesn't list.
+    #[test]
+    fn a_tool_gone_from_a_listing_warns() {
+        let hey = Listed::find("hey").unwrap();
+        let named = hey.sends.unwrap().iter().chain(hey.others);
+        let named = named.copied().collect::<Vec<_>>();
+        let (lines, _logging) = Lines::capture();
+        hey.warn_unlisted(named.iter().copied().chain(["a_new_tool"]));
+        assert_eq!(lines.lines(), Vec::<String>::new());
+
+        let gone = ["send_draft", "mark_seen"];
+        hey.warn_unlisted(
+            named.into_iter().filter(|tool| !gone.contains(tool)),
+        );
+        let lines = lines.lines();
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        for (line, tool) in lines.iter().zip(gone) {
+            assert!(line.contains(" WARN "), "{line}");
+            let warning =
+                format!("HEY lists no tool {tool}, which the catalog names");
+            assert!(line.ends_with(&warning), "{line}");
+        }
     }
 }

@@ -1092,7 +1092,9 @@ impl Connectors {
     }
 
     /// Writes the tools of `list` in `connector`'s record if they differ
-    /// from its latest's.
+    /// from its latest's, and then warns of each tool that the listed
+    /// service's rules name and a whole `list` lacks
+    /// ([`Listed::warn_unlisted`]).
     async fn record_tools(&self, connector: &Connector, list: &ToolList) {
         let tools = list.tools.iter().take(Connector::MAX_TOOLS);
         let tools = tools.map(|tool| Self::kept(connector, tool));
@@ -1103,6 +1105,13 @@ impl Connectors {
         if latest.tools == tools {
             return;
         }
+
+        if let Some(rules) = Listed::ruling(connector)
+            && !list.cut
+        {
+            rules.warn_unlisted(list.tools.iter().map(|tool| &*tool.name));
+        }
+
         let body = Body::Connector {
             connector: Connector { tools, ..latest },
             re: None,
