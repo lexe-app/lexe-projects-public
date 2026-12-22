@@ -100,6 +100,9 @@ pub struct Home {
     /// [`Self::UNREAD_STOP_LASTS`] while the home hasn't read the request.
     /// See [`Self::stop`].
     pub asked_stops: Mutex<AskedStops>,
+    /// The chats with a prefill waiting for the log's check
+    /// ([`Self::prefill`]).
+    pub waiting_prefills: Mutex<BTreeSet<ChatId>>,
     /// Whether the home is in use, which a cloud home reports.
     pub in_use: InUse,
     /// Times the start's steps, which a cloud home reports.
@@ -465,18 +468,33 @@ impl Home {
     }
 
     /// Prefills the provider's cache for `chat`'s next turn, in the
-    /// background, unless the home halted or its log isn't checked yet.
+    /// background, once the home's log is checked, unless the home halts or
+    /// stops first. Each prefill is a charged request, so while one of a
+    /// chat's prefills waits for the check, the chat gets no other. One that
+    /// waited does nothing if a turn of the chat is under way when the check
+    /// ends, as that turn's own first request fills the cache.
     pub fn prefill(self: &Arc<Self>, chat: ChatId) {
-        if self.log.halted().is_some() || !self.log.is_checked() {
+        // The home writes nothing before the check, so a turn under way now
+        // is still under way when the check ends.
+        let waits = !self.log.is_checked();
+        if waits && self.log.read(|model| model.running(&chat)) {
             return;
         }
-        let turn = self.log.read(|model| {
-            model.chat(&chat)?;
-            Some(self.turn(model, &chat, None))
-        });
-        let Some(turn) = turn else { return };
+        if !self.waiting_prefills.lock().unwrap().insert(chat) {
+            return;
+        }
         let home = self.clone();
         tokio::spawn(async move {
+            let checked = home.log.checked().await;
+            let turn = checked.ok().and_then(|()| {
+                home.log.read(|model| {
+                    model.chat(&chat)?;
+                    let under_way = waits && model.running(&chat);
+                    (!under_way).then(|| home.turn(model, &chat, None))
+                })
+            });
+            home.waiting_prefills.lock().unwrap().remove(&chat);
+            let Some(turn) = turn else { return };
             let request = home.harness.request(&turn, &*home.computer).await;
             if let Some(request) = request {
                 home.tap.prefill(chat, request).await;

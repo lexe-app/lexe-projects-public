@@ -956,6 +956,7 @@ impl Running {
             stopped_turns: Mutex::new(BTreeSet::new()),
             lanes: Mutex::new(BTreeMap::new()),
             asked_stops: Mutex::new(BTreeMap::new()),
+            waiting_prefills: Mutex::new(BTreeSet::new()),
             in_use: InUse::default(),
             clock,
             files: InFlight::default(),

@@ -2,10 +2,10 @@
 //! record of the home's, which names a node of the request it counts in.
 
 use async_trait::async_trait;
-use lexe_bot_core::log::Usage;
+use lexe_bot_core::{log::Usage, session::ToHome};
 use tokio::sync::watch;
 
-use super::*;
+use super::{chat_only::vouch, rollback::status, *};
 
 /// What the test provider's every call but a title's uses.
 const FIXED: Usage = Usage {
@@ -114,6 +114,95 @@ async fn a_prefill_counts_at_the_next_message() {
     let opened = used_by_node(&model, &opened);
     assert_eq!(opened, [vec![], vec![], vec![(glm, FIXED)], vec![]]);
     running.stop().await;
+}
+
+/// A device sends the keystrokes it held while the home slept before its
+/// mark, and the mark is what checks a home without a computer. Those
+/// keystrokes prefill the chat once the mark checks the home, and only
+/// once, however many came.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_prefill_waits_for_the_check() {
+    let mut world = World::without_computer().await;
+    let chat = a_slept_chat(&mut world).await;
+    let (running, _) = world.start(Vec::new()).await;
+    world.read_by(&running).await;
+    let (_, client) = status(&running);
+    for _ in 0..3 {
+        running.home.take(client, ToHome::Typing { chat });
+    }
+    assert!(!running.home.log.is_checked());
+    assert_eq!(running.home.waiting_prefills.lock().unwrap().len(), 1);
+
+    vouch(&running, None);
+    prefilled(&running, chat).await;
+    let used = running.home.tap.take_prefilled(chat);
+    let glm = ModelId::from("glm-5.3");
+    assert_eq!(used.into_iter().collect::<Vec<_>>(), [(glm, FIXED)]);
+    assert!(running.home.waiting_prefills.lock().unwrap().is_empty());
+    running.stop().await;
+}
+
+/// A send that wakes a home without its computer is in the log before the
+/// device's held keystroke and mark arrive, and the send's turn makes the
+/// chat's next request itself. So the keystroke prefills nothing, and the
+/// turn runs once the mark checks the home.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_waking_send_takes_the_prefills_place() {
+    let mut world = World::without_computer().await;
+    let chat = a_slept_chat(&mut world).await;
+    let send = world.send(chat, "again");
+    let (running, _) = world.start(vec![vec![say("Again")]]).await;
+    world.read_by(&running).await;
+    let (_, client) = status(&running);
+    running.home.take(client, ToHome::Typing { chat });
+    assert!(running.home.waiting_prefills.lock().unwrap().is_empty());
+
+    vouch(&running, None);
+    world.answered(send).await;
+    let expected = [
+        "user: hi",
+        "assistant: Hello",
+        "user: again",
+        "assistant: Again",
+    ];
+    world.path_is(chat, &expected).await;
+    world.assert_clean().await;
+    assert!(!running.home.tap.has_prefilled(chat));
+    assert!(
+        used_by_node(&world.model(), &chat)
+            .iter()
+            .all(Vec::is_empty)
+    );
+    running.stop().await;
+    assert!(world.backend.usage().is_empty());
+}
+
+/// A send that the home reads while a keystroke's prefill waits for the
+/// check takes the prefill's place too, as its turn is under way when the
+/// check ends.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_send_while_a_prefill_waits_takes_its_place() {
+    let mut world = World::without_computer().await;
+    let chat = a_slept_chat(&mut world).await;
+    let (running, _) = world.start(vec![vec![Step::Wait]]).await;
+    world.read_by(&running).await;
+    let (_, client) = status(&running);
+    running.home.take(client, ToHome::Typing { chat });
+    let send = world.send(chat, "again");
+    world.read_by(&running).await;
+
+    // The turn waits until it is stopped, so it is under way when the
+    // waiting prefill reads the chat.
+    vouch(&running, None);
+    let waiting = &running.home.waiting_prefills;
+    let chose = |_: &Model| waiting.lock().unwrap().is_empty().then_some(());
+    world.until("the prefill to read the chat", chose).await;
+    running.home.stop(chat, None);
+    world.answered(send).await;
+    world.assert_clean().await;
+    assert!(!running.home.tap.has_prefilled(chat));
+    running.stop().await;
+    assert!(world.backend.usage().is_empty());
 }
 
 /// A stop ends the turn at once while the log is slow to take what a call
@@ -237,6 +326,18 @@ fn summary(model: &ModelId) -> Step {
         model: model.clone(),
         usage: FIXED,
     }
+}
+
+/// Runs a new chat's turn on a home without its computer, which its mark
+/// checks, and stops the home, as it sleeps. Returns the chat.
+async fn a_slept_chat(world: &mut World) -> ChatId {
+    let (running, _) = world.start(vec![vec![say("Hello")]]).await;
+    vouch(&running, None);
+    let chat = chat_id();
+    let re = world.new_chat(chat, "hi");
+    world.answered(re).await;
+    running.stop().await;
+    chat
 }
 
 /// Prefills `chat` as a keystroke does, once the home has read the whole

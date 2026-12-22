@@ -444,8 +444,9 @@ async fn the_valid_slot_wins() {
 
 /// A cloud home writes nothing before its computer answers, as it can't
 /// check its log before: the computer shows as starting, a send's turn
-/// asks the model but stores nothing, and a keystroke prefills nothing.
-/// Then the send's turn is stored, once.
+/// asks the model but stores nothing, and a keystroke prefills nothing, as
+/// that turn's request fills the cache. Then the send's turn is stored,
+/// once.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_cloud_home_waits_for_its_computer() {
     let mut world = World::new(HomeKind::Cloud).await;
@@ -459,10 +460,11 @@ async fn a_cloud_home_waits_for_its_computer() {
         panic!("{status:?}");
     };
     assert_eq!(computer, ComputerState::Starting);
-    running.home.take(client, ToHome::Typing { chat: c });
     world
         .until("the turn", |_| (!harness.turns().is_empty()).then_some(()))
         .await;
+    running.home.take(client, ToHome::Typing { chat: c });
+    assert!(running.home.waiting_prefills.lock().unwrap().is_empty());
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(world.backend.log().len(), records);
     assert_eq!(harness.turns().len(), 1);
