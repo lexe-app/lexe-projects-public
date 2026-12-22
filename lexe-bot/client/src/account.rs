@@ -1603,7 +1603,8 @@ impl AccountState {
             }
             ToClient::SecretChanged { request, outcome } =>
                 self.secret_changed(home, request, outcome),
-            ToClient::PairRequired
+            ToClient::ConnectBegun { .. }
+            | ToClient::PairRequired
             | ToClient::PairReply { .. }
             | ToClient::Paired
             | ToClient::PairFailed

@@ -440,6 +440,14 @@ pub enum ToClient {
     PairFailed,
     /// What the home can connect, sent on connect and on change.
     Connections { state: ConnectionsState },
+    /// The home is at work on flow `flow`, which the client sent. Sent
+    /// before anything else of the flow, each time a client sends it, so
+    /// that the client leaves the flow's end to the home. When the home
+    /// halted, the flow ended lately or too many flows are open, the client
+    /// gets the flow's end alone.
+    // compat: A home older than it says nothing of a flow before its link
+    // or its end.
+    ConnectBegun { flow: ConnectFlowId },
     /// Open `url` in the device's browser, until `expires_at`, in unix
     /// seconds. Whoever has it could sign in with an account of their own
     /// in the user's place, so it goes nowhere else.
@@ -4098,6 +4106,12 @@ mod test {
                 }),
             ),
             (
+                ToClient::ConnectBegun {
+                    flow: ConnectFlowId::from_array([7; 16]),
+                },
+                json!({ "kind": "connect_begun", "flow": "07".repeat(16) }),
+            ),
+            (
                 ToClient::ConnectOpen {
                     flow: ConnectFlowId::from_array([7; 16]),
                     url: ConnectUrl::new(
@@ -5060,6 +5074,27 @@ mod test {
         let later = r#"{"kind":"pasted","token":"x"}"#;
         let later = serde_json::from_str::<ConnectorTarget>(later).unwrap();
         assert_eq!(later, ConnectorTarget::Unknown);
+    }
+
+    /// A client older than `connect_begun` reads it as a kind it doesn't
+    /// know, which it ignores: to it, the home says nothing of a flow
+    /// before its link or its end, as before.
+    #[test]
+    fn an_older_client_ignores_a_connect_begun() {
+        #[derive(Debug, Eq, PartialEq, Deserialize)]
+        #[serde(tag = "kind", rename_all = "snake_case")]
+        enum Older {
+            ConnectEnded {
+                flow: ConnectFlowId,
+            },
+            #[serde(other)]
+            Unknown,
+        }
+        let flow = ConnectFlowId::from_array([7; 16]);
+        let begun = ToClient::ConnectBegun { flow };
+        let begun = serde_json::to_value(&begun).unwrap();
+        let older = serde_json::from_value::<Older>(begun).unwrap();
+        assert_eq!(older, Older::Unknown);
     }
 
     /// A `connect_open`'s `Debug` shows no part of its link.
