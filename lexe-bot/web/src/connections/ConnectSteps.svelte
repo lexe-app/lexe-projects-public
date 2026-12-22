@@ -32,6 +32,7 @@ import {
   serviceDoes,
   serviceTitle,
   tokenAt,
+  typedIn,
 } from "./connectors";
 import { connect, connectConnector } from "./signIn";
 
@@ -74,10 +75,13 @@ const TOKEN_HINT =
 const id = $props.id();
 const shownHome = $derived(views.homes.find((h) => h.id === home));
 let section = $state<HTMLElement>();
+// What is typed belongs to its step: each step that takes another's place
+// opens with what it carries, so a token never goes to another server.
 /** A server's address and name, as typed in its step. */
-let address = $state({ url: "", name: "" });
+let url = $derived(typedIn(step).url);
+let serverName = $derived(typedIn(step).name);
 /** The API token pasted in a service's step, once the user chose to. */
-let token = $state<string | null>(null);
+let token = $derived(typedIn(step).token);
 
 // Focus goes to a step as it opens, so that a screen reader reads its
 // heading.
@@ -94,30 +98,38 @@ function asking(shown: ConnectStep): Grant[] {
 function ready(shown: Step): boolean {
   if (shown.kind === "provider") return asking(shown).length > 0;
   if (token !== null && !token.trim()) return false;
-  return shown.kind === "service" || !!address.url.trim();
+  return shown.kind === "service" || !!url.trim();
 }
 
 /**
- * Starts the flow, and closes the step, which opens again if the core
- * refuses it. A flow that starts takes the step's place, and the typed
- * words with it.
+ * Starts the flow, and closes the step, which opens again with what was
+ * typed if the core refuses it.
  */
 function agree(e: SubmitEvent, shown: Step) {
   e.preventDefault();
   if (!ready(shown)) return;
+  // Read before the step closes, which takes them.
+  const typed = { url, name: serverName, token };
   step = null;
   const refuse = (error: ErrorView) => {
-    step = { ...shown, refused: sentence(error.message) };
+    const refused = sentence(error.message);
+    step =
+      shown.kind === "provider"
+        ? { ...shown, refused }
+        : { ...shown, refused, typed };
   };
   if (shown.kind === "provider") {
     connect(home, shown.provider, asking(shown), refuse);
   } else {
-    const { url, name } = address;
     const target: ConnectTarget =
       shown.kind === "service"
         ? shown.target
-        : { kind: "address", url: url.trim(), name: name.trim() || null };
-    connectConnector(home, target, token, refuse);
+        : {
+            kind: "address",
+            url: typed.url.trim(),
+            name: typed.name.trim() || null,
+          };
+    connectConnector(home, target, typed.token, refuse);
   }
 }
 
@@ -130,8 +142,6 @@ function useToken(on: boolean) {
 
 function cancel(opener: string) {
   step = null;
-  address = { url: "", name: "" };
-  token = null;
   flushSync();
   document.getElementById(opener)?.focus();
 }
@@ -208,7 +218,7 @@ function cancel(opener: string) {
                   spellcheck="false"
                   placeholder="https://mcp.example.com"
                   aria-describedby="{id}-url-note"
-                  bind:value={address.url}
+                  bind:value={url}
                 />
                 <p class="hint" id="{id}-url-note">
                   Only add a server you trust. Your agent reads whatever it
@@ -224,7 +234,7 @@ function cancel(opener: string) {
                   autocomplete="off"
                   placeholder="Optional"
                   aria-describedby="{id}-name-note"
-                  bind:value={address.name}
+                  bind:value={serverName}
                 />
                 <p class="hint" id="{id}-name-note">
                   Leave empty to name it after its address.

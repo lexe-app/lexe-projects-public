@@ -8,15 +8,22 @@ import type {
   Grant,
   HomeView,
   OfferState,
+  Update,
 } from "../../wasm/lexe_bot_wasm.js";
 import { connect, views } from "../lib/views.svelte";
 import { render } from "../test/mount.svelte";
+import ConnectorOfferCard from "./ConnectorOfferCard.svelte";
 import { DISCLOSED } from "./connections";
+import type { ConnectorOffer } from "./connectors";
 import OfferCard from "./OfferCard.svelte";
 
 const sent: Record<string, unknown>[] = [];
+/** Gives the card an update, as the core does. */
+let update: (update: Update) => void = () => {};
 connect({
-  subscribe() {},
+  subscribe(apply: (update: Update) => void) {
+    update = apply;
+  },
   dispatch: (intent: Record<string, unknown>) => sent.push(intent),
 } as unknown as Client);
 // `signIn`'s tests cover the link, so here the browser blocks each tab.
@@ -71,15 +78,15 @@ const offer = (
   state,
 });
 
+/** Each button's words in `target`, in order. */
+const buttonsIn = (target: Element) =>
+  [...target.querySelectorAll("button")].map((b) => b.textContent?.trim());
+
 /** The card for `content`, with its home as `home` has it, if known. */
 function card(home: HomeView | null, content = offer()) {
   views.homes = home ? [home] : [];
   const page = render(OfferCard, { chat: "chat-1", content });
-  const buttons = () =>
-    [...page.target.querySelectorAll("button")].map((b) =>
-      b.textContent?.trim(),
-    );
-  return { ...page, buttons };
+  return { ...page, buttons: () => buttonsIn(page.target) };
 }
 
 describe("an offer to connect, waiting", () => {
@@ -246,6 +253,55 @@ describe("the step before an offer's sign-in", () => {
     expect(document.activeElement).toBe(control("Continue with Microsoft"));
     expect(sent).toEqual([]);
     expect(window.open).not.toHaveBeenCalled();
+  });
+
+  it("opens again on a refusal, saying why", () => {
+    const { text, buttons, click } = card(cloud(READY));
+    click("Continue with Microsoft");
+    click("Agree and continue");
+    const message = "This home can't connect Microsoft now";
+    update({ kind: "error", error: { kind: "other", message } });
+    flushSync();
+    expect(text()).toContain("Connect a Microsoft account");
+    expect(text()).toContain(`${message}.`);
+    expect(buttons()).toEqual(["Agree and continue", "Cancel"]);
+  });
+});
+
+describe("an offer to connect a service", () => {
+  const ticktick: ConnectorOffer = {
+    kind: "connector_offer",
+    call: "call-1",
+    home: "cloud",
+    name: "TickTick",
+    host: "mcp.ticktick.com",
+    run_by: "TickTick",
+    what: "tasks",
+    target: { kind: "listed", key: "ticktick" },
+    why: null,
+    state: { kind: "waiting" },
+  } as unknown as ConnectorOffer;
+
+  it("opens its step again on a refusal, saying why", () => {
+    views.homes = [cloud(READY)];
+    const { target, text, click } = render(ConnectorOfferCard, {
+      chat: "chat-1",
+      content: ticktick,
+    });
+    click("Continue");
+    click("Agree and continue");
+    expect(sent).toMatchObject([
+      {
+        kind: "connect_connector",
+        target: { kind: "listed", key: "ticktick" },
+      },
+    ]);
+    const message = "This home doesn't offer that service";
+    update({ kind: "error", error: { kind: "other", message } });
+    flushSync();
+    expect(text()).toContain("mcp.ticktick.com, run by TickTick");
+    expect(text()).toContain(`${message}.`);
+    expect(buttonsIn(target)).toEqual(["Agree and continue", "Cancel"]);
   });
 });
 

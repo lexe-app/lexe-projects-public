@@ -42,14 +42,27 @@ export type ServiceStep =
       tokens: boolean;
       /** The id of the button that opened it, which Cancel focuses. */
       opener: string;
+      typed?: Typed;
     }
-  | { kind: "address"; opener: string };
+  | { kind: "address"; opener: string; typed?: Typed };
+
+/**
+ * What the user typed in a service's step, which it opens with: a server's
+ * address and name, and the API token, once they chose to paste one.
+ */
+export type Typed = { url: string; name: string; token: string | null };
 
 /**
  * The step before a sign-in, a provider's or a service's, with why the core
  * refused it, once sent.
  */
 export type Step = (ConnectStep | ServiceStep) & { refused?: string };
+
+/** What `step` opens with typed: nothing, unless the core refused it. */
+export function typedIn(step: Step | null): Typed {
+  const typed = step?.kind === "provider" ? undefined : step?.typed;
+  return typed ?? { url: "", name: "", token: null };
+}
 
 /** The step before connecting the listed `service`. */
 export function listedStep(

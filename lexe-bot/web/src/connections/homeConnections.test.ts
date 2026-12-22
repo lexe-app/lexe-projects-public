@@ -705,6 +705,8 @@ describe("a home's connectors, in Settings", () => {
     click("Add");
     fill("input[type=url]", url);
     fill("input[type=text]", "Docs");
+    click("Use an API token instead");
+    fill("input[type=password]", "tok");
     click("Agree and continue");
     const message = "Take the sign-in out of the address and use an API token";
     update({ kind: "error", error: { kind: "other", message } });
@@ -714,10 +716,95 @@ describe("a home's connectors, in Settings", () => {
     expect(lines()).toContain(`${message}.`);
     const value = (selector: string) =>
       target.querySelector<HTMLInputElement>(selector)?.value;
-    expect([value("input[type=url]"), value("input[type=text]")]).toEqual([
+    const fields = ["url", "text", "password"];
+    expect(fields.map((type) => value(`input[type=${type}]`))).toEqual([
       url,
       "Docs",
+      "tok",
     ]);
+  });
+
+  it("sends no token typed for another service's step", () => {
+    const why = "HEY refused its sign-in";
+    const { target, click, fill, heading } = section(
+      listing([hey({ kind: "sign_in", why })]),
+    );
+    const value = (selector: string) =>
+      target.querySelector<HTMLInputElement>(selector)?.value;
+    /** Types a token in TickTick's step, without sending it. */
+    const typeTickTicks = () => {
+      target
+        .querySelector<HTMLElement>('[aria-label="Connect TickTick"]')!
+        .click();
+      flushSync();
+      click("Use an API token instead");
+      fill("input[type=password]", "tt-secret");
+    };
+    typeTickTicks();
+    // HEY's step takes TickTick's place, with no token's field.
+    click("Sign in again");
+    expect(heading()).toBe("Sign in to HEY again");
+    expect(target.querySelector("input[type=password]")).toBeNull();
+    click("Agree and continue");
+
+    // A server's address's step, opened once TickTick's is cancelled, opens
+    // empty too.
+    typeTickTicks();
+    click("Cancel");
+    click("Add");
+    expect(heading()).toBe("Add a service by its address");
+    const fields = [value("input[type=url]"), value("input[type=text]")];
+    expect(fields).toEqual(["", ""]);
+    expect(target.querySelector("input[type=password]")).toBeNull();
+    click("Use an API token instead");
+    expect(value("input[type=password]")).toBe("");
+    click("Sign in instead");
+    fill("input[type=url]", "https://mcp.example.com/mcp");
+    click("Agree and continue");
+
+    expect(sent).toEqual([
+      {
+        kind: "connect_connector",
+        home: "cloud",
+        target: { kind: "again", connector: "c1" },
+        token: null,
+      },
+      {
+        kind: "connect_connector",
+        home: "cloud",
+        target: {
+          kind: "address",
+          url: "https://mcp.example.com/mcp",
+          name: null,
+        },
+        token: null,
+      },
+    ]);
+  });
+
+  it("opens each step empty after a flow started", () => {
+    const { click, fill, target } = section(listing());
+    click("Add");
+    fill("input[type=url]", "https://mcp.example.com/mcp");
+    click("Use an API token instead");
+    fill("input[type=password]", "tok");
+    click("Agree and continue");
+    // The token's flow connects at once, so the steps stay.
+    const connected = listing();
+    connected.connect.flow = {
+      provider: "unknown",
+      grants: [],
+      connector: "mcp.example.com",
+      pasted: true,
+      state: { kind: "connected" },
+    };
+    update({ kind: "homes", homes: [connected] } as Update);
+    flushSync();
+
+    click("Add");
+    const url = target.querySelector<HTMLInputElement>("input[type=url]");
+    expect(url?.value).toBe("");
+    expect(target.querySelector("input[type=password]")).toBeNull();
   });
 
   it("reads where a connector's token is made as its step shows", () => {
