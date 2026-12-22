@@ -16,10 +16,7 @@ use lexe_bot_core::{
 };
 use serde_json::Map;
 
-use crate::{
-    home::Home,
-    plan::{self, Rules},
-};
+use crate::{home::Home, plan::Rules};
 
 /// What the model is told to write.
 pub const INSTRUCTION: &str = "Write a title for this conversation. Answer \
@@ -79,7 +76,7 @@ pub fn retitle(home: &Arc<Home>, chat: ChatId, opener: &PendingRequest) {
                     let request =
                         request(model, &rules, found, text, attachments);
                     let level = rules.tap.level(&request.model);
-                    let below = plan::below(found, level);
+                    let below = rules.below(found, level);
                     (!below).then(|| (request, model.user_node(&opener.re)))
                 }
                 Due::Never => None,
@@ -256,7 +253,7 @@ async fn write_model_title(
                 home: found.home,
                 title: title.clone(),
                 model: found.model.clone(),
-                level: found.level,
+                level: home.log.level(found),
                 re: None,
             };
             [title].into_iter().chain(record).collect()

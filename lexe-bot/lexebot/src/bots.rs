@@ -28,7 +28,12 @@ use lexe_bot_core::{
 };
 use lexe_crypto::rng::{Crng, SysRng};
 
-use crate::{home::Home, log::AppendError, plan::Answers, title};
+use crate::{
+    home::Home,
+    log::{AppendError, HomeLog},
+    plan::Answers,
+    title,
+};
 
 /// What the home does with one of its routines so that it is where bots
 /// keep it.
@@ -99,6 +104,7 @@ pub fn rule(model: &Model, routine: &Routine) -> Option<Rule> {
 /// [`plan`]: crate::plan
 pub fn make(
     model: &Model,
+    log: &HomeLog,
     home: HomeId,
     chat: ChatId,
     title: Option<String>,
@@ -113,7 +119,7 @@ pub fn make(
             home,
             title,
             model: found.and_then(|found| found.model.clone()),
-            level: found.and_then(|found| found.level),
+            level: found.and_then(|found| log.level(found)),
             re: None,
         });
     }
@@ -151,7 +157,7 @@ pub async fn sweep(home: &Home) -> Result<bool, AppendError> {
         // which lands whole or not at all, so no reader sees a bot the move
         // made without its routine. Split across appends, a move cut short
         // would need the next sweep to finish it.
-        records(model, id, routine, rule, None, &mut rng)
+        records(model, &home.log, id, routine, rule, None, &mut rng)
     });
     Ok(!written.await?.is_empty())
 }
@@ -162,6 +168,7 @@ pub async fn sweep(home: &Home) -> Result<bool, AppendError> {
 /// routine in that chat. The routine's record answers `re`.
 pub fn records(
     model: &Model,
+    log: &HomeLog,
     home: HomeId,
     routine: Routine,
     rule: Rule,
@@ -192,7 +199,7 @@ pub fn records(
     // A chat that has other routines keeps its title.
     let only = in_chat(model, chat).all(|other| other.id == routine.id);
     let named = named.or_else(|| routine.name.clone().filter(|_| only));
-    let mut bodies = make(model, home, chat, named, rng);
+    let mut bodies = make(model, log, home, chat, named, rng);
     if re.is_some() || routine.chat != Some(chat) {
         let routine = Routine {
             chat: Some(chat),
@@ -211,6 +218,7 @@ pub fn records(
 /// refused.
 pub fn set(
     model: &Model,
+    log: &HomeLog,
     chat: &Chat,
     re: RecordRef,
     name: Option<&str>,
@@ -228,7 +236,7 @@ pub fn set(
                 home: chat.home,
                 title,
                 model: chat.model.clone(),
-                level: chat.level,
+                level: log.level(chat),
                 re: None,
             });
         }

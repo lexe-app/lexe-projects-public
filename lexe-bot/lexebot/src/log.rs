@@ -46,6 +46,15 @@
 //! since no home writes one. A husk where a `memory` record stood is that
 //! memory erased, whoever erased it: the home takes it as its memory
 //! emptied, and so never goes back to the one before.
+//!
+//! The model takes a chat's level as the least private that any of its
+//! `chat` records names. Only its home writes those, but a husk keeps its
+//! writer, so anyone signed in can put one under the home's writer id that
+//! names a less private level. So a machine home takes a chat's level from
+//! the records that the chat's home signed ([`HomeLog::level`]): its own,
+//! for the chats it runs, and another home's, for a chat it forks. A device
+//! erases a chat's records only once the chat is deleted, so no chat that a
+//! home runs stands on a husk of its own.
 
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -62,12 +71,13 @@ use std::{
 use futures_util::{SinkExt, StreamExt};
 use lexe_bot_core::{
     api::{LiveEpoch, LiveMessage, SealedRecord},
+    enclave::PrivacyLevel,
     ids::{BlobHash, ChatId, ConnectorId, HomeId, NodeId, RoutineId, WriterId},
     keys::HomeKey,
     log::{
         Body, Lossless, Memory, REPLICA_VERSION, Record, RecordRef, Schedule,
         SignedRecord, ToolAllow, erase,
-        model::{Model, NotApplied, Rejection},
+        model::{Chat, Model, NotApplied, Rejection},
     },
     mark::Mark,
     seal::{LogKey, OpenError, SealedBlob, TooLong},
@@ -120,6 +130,10 @@ pub struct HomeLog {
     /// a paired device signed; `None` on the cloud, which trusts every one.
     /// Changed only while the model is, as [`Self::memory`] is.
     tool_allows: Option<Mutex<BTreeMap<ConnectorId, ToolAllow>>>,
+    /// Each chat's level as a machine home trusts it; `None` on the cloud,
+    /// which trusts every `chat` record. Changed only while the model is, as
+    /// [`Self::memory`] is.
+    levels: Option<Mutex<TrustedLevels>>,
     /// The records that accepted purges named, for a machine home to
     /// replace with their husks in its replica.
     named: watch::Sender<BTreeSet<u64>>,
@@ -203,6 +217,17 @@ struct TrustedMemory {
     /// Whether the model's latest memory for the home is from a record that
     /// it doesn't trust.
     untrusted: bool,
+}
+
+/// Each chat's level as a machine home trusts it ([`HomeLog::level`]).
+#[derive(Default)]
+struct TrustedLevels {
+    /// For each chat that its home signed a `chat` record of, the least
+    /// private level that those records name; `None` if none names one.
+    signed: BTreeMap<ChatId, Option<PrivacyLevel>>,
+    /// For each chat, the most private level that any of its `chat`
+    /// records names, husks included.
+    most_private: BTreeMap<ChatId, PrivacyLevel>,
 }
 
 /// What the home has read of the log.
@@ -489,6 +514,7 @@ impl HomeLog {
             replica: replica.map(Mutex::new),
             memory: pairing.is_some().then(Mutex::default),
             tool_allows: pairing.is_some().then(Mutex::default),
+            levels: pairing.is_some().then(Mutex::default),
             pairing,
             named: watch::channel(BTreeSet::new()).0,
             erased: watch::channel(BTreeSet::new()).0,
@@ -585,6 +611,22 @@ impl HomeLog {
         match &self.tool_allows {
             Some(trusted) => trusted.lock().unwrap().get(&connector).cloned(),
             None => model.tool_allow(self.home(), connector).cloned(),
+        }
+    }
+
+    /// `chat`'s level as the home trusts it, from a model read under
+    /// [`Self::read`]: on a machine home, the least private that the `chat`
+    /// records its home signed name, and for a chat with none, which only
+    /// husks name, the most private that any of them names; on the cloud the
+    /// model's.
+    pub fn level(&self, chat: &Chat) -> Option<PrivacyLevel> {
+        let Some(trusted) = &self.levels else {
+            return chat.level;
+        };
+        let trusted = trusted.lock().unwrap();
+        match trusted.signed.get(&chat.id) {
+            Some(signed) => *signed,
+            None => trusted.most_private.get(&chat.id).copied(),
         }
     }
 
@@ -1612,8 +1654,8 @@ impl HomeLog {
 
     /// Hands authentic `record`, at `seq`, to the model, withholds a request
     /// that no paired device signed, notes whether the home trusts a
-    /// `memory` or `tool_allow` record, and notes what it says of the home's
-    /// own records.
+    /// `memory` or `tool_allow` record and the level a `chat` record names,
+    /// and notes what it says of the home's own records.
     /// Returns whether it was authentic: accepted, or rejected, but not
     /// dropped.
     fn reduce(
@@ -1654,6 +1696,8 @@ impl HomeLog {
                     Body::ToolAllow(allow)
                         if WriterId::from(allow.home) == self.me =>
                         self.note_tool_allow(allow, own, device),
+                    Body::Chat { chat, level, .. } =>
+                        self.note_level(*chat, *level, husk),
                     Body::Head { chat, head, .. } => {
                         let head = *head;
                         seen.moves.insert(*chat, HeadMove { seq, head });
@@ -1746,6 +1790,30 @@ impl HomeLog {
         if self.distrust(own, device.as_ref()).is_none() {
             let mut trusted = trusted.lock().unwrap();
             trusted.insert(allow.connector, allow.clone());
+        }
+    }
+
+    /// Notes for a machine home the `level` that a `chat` record of `chat`,
+    /// which the model just took, names: as the chat's home's if it is no
+    /// `husk`, and in any case toward the most private named. The model
+    /// takes a `chat` record only under its home's writer id, where a record
+    /// that is no husk is signed with the home's key.
+    fn note_level(
+        &self,
+        chat: ChatId,
+        level: Option<PrivacyLevel>,
+        husk: bool,
+    ) {
+        let Some(trusted) = &self.levels else { return };
+        let mut trusted = trusted.lock().unwrap();
+        if !husk {
+            // `None` is below every level, as in the model.
+            let named = trusted.signed.entry(chat).or_default();
+            *named = (*named).max(level);
+        }
+        if let Some(level) = level {
+            let most = trusted.most_private.entry(chat).or_insert(level);
+            *most = (*most).min(level);
         }
     }
 

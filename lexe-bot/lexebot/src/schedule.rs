@@ -51,6 +51,7 @@ use crate::{
 /// the same append ([`bots::rule`]).
 pub fn answer(
     model: &Model,
+    log: &HomeLog,
     home: HomeId,
     bots_on: bool,
     pending: &PendingRequest,
@@ -70,7 +71,7 @@ pub fn answer(
     let bodies = match rule {
         Some(rule @ (Rule::MakeBot(_) | Rule::OwnBot)) => {
             let mut rng = SysRng::new();
-            bots::records(model, home, routine, rule, re, &mut rng)
+            bots::records(model, log, home, routine, rule, re, &mut rng)
         }
         // One to delete is deleted by the sweep, once the log holds it.
         _ => vec![Body::Routine { routine, re }],
@@ -410,8 +411,9 @@ impl Routines {
                 let named = bot_name.or_else(|| routine.name.clone());
                 let bot = named.clone().unwrap_or_else(|| chat.title.clone());
                 let mut rng = SysRng::new();
-                let made =
-                    bots::make(model, self.home, chat.id, named, &mut rng);
+                let made = bots::make(
+                    model, &self.log, self.home, chat.id, named, &mut rng,
+                );
                 let told = format!(
                     ". This chat is now the bot \"{bot}\", where each run \
                      posts. Tell the person in one line, such as \"I'm {bot} \

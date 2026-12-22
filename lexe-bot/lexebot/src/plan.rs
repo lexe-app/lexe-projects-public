@@ -12,8 +12,9 @@
 //! - A chat's level is recorded by where its first turn goes ([`Tap::level`]):
 //!   in the chat's first record, or, for a chat made without a turn or from
 //!   before levels, in the record its next turn writes first. Each record after
-//!   copies the level. A turn that would go less privately than the level is
-//!   refused, as is a `set_model` to a model that would.
+//!   copies the level, which on a person's own computer is the one its own
+//!   records name ([`HomeLog::level`]). A turn that would go less privately
+//!   than the level is refused, as is a `set_model` to a model that would.
 //! - A `send` that follows it, before any other request that waits for the
 //!   turn's end, joins it as a steer, if the harness takes it before the turn
 //!   ends. Other turn requests wait for their own turn. A turn goes in its
@@ -82,8 +83,8 @@ pub struct Rules<'a> {
     pub too_old: &'static str,
     /// A machine home's shared folders.
     pub folders: Option<&'a Folders>,
-    /// The home's log, whose memory as the home trusts it a new chat starts
-    /// with.
+    /// The home's log, which gives the memory that a new chat starts with
+    /// and each chat's level, as the home trusts them.
     pub log: &'a HomeLog,
 }
 
@@ -138,6 +139,12 @@ impl<'a> Rules<'a> {
             .flatten()
             .find(|wanted| self.tap.models().contains(wanted));
         self.tap.model(served)
+    }
+
+    /// Whether a call at `level` is less private than `chat`'s level as the
+    /// home trusts it ([`HomeLog::level`]).
+    pub fn below(&self, chat: &Chat, level: PrivacyLevel) -> bool {
+        self.log.level(chat).is_some_and(|chats| level > chats)
     }
 }
 
@@ -263,10 +270,10 @@ pub fn below_level(
     turn_model: &ModelId,
 ) -> Option<&'static str> {
     let chat = model.chat(&chat)?;
-    if !below(chat, rules.tap.level(turn_model)) {
+    if !rules.below(chat, rules.tap.level(turn_model)) {
         return None;
     }
-    let why = if below(chat, rules.tap.route()) {
+    let why = if rules.below(chat, rules.tap.route()) {
         "This chat stays in the enclaves, and this computer's model is no \
          longer checked. Start a new chat to go on."
     } else {
@@ -274,11 +281,6 @@ pub fn below_level(
          one. Pick another model to go on."
     };
     Some(why)
-}
-
-/// Whether a call at `level` is less private than `chat`'s level.
-pub fn below(chat: &Chat, level: PrivacyLevel) -> bool {
-    chat.level.is_some_and(|chats| level > chats)
 }
 
 /// The routine of each message of `path` that a routine's run or try sent:
@@ -999,7 +1001,7 @@ mod helpers {
                         "That model isn't available",
                     ));
                 }
-                if below(chat, rules.tap.level(wanted)) {
+                if rules.below(chat, rules.tap.level(wanted)) {
                     let why = format!(
                         "This chat stays in the enclaves. Start a new chat \
                          to use {wanted}."
@@ -1011,7 +1013,9 @@ mod helpers {
             Request::SetBot { name, ghost, pin } => {
                 let (name, ghost) = (name.as_deref(), ghost.as_ref());
                 let re = pending.re;
-                return Some(bots::set(model, chat, re, name, ghost, *pin));
+                return Some(bots::set(
+                    model, rules.log, chat, re, name, ghost, *pin,
+                ));
             }
             _ => return None,
         };
@@ -1020,7 +1024,7 @@ mod helpers {
             home: chat.home,
             title,
             model: wanted,
-            level: chat.level,
+            level: rules.log.level(chat),
             re: Some(pending.re),
         };
         Some(Answers::done(pending.re, vec![body]))
@@ -1050,7 +1054,7 @@ mod helpers {
         chat: ChatId,
     ) -> Option<Body> {
         let chat = model.chat(&chat)?;
-        if chat.model.is_some() && chat.level.is_some() {
+        if chat.model.is_some() && rules.log.level(chat).is_some() {
             return None;
         }
         let turn_model = rules.turn_model(model, chat.model.as_ref());
@@ -1073,7 +1077,10 @@ mod helpers {
     /// before levels, which went only to enclaves.
     fn level_so_far(rules: &Rules<'_>, chat: &Chat) -> Option<PrivacyLevel> {
         let sent = !chat.nodes.is_empty() && !rules.cloud;
-        chat.level.or(sent.then_some(PrivacyLevel::Unchecked))
+        rules
+            .log
+            .level(chat)
+            .or(sent.then_some(PrivacyLevel::Unchecked))
     }
 
     /// `node`, if it is a user message on `chat`'s path.

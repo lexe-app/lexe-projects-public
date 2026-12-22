@@ -889,7 +889,7 @@ fn add_task_gate(running: &Running) -> Option<Gate> {
 }
 
 /// `record`, sealed with the account key, as anyone signed in can.
-fn forge(world: &World, record: &Record) -> SealedRecord {
+pub(super) fn forge(world: &World, record: &Record) -> SealedRecord {
     let (key, signer) = (world.account.log_key(), world.account.account_key());
     let sealed = key.seal_record(&mut SysRng::new(), &signer, record);
     SealedRecord(sealed.unwrap())
@@ -906,7 +906,7 @@ async fn at_the_gate(world: &World, chat: ChatId) -> NodeId {
 }
 
 /// What [`ack`] gives of a request refused with `why`.
-fn refused(why: &str) -> Option<Outcome> {
+pub(super) fn refused(why: &str) -> Option<Outcome> {
     let message = why.to_owned();
     Some(Outcome::Failed { message })
 }

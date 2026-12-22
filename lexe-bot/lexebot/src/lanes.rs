@@ -187,7 +187,13 @@ async fn routine_lane(home: &Home) -> Result<(), AppendError> {
             Request::Unknown =>
                 Ok(Answers::refused([pending.re], home.too_old())),
             _ => Ok(home.log.read(|model| {
-                schedule::answer(model, home.id(), home.bots, &pending)
+                schedule::answer(
+                    model,
+                    &home.log,
+                    home.id(),
+                    home.bots,
+                    &pending,
+                )
             })),
         };
         let result = match answers {

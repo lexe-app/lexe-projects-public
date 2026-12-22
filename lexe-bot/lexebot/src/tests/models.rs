@@ -1,5 +1,7 @@
 //! A chat keeps the model it last used, whatever the defaults do, and the
-//! level its first turn went at, or, from before levels, its next turn.
+//! level its first turn went at, or, from before levels, its next turn. A
+//! computer keeps the level that a chat's home signed, whatever a husk
+//! names.
 
 use std::collections::BTreeMap;
 
@@ -7,11 +9,15 @@ use lexe_bot_core::{
     api::Provider,
     enclave::PrivacyLevel,
     ids::{ModelId, WriterId},
-    log::{Body, HomeKind, Mode, Record, Request, Settings},
+    log::{Body, HomeKind, Mode, Record, Request, Settings, erase},
 };
 use serde_json::Map;
 
-use super::{chat_only::vouch, *};
+use super::{
+    chat_only::vouch,
+    paired::{forge, refused},
+    *,
+};
 
 const DEEPSEEK: &str = "deepseek-v4";
 const GLM: &str = "glm-5.3";
@@ -701,4 +707,159 @@ async fn a_chat_from_before_levels_keeps_its_model() {
 
     world.assert_clean().await;
     running.stop().await;
+}
+
+/// What a computer refuses a TEE chat's turn with.
+const NO_LONGER_CHECKED: &str = "This chat stays in the enclaves, and this \
+                                 computer's model is no longer checked. \
+                                 Start a new chat to go on.";
+
+/// A husk naming a less private level, which an unpaired device can append
+/// under the home's writer id, lowers the model's level of a computer's
+/// TEE chat, but not the level the computer guards: its next turn is
+/// refused, and its rename copies TEE.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_husk_lowers_no_computers_chat() {
+    use PrivacyLevel::{Tee, Unchecked};
+    let mut world = World::new(HomeKind::Machine).await;
+    let a = chat_id();
+    world.write_as_home(vec![old_chat(&world, a, GLM, Some(Tee))]);
+    let (running, harness) = world.start(vec![vec![say("Hi")]]).await;
+    world.prompt_saved(&running).await;
+    husks(&world, world.home, a, &[Unchecked]);
+    world.read_by(&running).await;
+    assert_eq!(world.model().chat(&a).unwrap().level, Some(Unchecked));
+
+    let send = world.send(a, "hello");
+    world.answered(send).await;
+    assert_eq!(world.outcome(send), refused(NO_LONGER_CHECKED));
+    assert!(harness.turns().is_empty());
+    let title = "Renamed".to_owned();
+    let rename = world.request(Some(a), Request::Rename { title });
+    world.answered(rename).await;
+    // Its own record, the husk as the record it stands for, and the rename.
+    let levels = [Some(Tee), Some(Unchecked), Some(Tee)];
+    assert_eq!(world.chat_levels(a), levels);
+
+    world.assert_clean().await;
+    running.stop().await;
+}
+
+/// A cloud home, which takes any device's request, takes the level that
+/// any `chat` record of its own names, a husk's too: a TEE chat whose model
+/// has left the enclaves goes on once a husk names ZDR.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_husk_sets_a_cloud_chats_level() {
+    use PrivacyLevel::{Tee, Zdr};
+    let mut world = World::new(HomeKind::Cloud).await;
+    world.backend.set_provider(with_levels(&[(GLM, Zdr)]));
+    let a = chat_id();
+    world.write_as_home(vec![old_chat(&world, a, GLM, Some(Tee))]);
+    let (running, harness) = world.start(vec![vec![say("Hi")]]).await;
+    world.prompt_saved(&running).await;
+    let send = world.send(a, "hello");
+    world.answered(send).await;
+    let left = "This chat stays in the enclaves, and its model no longer runs \
+                in one. Pick another model to go on.";
+    assert_eq!(world.outcome(send), refused(left));
+
+    husks(&world, world.home, a, &[Zdr]);
+    let send = world.send(a, "again");
+    world.answered(send).await;
+    assert_eq!(world.outcome(send), Some(Outcome::Done));
+    assert_eq!(last_model(&harness), ModelId::from(GLM));
+
+    world.assert_clean().await;
+    running.stop().await;
+}
+
+/// A computer guards the level its own records name after a restart too,
+/// as its replica holds them, and the husk as a husk.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_keeps_a_computers_chat_level() {
+    use PrivacyLevel::{Tee, Unchecked};
+    let mut world = World::new(HomeKind::Machine).await;
+    let a = chat_id();
+    world.write_as_home(vec![old_chat(&world, a, GLM, Some(Tee))]);
+    let (running, _) = world.start(Vec::new()).await;
+    world.prompt_saved(&running).await;
+    husks(&world, world.home, a, &[Unchecked]);
+    world.read_by(&running).await;
+    running.stop().await;
+    let read = world.backend.log().len() as u64;
+
+    let reads = world.backend.answered_reads().len();
+    let (running, harness) = world.start(vec![vec![say("Hi")]]).await;
+    let send = world.send(a, "hello");
+    world.answered(send).await;
+    // It read on from its replica's last record.
+    assert_eq!(world.backend.answered_reads()[reads], read - 1);
+    assert_eq!(world.outcome(send), refused(NO_LONGER_CHECKED));
+    assert!(harness.turns().is_empty());
+
+    world.assert_clean().await;
+    running.stop().await;
+}
+
+/// A chat that a computer wrote no `chat` record of, as one of husks alone,
+/// takes the most private level that any of its records names.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_computers_chat_of_husks_takes_their_most_private_level() {
+    use PrivacyLevel::{Tee, Unchecked};
+    let mut world = World::new(HomeKind::Machine).await;
+    let (running, harness) = world.start(vec![vec![say("Hi")]]).await;
+    world.prompt_saved(&running).await;
+    let a = chat_id();
+    husks(&world, world.home, a, &[Tee, Unchecked]);
+    world.read_by(&running).await;
+    assert_eq!(world.model().chat(&a).unwrap().level, Some(Unchecked));
+
+    let send = world.send(a, "hello");
+    world.answered(send).await;
+    assert_eq!(world.outcome(send), refused(NO_LONGER_CHECKED));
+    assert!(harness.turns().is_empty());
+
+    world.assert_clean().await;
+    running.stop().await;
+}
+
+/// Appends husks of `chat` records of `home`'s `chat` on GLM, one naming
+/// each of `levels`, under `home`'s writer id, as anyone signed in can,
+/// each standing where it says. `home` must be idle, so that no record of
+/// its own takes their counts.
+pub(super) fn husks(
+    world: &World,
+    home: HomeId,
+    chat: ChatId,
+    levels: &[PrivacyLevel],
+) {
+    let own = WriterId::from(home);
+    let records = test_utils::records(&world.backend, &world.account);
+    let base = records.into_iter().next().unwrap();
+    let n = world.model().next_n(&own);
+    let seq = world.backend.log().len() as u64 + 1;
+    let husks = (0..).zip(levels).map(|(i, level)| {
+        let was = Body::Chat {
+            chat,
+            home,
+            title: String::new(),
+            model: Some(ModelId::from(GLM)),
+            level: Some(*level),
+            re: None,
+        };
+        let husk = Record {
+            writer: own,
+            n: n + i,
+            body: Body::Purged {
+                v: erase::HUSK_VERSION,
+                seq: seq + i,
+                hash: [0; 32],
+                was: Box::new(was),
+            },
+            device: None,
+            ..base.clone()
+        };
+        forge(world, &husk)
+    });
+    world.backend.append(husks.collect());
 }

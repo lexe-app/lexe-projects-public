@@ -393,6 +393,64 @@ async fn a_chat_from_before_levels_on_a_computer_is_unchecked() {
     running.stop().await;
 }
 
+/// A computer that checks its provider's enclave forks another home's TEE
+/// chat at TEE, the level that the other home signed, though a husk under
+/// that home's writer id names unchecked.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_computers_fork_takes_the_level_its_sources_home_signed() {
+    use PrivacyLevel::{Tee, Unchecked};
+    let mut world = World::new(HomeKind::Machine).await;
+    let listener = Listener::start([]).await;
+    let fake = FakeProxy::new(Acts::Ready(listener.address));
+    let tinfoil = Tinfoil::new();
+    let (theirs, fork) = (chat_id(), chat_id());
+    let other = HomeId::from_rng(&mut SysRng::new());
+    let cloud = HomeKind::Cloud;
+    world.device.add_home(&world.backend, other, cloud, "Cloud");
+    let (account, backend) = (&world.account, &world.backend);
+    let mut as_other = Device::as_home_after(account, other, cloud, backend);
+    let chat = Body::Chat {
+        chat: theirs,
+        home: other,
+        title: "Theirs".to_owned(),
+        model: Some(ModelId::from("glm-5.3")),
+        level: Some(Tee),
+        re: None,
+    };
+    as_other.write(backend, chat);
+    let answer = Node {
+        id: NodeId::from_rng(&mut SysRng::new()),
+        chat: theirs,
+        parent: None,
+        at: crate::time::now_ms(),
+        re: None,
+        payload: Payload::Assistant {
+            text: "Hi".to_owned(),
+            reasoning: None,
+            model: ModelId::from("glm-5.3"),
+            usage: None,
+        },
+        harness: None,
+    };
+    as_other.write(backend, Body::Node(answer));
+    models::husks(&world, other, theirs, &[Unchecked]);
+    assert_eq!(world.model().chat(&theirs).unwrap().level, Some(Unchecked));
+    let proxy = FakeProxy::proxy(fake.program(), PATIENCE);
+    let running = world.start_proxied(proxy, &tinfoil).await;
+
+    let request = Request::Fork {
+        chat: fork,
+        from_chat: theirs,
+        head: head(&world.model(), &theirs),
+    };
+    let forked = world.request(None, request);
+    world.answered(forked).await;
+    assert_eq!(world.chat_levels(fork), [Some(Tee)]);
+
+    world.assert_clean().await;
+    running.stop().await;
+}
+
 /// A proxy that can't be run, or fails its checks, or doesn't finish them
 /// in time, or is of another version or of none, fails each turn in words
 /// that say why, while the home runs.
