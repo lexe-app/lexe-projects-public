@@ -120,16 +120,17 @@ describe("the Plan panel's words on the fake", () => {
         /^Cloud's computer and files will be deleted on or after /,
       ),
     });
-    expect(restartHint(standing.comeback, view.offer, standing.on)).toMatch(
-      new RegExp(`^\\$25 pays for the plan until ${date}\\.$`),
+    expect(restartHint(standing.comeback, view.offer)).toMatch(
+      new RegExp(`^\\$25 pays for the plan from today until ${date}\\.$`),
     );
 
-    // Two months owed cost both, from the end to their end.
+    // However long ago it ended, a month from today.
     const lapsed = await credits("plan_lapsed");
-    const owed = lapsed.plan?.standing;
-    if (owed?.kind !== "ended") throw new Error(owed?.kind);
-    expect(restartHint(owed.comeback, lapsed.offer, owed.on)).toMatch(
-      new RegExp(`^\\$50 pays for 2 months, from ${date} to ${date}\\.$`),
+    const ended = lapsed.plan?.standing;
+    if (ended?.kind !== "ended") throw new Error(ended?.kind);
+    expect(ended.comeback).toMatchObject({ months: 1, price: "$25" });
+    expect(restartHint(ended.comeback, lapsed.offer)).toMatch(
+      new RegExp(`^\\$25 pays for the plan from today until ${date}\\.$`),
     );
   });
 

@@ -127,19 +127,14 @@ export function endedWords(
   };
 }
 
-/** Over the restart's buttons: what its price pays for. */
+/** Over the restart's buttons: what its price pays for, from today. */
 export function restartHint(
-  { months, price, paid_until }: ComebackView,
+  { price, paid_until }: ComebackView,
   offer: OfferView,
-  on: number,
   now = Date.now(),
 ): string {
   const until = date(paid_until, now);
-  const pays =
-    months === 1
-      ? `${price} pays for the plan until ${until}.`
-      : `${price} pays for ${months} months, from ${date(on, now)} to ` +
-        `${until}.`;
+  const pays = `${price} pays for the plan from today until ${until}.`;
   return `${pays}${firstMonths(offer)}`;
 }
 

@@ -171,20 +171,15 @@ describe("an ended plan", () => {
     });
   });
 
-  it("says what restarting it pays for: a month, or every month since", () => {
+  it("says what restarting it pays for: a month from today", () => {
     const { offer } = credits(null);
-    const on = noon(9, 4);
-    expect(restartHint(comeback, offer, on, now)).toBe(
-      `$25 pays for the plan until ${kept("Dec 14")}.`,
-    );
-    const two = { ...comeback, months: 2, price: "$50" };
-    expect(restartHint(two, offer, on, now)).toBe(
-      `$50 pays for 2 months, from ${kept("Oct 4")} to ${kept("Dec 14")}.`,
+    expect(restartHint(comeback, offer, now)).toBe(
+      `$25 pays for the plan from today until ${kept("Dec 14")}.`,
     );
     const free = { ...offer, plan_free_months: 1 };
-    expect(restartHint(comeback, free, on, now)).toBe(
-      `$25 pays for the plan until ${kept("Dec 14")}. You get your first ` +
-        "two months for the price of one.",
+    expect(restartHint(comeback, free, now)).toBe(
+      `$25 pays for the plan from today until ${kept("Dec 14")}. You get ` +
+        "your first two months for the price of one.",
     );
   });
 });

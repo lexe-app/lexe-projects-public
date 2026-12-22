@@ -381,8 +381,8 @@ pub enum Scenario {
     /// Signed in, with the week's allowance used up, 1,234 credits owed past
     /// it, and no credit.
     PlanUsedUp,
-    /// Signed in, with the plan ended 40 days ago as its renewal was off,
-    /// two months owed to restart it.
+    /// Signed in, with the plan ended 40 days ago as its renewal was off:
+    /// restarting it buys a month from now.
     PlanLapsed,
     /// Signed in, with the plan paid by card and cancelled: it doesn't renew.
     PlanCancelled,
@@ -722,22 +722,14 @@ impl Client {
             | Scenario::FreeTrial
             | Scenario::FreeComputerSpent =>
                 world.free_scenario(scenario, now / 1000),
-            Scenario::PlanLapsed => {
-                let paid_until = now / 1000 - 40 * day;
+            Scenario::PlanLapsed =>
                 *plan = PlanStatus {
-                    paid_until,
+                    paid_until: now / 1000 - 40 * day,
                     renews: false,
                     state: PlanState::Lapsed,
                     allowance: None,
-                    comeback: Some(Comeback {
-                        periods: 2,
-                        cents: 2 * OFFER.plan_cents,
-                        paid_until: paid_until + 61 * day,
-                        breaks_at: paid_until + 45 * day,
-                    }),
                     ..plan.clone()
-                };
-            }
+                },
             Scenario::PlanCancelled | Scenario::ResumeRefused =>
                 plan.renews = false,
             Scenario::RoutineWaits => world.routine_waits(now),
@@ -7490,7 +7482,7 @@ impl World {
         let card = self.methods.plan.is_some_and(|pick| {
             pick.method == PayMethod::Card && self.methods.card.is_some()
         });
-        let owed = Self::owed(plan.paid_until, now);
+        let owed = Self::owed(plan, now);
         let due = (renews && plan.paid_until <= now).then(|| PlanDue {
             periods: owed.periods,
             cents: owed.cents,
@@ -7498,10 +7490,7 @@ impl World {
             grace_until: plan.paid_until + Self::GRACE_SECS,
             failure: self.failure.clone(),
         });
-        let comeback = match plan.state {
-            PlanState::Lapsed => plan.comeback.or(Some(owed)),
-            _ => None,
-        };
+        let comeback = (plan.state == PlanState::Lapsed).then_some(owed);
         let status = PlanStatus {
             renews,
             renews_by: pick.map(|pick| pick.method),
@@ -7524,16 +7513,18 @@ impl World {
         })
     }
 
-    /// What a plan whose months ended at `paid_until` owes at `now`, in
-    /// unix seconds: each month from then through the current one.
-    fn owed(paid_until: u64, now: u64) -> Comeback {
-        let months = now.saturating_sub(paid_until) / Self::MONTH_SECS + 1;
-        let periods = u32::try_from(months).unwrap_or(u32::MAX);
+    /// What a payment for `plan` buys at `now`, in unix seconds: a month,
+    /// after those paid for while it is active, else from `now`.
+    fn owed(plan: &PlanStatus, now: u64) -> Comeback {
+        let from = match plan.state {
+            PlanState::Active => plan.paid_until,
+            _ => now,
+        };
         Comeback {
-            periods,
-            cents: i64::from(periods) * OFFER.plan_cents,
-            paid_until: paid_until + u64::from(periods) * Self::MONTH_SECS,
-            breaks_at: paid_until + Self::BREAK_SECS,
+            periods: 1,
+            cents: OFFER.plan_cents,
+            paid_until: from + Self::MONTH_SECS,
+            breaks_at: plan.paid_until + Self::BREAK_SECS,
         }
     }
 
@@ -7615,10 +7606,6 @@ impl World {
                 return Err(Self::card_subscription()),
             (_, Some(plan)) if plan.state == PlanState::Active =>
                 (PaymentPurpose::Plan, due.map_or(0, |due| due.periods)),
-            (_, Some(plan)) if plan.state == PlanState::Lapsed => {
-                let owed = plan.comeback.map_or(1, |comeback| comeback.periods);
-                (PaymentPurpose::Plan, owed)
-            }
             (_, _) => (PaymentPurpose::Plan, 1),
         };
         self.payments += 1;
@@ -7744,21 +7731,19 @@ impl World {
             Purchase::Plan(_) | Purchase::Retry(_) => (),
         }
 
-        // The plan's months, from where the last ended unless it broke or is
-        // new.
-        let plan = self.plan.clone().filter(|plan| {
-            matches!(plan.state, PlanState::Active | PlanState::Lapsed)
-        });
-        let from = plan.as_ref().map_or(now, |plan| plan.paid_until);
+        // The plan's months, from where the last ended while it is active,
+        // else from now.
+        let active = self
+            .plan
+            .clone()
+            .filter(|plan| plan.state == PlanState::Active);
+        let from = active.as_ref().map_or(now, |plan| plan.paid_until);
         // A first payment's free months follow those it pays for.
         let free = match settled.cents {
             0 => 0,
             _ => std::mem::take(&mut self.offer.plan_free_months),
         };
-        let months = u64::from(settled.periods + free) * Self::MONTH_SECS;
-        let comeback = plan.as_ref().and_then(|plan| plan.comeback);
-        let to = comeback.map_or(from + months, |comeback| comeback.paid_until);
-        let active = plan.filter(|plan| plan.state == PlanState::Active);
+        let to = from + u64::from(settled.periods + free) * Self::MONTH_SECS;
         let allowance = active.as_ref().and_then(|plan| plan.allowance);
         self.plan = Some(PlanStatus {
             name: Self::PLAN_NAME.to_owned(),
@@ -12761,7 +12746,7 @@ mod test {
                     };
                     assert_eq!(
                         (comeback.months, comeback.price.as_str()),
-                        (2, "$50")
+                        (1, "$25")
                     );
                 }
                 Scenario::PlanCancelled =>

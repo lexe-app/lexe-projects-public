@@ -101,12 +101,9 @@ CreditsView out(
     why,
     balanceMicro: 0,
     plan: switch (why) {
-      // Paused, owing two months.
       WhyOut.lapsed => duePlan(
         day(-40),
         paused: true,
-        months: 2,
-        price: r"$50",
         failure: PlanFailureView(at: day(-35), price: r"$25"),
       ),
       WhyOut.ended => planView(
@@ -114,8 +111,8 @@ CreditsView out(
           on_: day(-40),
           free: false,
           comeback: ComebackView(
-            months: 2,
-            price: r"$50",
+            months: 1,
+            price: r"$25",
             paidUntil: day(20),
             breaksAt: day(5),
           ),
@@ -520,7 +517,7 @@ void main() {
         expect(find.byType(WalletConnect), findsOneWidget);
         await show(tester, t, out(why, wallets: true, wallet: lexeWallet));
         await tap(tester, "My Lexe wallet");
-        await tap(tester, r"Pay $50 with My Lexe wallet");
+        await tap(tester, r"Pay $25 with My Lexe wallet");
         expect(
           t.dispatched.last,
           const PayPlanIntent(by: WalletPayWith(id: 1)),

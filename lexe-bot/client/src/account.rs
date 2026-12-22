@@ -5977,7 +5977,8 @@ mod test {
         plan.due = Some(due(plan.paid_until, None));
         let view = paused.view(Pays::Here, true);
         assert_eq!(view.why_out, Some(WhyOut::Lapsed));
-        let message = "Your plan has lapsed. Pay what you owe to go on.";
+        let message =
+            "Your plan has lapsed. Pay for a month from today to go on.";
         assert_eq!(view.why_out_message.as_deref(), Some(message));
         let view = account(lapsed, 0, -420).view(Pays::Here, true);
         let message = "Your plan has lapsed. Restart the plan to go on.";
@@ -6677,9 +6678,10 @@ mod test {
 
     /// The credit's view and a refusal for want of credit say why the
     /// account is out, and ask for a payment where the user pays here, or
-    /// through Apple while the offer sells through Apple. Apple sells no
-    /// months owed, so a plan due asks for nothing there. A plan whose
-    /// charge Apple retries says so alike everywhere.
+    /// through Apple while the offer sells through Apple. A plan due is paid
+    /// by the method picked for it, so a client that sells through Apple
+    /// asks nothing of it. A plan whose charge Apple retries says so alike
+    /// everywhere.
     #[test]
     fn asks_for_a_payment_where_the_user_pays() {
         const CREDIT: i64 = credit::CREDIT_MICRO;
@@ -6768,7 +6770,7 @@ mod test {
         says(
             &mut state,
             Pays::Here,
-            "Your plan has lapsed. Pay what you owe to go on.",
+            "Your plan has lapsed. Pay for a month from today to go on.",
         );
         says(&mut state, Pays::ThroughApple, stating);
         says(&mut state, Pays::Elsewhere, stating);

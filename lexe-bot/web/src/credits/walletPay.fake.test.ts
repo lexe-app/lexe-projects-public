@@ -124,12 +124,12 @@ describe("paying by wallet or invoice, on the fake", () => {
     expect(standing?.kind === "active" && standing.renews).toBe(true);
   });
 
-  it("restarts a lapsed plan from a wallet, for what it owes", {
+  it("restarts a lapsed plan from a wallet, for a month", {
     timeout: 30_000,
   }, async () => {
     const { credits } = await start("plan_lapsed");
     const standing = credits().plan?.standing;
     if (standing?.kind !== "ended") throw new Error(standing?.kind);
-    expect(standing.comeback).toMatchObject({ months: 2, price: "$50" });
+    expect(standing.comeback).toMatchObject({ months: 1, price: "$25" });
   });
 });

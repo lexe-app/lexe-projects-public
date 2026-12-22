@@ -330,7 +330,7 @@ class _PlanPanelState extends State<PlanPanel> {
           const SizedBox(height: Space.s300),
           if (choosing)
             payChooser(
-              restartHint(ended.comeback, credits.offer, ended.on_),
+              restartHint(ended.comeback, credits.offer),
               ended.comeback.price,
             )
           else if (startButton(

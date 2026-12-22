@@ -254,7 +254,7 @@ async function switchRenewal(on: boolean) {
     <div class="next">
       {#if choosing}
         {@render payChooser(
-          restartHint(standing.comeback, offer, standing.on),
+          restartHint(standing.comeback, offer),
           standing.comeback.price,
         )}
       {:else}

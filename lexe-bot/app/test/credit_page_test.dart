@@ -625,8 +625,8 @@ void main() {
         on_: day(-40),
         free: false,
         comeback: ComebackView(
-          months: 2,
-          price: r"$50",
+          months: 1,
+          price: r"$25",
           paidUntil: day(20),
           breaksAt: day(5),
         ),
@@ -634,11 +634,8 @@ void main() {
       final t = await openPage(tester, subscribed(planView(ended)));
       expect(find.text("You turned off renewal."), findsOneWidget);
       await tap(tester, "Restart the plan");
-      expect(
-        find.text(restartHint(ended.comeback, offerView, ended.on_)),
-        findsOneWidget,
-      );
-      await tap(tester, r"Pay $50 with Alby Hub");
+      expect(find.text(restartHint(ended.comeback, offerView)), findsOneWidget);
+      await tap(tester, r"Pay $25 with Alby Hub");
       expect(t.dispatched, const [PayPlanIntent(by: WalletPayWith(id: 1))]);
       expect(launcher.opened, isEmpty);
     });

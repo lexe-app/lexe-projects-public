@@ -189,9 +189,9 @@ describe("the plan's panel", () => {
       on: DEC_4 - 40 * 86_400,
       free: false,
       comeback: {
-        months: 2,
-        price: "$50",
-        paid_until: DEC_4 + 20 * 86_400,
+        months: 1,
+        price: "$25",
+        paid_until: DEC_4 + 30 * 86_400,
         breaks_at: DEC_4 + 5 * 86_400,
       },
     });
@@ -205,8 +205,10 @@ describe("the plan's panel", () => {
         "can't be undone. Your chats won't be deleted.",
     ]);
     click("Restart the plan");
-    expect(lines()).toContain("$50 pays for 2 months, from Oct 25 to Dec 24.");
-    click("Pay $50 with Alby Hub");
+    expect(lines()).toContain(
+      "$25 pays for the plan from today until Jan 3, 2027.",
+    );
+    click("Pay $25 with Alby Hub");
     expect(sent).toEqual([{ kind: "pay_plan", by: { kind: "wallet", id: 1 } }]);
     expect(open).not.toHaveBeenCalled();
   });

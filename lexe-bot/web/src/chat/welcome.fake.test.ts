@@ -144,7 +144,7 @@ describe("a new chat's page, on the fake", () => {
     expect(words(cloud())).toMatch(/^Cloud Asleep See your credit Desktop$/);
   });
 
-  it("restarts a lapsed plan for what it owes", {
+  it("restarts a lapsed plan for a month from today", {
     timeout: 30_000,
   }, async () => {
     const { page, control, cloud, flushSync } = await start("plan_lapsed");
@@ -162,7 +162,7 @@ describe("a new chat's page, on the fake", () => {
     control("Restart the plan")?.click();
     flushSync();
     expect(words(page().querySelector(".chooser .hint"))).toMatch(
-      /^\$50 pays for 2 months, from \w+ \d+ to \w+ \d+(, \d{4})?\.$/,
+      /^\$25 pays for the plan from today until \w+ \d+(, \d{4})?\.$/,
     );
     expect(page().querySelector("textarea")).toBeNull();
     expect(words(cloud())).toMatch(/^Cloud Asleep See your credit Desktop$/);
@@ -393,7 +393,7 @@ describe("connecting a wallet in the plan's chooser, on the fake", () => {
   // The plan to start, and a lapsed plan's way back, for its price.
   const ways = [
     ["plan_none", "Start the plan", "$25"],
-    ["plan_lapsed", "Restart the plan", "$50"],
+    ["plan_lapsed", "Restart the plan", "$25"],
   ] as const;
 
   for (const [scenario, opens, price] of ways) {

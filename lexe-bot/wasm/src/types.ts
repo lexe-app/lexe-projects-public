@@ -721,20 +721,24 @@ level: PrivacyLevelView | null, };
 export type CodeTask = "sign_up" | "sign_in";
 
 /**
- * What brings a lapsed plan back: a payment for every month owed.
+ * What brings a lapsed plan back: a payment for a month from its day.
  */
-export type ComebackView = { months: number, 
+export type ComebackView = { 
 /**
- * What they cost, in words: `$50`.
+ * The months it pays for: always 1.
+ */
+months: number, 
+/**
+ * What it costs, in words: `$25`.
  */
 price: string, 
 /**
- * When they end, in unix seconds.
+ * When the months end if paid now, with any free after them, in unix
+ * seconds.
  */
 paid_until: number, 
 /**
- * When the plan breaks, in unix seconds: from then the next payment
- * starts afresh, owing nothing.
+ * When the plan breaks, in unix seconds, and its computer is deleted.
  */
 breaks_at: number, };
 
@@ -1328,11 +1332,12 @@ grace_until: number,
  */
 paused: boolean, 
 /**
- * The months owed now, and what they cost, in words: `$25`.
+ * The months a payment buys, always 1, and what it costs, in words:
+ * `$25`.
  */
 months: number, price: string, 
 /**
- * When the months owed end, once paid.
+ * When its month ends if paid now.
  */
 paid_until: number, 
 /**

@@ -933,8 +933,8 @@ pub struct PlanStatus {
     /// While lapsed, what coming back costs.
     pub comeback: Option<Comeback>,
     /// When the chain breaks, or broke, in unix seconds: 45 days after
-    /// `paid_until`. From then the next payment starts a new chain, owing
-    /// nothing for the gap. `None` from an older server.
+    /// `paid_until`. Then the account's desktop is deleted. `None` from an
+    /// older server.
     #[serde(default)]
     pub breaks_at: Option<u64>,
     /// From `paid_until` on, while it renews: what is owed, and how the
@@ -981,12 +981,12 @@ pub enum AppleRenewal {
 /// page. 400 unless the plan is due.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct PlanDue {
-    /// How many months are owed now: each from `paid_until` through the
-    /// current one.
+    /// How many months a payment buys: always 1, after `paid_until` while
+    /// in the grace, else from the payment.
     pub periods: u32,
-    /// What they cost, in USD cents.
+    /// What it costs, in USD cents.
     pub cents: i64,
-    /// When they end once paid, in unix seconds.
+    /// When its month ends if paid now, in unix seconds.
     pub paid_until: u64,
     /// Until when the account may spend while the plan is due, in unix
     /// seconds: a day after [`PlanStatus::paid_until`]. After it, the plan
@@ -1028,18 +1028,18 @@ pub struct Allowance {
     pub resets_at: u64,
 }
 
-/// What brings a lapsed plan back: a payment for every month from its
-/// lapse through the current one.
+/// What brings a lapsed plan back: a payment for a month from its day,
+/// with any months free after it. The desktop, its files and what is owed
+/// carry over.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
 pub struct Comeback {
-    /// How many months.
+    /// How many months are paid for: always 1.
     pub periods: u32,
-    /// What they cost, in USD cents.
+    /// What it costs, in USD cents.
     pub cents: i64,
-    /// When they end, in unix seconds.
+    /// When the months end if paid now, in unix seconds.
     pub paid_until: u64,
-    /// When the chain breaks, in unix seconds. From then the next payment
-    /// starts a new chain, owing nothing for the gap.
+    /// When the chain breaks, in unix seconds, and the desktop is deleted.
     pub breaks_at: u64,
 }
 
@@ -1112,11 +1112,10 @@ pub enum PlanState {
     /// spend.
     Active,
     /// Its months ended: the account may spend nothing but, on the free
-    /// tier, its balance and the day's credits, until it pays for each
-    /// month since, up to and including the current one.
+    /// tier, its balance and the day's credits, until a payment buys a
+    /// month from its day.
     Lapsed,
-    /// Lapsed 45 days: the next payment starts a new chain, owing nothing
-    /// for the gap.
+    /// Lapsed 45 days: the account's desktop is deleted.
     Broken,
     /// A state this version doesn't know.
     #[serde(other)]

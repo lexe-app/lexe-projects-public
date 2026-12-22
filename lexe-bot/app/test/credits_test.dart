@@ -685,32 +685,21 @@ void main() {
       );
     });
 
-    test("says what restarting it pays for: a month, or every month since", () {
-      final on = noon(10, 4);
+    test("says what restarting it pays for: a month from today", () {
       expect(
-        restartHint(comeback, offerView, on, now: now),
-        "\$25 pays for the plan until ${kept("Dec 14")}.",
-      );
-      final two = ComebackView(
-        months: 2,
-        price: r"$50",
-        paidUntil: comeback.paidUntil,
-        breaksAt: comeback.breaksAt,
-      );
-      expect(
-        restartHint(two, offerView, on, now: now),
-        "\$50 pays for 2 months, from ${kept("Oct 4")} to ${kept("Dec 14")}.",
+        restartHint(comeback, offerView, now: now),
+        "\$25 pays for the plan from today until ${kept("Dec 14")}.",
       );
       final free = offerWith(planFreeMonths: 1);
       expect(
-        restartHint(comeback, free, on, now: now),
-        "\$25 pays for the plan until ${kept("Dec 14")}. You get your first "
-        "two months for the price of one.",
+        restartHint(comeback, free, now: now),
+        "\$25 pays for the plan from today until ${kept("Dec 14")}. You get "
+        "your first two months for the price of one.",
       );
       // Where the app takes no payment, no months free.
       expect(
-        onIos(() => restartHint(comeback, free, on, now: now)),
-        "\$25 pays for the plan until ${kept("Dec 14")}.",
+        onIos(() => restartHint(comeback, free, now: now)),
+        "\$25 pays for the plan from today until ${kept("Dec 14")}.",
       );
     });
   });
@@ -826,7 +815,7 @@ void main() {
       expect(card.said, ["We've stopped trying by ourselves."]);
     });
 
-    test("says a retry failed just now, and what more than a month cost", () {
+    test("says a retry failed just now, and what it tried to charge", () {
       final owed = failure(price: r"$50");
       final card = dueCard(
         dueOf(duePlan(nov14, failure: owed, price: r"$50")),
@@ -989,8 +978,8 @@ void main() {
     });
 
     test("says who is paying what is due, until a try fails", () {
-      final paying = byAlby(duePlan(nov14, price: r"$50", months: 2));
-      expect(renewalLine(paying, now: now), r"Alby Hub is paying $50.");
+      final paying = byAlby(duePlan(nov14));
+      expect(renewalLine(paying, now: now), r"Alby Hub is paying $25.");
       final failed = byAlby(duePlan(nov14, failure: failure()));
       expect(renewalLine(failed, now: now), isNull);
       final paused = byAlby(duePlan(nov14, paused: true));
@@ -2739,19 +2728,16 @@ void main() {
       final words = endedWords(standing);
       expect(words.headline, matches("^Your plan ended on $fakeKept\$"));
       expect(words.why, "You turned off renewal.");
-      expect(
-        restartHint(standing.comeback, ended.offer, standing.on_),
-        matches(RegExp("^\\\$25 pays for the plan until $fakeKept\\.\$")),
+      final hint = RegExp(
+        "^\\\$25 pays for the plan from today until $fakeKept\\.\$",
       );
+      expect(restartHint(standing.comeback, ended.offer), matches(hint));
 
+      // However long ago it ended, a month from today.
       final lapsed = creditsOf(await start("plan_lapsed"));
-      final owed = lapsed.plan!.standing as EndedPlanStanding;
-      expect(
-        restartHint(owed.comeback, lapsed.offer, owed.on_),
-        matches(
-          RegExp("^\\\$50 pays for 2 months, from $fakeKept to $fakeKept\\.\$"),
-        ),
-      );
+      final long = lapsed.plan!.standing as EndedPlanStanding;
+      expect((long.comeback.months, long.comeback.price), (1, r"$25"));
+      expect(restartHint(long.comeback, lapsed.offer), matches(hint));
     });
 
     test("turns the renewal off, and on", () async {

@@ -118,7 +118,6 @@ PlanView activePlan(
 PlanView duePlan(
   int since, {
   bool paused = false,
-  int months = 1,
   String price = r"$25",
   PlanFailureView? failure,
   AllowanceView? allowance,
@@ -130,7 +129,7 @@ PlanView duePlan(
         since: since,
         graceUntil: since + day,
         paused: paused,
-        months: months,
+        months: 1,
         price: price,
         paidUntil: since + 30 * day,
         breaksAt: since + 45 * day,

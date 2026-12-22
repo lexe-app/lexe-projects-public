@@ -3193,13 +3193,13 @@ pub enum CreditsChange {
 pub enum WhyOut {
     /// It has no plan, which spending needs, credit or not.
     NoPlan,
-    /// Its plan is due, and paused past its grace: paying what it owes
-    /// brings it back.
+    /// Its plan is due, and paused past its grace: paying for a month from
+    /// then brings it back.
     Lapsed,
     /// Its plan ended, as its user turned renewal off or its free time ran
-    /// out: restarting it, which pays every month since, brings it back.
+    /// out: restarting it, for a month from then, brings it back.
     Ended,
-    /// Its plan lapsed 45 days ago or more: the next payment starts afresh.
+    /// Its plan lapsed 45 days ago or more, and its computer is deleted.
     Broken,
     /// Its plan is paused while Apple tries again to charge for it.
     Retrying,
@@ -3248,7 +3248,7 @@ impl WhyOut {
             (Self::NoPlan | Self::Broken, false) =>
                 "lexe.bot needs a plan to run.",
             (Self::Lapsed, true) =>
-                "Your plan has lapsed. Pay what you owe to go on.",
+                "Your plan has lapsed. Pay for a month from today to go on.",
             (Self::Ended, true) =>
                 "Your plan has lapsed. Restart the plan to go on.",
             (Self::Lapsed | Self::Ended, false) => "Your plan has lapsed.",
@@ -3299,8 +3299,8 @@ impl WhyOut {
     }
 
     /// Whether a refusal for it asks for what pays, where the user `pays`:
-    /// here, or through Apple, whose charge starts a new month, so that a
-    /// client that sells through Apple asks for no months owed.
+    /// here, or through Apple. A plan due is paid by the method picked for
+    /// it, so a client that sells through Apple asks nothing of it.
     pub(crate) fn asks(self, pays: Pays) -> bool {
         match (self, pays) {
             (_, Pays::Here) => true,
@@ -3459,8 +3459,7 @@ pub enum PlanStanding {
         free: bool,
         comeback: ComebackView,
     },
-    /// It ended at `on`, long enough ago that the next payment starts
-    /// afresh.
+    /// It ended at `on`, long enough ago that its computer is deleted.
     Broken { on: u64 },
     /// Apple's charge for the month from `since` failed, and Apple tries
     /// again. The account spends nothing meanwhile, and its computer is
@@ -3482,10 +3481,11 @@ pub struct DueView {
     pub grace_until: u64,
     /// Past the grace: the account spends nothing until it is paid.
     pub paused: bool,
-    /// The months owed now, and what they cost, in words: `$25`.
+    /// The months a payment buys, always 1, and what it costs, in words:
+    /// `$25`.
     pub months: u32,
     pub price: String,
-    /// When the months owed end, once paid.
+    /// When its month ends if paid now.
     pub paid_until: u64,
     /// The computer is deleted on or after this, unless it is paid.
     pub breaks_at: u64,
@@ -3558,18 +3558,19 @@ pub struct AllowanceView {
     pub resets_at: u64,
 }
 
-/// What brings a lapsed plan back: a payment for every month owed.
+/// What brings a lapsed plan back: a payment for a month from its day.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[cfg_attr(feature = "ts", derive(TS))]
 pub struct ComebackView {
+    /// The months it pays for: always 1.
     pub months: u32,
-    /// What they cost, in words: `$50`.
+    /// What it costs, in words: `$25`.
     pub price: String,
-    /// When they end, in unix seconds.
+    /// When the months end if paid now, with any free after them, in unix
+    /// seconds.
     pub paid_until: u64,
-    /// When the plan breaks, in unix seconds: from then the next payment
-    /// starts afresh, owing nothing.
+    /// When the plan breaks, in unix seconds, and its computer is deleted.
     pub breaks_at: u64,
 }
 

@@ -292,24 +292,16 @@ EndedWords endedWords(EndedPlanStanding ended, {DateTime? now}) {
 }
 
 /// Over Apple's button that restarts an ended plan: Apple's charge at
-/// `price` pays for a month from its day, with no months owed, and its
-/// offer's `free` months after it.
+/// `price` pays for a month from its day, and its offer's `free` months
+/// after it.
 String appleRestartHint(String price, int free) =>
     "$price pays for the plan from today.${_firstMonths(free)}";
 
-/// Over the restart's buttons: what its price pays for.
-String restartHint(
-  ComebackView comeback,
-  OfferView offer,
-  int on, {
-  DateTime? now,
-}) {
+/// Over the restart's buttons: what its price pays for, from today.
+String restartHint(ComebackView comeback, OfferView offer, {DateTime? now}) {
   final until = _date(comeback.paidUntil, now);
-  final pays = comeback.months == 1
-      ? "${comeback.price} pays for the plan until $until."
-      : "${comeback.price} pays for ${comeback.months} months, from "
-            "${_date(on, now)} to $until.";
-  return "$pays${_firstMonths(_firstFree(offer, null))}";
+  final free = _firstMonths(_firstFree(offer, null));
+  return "${comeback.price} pays for the plan from today until $until.$free";
 }
 
 /// Where a plan stands, first: while paid for, due, or retried by Apple.

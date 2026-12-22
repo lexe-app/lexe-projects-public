@@ -12,7 +12,7 @@ describe("out of credit on the fake", () => {
     ["plan_none", /^lexe\.bot needs a plan to run/, "No plan"],
     ["plan_lapsed", /^Your plan has lapsed\. Restart the plan/, "Plan lapsed"],
     ["plan_ended", /^Your plan has lapsed\. Restart the plan/, "Plan lapsed"],
-    ["plan_paused", /^Your plan has lapsed\. Pay what you owe/, "Plan lapsed"],
+    ["plan_paused", /^Your plan has lapsed\. Pay for a month/, "Plan lapsed"],
     ["plan_used_up", /^This week's credits are used up/, "Out of credits"],
     [
       "no_credit",
