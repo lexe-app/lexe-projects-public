@@ -46,6 +46,7 @@ const approval = (
   input: JSON.stringify({ command: "ls" }),
   preview,
   calls_connector: false,
+  shows_input: false,
   state,
   why,
   always: false,
@@ -76,6 +77,7 @@ const connectorCall = (
     arguments: { title: "Milk" },
   }),
   calls_connector: true,
+  shows_input: true,
   always,
 });
 

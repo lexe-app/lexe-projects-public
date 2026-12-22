@@ -351,9 +351,15 @@ preview: PreviewView | null,
 /**
  * Whether it calls a connector's tool, which `title` names as the
  * first line of `preview` does: a UI shows the preview's other
- * lines, then `input` under Details, open at first unless `always`.
+ * lines, each plain text, then `input` under Details, open at first
+ * unless `always` and `shows_input`.
  */
-calls_connector: boolean, state: ApprovalState, 
+calls_connector: boolean, 
+/**
+ * Whether `preview` shows all of a connector's call's `input`, each
+ * argument on its line, uncut. False for any other call.
+ */
+shows_input: boolean, state: ApprovalState, 
 /**
  * Why it asks, in words for the user, when neither the mode nor
  * the tool has it ask.

@@ -157,6 +157,7 @@ void main() {
                 state: AnsweredApprovalState(allow: true),
                 always: false,
                 callsConnector: false,
+                showsInput: false,
                 alwaysAsks: false,
               ),
             ),

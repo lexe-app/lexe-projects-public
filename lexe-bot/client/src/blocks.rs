@@ -639,8 +639,18 @@ impl Renderer<'_> {
                 }
             },
         };
-        let preview = preview.map(text::preview).and_then(preview::read);
+        // A connector's call's lines after its first are its arguments, plain
+        // text whatever their keys say.
+        let lines = preview.map(text::preview);
         let calls_connector = name == connectors::helpers::CALL_CONNECTOR_TOOL;
+        let shows_input = calls_connector
+            && lines.as_deref().is_some_and(|lines| {
+                connectors::helpers::shows_input(input, lines)
+            });
+        let preview = match calls_connector {
+            true => lines.and_then(preview::read_plain),
+            false => lines.and_then(preview::read),
+        };
         let title = calls_connector
             .then(|| connectors::helpers::call_title(input, preview.as_ref()))
             .flatten()
@@ -659,6 +669,7 @@ impl Renderer<'_> {
                 input: input.to_owned(),
                 preview,
                 calls_connector,
+                shows_input,
                 state,
                 why: asks_why(reason),
                 always,

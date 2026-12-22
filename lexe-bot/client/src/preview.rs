@@ -4,8 +4,10 @@
 //! field, and a change from one side to the other if its value holds one
 //! ` → `; any other line is plain text. A tool starts each line with its own
 //! words, and what a stranger wrote sits inside one, so that it can't move a
-//! split at the first `: ` or at the last ` · `. Once split, each part keeps
-//! a range of times on one line, as [`tied`] ties it.
+//! split at the first `: ` or at the last ` · `. A connector's call breaks
+//! that rule, as its lines after the first are arguments, whose keys the
+//! model chose, so [`read_plain`] reads them as plain text. Once split, each
+//! part keeps a range of times on one line, as [`tied`] ties it.
 
 use crate::view::{PreviewRow, PreviewView};
 
@@ -20,11 +22,7 @@ const MAX_LABEL_WORDS: usize = 3;
 /// [`text::preview`]: lexe_bot_core::text::preview
 pub(crate) fn read(lines: Vec<String>) -> Option<PreviewView> {
     let mut lines = lines.into_iter();
-    let first = lines.next()?;
-    let (name, detail) = match first.rsplit_once(" · ") {
-        Some((name, detail)) => (tied(name), Some(tied(detail))),
-        None => (tied(&first), None),
-    };
+    let (name, detail) = head(&lines.next()?);
     let mut rows = Vec::new();
     let mut notes = Vec::new();
     for line in lines {
@@ -41,6 +39,29 @@ pub(crate) fn read(lines: Vec<String>) -> Option<PreviewView> {
         rows,
         notes,
     })
+}
+
+/// `lines`, a connector's call's preview, as [`read`] lays out its first
+/// line, and every other line as plain text, whatever its form.
+pub(crate) fn read_plain(lines: Vec<String>) -> Option<PreviewView> {
+    let mut lines = lines.into_iter();
+    let (name, detail) = head(&lines.next()?);
+    let rows = lines.map(|line| PreviewRow::Text { text: tied(&line) });
+    Some(PreviewView {
+        name,
+        detail,
+        rows: rows.collect(),
+        notes: Vec::new(),
+    })
+}
+
+/// A preview's first line, as what the call acts on and, after its last
+/// ` · `, a detail.
+fn head(first: &str) -> (String, Option<String>) {
+    match first.rsplit_once(" · ") {
+        Some((name, detail)) => (tied(name), Some(tied(detail))),
+        None => (tied(first), None),
+    }
 }
 
 /// Whether `label` is a field's: one to three words of ASCII letters,

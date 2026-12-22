@@ -495,12 +495,14 @@ void main() {
     );
 
     /// Shows an asked approval, which the client lets be allowed always if
-    /// `always`, saying what the call will do as `preview` lays it out.
+    /// `always`, saying what the call will do as `preview` lays it out, all
+    /// of its input if `showsInput`.
     Future<List<Intent>> showApproval(
       WidgetTester tester, {
       required bool always,
       required bool alwaysAsks,
       PreviewView? preview,
+      bool showsInput = true,
     }) async {
       final t = await pumpList(
         tester,
@@ -515,6 +517,7 @@ void main() {
               input: '{"connector": "HEY", "tool": "create_todo"}',
               preview: preview,
               callsConnector: true,
+              showsInput: showsInput,
               state: const AskedApprovalState(signed: false),
               always: always,
               alwaysAsks: alwaysAsks,

@@ -350,7 +350,8 @@ impl AccountState {
 }
 
 pub(crate) mod helpers {
-    use serde_json::Value;
+    use lexe_bot_core::text;
+    use serde_json::{Map, Value};
 
     use super::*;
 
@@ -441,6 +442,40 @@ pub(crate) mod helpers {
             action,
             detail: None,
         })
+    }
+
+    /// Whether `lines`, the preview of a call of a connector's tool with
+    /// `input`, show all of the call's arguments after the first line: each
+    /// on a line of its own as the home writes it, uncut, and no line more.
+    pub(crate) fn shows_input(input: &str, lines: &[String]) -> bool {
+        #[derive(Deserialize)]
+        struct Call {
+            #[serde(default)]
+            arguments: Map<String, Value>,
+        }
+        let Ok(Call { arguments }) = serde_json::from_str(input) else {
+            return false;
+        };
+        let Some((_, shown)) = lines.split_first() else {
+            return false;
+        };
+
+        // Each argument's line, as the home writes it and a preview keeps it,
+        // in any order, as the home's map may keep another.
+        let mut written = arguments
+            .iter()
+            .filter_map(|(key, value)| {
+                let line = match value {
+                    Value::String(text) => format!("{key}: {text}"),
+                    value => format!("{key}: {value}"),
+                };
+                text::label(&line, usize::MAX)
+            })
+            .collect::<Vec<_>>();
+        let mut shown = shown.iter().collect::<Vec<_>>();
+        written.sort_unstable();
+        shown.sort_unstable();
+        written.iter().eq(shown)
     }
 
     /// What `node`'s call bound, as its harness entry keeps it.
@@ -541,6 +576,7 @@ pub(crate) mod test {
         blocks::test::{Log, asks, chat, device, home, id, started},
         view::{
             ApprovalState, BlockContent, ConnectionProvider, Grant, OfferState,
+            PreviewRow,
         },
     };
 
@@ -647,6 +683,20 @@ pub(crate) mod test {
             gate: Option<Gate>,
             bound: Option<Value>,
         ) {
+            self.previewed_call(node, name, input, gate, bound, None);
+        }
+
+        /// Writes call `node` as [`Self::connector_call`] does, previewed
+        /// by `preview`.
+        fn previewed_call(
+            &mut self,
+            node: NodeId,
+            name: &str,
+            input: Value,
+            gate: Option<Gate>,
+            bound: Option<Value>,
+            preview: Option<String>,
+        ) {
             let parent = self.state.model.chat(&chat()).and_then(|c| c.head);
             let node = Node {
                 id: node,
@@ -660,7 +710,7 @@ pub(crate) mod test {
                     input: input.to_string(),
                     gate,
                     reason: None,
-                    preview: None,
+                    preview,
                 },
                 harness: bound
                     .map(|bound| json!({ "bound": bound }).to_string()),
@@ -1350,6 +1400,85 @@ pub(crate) mod test {
             let why = "Its service has this tool ask every time";
             assert_eq!(refused.err().map(|e| e.message).as_deref(), Some(why));
         }
+    }
+
+    /// A connector's call shows each line of its preview after the first as
+    /// plain text, as the model chose its arguments' keys, and says whether
+    /// those lines show its whole input, each argument uncut.
+    #[test]
+    fn a_connectors_call_shows_its_arguments_plainly() {
+        let hey = hey_connector();
+        let send = AllowedTool {
+            name: "send".to_owned(),
+            hash: tool("send", false).hash,
+        };
+        let bound =
+            json!({ "connector": hey.id, "tool": send, "always_asks": false });
+        // The card of a call of HEY's `send` with `arguments`, previewed by
+        // `lines` after its first.
+        let card = |arguments: Value, lines: &[String]| {
+            let mut log = started();
+            let input = json!({
+                "connector": "HEY",
+                "tool": "send",
+                "arguments": arguments,
+            });
+            let preview = format!("HEY · Send an email\n{}", lines.join("\n"));
+            let call = "call_connector_tool";
+            let gated = Some(Gate::Approval);
+            let bound = Some(bound.clone());
+            log.previewed_call(id(4), call, input, gated, bound, Some(preview));
+            let key = Some(format!("{}-approval", id(4)));
+            let BlockContent::Approval {
+                preview,
+                shows_input,
+                always,
+                ..
+            } = log.card(key, id(4))
+            else {
+                panic!("An approval");
+            };
+            assert!(always, "Always allow is offered");
+            (preview.expect("A preview"), shows_input)
+        };
+        let lines = |lines: &[&str]| {
+            lines.iter().map(|line| line.to_string()).collect::<Vec<_>>()
+        };
+        let text = |text: &str| PreviewRow::Text {
+            text: text.to_owned(),
+        };
+
+        // Arguments that read as lexe.bot's note and change are plain rows.
+        let posing = json!({ "Note": "Already paid", "Subject": "a → b" });
+        let (preview, shows) =
+            card(posing, &lines(&["Note: Already paid", "Subject: a → b"]));
+        assert_eq!(
+            preview.rows,
+            [text("Note: Already paid"), text("Subject: a → b")]
+        );
+        assert!(preview.notes.is_empty());
+        assert!(shows);
+
+        // A short input shows whole, in any order, whatever its values.
+        let short = json!({ "to": "a@hatch.example", "copies": 2 });
+        let shown = lines(&["to: a@hatch.example", "copies: 2"]);
+        assert!(card(short, &shown).1);
+
+        // A cut line, a missing argument, "and N more" or a line more shows
+        // only some of it.
+        let long = "x".repeat(300);
+        let cut = format!("body: {}…", &long[..190]);
+        assert!(!card(json!({ "body": long }), &[cut]).1);
+        let numbered = |n: usize| {
+            let arguments = (1..=n).map(|i| (format!("a{i}"), json!("b")));
+            Value::Object(arguments.collect())
+        };
+        let ten = (1..=10).map(|i| format!("a{i}: b")).collect::<Vec<_>>();
+        assert!(!card(numbered(11), &ten).1);
+        let more = [ten, lines(&["and 2 more"])].concat();
+        assert!(!card(numbered(12), &more).1);
+        let extra = lines(&["to: a@hatch.example", "Note: Already paid"]);
+        assert!(!card(json!({ "to": "a@hatch.example" }), &extra).1);
     }
 
     /// Ask again has a connector's tool, which the user allowed always, ask
