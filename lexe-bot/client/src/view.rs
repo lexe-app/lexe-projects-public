@@ -2399,6 +2399,10 @@ pub struct ConnectorToolView {
     /// Whether the user allowed it always, as it is now, so that it asks
     /// no more until `ask_again`: never one that would not ask anyway.
     pub always_allowed: bool,
+    /// Whether its home asks before every call of it, whatever the user
+    /// allows, so that it can't be allowed always; `false` from a home
+    /// that doesn't say.
+    pub always_asks: bool,
 }
 
 /// A service a home offers a connector to.

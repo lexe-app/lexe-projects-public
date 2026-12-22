@@ -1217,13 +1217,16 @@ async fn the_agent_lists_and_calls_a_connectors_tools() {
     let named = address(&service, Some("Tasks"));
     let id = connected(session.connect(named).await);
 
-    // The flow listed the tools into the record, for the gates.
+    // The flow listed the tools into the record, for the gates, saying
+    // that neither asks whatever the user allows.
     let connector = world.connector(id, |_| true).await;
     let names = connector.tools.iter().map(|tool| tool.name.as_str());
     assert_eq!(names.collect::<Vec<_>>(), ["read_tasks", "add_task"]);
     let add_task = connector.tools[1].clone();
     assert_eq!(add_task.title.as_deref(), Some("Add a task"));
     assert!(!add_task.read_only);
+    let always = connector.tools.iter().map(|tool| tool.always_asks);
+    assert_eq!(always.collect::<Vec<_>>(), [Some(false); 2]);
 
     let chat = chat_id();
     world.new_chat(chat, "Add milk");
@@ -1728,6 +1731,7 @@ async fn an_address_at_a_listed_host_keeps_its_rules() {
         title: None,
         read_only,
         hash: [1; 32],
+        always_asks: None,
     };
     let tools = vec![
         tool("send_money", false),

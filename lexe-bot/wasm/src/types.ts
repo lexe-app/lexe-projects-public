@@ -928,7 +928,13 @@ asks: boolean,
  * Whether the user allowed it always, as it is now, so that it asks
  * no more until `ask_again`: never one that would not ask anyway.
  */
-always_allowed: boolean, };
+always_allowed: boolean, 
+/**
+ * Whether its home asks before every call of it, whatever the user
+ * allows, so that it can't be allowed always; `false` from a home
+ * that doesn't say.
+ */
+always_asks: boolean, };
 
 /**
  * A home's connector: a service's own MCP server, whose tools its agent

@@ -167,7 +167,7 @@ describe("connectors, on the fake", () => {
       asks: false,
       always_allowed: true,
     });
-    expect(tool("send_mail")).toMatchObject({ asks: true });
+    expect(tool("send_mail")).toMatchObject({ asks: true, always_asks: true });
 
     // Then the next asks no more.
     await send(todo);
@@ -181,6 +181,7 @@ describe("connectors, on the fake", () => {
       [...document.querySelectorAll(".tool")].map((row) => words(row));
     show("settings");
     expect(tools()).toContain("Add a to-do Always allowed Ask again");
+    expect(tools()).toContain("Send an email Always asks first");
     click("Ask again");
     await until(() => expect(tool("add_todo")?.always_allowed).toBe(false));
     await send(todo);

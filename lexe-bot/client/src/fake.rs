@@ -6942,13 +6942,15 @@ impl World {
         }
     }
 
-    /// A connector's tool `name`, titled `title`.
+    /// A connector's tool `name`, titled `title`, as a home writes it: the
+    /// one that sends mail asks every time.
     fn tool(name: &str, title: &str, read_only: bool) -> ConnectorTool {
         ConnectorTool {
             name: name.to_owned(),
             title: Some(title.to_owned()),
             read_only,
             hash: sha256::digest(name.as_bytes()).to_array(),
+            always_asks: Some(name == script::SEND_MAIL),
         }
     }
 

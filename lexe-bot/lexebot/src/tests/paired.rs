@@ -870,6 +870,7 @@ fn tasks(world: &World) -> Connector {
             title: None,
             read_only: false,
             hash: [1; 32],
+            always_asks: None,
         }],
         state: ConnectorState::Connected,
         rest: Map::new(),

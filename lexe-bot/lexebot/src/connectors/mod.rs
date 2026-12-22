@@ -293,18 +293,24 @@ impl Connectors {
     /// `tool`, of `connector`'s server, as its record keeps it: its
     /// read-only hint is believed only of a tool that a listed service's
     /// rules hold for ([`Listed::ruling`]), and that the list doesn't have
-    /// always ask.
+    /// always ask, and it says whether those rules have it ask whatever the
+    /// user allows ([`Listed::always_asks`]).
     pub(crate) fn kept(connector: &Connector, tool: &Tool) -> ConnectorTool {
+        let rules = Listed::ruling(connector);
         let title = tool.title.as_deref();
-        let believed = Listed::ruling(connector).is_some_and(|listed| {
-            !listed.always_ask.contains(&tool.name.as_str())
+        let believed = rules.is_some_and(|rules| {
+            !rules.always_ask.contains(&tool.name.as_str())
         });
-        ConnectorTool {
+        let mut kept = ConnectorTool {
             name: tool.name.clone(),
             title: title.and_then(|title| text::label(title, Self::MAX_TITLE)),
             read_only: believed && tool.annotations.read_only == Some(true),
             hash: tool.hash(),
-        }
+            always_asks: None,
+        };
+        kept.always_asks =
+            Some(rules.is_some_and(|rules| rules.always_asks(&kept)));
+        kept
     }
 
     /// Squares the vault's sign-ins with the log once the connections'

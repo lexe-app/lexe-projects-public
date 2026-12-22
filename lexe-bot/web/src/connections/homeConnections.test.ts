@@ -530,8 +530,15 @@ const hey = (state: ConnectorStateView = { kind: "connected" }) =>
         title: "List the mail",
         asks: false,
         always_allowed: false,
+        always_asks: false,
       },
-      { name: "add_todo", title: null, asks: true, always_allowed: false },
+      {
+        name: "add_todo",
+        title: null,
+        asks: true,
+        always_allowed: false,
+        always_asks: false,
+      },
     ],
     removing: false,
   }) as ConnectorView;
@@ -614,6 +621,17 @@ describe("a home's connectors, in Settings", () => {
     expect(sent).toEqual([
       { kind: "ask_again", home: "cloud", connector: "c1", tool: "add_todo" },
     ]);
+  });
+
+  it("says which tools always ask first, with no Ask again", () => {
+    const sends = hey();
+    sends.tools[1].always_asks = true;
+    const { target } = section(listing([sends]));
+    const tools = [...target.querySelectorAll(".tool")].map((tool) =>
+      tool.textContent?.replace(/\s+/g, " ").trim(),
+    );
+    expect(tools).toEqual(["List the mail", "add_todo Always asks first"]);
+    expect(target.querySelector(".tool button")).toBeNull();
   });
 
   it("connects a listed service by its sign-in, with a tab", () => {

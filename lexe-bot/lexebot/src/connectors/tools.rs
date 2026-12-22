@@ -535,6 +535,7 @@ impl Tool for CallConnectorTool {
             title: None,
             read_only: false,
             hash: [0; 32],
+            always_asks: None,
         });
         self.0.gate(mode, &connector, &tool)
     }
@@ -559,8 +560,7 @@ impl Tool for CallConnectorTool {
         let (connector, list, at) =
             self.reach(&call).await.map_err(ToolError::Failed)?;
         let kept = Connectors::kept(&connector, &list.tools[at]);
-        let rules = Listed::ruling(&connector);
-        let always_asks = rules.is_some_and(|rules| rules.always_asks(&kept));
+        let always_asks = kept.always_asks == Some(true);
         let preview =
             helpers::preview(&connector, &kept, &call.arguments, always_asks)
                 .map_err(ToolError::Failed)?;
@@ -838,6 +838,7 @@ mod test {
             title: None,
             read_only,
             hash: [1; 32],
+            always_asks: None,
         };
         let (read, write) = (tool("read", true), tool("write", false));
         let (pay, send) = (tool("pay", true), tool("send_email", false));
@@ -943,6 +944,7 @@ mod test {
             title: Some("Create a to-do".to_owned()),
             read_only: false,
             hash: [1; 32],
+            always_asks: None,
         };
         let arguments = json!({
             "title": "Milk\nand eggs",

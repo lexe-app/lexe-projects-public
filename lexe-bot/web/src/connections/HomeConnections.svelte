@@ -153,7 +153,9 @@ async function remove(connector: ConnectorView) {
                   {@const named = tool.title ?? tool.name}
                   <p class="tool">
                     <span class="tool-name">{named}</span>
-                    {#if tool.always_allowed}
+                    {#if tool.always_asks}
+                      <span class="asks">Always asks first</span>
+                    {:else if tool.always_allowed}
                       <span class="asks">Always allowed</span>
                       <button
                         type="button"

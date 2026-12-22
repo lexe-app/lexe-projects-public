@@ -86,10 +86,12 @@ const signedAddress =
     "Take the sign-in out of the address and use an API token";
 
 /// HEY as a home keeps it, in `state`, with a tool that reads and one that
-/// adds a to-do, allowed always if `allowed`.
+/// adds a to-do, allowed always if `allowed`, or asking every time if
+/// `alwaysAsks`.
 ConnectorView heyConnector({
   ConnectorStateView state = const ConnectedConnectorStateView(),
   bool allowed = false,
+  bool alwaysAsks = false,
   ListedConnectorView? service = hey,
 }) => ConnectorView(
   id: "c1",
@@ -104,12 +106,14 @@ ConnectorView heyConnector({
       title: "Search mail",
       asks: false,
       alwaysAllowed: false,
+      alwaysAsks: false,
     ),
     ConnectorToolView(
       name: "add_todo",
       title: "Add a to-do",
-      asks: !allowed,
-      alwaysAllowed: allowed,
+      asks: alwaysAsks || !allowed,
+      alwaysAllowed: allowed && !alwaysAsks,
+      alwaysAsks: alwaysAsks,
     ),
   ],
   removing: false,
@@ -363,6 +367,17 @@ void main() {
       expect(sent, [
         const AskAgainIntent(home: "cloud", connector: "c1", tool: "add_todo"),
       ]);
+    });
+
+    testWidgets("a tool that always asks first says so, with no Ask again", (
+      tester,
+    ) async {
+      await show(tester, home(connectors: [heyConnector(alwaysAsks: true)]));
+      await tap(tester, "Its tools");
+      expect(find.text("Always asks first"), findsOneWidget);
+      expect(find.text("Always allowed"), findsNothing);
+      expect(find.text("Asks first"), findsNothing);
+      expect(find.text("Ask again"), findsNothing);
     });
 
     testWidgets("Another service: its step, its hints, and focus on the "

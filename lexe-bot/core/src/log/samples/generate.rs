@@ -3720,6 +3720,7 @@ fn tool(
         title: title.map(str::to_owned),
         read_only,
         hash: [byte; 32],
+        always_asks: None,
     }
 }
 

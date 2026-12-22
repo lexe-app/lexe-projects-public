@@ -76,6 +76,7 @@ describe("a connector in Settings", () => {
       title: null,
       asks: false,
       always_allowed: false,
+      always_asks: false,
     };
     const tools = [tool, { ...tool, name: "add" }];
     expect(connectorSummary(connector(undefined, { tools }))).toBe(

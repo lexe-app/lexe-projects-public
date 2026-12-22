@@ -973,6 +973,11 @@ pub struct ConnectorTool {
     /// The SHA-256 of its definition, to which an allowance is tied. Hex.
     #[serde(with = "hexstr_or_bytes")]
     pub hash: [u8; 32],
+    /// Whether its home asks before each call whatever the user allows, as
+    /// the home's rules for its service say; `None` from a home before it
+    /// said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub always_asks: Option<bool>,
 }
 
 /// Whether a connector works, tagged by its `kind`.
@@ -1645,6 +1650,7 @@ mod test {
                 title: Some("List to-dos".to_owned()),
                 read_only: true,
                 hash: [15; 32],
+                always_asks: None,
             }],
             state: ConnectorState::SignIn {
                 why: "HEY refused its sign-in".to_owned(),
@@ -3163,6 +3169,39 @@ mod test {
         assert_eq!(
             read.rest,
             Map::from_iter([("unknown_field".into(), json!(1))])
+        );
+    }
+
+    /// A tool's `always_asks` reads as unknown from a home before it, and a
+    /// reader before it reads the tool without it.
+    #[test]
+    fn a_tools_always_asks_is_unknown_from_an_older_home() {
+        /// [`ConnectorTool`] before `always_asks`.
+        #[derive(Debug, PartialEq, Deserialize)]
+        struct Older {
+            name: String,
+            read_only: bool,
+        }
+        let older = serde_json::to_value(&connector().tools[0]).unwrap();
+        assert_eq!(older.get("always_asks"), None);
+        let read = serde_json::from_value::<ConnectorTool>(older).unwrap();
+        assert_eq!(read.always_asks, None);
+
+        let tool = ConnectorTool {
+            always_asks: Some(true),
+            ..read
+        };
+        let json = serde_json::to_value(&tool).unwrap();
+        assert_eq!(json["always_asks"], json!(true));
+        let read = serde_json::from_value::<ConnectorTool>(json.clone());
+        assert_eq!(read.unwrap(), tool);
+        let read = serde_json::from_value::<Older>(json).unwrap();
+        assert_eq!(
+            read,
+            Older {
+                name: "list_todos".to_owned(),
+                read_only: true,
+            }
         );
     }
 

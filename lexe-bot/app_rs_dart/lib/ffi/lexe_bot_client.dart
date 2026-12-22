@@ -4715,11 +4715,13 @@ class ConnectorToolView {
   final String? title;
   final bool asks;
   final bool alwaysAllowed;
+  final bool alwaysAsks;
   const ConnectorToolView({
     required this.name,
     this.title,
     required this.asks,
     required this.alwaysAllowed,
+    required this.alwaysAsks,
   });
   @override
   operator ==(other) =>
@@ -4728,9 +4730,10 @@ class ConnectorToolView {
           name == other.name &&
           title == other.title &&
           asks == other.asks &&
-          alwaysAllowed == other.alwaysAllowed;
+          alwaysAllowed == other.alwaysAllowed &&
+          alwaysAsks == other.alwaysAsks;
   @override
-  get hashCode => (name, title, asks, alwaysAllowed).hashCode;
+  get hashCode => (name, title, asks, alwaysAllowed, alwaysAsks).hashCode;
 }
 
 class FfiConverterConnectorToolView {
@@ -4760,12 +4763,18 @@ class FfiConverterConnectorToolView {
     );
     final alwaysAllowed = alwaysAllowed_lifted.value;
     new_offset += alwaysAllowed_lifted.bytesRead;
+    final alwaysAsks_lifted = FfiConverterBool.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final alwaysAsks = alwaysAsks_lifted.value;
+    new_offset += alwaysAsks_lifted.bytesRead;
     return LiftRetVal(
       ConnectorToolView(
         name: name,
         title: title,
         asks: asks,
         alwaysAllowed: alwaysAllowed,
+        alwaysAsks: alwaysAsks,
       ),
       new_offset - buf.offsetInBytes,
     );
@@ -4777,6 +4786,7 @@ class FfiConverterConnectorToolView {
         FfiConverterOptionalString.allocationSize(value.title) +
         FfiConverterBool.allocationSize(value.asks) +
         FfiConverterBool.allocationSize(value.alwaysAllowed) +
+        FfiConverterBool.allocationSize(value.alwaysAsks) +
         0;
     final buf = Uint8List(total_length);
     write(value, buf);
@@ -4801,6 +4811,10 @@ class FfiConverterConnectorToolView {
       value.alwaysAllowed,
       Uint8List.view(buf.buffer, new_offset),
     );
+    new_offset += FfiConverterBool.write(
+      value.alwaysAsks,
+      Uint8List.view(buf.buffer, new_offset),
+    );
     return new_offset - buf.offsetInBytes;
   }
 
@@ -4809,6 +4823,7 @@ class FfiConverterConnectorToolView {
         FfiConverterOptionalString.allocationSize(value.title) +
         FfiConverterBool.allocationSize(value.asks) +
         FfiConverterBool.allocationSize(value.alwaysAllowed) +
+        FfiConverterBool.allocationSize(value.alwaysAsks) +
         0;
   }
 }

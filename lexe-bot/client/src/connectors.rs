@@ -264,14 +264,17 @@ impl AccountState {
         let tools = connector.tools.iter();
         let tools = tools.filter(|tool| named.insert(&tool.name));
         let tools = tools.map(|tool| {
-            // As the home, which believes only a listed service's hints.
+            // As the home, which believes only a listed service's hints and
+            // says which tools ask whatever the user allows.
             let trusted = connector.listed.is_some() && tool.read_only;
-            let always_allowed = !trusted && allowed(tool);
+            let always_asks = tool.always_asks == Some(true);
+            let always_allowed = !trusted && !always_asks && allowed(tool);
             ConnectorToolView {
                 name: tool.name.clone(),
                 title: tool.title.clone(),
-                asks: !trusted && !always_allowed,
+                asks: always_asks || (!trusted && !always_allowed),
                 always_allowed,
+                always_asks,
             }
         });
         let service = connector.listed.as_deref();
@@ -608,6 +611,7 @@ pub(crate) mod test {
             title: None,
             read_only,
             hash: [name.len() as u8; 32],
+            always_asks: None,
         }
     }
 
@@ -880,6 +884,37 @@ pub(crate) mod test {
             }),
         );
         assert_eq!(shown(&log), ("search".to_owned(), false, true));
+    }
+
+    /// A tool its home says asks every time shows so, and as not allowed
+    /// always though the user allowed it; one from a home before it said
+    /// shows as it did.
+    #[test]
+    fn a_tool_its_home_says_always_asks_shows_so() {
+        let mut log = started();
+        let mut hey = hey_connector();
+        hey.tools[1].always_asks = Some(true);
+        log.keep_connector(hey.clone());
+        let allow = ToolAllow {
+            home: home(),
+            connector: hey.id,
+            tools: vec![AllowedTool {
+                name: "send".to_owned(),
+                hash: tool("send", false).hash,
+            }],
+            rest: Map::new(),
+        };
+        log.write(device(), Body::ToolAllow(allow));
+        let shown = |log: &Log| {
+            let views = log.state.connector_views(home());
+            let send = &views[0].tools[1];
+            (send.asks, send.always_allowed, send.always_asks)
+        };
+        assert_eq!(shown(&log), (true, false, true));
+
+        hey.tools[1].always_asks = None;
+        log.keep_connector(hey);
+        assert_eq!(shown(&log), (false, true, false));
     }
 
     /// A connector connects by a flow, as a connection does: its name shows

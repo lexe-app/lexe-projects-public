@@ -1260,7 +1260,12 @@ class _Connector extends StatelessWidget {
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     Text(tool.title ?? tool.name, style: secondary),
-                    if (tool.alwaysAllowed) ...[
+                    if (tool.alwaysAsks)
+                      Text(
+                        "Always asks first",
+                        style: secondary.copyWith(color: p.fgTertiary),
+                      )
+                    else if (tool.alwaysAllowed) ...[
                       Text(
                         "Always allowed",
                         style: secondary.copyWith(color: p.fgTertiary),
