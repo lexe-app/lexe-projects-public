@@ -16724,7 +16724,7 @@ async fn connect_messages(
 /// nothing. One asked for while its home is out of reach, which can connect
 /// what the account says until it says, starts once the home's session
 /// opens; it opens with a link that no `Debug` shows, and ends as the home
-/// says. Dismissed while it runs, it is cancelled.
+/// says. Dismissed while it runs, once sent, it is cancelled.
 #[tokio::test]
 async fn connects_a_home_by_its_own_flow() {
     let (client, platform, mut watch) = signed_up().await;
@@ -16826,6 +16826,7 @@ async fn connects_a_home_by_its_own_flow() {
     client.dispatch(dismiss());
     watch.until("dismissed", |w| flow(w).is_none()).await;
     client.dispatch(connect());
+    connect_messages(&received, 2).await;
     client.dispatch(dismiss());
     let messages = connect_messages(&received, 3).await;
     let [

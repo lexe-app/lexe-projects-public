@@ -27,7 +27,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     account::AccountState,
-    connections, files,
+    connections::{self, ConnectFlow},
+    files,
     intent::Secret,
     platform::{Socket, SocketMessage},
     remote::{Ctx, TaskError},
@@ -69,6 +70,9 @@ thread_local! {
 #[allow(clippy::large_enum_variant)] // Few, and short-lived
 pub(super) enum Command {
     Send(ToHome),
+    /// Sends the start of flow `flow`, read as it is sent, if the device
+    /// runs the flow and the flow starts still.
+    Start(ConnectFlowId),
     /// Pairs with the code the home shows, as typed.
     Pair(Secret),
 }
@@ -693,7 +697,20 @@ impl Ctx {
             // after the try ends at once.
             let up = self.hear_retry(home);
             let scheduled = start_tries.is_some();
-            let ended = self.session(home, scheduled, &mut commands).await;
+            let mut flow_sent = None;
+            let ended = self
+                .session(home, scheduled, &mut flow_sent, &mut commands)
+                .await;
+            // A flow this session sent, which starts still, has from its
+            // close as long as from a send for the home to say a word of it.
+            if let Some(flow) = flow_sent
+                && let Some(Some(deadline)) = self.update_account(|account| {
+                    account.state.home_flow_sent(home, flow)
+                })
+            {
+                let wait = connections::SILENT_WAIT;
+                self.flow_deadline(home, flow, deadline, wait);
+            }
             let now = self.platform.now_ms();
             self.update_account(|account| {
                 // A call in flight fails as the session did, such as for a
@@ -807,11 +824,14 @@ impl Ctx {
     /// One session with `home`, until its socket closes. While the home
     /// wakes, starts or rejoins, the session asks the relay to hold it until
     /// the home joins. `scheduled` if it is a try of a starting home's
-    /// schedule.
+    /// schedule. `flow_sent` takes the flow this device runs on the home
+    /// once the session sends its start: its id alone, as a start may carry
+    /// a pasted token.
     async fn session(
         &self,
         home: HomeId,
         scheduled: bool,
+        flow_sent: &mut Option<ConnectFlowId>,
         commands: &mut (impl stream::Stream<Item = Input> + Unpin),
     ) -> Result<Ended, TaskError> {
         let token = self.token().await?;
@@ -867,9 +887,6 @@ impl Ctx {
             .chain(stream::once(async { Input::Closed }));
         let mut inputs = stream::select(Box::pin(socket), commands);
         let mut useful = false;
-        // The flow this device runs on the home whose start went as the
-        // session opened: its id alone, as a start may carry a pasted token.
-        let mut flow_sent = None;
         // When the start over that this session sent was asked.
         let mut sent_start_over = None;
         // Whether the home has streamed anything this session.
@@ -920,17 +937,12 @@ impl Ctx {
                                 self.send_start_over(home, &mut session);
                         }
                         // A flow started while the home was out of reach.
-                        if opened
-                            && let Ok(Some(start)) = self
-                                .read_account(|a| a.state.home_flow_start(home))
-                        {
-                            if session.send(&start).is_ok() {
-                                self.flow_deadline(home, &start);
-                            }
-                            flow_sent = started_flow(&start);
+                        if opened {
+                            *flow_sent =
+                                self.send_flow_start(home, None, &mut session);
                             #[cfg(test)]
                             FLOWS_KEPT.with_borrow_mut(|kept| {
-                                let json = serde_json::to_string(&flow_sent);
+                                let json = serde_json::to_string(&*flow_sent);
                                 kept.push(json.expect("An id serializes"));
                             });
                         }
@@ -1000,16 +1012,17 @@ impl Ctx {
                         self.outbox_changed();
                     },
                 // A message the session doesn't take now is dropped: it
-                // matters only to the session it was meant for. A flow's
-                // start that went as the session opened goes once.
-                Input::Command(Command::Send(message))
-                    if flow_sent.is_none_or(|sent| {
-                        started_flow(&message) != Some(sent)
-                    }) =>
-                    if session.send(&message).is_ok() {
-                        self.flow_deadline(home, &message);
-                    },
-                Input::Command(Command::Send(_)) => (),
+                // matters only to the session it was meant for.
+                Input::Command(Command::Send(message)) => {
+                    let _ = session.send(&message);
+                }
+                // A flow's start goes once per session.
+                Input::Command(Command::Start(flow))
+                    if *flow_sent != Some(flow) =>
+                    *flow_sent = self
+                        .send_flow_start(home, Some(flow), &mut session)
+                        .or(*flow_sent),
+                Input::Command(Command::Start(_)) => (),
                 Input::Command(Command::Pair(code)) => {
                     let paired =
                         session.pair(&mut SysRng::new(), code.expose());
@@ -1092,18 +1105,52 @@ impl Ctx {
         });
     }
 
-    /// Fails the flow that `message` starts, if it starts one, once
-    /// [`connections::START_WAIT`] passes with no word of it from `home`,
-    /// and cancels it there.
-    fn flow_deadline(&self, home: HomeId, message: &ToHome) {
-        let Some(flow) = started_flow(message) else {
-            return;
-        };
+    /// Sends on `session` the start of the flow this device runs on `home`,
+    /// if it starts still and is `only`, when given, and returns it. Its
+    /// deadline is then [`connections::SILENT_WAIT`] away. Under the
+    /// account's lock, so that a flow that failed or was dismissed is never
+    /// sent, nor its token.
+    fn send_flow_start(
+        &self,
+        home: HomeId,
+        only: Option<ConnectFlowId>,
+        session: &mut ClientSession,
+    ) -> Option<ConnectFlowId> {
+        let sent = self.update_account(|account| {
+            let start = account.state.home_flow_start(home)?;
+            let flow = started_flow(&start)?;
+            if only.is_some_and(|only| only != flow) {
+                return None;
+            }
+            session.send(&start).ok()?;
+            Some((flow, account.state.home_flow_sent(home, flow)?))
+        });
+        let (flow, deadline) = sent.flatten()?;
+        self.flow_deadline(home, flow, deadline, connections::SILENT_WAIT);
+        Some(flow)
+    }
+
+    /// Fails flow `flow` on `home` once `wait` passes, if its deadline
+    /// `deadline` counts still, and cancels it there. The press's deadline
+    /// waits `wait` more each time it finds this client waking or starting
+    /// the home, and a failed start fails the flow at once.
+    pub(super) fn flow_deadline(
+        &self,
+        home: HomeId,
+        flow: ConnectFlowId,
+        deadline: u32,
+        wait: Duration,
+    ) {
         let ctx = self.clone();
         self.spawn_task(Box::pin(async move {
-            ctx.platform.sleep(connections::START_WAIT).await;
+            ctx.platform.sleep(wait).await;
+            while deadline == ConnectFlow::PRESSED
+                && (ctx.is_waking(home) || ctx.is_starting(home))
+            {
+                ctx.platform.sleep(wait).await;
+            }
             let effects = ctx.update_account(|account| {
-                account.state.home_flow_unheard(home, flow)
+                account.state.home_flow_unheard(home, flow, deadline)
             });
             ctx.run_effects(effects.unwrap_or_default());
         }));
@@ -1230,7 +1277,7 @@ impl Ctx {
 }
 
 /// The flow that `message` starts, if it starts one.
-fn started_flow(message: &ToHome) -> Option<ConnectFlowId> {
+pub(super) fn started_flow(message: &ToHome) -> Option<ConnectFlowId> {
     match message {
         ToHome::Connect { flow, .. }
         | ToHome::ConnectConnector { flow, .. } => Some(*flow),

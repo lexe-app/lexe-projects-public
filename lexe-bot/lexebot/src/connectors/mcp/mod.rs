@@ -18,6 +18,7 @@ use std::{
     time::Duration,
 };
 
+use lexe_bot_core::session::CONNECTOR_WAIT_SECS;
 use reqwest::{
     RequestBuilder, Response, StatusCode, Url,
     header::{self, HeaderMap, HeaderName},
@@ -52,7 +53,7 @@ const MAX_ANSWER: usize = 1 << 20;
 /// The most of a refusal's body read, in bytes.
 const MAX_REFUSAL: usize = 64 << 10;
 /// The longest a list or a call takes, its retries included.
-const DEADLINE: Duration = Duration::from_secs(60);
+const DEADLINE: Duration = Duration::from_secs(CONNECTOR_WAIT_SECS);
 /// The most tools a list keeps, and pages it reads.
 const MAX_TOOLS: usize = 128;
 const MAX_PAGES: usize = 8;

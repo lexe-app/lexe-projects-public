@@ -80,6 +80,9 @@ pub const MAX_COPY_LEN: u64 = 32 * 1024 * 1024;
 /// How many days what is in a cloud home's Trash stays before the home
 /// deletes it for good, as it starts.
 pub const TRASH_DAYS: u64 = 30;
+/// The longest a home takes to list a connector's tools or call one, its
+/// retries included, in seconds.
+pub const CONNECTOR_WAIT_SECS: u64 = 60;
 
 // --- Messages --- //
 

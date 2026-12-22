@@ -1569,6 +1569,7 @@ impl AccountState {
                 let link = Secret::new(url.display());
                 self.home_flow_opened(home, flow, link, expires_at);
             }
+            ToClient::ConnectBegun { flow } => self.home_flow_begun(home, flow),
             ToClient::ConnectEnded { flow, outcome } =>
                 self.home_flow_ended(home, flow, outcome),
             ToClient::Files { request, outcome } =>
@@ -1603,8 +1604,7 @@ impl AccountState {
             }
             ToClient::SecretChanged { request, outcome } =>
                 self.secret_changed(home, request, outcome),
-            ToClient::ConnectBegun { .. }
-            | ToClient::PairRequired
+            ToClient::PairRequired
             | ToClient::PairReply { .. }
             | ToClient::Paired
             | ToClient::PairFailed

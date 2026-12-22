@@ -2518,15 +2518,15 @@ impl Ctx {
                     let provider = ConnectionProvider::Google;
                     let link = Secret::new(Self::flow_url(id, provider));
                     let expires_at = now + Self::FLOW_SECS;
-                    let flow = ConnectFlow {
-                        id,
-                        to: FlowTo::Provider {
-                            provider,
-                            grants: vec![Grant::Mail],
-                        },
-                        state: ConnectState::Open { link, expires_at },
-                    };
+                    // Sent and opened as a home's would be.
+                    let mut flow = ConnectFlow::new(FlowTo::Provider {
+                        provider,
+                        grants: vec![Grant::Mail],
+                    });
+                    flow.id = id;
                     state.connect_flows.insert(home, flow);
+                    state.home_flow_sent(home, id);
+                    state.home_flow_opened(home, id, link, expires_at);
                 }
             }
             Scenario::DepositFailed => {
@@ -3817,7 +3817,8 @@ impl Ctx {
 // --- Connections --- //
 
 impl Ctx {
-    /// Starts flow `flow` on `home`, in the place of the one it ran.
+    /// Starts flow `flow` on `home`, in the place of the one it ran, and
+    /// says so, as a home does.
     fn start_flow(
         &self,
         world: &mut World,
@@ -3827,6 +3828,7 @@ impl Ctx {
         grants: Vec<Grant>,
     ) {
         world.home(home).flow = Some(flow);
+        self.send(world, home, ToClient::ConnectBegun { flow });
         let ctx = self.clone();
         self.platform.spawn(Box::pin(async move {
             ctx.run_flow(home, flow, provider, grants).await
@@ -3898,6 +3900,7 @@ impl Ctx {
         pasted: bool,
     ) {
         world.home(home).flow = Some(flow);
+        self.send(world, home, ToClient::ConnectBegun { flow });
         let ctx = self.clone();
         self.platform.spawn(Box::pin(async move {
             ctx.run_connector_flow(home, flow, target, pasted).await

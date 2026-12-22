@@ -23,9 +23,8 @@ use crate::{
     connections::FlowTo,
     intent::Secret,
     view::{
-        ConnectState, ConnectTarget, ConnectorStateView, ConnectorToolView,
-        ConnectorView, ErrorKind, ErrorView, ListedConnectorView, PreviewView,
-        ToolTitle,
+        ConnectTarget, ConnectorStateView, ConnectorToolView, ConnectorView,
+        ErrorKind, ErrorView, ListedConnectorView, PreviewView, ToolTitle,
     },
 };
 
@@ -220,11 +219,8 @@ impl AccountState {
         };
         if let Some(flow) = self.connect_flows.get_mut(&home)
             && matches!(flow.to, FlowTo::Connector { .. })
-            && flow.state == ConnectState::Starting
         {
-            flow.set_state(ConnectState::Failed {
-                error: ErrorView::new(ErrorKind::Other, why),
-            });
+            flow.fail_starting(why);
         }
     }
 
@@ -582,9 +578,10 @@ pub(crate) mod test {
     use super::*;
     use crate::{
         blocks::test::{Log, asks, chat, device, home, id, started},
+        connections::ConnectFlow,
         view::{
-            ApprovalState, BlockContent, ConnectionProvider, Grant, OfferState,
-            PreviewRow,
+            ApprovalState, BlockContent, ConnectState, ConnectionProvider,
+            Grant, OfferState, PreviewRow,
         },
     };
 
@@ -968,7 +965,8 @@ pub(crate) mod test {
         );
 
         // A pasted token goes as it was pasted, trimmed, to a service that
-        // takes one.
+        // takes one. The flow before, sent, is cancelled.
+        log.state.home_flow_sent(home(), *flow);
         let listed = ConnectTarget::Listed {
             key: "ticktick".to_owned(),
         };
@@ -1060,7 +1058,14 @@ pub(crate) mod test {
         log.offers_connectors(Some(vec![ticktick()]));
         let flow = paste(&mut log);
         assert!(token_kept(&log));
-        let effects = log.state.home_flow_unheard(home(), flow);
+        let deadline = log.state.home_flow_sent(home(), flow).unwrap();
+        let pressed = ConnectFlow::PRESSED;
+        assert!(
+            log.state
+                .home_flow_unheard(home(), flow, pressed)
+                .is_empty()
+        );
+        let effects = log.state.home_flow_unheard(home(), flow, deadline);
         assert_eq!(sent(effects), [ToHome::ConnectCancel { flow }]);
         assert!(!token_kept(&log));
         let shown = log.state.home_connect_view(home()).flow.unwrap();
@@ -1068,7 +1073,11 @@ pub(crate) mod test {
             panic!("Failed: {:?}", shown.state);
         };
         assert_eq!(error.message, "Couldn't reach Cloud. Try again.");
-        assert!(log.state.home_flow_unheard(home(), flow).is_empty());
+        assert!(
+            log.state
+                .home_flow_unheard(home(), flow, deadline)
+                .is_empty()
+        );
         let ended = ConnectOutcome::ConnectorConnected { connector };
         log.state.home_flow_ended(home(), flow, ended);
         let shown = log.state.home_connect_view(home()).flow.unwrap();

@@ -1301,10 +1301,13 @@ impl Ctx {
     }
 
     /// Shows that `home`'s start failed, and why, until a wake or its
-    /// session opens: nothing else that it shows replaces that.
+    /// session opens: nothing else that it shows replaces that. A flow that
+    /// waits for the start fails with it.
     pub(super) fn fail_start(&self, home: HomeId, error: ErrorView) {
         self.lock().failed_starts.insert(home);
         self.set_home_state(home, HomeState::Failed { error });
+        let effects = self.update_account(|a| a.state.home_start_failed(home));
+        self.run_effects(effects.unwrap_or_default());
         self.report_wake(home);
     }
 

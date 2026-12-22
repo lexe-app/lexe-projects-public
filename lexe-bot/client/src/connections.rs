@@ -9,8 +9,8 @@ use lexe_bot_core::{
     ids::{ChatId, ConnectFlowId, ConnectionId, HomeId},
     log::{self, Connection, HomeKind, Request, model::Model},
     session::{
-        ConnectOutcome, Connectable, ConnectionsState, ConnectorTarget,
-        SecretValue, ToHome,
+        CONNECTOR_WAIT_SECS, ConnectOutcome, Connectable, ConnectionsState,
+        ConnectorTarget, SecretValue, ToHome,
     },
 };
 use lexe_crypto::rng::SysRng;
@@ -27,19 +27,42 @@ use crate::{
     },
 };
 
-/// How long a home has to say a word of a flow sent to it, past which the
-/// flow fails.
+/// How long a flow has from its press for a session to send it, past which
+/// it fails. While this client wakes or starts the flow's home, the flow
+/// waits for the home.
 pub(crate) const START_WAIT: Duration = match cfg!(test) {
     true => Duration::from_secs(2),
     false => Duration::from_secs(60),
 };
+
+/// How long a home has to say a word of a flow sent to it, from the latest
+/// send or the close of the session that sent it, past which the flow
+/// fails. Once the home has said a word, the flow waits for its end.
+///
+/// A home older than `connect_begun` says nothing of a connector's flow
+/// before its URL or its end. A sign-in reaches its URL after a list of the
+/// connector's tools and five requests of half a list's time, so four
+/// lists' time outlasts it. A pasted token reaches its end after two lists
+/// and one such request, but also after the token's write to the home's
+/// vault, which tries for up to two minutes, and a record's append. So on a
+/// slow backend a paste may outlast this, and fail though its home connects
+/// it after, which then shows, as [`AccountState::home_flow_ended`] says.
+pub(crate) const SILENT_WAIT: Duration =
+    Duration::from_secs(4 * CONNECTOR_WAIT_SECS);
 
 /// A flow this device runs that connects the user's mail, calendar or
 /// files, or a connector, to a home.
 pub(crate) struct ConnectFlow {
     pub id: ConnectFlowId,
     pub to: FlowTo,
-    pub state: ConnectState,
+    state: ConnectState,
+    /// The key of the one deadline that counts. Its press arms
+    /// [`Self::PRESSED`], and each send, or close of the session that sent
+    /// it, arms the next key. Its home's word that it has begun or opened
+    /// moves the key past every deadline armed, so that none counts until
+    /// the flow is sent again. No key past the press is [`Self::PRESSED`],
+    /// so a flow that opened reads as sent.
+    deadline: u32,
 }
 
 /// What a flow connects.
@@ -60,12 +83,16 @@ pub(crate) enum FlowTo {
 }
 
 impl ConnectFlow {
+    /// The deadline its press arms.
+    pub const PRESSED: u32 = 0;
+
     /// A new flow to `to`, starting.
     pub fn new(to: FlowTo) -> Self {
         Self {
             id: ConnectFlowId::from_rng(&mut SysRng::new()),
             to,
             state: ConnectState::Starting,
+            deadline: Self::PRESSED,
         }
     }
 
@@ -87,14 +114,36 @@ impl ConnectFlow {
         }
     }
 
+    /// Fails it for `why`, if it starts still; returns whether it did.
+    pub fn fail_starting(&mut self, why: &str) -> bool {
+        if self.state != ConnectState::Starting {
+            return false;
+        }
+        let error = ErrorView::new(ErrorKind::Other, why);
+        self.set_state(ConnectState::Failed { error });
+        true
+    }
+
     /// Moves it on to `state`, dropping a pasted token past its start.
-    pub fn set_state(&mut self, state: ConnectState) {
+    fn set_state(&mut self, state: ConnectState) {
         if state != ConnectState::Starting
             && let FlowTo::Connector { token, .. } = &mut self.to
         {
             *token = None;
         }
         self.state = state;
+    }
+
+    /// Moves its deadline past those armed so far, returning the new one.
+    fn next_deadline(&mut self) -> u32 {
+        self.deadline = self.deadline.wrapping_add(1).max(Self::PRESSED + 1);
+        self.deadline
+    }
+
+    /// Whether a session sent it. Only a send, or its home's word of it,
+    /// moves its deadline past [`Self::PRESSED`].
+    fn sent(&self) -> bool {
+        self.deadline != Self::PRESSED
     }
 
     /// Whether its home runs it still, as far as this device knows.
@@ -161,10 +210,11 @@ impl AccountState {
         effects
     }
 
-    /// Forgets the flow this device runs on `home`, which stops it.
+    /// Forgets the flow this device runs on `home`, which stops it. One
+    /// that a session sent is cancelled at the home.
     pub fn dismiss_home_flow(&mut self, home: HomeId) -> Vec<Effect> {
         match self.connect_flows.remove(&home) {
-            Some(flow) if flow.running() => {
+            Some(flow) if flow.running() && flow.sent() => {
                 let message = ToHome::ConnectCancel { flow: flow.id };
                 vec![Effect::Session { home, message }]
             }
@@ -182,8 +232,28 @@ impl AccountState {
         (flow.state == ConnectState::Starting).then(|| flow.start())
     }
 
+    /// Flow `flow` on `home` was sent to the home, or the session that sent
+    /// it closed, if this device runs it and it starts still. Returns the
+    /// flow's new deadline, which replaces those armed before.
+    pub fn home_flow_sent(
+        &mut self,
+        home: HomeId,
+        flow: ConnectFlowId,
+    ) -> Option<u32> {
+        let shown = self.home_flow_mut(home, flow)?;
+        (shown.state == ConnectState::Starting).then(|| shown.next_deadline())
+    }
+
+    /// Flow `flow` on `home` is at work there, if this device runs it, so
+    /// no deadline counts until the flow is sent again.
+    pub fn home_flow_begun(&mut self, home: HomeId, flow: ConnectFlowId) {
+        if let Some(shown) = self.home_flow_mut(home, flow) {
+            shown.next_deadline();
+        }
+    }
+
     /// Flow `flow` on `home` opened at `link`, if this device runs it and it
-    /// was starting.
+    /// was starting, so no deadline counts.
     pub fn home_flow_opened(
         &mut self,
         home: HomeId,
@@ -194,6 +264,7 @@ impl AccountState {
         if let Some(shown) = self.home_flow_mut(home, flow)
             && shown.state == ConnectState::Starting
         {
+            shown.next_deadline();
             shown.set_state(ConnectState::Open { link, expires_at });
         }
     }
@@ -221,13 +292,15 @@ impl AccountState {
         }
     }
 
-    /// Flow `flow` on `home`, sent to it [`START_WAIT`] ago, fails if it
-    /// starts still, with no word of it from its home since, and is
+    /// Flow `flow` on `home` passed deadline `deadline`. If the flow starts
+    /// still and the deadline counts, no session sent it in time or its home
+    /// said no word of it since, so it fails. If it was sent, it is
     /// cancelled at the home, as a dismissal cancels it.
     pub fn home_flow_unheard(
         &mut self,
         home: HomeId,
         flow: ConnectFlowId,
+        deadline: u32,
     ) -> Vec<Effect> {
         let name = self
             .home(&home)
@@ -235,14 +308,25 @@ impl AccountState {
         let why = format!("Couldn't reach {name}. Try again.");
         let Some(shown) = self
             .home_flow_mut(home, flow)
-            .filter(|shown| shown.state == ConnectState::Starting)
+            .filter(|shown| shown.deadline == deadline)
         else {
             return Vec::new();
         };
-        let error = ErrorView::new(ErrorKind::Other, why);
-        shown.set_state(ConnectState::Failed { error });
+        if !shown.fail_starting(&why) || !shown.sent() {
+            return Vec::new();
+        }
         let message = ToHome::ConnectCancel { flow };
         vec![Effect::Session { home, message }]
+    }
+
+    /// `home` failed to start, so the flow this device runs on it fails if
+    /// no session sent it yet, as at its press's deadline.
+    pub fn home_start_failed(&mut self, home: HomeId) -> Vec<Effect> {
+        let Some(flow) = self.connect_flows.get(&home).map(|flow| flow.id)
+        else {
+            return Vec::new();
+        };
+        self.home_flow_unheard(home, flow, ConnectFlow::PRESSED)
     }
 
     fn home_flow_mut(

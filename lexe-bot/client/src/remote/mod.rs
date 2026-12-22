@@ -54,6 +54,7 @@ use crate::{
         Account, Answer, Backend, Client, Effect, File, Inner, Session, State,
     },
     config::Config,
+    connections::{self, ConnectFlow},
     copies::{CopyJob, WATCH_EVERY},
     intent::{Intent, Secret},
     keys::{Device, Keys},
@@ -511,8 +512,21 @@ impl Backend for Remote {
                 let ctx = ctx.clone();
                 Box::pin(async move { ctx.wake(home, true).await })
             }
+            // A flow's start goes to the session as the flow's id alone, so
+            // that it is sent only while the flow starts, and the flow fails
+            // if no session sends it in time.
             Effect::Session { home, message } => {
-                ctx.command(home, Command::Send(message));
+                match sessions::started_flow(&message) {
+                    Some(flow) => {
+                        let pressed = ConnectFlow::PRESSED;
+                        let wait = connections::START_WAIT;
+                        ctx.flow_deadline(home, flow, pressed, wait);
+                        ctx.command(home, Command::Start(flow));
+                    }
+                    None => {
+                        ctx.command(home, Command::Send(message));
+                    }
+                }
                 return;
             }
             // The outbox keeps the stop while it is held.
