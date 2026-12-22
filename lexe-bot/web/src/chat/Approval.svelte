@@ -1,15 +1,18 @@
 <script lang="ts">
+import { untrack } from "svelte";
 import type { BlockContent } from "../../wasm/lexe_bot_wasm.js";
 import { dispatch } from "../lib/views.svelte";
 import Icon from "../ui/Icon.svelte";
 import Spinner from "../ui/Spinner.svelte";
+import Disclosure from "./Disclosure.svelte";
 import ToolInput from "./ToolInput.svelte";
 import { titleText } from "./tool";
 
 /**
  * The agent asks to run a tool: what the call will do, as its tool says,
  * laid out as a small record, and its input; Allow or Deny, and for a
- * connector's tool Always allow, then the answer.
+ * connector's tool Always allow, then the answer. A connector's call is
+ * titled by its preview's first line, and keeps its input under Details.
  */
 let {
   chat,
@@ -25,6 +28,14 @@ const state = $derived(content.state);
  * call acts on, in place of the question's detail.
  */
 const preview = $derived(state.kind === "answered" ? null : content.preview);
+/** Whether the preview's first line shows, which a connector's title is. */
+const named = $derived(!content.calls_connector);
+/**
+ * Whether a connector's call shows its input at first: where the card offers
+ * no Always allow, as the card first shows, so that it doesn't open as the
+ * user answers.
+ */
+const detailed = untrack(() => !content.always);
 
 function answer(allow: boolean) {
   dispatch({ kind: "approve", chat, call: content.call, allow });
@@ -60,12 +71,14 @@ function alwaysAllow() {
   </header>
   {#if state.kind !== "answered"}
     {#if content.why}<p class="why">{content.why}</p>{/if}
-    {#if preview}
+    {#if preview && (named || preview.rows.length + preview.notes.length > 0)}
       <div class="preview">
-        <div class="summary">
-          <p class="name">{preview.name}</p>
-          {#if preview.detail}<p class="when">{preview.detail}</p>{/if}
-        </div>
+        {#if named}
+          <div class="summary">
+            <p class="name">{preview.name}</p>
+            {#if preview.detail}<p class="when">{preview.detail}</p>{/if}
+          </div>
+        {/if}
         {#if preview.rows.length > 0}
           <div class="rows">
             {#each preview.rows as row}
@@ -103,7 +116,14 @@ function alwaysAllow() {
         {/each}
       </div>
     {/if}
-    <div class="input"><ToolInput input={content.input} /></div>
+    {#if content.calls_connector}
+      <Disclosure key="{content.call}-details" open={detailed}>
+        {#snippet summary()}Details{/snippet}
+        {@render input()}
+      </Disclosure>
+    {:else}
+      {@render input()}
+    {/if}
   {/if}
   {#if state.kind === "asked"}
     <div class="buttons">
@@ -126,6 +146,10 @@ function alwaysAllow() {
     </p>
   {/if}
 </section>
+
+{#snippet input()}
+  <div class="input"><ToolInput input={content.input} /></div>
+{/snippet}
 
 <style>
   .approval {

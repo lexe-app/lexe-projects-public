@@ -149,17 +149,18 @@ describe("connectors, on the fake", () => {
     const tool = (name: string) => hey()?.tools.find((t) => t.name === name);
 
     // A send asks every time.
-    expect(show("approval").buttons).toEqual(["Deny", "Allow"]);
+    expect(show("approval").buttons).toEqual(["Details", "Deny", "Allow"]);
     click("Allow");
     await until(() => expect(said("Sent. Hatch has your thanks.")).toBe(1));
 
     // A to-do asks until allowed always.
     const todo = "Add a to-do to pay Hatch's invoice";
+    const offersAlways = ["Details", "Deny", "Always allow", "Allow"];
     const asked = () =>
       expect(last("approval")).toMatchObject({ state: { kind: "asked" } });
     await send(todo);
     await until(asked);
-    expect(show("approval").buttons).toEqual(["Deny", "Always allow", "Allow"]);
+    expect(show("approval").buttons).toEqual(offersAlways);
     click("Always allow");
     await until(() => expect(said(TODO_ADDED)).toBe(1));
     expect(tool("add_todo")).toMatchObject({
@@ -184,7 +185,7 @@ describe("connectors, on the fake", () => {
     await until(() => expect(tool("add_todo")?.always_allowed).toBe(false));
     await send(todo);
     await until(asked);
-    expect(show("approval").buttons).toEqual(["Deny", "Always allow", "Allow"]);
+    expect(show("approval").buttons).toEqual(offersAlways);
   });
 
   it("says why a server added by its address didn't connect", {

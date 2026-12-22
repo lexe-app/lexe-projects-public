@@ -52,6 +52,33 @@ const approval = (
   always_asks: false,
 });
 
+/**
+ * Call `call` of HEY's tool, in `state`, as the core titles it, offering
+ * Always allow if `always`.
+ */
+const connectorCall = (
+  call: string,
+  state: Asks["state"],
+  always: boolean,
+): Asks => ({
+  ...approval(state, null, {
+    name: "HEY",
+    detail: "Create a to-do",
+    rows: [{ kind: "text", text: "title: Milk" }],
+    notes: [],
+  }),
+  call,
+  name: "call_connector_tool",
+  title: { action: "HEY · Create a to-do", detail: null },
+  input: JSON.stringify({
+    connector: "HEY",
+    tool: "create_todo",
+    arguments: { title: "Milk" },
+  }),
+  calls_connector: true,
+  always,
+});
+
 afterEach(() => vi.useRealTimers());
 
 describe("an approval's card", () => {
@@ -214,6 +241,38 @@ describe("an approval's card", () => {
     const parts = [...(target.querySelector("section")?.children ?? [])];
     const tags = parts.map((part) => part.tagName);
     expect(tags).toEqual(["HEADER", "P", "DIV", "DIV"]);
+  });
+
+  it("names a connector and its tool, with the input under Details", () => {
+    const { target, text, control, click, set } = render(Approval, {
+      chat: "c",
+      content: connectorCall("c2", ASKED, true),
+    });
+    const input = () => target.querySelector(".input");
+    expect(text()).toBe(
+      "Allow: HEY · Create a to-do title: Milk Details Deny Always allow Allow",
+    );
+    expect(control("Details").getAttribute("aria-expanded")).toBe("false");
+    expect(input()).toBe(null);
+
+    // It stays closed as the user answers, and opens when asked.
+    set({
+      content: connectorCall("c2", { kind: "answering", allow: true }, false),
+    });
+    expect(input()).toBe(null);
+    click("Details");
+    expect(input()).not.toBe(null);
+  });
+
+  it("shows a connector's input at first without Always allow", () => {
+    const { target, control, lines } = render(Approval, {
+      chat: "c",
+      content: connectorCall("c3", ASKED, false),
+    });
+    expect(control("Details").getAttribute("aria-expanded")).toBe("true");
+    expect(target.querySelector(".input")).not.toBe(null);
+    expect(lines()[0]).toBe("title: Milk");
+    expect(target.querySelector(".summary")).toBe(null);
   });
 
   it("shows each line as the text it is", () => {
