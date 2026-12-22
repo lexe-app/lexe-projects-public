@@ -13,8 +13,9 @@
 //! - Each is named by its place and what it is sent as, such as
 //!   `screenshot-2.jpg`, so that no file's name goes.
 //! - Only JPEG, PNG, GIF and WebP pictures are read. One whose header says it
-//!   is over [`MAX_DECODE`] pixels isn't decoded, nor one that would take over
-//!   [`MAX_DECODE_BYTES`] decoded.
+//!   is over [`MAX_DECODE`] pixels isn't decoded, nor one whose decoded pixels
+//!   would take over [`MAX_DECODE_BYTES`], as a 16-bit one of fewer pixels may.
+//!   The decoder's own buffers are held to [`MAX_DECODE_BYTES`] too.
 
 use std::io::Cursor;
 
@@ -43,8 +44,8 @@ const MAX_KEPT: usize = 1 << 20;
 const QUALITY: u8 = 85;
 /// The most pixels decoded.
 const MAX_DECODE: u64 = 32_000_000;
-/// The most bytes a decode allocates: four a pixel, as 8-bit RGBA takes,
-/// for each pixel it may decode.
+/// The most bytes of decoded pixels, and of a decoder's own buffers: four a
+/// pixel, as 8-bit RGBA takes, for each pixel it may decode.
 const MAX_DECODE_BYTES: u64 = MAX_DECODE * 4;
 
 /// What a person sends, as they wrote it, before its pictures are encoded.
@@ -194,6 +195,10 @@ fn encode(data: &[u8], place: u32) -> Result<FeedbackPicture, ErrorView> {
         let mut reader = reader();
         reader.limits(helpers::limits());
         let mut decoder = reader.into_decoder().map_err(|_| unread())?;
+        // `from_decoder` allocates the whole picture without the limits.
+        if decoder.total_bytes() > MAX_DECODE_BYTES {
+            return Err(too_many_pixels());
+        }
         let orientation = decoder.orientation().map_err(|_| unread())?;
         let mut decoded =
             DynamicImage::from_decoder(decoder).map_err(|e| match e {
@@ -239,7 +244,7 @@ fn encode(data: &[u8], place: u32) -> Result<FeedbackPicture, ErrorView> {
 mod helpers {
     use super::*;
 
-    /// What a decode may allocate: [`MAX_DECODE_BYTES`].
+    /// What a decoder may allocate for its own buffers: [`MAX_DECODE_BYTES`].
     pub(super) fn limits() -> Limits {
         let mut limits = Limits::default();
         limits.max_alloc = Some(MAX_DECODE_BYTES);
@@ -591,6 +596,37 @@ mod test {
         jpeg[frame + 5..frame + 9].copy_from_slice(&[0x1F, 0x40, 0x1F, 0x40]);
         let err = encode(&jpeg, 3).unwrap_err();
         let msg = "Screenshot 3 is too large to send. Remove it and try again.";
+        assert_eq!(
+            (err.kind, err.message.as_str()),
+            (ErrorKind::TooLarge, msg)
+        );
+    }
+
+    #[test]
+    fn refuses_a_picture_too_heavy_to_decode() {
+        // A 16-bit RGBA PNG whose header says 5,600 pixels square: few
+        // enough pixels, but eight bytes each. Its one pixel of data would
+        // fail to decode, so only the check before decoding refuses it.
+        let side = 5600_u32;
+        assert!(u64::from(side * side) <= MAX_DECODE);
+        assert!(u64::from(side * side) * 8 > MAX_DECODE_BYTES);
+        let mut png = Vec::new();
+        PngEncoder::new(&mut png)
+            .write_image(&[0; 8], 1, 1, ExtendedColorType::Rgba16)
+            .unwrap();
+        let header = [
+            &side.to_be_bytes()[..],
+            &side.to_be_bytes(),
+            // 16 bits, RGBA, then the usual compression, filter and
+            // interlace.
+            &[16, 6, 0, 0, 0],
+        ]
+        .concat();
+        let png =
+            [&png[..8], &chunk(b"IHDR", &header), &png[8 + 25..]].concat();
+
+        let err = encode(&png, 4).unwrap_err();
+        let msg = "Screenshot 4 is too large to send. Remove it and try again.";
         assert_eq!(
             (err.kind, err.message.as_str()),
             (ErrorKind::TooLarge, msg)
