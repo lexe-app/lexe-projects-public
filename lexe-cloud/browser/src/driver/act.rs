@@ -4,8 +4,9 @@
 //! to that point, a drag presses there and moves to the other thing's point,
 //! and a scroll turns the wheel. Typing is the keyboard's, as its input method
 //! types, so the page's own code sees it as typed. A choice from a list is
-//! made with the list's keys, and a file goes in through the file chooser a
-//! click opens. No script runs in the page.
+//! made with the list's keys. A file goes straight into a file field, and into
+//! anything else through the file chooser a click on it opens. No script runs
+//! in the page.
 //!
 //! Each act then waits for what it set off: a page it loads, or a tab it
 //! opens, as `browser_open` waits, or else for the requests it made to be
@@ -43,8 +44,8 @@ pub enum Act {
         reference: String,
         option: String,
     },
-    /// Puts the file at `path`, whole on the computer, into a file field, or
-    /// into the file chooser a click on the thing opens.
+    /// Puts the file at `path`, whole on the computer, into a file field
+    /// without a click, or into the file chooser a click on the thing opens.
     Upload {
         reference: String,
         path: String,
@@ -492,7 +493,7 @@ impl Open {
             }
             Act::Upload { reference, path } => {
                 let thing = Thing::find(&cdp, tab, main, &reference).await?;
-                Self::upload(&cdp, tab, &thing, path).await?;
+                Self::upload(&cdp, tab, main, &thing, path, check).await?;
                 Some(thing.label)
             }
         };
@@ -1072,17 +1073,34 @@ impl Open {
         Ok(options.collect())
     }
 
-    /// Puts the file at `path` into `thing`: clicks it, with file choosers
-    /// caught, then sets the files of the chooser it opened.
+    /// Puts the file at `path` into `thing`, in `tab` of main frame `main`:
+    /// sets a file field's files; else clicks it, if `check` lets it
+    /// ([`Self::checked`]), with file choosers caught, then sets the files
+    /// of the chooser it opened.
     async fn upload(
         cdp: &Arc<Cdp>,
         tab: &Tab,
+        main: &page::Frame,
         thing: &Thing,
         path: String,
+        check: Option<&Check<'_>>,
     ) -> Result<(), DriverError> {
         let disabled = "It is disabled, so it takes no file now.";
         thing.check(!thing.disabled, disabled)?;
         let on = Some(&thing.session);
+        let set = |backend_node_id| dom::SetFileInputFiles {
+            files: vec![path.clone()],
+            backend_node_id,
+        };
+        let not_in = |error| {
+            DriverError::Failed(format!("The file didn't go in: {error}"))
+        };
+        if thing.input.as_deref() == Some("file") {
+            let set = cdp.call(on, &set(thing.node)).await;
+            return set.map(drop).map_err(not_in);
+        }
+
+        Self::checked(check, Pressed::clicked(cdp, tab, main, thing)).await?;
         // A frame of another process sends its own page's events.
         if thing.session != tab.session {
             cdp.call(on, &page::Enable {})
@@ -1112,15 +1130,9 @@ impl Open {
             }
             Err(_) => None,
         };
-        let set = chooser.as_ref().and_then(|chooser| {
-            let node = chooser.backend_node_id?;
-            Some(dom::SetFileInputFiles {
-                files: vec![path],
-                backend_node_id: node,
-            })
-        });
-        let set = match set {
-            Some(set) => Some(cdp.call(on, &set).await),
+        let node = chooser.as_ref().and_then(|chooser| chooser.backend_node_id);
+        let set = match node {
+            Some(node) => Some(cdp.call(on, &set(node)).await),
             None => None,
         };
         // Whatever came of it, so that a person's click opens one again.
@@ -1133,10 +1145,7 @@ impl Open {
         let asked = "The page asked for a file in a way the browser tools \
                      can't answer.";
         let set = set.ok_or_else(|| DriverError::Failed(asked.to_owned()))?;
-        set.map_err(|error| {
-            DriverError::Failed(format!("The file didn't go in: {error}"))
-        })?;
-        Ok(())
+        set.map(drop).map_err(not_in)
     }
 
     /// Presses `stroke`, to what has the focus in `session`'s tab.

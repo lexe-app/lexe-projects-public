@@ -731,8 +731,9 @@ impl Driver {
 
     /// Does `act` as [`Self::act`] does, but presses only what `check` lets
     /// it, as [`Self::pressed`] names it once the thing is found: a click,
-    /// a key, or the Enter after a text. `check` is given `None` where
-    /// nothing could be named, and the act may still press something there
+    /// a key, the Enter after a text, or the click of an upload into what
+    /// isn't a file field. `check` is given `None` where nothing could be
+    /// named, and the act may still press something there
     /// ([`Self::pressed`]). The page may still change what it presses
     /// between the check and the press. Other acts are unchecked.
     pub async fn act_checked(

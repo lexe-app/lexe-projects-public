@@ -637,6 +637,51 @@ async fn a_check_comes_before_the_key() {
     assert_eq!(enters(), 0);
 }
 
+/// An upload into a file field sets its files with no click, unchecked;
+/// one into anything else is a click, which meets the check first.
+#[tokio::test]
+async fn an_upload_clicks_only_what_isnt_a_file_field() {
+    let (browser, computer) = FakeBrowser::on_machine();
+    let url = "https://example.com/";
+    let nodes = vec![
+        node(2, "button", "Add a photo", &[]),
+        node(3, "button", "Photo", &[]),
+    ];
+    browser.serve(url, page("Shop", nodes));
+    browser.element(3, "INPUT", &["type", "file"]);
+    browser.on_click(2, vec![Reaction::Chooser]);
+    let driver = test_driver();
+    let on = &*computer;
+    let lines = open(&driver, on, url).await.unwrap().text.view(View::Full);
+    let upload = |name| Act::Upload {
+        reference: reference(&lines, name),
+        path: "~/photo.png".to_owned(),
+    };
+    let seen = Mutex::new(Vec::new());
+    let refuse = |pressed: Option<&Pressed>| {
+        seen.lock().unwrap().push(pressed.map(|p| p.name.clone()));
+        Err("No.".to_owned())
+    };
+    let photo = [["/home/agent/photo.png"]];
+
+    checked(&driver, on, upload("Photo"), &refuse)
+        .await
+        .unwrap();
+    assert_eq!(browser.files(), photo);
+    assert!(browser.inputs().is_empty(), "{:?}", browser.inputs());
+    assert!(seen.lock().unwrap().is_empty());
+
+    let refused = checked(&driver, on, upload("Add a photo"), &refuse).await;
+    assert!(matches!(refused, Err(DriverError::Failed(why)) if why == "No."));
+    assert_eq!(*seen.lock().unwrap(), [Some("Add a photo".to_owned())]);
+    assert!(browser.inputs().is_empty(), "{:?}", browser.inputs());
+    assert_eq!(browser.files(), photo);
+
+    act(&driver, on, upload("Add a photo")).await.unwrap();
+    assert!(browser.inputs().contains(&"mousePressed".to_owned()));
+    assert_eq!(browser.files().len(), 2);
+}
+
 /// A page titled `title`, of `nodes` under its root.
 fn page(title: &str, nodes: Vec<Value>) -> Site {
     let ids = nodes.iter().map(|node| node["backendDOMNodeId"].as_u64());
