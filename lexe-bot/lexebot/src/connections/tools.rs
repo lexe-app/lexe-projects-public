@@ -84,6 +84,7 @@ pub fn tools(source: Arc<dyn ConnectionSource>) -> Vec<Arc<dyn Tool>> {
 const GUIDELINES: &[&str] = &[
     untrusted::GUIDELINE,
     THROUGH_TOOLS,
+    NO_PROVIDER,
     "Never ask the user for a password, a code or a token: a connection is \
      made at the provider's own page, through offer_connection.",
     "A broken connection works again once the user connects that account \
@@ -115,6 +116,16 @@ pub(crate) const THROUGH_TOOLS: &str = "Mail, calendar and cloud files at a \
     first say in a line what you found and why you ask, then call \
     offer_connection. The turn ends at its card, where the user says yes or \
     no.";
+
+/// The guideline that a file of no provider's is no cause to connect one: a
+/// folder named alone is looked for on the computer, and a file the agent
+/// made is linked. It holds on a home without a computer too, which has
+/// nowhere to look and makes no file.
+pub(crate) const NO_PROVIDER: &str = "A file or a folder the user names \
+    without a provider, such as \"my reports folder\", is no cloud file: \
+    look for it on your computer first, where you have one. Link a file you \
+    made when the user asks for it or for a link, and offer no connection to \
+    share it.";
 
 /// The most files a mail attaches.
 const MAX_FILES: usize = 10;

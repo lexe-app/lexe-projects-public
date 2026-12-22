@@ -123,6 +123,24 @@ async fn a_cloud_home_uses_its_browser_where_nothing_connects() {
     assert!(!machine.contains(browser::NO_CONNECTION), "{machine}");
 }
 
+/// Every home, one without a computer too, says once that a folder named
+/// with no provider is looked for on the computer first, and that a file
+/// the agent made is linked, with no connection offered for either.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_home_offers_a_connection_for_its_own_files() {
+    let rule = format!("\n- {}\n", tools::NO_PROVIDER);
+    for kind in [HomeKind::Cloud, HomeKind::Machine] {
+        let (sent, _) = first_system(kind).await;
+        assert_eq!(sent.matches(&rule).count(), 1, "{kind:?}: {sent}");
+    }
+    let world = World::without_computer().await;
+    let endpoint = ScriptedEndpoint::start([]).await;
+    let running = world.start_agent(&endpoint).await;
+    let sent = running.home.prompt.system.clone();
+    running.stop().await;
+    assert_eq!(sent.matches(&rule).count(), 1, "{sent}");
+}
+
 /// A cloud home's prompt says once which click on a page can't be taken
 /// back, and that the clicks on the way to it are made without asking; to
 /// say what it has done before it hands over; never to offer a sign-in or a
