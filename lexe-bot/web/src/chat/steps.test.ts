@@ -144,11 +144,13 @@ describe("a turn's steps", () => {
     views.blocks = { chat: chat.id, items };
     const page = render(ChatPage, { routed: chat.id });
     const steps = () => page.target.querySelector(".steps");
+    /** What is under the opened summary, first to last. */
+    const body = () => [...(steps()?.querySelector(".body")?.children ?? [])];
     const toggle = () => steps()?.querySelector<HTMLElement>(".toggle");
     /** The calls shown, by their titles' details. */
     const calls = () =>
       [...page.target.querySelectorAll(".tool .detail")].map(words);
-    return { ...page, steps, toggle, calls };
+    return { ...page, steps, body, toggle, calls };
   }
 
   it("show as one closed line above the reply, the effect out", () => {
@@ -175,7 +177,7 @@ describe("a turn's steps", () => {
     ]);
   });
 
-  it("say what the request cost, and open to its lines first", () => {
+  it("say what the request cost, and open to its split first", () => {
     const cost: CostView = {
       credits: "167 credits",
       searches: 2,
@@ -186,49 +188,62 @@ describe("a turn's steps", () => {
     expect(words(page.toggle())).toBe("3 steps, 1 failed · about 167 credits");
     page.toggle()?.click();
     flushSync();
-    const opened = page.steps()?.querySelector(".body")?.firstElementChild;
-    expect(words(opened)).toBe(
-      "About 167 credits 2 web searches: 150 The model: 17",
+    expect(page.body()).toHaveLength(2);
+    expect(words(page.body()[0])).toBe(
+      "150 for 2 web searches, 17 for the model",
     );
     expect(page.calls()).toHaveLength(3);
 
     // A call logged after the turn, as its title's, raises the figure and
-    // its lines in place.
+    // its split in place.
     const raised = { ...cost, credits: "170 credits", model_credits: "20" };
     views.blocks = { chat: chat.id, items: [ask(raised), ...turn.slice(1)] };
     flushSync();
     expect(words(page.toggle())).toBe("3 steps, 1 failed · about 170 credits");
-    const lines = page.steps()?.querySelector(".body")?.firstElementChild;
-    expect(words(lines)).toBe(
-      "About 170 credits 2 web searches: 150 The model: 20",
+    expect(words(page.body()[0])).toBe(
+      "150 for 2 web searches, 20 for the model",
     );
+  });
+
+  it("open to the steps alone where the request made no web search", () => {
+    const cost: CostView = {
+      credits: "25 credits",
+      searches: 0,
+      search_credits: "0",
+      model_credits: "25",
+    };
+    const page = open([ask(cost), ...turn.slice(1)]);
+    page.toggle()?.click();
+    flushSync();
+    expect(words(page.toggle())).toBe("3 steps, 1 failed · about 25 credits");
+    expect(page.body().map((e) => e.classList.contains("rows"))).toEqual([
+      true,
+    ]);
+    expect(page.calls()).toHaveLength(3);
   });
 
   it("say one web search as such, and group a count's thousands", () => {
     const one: CostView = {
-      credits: "76 credits",
+      credits: "92 credits",
       searches: 1,
       search_credits: "75",
-      model_credits: "1",
+      model_credits: "17",
     };
     const page = open([ask(one), ...turn.slice(1)]);
     page.toggle()?.click();
     flushSync();
-    const lines = () =>
-      words(page.steps()?.querySelector(".body")?.firstElementChild);
-    expect(lines()).toBe("About 76 credits 1 web search: 75 The model: 1");
+    const split = () => words(page.body()[0]);
+    expect(split()).toBe("75 for 1 web search, 17 for the model");
 
     const many = {
       ...one,
-      credits: "90,001 credits",
+      credits: "90,017 credits",
       searches: 1_200,
       search_credits: "90,000",
     };
     views.blocks = { chat: chat.id, items: [ask(many), ...turn.slice(1)] };
     flushSync();
-    expect(lines()).toBe(
-      "About 90,001 credits 1,200 web searches: 90,000 The model: 1",
-    );
+    expect(split()).toBe("90,000 for 1,200 web searches, 17 for the model");
   });
 
   it("say one step as such", () => {

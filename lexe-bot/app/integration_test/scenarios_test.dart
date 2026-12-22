@@ -531,7 +531,7 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     }
 
     // What a request cost, each in a new chat: a finished turn's on its
-    // steps, closed and opened; a reply's with no steps, opened under it;
+    // steps, closed and opened; a reply's with no steps, beside its actions;
     // and a quick reply's, under a credit, none.
     await newChat();
     await t.send("Research Lisbon in March");
@@ -539,13 +539,11 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await h.until(find.text(steps));
     await h.shoot("111-cost-finished");
     await h.tap(find.text(steps));
-    await h.until(find.text("About 167 credits"));
+    await h.until(find.text("150 for 2 web searches, 17 for the model"));
     await h.shoot("111-cost-opened");
     await newChat();
     await t.send("Mull it over");
     await h.until(find.text("about 7 credits"));
-    await h.tap(find.text("about 7 credits"));
-    await h.until(find.text("The model: 7"));
     await h.shoot("111-cost-reply");
     await newChat();
     await reply("A quick one", "Here is a quick answer");

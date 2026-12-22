@@ -2,14 +2,14 @@
 import type { Snippet } from "svelte";
 import type { Line, Steps } from "../lib/blocks";
 import { plural } from "../lib/format";
-import CostLines from "./CostLines.svelte";
+import CostSplit from "./CostSplit.svelte";
 import Disclosure from "./Disclosure.svelte";
 import StackView from "./StackView.svelte";
 
 /**
  * A turn's steps, closed until the user opens it: how many, how many failed,
- * and what the request cost; then, opened, what it cost line by line, and
- * each row as it shows outside.
+ * and what the request cost; then, opened, the cost's split if it made web
+ * searches, and each row as it shows outside.
  */
 let { steps, line }: { steps: Steps; line: Snippet<[Line]> } = $props();
 
@@ -23,7 +23,7 @@ const cost = $derived(steps.cost ? ` · about ${steps.cost.credits}` : "");
       {plural(steps.calls, "step")}{failed}{cost}
     {/snippet}
     {#if steps.cost}
-      <div class="cost"><CostLines cost={steps.cost} /></div>
+      <CostSplit cost={steps.cost} />
     {/if}
     <div class="rows">
       {#each steps.rows as row ("block" in row ? row.block.key : row.key)}
@@ -45,8 +45,11 @@ const cost = $derived(steps.cost ? ` · about ${steps.cost.credits}` : "");
     padding: 0 var(--gutter) var(--space-2);
   }
 
-  .cost {
-    margin-bottom: var(--space-2);
+  /* Right under the summary's button, whose padding is gap enough, and well
+     above the rows, so that the split goes with the summary. */
+  .steps :global(.cost-split) {
+    margin-top: calc(-1 * var(--space-2));
+    margin-bottom: var(--space-4);
   }
 
   .rows {

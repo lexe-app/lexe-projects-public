@@ -858,7 +858,7 @@ class StepsView extends StatelessWidget {
   );
 
   /// The steps, and what their request cost, if it has a figure: on their
-  /// line, and opened, line by line above them.
+  /// line, and opened, its split above them if it made web searches.
   Widget steps(BuildContext context, CostView? cost) {
     final failed = this.failed == 0 ? "" : ", ${this.failed} failed";
     final figure = cost == null ? "" : " · about ${cost.credits}";
@@ -880,12 +880,14 @@ class StepsView extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             if (cost != null)
-              Padding(
+              CostSplit(
+                cost: cost,
+                // Close under the summary and, with the rows' own margin, well
+                // above them, so that the split goes with the summary.
                 padding: const EdgeInsets.only(
-                  top: Space.s200,
-                  left: Space.s200,
+                  top: Space.s100,
+                  bottom: Space.s200,
                 ),
-                child: CostLines(cost: cost),
               ),
             _OpenedRows(children: this.rows),
           ],
@@ -895,32 +897,33 @@ class StepsView extends StatelessWidget {
   }
 }
 
-/// What a request cost, as plain lines: the whole, its web searches' part if
-/// it made any, and the model's.
-class CostLines extends StatelessWidget {
-  const CostLines({super.key, required this.cost});
+/// What a request cost, split between its web searches and its model, as one
+/// line in `padding`: `150 for 2 web searches, 17 for the model`. Nothing if
+/// it made no search, as the model's part is then the whole.
+class CostSplit extends StatelessWidget {
+  const CostSplit({super.key, required this.cost, required this.padding});
 
   final CostView cost;
+  final EdgeInsets padding;
 
   @override
   Widget build(BuildContext context) {
     final cost = this.cost;
+    if (cost.searches == 0) return const SizedBox.shrink();
     final count = NumberFormat.decimalPattern("en").format(cost.searches);
     final searches = cost.searches == 1
         ? "1 web search"
         : "$count web searches";
-    final style = Fonts.fontUI.copyWith(
-      color: LxPalette.of(context).fgSecondary,
-      fontSize: Fonts.size200,
-    );
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text("About ${cost.credits}", style: style),
-        if (cost.searches > 0)
-          Text("$searches: ${cost.searchCredits}", style: style),
-        Text("The model: ${cost.modelCredits}", style: style),
-      ],
+    return Padding(
+      padding: this.padding,
+      child: Text(
+        "${cost.searchCredits} for $searches, "
+        "${cost.modelCredits} for the model",
+        style: Fonts.fontUI.copyWith(
+          color: LxPalette.of(context).fgSecondary,
+          fontSize: Fonts.size200,
+        ),
+      ),
     );
   }
 }
@@ -1552,22 +1555,18 @@ class AssistantMessage extends StatelessWidget {
   @override
   Widget build(BuildContext context) => _ReplyCost(
     request: this.request,
-    builder: (figure, lines) => Column(
+    builder: (figure, split) => Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
-        this.message(context, figure, opened: lines != null),
-        if (lines != null)
-          Padding(
-            padding: const EdgeInsets.only(top: Space.s100),
-            child: lines,
-          ),
+        this.message(context, figure, opened: split != null),
+        ?split,
       ],
     ),
   );
 
   /// The reply and its actions, `figure` last among them, which show while
-  /// its lines are `opened`, so that it can close them.
+  /// its split is `opened`, so that it can close it.
   Widget message(BuildContext context, Widget? figure, {required bool opened}) {
     final p = LxPalette.of(context);
     final streaming = this.reply.streaming;
@@ -1640,14 +1639,14 @@ class AssistantMessage extends StatelessWidget {
 }
 
 /// What a reply's request cost, once `request` has a figure: the figure, in
-/// grey as the model's name, which opens and closes the request's
-/// [CostLines], built under the reply by `builder`, kept open as [_KeptOpen]
-/// says.
+/// grey as the model's name. If the request made web searches, it opens and
+/// closes the request's [CostSplit], built under the reply by `builder`, kept
+/// open as [_KeptOpen] says; if not, it is plain text.
 class _ReplyCost extends StatefulWidget {
   const _ReplyCost({required this.request, required this.builder});
 
   final ValueListenable<Block>? request;
-  final Widget Function(Widget? figure, Widget? lines) builder;
+  final Widget Function(Widget? figure, Widget? split) builder;
 
   @override
   State<_ReplyCost> createState() => _ReplyCostState();
@@ -1686,7 +1685,18 @@ class _ReplyCostState extends State<_ReplyCost> with _KeptOpen {
     final request = this.widget.request;
     final cost = request == null ? null : _costOf(request.value);
     if (cost == null) return this.widget.builder(null, null);
+    final text = Text(
+      "about ${cost.credits}",
+      maxLines: 1,
+      style: Fonts.fontUI.copyWith(
+        color: LxPalette.of(context).fgTertiary,
+        fontSize: Fonts.size100,
+      ),
+    );
     // A node of its own, as the model's name beside it would merge in.
+    if (cost.searches == 0) {
+      return this.widget.builder(Semantics(container: true, child: text), null);
+    }
     final figure = Semantics(
       container: true,
       button: true,
@@ -1697,19 +1707,13 @@ class _ReplyCostState extends State<_ReplyCost> with _KeptOpen {
       child: InkWell(
         borderRadius: BorderRadius.circular(LxRadius.r200),
         onTap: this.press,
-        child: Text(
-          "about ${cost.credits}",
-          maxLines: 1,
-          style: Fonts.fontUI.copyWith(
-            color: LxPalette.of(context).fgTertiary,
-            fontSize: Fonts.size100,
-          ),
-        ),
+        child: text,
       ),
     );
+    const padding = EdgeInsets.only(top: Space.s100);
     return this.widget.builder(
       figure,
-      this.open ? CostLines(cost: cost) : null,
+      this.open ? CostSplit(cost: cost, padding: padding) : null,
     );
   }
 }

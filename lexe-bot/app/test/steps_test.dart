@@ -26,6 +26,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/widget/blocks.dart'
     show
         BlockRow,
+        CostSplit,
         StepsRow,
         StepsView,
         ToolCallCard,
@@ -352,7 +353,7 @@ void main() {
       expect(find.text("Failed"), findsOne);
     });
 
-    testWidgets("say what the request cost, and open to its lines first", (
+    testWidgets("say what the request cost, and open to its split first", (
       tester,
     ) async {
       final t = await pumpList(
@@ -368,23 +369,19 @@ void main() {
 
       await tester.tap(find.text(line));
       await tester.pumpAndSettle();
-      final tops = [
-        for (final text in [
-          "About 167 credits",
-          "2 web searches: 150",
-          "The model: 17",
-        ])
-          tester.getTopLeft(find.text(text)).dy,
-      ];
-      // In this order, each on a row of its own.
-      for (var i = 1; i < tops.length; i++) {
-        expect(tops[i - 1] < tops[i], isTrue);
-      }
-      final firstCall = tester.getTopLeft(find.byType(ToolCallCard).first).dy;
-      expect(tops.last < firstCall, isTrue);
+      final split = find.text("150 for 2 web searches, 17 for the model");
+      expect(split, findsOne);
+      expect(find.textContaining("167 credits"), findsOne);
+      // Under the summary's text, and nearer to it than to the steps.
+      final summary = tester.getRect(find.text(line));
+      final at = tester.getRect(split);
+      final firstCall = tester.getRect(find.byType(ToolCallCard).first);
+      expect(summary.bottom < at.top && at.bottom < firstCall.top, isTrue);
+      expect(at.top - summary.bottom < firstCall.top - at.bottom, isTrue);
+      expect(at.left, summary.left);
 
       // A call logged after the turn, as its title's, raises the figure
-      // and its lines in place.
+      // and its split in place.
       const raised = CostView(
         credits: "170 credits",
         searches: 2,
@@ -395,17 +392,41 @@ void main() {
       t.apply(BlocksUpdate(chat: "a", blocks: [message]));
       await tester.pumpAndSettle();
       expect(find.text("3 steps, 1 failed · about 170 credits"), findsOne);
-      expect(find.text("About 170 credits"), findsOne);
-      expect(find.text("The model: 20"), findsOne);
+      expect(find.text("150 for 2 web searches, 20 for the model"), findsOne);
+    });
+
+    testWidgets("open to the steps alone where the request made no web "
+        "search", (tester) async {
+      const cost = CostView(
+        credits: "25 credits",
+        searches: 0,
+        searchCredits: "0",
+        modelCredits: "25",
+      );
+      await pumpList(
+        tester,
+        blocks: [
+          userBlock("u", "Plan three days in Lisbon", cost: cost),
+          ...turn.sublist(1),
+        ],
+      );
+      const line = "3 steps, 1 failed · about 25 credits";
+      await tester.tap(find.text(line));
+      await tester.pumpAndSettle();
+      expect(find.byType(ToolCallCard), findsNWidgets(3));
+      expect(find.text(line), findsOne);
+      expect(find.textContaining("25"), findsOne);
+      expect(find.textContaining("for the model"), findsNothing);
+      expect(tester.getSize(find.byType(CostSplit)).height, 0);
     });
 
     testWidgets("say one web search as such, and group a count's "
         "thousands", (tester) async {
       const one = CostView(
-        credits: "76 credits",
+        credits: "92 credits",
         searches: 1,
         searchCredits: "75",
-        modelCredits: "1",
+        modelCredits: "17",
       );
       final t = await pumpList(
         tester,
@@ -414,20 +435,23 @@ void main() {
           ...turn.sublist(1),
         ],
       );
-      await tester.tap(find.text("3 steps, 1 failed · about 76 credits"));
+      await tester.tap(find.text("3 steps, 1 failed · about 92 credits"));
       await tester.pumpAndSettle();
-      expect(find.text("1 web search: 75"), findsOne);
+      expect(find.text("75 for 1 web search, 17 for the model"), findsOne);
 
       const many = CostView(
-        credits: "90,001 credits",
+        credits: "90,017 credits",
         searches: 1200,
         searchCredits: "90,000",
-        modelCredits: "1",
+        modelCredits: "17",
       );
       final message = userBlock("u", "Plan three days in Lisbon", cost: many);
       t.apply(BlocksUpdate(chat: "a", blocks: [message]));
       await tester.pumpAndSettle();
-      expect(find.text("1,200 web searches: 90,000"), findsOne);
+      expect(
+        find.text("90,000 for 1,200 web searches, 17 for the model"),
+        findsOne,
+      );
     });
 
     testWidgets("say one step as such", (tester) async {

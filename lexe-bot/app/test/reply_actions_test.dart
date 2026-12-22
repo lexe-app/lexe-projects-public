@@ -1,10 +1,10 @@
 // A reply's actions are under its turn's last reply, a fork and a report in
 // a menu. They show under the chat's last reply, and under another on hover,
 // on keyboard focus, on a tap of the reply, or while the menu or the cost's
-// lines are open; hidden, they keep their semantics. A reply names its model
+// split is open; hidden, they keep their semantics. A reply names its model
 // only where the chat is set to another, and a turn's last reply, after it,
-// what the request cost where no steps say so, opening to its lines, which a
-// call logged later raises in place.
+// what the request cost where no steps say so, which a call logged later
+// raises in place: plain text, or with web searches, opening to its split.
 
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show Block, BlocksUpdate, CostView, EffectBlockContent, RunView;
@@ -13,7 +13,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/style.dart' show LxTheme;
 import 'package:lexe_bot/widget/block_list.dart' show BlockListView;
-import 'package:lexe_bot/widget/blocks.dart' show BlockActions, HoverActions;
+import 'package:lexe_bot/widget/blocks.dart'
+    show BlockActions, CostSplit, HoverActions;
 
 import 'fixtures.dart';
 
@@ -88,6 +89,14 @@ bool shown(WidgetTester tester, String text) => tester
       find.ancestor(of: copyOf(text), matching: find.byType(Visibility)).first,
     )
     .visible;
+
+/// What a request with two web searches cost.
+const searched = CostView(
+  credits: "167 credits",
+  searches: 2,
+  searchCredits: "150",
+  modelCredits: "17",
+);
 
 void main() {
   testWidgets("show under the chat's last reply, and under another on a tap "
@@ -181,8 +190,8 @@ void main() {
     expect(find.text("deepseek-v4.1-flash"), findsNothing);
   });
 
-  testWidgets("say what a request with no steps cost after the model, and "
-      "open to its lines", (tester) async {
+  testWidgets("say what a request with no steps cost after the model, as "
+      "plain text with no web search", (tester) async {
     final semantics = tester.ensureSemantics();
     const cost = CostView(
       credits: "7 credits",
@@ -198,21 +207,24 @@ void main() {
     expect(
       tester.getSemantics(find.bySemanticsLabel("about 7 credits")),
       isSemantics(
-        isButton: true,
-        hasExpandedState: true,
-        isExpanded: false,
-        hasTapAction: true,
+        isButton: false,
+        hasExpandedState: false,
+        hasTapAction: false,
+        isFocusable: false,
       ),
+    );
+    expect(
+      find.ancestor(of: figure, matching: find.byType(InkWell)),
+      findsNothing,
     );
 
     await tester.tap(figure);
     await tester.pumpAndSettle();
-    expect(find.text("About 7 credits"), findsOne);
-    expect(find.text("The model: 7"), findsOne);
-    expect(find.textContaining("web search"), findsNothing);
+    expect(figure, findsOne);
+    expect(find.byType(CostSplit), findsNothing);
 
-    // A call logged after the turn, as its title's, raises the figure and
-    // its lines in place.
+    // A call logged after the turn, as its title's, raises the figure in
+    // place.
     const raised = CostView(
       credits: "8 credits",
       searches: 0,
@@ -222,43 +234,70 @@ void main() {
     final message = userBlock("u2", "And?", cost: raised);
     t.apply(BlocksUpdate(chat: "a", blocks: [message]));
     await tester.pumpAndSettle();
-    expect(find.text("About 8 credits"), findsOne);
-    expect(find.text("The model: 8"), findsOne);
-    await tester.tap(find.text("about 8 credits"));
-    await tester.pumpAndSettle();
-    expect(find.text("About 8 credits"), findsNothing);
+    expect(find.text("about 8 credits"), findsOne);
     semantics.dispose();
   });
 
-  testWidgets("show under another reply while its cost's lines are open", (
+  testWidgets("say what a request with web searches cost, and open to its "
+      "split", (tester) async {
+    final semantics = tester.ensureSemantics();
+    final t = await pump(tester, cost: searched);
+    final figure = find.text("about 167 credits");
+    expect(
+      tester.getSemantics(find.bySemanticsLabel("about 167 credits")),
+      isSemantics(
+        isButton: true,
+        hasExpandedState: true,
+        isExpanded: false,
+        hasTapAction: true,
+      ),
+    );
+
+    await tester.tap(figure);
+    await tester.pumpAndSettle();
+    expect(find.text("150 for 2 web searches, 17 for the model"), findsOne);
+
+    // A call logged after the turn, as its title's, raises the figure and
+    // its split in place.
+    const raised = CostView(
+      credits: "170 credits",
+      searches: 2,
+      searchCredits: "150",
+      modelCredits: "20",
+    );
+    final message = userBlock("u2", "And?", cost: raised);
+    t.apply(BlocksUpdate(chat: "a", blocks: [message]));
+    await tester.pumpAndSettle();
+    expect(find.text("150 for 2 web searches, 20 for the model"), findsOne);
+    await tester.tap(find.text("about 170 credits"));
+    await tester.pumpAndSettle();
+    expect(find.byType(CostSplit), findsNothing);
+    semantics.dispose();
+  });
+
+  testWidgets("show under another reply while its cost's split is open", (
     tester,
   ) async {
-    const cost = CostView(
-      credits: "7 credits",
-      searches: 0,
-      searchCredits: "0",
-      modelCredits: "7",
-    );
     await pump(
       tester,
-      cost: cost,
+      cost: searched,
       after: [userBlock("u3", "More?"), replyBlock("r3", "No more")],
     );
     expect(shown(tester, "That's all"), isFalse);
     await tester.tap(find.text("That's all", findRichText: true));
     await tester.pump();
-    await tester.tap(find.text("about 7 credits"));
+    await tester.tap(find.text("about 167 credits"));
     await tester.pumpAndSettle();
-    expect(find.text("About 7 credits"), findsOne);
+    expect(find.byType(CostSplit), findsOne);
 
-    // A tap of the reply hides its actions, but not while the lines are
-    // open, as the figure closes them.
+    // A tap of the reply hides its actions, but not while the split is
+    // open, as the figure closes it.
     await tester.tap(find.text("That's all", findRichText: true));
     await tester.pump();
     expect(shown(tester, "That's all"), isTrue);
-    await tester.tap(find.text("about 7 credits"));
+    await tester.tap(find.text("about 167 credits"));
     await tester.pumpAndSettle();
-    expect(find.text("About 7 credits"), findsNothing);
+    expect(find.byType(CostSplit), findsNothing);
     expect(shown(tester, "That's all"), isFalse);
   });
 

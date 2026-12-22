@@ -5,7 +5,7 @@ import { copyWithToast } from "../ui/clipboard";
 import Icon from "../ui/Icon.svelte";
 import Menu from "../ui/Menu.svelte";
 import Branches from "./Branches.svelte";
-import CostLines from "./CostLines.svelte";
+import CostSplit from "./CostSplit.svelte";
 import { expanded } from "./expanded.svelte";
 import Markdown from "./Markdown.svelte";
 import { type FileLinks, markdownText } from "./markdown";
@@ -21,7 +21,7 @@ import { tapsActions } from "./reveal";
  * here) and Report, and the model and what the request cost under it; while
  * it streams, only its versions. The actions show on hover, focus or a tap,
  * while the menu is open, and always under the chat's last reply or with
- * versions. The cost opens to its lines.
+ * versions. The cost opens to its split if the request made web searches.
  */
 let {
   key,
@@ -65,7 +65,7 @@ const model = $derived(
         content.model),
 );
 
-/** The cost's lines show, as kept by the reply's key. */
+/** The cost's split shows, as kept by the reply's key. */
 const costKey = $derived(`${key}-cost`);
 const costShown = $derived(expanded.get(costKey) ?? false);
 
@@ -148,7 +148,7 @@ async function fork() {
         </button>
       </Menu>
       {#if model}<span class="model">{model}</span>{/if}
-      {#if cost}
+      {#if cost?.searches}
         <button
           type="button"
           class="cost"
@@ -157,9 +157,11 @@ async function fork() {
         >
           about {cost.credits}
         </button>
+      {:else if cost}
+        <span class="cost">about {cost.credits}</span>
       {/if}
     </div>
-    {#if cost && costShown}<CostLines {cost} />{/if}
+    {#if cost && costShown}<CostSplit {cost} />{/if}
   {/if}
   {#if reporting}
     <ReportReply node={content.node} onclose={() => (reporting = false)} />
@@ -228,6 +230,11 @@ async function fork() {
   }
 
   .cost {
+    line-height: 1;
+    white-space: nowrap;
+  }
+
+  button.cost {
     height: auto;
     padding: 0;
     border: 0;
@@ -235,7 +242,7 @@ async function fork() {
     font-weight: inherit;
   }
 
-  .cost:hover {
+  button.cost:hover {
     background: none;
     color: var(--text-strong);
   }

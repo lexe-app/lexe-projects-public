@@ -199,7 +199,7 @@ describe("a reply's actions", () => {
 });
 
 describe("what a request with no steps cost", () => {
-  it("follows the model's name, and opens to its lines", () => {
+  it("follows the model's name, as plain text with no web search", () => {
     const cost: CostView = {
       credits: "7 credits",
       searches: 0,
@@ -210,17 +210,39 @@ describe("what a request with no steps cost", () => {
     const figure = target.querySelector<HTMLElement>(".actions .cost")!;
     expect(figure.previousElementSibling?.classList).toContain("model");
     expect(textOf(figure)).toBe("about 7 credits");
-    expect(target.querySelector(".cost-lines")).toBeNull();
+    expect(figure.tagName).toBe("SPAN");
+    expect(figure.tabIndex).toBe(-1);
+    expect(figure.hasAttribute("aria-expanded")).toBe(false);
+
+    const before = target.innerHTML;
+    figure.click();
+    flushSync();
+    expect(target.innerHTML).toBe(before);
+  });
+
+  it("opens to its split with web searches", () => {
+    const cost: CostView = {
+      credits: "167 credits",
+      searches: 2,
+      search_credits: "150",
+      model_credits: "17",
+    };
+    const { target } = show("m", true, cost);
+    const figure = target.querySelector<HTMLElement>(".actions .cost")!;
+    expect(figure.previousElementSibling?.classList).toContain("model");
+    expect(figure.tagName).toBe("BUTTON");
+    expect(textOf(figure)).toBe("about 167 credits");
+    expect(target.querySelector(".cost-split")).toBeNull();
 
     figure.click();
     flushSync();
     expect(figure.getAttribute("aria-expanded")).toBe("true");
-    expect(textOf(target.querySelector(".cost-lines"))).toBe(
-      "About 7 credits The model: 7",
+    expect(textOf(target.querySelector(".cost-split"))).toBe(
+      "150 for 2 web searches, 17 for the model",
     );
     figure.click();
     flushSync();
-    expect(target.querySelector(".cost-lines")).toBeNull();
+    expect(target.querySelector(".cost-split")).toBeNull();
   });
 
   it("is none without a figure", () => {
