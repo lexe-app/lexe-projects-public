@@ -146,6 +146,7 @@ void main() {
             input: "{}",
             state: AskedApprovalState(signed: false),
             always: false,
+            callsConnector: false,
             alwaysAsks: false,
           ),
         ),

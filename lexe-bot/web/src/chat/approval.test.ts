@@ -45,6 +45,7 @@ const approval = (
   title: { action: "Running", detail: "ls" },
   input: JSON.stringify({ command: "ls" }),
   preview,
+  calls_connector: false,
   state,
   why,
   always: false,

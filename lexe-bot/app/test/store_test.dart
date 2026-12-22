@@ -153,6 +153,7 @@ void main() {
                 input: "{}",
                 state: AnsweredApprovalState(allow: true),
                 always: false,
+                callsConnector: false,
                 alwaysAsks: false,
               ),
             ),

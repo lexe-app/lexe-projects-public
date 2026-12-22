@@ -502,6 +502,7 @@ void main() {
               name: "call_connector_tool",
               title: const ToolTitle(action: "Adding a to-do"),
               input: "{}",
+              callsConnector: true,
               state: const AskedApprovalState(signed: false),
               always: always,
               alwaysAsks: alwaysAsks,

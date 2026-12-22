@@ -94,6 +94,7 @@ Future<void> pumpCard(
             state: state,
             why: why,
             always: false,
+            callsConnector: false,
             alwaysAsks: false,
           ),
           actions: BlockActions(
@@ -439,6 +440,7 @@ void main() {
         preview: moves,
         state: AskedApprovalState(signed: false),
         always: false,
+        callsConnector: false,
         alwaysAsks: false,
       ),
     );
@@ -466,6 +468,7 @@ void main() {
               preview: moves,
               state: AnsweredApprovalState(allow: true),
               always: false,
+              callsConnector: false,
               alwaysAsks: false,
             ),
           ),
@@ -493,6 +496,7 @@ void main() {
               preview: moves,
               state: AnsweredApprovalState(allow: false),
               always: false,
+              callsConnector: false,
               alwaysAsks: false,
             ),
           ),

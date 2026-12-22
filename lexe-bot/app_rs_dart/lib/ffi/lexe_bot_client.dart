@@ -22777,6 +22777,7 @@ class ApprovalBlockContent extends BlockContent {
   final ToolTitle title;
   final String input;
   final PreviewView? preview;
+  final bool callsConnector;
   final ApprovalState state;
   final String? why;
   final bool always;
@@ -22787,6 +22788,7 @@ class ApprovalBlockContent extends BlockContent {
     required this.title,
     required this.input,
     this.preview,
+    required this.callsConnector,
     required this.state,
     this.why,
     required this.always,
@@ -22798,6 +22800,7 @@ class ApprovalBlockContent extends BlockContent {
     ToolTitle this.title,
     String this.input,
     PreviewView? this.preview,
+    bool this.callsConnector,
     ApprovalState this.state,
     String? this.why,
     bool this.always,
@@ -22830,6 +22833,11 @@ class ApprovalBlockContent extends BlockContent {
     );
     final preview = preview_lifted.value;
     new_offset += preview_lifted.bytesRead;
+    final callsConnector_lifted = FfiConverterBool.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final callsConnector = callsConnector_lifted.value;
+    new_offset += callsConnector_lifted.bytesRead;
     final state_lifted = FfiConverterApprovalState.read(
       Uint8List.view(buf.buffer, new_offset),
     );
@@ -22857,6 +22865,7 @@ class ApprovalBlockContent extends BlockContent {
         title,
         input,
         preview,
+        callsConnector,
         state,
         why,
         always,
@@ -22880,6 +22889,7 @@ class ApprovalBlockContent extends BlockContent {
         FfiConverterToolTitle.allocationSize(title) +
         FfiConverterString.allocationSize(input) +
         FfiConverterOptionalPreviewView.allocationSize(preview) +
+        FfiConverterBool.allocationSize(callsConnector) +
         FfiConverterApprovalState.allocationSize(state) +
         FfiConverterOptionalString.allocationSize(why) +
         FfiConverterBool.allocationSize(always) +
@@ -22911,6 +22921,10 @@ class ApprovalBlockContent extends BlockContent {
       preview,
       Uint8List.view(buf.buffer, new_offset),
     );
+    new_offset += FfiConverterBool.write(
+      callsConnector,
+      Uint8List.view(buf.buffer, new_offset),
+    );
     new_offset += FfiConverterApprovalState.write(
       state,
       Uint8List.view(buf.buffer, new_offset),
@@ -22939,6 +22953,7 @@ class ApprovalBlockContent extends BlockContent {
           title == other.title &&
           input == other.input &&
           preview == other.preview &&
+          callsConnector == other.callsConnector &&
           state == other.state &&
           why == other.why &&
           always == other.always &&
@@ -22950,6 +22965,7 @@ class ApprovalBlockContent extends BlockContent {
     title,
     input,
     preview,
+    callsConnector,
     state,
     why,
     always,

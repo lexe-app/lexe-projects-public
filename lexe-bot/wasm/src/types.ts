@@ -334,7 +334,8 @@ watch: boolean, branches: Branches | null, } | { "kind": "approval",
  */
 call: string, name: string, 
 /**
- * What the call does, as its own block's title says.
+ * What the call does, as its own block's title says; for a call of
+ * a connector's tool, the connector and the tool.
  */
 title: ToolTitle, 
 /**
@@ -346,7 +347,13 @@ input: string,
  * said when the call was planned, capped as [`text::preview`] caps
  * it. `None` if the tool said nothing more than the input.
  */
-preview: PreviewView | null, state: ApprovalState, 
+preview: PreviewView | null, 
+/**
+ * Whether it calls a connector's tool, which `title` names as the
+ * first line of `preview` does: a UI shows the preview's other
+ * lines, then `input` under Details, open at first unless `always`.
+ */
+calls_connector: boolean, state: ApprovalState, 
 /**
  * Why it asks, in words for the user, when neither the mode nor
  * the tool has it ask.

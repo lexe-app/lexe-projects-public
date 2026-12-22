@@ -24,7 +24,8 @@ use crate::{
     intent::Secret,
     view::{
         ConnectState, ConnectTarget, ConnectorStateView, ConnectorToolView,
-        ConnectorView, ErrorKind, ErrorView, ListedConnectorView,
+        ConnectorView, ErrorKind, ErrorView, ListedConnectorView, PreviewView,
+        ToolTitle,
     },
 };
 
@@ -357,7 +358,7 @@ pub(crate) mod helpers {
     /// in to a connector again, which shows as a card.
     pub(crate) const OFFER_CONNECTOR: &str = "offer_connector";
     /// The tool by which the agent calls a connector's tool.
-    const CALL_CONNECTOR_TOOL: &str = "call_connector_tool";
+    pub(crate) const CALL_CONNECTOR_TOOL: &str = "call_connector_tool";
 
     /// Why a home that connects no connectors refuses one.
     pub(super) const NO_CONNECTORS: &str =
@@ -413,6 +414,33 @@ pub(crate) mod helpers {
         let asks =
             bound(node).and_then(|bound| bound.get("always_asks")?.as_bool());
         asks != Some(false)
+    }
+
+    /// The title of a call of a connector's tool with `input`: the
+    /// connector and the tool, as the first line of its `preview` names
+    /// them, else as its input does.
+    pub(crate) fn call_title(
+        input: &str,
+        preview: Option<&PreviewView>,
+    ) -> Option<ToolTitle> {
+        let action = match preview {
+            Some(PreviewView {
+                name,
+                detail: Some(detail),
+                ..
+            }) => format!("{name} · {detail}"),
+            Some(PreviewView { name, .. }) => name.clone(),
+            None => {
+                let input = serde_json::from_str::<Value>(input).ok()?;
+                let connector = input.get("connector")?.as_str()?;
+                let tool = input.get("tool")?.as_str()?;
+                format!("{connector} · {tool}")
+            }
+        };
+        Some(ToolTitle {
+            action,
+            detail: None,
+        })
     }
 
     /// What `node`'s call bound, as its harness entry keeps it.

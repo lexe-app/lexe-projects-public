@@ -639,7 +639,12 @@ impl Renderer<'_> {
                 }
             },
         };
-        let title = self.title(node.id, name, input, titled);
+        let preview = preview.map(text::preview).and_then(preview::read);
+        let calls_connector = name == connectors::helpers::CALL_CONNECTOR_TOOL;
+        let title = calls_connector
+            .then(|| connectors::helpers::call_title(input, preview.as_ref()))
+            .flatten()
+            .unwrap_or_else(|| self.title(node.id, name, input, titled));
         let always_asks = connectors::helpers::always_asks(node);
         let always = matches!(state, ApprovalState::Asked { .. })
             && !always_asks
@@ -652,7 +657,8 @@ impl Renderer<'_> {
                 name: name.to_owned(),
                 title,
                 input: input.to_owned(),
-                preview: preview.map(text::preview).and_then(preview::read),
+                preview,
+                calls_connector,
                 state,
                 why: asks_why(reason),
                 always,
@@ -3635,6 +3641,51 @@ pub(crate) mod test {
             detail: Some("ls -la".to_owned()),
         };
         assert_eq!(titles, [running.clone(), running]);
+    }
+
+    /// An approval of a connector's tool names the connector and the tool,
+    /// as its preview's first line does, else as its input does.
+    #[test]
+    fn an_approval_names_a_connectors_tool() {
+        let approval = |name: &str, preview: Option<&str>| {
+            let mut log = started();
+            let input = serde_json::json!({
+                "connector": "HEY",
+                "tool": "create_todo",
+                "arguments": { "title": "Milk" },
+            });
+            let call = Payload::ToolCall {
+                call: "call_3".to_owned(),
+                name: name.to_owned(),
+                input: input.to_string(),
+                gate: Some(Gate::Approval),
+                reason: None,
+                preview: preview.map(str::to_owned),
+            };
+            log.node(id(3), call, None);
+            let mut blocks = log.blocks().into_iter();
+            let approval = blocks.find_map(|block| match block.content {
+                BlockContent::Approval {
+                    title,
+                    calls_connector,
+                    ..
+                } => Some((title.action, title.detail, calls_connector)),
+                _ => None,
+            });
+            approval.expect("An approval")
+        };
+        let titled = |action: &str| (action.to_owned(), None, true);
+
+        let previewed = "HEY · Create a to-do\ntitle: Milk";
+        let call = "call_connector_tool";
+        assert_eq!(
+            approval(call, Some(previewed)),
+            titled("HEY · Create a to-do")
+        );
+        assert_eq!(approval(call, None), titled("HEY · create_todo"));
+        let (action, _, marked) = approval("create_todo", Some(previewed));
+        assert_ne!(action, "HEY · Create a to-do");
+        assert!(!marked);
     }
 
     /// Writes call `n` of tool `name` with arguments `input`, and as node
