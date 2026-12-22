@@ -17,11 +17,11 @@
 # template unit whose instance is the slot, unprivileged and confined, and
 # reaches only the internet and its own container.
 #
-# Containers see the host's /nix/store and nix-daemon socket read-only.
-# The socket still accepts connections, so a container can build and
-# substitute into the shared store: that is how the agent installs tools,
-# but it also lets a container fill the disk, load the daemon, and see which
-# store paths other containers have added. Fine for the prototype.
+# Containers see the host's /nix/store read-only. The image runs no Nix
+# daemon (`image-based-appliance.nix`). Only a host switched in place has
+# one, whose socket its containers reach: they can build and substitute
+# into the shared store, but also fill the disk, load the daemon, and see
+# which store paths other containers have added. Fine for the prototype.
 {
   config,
   lib,

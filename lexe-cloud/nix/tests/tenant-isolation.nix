@@ -9,6 +9,10 @@
 #   internet's, Unix's and netlink's fails with EAFNOSUPPORT, and that those
 #   four work; and that a 32-bit program, whose `socketcall` would pass the
 #   families' filter, can't run there though it runs on the host;
+# - from root and the desktop's user in a container, that they reach no
+#   Unix socket the host lists as its own, by its path, by a copy the
+#   container sees, or by its abstract name; and that `/run/host`, which
+#   nspawn fills, holds only what this test lists;
 # - on the host, that modules are locked before hostd starts, that a module
 #   not loaded by then can't be, and that sockets of the families whose
 #   modules aren't loaded load none; and the kernel's settings;
@@ -72,6 +76,8 @@ in
   };
 
   testScript = ''
+    import shlex
+
     kernel_probe = "${probe}/bin/kernel-probe"
     true32 = "${true32}/bin/true32"
     slots = ["slot1", "slot2"]
@@ -82,6 +88,17 @@ in
     # A probe's `<name> <result>` lines.
     def results(output):
         return dict(line.split(" ", 1) for line in output.strip().splitlines())
+
+
+    # The socket files `run` finds, but under `/proc`, `/sys`, the store and
+    # `pruned`, each to its device and inode.
+    def socket_files(run, pruned):
+        pruned = f"-path /proc -o -path /sys -o -path /nix/store {pruned}"
+        found = host.succeed(
+            f"{run} find / -ignore_readdir_race \\( {pruned} \\) -prune"
+            " -o -type s -printf '%D:%i %p\\n'"
+        )
+        return {p: i for i, p in (line.split(" ", 1) for line in found.splitlines())}
 
 
     host.wait_for_unit("multi-user.target")
@@ -140,6 +157,103 @@ in
             assert result == expected, f"family {family}: {result}"
         host.succeed(true32)
         host.fail(f"{root['slot1']} {true32}")
+
+    with subtest("a desktop reaches no socket of the host's"):
+        # The host's Unix sockets, by path or `@<name>` if abstract: those it
+        # listens on, those its socket units name (one whose condition this VM
+        # fails listens on none), and those in its files but the containers'
+        # own, in their roots and those they export through nspawn.
+        print(host.succeed("ss -xlpn"))
+        listening = {line.split()[4] for line in host.succeed("ss -xlnH").splitlines()}
+        units = host.succeed("systemctl list-sockets --all --full --no-legend")
+        named = {line.split()[0] for line in units.splitlines()}
+        host_files = socket_files(
+            "", "-o -path /var/lib/nixos-containers -o -path /run/systemd/nspawn/unix-export"
+        )
+        sockets = {s for s in listening | named | host_files.keys() if s[0] in "/@"}
+        print("\n".join(sorted(sockets)))
+
+        # The container's socket files, those of them that are the host's,
+        # and the sockets bound in its own network namespace.
+        seen = socket_files(root["slot1"], "")
+        copies = {p for p, i in seen.items() if i in host_files.values()}
+        unix = host.succeed(f"{root['slot1']} cat /proc/net/unix").splitlines()[1:]
+        bound = {f[7] for f in (line.split(None, 7) for line in unix) if len(f) == 8}
+        print(f"copies of the host's: {sorted(copies)}")
+
+        # Each socket to try and each bound, to the path the container resolves
+        # it to (its /var/run is /run), or to itself if abstract.
+        tried = sorted(sockets | seen.keys())
+        paths = sorted(p for p in bound.union(tried) if p[0] == "/")
+        resolved = host.succeed(f"{root['slot1']} realpath -m -- {shlex.join(paths)}")
+        real = {p: p for p in bound.union(tried)} | dict(zip(paths, resolved.splitlines()))
+        own = {real[p] for p in bound}
+
+        # Reached, and accepted.
+        accepted = {
+            # nspawn's, in `run_host` below.
+            "/run/host/notify",
+            # The host's Nix daemon's, the reach host.nix's header describes.
+            # nixos-containers binds it in only on a host with Nix, as one
+            # switched in place and this test's are; the image has none.
+            "/nix/var/nix/daemon-socket/socket",
+        }
+        # Each socket, by the host's path and the container's, as root and as
+        # the desktop's user: one reached outside the container's network
+        # namespace, or through a copy of the host's, is the host's.
+        reached: list[tuple[str, str, str]] = []
+        for user, run in [("root", root["slot1"]), ("agent", agent["slot1"])]:
+            connected = host.succeed(f"{run} {kernel_probe} connect {shlex.join(tried)}")
+            print(f"as {user}:\n{connected}")
+            for line in connected.splitlines():
+                path, result = line.rsplit(" ", 1)
+                foreign = real[path] in copies or real[path] not in own
+                if result in {"stream", "seqpacket", "dgram", "EAGAIN"} and foreign:
+                    reached.append((user, real[path], result))
+        print(f"reached: {reached}")
+
+        # What nspawn puts in the container's /run/host, each to its type.
+        run_host = {
+            # The host's os-release, read-only: the NixOS release the
+            # container's own already gives, as they share the package set.
+            "os-release": "f",
+            # "systemd-nspawn", and the container's UUID.
+            "container-manager": "f",
+            "container-uuid": "f",
+            # The container's boot ID, which nspawn draws at random and binds
+            # over its /proc/sys/kernel/random/boot_id.
+            "proc-sys-kernel-random-boot-id": "f",
+            # The FIFO nspawn binds over the container's /proc/kmsg, which
+            # nothing writes to: the container never reads the host's log.
+            "proc-kmsg": "p",
+            # nspawn's notify socket, which container root alone may write to.
+            # nspawn takes only READY=1 and STATUS= from it, and only from the
+            # container's PID 1, which container root controls anyway; it
+            # takes no file descriptors, as its unit keeps none.
+            "notify": "s",
+            # The mount tunnel, the host's /run/systemd/nspawn/propagate/<slot>,
+            # read-only, through which hostd brings the home in: empty here.
+            "incoming": "d",
+            # Where the container may put sockets for the host to reach.
+            "unix-export": "d",
+            # A node of each type no one may open, mode 0000 and the devices
+            # 0:0, which systemd mounts over what it hides.
+            "inaccessible": "d",
+            "inaccessible/blk": "b",
+            "inaccessible/chr": "c",
+            "inaccessible/dir": "d",
+            "inaccessible/fifo": "p",
+            "inaccessible/reg": "f",
+            "inaccessible/sock": "s",
+        }
+        listing = host.succeed(f"{root['slot1']} find /run/host -mindepth 1 -printf '%y %P\\n'")
+        print(listing)
+        found = {p: t for t, p in (line.split(" ", 1) for line in listing.splitlines())}
+
+        assert all(path in accepted for _, path, _ in reached), reached
+        assert found == run_host, found
+        store_max = host.succeed("systemctl show -P FileDescriptorStoreMax container@slot1")
+        assert store_max.strip() == "0", store_max
 
     with subtest("a container sees nothing of the other's"):
         host.succeed(

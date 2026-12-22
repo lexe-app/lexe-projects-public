@@ -10,7 +10,13 @@
  *                           semaphore set and message queue under key
  *                           0x4c454345, and POSIX shared memory and a
  *                           message queue named /lexe-probe, then sleeps.
- *   kernel-probe ipc-look   `<object> found|absent` for each of them. */
+ *   kernel-probe ipc-look   `<object> found|absent` for each of them.
+ *   kernel-probe connect <path>...
+ *                           `<path> <type>|<errno>` for each Unix socket,
+ *                           `@<name>` for an abstract one: the first of
+ *                           stream, seqpacket and dgram that connects, else
+ *                           the errno of the first type that fails for a
+ *                           reason other than its type. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -20,6 +26,7 @@
 #include <linux/perf_event.h>
 #include <linux/userfaultfd.h>
 #include <mqueue.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/ipc.h>
@@ -29,6 +36,7 @@
 #include <sys/shm.h>
 #include <sys/socket.h>
 #include <sys/syscall.h>
+#include <sys/un.h>
 #include <unistd.h>
 
 #define KEY 0x4c454345
@@ -125,14 +133,52 @@ static void ipc_look(void) {
   look("posix-mq", mq_open(NAME, O_RDONLY) != (mqd_t)-1);
 }
 
+static void connect_to(const char *path) {
+  static const struct {
+    int type;
+    const char *name;
+  } types[] = {{SOCK_STREAM, "stream"}, {SOCK_SEQPACKET, "seqpacket"}, {SOCK_DGRAM, "dgram"}};
+  struct sockaddr_un sa = {.sun_family = AF_UNIX};
+  size_t len = strlen(path);
+  if (len >= sizeof sa.sun_path) {
+    printf("%s ENAMETOOLONG\n", path);
+    return;
+  }
+  /* An abstract name starts with a NUL, and has none at its end. */
+  memcpy(sa.sun_path, path, len);
+  int abstract = path[0] == '@';
+  if (abstract) sa.sun_path[0] = '\0';
+  socklen_t sa_len = offsetof(struct sockaddr_un, sun_path) + len + !abstract;
+
+  int err = EPROTOTYPE;
+  for (unsigned i = 0; i < sizeof types / sizeof *types && err == EPROTOTYPE; i++) {
+    /* Nonblocking, so that a full backlog fails with EAGAIN at once. */
+    int fd = socket(AF_UNIX, types[i].type | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+    if (fd < 0) {
+      err = errno;
+      break;
+    }
+    int r = connect(fd, (struct sockaddr *)&sa, sa_len);
+    err = errno;
+    close(fd);
+    if (r == 0) {
+      printf("%s %s\n", path, types[i].name);
+      return;
+    }
+  }
+  printf("%s %s\n", path, strerrorname_np(err));
+}
+
 int main(int argc, char **argv) {
   const char *mode = argc > 1 ? argv[1] : "";
   if (!strcmp(mode, "calls")) calls();
   else if (!strcmp(mode, "families")) families();
   else if (!strcmp(mode, "ipc-make")) return ipc_make();
   else if (!strcmp(mode, "ipc-look")) ipc_look();
+  else if (!strcmp(mode, "connect"))
+    for (int i = 2; i < argc; i++) connect_to(argv[i]);
   else {
-    fprintf(stderr, "usage: kernel-probe calls|families|ipc-make|ipc-look\n");
+    fprintf(stderr, "usage: kernel-probe calls|families|ipc-make|ipc-look|connect <path>...\n");
     return 2;
   }
   return 0;
