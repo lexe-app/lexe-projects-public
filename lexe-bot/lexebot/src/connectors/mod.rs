@@ -291,12 +291,12 @@ impl Connectors {
     }
 
     /// `tool`, of `connector`'s server, as its record keeps it: its
-    /// read-only hint is believed of a listed service's tool alone, which
-    /// the list doesn't have always ask.
+    /// read-only hint is believed only of a tool that a listed service's
+    /// rules hold for ([`Listed::ruling`]), and that the list doesn't have
+    /// always ask.
     pub(crate) fn kept(connector: &Connector, tool: &Tool) -> ConnectorTool {
         let title = tool.title.as_deref();
-        let listed = connector.listed.as_deref().and_then(Listed::find);
-        let believed = listed.is_some_and(|listed| {
+        let believed = Listed::ruling(connector).is_some_and(|listed| {
             !listed.always_ask.contains(&tool.name.as_str())
         });
         ConnectorTool {

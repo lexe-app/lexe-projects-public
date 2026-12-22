@@ -15,9 +15,8 @@ use lexe_bot_core::{
     api::SealedRecord,
     ids::{ConnectorId, RoutineId, WriterId},
     log::{
-        AllowedTool, Body, Connector, ConnectorState, ConnectorTool, Gate,
-        HomeKind, Memory, Mode, Outcome, Record, Request, Schedule, ToolAllow,
-        erase,
+        Body, Connector, ConnectorState, ConnectorTool, Gate, HomeKind, Memory,
+        Mode, Outcome, Record, Request, Schedule, erase,
     },
     session::ClientEvent,
 };
@@ -27,6 +26,7 @@ use lexe_sha256::sha256;
 use serde_json::{Map, Value, json};
 
 use super::{
+    connectors::{allowing, tool_gate},
     memory::{set_memory, system},
     refusals::ack,
     routines::{auto_settings, chat_starting, daily_far_off, routine, runs},
@@ -36,7 +36,6 @@ use super::{
 use crate::{
     agent_memory,
     cli::Connection,
-    connectors,
     local::{LocalReply, LocalRequest, ToCli},
     pairing::Pairing,
     start::MachineFiles,
@@ -882,29 +881,10 @@ fn tasks(world: &World) -> Connector {
     connector
 }
 
-/// A `tool_allow` record of `connector`'s, which allows its tools as they
-/// are if `allow`, else none.
-fn allowing(connector: &Connector, allow: bool) -> Body {
-    let tools = connector.tools.iter().filter(|_| allow);
-    let tools = tools.map(|tool| AllowedTool {
-        name: tool.name.clone(),
-        hash: tool.hash,
-    });
-    Body::ToolAllow(ToolAllow {
-        home: connector.home,
-        connector: connector.id,
-        tools: tools.collect(),
-        rest: Map::new(),
-    })
-}
-
 /// What a call of the Tasks connector's `add_task` waits for in auto mode,
 /// as `running`'s home gates it.
 fn add_task_gate(running: &Running) -> Option<Gate> {
-    let tools = connectors::tools::tools(running.home.connectors.clone());
-    let call = tools.iter().find(|t| t.name() == "call_connector_tool");
-    let input = json!({ "connector": "Tasks", "tool": "add_task" });
-    call.unwrap().gate(Mode::Auto, &input)
+    tool_gate(running, Mode::Auto, "Tasks", "add_task")
 }
 
 /// `record`, sealed with the account key, as anyone signed in can.

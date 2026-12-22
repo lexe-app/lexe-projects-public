@@ -967,7 +967,8 @@ pub struct ConnectorTool {
     /// characters.
     pub title: Option<String>,
     /// The server says it changes nothing, which its home believes of a
-    /// listed service's tool alone, unless the list has it always ask.
+    /// listed service's tool alone, or of one at its server's host, unless
+    /// the list has it always ask.
     pub read_only: bool,
     /// The SHA-256 of its definition, to which an allowance is tied. Hex.
     #[serde(with = "hexstr_or_bytes")]

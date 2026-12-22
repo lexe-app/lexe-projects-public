@@ -6,7 +6,9 @@
 //! service is listed only if the probe showed its authorization server, a
 //! client document (CIMD) or registration (DCR), and PKCE with S256.
 
-use lexe_bot_core::{deploy::Deployment, session::ListedConnector};
+use lexe_bot_core::{
+    deploy::Deployment, log::Connector, session::ListedConnector,
+};
 use reqwest::Url;
 
 use crate::update;
@@ -39,6 +41,25 @@ impl Listed {
     /// The listed service named `key`.
     pub(crate) fn find(key: &str) -> Option<&'static Self> {
         LIST.iter().find(|listed| listed.key == key)
+    }
+
+    /// The listed service whose server has `server`'s host, whatever the
+    /// path or port, and whether or not a deployment offers it.
+    pub(crate) fn at(server: &str) -> Option<&'static Self> {
+        let server = Url::parse(server).ok()?;
+        let host = helpers::host(&server)?;
+        LIST.iter().find(|listed| {
+            let url = Url::parse(listed.server).expect("A listed URL");
+            helpers::host(&url) == Some(host)
+        })
+    }
+
+    /// The listed service whose rules hold for `connector`'s tools: the one
+    /// its key names, else the one [`at`](Self::at) its server, which the
+    /// person added by its address.
+    pub(crate) fn ruling(connector: &Connector) -> Option<&'static Self> {
+        let named = connector.listed.as_deref().and_then(Self::find);
+        named.or_else(|| Self::at(&connector.server))
     }
 
     /// The services that a home whose backend is at `backend_url` offers,
@@ -366,14 +387,27 @@ pub(crate) const LIST: &[Listed] = &[
     },
 ];
 
+mod helpers {
+    use super::*;
+
+    /// `url`'s host as hosts compare: in lower case, as [`Url`] writes it,
+    /// and without a trailing dot.
+    pub(super) fn host(url: &Url) -> Option<&str> {
+        Some(url.host_str()?.trim_end_matches('.'))
+    }
+}
+
 #[cfg(test)]
 mod test {
     use std::collections::HashSet;
 
+    use lexe_bot_core::log::ConnectorState;
+    use lexe_byte_array::ByteArray;
+
     use super::*;
 
-    /// Each entry's addresses are https, without a query, and its key and
-    /// name are its alone.
+    /// Each entry's addresses are https, without a query, and its key,
+    /// name and server's host are its alone.
     #[test]
     fn the_list_holds() {
         let keys = LIST.iter().map(|listed| listed.key).collect::<Vec<_>>();
@@ -393,6 +427,8 @@ mod test {
             };
             assert!(ours(listed.server), "{key}");
             assert!(ours(listed.issuer), "{key}");
+            let at = Listed::at(listed.server).map(|at| at.key);
+            assert_eq!(at, Some(key), "{key}");
         }
     }
 
@@ -420,5 +456,48 @@ mod test {
         assert_eq!(Listed::all_offered(staging).len(), LIST.len());
         assert_eq!(Listed::all_offered("http://127.0.0.1:1").len(), LIST.len());
         assert_eq!(hey.shown().host, "mcp.hey.com");
+    }
+
+    /// A listed service's rules hold for a connector that its key names, or
+    /// whose server has its host, as hosts compare, whatever the path or
+    /// port.
+    #[test]
+    fn a_listed_services_rules_follow_its_host() {
+        let connector = |server: &str, listed: Option<&str>| Connector {
+            id: ByteArray::from_array([1; 16]),
+            home: ByteArray::from_array([2; 16]),
+            server: server.to_owned(),
+            name: "Mine".to_owned(),
+            listed: listed.map(str::to_owned),
+            tools: Vec::new(),
+            state: ConnectorState::Connected,
+            rest: Default::default(),
+        };
+        let ruling = |server, listed| {
+            Listed::ruling(&connector(server, listed)).map(|l| l.key)
+        };
+        let addresses = [
+            "https://mcp.hey.com/mcp",
+            "https://mcp.hey.com/mcp/",
+            "https://MCP.Hey.COM/other?x=1",
+            "https://mcp.hey.com:443/mcp",
+            "https://mcp.hey.com:8443/mcp",
+            "https://mcp.hey.com./mcp",
+        ];
+        for address in addresses {
+            assert_eq!(ruling(address, None), Some("hey"), "{address}");
+        }
+        let elsewhere = [
+            "https://hey.com/mcp",
+            "https://mcp.hey.com.example/mcp",
+            "https://xmcp.hey.com/mcp",
+            "not an address",
+        ];
+        for address in elsewhere {
+            assert_eq!(ruling(address, None), None, "{address}");
+        }
+        // A listed service's key names it wherever its server moves.
+        assert_eq!(ruling("https://new.hey.example", Some("hey")), Some("hey"));
+        assert_eq!(ruling("https://mcp.hey.com", Some("gone")), Some("hey"));
     }
 }

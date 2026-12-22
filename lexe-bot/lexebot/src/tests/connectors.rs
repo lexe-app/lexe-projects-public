@@ -19,7 +19,10 @@ use futures_util::future;
 use lexe_bot_agent::test_utils::endpoint::Reply;
 use lexe_bot_core::{
     ids::{ConnectFlowId, ConnectorId},
-    log::{AllowedTool, Connector, ConnectorState, Outcome, ToolAllow},
+    log::{
+        AllowedTool, Connector, ConnectorState, ConnectorTool, Gate, Mode,
+        Outcome, ToolAllow,
+    },
     offer,
     session::{
         Abilities, ConnectOutcome, ConnectorTarget, SecretValue, ToHome,
@@ -38,7 +41,7 @@ use super::{
     *,
 };
 use crate::{
-    connectors::{Showing, catalog::Listed},
+    connectors::{self, Showing, catalog::Listed},
     secrets::Secrets,
     test_utils::backend::Route,
     time,
@@ -548,6 +551,36 @@ fn record(connector: Connector) -> Body {
         connector,
         re: None,
     }
+}
+
+/// A `tool_allow` record of `connector`'s, which allows its tools as they
+/// are if `allow`, else none.
+pub(super) fn allowing(connector: &Connector, allow: bool) -> Body {
+    let tools = connector.tools.iter().filter(|_| allow);
+    let tools = tools.map(|tool| AllowedTool {
+        name: tool.name.clone(),
+        hash: tool.hash,
+    });
+    Body::ToolAllow(ToolAllow {
+        home: connector.home,
+        connector: connector.id,
+        tools: tools.collect(),
+        rest: Map::new(),
+    })
+}
+
+/// What a call of `tool`, of the connector named `connector`, waits for in
+/// `mode`, as `running`'s home gates it.
+pub(super) fn tool_gate(
+    running: &Running,
+    mode: Mode,
+    connector: &str,
+    tool: &str,
+) -> Option<Gate> {
+    let tools = connectors::tools::tools(running.home.connectors.clone());
+    let call = tools.iter().find(|t| t.name() == "call_connector_tool");
+    let input = json!({ "connector": connector, "tool": tool });
+    call.unwrap().gate(mode, &input)
 }
 
 /// `chat`'s path, once it ends in `last`.
@@ -1632,6 +1665,71 @@ async fn a_changed_tool_is_refused() {
                 to ask them";
     assert_eq!(path[3], asks);
     assert!(service.calls().is_empty());
+    world.assert_clean().await;
+    running.stop().await;
+}
+
+/// A connector added by an address at a listed service's host, whatever its
+/// path, case or port, is held to that service's rules: a tool that the
+/// list has always ask, or that may change something while the service's
+/// sending tools are unread, asks whatever the user allows, and one that
+/// reaches other people takes a signed approval. Its read-only tools ask
+/// until allowed, as only the listed service's are trusted. An address at
+/// another host is held to none.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_address_at_a_listed_host_keeps_its_rules() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let tool = |name: &str, read_only| ConnectorTool {
+        name: name.to_owned(),
+        title: None,
+        read_only,
+        hash: [1; 32],
+    };
+    let tools = vec![
+        tool("send_money", false),
+        tool("create_refund", false),
+        tool("list_customers", true),
+        tool("send_draft", false),
+    ];
+    let servers = [
+        ("Pay", "https://mcp.stripe.com/other/"),
+        ("Shop", "https://MCP.STRIPE.COM"),
+        ("Till", "https://mcp.stripe.com:443/mcp"),
+        ("Mail", "https://Mcp.Hey.com/mcp/"),
+        ("Other", "https://mcp.stripe.example/"),
+    ];
+    let connectors = servers.map(|(name, server)| Connector {
+        name: name.to_owned(),
+        tools: tools.clone(),
+        ..world.connector_at(server, ConnectorState::Connected)
+    });
+    world.write_as_home(connectors.iter().cloned().map(record).collect());
+    let (running, _) = world.start(Vec::new()).await;
+
+    // What each tool of each connector waits for in auto mode.
+    let gates = || {
+        let gates = servers.map(|(name, _)| {
+            tools
+                .iter()
+                .map(|tool| tool_gate(&running, Mode::Auto, name, &tool.name))
+        });
+        gates.map(Iterator::collect::<Vec<_>>)
+    };
+    let (asks, signed) = (Some(Gate::Approval), Some(Gate::SignedApproval));
+    let stripe = [asks, asks, asks, asks];
+    let hey = [asks, asks, asks, signed];
+    assert_eq!(gates(), [stripe, stripe, stripe, hey, [asks; 4]]);
+
+    // Every tool allowed: only what the rules let the user allow runs.
+    for connector in &connectors {
+        world
+            .device
+            .write(&world.backend, allowing(connector, true));
+    }
+    world.read_by(&running).await;
+    let stripe = [asks, asks, None, asks];
+    let hey = [None, None, None, signed];
+    assert_eq!(gates(), [stripe, stripe, stripe, hey, [None; 4]]);
     world.assert_clean().await;
     running.stop().await;
 }

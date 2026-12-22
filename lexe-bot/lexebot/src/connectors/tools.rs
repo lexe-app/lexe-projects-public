@@ -559,8 +559,8 @@ impl Tool for CallConnectorTool {
         let (connector, list, at) =
             self.reach(&call).await.map_err(ToolError::Failed)?;
         let kept = Connectors::kept(&connector, &list.tools[at]);
-        let listed = connector.listed.as_deref().and_then(Listed::find);
-        let always_asks = helpers::always_asks(listed, &kept);
+        let always_asks =
+            helpers::always_asks(Listed::ruling(&connector), &kept);
         let preview =
             helpers::preview(&connector, &kept, &call.arguments, always_asks)
                 .map_err(ToolError::Failed)?;
@@ -601,6 +601,7 @@ impl Connectors {
         tool: &ConnectorTool,
     ) -> Option<Gate> {
         let listed = connector.listed.as_deref().and_then(Listed::find);
+        let hosted = Listed::at(&connector.server);
         let (send, allowed) = self.log.read(|model| {
             let allow = self.log.tool_allow(model, connector.id);
             let allowed = allow.is_some_and(|allow| {
@@ -610,7 +611,7 @@ impl Connectors {
             });
             (Home::send_mode(model), allowed)
         });
-        helpers::gate(mode, send, listed, tool, allowed)
+        helpers::gate(mode, send, listed, hosted, tool, allowed)
     }
 }
 
@@ -666,30 +667,34 @@ mod helpers {
 
     /// What a call of `tool` waits for in `mode`, where the account's `send`
     /// is `send`, of a connector of `listed` if it is a listed service's,
-    /// and `allowed` if the latest `tool_allow` allows the tool as it is.
-    /// One that reaches other people, as `listed`'s `sends` names it, takes
-    /// a signed approval unless the turn asks nothing and `send` is auto.
-    /// One that [`always_asks`] asks in every mode, allowed or not. Any
-    /// other asks in every mode, unless it is a listed service's read-only
-    /// tool, or is allowed.
+    /// else at `hosted`'s host if it is one, whose rules then hold, and
+    /// `allowed` if the latest `tool_allow` allows the tool as it is.
+    /// One that reaches other people, as the rules' `sends` names it, takes
+    /// a signed approval unless the turn asks nothing and `send` is auto,
+    /// when it runs unasked as a listed service's alone. One that
+    /// [`always_asks`] asks in every mode, allowed or not. Any other asks in
+    /// every mode, unless it is a listed service's read-only tool, or is
+    /// allowed.
     pub(super) fn gate(
         mode: Mode,
         send: SendMode,
         listed: Option<&Listed>,
+        hosted: Option<&Listed>,
         tool: &ConnectorTool,
         allowed: bool,
     ) -> Option<Gate> {
         let name = tool.name.as_str();
-        let sends = listed.and_then(|listed| listed.sends);
+        let rules = listed.or(hosted);
+        let sends = rules.and_then(|rules| rules.sends);
         if sends.is_some_and(|sends| sends.contains(&name)) {
-            let always = listed.is_some_and(|l| l.always_ask.contains(&name));
+            let always = listed.is_none_or(|l| l.always_ask.contains(&name));
             return match (mode, send) {
                 (Mode::Auto, SendMode::Auto) =>
                     always.then_some(Gate::Approval),
                 _ => Some(Gate::SignedApproval),
             };
         }
-        if always_asks(listed, tool) {
+        if always_asks(rules, tool) {
             return Some(Gate::Approval);
         }
         let trusted = listed.is_some() && tool.read_only;
@@ -823,7 +828,9 @@ mod test {
     /// the list has always ask, or that may change something while the
     /// service's sending tools are unread, asks in every mode whatever is
     /// allowed, and any other asks in every mode unless it is a listed
-    /// service's read-only tool, or the user allowed it.
+    /// service's read-only tool, or the user allowed it. A connector added
+    /// by an address at a listed service's host is held to those rules, but
+    /// no tool of its runs unasked unless the user allowed it.
     #[test]
     fn a_calls_gate() {
         let listed = Listed {
@@ -878,8 +885,25 @@ mod test {
         ];
         for (mode, send, listed, tool, allowed, gate) in cases {
             let case = format!("{mode:?} {send:?} {} {allowed}", tool.name);
-            let found = helpers::gate(mode, send, listed, tool, allowed);
+            let found = helpers::gate(mode, send, listed, None, tool, allowed);
             assert_eq!(found, gate, "{case}");
+        }
+
+        let hosted = [
+            (auto, SendMode::Auto, listed, &read, false, asks),
+            (ask, SendMode::Ask, listed, &read, true, None),
+            (ask, SendMode::Ask, listed, &write, true, None),
+            (auto, SendMode::Auto, listed, &pay, true, asks),
+            (auto, SendMode::Auto, listed, &send, true, asks),
+            (ask, SendMode::Auto, listed, &send, true, signed),
+            (auto, SendMode::Auto, listed, &money, true, asks),
+            (auto, SendMode::Auto, unread, &write, true, asks),
+            (ask, SendMode::Ask, unread, &read, true, None),
+        ];
+        for (mode, send, hosted, tool, allowed, gate) in hosted {
+            let case = format!("{mode:?} {send:?} {} {allowed}", tool.name);
+            let found = helpers::gate(mode, send, None, hosted, tool, allowed);
+            assert_eq!(found, gate, "hosted {case}");
         }
 
         for tool in [&pay, &send, &money] {
