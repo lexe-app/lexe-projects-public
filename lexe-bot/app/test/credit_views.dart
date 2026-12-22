@@ -22,6 +22,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         PlanView,
         PortalView,
         ReadyWalletStanding,
+        TimedWords,
         WalletKind,
         WalletStanding,
         WalletView,
@@ -54,7 +55,7 @@ const worthWords =
 /// 17,345 credits to spend, with no plan and the offer's $25 plan, but as
 /// the rest says. The core's sentence for `whyOut` stands in as
 /// `Out: <whyOut>.` `planWith` and `topUpWith` are the methods picked for
-/// the plan and for extra credits.
+/// the plan and for extra credits. `free` is the free tier's day.
 CreditsView creditsView(
   WhyOut? whyOut, {
   int balanceMicro = 12345678,
@@ -101,6 +102,22 @@ CreditsView creditsView(
   payment: payment,
   portal: portal,
   changing: changing,
+);
+
+/// The free tier's day, whose credit line is `line`, but as the rest says.
+FreeView freeView(
+  String line, {
+  TimedWords? lead,
+  String? balance,
+  String? trial,
+}) => FreeView(
+  line: line,
+  lead: lead,
+  offersPlan: false,
+  balance: balance,
+  trial: trial,
+  routines: "Routines wait.",
+  routineWait: "Waits for Cloud.",
 );
 
 /// A plan that stands as `standing`.

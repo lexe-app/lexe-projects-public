@@ -78,6 +78,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         SignedOutSessionView,
         StartingConnectState,
         StartingPaymentState,
+        TimedWords,
         UnconfirmedPaymentState,
         UnknownPlanStanding,
         WalletKind,
@@ -111,7 +112,7 @@ import 'package:lexe_bot/credits.dart'
 import 'package:lexe_bot/date_format.dart' as date_format;
 import 'package:lexe_bot/places.dart' show Place, Places, placesOf;
 import 'package:lexe_bot/route/credits.dart' show CreditsPage;
-import 'package:lexe_bot/style.dart' show LxTheme;
+import 'package:lexe_bot/style.dart' show LxPalette, LxTheme;
 import 'package:lexe_bot/widget/chats.dart' show CreditsLabel;
 import 'package:lexe_bot/widget/methods.dart' show MethodsPanel;
 import 'package:lexe_bot/widget/plan.dart' show ExtraCredits, PlanPanel;
@@ -408,6 +409,25 @@ void main() {
       expect(find.textContaining("You have "), findsNothing);
     });
 
+    testWidgets("leads with the free tier's day, then its trial", (
+      tester,
+    ) async {
+      const lead = "62 of 100 free credits left today.";
+      const trial = "Yours arrives on a later day.";
+      final free = freeView(
+        "62 free credits left today",
+        lead: const TimedWords(before: lead, after: ""),
+        trial: trial,
+      );
+      await openPage(tester, creditsView(null, free: free));
+      final tops = [
+        for (final text in [lead, trial, worthWords])
+          tester.getTopLeft(find.text(text)).dy,
+      ];
+      expect(tops, [...tops]..sort());
+      expect(find.textContaining("You have "), findsNothing);
+    });
+
     testWidgets("shows the history's first few entries, then the page read, "
         "then reads the next", (tester) async {
       final t = await openPage(tester, subscribed(activePlan(until)));
@@ -467,6 +487,27 @@ void main() {
       expect(find.text("Cloud's computer"), findsNWidgets(firstEntries));
       expect(find.text("Load more"), findsNothing);
     });
+  });
+
+  testWidgets("the credit line is in the error color while out of credit, "
+      "but on the free tier", (tester) async {
+    final credits = ValueNotifier<CreditsView?>(creditsView(WhyOut.usedUp));
+    addTearDown(credits.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: LxTheme.light(),
+        home: Scaffold(body: CreditsLabel(credits: credits)),
+      ),
+    );
+    final p = LxPalette.of(tester.element(find.byType(CreditsLabel)));
+    Color? color(String line) =>
+        tester.widget<Text>(find.text(line)).style?.color;
+    expect(color("Out of credits"), p.error);
+
+    final free = freeView("0 free credits left today");
+    credits.value = creditsView(WhyOut.daySpent, free: free);
+    await tester.pump();
+    expect(color("0 free credits left today"), p.fgSecondary);
   });
 
   group("a plan Lexe gave", () {

@@ -93,6 +93,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         StartingConnectState,
         StartingPaymentState,
         StartingPortalView,
+        TimedWords,
         UnconfirmedPaymentState,
         UnknownPlanStanding,
         UnknownWalletStanding,
@@ -124,6 +125,7 @@ import 'package:lexe_bot/credits.dart'
         RowIcon,
         Standing,
         Summary,
+        SummaryFree,
         SummaryLeft,
         SummaryOut,
         WithheldFlow,
@@ -540,6 +542,7 @@ void main() {
           said(why: row.why, spendable: row.spendable, from: row.from),
         );
         expect(switch (summary) {
+          SummaryFree() => throw StateError("Not on the free tier"),
           SummaryOut(:final why) => [why],
           SummaryLeft(:final left, :final from) => [left, ?from],
         }, row.top);
@@ -560,6 +563,106 @@ void main() {
           allowanceLine(shown, now: now),
           "${row.line}Nov 16, 9:00\u202fAM",
         );
+      });
+    }
+  });
+
+  group("the free tier's day, on the credit line and the credit page", () {
+    // 4:00 PM in the local zone, as the device writes it.
+    final at = DateTime(2026, 11, 15, 16).millisecondsSinceEpoch;
+    const time = "4:00\u202fPM";
+    const dayLeft =
+        "62 of 100 free credits left today. They go back to 100 at ";
+    const daySpent =
+        "You have used your free credits for now. 100 more arrive at ";
+    const signIn = "Your free credits were paused while you were away.";
+    const waits =
+        "Today's trials are all taken. Yours, 2,500 credits, arrives on a "
+        "later day. There is nothing more to do.";
+
+    // The core's words for each day, as its tests have them, and what the
+    // credit line and the page's first lines say. The web's
+    // `summary.test.ts` has the same rows.
+    final days = [
+      (
+        state: "the day's credits left",
+        why: null,
+        free: freeView(
+          "62 free credits left today",
+          lead: TimedWords(before: dayLeft, at: at, after: "."),
+        ),
+        line: "62 free credits left today",
+        top: ["$dayLeft$time."],
+      ),
+      (
+        state: "the day's credits spent",
+        why: WhyOut.daySpent,
+        free: freeView(
+          "0 free credits left today",
+          lead: TimedWords(
+            before: daySpent,
+            at: at,
+            after: ", or start the plan to go on.",
+          ),
+        ),
+        line: "0 free credits left today",
+        top: ["$daySpent$time, or start the plan to go on."],
+      ),
+      (
+        state: "paused for a sign-in",
+        why: WhyOut.signIn,
+        free: freeView(
+          "Free",
+          lead: const TimedWords(before: signIn, after: ""),
+        ),
+        line: "Free",
+        top: [signIn],
+      ),
+      (
+        state: "paused for a reason the core doesn't know",
+        why: WhyOut.unknown,
+        free: freeView("Free"),
+        line: "Free",
+        top: ["Out: unknown."],
+      ),
+      (
+        state: "a trial that waits for a later day",
+        why: null,
+        free: freeView(
+          "62 free credits left today",
+          lead: TimedWords(before: dayLeft, at: at, after: "."),
+          trial: waits,
+        ),
+        line: "62 free credits left today",
+        top: ["$dayLeft$time.", waits],
+      ),
+      (
+        state: "a balance, the day's credits spent",
+        why: null,
+        free: freeView(
+          "2,400 credits",
+          lead: TimedWords(
+            before: "0 of 100 free credits left today. They go back to 100 at ",
+            at: at,
+            after: ".",
+          ),
+          balance: "Your cloud computer runs on them.",
+        ),
+        line: "2,400 credits",
+        top: [
+          "0 of 100 free credits left today. They go back to 100 at $time.",
+        ],
+      ),
+    ];
+
+    for (final row in days) {
+      test(row.state, () {
+        final credits = creditsView(row.why, free: row.free);
+        expect(creditLine(credits), row.line);
+        expect(switch (Summary.of(credits)) {
+          SummaryFree(:final lead, :final trial) => [?lead, ?trial],
+          _ => throw StateError("Not the free tier's"),
+        }, row.top);
       });
     }
   });

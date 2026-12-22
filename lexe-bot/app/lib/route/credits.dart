@@ -17,6 +17,7 @@ import 'package:lexe_bot/credits.dart'
     show
         HistoryShown,
         Summary,
+        SummaryFree,
         SummaryLeft,
         SummaryOut,
         entryAmount,
@@ -225,52 +226,72 @@ class _CreditsPageState extends State<CreditsPage> {
   }
 }
 
-/// What the page says first: why the account can spend nothing, or what it
-/// may spend and where that comes from; then what a credit is worth.
+/// What the page says first: on the free tier, the day's credits; why the
+/// account can spend nothing, or what it may spend and where that comes
+/// from; then what a credit is worth.
 class _Summary extends StatelessWidget {
   const _Summary({required this.credits});
 
   final CreditsView credits;
 
   @override
-  Widget build(BuildContext context) {
-    final p = LxPalette.of(context);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      switch (Summary.of(this.credits)) {
+        SummaryFree(:final lead, :final trial) => _Lines(
+          first: lead,
+          style: Fonts.fontUI.copyWith(
+            fontSize: Fonts.size400,
+            fontVariations: [Fonts.weightSemiBold],
+          ),
+          second: trial,
+        ),
+        SummaryOut(:final why) => _Inset(Callout(lines: [why], alert: false)),
+        SummaryLeft(:final left, :final from) => _Lines(
+          first: left,
+          style: Fonts.fontUI.copyWith(
+            fontSize: Fonts.size700,
+            fontVariations: [Fonts.weightSemiBold],
+            fontFeatures: [Fonts.featTabularNumbers],
+          ),
+          second: from,
+        ),
+      },
+      _Note(this.credits.worth),
+    ],
+  );
+}
+
+/// The summary's lines: `first` in `style`, then `second`, quieter.
+class _Lines extends StatelessWidget {
+  const _Lines({
+    required this.first,
+    required this.style,
+    required this.second,
+  });
+
+  final String? first;
+  final TextStyle style;
+  final String? second;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.fromLTRB(Space.s400, Space.s400, Space.s400, 0),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        switch (Summary.of(this.credits)) {
-          SummaryOut(:final why) => _Inset(Callout(lines: [why], alert: false)),
-          SummaryLeft(:final left, :final from) => Padding(
-            padding: const EdgeInsets.fromLTRB(
-              Space.s400,
-              Space.s400,
-              Space.s400,
-              0,
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  left,
-                  style: Fonts.fontUI.copyWith(
-                    fontSize: Fonts.size700,
-                    fontVariations: [Fonts.weightSemiBold],
-                    fontFeatures: [Fonts.featTabularNumbers],
-                  ),
-                ),
-                if (from != null)
-                  Text(
-                    from,
-                    style: Fonts.fontUI.copyWith(color: p.fgSecondary),
-                  ),
-              ],
+        if (this.first case final first?) Text(first, style: this.style),
+        if (this.second case final second?)
+          Text(
+            second,
+            style: Fonts.fontUI.copyWith(
+              color: LxPalette.of(context).fgSecondary,
             ),
           ),
-        },
-        _Note(this.credits.worth),
       ],
-    );
-  }
+    ),
+  );
 }
 
 /// A small line that says what something on the page means.

@@ -24,6 +24,10 @@ String formatWhen(int unixMs, {DateTime? now, String? locale}) {
   return format.format(when);
 }
 
+/// The time of day at `unixMs`, in local time: "4:00 PM" in `en_US`.
+String formatTime(int unixMs, {String? locale}) =>
+    DateFormat.jm(locale).format(DateTime.fromMillisecondsSinceEpoch(unixMs));
+
 /// A time of day, `hour`:`minute`: "9:05 AM" in `en_US`, "09:05" in `en_GB`.
 String formatTimeOfDay(int hour, int minute, {String? locale}) =>
     DateFormat.jm(locale).format(DateTime.utc(2000, 1, 1, hour, minute));

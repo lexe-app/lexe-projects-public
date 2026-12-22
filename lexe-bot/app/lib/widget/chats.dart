@@ -956,8 +956,8 @@ Future<void> deleteChat(
   if (confirmed) dispatch(rs.DeleteIntent(chat: chat));
 }
 
-/// The account's credit, as `12,340 credits`, or why it is out, in the
-/// error color; a tap does `onTap`, such as opening the credit page.
+/// The account's [creditLine], in the error color while it is out of credit
+/// off the free tier; a tap does `onTap`, such as opening the credit page.
 class CreditsLabel extends StatelessWidget {
   const CreditsLabel({super.key, required this.credits, this.onTap});
 
@@ -971,7 +971,8 @@ class CreditsLabel extends StatelessWidget {
       valueListenable: this.credits,
       builder: (context, credits, _) {
         if (credits == null) return const SizedBox.shrink();
-        final color = credits.outOfCredit ? p.error : p.fgSecondary;
+        final out = credits.outOfCredit && credits.free == null;
+        final color = out ? p.error : p.fgSecondary;
         final label = Row(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -980,7 +981,9 @@ class CreditsLabel extends StatelessWidget {
             Flexible(
               child: Text(
                 creditLine(credits),
-                maxLines: 1,
+                // The free tier's line, such as "62 free credits left today",
+                // is too long for one line of the desktop's sidebar.
+                maxLines: 2,
                 overflow: TextOverflow.ellipsis,
                 style: Fonts.fontUI.copyWith(
                   color: color,

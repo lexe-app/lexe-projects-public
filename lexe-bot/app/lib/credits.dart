@@ -71,6 +71,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         StartingConnectState,
         StartingPaymentState,
         StartingPortalView,
+        TimedWords,
         UnknownPlanStanding,
         WalletKind,
         WalletPayWith,
@@ -129,7 +130,7 @@ String? outWords(CreditsView credits) {
     WhyOut.retrying => "Plan paused",
     WhyOut.usedUp => "Out of credits",
     WhyOut.belowZero => "Credit below zero",
-    // The free tier's, which the app doesn't show apart yet.
+    // The free tier's, whose own line the credit line shows.
     WhyOut.daySpent ||
     WhyOut.door ||
     WhyOut.signIn ||
@@ -142,26 +143,50 @@ String? outWords(CreditsView credits) {
 String outLabel(CreditsView? credits) =>
     (credits == null ? null : outWords(credits)) ?? "Out of credit";
 
-/// The credit line always on screen: why while out, else what the account
-/// may spend, the week's subscription credits left and the extra ones.
+/// The credit line always on screen: on the free tier, what is left of the
+/// day's credits; else why while out, else what the account may spend, the
+/// week's subscription credits left and the extra ones.
 String creditLine(CreditsView credits) =>
-    outWords(credits) ?? credits.spendable;
+    credits.free?.line ?? outWords(credits) ?? credits.spendable;
+
+/// `words` whole, with their time of day as the device writes it.
+String timed(TimedWords words) {
+  final at = words.at;
+  final time = at == null ? "" : date_format.formatTime(at);
+  return "${words.before}$time${words.after}";
+}
 
 // --- What may be spent --- //
 
-/// What the credit page says first: why the account can spend nothing,
-/// while it can't, or else what it may spend now, and where that comes
-/// from.
+/// What the credit page says first: on the free tier, the day's credits;
+/// why the account can spend nothing, while it can't; or else what it may
+/// spend now, and where that comes from.
 sealed class Summary {
   const Summary();
 
   static Summary of(CreditsView credits) {
+    if (credits.free case final free?) {
+      final lead = free.lead;
+      return SummaryFree(
+        lead: lead == null ? credits.whyOutMessage : timed(lead),
+        trial: free.trial,
+      );
+    }
     if (credits.whyOutMessage case final why?) return SummaryOut(why);
     return SummaryLeft(
       left: "You have ${credits.spendable}",
       from: credits.spendableFrom,
     );
   }
+}
+
+/// On the free tier, what is left of the day's credits, or why they don't
+/// pay, then the trial's wait, each in the core's sentence.
+final class SummaryFree extends Summary {
+  const SummaryFree({required this.lead, required this.trial});
+
+  final String? lead;
+  final String? trial;
 }
 
 /// Why the account can spend nothing, in the core's sentence.
