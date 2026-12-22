@@ -72,7 +72,9 @@ impl Listed {
 
 /// The list, HEY and TickTick first.
 pub(crate) const LIST: &[Listed] = &[
-    // https://www.hey.com/ai/, probed 2026-12-20: CIMD and DCR, S256.
+    // https://www.hey.com/ai/, probed 2026-12-20: CIMD and DCR, S256. Its
+    // tools that reach other people, as https://www.hey.com/ai/tools/ listed
+    // them on 2026-12-21, are its `sends`.
     Listed {
         key: "hey",
         name: "HEY",
@@ -81,7 +83,7 @@ pub(crate) const LIST: &[Listed] = &[
         server: "https://mcp.hey.com/mcp",
         issuer: "https://app.hey.com",
         always_ask: &[],
-        sends: None,
+        sends: Some(&["send_draft"]),
         token_at: None,
     },
     // https://help.ticktick.com/articles/7438129581631995904, probed
@@ -101,7 +103,9 @@ pub(crate) const LIST: &[Listed] = &[
         ),
     },
     // https://airtable.com/developers/agents/mcp/getting-started, probed
-    // 2026-12-20: CIMD and DCR, S256.
+    // 2026-12-20: CIMD and DCR, S256. Its tools that reach other people, as
+    // https://airtable.com/developers/agents/mcp/tools listed them on
+    // 2026-12-21, are its `sends`.
     Listed {
         key: "airtable",
         name: "Airtable",
@@ -110,11 +114,18 @@ pub(crate) const LIST: &[Listed] = &[
         server: "https://mcp.airtable.com/mcp",
         issuer: "https://airtable.com/oauth2/v1",
         always_ask: &[],
-        sends: None,
+        sends: Some(&[
+            "submit_form",
+            "create_automation",
+            "update_automation",
+            "create_interface",
+        ]),
         token_at: None,
     },
     // https://developer.calendly.com/docs/mcp/calendly-mcp-server, probed
-    // 2026-12-20: DCR, S256.
+    // 2026-12-20: DCR, S256. Its tools that reach other people, as
+    // https://developer.calendly.com/docs/mcp/supported-tools listed them on
+    // 2026-12-21, are its `sends`.
     Listed {
         key: "calendly",
         name: "Calendly",
@@ -123,7 +134,15 @@ pub(crate) const LIST: &[Listed] = &[
         server: "https://mcp.calendly.com",
         issuer: "https://calendly.com/",
         always_ask: &[],
-        sends: None,
+        sends: Some(&[
+            "meetings-create_invitee",
+            "meetings-cancel_event",
+            "meetings-create_invitee_no_show",
+            "organizations-create_organization_invitation",
+            "organizations-revoke_organization_invitation",
+            "shares-create_share",
+            "scheduling_links-create_single_use_scheduling_link",
+        ]),
         token_at: None,
     },
     // https://developer.clickup.com/docs/connect-an-ai-assistant-to-clickups-mcp-server,
@@ -267,7 +286,9 @@ pub(crate) const LIST: &[Listed] = &[
         token_at: None,
     },
     // https://www.todoist.com/help/todoist/todoist-and-ai/connect-todoist-to-an-ai-assistant-xMSzFfHng,
-    // probed 2026-12-20: CIMD and DCR, S256.
+    // probed 2026-12-20: CIMD and DCR, S256. Its tools that reach other
+    // people, which its server's source, https://github.com/Doist/todoist-ai,
+    // marked open world on 2026-12-21, are its `sends`.
     Listed {
         key: "todoist",
         name: "Todoist",
@@ -276,7 +297,18 @@ pub(crate) const LIST: &[Listed] = &[
         server: "https://ai.todoist.net/mcp",
         issuer: "https://todoist.com",
         always_ask: &[],
-        sends: None,
+        sends: Some(&[
+            "add-tasks",
+            "update-tasks",
+            "manage-assignments",
+            "add-comments",
+            "add-reminders",
+            "update-reminders",
+            "set-user-status",
+            "export-project",
+            "add-template",
+            "update-template",
+        ]),
         token_at: None,
     },
     // https://github.com/atlassian/trello-mcp-server, probed 2026-12-20:
