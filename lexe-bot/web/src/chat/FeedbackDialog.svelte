@@ -9,6 +9,7 @@ import {
   FEEDBACK,
   MAX_PICTURE_BYTES,
   MAX_PICTURES,
+  MAX_TOTAL_BYTES,
   type OfferedChat,
   PICTURE_TYPES,
 } from "./feedback";
@@ -52,17 +53,25 @@ onMount(() => {
 
 /**
  * Adds the pictures of `files`, in order, up to the most a feedback holds,
- * each of at most `MAX_PICTURE_BYTES`; none is read until it sends. Says why
- * the first file it skips wasn't added.
+ * each of at most `MAX_PICTURE_BYTES` and all of at most `MAX_TOTAL_BYTES`;
+ * none is read until it sends. Says why the first file it skips wasn't
+ * added, by its name unless `pasted`, as a browser names a pasted picture
+ * itself.
  */
-function add(files: File[]) {
+function add(files: File[], pasted = false) {
   failed = "";
+  let held = pictures.reduce((sum, { file }) => sum + file.size, 0);
   for (const file of files) {
-    const place = pictures.length + 1;
+    const name = pasted ? "" : file.name;
     if (!PICTURE_TYPES.includes(file.type)) failed ||= FEEDBACK.notPicture;
-    else if (place > MAX_PICTURES) failed ||= FEEDBACK.tooMany;
-    else if (file.size > MAX_PICTURE_BYTES) failed ||= FEEDBACK.tooLarge(place);
-    else pictures.push({ file, url: URL.createObjectURL(file) });
+    else if (pictures.length >= MAX_PICTURES) failed ||= FEEDBACK.tooMany;
+    else if (file.size > MAX_PICTURE_BYTES) failed ||= FEEDBACK.tooLarge(name);
+    else if (held + file.size > MAX_TOTAL_BYTES) {
+      failed ||= FEEDBACK.tooMuch(name);
+    } else {
+      held += file.size;
+      pictures.push({ file, url: URL.createObjectURL(file) });
+    }
   }
 }
 
@@ -91,7 +100,7 @@ function onpaste(e: ClipboardEvent) {
     return;
   }
   e.preventDefault();
-  add([...data.files]);
+  add([...data.files], true);
 }
 
 function draggingFiles(e: DragEvent): boolean {

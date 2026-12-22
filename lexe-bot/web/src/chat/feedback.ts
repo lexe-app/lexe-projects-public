@@ -7,6 +7,7 @@
 import { mount, unmount } from "svelte";
 import type { ChatSummary } from "../../wasm/lexe_bot_wasm.js";
 import FeedbackDialog from "./FeedbackDialog.svelte";
+import { shortName } from "./fileName";
 
 /** The most screenshots a feedback holds, as `Feedback::MAX_PICTURES`. */
 export const MAX_PICTURES = 20;
@@ -16,6 +17,9 @@ export const MAX_PICTURES = 20;
  * `lexe_bot_core::feedback::MAX_SEALED_LEN`: 32 MiB.
  */
 export const MAX_PICTURE_BYTES = 32 * 1024 * 1024;
+
+/** The most bytes a feedback's screenshot files take together: 100 MiB. */
+export const MAX_TOTAL_BYTES = 100 * 1024 * 1024;
 
 /** The pictures the client reads. */
 export const PICTURE_TYPES = [
@@ -37,7 +41,11 @@ export const FEEDBACK = {
   remove: (place: number) => `Remove screenshot ${place}`,
   tooMany: `You can add up to ${MAX_PICTURES} screenshots.`,
   notPicture: "Only PNG, JPEG, GIF and WebP pictures can be added.",
-  tooLarge: (place: number) => `Screenshot ${place} is too large to add.`,
+  tooLarge: (name: string) =>
+    `${named(name, "A pasted picture")} is too large to add.`,
+  tooMuch: (name: string) =>
+    `${named(name, "A pasted picture")} would make this too large. Remove a ` +
+    "screenshot first.",
   unread: (place: number) =>
     `Couldn't read screenshot ${place}. Remove it and add it again.`,
   include: (title: string) => `Include the chat "${title}"`,
@@ -52,6 +60,15 @@ export const FEEDBACK = {
   sending: "Sending",
   sent: "Sent. Thank you.",
 } as const;
+
+/**
+ * File `name` in quotes, as a chip shows it and without control characters,
+ * else `pasted` if that leaves nothing.
+ */
+function named(name: string, pasted: string): string {
+  const shown = shortName(name.replace(/\p{Cc}/gu, "").trim());
+  return shown ? `"${shown}"` : pasted;
+}
 
 /** A chat the form may offer to include. */
 export type OfferedChat = Pick<ChatSummary, "id" | "title" | "held">;

@@ -33,6 +33,14 @@ const PNG = Uint8Array.from(
 );
 const screenshot = (name: string) =>
   new File([PNG], name, { type: "image/png" });
+const MIB = 1024 * 1024;
+/** A screenshot named `name` that says it is `size` bytes, and can't be read. */
+function sized(name: string, size: number) {
+  const file = screenshot(name);
+  Object.defineProperty(file, "size", { value: size });
+  file.arrayBuffer = () => Promise.reject(new Error("Read"));
+  return file;
+}
 
 /**
  * Event `type`, carrying `files` and `types`, as a drag or a paste does.
@@ -273,13 +281,14 @@ describe("sharing feedback, on the fake", () => {
       "Only PNG, JPEG, GIF and WebP pictures can be added.",
     );
 
-    // A file over 32 MiB is refused unread, by the place it would take.
-    const large = screenshot("large.png");
-    Object.defineProperty(large, "size", { value: 32 * 1024 * 1024 + 1 });
-    large.arrayBuffer = () => Promise.reject(new Error("Read"));
+    // A file over 32 MiB is refused unread, by its name, or as pasted.
+    const large = sized("large.png", 32 * MIB + 1);
     shown.pick(large, screenshot("small.png"));
     expect(shown.thumbnails()).toHaveLength(5);
-    expect(shown.lines()).toContain("Screenshot 5 is too large to add.");
+    expect(shown.lines()).toContain('"large.png" is too large to add.');
+    shown.box.dispatchEvent(carrying("paste", [large]));
+    flushSync();
+    expect(shown.lines()).toContain("A pasted picture is too large to add.");
 
     // Past 20, the first that fit are added.
     const more = Array.from({ length: 16 }, (_, i) => screenshot(`${i}.png`));
@@ -305,6 +314,40 @@ describe("sharing feedback, on the fake", () => {
       await until(() => expect(shown.thumbnails()).toHaveLength(left - 1));
     }
     await until(() => expect(shown.focused()).toBe("Add screenshots"));
+  });
+
+  it("takes at most 100 MiB of files together", {
+    timeout: 30_000,
+  }, async () => {
+    const { fromBar, flushSync } = await start();
+    const shown = await fromBar();
+    const tooMuch = (name: string) =>
+      `${name} would make this too large. Remove a screenshot first.`;
+
+    // The file that would pass it is refused unread, named as a chip names
+    // it, without its control characters; a smaller one after it fits.
+    const long = "screenshot\u0007-of-the-settings-page-on-a-phone.png";
+    shown.pick(
+      sized("one.png", 30 * MIB),
+      sized("two.png", 30 * MIB),
+      sized("three.png", 30 * MIB),
+      sized(long, 30 * MIB),
+      sized("four.png", 10 * MIB),
+    );
+    expect(shown.thumbnails()).toHaveLength(4);
+    expect(shown.lines()).toContain(tooMuch('"screenshot-of-the-s…hone.png"'));
+
+    shown.box.dispatchEvent(carrying("paste", [screenshot("image.png")]));
+    flushSync();
+    expect(shown.thumbnails()).toHaveLength(4);
+    expect(shown.lines()).toContain(tooMuch("A pasted picture"));
+
+    // One removed, there is room again.
+    shown.button("Remove screenshot 1").click();
+    await until(() => expect(shown.thumbnails()).toHaveLength(3));
+    shown.pick(sized("five.png", 30 * MIB));
+    expect(shown.thumbnails()).toHaveLength(4);
+    expect(shown.lines()).toEqual([FOOT]);
   });
 
   it("holds all while it sends, and keeps it when the send fails", {
