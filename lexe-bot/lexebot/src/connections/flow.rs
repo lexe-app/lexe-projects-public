@@ -43,8 +43,8 @@ const POLL: Duration = if cfg!(test) {
 
 /// An open flow.
 pub(super) struct OpenFlow {
-    /// Its task, which a cancel aborts.
-    pub(super) task: AbortHandle,
+    /// Its task, which a cancel aborts, unless it is [`shield`]ed.
+    pub(super) task: Option<AbortHandle>,
     /// The client it answers: the latest to send it.
     client: ClientId,
     /// The message that gave the client its URL, once out, which a client
@@ -111,7 +111,7 @@ pub(crate) fn open(
     }
     let task = tokio::spawn(run(home.clone(), flow, connect));
     let open = OpenFlow {
-        task: task.abort_handle(),
+        task: Some(task.abort_handle()),
         client,
         opened: None,
     };
@@ -120,9 +120,9 @@ pub(crate) fn open(
 }
 
 /// Runs flow `flow`'s `connect` to its end, which every client hears of,
-/// unless the home stops first, keeping the home in use meanwhile. If the
-/// home halts, the flow ends there, failed. If it panics, it fails with
-/// [`PANICKED`].
+/// unless the home stops first or the flow is cancelled, keeping the home
+/// in use meanwhile. If the home halts, the flow ends there, failed. If it
+/// panics, it fails with [`PANICKED`].
 async fn run(
     home: Arc<Home>,
     flow: ConnectFlowId,
@@ -147,12 +147,43 @@ async fn run(
             outcome = connected => outcome,
         }
     };
-    // Under the lock, so that the flow sent again finds it open or ended.
+    // Ended by `connect` itself, or left to expire.
+    let Some(outcome) = outcome else {
+        home.connections.flows.lock().unwrap().remove(&flow);
+        return;
+    };
+    end(&home, flow, outcome);
+}
+
+/// Shields open flow `flow` from a cancel's abort, so that its task may
+/// keep what it connected whole, then [`end`] it or undo it. Returns
+/// whether the flow is still open, which it is not once cancelled. Once
+/// cancelled, a shielded task runs on uncounted by [`MAX_FLOWS`], for at
+/// most the time limits on keeping, listing the tools and undoing.
+pub(crate) fn shield(home: &Home, flow: ConnectFlowId) -> bool {
     let mut flows = home.connections.flows.lock().unwrap();
-    flows.remove(&flow);
-    if let Some(outcome) = outcome {
+    let Some(open) = flows.get_mut(&flow) else {
+        return false;
+    };
+    open.task = None;
+    true
+}
+
+/// Ends open flow `flow` as `outcome` says, which every client hears of.
+/// Returns whether it was open. A cancelled flow ends unheard of.
+pub(crate) fn end(
+    home: &Home,
+    flow: ConnectFlowId,
+    outcome: ConnectOutcome,
+) -> bool {
+    // Under the lock, so that the flow sent again finds it open or ended,
+    // and a cancel takes it before its end or not at all.
+    let mut flows = home.connections.flows.lock().unwrap();
+    let open = flows.remove(&flow).is_some();
+    if open {
         home.hub.connect_ended(flow, outcome);
     }
+    open
 }
 
 /// Connects `grants` at `provider` as flow `flow`: steps 2 to 4 of the

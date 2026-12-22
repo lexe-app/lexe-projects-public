@@ -3,7 +3,7 @@
 //! removes it; the agent lists and calls the server's tools, and offers a
 //! connector.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, time::Instant};
 
 use axum::{
     Json, Router,
@@ -414,6 +414,25 @@ impl<'a> Session<'a> {
             token,
         };
         self.running.home.take(self.id, connect);
+    }
+
+    /// Cancels flow `flow`, as a device does.
+    fn cancel(&self, flow: ConnectFlowId) {
+        let cancel = ToHome::ConnectCancel { flow };
+        self.running.home.take(self.id, cancel);
+    }
+
+    /// Whether the home sent flow `flow`'s end, of what it sent so far.
+    fn heard_end(&mut self, flow: ConnectFlowId) -> bool {
+        let mut heard = false;
+        while let Ok((_, outbound)) = self.rx.try_recv() {
+            heard |= matches!(
+                outbound,
+                Outbound::Session(ToClient::ConnectEnded { flow: f, .. })
+                    if f == flow
+            );
+        }
+        heard
     }
 
     /// Waits for the first message that `f` takes.
@@ -1038,6 +1057,139 @@ async fn a_flow_says_it_has_begun_first() {
     held.send(()).unwrap();
     lists.recv().await.unwrap().send(()).unwrap();
     connected(session.ended(flow).await);
+    running.stop().await;
+}
+
+/// A flow cancelled once it kept its sign-in ends unheard of, and keeps
+/// nothing: the connector it made is removed and its token is gone from
+/// the vault, whether the cancel came as it listed the tools or as it
+/// recorded the connector, which the cancel doesn't cut.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_flow_cancelled_once_kept_keeps_nothing() {
+    let world = World::new(HomeKind::Cloud).await;
+    let service = FakeService::start().await;
+    let token = service.make_token();
+    let (running, _) = world.start(Vec::new()).await;
+    let mut session = Session::new(&running);
+    let target = address(&service, None);
+    let removed = |state: &ConnectorState| state.is_removed();
+
+    // Cancelled as it lists the tools.
+    let mut lists = service.hold_lists();
+    let flow = session.begin_with(target.clone(), Some(&token));
+    lists.recv().await.unwrap().send(()).unwrap();
+    let listing = lists.recv().await.unwrap();
+    session.cancel(flow);
+    let _ = listing.send(());
+    let first = world
+        .until("the connector", |model| Some(model.connectors().next()?.id))
+        .await;
+    let connector = world.connector(first, removed).await;
+    assert_eq!(connector.state, ConnectorState::Removed { revoked: false });
+    let (_, vault) = world.vault();
+    assert!(entries(&vault).is_empty());
+    assert!(!session.heard_end(flow));
+
+    // Cancelled once it wrote the vault, before its record.
+    let mut lists = service.hold_lists();
+    let flow = session.begin_with(target, Some(&token));
+    let checked = lists.recv().await.unwrap();
+    drop(lists);
+    world.backend.hold_after(world.backend.appended());
+    checked.send(()).unwrap();
+    world.backend.wait_held().await;
+    session.cancel(flow);
+    world.backend.release();
+    let second = world
+        .until("the second connector", |model| {
+            model.connectors().map(|c| c.id).find(|id| *id != first)
+        })
+        .await;
+    world.connector(second, removed).await;
+    let (_, vault) = world.vault();
+    assert!(entries(&vault).is_empty());
+    assert!(!session.heard_end(flow));
+    running.stop().await;
+}
+
+/// A cancel after a flow's end does nothing. A flow that signs in again a
+/// connector the home has, cancelled once it kept the sign-in, drops that
+/// sign-in alone: the connector is left to sign in again, with its id and
+/// its tools.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_flow_cancelled_once_kept_signs_a_connector_out() {
+    let world = World::new(HomeKind::Cloud).await;
+    let service = FakeService::start().await;
+    let token = service.make_token();
+    let (running, _) = world.start(Vec::new()).await;
+    let mut session = Session::new(&running);
+    let target = address(&service, None);
+
+    let flow = session.begin_with(target.clone(), Some(&token));
+    let id = connected(session.ended(flow).await);
+    session.cancel(flow);
+    let listed = |state: &ConnectorState| *state == ConnectorState::Connected;
+    let connector = world.connector(id, listed).await;
+    assert_eq!(connector.tools.len(), 2);
+    let (_, vault) = world.vault();
+    assert_eq!(entries(&vault).len(), 1);
+
+    let mut lists = service.hold_lists();
+    let flow = session.begin_with(target, Some(&token));
+    lists.recv().await.unwrap().send(()).unwrap();
+    let listing = lists.recv().await.unwrap();
+    session.cancel(flow);
+    let _ = listing.send(());
+    let signed_out = |state: &ConnectorState| *state != connector.state;
+    let after = world.connector(id, signed_out).await;
+    let why = "The sign-in was cancelled, so sign in again".to_owned();
+    assert_eq!(after.state, ConnectorState::SignIn { why });
+    assert_eq!(after.tools, connector.tools);
+    let (_, vault) = world.vault();
+    assert!(entries(&vault).is_empty());
+    assert!(!session.heard_end(flow));
+    running.stop().await;
+}
+
+/// A flow cancelled once it kept the connector it made leaves the
+/// connector whole if another flow signed it in since, as a retry on the
+/// same server does: the retry ends connected and stays so, with its tools.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancelled_flow_leaves_a_later_sign_in() {
+    let world = World::new(HomeKind::Cloud).await;
+    let service = FakeService::start().await;
+    let token = service.make_token();
+    let (running, _) = world.start(Vec::new()).await;
+    let mut session = Session::new(&running);
+    let target = address(&service, None);
+
+    // The first flow makes the connector, and is cancelled as it lists the
+    // tools.
+    let mut lists = service.hold_lists();
+    let first = session.begin_with(target.clone(), Some(&token));
+    lists.recv().await.unwrap().send(()).unwrap();
+    let listing = lists.recv().await.unwrap();
+    session.cancel(first);
+
+    // The retry signs the same connector in.
+    let retry = session.begin_with(target, Some(&token));
+    lists.recv().await.unwrap().send(()).unwrap();
+    lists.recv().await.unwrap().send(()).unwrap();
+    let id = connected(session.ended(retry).await);
+
+    // The first flow's task runs to its end, which undoes nothing.
+    listing.send(()).unwrap();
+    let home = &running.home;
+    let ran = || !home.in_use.working(Instant::now());
+    world
+        .until("the first flow's task", |_| ran().then_some(()))
+        .await;
+    let connector = world.connector(id, |state| !state.is_removed()).await;
+    assert_eq!(connector.state, ConnectorState::Connected);
+    assert_eq!(connector.tools.len(), 2);
+    let (_, vault) = world.vault();
+    assert_eq!(entries(&vault).len(), 1);
+    assert!(!session.heard_end(first));
     running.stop().await;
 }
 

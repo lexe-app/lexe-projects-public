@@ -857,10 +857,12 @@ impl Connections {
         }
     }
 
-    /// Cancels flow `flow`, if it is open.
+    /// Cancels flow `flow`, if it is open, by aborting its task. A shielded
+    /// task is not aborted, and undoes what it kept instead.
     pub(crate) fn cancel(&self, flow: &ConnectFlowId) {
-        if let Some(open) = self.flows.lock().unwrap().remove(flow) {
-            open.task.abort();
+        let open = self.flows.lock().unwrap().remove(flow);
+        if let Some(task) = open.and_then(|open| open.task) {
+            task.abort();
         }
     }
 

@@ -1,12 +1,13 @@
 //! A flow that connects a connector, as `connections::flow` connects a
 //! provider: the server's challenge names its sign-in, which the person
 //! signs in to through the backend, and the home keeps the sign-in. A
-//! server that takes an API token may connect by one the person pasted.
+//! server that takes an API token may connect by one the person pasted. A
+//! flow cancelled once it kept the sign-in undoes what it kept.
 
 use std::sync::Arc;
 
 use lexe_bot_core::{
-    ids::ConnectFlowId,
+    ids::{ConnectFlowId, ConnectorId},
     session::{ConnectOutcome, ConnectorTarget, SecretValue},
 };
 
@@ -42,8 +43,8 @@ pub(crate) fn begin(
 }
 
 /// Connects `target` as flow `flow`, by `token` if given, else by a
-/// sign-in. `None` if the flow's client left before it got the URL, whose
-/// flow then expires.
+/// sign-in. `None` once the flow ended itself, or if its client left
+/// before it got the URL, whose flow then expires.
 async fn connect(
     home: &Home,
     flow: ConnectFlowId,
@@ -59,7 +60,7 @@ async fn connect(
         Err(why) => return flow::failed(&why),
     };
     if let Some(token) = token {
-        return paste(home, &target, token.expose().trim()).await;
+        return paste(home, flow, &target, token.expose().trim()).await;
     }
     let name = &target.name;
 
@@ -157,13 +158,14 @@ async fn connect(
         home.secrets.add(refresh_token);
     }
     let signed_in = SignedIn::new(&authority, &resource, &signer, tokens);
-    helpers::finish(connectors, &target, signed_in).await
+    helpers::finish(home, flow, &target, signed_in).await
 }
 
-/// Connects `target` by `token`, an API token the person pasted, once its
-/// server takes it.
+/// Connects `target` as flow `flow` by `token`, an API token the person
+/// pasted, once its server takes it.
 async fn paste(
     home: &Home,
+    flow: ConnectFlowId,
     target: &Target,
     token: &str,
 ) -> Option<ConnectOutcome> {
@@ -195,22 +197,63 @@ async fn paste(
         return flow::failed(&why);
     }
     let signed_in = SignedIn::pasted(&target.server, token);
-    helpers::finish(connectors, target, signed_in).await
+    helpers::finish(home, flow, target, signed_in).await
+}
+
+impl Connectors {
+    /// Why a connector whose flow was cancelled once it kept the sign-in
+    /// signs in again.
+    const CANCELLED: &str = "The sign-in was cancelled, so sign in again";
+
+    /// Undoes what [`Self::keep`] kept as connector `id` for flow `flow`,
+    /// then cancelled: the whole connector if the flow `made` it, else the
+    /// sign-in alone, which leaves the connector to sign in again. Once
+    /// another flow's keep wrote the connector's sign-in, it undoes
+    /// nothing.
+    async fn unkeep(&self, flow: ConnectFlowId, id: ConnectorId, made: bool) {
+        // A keep marks the sign-in it wrote as its flow's before it lets go
+        // of the vault, so under the vault's hold every keep has either
+        // marked its sign-in or not yet written it.
+        let mut held = self.connections.hold_vault().await;
+        if self.kept_by.lock().unwrap().get(&id) != Some(&flow) {
+            return;
+        }
+        // Removed meanwhile, which dropped the sign-in too.
+        let Some(latest) = self.live(&id) else {
+            return;
+        };
+        if !made {
+            self.drop_sign_in(&mut held, id).await;
+            self.sign_in_again(&latest, Self::CANCELLED).await;
+            return;
+        }
+        if let Err(e) = self.remove_held(&mut held, latest, None).await {
+            tracing::warn!("Failed to record a cancelled connector: {e}");
+        }
+    }
 }
 
 mod helpers {
     use super::*;
 
     /// Keeps `signed_in` for `target` and lists the tools in the record,
-    /// for the clients and the gates: how a flow ends once it has a
-    /// sign-in.
+    /// for the clients and the gates, then ends flow `flow` connected: how
+    /// a flow ends once it has a sign-in. A cancel meanwhile doesn't abort
+    /// it, so that what it keeps is kept whole, then undone. `None` once
+    /// it ended the flow, or found it cancelled.
     pub(super) async fn finish(
-        connectors: &Connectors,
+        home: &Home,
+        flow: ConnectFlowId,
         target: &Target,
         signed_in: SignedIn,
     ) -> Option<ConnectOutcome> {
-        let connector = match connectors.keep(target, signed_in).await {
-            Ok(connector) => connector,
+        let connectors = &home.connectors;
+        if !flow::shield(home, flow) {
+            return None;
+        }
+        let kept = connectors.keep(flow, target, signed_in).await;
+        let (connector, made) = match kept {
+            Ok(kept) => kept,
             Err(why) => return flow::failed(&why),
         };
         if let Some(kept) = connectors.live(&connector)
@@ -218,7 +261,11 @@ mod helpers {
         {
             tracing::warn!("Failed to list a connector's tools: {why}");
         }
-        Some(ConnectOutcome::ConnectorConnected { connector })
+        let connected = ConnectOutcome::ConnectorConnected { connector };
+        if !flow::end(home, flow, connected) {
+            connectors.unkeep(flow, connector, made).await;
+        }
+        None
     }
 
     /// Why `token` can't be a pasted bearer token, if

@@ -18,7 +18,7 @@ use std::{
 
 use futures_util::future;
 use lexe_bot_core::{
-    ids::{ConnectorId, HomeId},
+    ids::{ConnectFlowId, ConnectorId, HomeId},
     log::{
         Body, Connector, ConnectorState, ConnectorTool, HomeKind, Outcome,
         RecordRef, model::Model,
@@ -41,7 +41,7 @@ use self::{
     },
 };
 use crate::{
-    connections::{ConnectionSource, Connections},
+    connections::{ConnectionSource, Connections, HeldVault},
     log::{AppendError, HomeLog},
     plan::Answers,
     secrets::Secrets,
@@ -72,6 +72,9 @@ pub(crate) struct Connectors {
     /// The challenges of each connector's server that refused a call for
     /// want of scope, which its next sign-in again asks for too.
     wanted: Mutex<BTreeMap<ConnectorId, Vec<Challenge>>>,
+    /// The flow whose [`Self::keep`] last wrote each connector's sign-in,
+    /// which only that flow's cancel undoes.
+    kept_by: Mutex<BTreeMap<ConnectorId, ConnectFlowId>>,
     /// How many sessions open now show connectors, each counted while its
     /// [`Showing`] lasts.
     showing: Arc<AtomicUsize>,
@@ -184,6 +187,7 @@ impl Connectors {
             refreshes: Mutex::default(),
             servers: Mutex::default(),
             wanted: Mutex::default(),
+            kept_by: Mutex::default(),
             showing: Arc::default(),
         }
     }
@@ -386,42 +390,68 @@ impl Connectors {
         };
         self.connections.until_started().await;
         let mut held = self.connections.hold_vault().await;
+        self.remove_held(&mut held, connector, Some(re)).await?;
+        Ok(Answers {
+            bodies: Vec::new(),
+            answered: vec![(re, Outcome::Done)],
+        })
+    }
 
-        let mut revoked = false;
-        // A copy, so that the hold can write.
-        let vault = held.open().ok().cloned();
-        if let Some(vault) = &vault
-            && let Some(entry) = vault.connectors().find(|e| e.connector == id)
-        {
-            revoked = self.revoke(vault, entry).await;
-            let drop_entry = |vault: &mut Vault| {
-                vault.entries.retain(|entry| match entry {
-                    VaultEntry::Connector(entry) => entry.connector != id,
-                    _ => true,
-                });
-            };
-            if let Err(e) = held.write(drop_entry).await {
-                // The record below has the next start drop it; a halted
-                // home writes neither.
-                tracing::warn!("Failed to drop a connector's sign-in: {e}");
-            }
-        }
+    /// Drops `connector`'s sign-in, as [`Self::drop_sign_in`] does, and
+    /// all memory keeps of it, then writes it removed, answering request
+    /// `re` if given.
+    async fn remove_held(
+        &self,
+        held: &mut HeldVault<'_>,
+        connector: Connector,
+        re: Option<RecordRef>,
+    ) -> Result<(), AppendError> {
+        let id = connector.id;
+        let revoked = self.drop_sign_in(held, id).await;
+        self.forget(&id);
+        self.wanted.lock().unwrap().remove(&id);
+        self.kept_by.lock().unwrap().remove(&id);
 
         let body = Body::Connector {
             connector: Connector {
                 state: ConnectorState::Removed { revoked },
                 ..connector
             },
-            re: Some(re),
+            re,
         };
         self.log.append(vec![body]).await?;
         held.restart_if_none_left();
-        self.forget(&id);
-        self.wanted.lock().unwrap().remove(&id);
-        Ok(Answers {
-            bodies: Vec::new(),
-            answered: vec![(re, Outcome::Done)],
-        })
+        Ok(())
+    }
+
+    /// Revokes connector `id`'s sign-in if `held` has it and the service
+    /// can, and drops it from the vault. Returns whether the service was
+    /// told.
+    async fn drop_sign_in(
+        &self,
+        held: &mut HeldVault<'_>,
+        id: ConnectorId,
+    ) -> bool {
+        // A copy, so that the hold can write.
+        let Some(vault) = held.open().ok().cloned() else {
+            return false;
+        };
+        let Some(entry) = vault.connectors().find(|e| e.connector == id) else {
+            return false;
+        };
+        let revoked = self.revoke(&vault, entry).await;
+        let drop_entry = |vault: &mut Vault| {
+            vault.entries.retain(|entry| match entry {
+                VaultEntry::Connector(entry) => entry.connector != id,
+                _ => true,
+            });
+        };
+        if let Err(e) = held.write(drop_entry).await {
+            // A removal's record has the next start drop it; a halted home
+            // writes neither.
+            tracing::warn!("Failed to drop a connector's sign-in: {e}");
+        }
+        revoked
     }
 
     /// Revokes each connector's sign-in that the vault holds, at once,
@@ -621,15 +651,17 @@ impl Connectors {
         }
     }
 
-    /// Keeps `signed_in` for `target`: as the connector it signs in again,
-    /// or the live one at its server, which keep their ids, or as a new
-    /// one. Writes the vault, with the client if it was registered, then
-    /// the record.
+    /// Keeps `signed_in` for `target` as flow `flow`'s: as the connector it
+    /// signs in again, or the live one at its server, which keep their ids,
+    /// or as a new one. Writes the vault, with the client if it was
+    /// registered, then the record. Returns the connector's id, and whether
+    /// it is new.
     async fn keep(
         &self,
+        flow: ConnectFlowId,
         target: &Target,
         signed_in: SignedIn,
-    ) -> Result<ConnectorId, String> {
+    ) -> Result<(ConnectorId, bool), String> {
         let failed = |why: String| {
             tracing::warn!("Failed to keep a connector: {why}");
             why
@@ -646,6 +678,7 @@ impl Connectors {
         if existing.is_none() && self.count() >= Self::MAX {
             return Err(failed(helpers::full()));
         }
+        let made = existing.is_none();
         let id = existing.as_ref().map_or_else(
             || ConnectorId::from_rng(&mut SysRng::new()),
             |connector| connector.id,
@@ -691,6 +724,7 @@ impl Connectors {
             }
         };
         held.write(keep).await.map_err(failed)?;
+        self.kept_by.lock().unwrap().insert(id, flow);
 
         let (tools, rest) = existing
             .map(|connector| (connector.tools, connector.rest))
@@ -718,7 +752,7 @@ impl Connectors {
         self.forget(&id);
         self.wanted.lock().unwrap().remove(&id);
         self.tokens.lock().unwrap().insert(id, signed_in.access);
-        Ok(id)
+        Ok((id, made))
     }
 
     /// The target of listed service `listed`.
