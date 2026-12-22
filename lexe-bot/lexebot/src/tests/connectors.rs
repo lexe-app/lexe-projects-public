@@ -1037,7 +1037,8 @@ async fn a_token_the_home_cant_keep_is_refused() {
 
 /// A connector's name is its alone among the home's, whatever the case:
 /// an address that would share one is refused until it gets another,
-/// while signing in again or adding the same server again keeps it.
+/// while signing in again or adding the same server again keeps it. A
+/// listed service, whose name is its own, waits until the other goes.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_connectors_name_is_its_alone() {
     let world = World::new(HomeKind::Cloud).await;
@@ -1058,6 +1059,14 @@ async fn a_connectors_name_is_its_alone() {
     let same = address(&service, None);
     assert_eq!(connected(session.connect(same).await), id);
     assert_eq!(world.connector(id, |_| true).await.name, "Tasks");
+
+    let hey = address(&service, Some("Hey"));
+    assert_eq!(connected(session.connect(hey).await), id);
+    let listed = ConnectorTarget::Listed {
+        key: "hey".to_owned(),
+    };
+    let why = "Another connector is named HEY. Disconnect it first.";
+    assert_eq!(session.refused(listed).await, why);
     world.assert_clean().await;
     running.stop().await;
 }

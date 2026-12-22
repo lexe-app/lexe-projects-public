@@ -449,11 +449,18 @@ impl Connectors {
         if new && self.count() >= Self::MAX {
             return Err(helpers::full());
         }
+        // A listed service's name is its own, so the other goes first.
         if target.again.is_none() && self.named_elsewhere(&target) {
             let name = &target.name;
-            return Err(format!(
-                "Another connector is named {name}, so give this one a name"
-            ));
+            return Err(match target.listed {
+                Some(_) => format!(
+                    "Another connector is named {name}. Disconnect it first."
+                ),
+                None => format!(
+                    "Another connector is named {name}, so give this one a \
+                     name"
+                ),
+            });
         }
         Ok(target)
     }
