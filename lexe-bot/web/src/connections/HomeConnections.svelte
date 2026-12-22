@@ -157,7 +157,7 @@ async function remove(connector: ConnectorView) {
                       <span class="asks">Always allowed</span>
                       <button
                         type="button"
-                        class="link"
+                        class="ghost sm"
                         aria-label="Ask again before {named}"
                         onclick={() => askAgain(connector, tool.name)}
                       >
@@ -295,8 +295,10 @@ async function remove(connector: ConnectorView) {
       margin-top: calc(-1 * var(--space-1));
     }
 
-    /* A bordered button keeps clear of the words. */
-    .actions:has(> .secondary) {
+    /* Clear of the words above them: a bordered button, and the buttons
+       under a connector's tools. */
+    .actions:has(> .secondary),
+    .text:has(> .tools) + .actions {
       margin-top: var(--space-2);
     }
 
@@ -321,22 +323,26 @@ async function remove(connector: ConnectorView) {
     cursor: pointer;
   }
 
+  /* A tool's name, what it asks, and Ask again, on one baseline. */
   .tool {
     display: flex;
     flex-wrap: wrap;
     gap: 0 var(--space-2);
+    align-items: baseline;
     margin-top: var(--space-1);
     color: var(--text-2);
     overflow-wrap: anywhere;
   }
 
-  .asks,
-  .tool .link {
+  .asks {
+    color: var(--text-muted);
     font-size: var(--fs-xs);
   }
 
-  .asks {
-    color: var(--text-muted);
+  @media (max-width: 639px) {
+    .tool button {
+      height: 2.75rem;
+    }
   }
 
   /* The steps, set apart from the accounts above them. */
