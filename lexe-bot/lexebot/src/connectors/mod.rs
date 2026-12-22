@@ -290,20 +290,25 @@ impl Connectors {
         .await
     }
 
-    /// `tool`, of `connector`'s server, as its record keeps it: its
-    /// read-only hint is believed only of a tool that a listed service's
-    /// rules hold for ([`Listed::ruling`]), and that the list doesn't have
-    /// always ask, and it says whether those rules have it ask whatever the
-    /// user allows ([`Listed::always_asks`]).
+    /// `tool`, of `connector`'s server, as its record keeps it: its title
+    /// without " · ", which a call's preview puts after the connector's
+    /// name; its read-only hint believed only of a tool that a listed
+    /// service's rules hold for ([`Listed::ruling`]), and that the list
+    /// doesn't have always ask; and whether those rules have it ask
+    /// whatever the user allows ([`Listed::always_asks`]).
     pub(crate) fn kept(connector: &Connector, tool: &Tool) -> ConnectorTool {
         let rules = Listed::ruling(connector);
-        let title = tool.title.as_deref();
+        let title = tool.title.as_deref().and_then(|title| {
+            let title = text::label(title, usize::MAX)?;
+            let words = title.split(' ').filter(|word| *word != "·");
+            text::label(&words.collect::<Vec<_>>().join(" "), Self::MAX_TITLE)
+        });
         let believed = rules.is_some_and(|rules| {
             !rules.always_ask.contains(&tool.name.as_str())
         });
         let mut kept = ConnectorTool {
             name: tool.name.clone(),
-            title: title.and_then(|title| text::label(title, Self::MAX_TITLE)),
+            title,
             read_only: believed && tool.annotations.read_only == Some(true),
             hash: tool.hash(),
             always_asks: None,

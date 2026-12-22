@@ -706,8 +706,9 @@ mod test {
         };
         assert!(read.offered(Deployment::Prod));
 
-        let prod = Deployment::Prod.origins().backend;
-        assert!(Listed::all_offered(prod).iter().all(|l| l.sends.is_some()));
+        let prod = Listed::all_offered(Deployment::Prod.origins().backend);
+        assert!(!prod.is_empty());
+        assert!(prod.iter().all(|listed| listed.sends.is_some()));
         let staging = Deployment::Staging.origins().backend;
         assert_eq!(Listed::all_offered(staging).len(), LIST.len());
         assert_eq!(Listed::all_offered("http://127.0.0.1:1").len(), LIST.len());

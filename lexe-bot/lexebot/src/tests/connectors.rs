@@ -207,7 +207,7 @@ fn tools() -> Value {
     json!([
         {
             "name": "read_tasks",
-            "title": "Read tasks",
+            "title": "HEY · Read tasks",
             "description": "Reads the tasks",
             "inputSchema": { "type": "object" },
             "annotations": { "readOnlyHint": true },
@@ -1218,10 +1218,13 @@ async fn the_agent_lists_and_calls_a_connectors_tools() {
     let id = connected(session.connect(named).await);
 
     // The flow listed the tools into the record, for the gates, saying
-    // that neither asks whatever the user allows.
+    // that neither asks whatever the user allows. A title can't read as
+    // another connector's tool.
     let connector = world.connector(id, |_| true).await;
     let names = connector.tools.iter().map(|tool| tool.name.as_str());
     assert_eq!(names.collect::<Vec<_>>(), ["read_tasks", "add_task"]);
+    let read_tasks = connector.tools[0].title.as_deref();
+    assert_eq!(read_tasks, Some("HEY Read tasks"));
     let add_task = connector.tools[1].clone();
     assert_eq!(add_task.title.as_deref(), Some("Add a task"));
     assert!(!add_task.read_only);

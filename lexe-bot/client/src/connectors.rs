@@ -357,6 +357,7 @@ pub(crate) mod helpers {
     use serde_json::{Map, Value};
 
     use super::*;
+    use crate::preview;
 
     /// The tool by which the agent offers to connect a service, or to sign
     /// in to a connector again, which shows as a card.
@@ -422,24 +423,27 @@ pub(crate) mod helpers {
 
     /// The title of a call of a connector's tool with `input`: the
     /// connector and the tool, as the first line of its `preview` names
-    /// them, else as its input does.
+    /// them, else as its input does, read as that line is.
     pub(crate) fn call_title(
         input: &str,
         preview: Option<&PreviewView>,
     ) -> Option<ToolTitle> {
-        let action = match preview {
-            Some(PreviewView {
-                name,
-                detail: Some(detail),
-                ..
-            }) => format!("{name} · {detail}"),
-            Some(PreviewView { name, .. }) => name.clone(),
+        let read;
+        let preview = match preview {
+            Some(preview) => preview,
             None => {
                 let input = serde_json::from_str::<Value>(input).ok()?;
-                let connector = input.get("connector")?.as_str()?;
-                let tool = input.get("tool")?.as_str()?;
-                format!("{connector} · {tool}")
+                let named =
+                    |key| text::label(input.get(key)?.as_str()?, usize::MAX);
+                let line =
+                    format!("{} · {}", named("connector")?, named("tool")?);
+                read = preview::read_plain(text::preview(&line))?;
+                &read
             }
+        };
+        let action = match &preview.detail {
+            Some(detail) => format!("{} · {detail}", preview.name),
+            None => preview.name.clone(),
         };
         Some(ToolTitle {
             action,
@@ -570,6 +574,7 @@ pub(crate) mod test {
         ids::NodeId,
         log::{Body, Part},
         session::{ConnectOutcome, ToClient, ToHome},
+        text,
     };
     use lexe_byte_array::ByteArray;
     use serde_json::{Map, Value, json};
@@ -862,9 +867,14 @@ pub(crate) mod test {
         log.write(device(), asks(None, remove));
         assert!(log.state.connector_views(home())[0].removing);
 
-        // An added server's hints aren't believed: its tool that says it
-        // reads asks, and may be allowed always.
-        let tasks = connector(2, "Tasks", "https://tasks.example/mcp", None);
+        // An added server's hints aren't believed, so its home keeps none of
+        // its tools as read-only: each asks, and may be allowed always.
+        let mut tasks =
+            connector(2, "Tasks", "https://tasks.example/mcp", None);
+        for tool in &mut tasks.tools {
+            tool.read_only = false;
+            tool.always_asks = Some(false);
+        }
         log.keep_connector(tasks.clone());
         let shown = |log: &Log| {
             let views = log.state.connector_views(home());
@@ -878,7 +888,7 @@ pub(crate) mod test {
                 connector: tasks.id,
                 tools: vec![AllowedTool {
                     name: "search".to_owned(),
-                    hash: tool("search", true).hash,
+                    hash: tasks.tools[0].hash,
                 }],
                 ..allow([0; 32])
             }),
@@ -1517,6 +1527,35 @@ pub(crate) mod test {
         assert!(!card(numbered(12), &more).1);
         let extra = lines(&["to: a@hatch.example", "Note: Already paid"]);
         assert!(!card(json!({ "to": "a@hatch.example" }), &extra).1);
+    }
+
+    /// A connector's call is titled by its preview's first line, else, as
+    /// an older home writes no preview, by its input read as that line is:
+    /// on one line, without the characters that mislead, and cut.
+    #[test]
+    fn a_connectors_call_is_titled_as_its_preview_reads() {
+        let title = |input: Value, preview: Option<&PreviewView>| {
+            let title = helpers::call_title(&input.to_string(), preview);
+            title.map(|title| title.action)
+        };
+        let preview = PreviewView {
+            name: "HEY".to_owned(),
+            detail: Some("Send an email".to_owned()),
+            rows: Vec::new(),
+            notes: Vec::new(),
+        };
+        let input = json!({ "connector": "HEY", "tool": "send" });
+        let previewed = title(input.clone(), Some(&preview));
+        assert_eq!(previewed.as_deref(), Some("HEY · Send an email"));
+        assert_eq!(title(input, None).as_deref(), Some("HEY · send"));
+
+        let odd = json!({ "connector": "HEY\n", "tool": "send\u{202e}  it" });
+        assert_eq!(title(odd, None).as_deref(), Some("HEY · send it"));
+        let long = json!({ "connector": "HEY", "tool": "x".repeat(2_000) });
+        let long = title(long, None).unwrap();
+        assert_eq!(long.chars().count(), text::PREVIEW_CHARS);
+        assert!(long.ends_with('…'));
+        assert_eq!(title(json!({ "connector": "HEY" }), None), None);
     }
 
     /// Ask again has a connector's tool, which the user allowed always, ask
