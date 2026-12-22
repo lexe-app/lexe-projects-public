@@ -699,6 +699,17 @@ describe("a home's connectors, in Settings", () => {
     ]);
   });
 
+  it("sends an address with no scheme, for the core to answer", () => {
+    const { click, fill, target } = section(listing());
+    click("Add");
+    expect(target.querySelector("form")?.noValidate).toBe(true);
+    fill("input[type=url]", "mcp.example.com");
+    click("Agree and continue");
+    expect(sent).toMatchObject([
+      { target: { kind: "address", url: "mcp.example.com" } },
+    ]);
+  });
+
   it("shows a refusal in place, keeping what was typed", () => {
     const { click, fill, heading, lines, target } = section(listing());
     const url = "https://me:secret@mcp.example.com/mcp";

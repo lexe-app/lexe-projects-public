@@ -164,7 +164,8 @@ function cancel(opener: string) {
   </h5>
   {#if step}
     {@const shown = step}
-    <form class="step" onsubmit={(e) => agree(e, shown)}>
+    <!-- No check by the browser: the core answers in its own words. -->
+    <form class="step" novalidate onsubmit={(e) => agree(e, shown)}>
       {#if shown.kind === "provider"}
         {@const grants = asking(shown)}
         {@const prompt = grantsPrompt(shown)}
