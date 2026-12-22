@@ -2,6 +2,7 @@ import 'dart:async' show Completer, StreamIterator;
 
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
+        AddressConnectTarget,
         AnsweredApprovalState,
         ApprovalBlockContent,
         ApprovalMode,
@@ -13,6 +14,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         ChatsUpdate,
         CheckingDepositView,
         ComposerUpdate,
+        ConnectConnectorIntent,
         CronScheduleView,
         EffectBlockContent,
         EffectView,
@@ -22,6 +24,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         FailedSessionView,
         ModelView,
         ModelsUpdate,
+        OpenChatIntent,
         PasswordChangedUpdate,
         ReadySessionView,
         RoutineView,
@@ -288,6 +291,28 @@ void main() {
       );
       expect((await composer).text, "Draft");
       expect((await error).message, "Offline");
+    });
+
+    test("gives a step only the error of the connect it sent", () async {
+      final t = TestStore()..signIn();
+      final refused = <ErrorView>[];
+      const connect = ConnectConnectorIntent(
+        home: "cloud",
+        target: AddressConnectTarget(url: "https://mcp.example.com/mcp"),
+      );
+      const offline = ErrorView(kind: ErrorKind.network, message: "Offline");
+
+      // An intent sent since is the error's, which goes to the notice.
+      final error = t.store.errors.first;
+      t.store.connect(connect, refused.add);
+      t.store.dispatch(const OpenChatIntent(chat: "a"));
+      t.apply(const ErrorUpdate(error: offline));
+      expect(refused, isEmpty);
+      expect(await error, offline);
+
+      t.store.connect(connect, refused.add);
+      t.apply(const ErrorUpdate(error: offline));
+      expect(refused, [offline]);
     });
 
     test("one whose client couldn't start is failed", () async {

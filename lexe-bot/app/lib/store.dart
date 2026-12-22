@@ -314,10 +314,28 @@ class ClientStore {
   final Set<String> _connecting = {};
 
   /// Where the client's next error goes in place of [errors]: to the step
-  /// that sent `connect` on `home`, until the home's flow starts.
+  /// that sent `connect` on `home`, until the home's flow starts or another
+  /// intent is sent.
   ({String home, ValueChanged<ErrorView> refused})? _refusal;
 
   void dispatch(Intent intent) {
+    // An error from now on is this intent's, which no step waits on.
+    this._refusal = null;
+    this._send(intent);
+  }
+
+  /// Sends `intent`, which starts `home`'s flow, and gives `refused` the
+  /// client's refusal of it in place of [errors].
+  void connect(Intent intent, ValueChanged<ErrorView> refused) {
+    final home = switch (intent) {
+      ConnectIntent(:final home) || ConnectConnectorIntent(:final home) => home,
+      _ => null,
+    };
+    this._refusal = home == null ? null : (home: home, refused: refused);
+    this._send(intent);
+  }
+
+  void _send(Intent intent) {
     if (intent case ConnectIntent(:final home)) this._connecting.add(home);
     if (intent case ConnectConnectorIntent(:final home, token: null)) {
       this._connecting.add(home);
@@ -334,17 +352,6 @@ class ClientStore {
       this._switched = null;
     }
     this._dispatch(intent);
-  }
-
-  /// Sends `intent`, which starts `home`'s flow, and gives `refused` the
-  /// client's refusal of it in place of [errors].
-  void connect(Intent intent, ValueChanged<ErrorView> refused) {
-    final home = switch (intent) {
-      ConnectIntent(:final home) || ConnectConnectorIntent(:final home) => home,
-      _ => null,
-    };
-    this._refusal = home == null ? null : (home: home, refused: refused);
-    this.dispatch(intent);
   }
 
   /// Opens chat `chat`, or a new chat, at block `at` if it shows it, else at
