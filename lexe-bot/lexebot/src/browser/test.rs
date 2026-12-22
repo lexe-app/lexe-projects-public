@@ -540,6 +540,82 @@ async fn a_forget_that_keeps_failing_holds_up_no_other() {
     }
 }
 
+/// A press that pays waiting for its answer keeps the browser open past
+/// the idle after its asking, by one use at its end less the idle, and
+/// holds nothing past its end; nor once answered. One read late, as after
+/// the home's start, uses the browser at once, and one past its end never.
+#[tokio::test(start_paused = true)]
+async fn a_waiting_press_that_pays_keeps_the_browser_open() {
+    let (idle, max_age) = (helpers::IDLE, BrowserAct::MAX_AGE);
+    let second = Duration::from_secs(1);
+    let session = Session::new(&[1]).unwrap();
+    let call = NodeId::from_array([1; 16]);
+    let ms = |duration: Duration| duration.as_millis() as u64;
+
+    // Waiting.
+    let (driver, machine, browser) = opened(session).await;
+    let closed = || !browser.sent("Browser.close").is_empty();
+    let asked = Instant::now();
+    let mut keeping = Keeping::default();
+    keeping.read(vec![(call, session, 0)], asked, 0);
+    assert!(keeping.due(asked).is_empty());
+    assert_eq!(keeping.next(asked), Some(asked + max_age - idle));
+    time::sleep_until(asked + max_age - idle).await;
+    let now = Instant::now();
+    assert_eq!(keeping.due(now), [session]);
+    let say = &mut |_: &str| ();
+    driver.has_tab(&machine, Some(session), say).await.unwrap();
+    assert_eq!(keeping.next(now), Some(asked + max_age));
+    time::sleep_until(asked + max_age - second).await;
+    assert!(!closed());
+    time::sleep_until(asked + max_age + second).await;
+    assert!(closed());
+    let now = Instant::now();
+    assert!(keeping.due(now).is_empty());
+    assert_eq!(keeping.next(now), None);
+
+    // Answered a minute after its asking.
+    let (_driver, _machine, browser) = opened(session).await;
+    let closed = || !browser.sent("Browser.close").is_empty();
+    let asked = Instant::now();
+    let mut keeping = Keeping::default();
+    keeping.read(vec![(call, session, 0)], asked, 0);
+    time::sleep(Duration::from_secs(60)).await;
+    keeping.read(Vec::new(), Instant::now(), 60_000);
+    assert_eq!(keeping.next(Instant::now()), None);
+    time::sleep_until(asked + idle + second).await;
+    assert!(closed());
+
+    // Read late, and past its end.
+    let now = Instant::now();
+    let mut keeping = Keeping::default();
+    keeping.read(vec![(call, session, 0)], now, ms(max_age - idle + second));
+    assert_eq!(keeping.due(now), [session]);
+    assert_eq!(keeping.next(now), Some(now + idle - second));
+    let mut keeping = Keeping::default();
+    keeping.read(vec![(call, session, 0)], now, ms(max_age));
+    assert!(keeping.due(now).is_empty());
+    assert_eq!(keeping.next(now), None);
+}
+
+/// A driver of a fake browser, with `session`'s tab open at [`URL`].
+async fn opened(
+    session: Session,
+) -> (Driver, AsMachine<Arc<MemoryComputer>>, FakeBrowser) {
+    let (browser, computer) = fake_browser();
+    browser.serve(URL, page(&[]));
+    let config = helpers::config("test-browser".to_owned(), ":7".to_owned());
+    let driver = Driver::new(config);
+    let machine = AsMachine(computer);
+    let url = Url::parse(URL).unwrap();
+    let say = &mut |_: &str| ();
+    driver
+        .open(&machine, Some(session), &url, say)
+        .await
+        .unwrap();
+    (driver, machine, browser)
+}
+
 /// Both tools only read, so neither waits for approval in any mode.
 #[test]
 fn neither_tool_asks() {

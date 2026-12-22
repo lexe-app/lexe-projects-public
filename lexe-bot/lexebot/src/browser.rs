@@ -10,13 +10,17 @@
 //! ([`untrusted`]). A person of the account may watch a chat's tab and
 //! take its mouse and keys ([`view`]), as [`frame`], [`control`] and
 //! [`input`] answer their device. A deleted chat's tab closes for good
-//! ([`forget_deleted`]).
+//! ([`forget_deleted`]), and the browser stays open while a press that
+//! pays waits for its answer ([`keep_for_cards`]).
 //!
 //! [`driver`]: lexe_cloud_browser::driver
 //! [`page`]: lexe_cloud_browser::page
 
 use std::{
-    collections::HashSet, env, panic::AssertUnwindSafe, sync::Arc,
+    collections::{HashMap, HashSet},
+    env,
+    panic::AssertUnwindSafe,
+    sync::Arc,
     time::Duration,
 };
 
@@ -29,7 +33,7 @@ use lexe_bot_agent::tools::{Tool, ToolContext, ToolError, truncate};
 use lexe_bot_core::{
     browser::{HandOver, WAITING},
     ids::{ChatId, HomeId, NodeId},
-    log::{Gate, Mode, model::Model},
+    log::{Gate, GateReason, Mode, Payload, model::Model},
     session::{
         BrowserControlOutcome, BrowserFrameOutcome, BrowserInput, ToClient,
     },
@@ -45,6 +49,7 @@ use lexe_cloud_browser::{
 use reqwest::Url;
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
+use tokio::time::Instant;
 
 use self::{
     act::BrowserAct, computer::AsMachine, desktop::DesktopControl,
@@ -55,7 +60,7 @@ use crate::{
     files,
     home::Home,
     hub::ClientId,
-    untrusted,
+    time, untrusted,
     user_secrets::{Reach, SecretSource},
     web,
 };
@@ -319,6 +324,137 @@ impl Forgetting {
             }
         }
         settled
+    }
+}
+
+/// Keeps the browser open, and the home in use, while a press that pays
+/// waits for its answer ([`act`]): until the answer, or until the call is
+/// [`BrowserAct::MAX_AGE`] old, past which its approval is refused. The
+/// driver closes a browser no call has used for [`helpers::IDLE`], so as
+/// a call's age comes within that of its end, its session uses the browser
+/// once, as a call does ([`Driver::has_tab`]). It writes nothing to the
+/// log, so no turn starts.
+pub async fn keep_for_cards(home: Arc<Home>) {
+    let Some(browser) = &home.browser else {
+        return;
+    };
+    if home.log.checked().await.is_err() {
+        return;
+    }
+    let computer = AsMachine(home.computer.clone());
+    let mut changes = home.log.subscribe();
+    let mut keeping = Keeping::default();
+    let mut held = None;
+    loop {
+        let cards = home.log.read(|model| Keeping::cards(model, home.id()));
+        let now = Instant::now();
+        keeping.read(cards, now, time::now_ms());
+        let due = keeping.due(now);
+        let next = keeping.next(now);
+        held = match next {
+            Some(_) => held.or_else(|| Some(home.in_use.card())),
+            None => None,
+        };
+        for session in due {
+            let say = &mut |_: &str| ();
+            let used = browser.driver.has_tab(&computer, Some(session), say);
+            if let Err(error) = used.await {
+                tracing::warn!("Failed to keep the browser open: {error}");
+            }
+        }
+        tokio::select! {
+            Ok(()) = changes.changed() => (),
+            () = tokio::time::sleep_until(next.unwrap_or(now)),
+                if next.is_some() => (),
+            _ = home.log.ended() => return,
+        }
+        changes.mark_unchanged();
+    }
+}
+
+/// The presses that pay waiting for their answers, each by its call's node,
+/// which [`keep_for_cards`] keeps the browser open for.
+#[derive(Default)]
+struct Keeping(HashMap<NodeId, Waiting>);
+
+/// A press that pays waiting for its answer.
+struct Waiting {
+    /// Its chat's session.
+    session: Session,
+    /// When it is [`BrowserAct::MAX_AGE`] old.
+    until: Instant,
+    /// When its session is to use the browser, [`helpers::IDLE`] before
+    /// `until`, until it has.
+    use_at: Option<Instant>,
+}
+
+impl Keeping {
+    /// The presses that pay waiting for their answers in the chats of
+    /// `home`: each call's node, its chat's session, and when it was asked,
+    /// in unix milliseconds.
+    fn cards(model: &Model, home: HomeId) -> Vec<(NodeId, Session, u64)> {
+        let chats = model.chats().filter(|chat| chat.home == home);
+        let cards = chats.filter_map(|chat| {
+            let call = model.awaited(&chat.id)?;
+            let Payload::ToolCall {
+                reason: Some(GateReason::Pays),
+                ..
+            } = call.payload
+            else {
+                return None;
+            };
+            let root = helpers::root_node(model, chat.head)?;
+            let session = Session::new(root.as_slice()).ok()?;
+            Some((call.id, session, call.at))
+        });
+        cards.collect()
+    }
+
+    /// Keeps `cards`, read at `now`, which is `now_ms` by the wall clock,
+    /// and forgets the others, which are answered.
+    fn read(
+        &mut self,
+        cards: Vec<(NodeId, Session, u64)>,
+        now: Instant,
+        now_ms: u64,
+    ) {
+        // The asking used the browser, so one use at a card's end less the
+        // idle keeps it open from the asking to the end.
+        const {
+            assert!(2 * helpers::IDLE.as_secs() > BrowserAct::MAX_AGE.as_secs())
+        };
+        let waiting = cards.iter().map(|(call, ..)| *call);
+        let waiting = waiting.collect::<HashSet<_>>();
+        self.0.retain(|call, _| waiting.contains(call));
+        for (call, session, asked) in cards {
+            self.0.entry(call).or_insert_with(|| {
+                let age = Duration::from_millis(now_ms.saturating_sub(asked));
+                let left = BrowserAct::MAX_AGE.saturating_sub(age);
+                Waiting {
+                    session,
+                    until: now + left,
+                    use_at: Some(now + left.saturating_sub(helpers::IDLE)),
+                }
+            });
+        }
+    }
+
+    /// The sessions whose use of the browser is due at `now`, each once.
+    fn due(&mut self, now: Instant) -> Vec<Session> {
+        let waiting = self.0.values_mut().filter(|card| now < card.until);
+        let due = waiting.filter_map(|card| {
+            let used = card.use_at.take_if(|at| *at <= now);
+            used.map(|_| card.session)
+        });
+        due.collect()
+    }
+
+    /// When a use of the browser is next due, or a press next ends, after
+    /// `now`; `None` once none waits.
+    fn next(&self, now: Instant) -> Option<Instant> {
+        let waiting = self.0.values().filter(|card| now < card.until);
+        let times = waiting.flat_map(|card| [card.use_at, Some(card.until)]);
+        times.flatten().min()
     }
 }
 
@@ -803,6 +939,8 @@ mod helpers {
     pub(super) const DIR: &str = ".local/share/lexe-bot";
     /// The most tabs the browser keeps.
     pub(super) const MAX_TABS: usize = 6;
+    /// How long the browser stays open once no call uses it.
+    pub(super) const IDLE: Duration = Duration::from_secs(10 * 60);
 
     /// The driver's config on a cloud home, to start `command` on
     /// `display`.
@@ -813,7 +951,7 @@ mod helpers {
             dir: DIR.to_owned(),
             tabs_file: format!("{DIR}/tabs.json"),
             max_tabs: MAX_TABS,
-            idle: Duration::from_secs(10 * 60),
+            idle: IDLE,
             // Wikipedia's "Bitcoin" comes to 5.6 MB, and its list of
             // Falcon 9 launches to 26 MB.
             max_read: 64 << 20,

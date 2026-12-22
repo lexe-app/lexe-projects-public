@@ -978,9 +978,11 @@ impl Running {
         } else {
             serving.push(tasks.spawn(helpers::time_vouched(home.clone())));
         }
-        // Only a cloud home has a browser, whose tabs a deleted chat leaves.
+        // Only a cloud home has a browser, whose tabs a deleted chat leaves,
+        // and which a press that pays keeps open.
         if home.browser.is_some() {
             serving.push(tasks.spawn(browser::forget_deleted(home.clone())));
+            serving.push(tasks.spawn(browser::keep_for_cards(home.clone())));
         }
         serving.extend(proxy_task);
         serving.extend(search_task);

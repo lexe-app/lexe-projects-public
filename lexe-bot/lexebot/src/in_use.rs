@@ -14,11 +14,14 @@ use tokio::sync::Notify;
 
 /// Whether the home is in use: it works, or a person acted within
 /// [`Self::PERSON_WINDOW`]. It works while a turn runs, a connect flow is
-/// open, or a device's request waits for a lane. A turn waiting at a gate
-/// for its approval doesn't run, and nobody may be there to give it.
+/// open, a press that pays waits for its answer, or a device's request
+/// waits for a lane. A turn waiting at another gate for its approval
+/// doesn't run, and nobody may be there to give it; a press that pays is
+/// approved within 15 minutes of its asking or not at all.
 #[derive(Default)]
 pub struct InUse {
-    /// How many turns run, and connect flows are open, now.
+    /// How many turns run, connect flows are open, and presses that pay
+    /// wait, now.
     busy: AtomicUsize,
     /// When a person last acted: a session's focus, typing or stop, or a
     /// request a device wrote.
@@ -32,7 +35,8 @@ pub struct InUse {
     began: Notify,
 }
 
-/// A running turn or an open flow, until dropped.
+/// A running turn, an open flow or a waiting press that pays, until
+/// dropped.
 pub struct Busy<'a>(&'a InUse);
 
 /// The requests devices wrote. The newest is work until a lane takes it
@@ -90,6 +94,12 @@ impl InUse {
 
     /// Notes a connect flow open until the guard drops.
     pub fn flow(&self) -> Busy<'_> {
+        self.busy()
+    }
+
+    /// Notes a press that pays waiting for its answer until the guard
+    /// drops.
+    pub fn card(&self) -> Busy<'_> {
         self.busy()
     }
 
@@ -189,18 +199,19 @@ mod test {
     use super::*;
 
     #[test]
-    fn in_use_while_a_turn_runs_or_a_flow_is_open() {
+    fn in_use_while_a_turn_runs_a_flow_is_open_or_a_card_waits() {
         let in_use = InUse::default();
         let t = Instant::now();
         assert!(!in_use.at(t));
 
         let turn = in_use.turn(0);
         let flow = in_use.flow();
+        let card = in_use.card();
         assert!(in_use.at(t + Duration::from_secs(86_400)));
         assert!(in_use.working(t));
-        drop(turn);
-        assert!(in_use.at(t));
-        drop(flow);
+        drop((turn, flow));
+        assert!(in_use.working(t));
+        drop(card);
         assert!(!in_use.at(t));
         assert!(!in_use.working(t));
     }

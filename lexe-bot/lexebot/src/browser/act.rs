@@ -237,7 +237,7 @@ impl BrowserAct {
     /// How long after its asking a press that pays may still run. A price
     /// or a cart can change while its card waits, and the card's words are
     /// from when it was asked.
-    const MAX_AGE: Duration = Duration::from_secs(15 * 60);
+    pub(super) const MAX_AGE: Duration = Duration::from_secs(15 * 60);
 
     /// Each act's tool, with the user's `secrets`, whose sites are where
     /// `reach` says.

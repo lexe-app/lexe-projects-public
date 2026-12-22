@@ -3,8 +3,12 @@
 
 use std::time::Instant;
 
+use lexe_bot_agent::test_utils::endpoint::Reply;
+use lexe_cloud_browser::fake::{Site, node};
+use serde_json::Value;
+
 use super::{chat_only::vouch, *};
-use crate::in_use::InUse;
+use crate::{browser::computer::fake_browser, in_use::InUse};
 
 /// A cloud home is in use while a turn runs, but not at its gate, and for
 /// a while after a device's request; it says it is busy only then, and
@@ -168,6 +172,71 @@ async fn a_turn_at_its_gate_is_no_work() {
     world.approve(chat, call, true);
     world
         .until("the second gate", gate("call c2 (gated)"))
+        .await;
+    running.stop().await;
+}
+
+/// A press that pays waiting for its answer is work, which the home says,
+/// as nobody may be there yet to give it, until its answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_press_that_pays_is_work_until_its_answer() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let (browser, computer) = fake_browser();
+    world.computer = computer;
+    let url = "https://shop.example/checkout";
+    let nodes = vec![
+        node(1, "RootWebArea", "Checkout", &[2]),
+        node(2, "button", "Place order", &[]),
+    ];
+    let checkout = Site {
+        title: "Checkout".to_owned(),
+        nodes: Value::Array(nodes),
+    };
+    browser.serve(url, checkout);
+    let open = format!(r#"{{"url": "{url}"}}"#);
+    let click = r#"{"ref": "e1", "element": "Place order", "pays": true,
+                    "settles": "One plush quokka"}"#;
+    let replies = vec![
+        Reply::calls("", &[("o1", "browser_open", &open)]),
+        Reply::calls("", &[("c1", "browser_click", click)]),
+        Reply::text("Not ordered"),
+    ];
+    let endpoint = ScriptedEndpoint::start(replies).await;
+    let running = world.start_tapped(&endpoint).await;
+    let home = running.home.clone();
+    let chat = chat_id();
+    world.new_chat(chat, "Order the quokka");
+    let call = world
+        .until("the card", |model| model.awaited(&chat).cloned())
+        .await;
+
+    // Once its turn is over.
+    Watcher::new(&running, chat)
+        .until_run(RunState::WaitingApproval)
+        .await;
+    assert!(home.in_use.working(Instant::now()));
+    home.report_busy(Instant::now() + InUse::REPORT_EVERY).await;
+    let reports = world.backend.busy_reports();
+    assert_eq!(reports.last().unwrap().working, Some(true));
+
+    // A signed denial.
+    let Payload::ToolCall { name, input, .. } = &call.payload else {
+        panic!("{call:?}");
+    };
+    let message = Request::approval_message(&call.id, false, name, input);
+    let sig = Some(world.account.account_key().sign_raw(&message));
+    let deny = Request::Approve {
+        call: call.id,
+        allow: false,
+        sig,
+    };
+    world.request(Some(chat), deny);
+    world
+        .until("its end", |model| {
+            let ended = path(model, &chat).last()? == "assistant: Not ordered";
+            let idle = !home.in_use.working(Instant::now());
+            (ended && idle).then_some(())
+        })
         .await;
     running.stop().await;
 }
