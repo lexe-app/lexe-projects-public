@@ -3005,7 +3005,8 @@ pub enum CreditsChange {
     RemoveWallet { id: i64 },
 }
 
-/// Why an account can spend nothing.
+/// Why an account can spend nothing: at all, or for
+/// [`WhyOut::ComputerSpent`], on Cloud.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[cfg_attr(feature = "ts", derive(TS))]
@@ -3040,6 +3041,11 @@ pub enum WhyOut {
     /// On the free tier, the balance is spent, and the day's credits wait
     /// for a device of its person to sign in, as none has for 30 days.
     SignIn,
+    /// On the free tier, the balance its cloud computer ran on is spent
+    /// while the day's credits are not, which Cloud can't run on, as this
+    /// client starts Cloud only with its computer
+    /// ([`FreeView::computer_spent`] where it starts Cloud without it).
+    ComputerSpent,
     /// Its plan, or the free tier's pause, is in a state this version
     /// doesn't know.
     Unknown,
@@ -3103,6 +3109,11 @@ impl WhyOut {
             }
             (Self::SignIn, _) =>
                 "Your free credits were paused while you were away.",
+            (Self::ComputerSpent, true) =>
+                "You have used the credits your cloud computer runs on. Start \
+                 the plan to go on.",
+            (Self::ComputerSpent, false) =>
+                "You have used the credits your cloud computer runs on.",
             (Self::Unknown, _) => "Your account is out of credit.",
         };
         message.to_owned()
@@ -3136,22 +3147,28 @@ pub struct FreeView {
     /// What the Credits page leads with, which also stands in the chat
     /// box's place while the account can spend nothing for want of the
     /// day's credits ([`WhyOut::DaySpent`], [`WhyOut::Door`],
-    /// [`WhyOut::SignIn`], and [`WhyOut::BelowZero`] on the free tier).
+    /// [`WhyOut::SignIn`], and [`WhyOut::BelowZero`] on the free tier), or
+    /// nothing on Cloud ([`WhyOut::ComputerSpent`]).
     /// What is left of them, `62 of 100 free credits left today. They go
     /// back to 100 at 4:00 PM.`; once they and the balance are spent, `You
     /// have used your free credits for now. 100 more arrive at 4:00 PM, or
     /// start the plan to go on.`, asking for the plan where the user may
-    /// start it here; or why they don't pay, as
+    /// start it here; or why they don't pay, or Cloud doesn't run, as
     /// [`CreditsView::why_out_message`] says it. None while they are paused
     /// for a reason this version doesn't know.
     pub lead: Option<TimedWords>,
     /// Whether [`Self::lead`] offers the plan, as the limit, a balance
-    /// below zero and the wait for an email address do where the user may
-    /// start it here, so that a button beside it may start it.
+    /// below zero, the wait for an email address and a spent computer do
+    /// where the user may start it here, so that a button beside it may
+    /// start it.
     pub offers_plan: bool,
     /// What the balance pays for, while it is at least a credit, said under
     /// its amount: `Your cloud computer runs on them.`
     pub balance: Option<String>,
+    /// While the balance the cloud computer ran on is spent and the day's
+    /// credits are not, to a client that starts Cloud without its computer,
+    /// what a chat on Cloud says beside its box.
+    pub computer_spent: Option<ComputerSpentView>,
     /// While the account's trial waits for a later day: `Today's trials are
     /// all taken. Yours, 2,500 credits, arrives on a later day. There is
     /// nothing more to do.`
@@ -3163,6 +3180,21 @@ pub struct FreeView {
     /// What a routine on the cloud home says of its next run: `Runs when
     /// Cloud is next awake. With a plan it runs at its set time.`
     pub routine_wait: String,
+}
+
+/// On the free tier, that Cloud goes on without its computer, whose
+/// balance is spent.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct ComputerSpentView {
+    /// `You have used the credits your cloud computer runs on. Your agent
+    /// goes on without it, or start the plan to give it one again.`, with
+    /// no plan where the user may not start it here.
+    pub words: String,
+    /// Whether `words` offer the plan, so that a button beside them may
+    /// start it.
+    pub offers_plan: bool,
 }
 
 /// Words around a time, which each client writes as a time of day in the

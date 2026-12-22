@@ -69,6 +69,7 @@ export function freeView(
     lead: null,
     offers_plan: false,
     balance: null,
+    computer_spent: null,
     trial: null,
     routines: "Routines wait.",
     routine_wait: "Waits for Cloud.",

@@ -611,6 +611,10 @@ pub enum Scenario {
     /// 2,400 of them left, on which a wake starts the cloud home on its
     /// computer.
     FreeTrial,
+    /// As [`Scenario::FreeTrial`], with the trial's credits spent, so that
+    /// a wake starts the cloud home without its computer, as a chat on it
+    /// says.
+    FreeComputerSpent,
 }
 
 impl FromStr for Scenario {
@@ -710,7 +714,9 @@ impl Client {
             Scenario::FreeDayLeft
             | Scenario::FreeDaySpent
             | Scenario::FreeDoor
-            | Scenario::FreeTrial => world.free_scenario(scenario, now / 1000),
+            | Scenario::FreeTrial
+            | Scenario::FreeComputerSpent =>
+                world.free_scenario(scenario, now / 1000),
             Scenario::PlanLapsed => {
                 let paid_until = now / 1000 - 40 * day;
                 *plan = PlanStatus {
@@ -2326,6 +2332,7 @@ impl Ctx {
             | Scenario::FreeDaySpent
             | Scenario::FreeDoor
             | Scenario::FreeTrial
+            | Scenario::FreeComputerSpent
             | Scenario::PlanComped
             | Scenario::ResumeRefused
             | Scenario::CheckoutPaid
@@ -2509,6 +2516,7 @@ impl Ctx {
             | Scenario::FreeDaySpent
             | Scenario::FreeDoor
             | Scenario::FreeTrial
+            | Scenario::FreeComputerSpent
             | Scenario::PlanComped
             | Scenario::ResumeRefused
             | Scenario::CheckoutPaid
@@ -3443,7 +3451,9 @@ impl Ctx {
                 let now = self.platform.now_ms() / 1000;
                 (world.credits(now), world.pays)
             };
-            let why = credits.why_out();
+            // As this fake's client starts the cloud home without its
+            // computer.
+            let why = credits.why_out(true);
             let pays = credits.pays(pays);
             let free = credits.free.as_ref();
             let error =
@@ -7882,6 +7892,8 @@ impl World {
                 self.balance_micro = 2_400_000;
                 free.trial.state = Some(TrialState::Granted);
             }
+            Scenario::FreeComputerSpent =>
+                free.trial.state = Some(TrialState::Granted),
             _ => (),
         }
         self.free = Some(free);
@@ -12146,6 +12158,7 @@ mod test {
             ("free_day_spent", Scenario::FreeDaySpent),
             ("free_door", Scenario::FreeDoor),
             ("free_trial", Scenario::FreeTrial),
+            ("free_computer_spent", Scenario::FreeComputerSpent),
         ];
         for (name, scenario) in names {
             assert_eq!(name.parse::<Scenario>(), Ok(scenario));
@@ -12585,8 +12598,8 @@ mod test {
         }
     }
 
-    /// Each free scenario shows its day, and why nothing can be spent if
-    /// it can't.
+    /// Each free scenario shows its day, why nothing can be spent if it
+    /// can't, and whether Cloud goes on without its computer.
     #[tokio::test(start_paused = true)]
     async fn shows_each_free_day() {
         let cases = [
@@ -12598,6 +12611,11 @@ mod test {
             ),
             (Scenario::FreeDoor, "Free", Some(WhyOut::Door)),
             (Scenario::FreeTrial, "2,400 credits", None),
+            (
+                Scenario::FreeComputerSpent,
+                "62 free credits left today",
+                None,
+            ),
         ];
         for (scenario, line, why_out) in cases {
             let client = client(scenario);
@@ -12611,6 +12629,8 @@ mod test {
             assert_eq!(free.line, line, "{scenario:?}");
             let trial = scenario == Scenario::FreeTrial;
             assert_eq!(free.balance.is_some(), trial, "{scenario:?}");
+            let spent = scenario == Scenario::FreeComputerSpent;
+            assert_eq!(free.computer_spent.is_some(), spent, "{scenario:?}");
         }
     }
 

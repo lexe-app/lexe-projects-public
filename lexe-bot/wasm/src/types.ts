@@ -724,6 +724,23 @@ paid_until: number,
 breaks_at: number, };
 
 /**
+ * On the free tier, that Cloud goes on without its computer, whose
+ * balance is spent.
+ */
+export type ComputerSpentView = { 
+/**
+ * `You have used the credits your cloud computer runs on. Your agent
+ * goes on without it, or start the plan to give it one again.`, with
+ * no plan where the user may not start it here.
+ */
+words: string, 
+/**
+ * Whether `words` offer the plan, so that a button beside them may
+ * start it.
+ */
+offers_plan: boolean, };
+
+/**
  * The computer the agent's tools act on.
  */
 export type ComputerView = "absent" | "starting" | "ready" | "failed";
@@ -1453,7 +1470,7 @@ error: string, };
  * What a fake client starts as, by its name, such as `sync_offline`, so
  * that a UI can show screens that the fake's flows don't reach.
  */
-export type FakeScenario = "signed_out" | "signed_in" | "invite_required" | "sign_up_unfinished" | "code_sign_up" | "code_sign_in" | "code_wrong" | "code_spent" | "email_taken" | "sync_offline" | "sync_refused" | "cloud_start_failed" | "cloud_no_host" | "delete_fails" | "delete_payment_pending" | "deleted_elsewhere" | "reset_elsewhere" | "email_none" | "email_adding" | "email_changing" | "email_refused" | "email_undeliverable" | "no_credit" | "credits_fail" | "deposit_kept" | "deposit_earlier" | "deposit_failed" | "sandbox_in_force" | "sandbox_off" | "sandbox_off_waiting" | "update_ready" | "update_refused" | "plan_none" | "plan_used_up" | "plan_lapsed" | "plan_cancelled" | "plan_comped" | "resume_refused" | "checkout_paid" | "checkout_fails" | "checkout_expires" | "routine_waits" | "routine_missed" | "routine_replied" | "bots" | "computer_deleted" | "computer_deleted_active" | "computer_new" | "wallet_connected" | "wallet_retrying" | "wallet_revoked" | "wallet_expired" | "connect_rejected" | "connect_expires" | "wallet_waits" | "wallet_charge_slow" | "wallet_charge_fails" | "invoice_paid" | "invoice_expires" | "connections_none" | "mail_connected" | "send_auto" | "files_connected" | "connection_broken" | "connection_flow_open" | "connections_unavailable" | "offer_waiting" | "offer_adding" | "connectors_connected" | "connector_offer_waiting" | "connector_call_waiting" | "event_change_waiting" | "connection_fails" | "connection_expires" | "home_halted" | "home_unreachable" | "disk_third_used" | "disk_almost_full" | "files_asleep" | "files_change" | "model_quiet" | "secrets_kept" | "secrets_full" | "browser_hand_over" | "browser_elsewhere" | "paying_press_waiting" | "desktop_shown" | "methods_no_plan" | "methods" | "plan_extra_in_use" | "plan_renewal_off" | "plan_due" | "plan_due_card" | "plan_paused" | "plan_retry_fails" | "plan_ended" | "plan_apple" | "plan_apple_ends" | "plan_apple_then_card" | "plan_apple_retrying" | "free_day_left" | "free_day_spent" | "free_door" | "free_trial";
+export type FakeScenario = "signed_out" | "signed_in" | "invite_required" | "sign_up_unfinished" | "code_sign_up" | "code_sign_in" | "code_wrong" | "code_spent" | "email_taken" | "sync_offline" | "sync_refused" | "cloud_start_failed" | "cloud_no_host" | "delete_fails" | "delete_payment_pending" | "deleted_elsewhere" | "reset_elsewhere" | "email_none" | "email_adding" | "email_changing" | "email_refused" | "email_undeliverable" | "no_credit" | "credits_fail" | "deposit_kept" | "deposit_earlier" | "deposit_failed" | "sandbox_in_force" | "sandbox_off" | "sandbox_off_waiting" | "update_ready" | "update_refused" | "plan_none" | "plan_used_up" | "plan_lapsed" | "plan_cancelled" | "plan_comped" | "resume_refused" | "checkout_paid" | "checkout_fails" | "checkout_expires" | "routine_waits" | "routine_missed" | "routine_replied" | "bots" | "computer_deleted" | "computer_deleted_active" | "computer_new" | "wallet_connected" | "wallet_retrying" | "wallet_revoked" | "wallet_expired" | "connect_rejected" | "connect_expires" | "wallet_waits" | "wallet_charge_slow" | "wallet_charge_fails" | "invoice_paid" | "invoice_expires" | "connections_none" | "mail_connected" | "send_auto" | "files_connected" | "connection_broken" | "connection_flow_open" | "connections_unavailable" | "offer_waiting" | "offer_adding" | "connectors_connected" | "connector_offer_waiting" | "connector_call_waiting" | "event_change_waiting" | "connection_fails" | "connection_expires" | "home_halted" | "home_unreachable" | "disk_third_used" | "disk_almost_full" | "files_asleep" | "files_change" | "model_quiet" | "secrets_kept" | "secrets_full" | "browser_hand_over" | "browser_elsewhere" | "paying_press_waiting" | "desktop_shown" | "methods_no_plan" | "methods" | "plan_extra_in_use" | "plan_renewal_off" | "plan_due" | "plan_due_card" | "plan_paused" | "plan_retry_fails" | "plan_ended" | "plan_apple" | "plan_apple_ends" | "plan_apple_then_card" | "plan_apple_retrying" | "free_day_left" | "free_day_spent" | "free_door" | "free_trial" | "free_computer_spent";
 
 /**
  * How a wallet or its user ends what waits on it: a flow that connects it,
@@ -1611,20 +1628,22 @@ line: string,
  * What the Credits page leads with, which also stands in the chat
  * box's place while the account can spend nothing for want of the
  * day's credits ([`WhyOut::DaySpent`], [`WhyOut::Door`],
- * [`WhyOut::SignIn`], and [`WhyOut::BelowZero`] on the free tier).
+ * [`WhyOut::SignIn`], and [`WhyOut::BelowZero`] on the free tier), or
+ * nothing on Cloud ([`WhyOut::ComputerSpent`]).
  * What is left of them, `62 of 100 free credits left today. They go
  * back to 100 at 4:00 PM.`; once they and the balance are spent, `You
  * have used your free credits for now. 100 more arrive at 4:00 PM, or
  * start the plan to go on.`, asking for the plan where the user may
- * start it here; or why they don't pay, as
+ * start it here; or why they don't pay, or Cloud doesn't run, as
  * [`CreditsView::why_out_message`] says it. None while they are paused
  * for a reason this version doesn't know.
  */
 lead: TimedWords | null, 
 /**
  * Whether [`Self::lead`] offers the plan, as the limit, a balance
- * below zero and the wait for an email address do where the user may
- * start it here, so that a button beside it may start it.
+ * below zero, the wait for an email address and a spent computer do
+ * where the user may start it here, so that a button beside it may
+ * start it.
  */
 offers_plan: boolean, 
 /**
@@ -1632,6 +1651,12 @@ offers_plan: boolean,
  * its amount: `Your cloud computer runs on them.`
  */
 balance: string | null, 
+/**
+ * While the balance the cloud computer ran on is spent and the day's
+ * credits are not, to a client that starts Cloud without its computer,
+ * what a chat on Cloud says beside its box.
+ */
+computer_spent: ComputerSpentView | null, 
 /**
  * While the account's trial waits for a later day: `Today's trials are
  * all taken. Yours, 2,500 credits, arrives on a later day. There is
@@ -3191,9 +3216,10 @@ expires_at: number | null, standing: WalletStanding,
 pays: boolean, };
 
 /**
- * Why an account can spend nothing.
+ * Why an account can spend nothing: at all, or for
+ * [`WhyOut::ComputerSpent`], on Cloud.
  */
-export type WhyOut = "no_plan" | "lapsed" | "ended" | "broken" | "retrying" | "used_up" | "below_zero" | "day_spent" | "door" | "sign_in" | "unknown";
+export type WhyOut = "no_plan" | "lapsed" | "ended" | "broken" | "retrying" | "used_up" | "below_zero" | "day_spent" | "door" | "sign_in" | "computer_spent" | "unknown";
 
 /**
  * Where an IANA time zone is.

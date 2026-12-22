@@ -171,6 +171,7 @@ const SCENARIOS = {
   free_day_spent: freeChat,
   free_door: freeChat,
   free_trial: freeChat,
+  free_computer_spent: freeChat,
   browser_hand_over: liveView,
   // A name the fake lacks, for which the page lists those it has.
   no_such_scenario: async () => {},
@@ -210,6 +211,11 @@ const PAGES = {
   },
   free_trial_credits: {
     scenario: "free_trial",
+    path: "/credits",
+    show: () => {},
+  },
+  free_computer_spent_credits: {
+    scenario: "free_computer_spent",
     path: "/credits",
     show: () => {},
   },

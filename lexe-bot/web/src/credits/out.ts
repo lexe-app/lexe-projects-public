@@ -11,7 +11,7 @@ import type { CreditsView } from "../../wasm/lexe_bot_wasm.js";
  *   up or its credit below zero;
  * - `free_out`: not on the free tier, until the day's free credits come
  *   back or their pause ends, or the plan starts, which the chat box's
- *   place says;
+ *   place says; or not on Cloud, whose computer's credits are spent;
  * - `ready`: it can.
  */
 export type Standing =
@@ -37,6 +37,7 @@ export function standing(credits: CreditsView | null): Standing {
     case "day_spent":
     case "door":
     case "sign_in":
+    case "computer_spent":
       return "free_out";
     // On the free tier, by a debt the day's credits don't pay.
     case "below_zero":

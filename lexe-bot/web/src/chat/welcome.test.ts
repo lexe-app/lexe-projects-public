@@ -302,6 +302,119 @@ describe("the free tier's limit, in the composer's place", () => {
   });
 });
 
+describe("Cloud's computer, its credits spent", () => {
+  const GOES_ON =
+    "You have used the credits your cloud computer runs on. Your agent goes " +
+    "on without it, or start the plan to give it one again.";
+  const STOPS =
+    "You have used the credits your cloud computer runs on. Start the plan " +
+    "to go on.";
+  /** Cloud goes on without its computer, its words offering the plan or not. */
+  const goesOn = (offers_plan: boolean) =>
+    creditsView(null, {
+      free: freeView("62 free credits left today", {
+        computer_spent: { words: GOES_ON, offers_plan },
+      }),
+    });
+  const laptop: HomeView = {
+    ...cloud,
+    id: "m",
+    name: "Work laptop",
+    kind: "machine",
+    selected: false,
+    state: { kind: "online", computer: "ready" },
+  };
+  const chat: ChatView = {
+    id: "c",
+    home: "h",
+    title: "Notes",
+    model: null,
+    run: "idle",
+    model_quiet: false,
+    cost: null,
+    waiting_since: null,
+    pending: false,
+    held: true,
+    browser: false,
+    bot: null,
+  };
+  /** The plan's buttons beside the words, each outlined or not. */
+  const plan = (target: HTMLElement) =>
+    [...target.querySelectorAll(".spent a")].map((a) => [
+      a.textContent?.trim(),
+      a.classList.contains("secondary"),
+    ]);
+  const box = (target: HTMLElement) =>
+    target.querySelector(".composer textarea");
+
+  beforeEach(() => {
+    connect({ subscribe() {}, dispatch() {} } as unknown as Client);
+    views.homes = [cloud];
+  });
+
+  it("says Cloud goes on without it in a new chat's lead, by the box", () => {
+    views.credits = goesOn(true);
+    const { target } = render(ChatPage, {});
+    expect(target.querySelector("h2 + p")?.textContent?.trim()).toBe(GOES_ON);
+    expect(plan(target)).toEqual([["Start the plan", false]]);
+    expect(box(target)).not.toBeNull();
+  });
+
+  it("says so above an open chat's box, the plan outlined", () => {
+    views.chat = chat;
+    views.credits = goesOn(true);
+    const { target } = render(ChatPage, { routed: chat.id });
+    const spent = target.querySelector(".foot .spent");
+    expect(spent?.getAttribute("role")).toBe("status");
+    expect(spent?.querySelector("p")?.textContent).toBe(GOES_ON);
+    expect(plan(target)).toEqual([["Start the plan", true]]);
+    expect(box(target)).not.toBeNull();
+  });
+
+  it("offers no plan where its words don't", () => {
+    for (const routed of [null, chat.id]) {
+      views.chat = routed ? chat : null;
+      views.credits = goesOn(false);
+      const { target, text } = render(ChatPage, { routed });
+      expect(text()).toContain(GOES_ON);
+      expect(plan(target)).toEqual([]);
+    }
+  });
+
+  it("says nothing of it on another home", () => {
+    views.homes = [
+      { ...cloud, selected: false },
+      { ...laptop, selected: true },
+    ];
+    views.credits = goesOn(true);
+    const { target, text } = render(ChatPage, {});
+    expect(text()).not.toContain(GOES_ON);
+    expect(box(target)).not.toBeNull();
+  });
+
+  it("stops Cloud's chats alone where Cloud can't go on", () => {
+    views.credits = creditsView("computer_spent", {
+      why_out_message: STOPS,
+      free: freeView("62 free credits left today", {
+        lead: { before: STOPS, at: null, after: "" },
+        offers_plan: true,
+      }),
+    });
+    const { target } = render(ChatPage, {});
+    const why = () => target.querySelector(".free-out .why p")?.textContent;
+    expect(why()).toBe(STOPS);
+    expect(box(target)).toBeNull();
+
+    views.homes = [
+      { ...cloud, selected: false },
+      { ...laptop, selected: true },
+    ];
+    flushSync();
+    expect(why()).toBeUndefined();
+    expect(box(target)).not.toBeNull();
+  });
+});
+
 describe("the plan, for a home whose computer was deleted", () => {
   const gone: HomeView = {
     ...cloud,

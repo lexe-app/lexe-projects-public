@@ -189,10 +189,14 @@ const freeTime = $derived(
 );
 /**
  * The free tier's limit, in a new chat's welcome or an open chat's box. With
- * no words for it, the box stays, and the core refuses a send.
+ * no words for it, the box stays, and the core refuses a send. Cloud's spent
+ * computer stops no chat on another home.
  */
 const freeOut = $derived.by((): FreeOut | null => {
   if (at !== "free_out" || !credits) return null;
+  if (credits.why_out === "computer_spent" && home?.kind !== "cloud") {
+    return null;
+  }
   const lead = credits.free?.lead;
   const why = lead ? timed(lead) : credits.why_out_message;
   if (!why) return null;
@@ -209,6 +213,16 @@ const freeOut = $derived.by((): FreeOut | null => {
  */
 const composes = $derived(
   at !== "unread" && !plan && !halt && !awaited && !freeOut,
+);
+
+/**
+ * On Cloud, that it goes on without its computer, whose credits are spent,
+ * unless the computer was deleted, which the welcome says.
+ */
+const spent = $derived(
+  home?.kind === "cloud" && !deleted
+    ? (credits?.free?.computer_spent ?? null)
+    : null,
 );
 
 /** A turn runs in the open chat that Stop can stop. */
@@ -810,10 +824,19 @@ $effect.pre(() => {
             <a href="/credits" onclick={(e) => followLink(e, "/credits")}>
               See your credit
             </a>
+          {:else if spent}
+            {spent.words}
           {:else}
             {newChatLead(home)}
           {/if}
         </p>
+        {#if spent?.offers_plan}
+          <div class="spent">
+            <a class="button" href="/credits" onclick={startPlan}>
+              Start the plan
+            </a>
+          </div>
+        {/if}
         {#if failed}
           <p><HostFailedLine /></p>
         {/if}
@@ -861,6 +884,16 @@ $effect.pre(() => {
     </div>
   {:else if composes}
     <div class="foot" bind:this={composer}>
+      {#if chat && spent}
+        <div class="spent" role="status">
+          <p>{spent.words}</p>
+          {#if spent.offers_plan}
+            <a class="button secondary sm" href="/credits" onclick={startPlan}>
+              Start the plan
+            </a>
+          {/if}
+        </div>
+      {/if}
       <Composer {chat} bind:this={composerView} {onsend} />
       <p class="fine">{finePrint(views.settings)}</p>
     </div>
@@ -1107,6 +1140,23 @@ $effect.pre(() => {
     justify-content: center;
   }
 
+  /* Cloud goes on without its computer. */
+  .spent {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2) var(--space-3);
+    align-items: center;
+  }
+
+  .foot .spent {
+    justify-content: center;
+    padding: var(--space-2) 0;
+    color: var(--text-2);
+    font-size: var(--fs-sm);
+    text-align: center;
+    text-wrap: pretty;
+  }
+
   .fine {
     margin-top: var(--space-2);
     color: var(--text-muted);
@@ -1126,7 +1176,8 @@ $effect.pre(() => {
     }
 
     /* A finger's reach. */
-    .free-out .button {
+    .free-out .button,
+    .spent .button {
       height: 2.75rem;
     }
 

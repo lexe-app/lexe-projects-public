@@ -21,6 +21,9 @@ const LIMIT =
 const DOOR =
   "Add an email address in Settings to get 100 free credits each day, or " +
   "start the plan to go on.";
+const GOES_ON =
+  "You have used the credits your cloud computer runs on. Your agent goes on " +
+  "without it, or start the plan to give it one again.";
 
 /** The app on the fake in `scenario`, at `path`, once its credit is read. */
 async function start(scenario: FakeScenario, path = "/") {
@@ -72,6 +75,7 @@ describe("the free tier on the fake", () => {
       ["free_day_spent", "0 free credits left today"],
       ["free_door", "Free"],
       ["free_trial", "2,400 credits"],
+      ["free_computer_spent", "62 free credits left today"],
     ];
     for (const [scenario, words] of cases) {
       const { line, unload } = await start(scenario);
@@ -195,6 +199,21 @@ describe("the free tier on the fake", () => {
     expect(location.pathname).toBe("/settings");
     const add = () => target.querySelector('[aria-label="Add email"]');
     await until(() => expect(document.activeElement).toBe(add()));
+  });
+
+  it("says Cloud goes on without its computer, by the box", {
+    timeout: 30_000,
+  }, async () => {
+    const app = await start("free_computer_spent");
+    await app.shows(GOES_ON);
+    await until(() => expect(app.composer()).not.toBeNull());
+    expect(app.limit()).toBeNull();
+
+    // A chat on Cloud says so above its box.
+    app.dispatch({ kind: "send", chat: null, text: "Hi", model: null });
+    const spent = () => app.target.querySelector(".foot .spent");
+    await until(() => expect(spent()?.textContent).toContain(GOES_ON));
+    expect(app.composer()).not.toBeNull();
   });
 
   it("leads the Credits page with the day", { timeout: 30_000 }, async () => {

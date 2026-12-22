@@ -72,13 +72,13 @@ use crate::{
         AboutView, AllowanceView, AppleOfferView, ApplePackView, AppleRenewal,
         ApprovalMode, AttachState, AttachmentView, BotView, BotsView, CanView,
         CardView, ChangeAuthor, ChangeView, ChatSummary, ChatView,
-        ComebackView, ComputerView, ConnectBy, ConnectState, ConnectView,
-        CreditEntryView, CreditHistoryView, CreditKind, CreditsChange,
-        CreditsView, DeletionState, DeletionView, DepositView, DiskView,
-        DrawnFrom, DueView, EarlierDepositView, ErrorKind, ErrorView, FreeView,
-        GhostColor, GhostShape, GhostView, HaltView, HomeKind, HomeState,
-        HomeUpdate, HomeView, MemoryView, MethodsView, MissedView, ModelView,
-        NextComputer, NotKeptReason, OfferView, PayMethod, PayWith,
+        ComebackView, ComputerSpentView, ComputerView, ConnectBy, ConnectState,
+        ConnectView, CreditEntryView, CreditHistoryView, CreditKind,
+        CreditsChange, CreditsView, DeletionState, DeletionView, DepositView,
+        DiskView, DrawnFrom, DueView, EarlierDepositView, ErrorKind, ErrorView,
+        FreeView, GhostColor, GhostShape, GhostView, HaltView, HomeKind,
+        HomeState, HomeUpdate, HomeView, MemoryView, MethodsView, MissedView,
+        ModelView, NextComputer, NotKeptReason, OfferView, PayMethod, PayWith,
         PaymentPurpose, PaymentState, PaymentView, PeriodView, PlanFailureView,
         PlanStanding, PlanView, PortalView, RoutineRef, RoutineView, RunView,
         SandboxView, ScheduleView, SearchView, SendMode, SendView,
@@ -3440,11 +3440,14 @@ impl AccountState {
         open.or_else(|| self.new_chat_home())
     }
 
-    /// What a refusal for want of credit tells the user, as the account
-    /// stands now. Each refusal has the credit read again, which says why.
+    /// What a refusal for want of credit, or a turn's end for it, tells the
+    /// user, as the account stands now. Each refusal has the credit read
+    /// again, which says why. Only a wake may start Cloud without its
+    /// computer, so while other credit is left, the words say that the
+    /// computer's credits are spent, on any client.
     pub fn no_credit(&self) -> ErrorView {
         let credits = self.shown_credits();
-        let why = credits.and_then(Credits::why_out);
+        let why = credits.and_then(|credits| credits.why_out(false));
         let balance_micro = credits.map_or(0, |credits| credits.balance_micro);
         let free = credits.and_then(|credits| credits.free.as_ref());
         let pays = credits.map_or(self.pays, |credits| credits.pays(self.pays));
@@ -3461,7 +3464,7 @@ impl AccountState {
             portal: self.portal.clone(),
             connect: self.connecting.as_ref().map(Connecting::view),
             changing: self.changing,
-            ..credits.view(self.pays)
+            ..credits.view(self.pays, self.without_computer)
         })
     }
 
@@ -4635,10 +4638,12 @@ impl Credits {
     }
 
     /// Why the account can spend nothing, if it can't: on the free tier,
-    /// why the day's credits don't pay either.
-    pub fn why_out(&self) -> Option<WhyOut> {
+    /// why the day's credits don't pay either, or for a client that can't
+    /// start Cloud `without_computer`, that Cloud can't run on them.
+    pub fn why_out(&self, without_computer: bool) -> Option<WhyOut> {
         if self.other_micro() > 0 {
-            return None;
+            let spent = !without_computer && self.computer_spent();
+            return spent.then_some(WhyOut::ComputerSpent);
         }
         if let Some(free) = &self.free {
             let daily =
@@ -4666,6 +4671,18 @@ impl Credits {
             Some(api::PlanState::Unknown) => WhyOut::Unknown,
         };
         Some(why)
+    }
+
+    /// Whether, on the free tier, the balance the cloud computer ran on is
+    /// spent while the day's credits are not: a trial's, or what was left
+    /// as a plan lapsed.
+    fn computer_spent(&self) -> bool {
+        let Some(free) = &self.free else {
+            return false;
+        };
+        let given = free.trial.state == Some(api::TrialState::Granted);
+        let ran = given || self.plan.is_some();
+        ran && self.spendable_micro <= 0 && self.other_micro() > 0
     }
 
     fn plan_active(&self) -> bool {
@@ -4751,10 +4768,11 @@ impl Credits {
         wallet.map(|wallet| wallet.name.clone())
     }
 
-    /// The credit's view, whose refusal words ask for a payment only where
+    /// The credit's view, to a client that may start Cloud
+    /// `without_computer`, whose refusal words ask for a payment only where
     /// the user `pays` for it ([`Self::pays`]).
-    fn view(&self, pays: Pays) -> CreditsView {
-        let why_out = self.why_out();
+    fn view(&self, pays: Pays, without_computer: bool) -> CreditsView {
+        let why_out = self.why_out(without_computer);
         let pays = self.pays(pays);
         let free = self.free.as_ref();
         let why_out_message =
@@ -4767,7 +4785,7 @@ impl Credits {
             out_of_credit: why_out.is_some(),
             why_out,
             why_out_message,
-            free: self.free_view(why_out, pays),
+            free: self.free_view(why_out, pays, without_computer),
             plan: self
                 .plan
                 .as_ref()
@@ -4803,11 +4821,13 @@ impl Credits {
 
     /// The free tier's day in words, while the server says it, to an
     /// account that can spend nothing for `why_out`, if it can't, where the
-    /// user `pays` ([`Self::pays`]): see [`FreeView`].
+    /// user `pays` ([`Self::pays`]), on a client that may start Cloud
+    /// `without_computer`: see [`FreeView`].
     fn free_view(
         &self,
         why_out: Option<WhyOut>,
         pays: Pays,
+        without_computer: bool,
     ) -> Option<FreeView> {
         let free = self.free.as_ref()?;
         // What the day's credits let the account spend, today and each day.
@@ -4824,6 +4844,22 @@ impl Credits {
             (None, Some(left)) =>
                 format!("{} left today", credit::free_words(left)),
             (None, None) => "Free".to_owned(),
+        };
+        // A lead of why the day's credits don't pay, or Cloud doesn't run on
+        // them, which offers the plan as the limit does for the debt, the
+        // wait for an email address and the spent computer.
+        let why_lead = |why: WhyOut| {
+            let words = why.message(self.balance_micro, Some(free), pays);
+            let lead = TimedWords {
+                before: words,
+                at: None,
+                after: String::new(),
+            };
+            let offers = matches!(
+                why,
+                WhyOut::BelowZero | WhyOut::Door | WhyOut::ComputerSpent
+            );
+            (Some(lead), offers && why.asks(pays))
         };
         // The lead, and whether it offers the plan.
         let (lead, offers_plan) = match (free.paused, why_out) {
@@ -4844,23 +4880,11 @@ impl Credits {
                 };
                 (Some(lead), asks)
             }
-            // Why the day's credits don't pay: a balance below zero by them
-            // all, paused or not, or else the pause.
-            (_, Some(WhyOut::BelowZero)) | (Some(_), _) => {
-                let below = why_out == Some(WhyOut::BelowZero);
-                let pause = free.paused.filter(|_| !below);
-                let why = pause.map_or(WhyOut::BelowZero, helpers::why_paused);
-                let words = why.message(self.balance_micro, Some(free), pays);
-                let lead = TimedWords {
-                    before: words,
-                    at: None,
-                    after: String::new(),
-                };
-                // The debt and the wait for an email address ask for the
-                // plan as the limit does.
-                let offers = matches!(why, WhyOut::BelowZero | WhyOut::Door);
-                (Some(lead), offers && why.asks(pays))
-            }
+            // A balance below zero by all the day's credits, paused or not.
+            (_, Some(WhyOut::BelowZero)) => why_lead(WhyOut::BelowZero),
+            (Some(pause), _) => why_lead(helpers::why_paused(pause)),
+            (None, Some(WhyOut::ComputerSpent)) =>
+                why_lead(WhyOut::ComputerSpent),
             (None, _) => {
                 let left = credit::count(day_left.unwrap_or(0));
                 let lead = TimedWords {
@@ -4874,6 +4898,22 @@ impl Credits {
                 (Some(lead), false)
             }
         };
+        // Cloud goes on without its computer on this client.
+        let computer_spent =
+            (without_computer && self.computer_spent()).then(|| {
+                let asks = WhyOut::ComputerSpent.asks(pays);
+                let after = match asks {
+                    true => ", or start the plan to give it one again.",
+                    false => ".",
+                };
+                ComputerSpentView {
+                    words: format!(
+                        "You have used the credits your cloud computer runs \
+                         on. Your agent goes on without it{after}"
+                    ),
+                    offers_plan: asks,
+                }
+            });
         let waits = free.trial.state == Some(api::TrialState::Waiting);
         let trial = waits.then(|| {
             let trial = credit::words(free.trial.micro);
@@ -4887,6 +4927,7 @@ impl Credits {
             lead,
             offers_plan,
             balance,
+            computer_spent,
             trial,
             routines: "With a plan, routines on Cloud run at their set times. \
                        Without one, a routine on Cloud runs when Cloud is \
@@ -5821,7 +5862,7 @@ mod test {
             (lapsed, 0, -420, Some(WhyOut::Ended)),
         ];
         for (state, left, balance, why_out) in cases {
-            let view = account(state, left, balance).view(Pays::Here);
+            let view = account(state, left, balance).view(Pays::Here, true);
             assert_eq!(view.why_out, why_out, "{state:?} {left} {balance}");
         }
 
@@ -5829,21 +5870,21 @@ mod test {
         let mut paused = account(lapsed, 0, -420);
         let plan = paused.plan.as_mut().unwrap();
         plan.due = Some(due(plan.paid_until, None));
-        let view = paused.view(Pays::Here);
+        let view = paused.view(Pays::Here, true);
         assert_eq!(view.why_out, Some(WhyOut::Lapsed));
         let message = "Your plan has lapsed. Pay what you owe to go on.";
         assert_eq!(view.why_out_message.as_deref(), Some(message));
-        let view = account(lapsed, 0, -420).view(Pays::Here);
+        let view = account(lapsed, 0, -420).view(Pays::Here, true);
         let message = "Your plan has lapsed. Restart the plan to go on.";
         assert_eq!(view.why_out_message.as_deref(), Some(message));
-        let view = account(active, 0, 0).view(Pays::Here);
+        let view = account(active, 0, 0).view(Pays::Here, true);
         let message = "This week's credits are used up. Buy extra credits to \
                        go on now, or wait for the weekly credits to reset.";
         assert_eq!(view.why_out_message.as_deref(), Some(message));
 
         // 15,000 below zero, and after the least top-up, 10,000.
         for (balance, below) in [(-15_000, "15,000"), (-5_000, "5,000")] {
-            let view = account(active, 3_000, balance).view(Pays::Here);
+            let view = account(active, 3_000, balance).view(Pays::Here, true);
             let said = format!("Your balance is {below} credits below zero.");
             let message = format!("{said} Buy extra credits to go on.");
             assert_eq!(view.why_out_message, Some(message));
@@ -6734,7 +6775,7 @@ mod test {
             (lapsed, 0, 0, "0 credits", None, None),
         ];
         for (state, used, balance, spendable, from, allowance) in cases {
-            let view = planned(state, used, balance).view(Pays::Here);
+            let view = planned(state, used, balance).view(Pays::Here, true);
             let case = format!("{state:?} {used} {balance}");
             assert_eq!(view.spendable, spendable, "{case}");
             assert_eq!(view.spendable_from.as_deref(), from, "{case}");
@@ -6764,7 +6805,8 @@ mod test {
         let cases = used.iter().flat_map(|&u| balances.map(|b| (u, b)));
         for (used, balance) in cases {
             let credits = planned(active, used, balance);
-            let Some(from) = credits.view(Pays::Here).spendable_from else {
+            let Some(from) = credits.view(Pays::Here, true).spendable_from
+            else {
                 let under_one = credits.spendable_micro < credit::CREDIT_MICRO;
                 assert!(under_one, "{used} {balance}");
                 continue;
@@ -6826,7 +6868,10 @@ mod test {
             assert_eq!(credits.other_micro(), other * CREDIT, "{case}");
             assert_eq!(credits.wake_micro(false), wake * CREDIT, "{case}");
             assert_eq!(credits.wake_micro(true), without * CREDIT, "{case}");
-            assert_eq!(credits.why_out(), why, "{case}");
+            for without_computer in [false, true] {
+                let why_out = credits.why_out(without_computer);
+                assert_eq!(why_out, why, "{case} {without_computer}");
+            }
         }
     }
 
@@ -6853,7 +6898,7 @@ mod test {
         };
 
         // The day's credits left, rounded up, so that 0 means none.
-        let view = free(38 * CREDIT, None, 0).view(Pays::Here);
+        let view = free(38 * CREDIT, None, 0).view(Pays::Here, true);
         assert!(!view.out_of_credit);
         let day = view.free.unwrap();
         assert_eq!(day.line, "62 free credits left today");
@@ -6862,7 +6907,7 @@ mod test {
         assert!(!day.offers_plan);
         assert_eq!((day.balance, day.trial), (None, None));
         for used in [99 * CREDIT, 99 * CREDIT + 600] {
-            let view = free(used, None, 0).view(Pays::Here);
+            let view = free(used, None, 0).view(Pays::Here, true);
             assert!(!view.out_of_credit, "{used}");
             let day = view.free.unwrap();
             assert_eq!(day.line, "1 free credit left today", "{used}");
@@ -6884,7 +6929,7 @@ mod test {
             (sells_none, Pays::Here, ".", false),
         ];
         for (credits, pays, after, offers) in cases {
-            let view = credits.view(pays);
+            let view = credits.view(pays, true);
             assert_eq!(view.why_out, Some(WhyOut::DaySpent));
             let message = "You have used your free credits for now.";
             assert_eq!(view.why_out_message.as_deref(), Some(message));
@@ -6896,13 +6941,13 @@ mod test {
 
         // A balance below zero takes from what the day's credits may
         // spend, today and each day, though they pay none of it.
-        let view = free(38 * CREDIT, None, -20 * CREDIT).view(Pays::Here);
+        let view = free(38 * CREDIT, None, -20 * CREDIT).view(Pays::Here, true);
         let day = view.free.unwrap();
         assert_eq!(day.line, "42 free credits left today");
         let lead = "42 of 80 free credits left today. They go back to 80 at ";
         assert_eq!(day.lead, timed(lead, "."));
         for used in [90 * CREDIT, 100 * CREDIT] {
-            let view = free(used, None, -20 * CREDIT).view(Pays::Here);
+            let view = free(used, None, -20 * CREDIT).view(Pays::Here, true);
             assert_eq!(view.why_out, Some(WhyOut::DaySpent), "{used}");
             let day = view.free.unwrap();
             assert_eq!(day.line, "0 free credits left today", "{used}");
@@ -6923,7 +6968,7 @@ mod test {
             (0, Pays::Elsewhere, alone, false),
         ];
         for (used, pays, words, offers) in cases {
-            let view = free(used, None, -100 * CREDIT).view(pays);
+            let view = free(used, None, -100 * CREDIT).view(pays, true);
             assert_eq!(view.why_out, Some(WhyOut::BelowZero), "{used}");
             assert_eq!(view.why_out_message.as_deref(), Some(words), "{used}");
             let day = view.free.unwrap();
@@ -6933,7 +6978,7 @@ mod test {
         }
 
         // Under a credit, the balance is none to run the computer on.
-        let view = free(100 * CREDIT, None, 600).view(Pays::Here);
+        let view = free(100 * CREDIT, None, 600).view(Pays::Here, true);
         let day = view.free.unwrap();
         assert_eq!(
             (day.line.as_str(), day.balance),
@@ -6941,7 +6986,8 @@ mod test {
         );
 
         // A trial's balance, the day spent: the computer runs on it.
-        let view = free(100 * CREDIT, None, 2_400 * CREDIT).view(Pays::Here);
+        let view =
+            free(100 * CREDIT, None, 2_400 * CREDIT).view(Pays::Here, true);
         assert!(!view.out_of_credit);
         let day = view.free.unwrap();
         assert_eq!(day.line, "2,400 credits");
@@ -6959,7 +7005,7 @@ mod test {
         };
         let trial = "Today's trials are all taken. Yours, 2,500 credits, \
                      arrives on a later day. There is nothing more to do.";
-        let day = waiting.view(Pays::Here).free.unwrap();
+        let day = waiting.view(Pays::Here, true).free.unwrap();
         assert_eq!(day.trial.as_deref(), Some(trial));
 
         // Paused: why, as a refusal says it, the wait for an email address
@@ -6972,7 +7018,7 @@ mod test {
             (SignIn, WhyOut::SignIn, sign_in, false),
         ];
         for (pause, why, words, offers) in cases {
-            let view = free(0, Some(pause), 0).view(Pays::Here);
+            let view = free(0, Some(pause), 0).view(Pays::Here, true);
             assert_eq!(view.why_out, Some(why));
             assert_eq!(view.why_out_message.as_deref(), Some(words));
             let day = view.free.unwrap();
@@ -6985,8 +7031,8 @@ mod test {
         let mut sells_none = free(0, Some(Door), 0);
         sells_none.offer.plan_methods.clear();
         let cases = [
-            free(0, Some(Door), 0).view(Pays::Elsewhere),
-            sells_none.view(Pays::Here),
+            free(0, Some(Door), 0).view(Pays::Elsewhere, true),
+            sells_none.view(Pays::Here, true),
         ];
         for view in cases {
             assert_eq!(view.why_out_message.as_deref(), Some(door));
@@ -7001,15 +7047,117 @@ mod test {
         let cases =
             [(-20, WhyOut::Door, door), (-100, WhyOut::BelowZero, below)];
         for (balance, why, words) in cases {
-            let view = free(0, Some(Door), balance * CREDIT).view(Pays::Here);
+            let view =
+                free(0, Some(Door), balance * CREDIT).view(Pays::Here, true);
             assert_eq!(view.why_out, Some(why), "{balance}");
             let message = view.why_out_message.as_deref();
             assert_eq!(message, Some(words), "{balance}");
             let day = view.free.unwrap();
             assert_eq!((day.lead, day.offers_plan), (plain(words), true));
         }
-        let view = free(0, Some(Unknown), 0).view(Pays::Here);
+        let view = free(0, Some(Unknown), 0).view(Pays::Here, true);
         assert_eq!(view.free.unwrap().lead, None);
+    }
+
+    /// On the free tier, the balance that the cloud computer ran on, a
+    /// trial's or a lapsed plan's, spent while the day's credits are not: a
+    /// client that starts Cloud without its computer says that Cloud goes
+    /// on so, beside the box; another, that Cloud can't run. Each offers
+    /// the plan where the client takes payment, under the day's line. A
+    /// refusal for want of credit, or a turn's end for it, says the credits
+    /// are spent on either.
+    #[test]
+    fn says_the_spent_computer() {
+        const CREDIT: i64 = credit::CREDIT_MICRO;
+        let given = |used_micro: i64, balance_micro: i64| {
+            let mut credits = free(used_micro, None, balance_micro);
+            let trial = &mut credits.free.as_mut().unwrap().trial;
+            trial.state = Some(api::TrialState::Granted);
+            credits
+        };
+        let lapsed = Credits {
+            plan: planned(Some(api::PlanState::Lapsed), 0, 0).plan,
+            ..free(38 * CREDIT, None, 0)
+        };
+        let used = "You have used the credits your cloud computer runs on.";
+        let goes_on = format!("{used} Your agent goes on without it");
+        let cases = [
+            (given(38 * CREDIT, 0), "62 free credits left today"),
+            (
+                given(38 * CREDIT, -20 * CREDIT),
+                "42 free credits left today",
+            ),
+            (lapsed, "62 free credits left today"),
+        ];
+        for (credits, line) in cases {
+            for (pays, offers) in [(Pays::Here, true), (Pays::Elsewhere, false)]
+            {
+                let case = format!("{line} {pays:?}");
+                // Cloud goes on without its computer, and the box stays.
+                let view = credits.view(pays, true);
+                assert_eq!(view.why_out, None, "{case}");
+                let day = view.free.unwrap();
+                assert_eq!(day.line, line, "{case}");
+                assert!(!day.offers_plan, "{case}");
+                let words = match offers {
+                    true => format!(
+                        "{goes_on}, or start the plan to give it one again."
+                    ),
+                    false => format!("{goes_on}."),
+                };
+                let spent = ComputerSpentView {
+                    words,
+                    offers_plan: offers,
+                };
+                assert_eq!(day.computer_spent, Some(spent), "{case}");
+
+                // Cloud can't run.
+                let view = credits.view(pays, false);
+                assert_eq!(view.why_out, Some(WhyOut::ComputerSpent), "{case}");
+                let words = match offers {
+                    true => format!("{used} Start the plan to go on."),
+                    false => used.to_owned(),
+                };
+                let message = view.why_out_message.as_deref();
+                assert_eq!(message, Some(words.as_str()), "{case}");
+                // A turn's end or a refusal for want of credit has these
+                // words on either client.
+                let (mut state, ..) = with_homes();
+                state.credits = Some(credits.clone());
+                state.pays = pays;
+                for without_computer in [true, false] {
+                    state.without_computer = without_computer;
+                    assert_eq!(state.no_credit().message, words, "{case}");
+                }
+                let day = view.free.unwrap();
+                assert_eq!(day.line, line, "{case}");
+                let lead = TimedWords {
+                    before: words,
+                    at: None,
+                    after: String::new(),
+                };
+                assert_eq!(day.lead, Some(lead), "{case}");
+                assert_eq!(day.offers_plan, offers, "{case}");
+                assert_eq!(day.computer_spent, None, "{case}");
+            }
+        }
+
+        // Not while a credit is left for it, nor once the day's credits are
+        // spent, nor where it never ran on a balance.
+        let cases = [
+            given(38 * CREDIT, CREDIT),
+            given(100 * CREDIT, 0),
+            free(38 * CREDIT, None, 0),
+        ];
+        for credits in cases {
+            for without_computer in [false, true] {
+                let view = credits.view(Pays::Here, without_computer);
+                let why = view.why_out;
+                assert_ne!(why, Some(WhyOut::ComputerSpent), "{credits:?}");
+                let day = view.free.unwrap();
+                assert_eq!(day.computer_spent, None, "{credits:?}");
+            }
+        }
     }
 
     /// With the free tier's day's credits left and no balance, the cloud
@@ -7285,7 +7433,7 @@ mod test {
             },
             ..credits(0)
         };
-        let view = credits.view(Pays::Here).methods;
+        let view = credits.view(Pays::Here, true).methods;
         let name = view.card.map(|card| card.name);
         assert_eq!(name.as_deref(), Some("Visa ending in 4242"));
         let pays = view.wallets.iter().map(|wallet| (wallet.id, wallet.pays));
@@ -7297,7 +7445,7 @@ mod test {
         // Picks this version doesn't know show as none.
         credits.methods.plan = pick(api::PayMethod::Wallet, None);
         credits.methods.topup = pick(api::PayMethod::Unknown, None);
-        let view = credits.view(Pays::Here).methods;
+        let view = credits.view(Pays::Here, true).methods;
         assert_eq!((view.plan, view.top_up), (None, None));
 
         // (plan's methods, top-up's methods, card saved, add card, invoice)
@@ -7313,7 +7461,7 @@ mod test {
             credits.offer.plan_methods = plan_methods;
             credits.offer.topup_methods = topup_methods;
             credits.methods.card = saved.then(|| card.clone());
-            let can = credits.view(Pays::Here).can;
+            let can = credits.view(Pays::Here, true).can;
             assert_eq!((can.add_card, can.invoice), (add_card, invoice));
         }
     }
@@ -7321,7 +7469,7 @@ mod test {
     /// The offer's weekly credits, in words.
     #[test]
     fn says_the_weekly_credits() {
-        let view = credits(0).view(Pays::Here);
+        let view = credits(0).view(Pays::Here, true);
         assert_eq!(view.offer.weekly, "5,000 weekly credits");
     }
 

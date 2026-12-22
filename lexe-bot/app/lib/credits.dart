@@ -132,7 +132,10 @@ String? outWords(CreditsView credits) {
     WhyOut.usedUp => "Out of credits",
     WhyOut.belowZero => "Credit below zero",
     // The free tier's, which the app doesn't show apart yet.
-    WhyOut.daySpent || WhyOut.door || WhyOut.signIn => null,
+    WhyOut.daySpent ||
+    WhyOut.door ||
+    WhyOut.signIn ||
+    WhyOut.computerSpent => null,
     WhyOut.unknown || null => null,
   };
 }
