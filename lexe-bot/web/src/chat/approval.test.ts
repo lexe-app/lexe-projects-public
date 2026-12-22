@@ -277,6 +277,16 @@ describe("an approval's card", () => {
     expect(target.querySelector(".summary")).toBe(null);
   });
 
+  it("shows a connector's input at first where its lines show part", () => {
+    const { target, control, text } = render(Approval, {
+      chat: "c",
+      content: { ...connectorCall("c4", ASKED, true), shows_input: false },
+    });
+    expect(control("Details").getAttribute("aria-expanded")).toBe("true");
+    expect(target.querySelector(".input")).not.toBe(null);
+    expect(text()).toContain("Deny Always allow Allow");
+  });
+
   it("shows each line as the text it is", () => {
     const said = ["<b>Sync</b> &amp;", "[Sync](https://evil.example) *now*"];
     const preview = {

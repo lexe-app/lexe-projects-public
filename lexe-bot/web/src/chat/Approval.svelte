@@ -32,10 +32,10 @@ const preview = $derived(state.kind === "answered" ? null : content.preview);
 const named = $derived(!content.calls_connector);
 /**
  * Whether a connector's call shows its input at first: where the card offers
- * no Always allow, as the card first shows, so that it doesn't open as the
- * user answers.
+ * no Always allow, or its preview doesn't show the whole input, as the card
+ * first shows, so that it doesn't open as the user answers.
  */
-const detailed = untrack(() => !content.always);
+const detailed = untrack(() => !content.always || !content.shows_input);
 
 function answer(allow: boolean) {
   dispatch({ kind: "approve", chat, call: content.call, allow });
