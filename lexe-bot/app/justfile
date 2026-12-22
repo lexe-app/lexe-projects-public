@@ -6,12 +6,21 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 # is WSL's. Git's `env` finds Git's, as for a `#!/usr/bin/env bash` recipe.
 set windows-shell := ["env", "bash", "-euo", "pipefail", "-c"]
 set positional-arguments := true
-# A `.env` here, gitignored, may set `LEXE_BOT_FLUTTER`.
-set dotenv-load := true
 
-# The Flutter the recipes run: the SDK whose root `LEXE_BOT_FLUTTER` names, for
-# a machine whose `flutter` on the PATH is another version's, else that one.
-flutter_sdk := env("LEXE_BOT_FLUTTER", "")
+# What a `.env` here, gitignored, sets `LEXE_BOT_FLUTTER` to. The recipes read
+# the file themselves: `just` loads a `.env` only for the justfile it is
+# started on, and from `..` or the repo's root this one is a module.
+dotenv := source_directory() / ".env"
+dotenv_flutter := if path_exists(dotenv) == "true" {
+    shell('v=$(sed -n "s/^LEXE_BOT_FLUTTER=//p" "$1" | tail -n 1); v=${v%\"}; printf %s "${v#\"}"', dotenv)
+} else {
+    ""
+}
+
+# The Flutter the recipes run: the SDK whose root `LEXE_BOT_FLUTTER` names, in
+# the environment or else in the `.env`, for a machine whose `flutter` on the
+# PATH is another version's, else that one.
+flutter_sdk := env("LEXE_BOT_FLUTTER", dotenv_flutter)
 flutter_bin := if flutter_sdk == "" { "flutter" } else { flutter_sdk / "bin" / "flutter" }
 dart_bin := if flutter_sdk == "" { "dart" } else { flutter_sdk / "bin" / "dart" }
 
