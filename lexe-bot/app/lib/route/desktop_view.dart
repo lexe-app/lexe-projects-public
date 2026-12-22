@@ -563,7 +563,9 @@ class _DesktopViewPageState extends State<DesktopViewPage> {
     final credits = store.readCredit;
     final stuck = closed.cause == DesktopClosed.cannotWake && home != null;
     // Cloud without its computer is no fault, so its note is plain text.
-    final bare = closed.cause == DesktopClosed.withoutComputer;
+    final bare =
+        closed.cause == DesktopClosed.withoutComputer ||
+        closed.cause == DesktopClosed.computerAtNextWake;
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -591,7 +593,7 @@ class _DesktopViewPageState extends State<DesktopViewPage> {
             style: smallButton,
             child: const Text("See your credit"),
           ),
-        ] else if (bare) ...[
+        ] else if (closed.cause == DesktopClosed.withoutComputer) ...[
           const SizedBox(height: Space.s300),
           OutlinedButton(
             onPressed: this.seeCredit,

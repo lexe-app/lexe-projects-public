@@ -218,6 +218,9 @@ pub enum DesktopClosed {
     /// The cloud home runs, or would wake, without the computer that the
     /// desktop runs on, as it does on the free tier's credits.
     WithoutComputer,
+    /// The cloud home runs without its computer, which its next wake
+    /// starts, as after the plan starts.
+    ComputerAtNextWake,
     /// Anything else, which `why` says.
     Failed,
 }
@@ -1027,6 +1030,11 @@ fn locked() -> Closing {
 fn stuck(state: &AccountState, home: &HomeId) -> Option<Closing> {
     let (cause, why) = if state.cannot_wake(home) {
         (DesktopClosed::CannotWake, words::CANNOT_WAKE)
+    } else if state.awaits_computer(home) {
+        (
+            DesktopClosed::ComputerAtNextWake,
+            words::COMPUTER_AT_NEXT_WAKE,
+        )
     } else if state.runs_without_computer(home) {
         (DesktopClosed::WithoutComputer, words::WITHOUT_COMPUTER)
     } else {
@@ -1050,6 +1058,10 @@ mod words {
                                                so it has no desktop. A \
                                                computer comes with the \
                                                plan.";
+    pub(super) const COMPUTER_AT_NEXT_WAKE: &str = "Cloud is still \
+         running without its computer, so it has no desktop yet. Cloud goes \
+         to sleep within a few minutes of finishing its replies, and the \
+         desktop comes when Cloud next wakes.";
     /// As the home's row says of a failed computer.
     pub(super) const COMPUTER_FAILED: &str =
         "Cloud's computer failed to start.";

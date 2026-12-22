@@ -1306,7 +1306,7 @@ export type DepositView = { "kind": "no_cloud_home" } | { "kind": "kept", expire
 /**
  * Why a desktop view closed.
  */
-export type DesktopClosed = "person" | "slept" | "dropped" | "tampered" | "untrusted" | "not_cloud" | "cannot_wake" | "without_computer" | "failed";
+export type DesktopClosed = "person" | "slept" | "dropped" | "tampered" | "untrusted" | "not_cloud" | "cannot_wake" | "without_computer" | "computer_at_next_wake" | "failed";
 
 /**
  * Where a desktop view is on its way to the screen.

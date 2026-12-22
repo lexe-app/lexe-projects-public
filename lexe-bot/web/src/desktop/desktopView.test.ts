@@ -527,6 +527,23 @@ describe("DesktopView", () => {
     expect(controls).toHaveLength(0);
   });
 
+  for (const [cause, offered] of [
+    ["without_computer", ["See the plan"]],
+    // While its next wake starts the computer, there is nothing to do.
+    ["computer_at_next_wake", []],
+  ] as const) {
+    it(`says quietly that Cloud runs without its computer: ${cause}`, async () => {
+      const shown = open();
+      await settle();
+      await shown.closed(cause, "No desktop.");
+      expect(shown.lines()).toContain("No desktop.");
+      const over = shown.dialog.querySelector(".over")!;
+      expect(over.querySelector(".callout.quiet")).not.toBeNull();
+      const controls = [...over.querySelectorAll("button, a")];
+      expect(controls.map((c) => c.textContent?.trim())).toEqual(offered);
+    });
+  }
+
   it("ends a tampered stream for good", async () => {
     const shown = open();
     await settle();

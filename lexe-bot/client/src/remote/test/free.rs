@@ -132,6 +132,60 @@ async fn the_desktop_closes_on_a_home_without_its_computer() {
     assert!(servers.provisioned_without_computer.is_empty());
 }
 
+/// Once a balance pays for the cloud computer, as after the plan starts, a
+/// home online without its computer still has no desktop. So a view of it
+/// closes at once, saying the desktop comes with the next wake, and wakes
+/// nothing.
+#[tokio::test]
+async fn the_desktop_waits_for_the_next_wake_once_a_balance_pays() {
+    let (client, platform, mut watch, home) =
+        free_account(without_computer(), day(38_000, None), 0).await;
+    let mut greeting = FakeLexebot::greeting();
+    if let ToClient::Status {
+        computer,
+        no_computer,
+        ..
+    } = &mut greeting[0]
+    {
+        *computer = ComputerState::Absent;
+        *no_computer = true;
+    }
+    lexebot_greets(&platform, &client, home, greeting);
+    client.dispatch(send("Hi"));
+    watch.until("online", online(home)).await;
+
+    {
+        let mut servers = platform.servers();
+        servers.balance_micro = 2_400_000;
+        servers.spendable_micro = Some(2_400_000);
+    }
+    let paid = |w: &Watch| {
+        w.credits
+            .as_ref()
+            .is_some_and(|c| c.balance_micro == 2_400_000)
+    };
+    watch.until("the balance", paid).await;
+    let wakes = {
+        let servers = platform.servers();
+        (servers.refused_wakes, servers.wakes)
+    };
+    let view = client.desktop_view(&home.to_string());
+    let closed = DesktopViewEvent::Closed {
+        cause: DesktopClosed::ComputerAtNextWake,
+        why: "Cloud is still running without its computer, so it has no \
+              desktop yet. Cloud goes to sleep within a few minutes of \
+              finishing its replies, and the desktop comes when Cloud next \
+              wakes."
+            .to_owned(),
+    };
+    assert_eq!(view.next().await, closed);
+    tokio::time::sleep(LOOK_EVERY * 5).await;
+    let servers = platform.servers();
+    assert_eq!((servers.refused_wakes, servers.wakes), wakes);
+    assert_eq!(servers.provisioned_without_computer.len(), 1);
+    assert!(servers.provisioned.is_empty());
+}
+
 /// Once the day's credits and the balance are spent, nothing wakes, and the
 /// credit says why.
 #[tokio::test(start_paused = true)]

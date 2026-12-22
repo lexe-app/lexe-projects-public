@@ -3662,6 +3662,20 @@ impl AccountState {
         }
     }
 
+    /// Whether cloud home `home` is online without its computer while the
+    /// credit shown pays for its computer, as after the plan starts.
+    /// lexe.bot puts such a home to sleep once no turn runs on it, and its
+    /// next wake starts the computer.
+    pub fn awaits_computer(&self, home: &HomeId) -> bool {
+        let online = matches!(
+            self.home_state(home, HomeKind::Cloud),
+            HomeState::Online { .. }
+        );
+        online
+            && self.homes_without_computer.contains(home)
+            && self.shown_credits().is_some_and(|c| c.wakes(false))
+    }
+
     /// What focus, a request of the user's, or a routine does about waking
     /// cloud home `home`, at `now`, in unix milliseconds, making it a
     /// computer if `make`. It wakes the home at once unless the credit
@@ -8804,6 +8818,17 @@ mod test {
         assert!(!state.runs_without_computer(&cloud));
         state.homes_without_computer.insert(cloud);
         assert!(state.runs_without_computer(&cloud));
+        assert!(!state.awaits_computer(&cloud));
+
+        // Online without its computer, once a balance pays for the
+        // computer, the home waits for its next wake to start it. Not once
+        // nothing pays at all, when no wake comes.
+        state.read_credit(free(38 * CREDIT, None, 2_400 * CREDIT));
+        assert!(state.awaits_computer(&cloud));
+        state.read_credit(free(100 * CREDIT, None, 0));
+        assert!(!state.awaits_computer(&cloud));
+        state.read_credit(free(38 * CREDIT, None, 0));
+
         state.set_home_state(cloud, HomeState::Asleep);
         state.read_credit(free(38 * CREDIT, None, 2_400 * CREDIT));
         assert!(!state.runs_without_computer(&cloud));

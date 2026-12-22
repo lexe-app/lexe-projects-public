@@ -520,6 +520,25 @@ void main() {
     expect(find.text("Wake Cloud"), findsNothing);
   });
 
+  testWidgets("a desktop of Cloud that awaits its computer offers nothing", (
+    tester,
+  ) async {
+    final [view] = await pumpDesktop(tester);
+    await tell(
+      tester,
+      view,
+      const ClosedDesktopScreenEvent(
+        cause: DesktopClosed.computerAtNextWake,
+        why: "The desktop comes when Cloud next wakes.",
+      ),
+    );
+    expect(find.text("The desktop comes when Cloud next wakes."), findsOne);
+    expect(find.byType(ErrorLine), findsNothing);
+    for (final offer in ["See the plan", "See your credit", "Wake Cloud"]) {
+      expect(find.text(offer), findsNothing);
+    }
+  });
+
   testWidgets("is hidden while the app is or a page covers it, and closes "
       "the view as it closes", (tester) async {
     final [view] = await pumpDesktop(tester);
