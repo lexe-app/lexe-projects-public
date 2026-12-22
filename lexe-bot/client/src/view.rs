@@ -2060,23 +2060,37 @@ pub enum TurnOutcome {
 #[cfg_attr(feature = "ts", derive(TS))]
 pub struct ChatExportView {
     /// The file's name: the chat's title made safe on every system, then
-    /// `.md` for a `normal` file, or ` (debug).md` for a `debug` one.
+    /// `.md`.
     pub name: String,
     pub text: String,
 }
 
-/// How much of a chat its export holds.
-#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+/// What a chat's export holds besides its messages, each part or not.
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[cfg_attr(feature = "ts", derive(TS))]
-#[serde(rename_all = "snake_case")]
-pub enum ExportDetail {
-    /// The messages, and each tool call by its name.
-    Normal,
-    /// Also what the device holds of how they came to be: each tool
-    /// call's input and result, reasoning, times, ids and token counts,
-    /// and what the chat's home gives the model.
-    Debug,
+pub struct ExportParts {
+    /// Each step's time and id, each answer's model and token counts, and
+    /// how each turn ended.
+    pub details: bool,
+    /// What the chat's home gives the model: its instructions and its
+    /// tools.
+    pub instructions: bool,
+    /// The agent's reasoning.
+    pub thinking: bool,
+    /// Each tool call with its approval, input and result, each effect, and
+    /// any summary of earlier messages, which can tell what a tool read.
+    pub tools: bool,
+}
+
+impl ExportParts {
+    /// Every part.
+    pub const ALL: Self = Self {
+        details: true,
+        instructions: true,
+        thinking: true,
+        tools: true,
+    };
 }
 
 // --- Bots --- //

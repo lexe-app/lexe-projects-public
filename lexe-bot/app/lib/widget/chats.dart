@@ -6,7 +6,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
         ChatSummary,
         CreditsView,
-        ExportDetail,
+        ExportParts,
         HaltView,
         HitsSearchView,
         OffSearchView,
@@ -511,8 +511,8 @@ class ChatTile extends StatelessWidget {
   /// Sends the client a rename or a deletion.
   final ValueChanged<rs.Intent> dispatch;
 
-  /// Saves a chat as a Markdown file, with `detail`'s detail.
-  final Future<void> Function(String chat, ExportDetail detail) exportChat;
+  /// Saves a chat as a Markdown file that holds `parts`.
+  final Future<void> Function(String chat, ExportParts parts) exportChat;
 
   /// Null where the client can't send feedback.
   final SendFeedback? sendFeedback;
@@ -754,23 +754,23 @@ class _RenameDialogState extends State<_RenameDialog> {
   );
 }
 
-/// Asks which file to make of chat `chat`, Normal or Debug, and has
-/// `export` save it, unless the dialog closes with none chosen.
+/// Asks what the file of chat `chat` holds besides its messages, and has
+/// `export` save it, unless the dialog closes without "Export".
 Future<void> chooseExport(
   BuildContext context,
-  Future<void> Function(String chat, ExportDetail detail) export,
+  Future<void> Function(String chat, ExportParts parts) export,
   String chat,
 ) async {
-  final detail = await showDialog<ExportDetail>(
+  final parts = await showDialog<ExportParts>(
     context: context,
     builder: (context) => const _ExportDialog(),
   );
-  if (detail != null) await export(chat, detail);
+  if (parts != null) await export(chat, parts);
 }
 
-/// "Export chat": Normal, chosen as it opens, or Debug, each with what its
-/// file holds. Pops with the one chosen on "Export", which has the focus,
-/// so that Enter takes it.
+/// "Export chat": a checkbox for each part a chat's file can hold besides its
+/// messages, none ticked as it opens. Pops with the parts ticked on "Export",
+/// which has the focus, so that Enter takes it.
 class _ExportDialog extends StatefulWidget {
   const _ExportDialog();
 
@@ -779,36 +779,67 @@ class _ExportDialog extends StatefulWidget {
 }
 
 class _ExportDialogState extends State<_ExportDialog> {
-  ExportDetail detail = ExportDetail.normal;
+  bool thinking = false;
+  bool tools = false;
+  bool instructions = false;
+  bool details = false;
 
   @override
   Widget build(BuildContext context) => AlertDialog(
     title: const Text("Export chat"),
+    // The rows can be taller than a phone on its side.
+    scrollable: true,
     content: SizedBox(
       width: 380,
-      child: RadioGroup<ExportDetail>(
-        groupValue: this.detail,
-        onChanged: (detail) {
-          if (detail != null) this.setState(() => this.detail = detail);
-        },
-        child: const Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            _ExportChoice(
-              value: ExportDetail.normal,
-              name: "Normal",
-              line: "The messages, and each tool by name.",
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text("The file holds your messages and the agent's answers."),
+          const SizedBox(height: Space.s400),
+          Semantics(
+            header: true,
+            child: Text(
+              "Also include",
+              style: Fonts.fontUI.copyWith(
+                color: LxPalette.of(context).foreground,
+                fontSize: Fonts.size200,
+                fontVariations: [Fonts.weightMedium],
+              ),
             ),
-            _ExportChoice(
-              value: ExportDetail.debug,
-              name: "Debug",
-              line:
-                  "Also each tool's input and result, the model's reasoning, "
-                  "and its instructions. May hold the contents of mail and "
-                  "files that the chat read.",
-            ),
-          ],
-        ),
+          ),
+          const SizedBox(height: Space.s100),
+          _ExportPart(
+            ticked: this.thinking,
+            onTick: (ticked) => this.setState(() => this.thinking = ticked),
+            name: "Thinking",
+            line: "The agent's reasoning.",
+          ),
+          _ExportPart(
+            ticked: this.tools,
+            onTick: (ticked) => this.setState(() => this.tools = ticked),
+            name: "Tool use",
+            line:
+                "Each tool the agent used, with its input and result. May "
+                "hold the contents of mail and files that the chat read.",
+          ),
+          _ExportPart(
+            ticked: this.instructions,
+            onTick: (ticked) => this.setState(() => this.instructions = ticked),
+            name: "Model's instructions",
+            line:
+                "What the computer gives the model before the chat starts: "
+                "its instructions and its tools.",
+          ),
+          _ExportPart(
+            ticked: this.details,
+            onTick: (ticked) => this.setState(() => this.details = ticked),
+            name: "Technical details",
+            line:
+                "Each step's time and id, each answer's model and token "
+                "counts, and how each turn ended.",
+          ),
+        ],
       ),
     ),
     actions: [
@@ -818,7 +849,14 @@ class _ExportDialogState extends State<_ExportDialog> {
       ),
       FilledButton(
         autofocus: true,
-        onPressed: () => Navigator.of(context).pop(this.detail),
+        onPressed: () => Navigator.of(context).pop(
+          ExportParts(
+            details: this.details,
+            instructions: this.instructions,
+            thinking: this.thinking,
+            tools: this.tools,
+          ),
+        ),
         style: FilledButton.styleFrom(minimumSize: const Size(96, 44)),
         child: const Text("Export"),
       ),
@@ -826,17 +864,19 @@ class _ExportDialogState extends State<_ExportDialog> {
   );
 }
 
-/// One of the export dialog's choices: its radio, level with its `name`, and
+/// One of the export dialog's parts: its checkbox, level with its `name`, and
 /// under the name its `line`, in a list tile's styles. A tap anywhere on it
-/// chooses it, through the [RadioGroup] above.
-class _ExportChoice extends StatelessWidget {
-  const _ExportChoice({
-    required this.value,
+/// ticks or unticks it.
+class _ExportPart extends StatelessWidget {
+  const _ExportPart({
+    required this.ticked,
+    required this.onTick,
     required this.name,
     required this.line,
   });
 
-  final ExportDetail value;
+  final bool ticked;
+  final ValueChanged<bool> onTick;
   final String name;
   final String line;
 
@@ -844,17 +884,10 @@ class _ExportChoice extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final tile = ListTileTheme.of(context);
-    final group = RadioGroup.maybeOf<ExportDetail>(context);
-    // The visible circle of the platform's radio, so that it starts at the
-    // dialog's edge: Apple's is 14 across, Material's ring 18.
-    final circle = switch (theme.platform) {
-      TargetPlatform.iOS || TargetPlatform.macOS => 14.0,
-      _ => 18.0,
-    };
     const gap = Space.s300;
     return MergeSemantics(
       child: InkWell(
-        onTap: () => group?.onChanged(this.value),
+        onTap: () => this.onTick(!this.ticked),
         canRequestFocus: false,
         child: Padding(
           padding: const EdgeInsets.symmetric(vertical: Space.s200),
@@ -862,19 +895,18 @@ class _ExportChoice extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Row(
-                crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
-                  // The radio's tap area, which differs by platform,
-                  // overflows its circle's box, so the name's line alone
+                  // The box's tap area overflows its visible square, so that
+                  // it starts at the dialog's edge, and the name's line alone
                   // sets the row's height and the two share a centre.
                   SizedBox.square(
-                    dimension: circle,
+                    dimension: Checkbox.width,
                     child: OverflowBox(
                       maxWidth: double.infinity,
                       maxHeight: double.infinity,
-                      child: Radio<ExportDetail>.adaptive(
-                        value: this.value,
-                        activeColor: LxPalette.of(context).foreground,
+                      child: Checkbox(
+                        value: this.ticked,
+                        onChanged: (ticked) => this.onTick(ticked ?? false),
                       ),
                     ),
                   ),
@@ -888,7 +920,7 @@ class _ExportChoice extends StatelessWidget {
                 ],
               ),
               Padding(
-                padding: EdgeInsets.only(left: circle + gap),
+                padding: const EdgeInsets.only(left: Checkbox.width + gap),
                 child: Text(
                   this.line,
                   style: tile.subtitleTextStyle ?? theme.textTheme.bodyMedium,

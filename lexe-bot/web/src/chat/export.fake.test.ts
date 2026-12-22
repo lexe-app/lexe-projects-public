@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from "vitest";
-import type { ErrorView } from "../../wasm/lexe_bot_wasm.js";
+import type { ErrorView, ExportParts } from "../../wasm/lexe_bot_wasm.js";
 import { startApp, until } from "../test/app";
 import { sizeMessageList } from "../test/list";
 
@@ -49,21 +49,30 @@ async function start() {
   return { ...app, open };
 }
 
+/** The parts asked for with nothing ticked. */
+const NONE: ExportParts = {
+  details: false,
+  instructions: false,
+  thinking: false,
+  tools: false,
+};
+
 /**
- * The dialog that asks which file, once a menu's Export opens it: its
- * choices' radios, and a button by its words.
+ * The dialog that asks what the file holds, once a menu's Export opens it:
+ * its checkboxes, and a button by its words.
  */
 async function asked() {
   const shown = () =>
     document.querySelector<HTMLDialogElement>("body > dialog");
   await until(() => expect(shown()?.open).toBe(true));
   const dialog = shown()!;
-  const radios = [
-    ...dialog.querySelectorAll<HTMLInputElement>("input[type=radio]"),
+  const boxes = [
+    ...dialog.querySelectorAll<HTMLInputElement>("input[type=checkbox]"),
   ];
+  const ticked = () => boxes.map((box) => box.checked);
   const button = (name: string) =>
     [...dialog.querySelectorAll("button")].find((b) => words(b) === name)!;
-  return { dialog, radios, button };
+  return { dialog, boxes, ticked, button };
 }
 
 /** The client's export, watched: what each call asked for. */
@@ -73,7 +82,7 @@ async function watchExport() {
 }
 
 describe("exporting a chat, on the fake", () => {
-  it("asks which file from the chat's menu and its row's", {
+  it("asks what the file holds from the chat's menu and its row's", {
     timeout: 30_000,
   }, async () => {
     const { open, click, flushSync } = await start();
@@ -86,21 +95,32 @@ describe("exporting a chat, on the fake", () => {
       "Delete",
     ]);
     click("Export");
-    const { dialog, radios, button } = await asked();
+    const { dialog, boxes, ticked, button } = await asked();
     expect(words(dialog.querySelector("h2"))).toBe("Export chat");
     const said = (selector: string) =>
       [...dialog.querySelectorAll(selector)].map(words);
-    expect(said("label .name")).toEqual(["Normal", "Debug"]);
-    expect(said("label .line")).toEqual([
-      "The messages, and each tool by name.",
-      "Also each tool's input and result, the model's reasoning, and its " +
-        "instructions. May hold the contents of mail and files that the " +
-        "chat read.",
+    expect(said("p")).toEqual([
+      "The file holds your messages and the agent's answers.",
     ]);
-    // One group of radios, Normal chosen and focused.
-    expect(new Set(radios.map((r) => r.name)).size).toBe(1);
-    expect(radios.map((r) => r.checked)).toEqual([true, false]);
-    expect(document.activeElement).toBe(radios[0]);
+    expect(said("fieldset > legend")).toEqual(["Also include"]);
+    expect(said("label .name")).toEqual([
+      "Thinking",
+      "Tool use",
+      "Model's instructions",
+      "Technical details",
+    ]);
+    expect(said("label .line")).toEqual([
+      "The agent's reasoning.",
+      "Each tool the agent used, with its input and result. May hold the " +
+        "contents of mail and files that the chat read.",
+      "What the computer gives the model before the chat starts: its " +
+        "instructions and its tools.",
+      "Each step's time and id, each answer's model and token counts, and " +
+        "how each turn ended.",
+    ]);
+    // Nothing ticked, and the first box focused.
+    expect(ticked()).toEqual([false, false, false, false]);
+    expect(document.activeElement).toBe(boxes[0]);
     expect(said("button")).toEqual(["Cancel", "Export"]);
     button("Cancel").click();
     flushSync();
@@ -121,7 +141,7 @@ describe("exporting a chat, on the fake", () => {
     expect(download).not.toHaveBeenCalled();
   });
 
-  it("saves the Normal file on Export, or on Enter", {
+  it("saves the messages alone on Export, or on Enter", {
     timeout: 30_000,
   }, async () => {
     const { open, click } = await start();
@@ -131,56 +151,76 @@ describe("exporting a chat, on the fake", () => {
     click("Export");
     (await asked()).button("Export").click();
     await until(() => expect(download).toHaveBeenCalledTimes(1));
-    expect(exported).toHaveBeenCalledExactlyOnceWith(
-      expect.any(String),
-      "normal",
-    );
+    expect(exported).toHaveBeenCalledExactlyOnceWith(expect.any(String), NONE);
     const [name, text] = download.mock.calls[0];
     expect(name).toBe(`${TITLE}.md`);
     expect(text).toMatch(/^# Tidy Downloads\n\nExported from lexe\.bot\. \d/);
 
     open(`More for ${TITLE}`);
     click("Export");
-    const { radios } = await asked();
-    radios[0].dispatchEvent(
+    const { boxes } = await asked();
+    boxes[0].dispatchEvent(
       new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
     );
     await until(() => expect(download).toHaveBeenCalledTimes(2));
-    expect(exported).toHaveBeenLastCalledWith(
-      exported.mock.calls[0][0],
-      "normal",
-    );
+    expect(exported).toHaveBeenLastCalledWith(exported.mock.calls[0][0], NONE);
     expect(download.mock.calls[1]).toEqual([name, text]);
   });
 
-  it("saves the Debug file once Debug is chosen", {
+  it("saves the parts ticked, and opens with none again", {
     timeout: 30_000,
   }, async () => {
     const { open, click, flushSync } = await start();
     const exported = await watchExport();
+    /** Exports with the boxes at `indexes` ticked, by a click on each row. */
+    const exportWith = async (indexes: number[]) => {
+      const before = download.mock.calls.length;
+      open("Chat actions");
+      click("Export");
+      const { dialog, ticked, button } = await asked();
+      expect(ticked()).toEqual([false, false, false, false]);
+      const rows = dialog.querySelectorAll("label");
+      for (const i of indexes) rows[i].click();
+      flushSync();
+      expect(ticked()).toEqual([0, 1, 2, 3].map((i) => indexes.includes(i)));
+      button("Export").click();
+      await until(() => expect(download).toHaveBeenCalledTimes(before + 1));
+      const [name, text] = download.mock.calls[before];
+      expect(name).toBe(`${TITLE}.md`);
+      return {
+        parts: exported.mock.lastCall?.[1],
+        line: text.split("\n")[2],
+        text,
+      };
+    };
+
+    // Each row ticks its own part, and no other.
+    const each: [keyof ExportParts, string][] = [
+      ["thinking", "thinking"],
+      ["tools", "tool use"],
+      ["instructions", "the model's instructions"],
+      ["details", "technical details"],
+    ];
+    for (const [i, [part, name]] of each.entries()) {
+      const { parts, line, text } = await exportWith([i]);
+      expect(parts).toEqual({ ...NONE, [part]: true });
+      expect(line).toContain(`Exported from lexe.bot with ${name}. `);
+      // The fake's homes save no copy of what they give the model.
+      const noCopy =
+        "\n\n## What the computer gives the model\n\n" +
+        "This device holds no copy of them.\n";
+      expect(text.endsWith(noCopy)).toBe(part === "instructions");
+    }
+
+    const { parts, line } = await exportWith([0, 1]);
+    expect(parts).toEqual({ ...NONE, thinking: true, tools: true });
+    expect(line).toContain(
+      "Exported from lexe.bot with thinking and tool use. ",
+    );
 
     open("Chat actions");
     click("Export");
-    const { dialog, radios, button } = await asked();
-    dialog.querySelectorAll("label")[1].click();
-    flushSync();
-    expect(radios.map((r) => r.checked)).toEqual([false, true]);
-    button("Export").click();
-    await until(() => expect(download).toHaveBeenCalledTimes(1));
-    expect(exported).toHaveBeenCalledExactlyOnceWith(
-      expect.any(String),
-      "debug",
-    );
-    const [name, text] = download.mock.calls[0];
-    expect(name).toBe(`${TITLE} (debug).md`);
-    expect(text).toMatch(
-      /^# Tidy Downloads\n\nExported from lexe\.bot with debug details\. \d/,
-    );
-
-    // Each time, it opens on Normal.
-    open("Chat actions");
-    click("Export");
-    expect((await asked()).radios.map((r) => r.checked)).toEqual([true, false]);
+    expect((await asked()).ticked()).toEqual([false, false, false, false]);
   });
 
   it("says why it couldn't", { timeout: 30_000 }, async () => {

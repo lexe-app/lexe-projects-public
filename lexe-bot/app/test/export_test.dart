@@ -1,10 +1,10 @@
 // A chat's export, from the chat's menu and its row's, which offer it once
-// the device holds the chat: the dialog that asks which file, Normal or
-// Debug, which exports nothing once closed with neither; the name the saver
-// is offered and the bytes it is given, kept where the user chose on a
-// desktop or handed over on a phone; a save dialog closed with no place,
-// which shows nothing; and a failure, which shows. The chat's menu also
-// starts a new chat on the chat's home.
+// the device holds the chat: the dialog that asks what the file holds
+// besides the messages, which exports nothing once closed without "Export";
+// the name the saver is offered and the bytes it is given, kept where the
+// user chose on a desktop or handed over on a phone; a save dialog closed
+// with no place, which shows nothing; and a failure, which shows. The chat's
+// menu also starts a new chat on the chat's home.
 
 import 'dart:convert' show utf8;
 import 'dart:io' show File, FileSystemException;
@@ -19,7 +19,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         ChatsUpdate,
         ErrorKind,
         ErrorView,
-        ExportDetail,
+        ExportParts,
         ForkIntent,
         RunView;
 import 'package:flutter/material.dart';
@@ -33,6 +33,35 @@ import 'fixtures.dart';
 
 const String title = "Look at my notes";
 const String name = "$title.md";
+
+/// The parts asked for with nothing ticked.
+const ExportParts none = ExportParts(
+  details: false,
+  instructions: false,
+  thinking: false,
+  tools: false,
+);
+
+/// The dialog's rows, in order: each part's name and its line.
+const List<(String, String)> rows = [
+  ("Thinking", "The agent's reasoning."),
+  (
+    "Tool use",
+    "Each tool the agent used, with its input and result. May hold the "
+        "contents of mail and files that the chat read.",
+  ),
+  (
+    "Model's instructions",
+    "What the computer gives the model before the chat starts: its "
+        "instructions and its tools.",
+  ),
+  (
+    "Technical details",
+    "Each step's time and id, each answer's model and token counts, and how "
+        "each turn ended.",
+  ),
+];
+
 final Uint8List markdown = utf8.encode("# $title\n\nExported from lexe.bot.\n");
 
 /// The app in a window `size`, wide by default, signed in with its chat
@@ -72,7 +101,8 @@ List<String> items(WidgetTester tester) => [
     (item.child! as Text).data!,
 ];
 
-/// Chooses Export from the menu that `open` opens, which asks which file.
+/// Chooses Export from the menu that `open` opens, which asks what the
+/// file holds.
 Future<void> askExport(
   WidgetTester tester,
   Future<void> Function(WidgetTester tester) open,
@@ -89,7 +119,7 @@ Future<void> pressExport(WidgetTester tester) async {
   await tester.pumpAndSettle();
 }
 
-/// Exports from the menu that `open` opens, with Normal chosen.
+/// Exports from the menu that `open` opens, with nothing ticked.
 Future<void> export(
   WidgetTester tester,
   Future<void> Function(WidgetTester tester) open,
@@ -98,12 +128,13 @@ Future<void> export(
   await pressExport(tester);
 }
 
-/// The file the dialog has chosen.
-ExportDetail? chosen(WidgetTester tester) => tester
-    .widget<RadioGroup<ExportDetail>>(find.byType(RadioGroup<ExportDetail>))
-    .groupValue;
+/// Whether each of the dialog's boxes is ticked, in order.
+List<bool?> ticked(WidgetTester tester) => [
+  for (final box in tester.widgetList<Checkbox>(find.byType(Checkbox)))
+    box.value,
+];
 
-/// Whether the dialog that asks which file shows.
+/// Whether the dialog that asks what the file holds shows.
 bool asking() => find.text("Export chat").evaluate().isNotEmpty;
 
 void main() {
@@ -115,7 +146,7 @@ void main() {
     final file = File("${saver.folder.path}/$name");
     bool saved() => file.existsSync() && file.lengthSync() == markdown.length;
     await drawUntil(tester, saved, what: "the file");
-    expect(t.exported, [(chat: "a", detail: ExportDetail.normal)]);
+    expect(t.exported, [(chat: "a", parts: none)]);
     expect(saver.suggested, [name]);
     expect(file.readAsBytesSync(), markdown);
     expect(saver.handedOver, isEmpty);
@@ -140,7 +171,7 @@ void main() {
     final t = await pumpApp(tester, saver);
     await export(tester, rowMenu);
     await drawUntil(tester, () => saver.handedOver.isNotEmpty);
-    expect(t.exported, [(chat: "a", detail: ExportDetail.normal)]);
+    expect(t.exported, [(chat: "a", parts: none)]);
     expect(saver.suggested, [name]);
     expect(File(saver.handedOver.single).readAsBytesSync(), markdown);
   });
@@ -170,32 +201,40 @@ void main() {
     expect(saver.suggested, isEmpty);
   });
 
-  testWidgets("both menus ask which file, Normal chosen as it opens; "
-      "Cancel, a tap outside and Escape export nothing", (tester) async {
+  testWidgets("both menus ask what the file holds, nothing ticked as it "
+      "opens; Cancel, a tap outside, Escape and Back export nothing", (
+    tester,
+  ) async {
     final t = await pumpApp(tester, TestSaver(chooses: false));
+    const unticked = [false, false, false, false];
     await askExport(tester, chatMenu);
     expect(asking(), isTrue);
-    final choices = find.byType(RadioGroup<ExportDetail>);
-    for (final words in [
-      "Normal",
-      "The messages, and each tool by name.",
-      "Debug",
-      "Also each tool's input and result, the model's reasoning, and its "
-          "instructions. May hold the contents of mail and files that the "
-          "chat read.",
-    ]) {
-      expect(
-        find.descendant(of: choices, matching: find.text(words)),
-        findsOne,
-      );
-    }
-    expect(chosen(tester), ExportDetail.normal);
+    final shown = tester
+        .widgetList<Text>(
+          find.descendant(
+            of: find.byType(AlertDialog),
+            matching: find.byType(Text),
+          ),
+        )
+        .map((text) => text.data);
+    expect(shown, [
+      "Export chat",
+      "The file holds your messages and the agent's answers.",
+      "Also include",
+      for (final (name, line) in rows) ...[name, line],
+      "Cancel",
+      "Export",
+    ]);
+    expect(ticked(tester), unticked);
+    // A part ticked, then "Cancel".
+    await tester.tap(find.text("Tool use"));
+    await tester.pumpAndSettle();
     await tester.tap(find.widgetWithText(TextButton, "Cancel"));
     await tester.pumpAndSettle();
     expect(asking(), isFalse);
 
     await askExport(tester, rowMenu);
-    expect(chosen(tester), ExportDetail.normal);
+    expect(ticked(tester), unticked);
     await tester.tapAt(Offset.zero);
     await tester.pumpAndSettle();
     expect(asking(), isFalse);
@@ -204,29 +243,77 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
     await tester.pumpAndSettle();
     expect(asking(), isFalse);
+
+    await askExport(tester, chatMenu);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(asking(), isFalse);
     expect(t.exported, isEmpty);
   });
 
-  testWidgets("Export, or Enter, exports the file chosen: Debug once chosen, "
-      "and Normal again as the dialog opens again", (tester) async {
+  testWidgets("Export, or Enter, exports exactly the parts ticked, and the "
+      "dialog opens again with nothing ticked", (tester) async {
     final t = await pumpApp(tester, TestSaver(chooses: false));
-    await askExport(tester, rowMenu);
-    await tester.tap(find.text("Debug"));
-    await tester.pumpAndSettle();
-    expect(chosen(tester), ExportDetail.debug);
-    await pressExport(tester);
-    expect(asking(), isFalse);
-    expect(t.exported, [(chat: "a", detail: ExportDetail.debug)]);
+    // Exports with `taps` tapped, once it has checked what they tick.
+    Future<void> exportWith(
+      List<Finder> taps,
+      List<bool> expected, {
+      bool enter = false,
+    }) async {
+      await askExport(tester, rowMenu);
+      expect(ticked(tester), [false, false, false, false]);
+      for (final target in taps) {
+        await tester.tap(target);
+        await tester.pumpAndSettle();
+      }
+      expect(ticked(tester), expected);
+      // "Export" has the focus, also once a row is tapped.
+      if (enter) {
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pumpAndSettle();
+      } else {
+        await pressExport(tester);
+      }
+      expect(asking(), isFalse);
+    }
 
-    await askExport(tester, chatMenu);
-    expect(chosen(tester), ExportDetail.normal);
-    // "Export" has the focus.
-    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
-    await tester.pumpAndSettle();
-    expect(asking(), isFalse);
-    expect(t.exported, [
-      (chat: "a", detail: ExportDetail.debug),
-      (chat: "a", detail: ExportDetail.normal),
+    // A row's name, its line and its box each tick its own part alone.
+    await exportWith([find.text("Thinking")], [true, false, false, false]);
+    await exportWith([find.text(rows[1].$2)], [false, true, false, false]);
+    await exportWith(
+      [find.byType(Checkbox).at(2)],
+      [false, false, true, false],
+    );
+    await exportWith(
+      [find.text("Technical details")],
+      [false, false, false, true],
+      enter: true,
+    );
+    await exportWith(
+      [find.text("Thinking"), find.text("Tool use")],
+      [true, true, false, false],
+      enter: true,
+    );
+    // A second tap unticks.
+    await exportWith(
+      [find.text("Thinking"), find.text("Thinking")],
+      [false, false, false, false],
+      enter: true,
+    );
+
+    // Whether each file holds the thinking, the tools, the instructions and
+    // the details.
+    final asked = [
+      for (final (:chat, :parts) in t.exported)
+        (chat, parts.thinking, parts.tools, parts.instructions, parts.details),
+    ];
+    expect(asked, [
+      ("a", true, false, false, false),
+      ("a", false, true, false, false),
+      ("a", false, false, true, false),
+      ("a", false, false, false, true),
+      ("a", true, true, false, false),
+      ("a", false, false, false, false),
     ]);
   });
 
@@ -235,15 +322,15 @@ void main() {
     ("wide", const Size(1280, 800)),
     ("phone", const Size(390, 844)),
   ]) {
-    testWidgets("each choice's radio is level with its name, $screen", (
+    testWidgets("each part's box is level with its name, $screen", (
       tester,
     ) async {
       await pumpApp(tester, TestSaver(chooses: false), size: size);
       await askExport(tester, rowMenu);
-      final radios = find.byType(Radio<ExportDetail>);
-      for (final (i, word) in ["Normal", "Debug"].indexed) {
+      final boxes = find.byType(Checkbox);
+      for (final (i, (word, _)) in rows.indexed) {
         expect(
-          tester.getCenter(radios.at(i)).dy,
+          tester.getCenter(boxes.at(i)).dy,
           closeTo(tester.getCenter(find.text(word)).dy, 1),
           reason: word,
         );

@@ -10,7 +10,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         CreditsView,
         ErrorKind,
         ErrorView,
-        ExportDetail,
+        ExportParts,
         FailedHomeState,
         HaltedHomeState,
         HomeKind,
@@ -881,8 +881,8 @@ class _ChatMenu extends StatelessWidget {
   final ChatView chat;
   final ValueChanged<rs.Intent> dispatch;
 
-  /// Saves a chat as a Markdown file, with `detail`'s detail.
-  final Future<void> Function(String chat, ExportDetail detail) exportChat;
+  /// Saves a chat as a Markdown file that holds `parts`.
+  final Future<void> Function(String chat, ExportParts parts) exportChat;
 
   /// Null where the client can't send feedback.
   final SendFeedback? sendFeedback;

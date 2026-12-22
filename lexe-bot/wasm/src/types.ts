@@ -609,7 +609,7 @@ at: number, };
 export type ChatExportView = { 
 /**
  * The file's name: the chat's title made safe on every system, then
- * `.md` for a `normal` file, or ` (debug).md` for a `debug` one.
+ * `.md`.
  */
 name: string, text: string, };
 
@@ -1449,9 +1449,28 @@ export type ExcerptSpan = { text: string,
 mark: boolean, };
 
 /**
- * How much of a chat its export holds.
+ * What a chat's export holds besides its messages, each part or not.
  */
-export type ExportDetail = "normal" | "debug";
+export type ExportParts = { 
+/**
+ * Each step's time and id, each answer's model and token counts, and
+ * how each turn ended.
+ */
+details: boolean, 
+/**
+ * What the chat's home gives the model: its instructions and its
+ * tools.
+ */
+instructions: boolean, 
+/**
+ * The agent's reasoning.
+ */
+thinking: boolean, 
+/**
+ * Each tool call with its approval, input and result, each effect, and
+ * any summary of earlier messages, which can tell what a tool read.
+ */
+tools: boolean, };
 
 /**
  * A check that failed.

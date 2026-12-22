@@ -10125,7 +10125,7 @@ mod test {
             BlockContent, BotsView, ChangeAuthor, ChangeView, ChatSummary,
             ChatView, ConnectBy, ConnectState, ConnectableView,
             CreditEntryView, CreditHistoryView, CreditKind, CreditsView,
-            DeletionState, DepositView, DrawnFrom, ErrorView, ExportDetail,
+            DeletionState, DepositView, DrawnFrom, ErrorView, ExportParts,
             HomeUpdate, HomeView, MissedView, ModelView, NotKeptReason,
             NwcWallet, OfferState, OrderStage, OrderView, PayMethod, PayWith,
             PaymentState, PaymentView, PictureView, PlanStanding, PortalView,
@@ -14535,8 +14535,9 @@ mod test {
         assert_eq!(errors, [ErrorView::too_many_files()]);
     }
 
-    /// Each pretend chat exports, under its title, as either file. One the
-    /// device doesn't hold fails, as does any while signed out.
+    /// Each pretend chat exports, under its title, with no part and with
+    /// every one. One the device doesn't hold fails, as does any while signed
+    /// out.
     #[tokio::test(start_paused = true)]
     async fn exports_each_chat() {
         let client = client(Scenario::SignedIn);
@@ -14544,26 +14545,23 @@ mod test {
         ui.until("ready", ready).await;
         assert!(!ui.mirror.chats.is_empty());
         let other = ChatId::from_array([0xee; 16]).to_string();
-        let details = [
-            (ExportDetail::Normal, ""),
-            (ExportDetail::Debug, " (debug)"),
-        ];
-        for (detail, suffix) in details {
+        let asked = [ExportParts::default(), ExportParts::ALL];
+        for parts in asked {
             for chat in &ui.mirror.chats {
-                let export = client.export_chat(&chat.id, detail).unwrap();
-                assert_eq!(export.name, format!("{}{suffix}.md", chat.title));
+                let export = client.export_chat(&chat.id, parts).unwrap();
+                assert_eq!(export.name, format!("{}.md", chat.title));
                 let heading = format!("# {}\n", chat.title);
                 assert!(export.text.starts_with(&heading), "{}", export.text);
             }
-            let error = client.export_chat(&other, detail).unwrap_err();
+            let error = client.export_chat(&other, parts).unwrap_err();
             assert_eq!(error.kind, ErrorKind::Other);
         }
 
         let signed_out = self::client(Scenario::SignedOut);
         let mut ui = Ui::new(&signed_out);
         ui.until("session", |m| m.session.is_some()).await;
-        for (detail, _) in details {
-            let refused = signed_out.export_chat(&other, detail);
+        for parts in asked {
+            let refused = signed_out.export_chat(&other, parts);
             assert_eq!(refused, Err(ErrorView::locked()));
         }
     }

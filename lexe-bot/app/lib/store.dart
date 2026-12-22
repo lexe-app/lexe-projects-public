@@ -33,7 +33,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         ErrorKind,
         ErrorUpdate,
         ErrorView,
-        ExportDetail,
+        ExportParts,
         FailedSessionView,
         HandOverBlockContent,
         HomeView,
@@ -97,10 +97,10 @@ typedef Attach =
       Uint8List data,
     );
 
-/// Makes chat `chat`'s Markdown file with `detail`'s detail. Throws a
-/// [FailedCallException] with why it couldn't.
+/// Makes chat `chat`'s Markdown file, which holds `parts` besides its
+/// messages. Throws a [FailedCallException] with why it couldn't.
 typedef ExportChat =
-    Future<ChatExport> Function(String chat, ExportDetail detail);
+    Future<ChatExport> Function(String chat, ExportParts parts);
 
 /// Reports reply `node` to Lexe with `note`: why it couldn't, if it
 /// couldn't.
@@ -174,7 +174,7 @@ class ClientStore {
       );
       return (await attached).attachment;
     },
-    exportChat: (chat, detail) => client.exportChat(chat: chat, detail: detail),
+    exportChat: (chat, parts) => client.exportChat(chat: chat, parts: parts),
     reportReply: (node, note) => client.reportReply(node: node, note: note),
     sendFeedback: (text, pictures, chat) =>
         client.sendFeedback(text: text, pictures: pictures, chat: chat),
@@ -495,15 +495,15 @@ class ClientStore {
   /// Empties the composer of draft `draft` of its files.
   void clearFiles(String draft) => this._filesOf(draft).value = const [];
 
-  /// Saves chat `chat` as a Markdown file with `detail`'s detail, which the
+  /// Saves chat `chat` as a Markdown file that holds `parts`, which the
   /// client makes from what this device holds, where the saver places it:
   /// in the save dialog on a desktop, by the share sheet on a phone. A
   /// failure shows in [errors], but a dialog closed with no place chosen is
   /// no failure. Only a store over a client can.
-  Future<void> exportChat(String chat, ExportDetail detail) async {
+  Future<void> exportChat(String chat, ExportParts parts) async {
     final ErrorView error;
     try {
-      final export = await this._exportChat!(chat, detail);
+      final export = await this._exportChat!(chat, parts);
       return await saveFile(this._saver, export.name, export.data);
     } on FailedCallException catch (e) {
       error = e.error;

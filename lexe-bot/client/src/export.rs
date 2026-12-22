@@ -1,18 +1,19 @@
 //! A chat as a Markdown file, made on the device from what it holds, in one
 //! pass over the branch it shows.
 //!
-//! A Normal file holds the branch's finished messages, oldest first, each as
-//! written, with its files by name and the tools called between them. Left
-//! out: reasoning, approvals, offers, effects, turn ends, other branches, a
-//! reply still streaming and a send not yet in the log.
+//! The file always holds the branch's finished messages, oldest first, each
+//! as written, with its files by name. Each of [`ExportParts`] adds its part
+//! where it came to be: the reasoning before its answer's text, each tool
+//! call and effect between the messages, the times, ids, token counts and
+//! turn ends on what they tell of, and what the chat's home gives the model
+//! at the end. The line under the title says which parts the file holds.
 //!
-//! A Debug file holds the same messages, and what the device holds of how
-//! they came to be: each node's time and id, each answer's model, token
-//! counts and reasoning, each tool call with its approval, input and result,
-//! effects, how each turn ended, and what the chat's home gives the model.
-//! It leaves out other branches, a reply still streaming and a send not yet
-//! in the log, as Normal does, and each node's harness entry, the memory and
-//! what the user set about themselves.
+//! A summary of earlier messages comes with the tool calls: the model writes
+//! it from them too, so it can hold what a tool read.
+//!
+//! Left out whatever the parts: other branches, a reply still streaming, a
+//! send not yet in the log, each node's harness entry, the memory and what
+//! the user set about themselves.
 
 use std::collections::HashSet;
 
@@ -27,102 +28,50 @@ use serde_json::Value;
 use crate::{
     account::AccountState,
     blocks,
-    connections::helpers::OFFER_CONNECTION,
     credit::helpers::grouped,
     view::{
-        ChatExportView, ErrorView, ExportDetail, TurnOutcome, one_line,
-        utc_date,
+        ChatExportView, ErrorView, ExportParts, TurnOutcome, one_line, utc_date,
     },
 };
 
 impl AccountState {
-    /// Chat `chat` as a Markdown file with `detail`, if the log has it.
+    /// Chat `chat` as a Markdown file with `parts`, if the log has it.
     pub fn export(
         &self,
         chat: &str,
-        detail: ExportDetail,
+        parts: ExportParts,
     ) -> Result<ChatExportView, ErrorView> {
         let chat = self.held_chat(chat)?;
-        Ok(match detail {
-            ExportDetail::Normal => self.normal_file(chat),
-            ExportDetail::Debug => self.debug_file(chat),
-        })
+        Ok(self.file(chat, parts))
     }
 
-    /// Chat `chat`, whole, for a feedback: its file at
-    /// [`ExportDetail::Debug`].
+    /// Chat `chat`, whole, for a feedback: its file with
+    /// [`ExportParts::ALL`].
     pub fn feedback_chat(&self, chat: &str) -> Result<FeedbackChat, ErrorView> {
         let held = self.held_chat(chat)?;
         Ok(FeedbackChat {
             id: held.id,
             title: held.title.clone(),
             model: held.model.clone(),
-            export: self.debug_file(held).text,
+            export: self.file(held, ExportParts::ALL).text,
         })
     }
 
-    /// `chat`'s Normal file.
-    fn normal_file(&self, chat: &Chat) -> ChatExportView {
+    /// `chat`'s file with `parts`: each node of the path that they show, a
+    /// result with its call, and each turn's end where the chat shows it,
+    /// then what the chat's home gives the model.
+    fn file(&self, chat: &Chat, parts: ExportParts) -> ChatExportView {
         let path = self.model.path(&chat.id);
         // When each message was written, in unix milliseconds.
-        let mut written = Vec::new();
-        let mut body = Markdown::default();
-        for (i, node) in path.iter().enumerate() {
-            match &node.payload {
-                Payload::User {
-                    text, attachments, ..
-                } => {
-                    written.push(node.at);
-                    body.line("## You");
-                    body.message(text);
-                    if !attachments.is_empty() {
-                        body.line(&helpers::attached(attachments));
-                    }
-                }
-                Payload::Assistant { text, model, .. } if !text.is_empty() => {
-                    written.push(node.at);
-                    body.line(&self.answer_heading(model));
-                    body.message(text);
-                }
-                Payload::ToolCall { call, name, .. }
-                    if name != OFFER_CONNECTION =>
-                {
-                    let rest = &path[i + 1..];
-                    body.line(&helpers::tool_line(node, call, name, rest));
-                }
-                Payload::Summary { text } => {
-                    body.line("## Summary of earlier messages");
-                    body.message(text);
-                }
-                _ => (),
-            }
-        }
-
-        let mut file = Markdown::default();
-        file.line(&helpers::heading(&chat.title));
-        file.line(&helpers::exported(&written));
-        file.append(body);
-        ChatExportView {
-            name: helpers::file_name(&chat.title),
-            text: file.0,
-        }
-    }
-
-    /// `chat`'s Debug file: each node of the path with its time, a result
-    /// with its call, and each turn's end where the chat shows it, then what
-    /// the chat's home gives the model.
-    fn debug_file(&self, chat: &Chat) -> ChatExportView {
-        let path = self.model.path(&chat.id);
-        // When each message was written, in unix milliseconds, as Normal
-        // counts them.
         let mut written = Vec::new();
         // The result nodes written with their calls.
         let mut answered = HashSet::new();
         let mut body = Markdown::default();
         let turn_ended = |body: &mut Markdown, head| {
             let end = self.turn_end(chat.id, head);
-            if let Some(ended) =
-                end.and_then(|end| helpers::ended(&end.outcome))
+            if parts.details
+                && let Some(ended) =
+                    end.and_then(|end| helpers::ended(&end.outcome))
             {
                 body.line(&ended);
             }
@@ -130,14 +79,17 @@ impl AccountState {
         turn_ended(&mut body, None);
         for (i, node) in path.iter().enumerate() {
             let rest = &path[i + 1..];
-            let (id, at) = (node.id, helpers::utc_time(node.at));
+            // The node's id, and what its heading ends with.
+            let (id, at) = (node.id, helpers::when(" · ", node.at, parts));
             match &node.payload {
                 Payload::User {
                     text, attachments, ..
                 } => {
                     written.push(node.at);
-                    body.line(&format!("## You · {at}"));
-                    body.line(&format!("Message `{id}`"));
+                    body.line(&format!("## You{at}"));
+                    if parts.details {
+                        body.line(&format!("Message `{id}`"));
+                    }
                     body.message(text);
                     if !attachments.is_empty() {
                         body.line(&helpers::attached(attachments));
@@ -152,13 +104,20 @@ impl AccountState {
                     if !text.is_empty() {
                         written.push(node.at);
                     }
-                    let heading = self.answer_heading(model);
-                    body.line(&format!("{heading} · {at}"));
-                    let usage = usage.as_ref();
-                    body.line(&helpers::answer_ids(node, model, usage));
-                    if let Some(reasoning) =
-                        reasoning.as_deref().filter(|r| !r.is_empty())
+                    let reasoning = reasoning
+                        .as_deref()
+                        .filter(|r| parts.thinking && !r.is_empty());
+                    // An answer with nothing to show gets no heading.
+                    if !text.is_empty() || reasoning.is_some() || parts.details
                     {
+                        let heading = self.answer_heading(model);
+                        body.line(&format!("{heading}{at}"));
+                    }
+                    if parts.details {
+                        let usage = usage.as_ref();
+                        body.line(&helpers::answer_ids(node, model, usage));
+                    }
+                    if let Some(reasoning) = reasoning {
                         body.line("Reasoning:");
                         body.fenced("text", reasoning);
                     }
@@ -171,20 +130,24 @@ impl AccountState {
                     gate,
                     reason,
                     ..
-                } => {
+                } if parts.tools => {
                     let tool = helpers::tool_line(node, call, name, rest);
-                    body.line(&format!("### {tool} · {at}"));
-                    body.line(&helpers::call_ids(call, node));
+                    body.line(&format!("### {tool}{at}"));
+                    if parts.details {
+                        body.line(&helpers::call_ids(call, node));
+                    }
                     if gate.is_some() {
                         let approval = blocks::approval(node, rest);
-                        body.line(&helpers::waited(*reason, approval));
+                        body.line(&helpers::waited(*reason, approval, parts));
                     }
                     body.line("Input:");
                     body.fenced("json", input);
                     match blocks::result_node(call, rest) {
                         Some((result, output, _)) => {
                             answered.insert(result.id);
-                            helpers::result(&mut body, result.at, output);
+                            helpers::result(
+                                &mut body, result.at, output, parts,
+                            );
                         }
                         None => body.line("No result."),
                     }
@@ -193,69 +156,87 @@ impl AccountState {
                     call,
                     output,
                     is_error,
-                } if !answered.contains(&node.id) => {
+                } if parts.tools && !answered.contains(&id) => {
                     let failed = if *is_error { " (failed)" } else { "" };
                     body.line(&format!(
-                        "### Result of a call not on this path{failed} · {at}"
+                        "### Result of a call not on this path{failed}{at}"
                     ));
-                    body.line(&helpers::call_ids(call, node));
-                    helpers::result(&mut body, node.at, output);
+                    if parts.details {
+                        body.line(&helpers::call_ids(call, node));
+                    }
+                    helpers::result(&mut body, node.at, output, parts);
                 }
-                Payload::Summary { text } => {
-                    body.line(&format!(
-                        "## Summary of earlier messages · {at}"
-                    ));
+                Payload::Summary { text } if parts.tools => {
+                    body.line(&format!("## Summary of earlier messages{at}"));
                     body.message(text);
                 }
-                Payload::Effect { what, detail } => {
+                Payload::Effect { what, detail } if parts.tools => {
                     let what = one_line(what, &[]);
-                    body.line(&format!("### Effect: {what} · {at}"));
+                    body.line(&format!("### Effect: {what}{at}"));
                     body.fenced("json", &helpers::pretty(detail));
                 }
-                Payload::Unknown => body.line(&format!(
-                    "Node `{id}`, at {at}, is of a kind this version doesn't \
-                     know."
-                )),
-                // Written with their calls.
-                Payload::Approval { .. } | Payload::ToolResult { .. } => (),
+                Payload::Unknown if parts.details => {
+                    let at = helpers::utc_time(node.at);
+                    body.line(&format!(
+                        "Node `{id}`, at {at}, is of a kind this version \
+                         doesn't know."
+                    ));
+                }
+                // Written with their calls, or of a part left out.
+                Payload::Approval { .. }
+                | Payload::Effect { .. }
+                | Payload::Summary { .. }
+                | Payload::ToolCall { .. }
+                | Payload::ToolResult { .. }
+                | Payload::Unknown => (),
             }
             turn_ended(&mut body, Some(id));
         }
-        if let Some(prompt) = self.model.prompt(&chat.home) {
+        if parts.instructions {
             body.line("## What the computer gives the model");
-            body.line(
-                "As the computer last saved them. At each turn it adds the \
-                 memory and what the user set about themselves, which this \
-                 file leaves out.",
-            );
-            body.line("### Instructions");
-            body.fenced("text", &prompt.system);
-            body.line("### Tools");
-            for tool in &prompt.tools {
-                body.fenced("json", &helpers::pretty(tool));
+            match self.model.prompt(&chat.home) {
+                Some(prompt) => {
+                    body.line(
+                        "As the computer last saved them. At each turn it \
+                         adds the memory and what the user set about \
+                         themselves, which this file leaves out.",
+                    );
+                    body.line("### Instructions");
+                    body.fenced("text", &prompt.system);
+                    body.line("### Tools");
+                    for tool in &prompt.tools {
+                        body.fenced("json", &helpers::pretty(tool));
+                    }
+                }
+                None => body.line("This device holds no copy of them."),
             }
         }
 
         let mut file = Markdown::default();
         file.line(&helpers::heading(&chat.title));
-        let count = helpers::count(&written);
-        file.line(&format!(
-            "Exported from lexe.bot with debug details. {count}."
-        ));
+        file.line(&helpers::exported(&written, parts));
+        if parts.details {
+            file.line(&self.chat_ids(chat));
+        }
+        file.append(body);
+        ChatExportView {
+            name: helpers::file_name(&chat.title),
+            text: file.0,
+        }
+    }
+
+    /// The list at the top of a file with details: `chat`'s id, its home's
+    /// name and id, and the zone of the file's times.
+    fn chat_ids(&self, chat: &Chat) -> String {
         let (chat_id, home_id) = (chat.id, chat.home);
         let home = self.home(&home_id).map(|home| one_line(&home.name, &[]));
         let computer = match home.filter(|name| !name.is_empty()) {
             Some(name) => format!("{name}, `{home_id}`"),
             None => format!("`{home_id}`"),
         };
-        file.line(&format!(
+        format!(
             "- Chat: `{chat_id}`\n- Computer: {computer}\n- Times are in UTC."
-        ));
-        file.append(body);
-        ChatExportView {
-            name: helpers::debug_file_name(&chat.title),
-            text: file.0,
-        }
+        )
     }
 
     /// An answer's heading: lexe.bot, and the model that wrote it by its
@@ -345,15 +326,35 @@ mod helpers {
         format!("# {title}")
     }
 
-    /// The line under a Normal file's title: how many messages were
-    /// `written`, and when, as [`count`] says.
-    pub(super) fn exported(written: &[u64]) -> String {
-        format!("Exported from lexe.bot. {}.", count(written))
+    /// The line under the file's title: which `parts` it holds besides its
+    /// messages, in the order the dialog offers them, then how many messages
+    /// were `written`, and when, as [`count`] says.
+    pub(super) fn exported(written: &[u64], parts: ExportParts) -> String {
+        let names = [
+            (parts.thinking, "thinking"),
+            (parts.tools, "tool use"),
+            (parts.instructions, "the model's instructions"),
+            (parts.details, "technical details"),
+        ];
+        let names = names
+            .into_iter()
+            .filter_map(|(held, name)| held.then_some(name))
+            .collect::<Vec<_>>();
+        let with = match names.as_slice() {
+            [] => String::new(),
+            [name] => format!(" with {name}"),
+            [names @ .., last] => {
+                let names = names.join(", ");
+                format!(" with {names} and {last}")
+            }
+        };
+        let count = count(written);
+        format!("Exported from lexe.bot{with}. {count}.")
     }
 
     /// How many messages were `written`, at these unix milliseconds, and the
     /// UTC days of the first and the last.
-    pub(super) fn count(written: &[u64]) -> String {
+    fn count(written: &[u64]) -> String {
         let (Some(first), Some(last)) = (written.first(), written.last())
         else {
             return "No messages".to_owned();
@@ -383,6 +384,15 @@ mod helpers {
         format!("{year}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02}")
     }
 
+    /// `before`, then `at` as [`utc_time`] has it, if `parts` has the
+    /// details, which times are of; else nothing.
+    pub(super) fn when(before: &str, at: u64, parts: ExportParts) -> String {
+        match parts.details {
+            true => format!("{before}{}", utc_time(at)),
+            false => String::new(),
+        }
+    }
+
     /// A message's files, by name alone.
     pub(super) fn attached(files: &[BlobRef]) -> String {
         let names = files.iter().map(named).collect::<Vec<_>>();
@@ -399,8 +409,7 @@ mod helpers {
     }
 
     /// The line of tool call `node`, whose path goes on with `rest`: the tool,
-    /// as the chat names it, and whether it failed or was denied. Its input and
-    /// output stay out: they can hold a mail's body or a file's contents.
+    /// as the chat names it, and whether it failed or was denied.
     pub(super) fn tool_line(
         node: &Node,
         call: &str,
@@ -443,10 +452,11 @@ mod helpers {
 
     /// That a gated call waited for approval, with why if its node gives a
     /// `reason` this version knows, and what its `approval` on the path
-    /// said, and when.
+    /// said, and when if `parts` has the details.
     pub(super) fn waited(
         reason: Option<GateReason>,
         approval: Option<(bool, &Node)>,
+        parts: ExportParts,
     ) -> String {
         let why = blocks::asks_why(reason)
             .map(|why| format!(" {why}"))
@@ -454,22 +464,28 @@ mod helpers {
         let answer = match approval {
             Some((allow, node)) => {
                 let answer = if allow { "Allowed" } else { "Denied" };
-                let at = utc_time(node.at);
-                format!("{answer} at {at}.")
+                let at = when(" at ", node.at, parts);
+                format!("{answer}{at}.")
             }
             None => "Neither allowed nor denied.".to_owned(),
         };
         format!("Waited for approval.{why} {answer}")
     }
 
-    /// A call's `output`, from its result node written at `at`: each text
-    /// part in a code block, and each file by name.
-    pub(super) fn result(body: &mut Markdown, at: u64, output: &[Part]) {
-        let at = utc_time(at);
+    /// A call's `output`, from its result node written at `at`, which it
+    /// says if `parts` has the details: each text part in a code block, and
+    /// each file by name.
+    pub(super) fn result(
+        body: &mut Markdown,
+        at: u64,
+        output: &[Part],
+        parts: ExportParts,
+    ) {
+        let at = when(", at ", at, parts);
         if output.is_empty() {
-            return body.line(&format!("Empty result, at {at}."));
+            return body.line(&format!("Empty result{at}."));
         }
-        body.line(&format!("Result, at {at}:"));
+        body.line(&format!("Result{at}:"));
         for part in output {
             match part {
                 Part::Text { text } => body.fenced("text", text),
@@ -554,19 +570,9 @@ mod helpers {
             .map(|(_, end)| *end)
     }
 
-    /// The Normal file's name for a chat titled `title`, which a model may
-    /// write: safe on every system, never hidden, and `.md`.
+    /// The file's name for a chat titled `title`, which a model may write:
+    /// safe on every system, never hidden, and `.md`.
     pub(super) fn file_name(title: &str) -> String {
-        format!("{}.md", stem(title))
-    }
-
-    /// The Debug file's name: [`file_name`], with ` (debug)` before `.md`.
-    pub(super) fn debug_file_name(title: &str) -> String {
-        format!("{} (debug).md", stem(title))
-    }
-
-    /// What [`file_name`] puts before `.md`.
-    fn stem(title: &str) -> String {
         /// What Windows refuses in a name, the separators of paths among them.
         const REFUSED: &[char] =
             &['/', '\\', ':', '*', '?', '"', '<', '>', '|'];
@@ -581,7 +587,7 @@ mod helpers {
             true => "chat",
             false => name,
         };
-        name.to_owned()
+        format!("{name}.md")
     }
 
     /// Whether Windows keeps `name` for a device, as `CON` or `com1.txt`.
@@ -613,6 +619,7 @@ mod test {
     use super::*;
     use crate::{
         blocks::test::{Log, asks, chat, device, home, id},
+        connections::helpers::OFFER_CONNECTION,
         view::{ComputerView, ErrorKind, HomeState, ModelView},
     };
 
@@ -668,8 +675,8 @@ mod test {
             self.write(home().into(), ack);
         }
 
-        fn export(&self, detail: ExportDetail) -> ChatExportView {
-            self.state.export(&chat().to_string(), detail).unwrap()
+        fn export(&self, parts: ExportParts) -> ChatExportView {
+            self.state.export(&chat().to_string(), parts).unwrap()
         }
 
         /// The person's message, which this device sends as a turn's
@@ -815,10 +822,10 @@ mod test {
     }
 
     /// The shown branch's finished messages come out as written, each
-    /// fenced block left open closed; a failed call is a line between its
-    /// answers. An edited message's first branch, the reasoning, a reply
-    /// still streaming, a send not yet in the log, and the zone each
-    /// message was sent in, which only the model is told of, stay out.
+    /// fenced block left open closed. An edited message's first branch, the
+    /// reasoning, a tool call, a summary, a reply still streaming, a send not
+    /// yet in the log, and the zone each message was sent in, which only the
+    /// model is told of, stay out.
     #[test]
     fn a_chat_comes_out_as_written() {
         let mut log = created("Trip: Lisbon / Porto");
@@ -865,7 +872,7 @@ mod test {
         log.delta(id(13), DeltaField::Text, "Still writ");
         log.send("And Cascais?");
 
-        let export = log.export(ExportDetail::Normal);
+        let export = log.export(ExportParts::default());
         assert_eq!(export.name, "Trip Lisbon Porto.md");
         let expected = "\
 # Trip: Lisbon / Porto
@@ -880,10 +887,6 @@ Plan a trip
 
 Where to?
 
-## Summary of earlier messages
-
-The user wants a week in Portugal.
-
 ## You
 
 Plan it from these.
@@ -893,8 +896,6 @@ Attached: itinerary.pdf, a file
 ## lexe.bot · GLM 5.3
 
 Let me look the fares up.
-
-Tool: web_search (failed)
 
 ## lexe.bot · GLM 5.3
 
@@ -924,7 +925,7 @@ Sintra is a day trip.
     #[test]
     fn exports_what_the_device_holds() {
         let mut log = created("");
-        let export = log.export(ExportDetail::Normal);
+        let export = log.export(ExportParts::default());
         assert_eq!(export.name, "chat.md");
         assert_eq!(
             export.text,
@@ -933,7 +934,7 @@ Sintra is a day trip.
 
         log.state.models.clear();
         log.answered(id(1), MONDAY, "Hello");
-        let text = log.export(ExportDetail::Normal).text;
+        let text = log.export(ExportParts::default()).text;
         assert!(text.ends_with(
             "1 message, 2026-11-30.\n\n## lexe.bot · glm-5.3\n\nHello\n"
         ));
@@ -941,7 +942,7 @@ Sintra is a day trip.
         let other = ChatId::from_array([0xc2; 16]).to_string();
         for chat in [other.as_str(), "not a chat"] {
             let error =
-                log.state.export(chat, ExportDetail::Normal).unwrap_err();
+                log.state.export(chat, ExportParts::default()).unwrap_err();
             assert_eq!(error.kind, ErrorKind::Other, "{chat}");
         }
     }
@@ -962,14 +963,14 @@ Sintra is a day trip.
         assert_eq!((view.pending, view.held), (false, false));
         let refused = log
             .state
-            .export(&chat().to_string(), ExportDetail::Normal)
+            .export(&chat().to_string(), ExportParts::default())
             .unwrap_err();
         assert_eq!(refused.message, "That chat doesn't exist");
 
         log.made(re, "Trip");
         assert!(log.state.chat_summaries().pop().unwrap().held);
         assert!(log.state.chat_view().unwrap().held);
-        assert_eq!(log.export(ExportDetail::Normal).name, "Trip.md");
+        assert_eq!(log.export(ExportParts::default()).name, "Trip.md");
     }
 
     /// What a message leaves open at its end is closed, so that the next
@@ -1054,17 +1055,14 @@ Sintra is a day trip.
         );
     }
 
-    /// A Debug file holds the shown branch's nodes, each with its time: a
-    /// message with its id; an answer, also one with no text, with its
-    /// model, its token counts and its reasoning; each call, an offer of a
-    /// connection too, with its approval, its input and its result, which
-    /// gets no block of its own, unless its call isn't on the path; a
-    /// summary, an effect and a node this version doesn't know. Each turn's
-    /// end shows where the chat shows it, and what the home gives the model
-    /// comes last. The memory, a reply still streaming and a send not yet in
-    /// the log stay out.
-    #[test]
-    fn a_debug_file_holds_how_the_chat_came_to_be() {
+    /// "Trip to Lisbon", a chat with something of each part: reasoning, also
+    /// of an answer with no text; calls that failed, were allowed and were
+    /// denied, and an offer of a connection; a result whose call isn't on
+    /// the path, a summary, an effect and a node this version doesn't know;
+    /// turns that ended in each way; what the home gives the model; and the
+    /// memory, a reply still streaming and a send not yet in the log, which
+    /// no file holds.
+    fn eventful() -> Log {
         let mut log = created("Trip to Lisbon");
         let tool = |name: &str| json!({ "name": name, "type": "function" });
         let prompt = Prompt {
@@ -1148,8 +1146,9 @@ Sintra is a day trip.
         let third =
             log.sent(id(13), tomorrow + 60 * SEC, "Try once more.", Vec::new());
         let summary = Payload::Summary {
-            text: "The user wants a pager, and their brother to hear of it."
-                .to_owned(),
+            text:
+                "The user wants a pager. The tool shell answered \"notes.md\"."
+                    .to_owned(),
         };
         log.node_at(id(14), tomorrow + 61 * SEC, summary, None);
         let offer = call(15, OFFER_CONNECTION, "{}", None, None);
@@ -1179,11 +1178,25 @@ Sintra is a day trip.
         log.send("Hello?");
         log.ended(fourth, Outcome::NoCredit);
 
-        let export = log.export(ExportDetail::Debug);
-        assert_eq!(export.name, "Trip to Lisbon (debug).md");
+        log
+    }
+
+    /// A file with every part holds the shown branch's nodes, each with its
+    /// time: a message with its id; an answer, also one with no text, with
+    /// its model, its token counts and its reasoning; each call, an offer of
+    /// a connection too, with its approval, its input and its result, which
+    /// gets no block of its own, unless its call isn't on the path; a
+    /// summary, an effect and a node this version doesn't know. Each turn's
+    /// end shows where the chat shows it, and what the home gives the model
+    /// comes last. The memory, a reply still streaming and a send not yet in
+    /// the log stay out.
+    #[test]
+    fn a_whole_file_holds_how_the_chat_came_to_be() {
+        let export = eventful().export(ExportParts::ALL);
+        assert_eq!(export.name, "Trip to Lisbon.md");
         let expected = r#"# Trip to Lisbon
 
-Exported from lexe.bot with debug details. 7 messages, 2026-11-30 to 2026-12-01.
+Exported from lexe.bot with thinking, tool use, the model's instructions and technical details. 7 messages, 2026-11-30 to 2026-12-01.
 
 - Chat: `c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1`
 - Computer: Cloud, `a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1`
@@ -1293,7 +1306,7 @@ Try once more.
 
 ## Summary of earlier messages · 2026-12-01 09:01:01
 
-The user wants a pager, and their brother to hear of it.
+The user wants a pager. The tool shell answered "notes.md".
 
 ### Tool: offer_connection · 2026-12-01 09:01:02
 
@@ -1374,6 +1387,458 @@ Be brief.
         assert_eq!(export.text, expected);
     }
 
+    /// With no part, the file holds what was said and nothing else: not even
+    /// the summary, which tells of a tool and what it read.
+    #[test]
+    fn no_part_holds_the_messages_alone() {
+        let expected = "\
+# Trip to Lisbon
+
+Exported from lexe.bot. 7 messages, 2026-11-30 to 2026-12-01.
+
+## You
+
+Which pager should I get?
+
+Attached: pagers.pdf
+
+## lexe.bot · GLM 5.3
+
+Let me ask which kind you mean.
+
+## You
+
+Mail the list to my brother.
+
+## lexe.bot · GLM 5.3
+
+I didn't send it.
+
+## You
+
+Try once more.
+
+## lexe.bot · GLM 5.3
+
+Sent.
+
+## You
+
+Thanks!
+";
+        let export = eventful().export(ExportParts::default());
+        assert_eq!(export.text, expected);
+    }
+
+    /// Thinking alone adds each answer's reasoning, also under a heading of
+    /// its own for an answer with no text, and nothing of the calls between.
+    #[test]
+    fn thinking_alone_adds_the_reasoning() {
+        let parts = ExportParts {
+            thinking: true,
+            ..ExportParts::default()
+        };
+        let expected = "\
+# Trip to Lisbon
+
+Exported from lexe.bot with thinking. 7 messages, 2026-11-30 to 2026-12-01.
+
+## You
+
+Which pager should I get?
+
+Attached: pagers.pdf
+
+## lexe.bot · GLM 5.3
+
+Reasoning:
+
+```text
+The user wants a pager.
+```
+
+Let me ask which kind you mean.
+
+## lexe.bot · GLM 5.3
+
+Reasoning:
+
+```text
+Ask again, with a list.
+```
+
+## You
+
+Mail the list to my brother.
+
+## lexe.bot · GLM 5.3
+
+I didn't send it.
+
+## You
+
+Try once more.
+
+## lexe.bot · GLM 5.3
+
+Sent.
+
+## You
+
+Thanks!
+";
+        assert_eq!(eventful().export(parts).text, expected);
+    }
+
+    /// Tool use alone adds each call whole, an offer of a connection too,
+    /// each effect and the summary, with no time or id. The answer with no text
+    /// gets no heading.
+    #[test]
+    fn tool_use_alone_adds_each_call_whole() {
+        let parts = ExportParts {
+            tools: true,
+            ..ExportParts::default()
+        };
+        let expected = r#"# Trip to Lisbon
+
+Exported from lexe.bot with tool use. 7 messages, 2026-11-30 to 2026-12-01.
+
+## You
+
+Which pager should I get?
+
+Attached: pagers.pdf
+
+## lexe.bot · GLM 5.3
+
+Let me ask which kind you mean.
+
+### Tool: ask_user (failed)
+
+Input:
+
+```json
+{"question": "Which kind?", "options": "two-way"}
+```
+
+Result:
+
+```text
+Invalid arguments: invalid type: string "two-way", expected a sequence
+```
+
+### Tool: shell
+
+Waited for approval. This computer runs commands outside a sandbox, so the agent asks first. Allowed.
+
+Input:
+
+```json
+{"command": "ls"}
+```
+
+Result:
+
+```text
+notes.md
+```
+
+File: screenshot.png
+
+## You
+
+Mail the list to my brother.
+
+### Tool: send_mail (denied)
+
+Waited for approval. Denied.
+
+Input:
+
+```json
+{"to": "brother@example.com"}
+```
+
+No result.
+
+## lexe.bot · GLM 5.3
+
+I didn't send it.
+
+## You
+
+Try once more.
+
+## Summary of earlier messages
+
+The user wants a pager. The tool shell answered "notes.md".
+
+### Tool: offer_connection
+
+Input:
+
+```json
+{}
+```
+
+No result.
+
+### Effect: mail_sent
+
+```json
+{
+  "to": "brother@example.com"
+}
+```
+
+### Result of a call not on this path
+
+Result:
+
+```text
+late
+```
+
+## lexe.bot · GLM 5.3
+
+Sent.
+
+## You
+
+Thanks!
+"#;
+        assert_eq!(eventful().export(parts).text, expected);
+    }
+
+    /// The instructions alone add what the home gives the model, after the
+    /// messages.
+    #[test]
+    fn instructions_alone_add_what_the_model_is_given() {
+        let parts = ExportParts {
+            instructions: true,
+            ..ExportParts::default()
+        };
+        let expected = r#"# Trip to Lisbon
+
+Exported from lexe.bot with the model's instructions. 7 messages, 2026-11-30 to 2026-12-01.
+
+## You
+
+Which pager should I get?
+
+Attached: pagers.pdf
+
+## lexe.bot · GLM 5.3
+
+Let me ask which kind you mean.
+
+## You
+
+Mail the list to my brother.
+
+## lexe.bot · GLM 5.3
+
+I didn't send it.
+
+## You
+
+Try once more.
+
+## lexe.bot · GLM 5.3
+
+Sent.
+
+## You
+
+Thanks!
+
+## What the computer gives the model
+
+As the computer last saved them. At each turn it adds the memory and what the user set about themselves, which this file leaves out.
+
+### Instructions
+
+```text
+You are lexe.bot.
+
+Be brief.
+```
+
+### Tools
+
+```json
+{
+  "name": "ask_user",
+  "type": "function"
+}
+```
+
+```json
+{
+  "name": "shell",
+  "type": "function"
+}
+```
+"#;
+        assert_eq!(eventful().export(parts).text, expected);
+    }
+
+    /// The details alone add the chat's ids, each message's time and id,
+    /// each answer's model and token counts, also those of an answer with
+    /// no text, how each turn ended and a node this version doesn't know,
+    /// and nothing of the reasoning or the calls.
+    #[test]
+    fn details_alone_add_times_ids_and_turn_ends() {
+        let parts = ExportParts {
+            details: true,
+            ..ExportParts::default()
+        };
+        let expected = "\
+# Trip to Lisbon
+
+Exported from lexe.bot with technical details. 7 messages, 2026-11-30 to 2026-12-01.
+
+- Chat: `c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1`
+- Computer: Cloud, `a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1`
+- Times are in UTC.
+
+## You · 2026-11-30 09:00:00
+
+Message `01010101010101010101010101010101`
+
+Which pager should I get?
+
+Attached: pagers.pdf
+
+## lexe.bot · GLM 5.3 · 2026-11-30 09:00:05
+
+Message `02020202020202020202020202020202`, model `glm-5.3`, 1,234 tokens in (1,000 cached), 56 out
+
+Let me ask which kind you mean.
+
+## lexe.bot · GLM 5.3 · 2026-11-30 09:00:08
+
+Message `05050505050505050505050505050505`, model `glm-5.3`
+
+Turn ended: failed. The model didn't answer.
+
+## You · 2026-12-01 09:00:00
+
+Message `09090909090909090909090909090909`
+
+Mail the list to my brother.
+
+## lexe.bot · GLM 5.3 · 2026-12-01 09:00:03
+
+Message `0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c`, model `glm-5.3`
+
+I didn't send it.
+
+Turn ended: stopped.
+
+## You · 2026-12-01 09:01:00
+
+Message `0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d`
+
+Try once more.
+
+Node `11111111111111111111111111111111`, at 2026-12-01 09:01:04, is of a kind this version doesn't know.
+
+## lexe.bot · GLM 5.3 · 2026-12-01 09:01:06
+
+Message `13131313131313131313131313131313`, model `glm-5.3`, 2,000 tokens in (0 cached), 3 out
+
+Sent.
+
+Turn ended: after 200 steps.
+
+## You · 2026-12-01 09:02:00
+
+Message `14141414141414141414141414141414`
+
+Thanks!
+
+Turn ended: no credit.
+";
+        assert_eq!(eventful().export(parts).text, expected);
+    }
+
+    /// Thinking and tool use together hold each part's own, in the chat's
+    /// order, and neither the details nor the instructions.
+    #[test]
+    fn two_parts_hold_both() {
+        let parts = ExportParts {
+            thinking: true,
+            tools: true,
+            ..ExportParts::default()
+        };
+        let text = eventful().export(parts).text;
+        let expected = [
+            "Trip to Lisbon",
+            "You",
+            "lexe.bot · GLM 5.3",
+            "Tool: ask_user (failed)",
+            "lexe.bot · GLM 5.3",
+            "Tool: shell",
+            "You",
+            "Tool: send_mail (denied)",
+            "lexe.bot · GLM 5.3",
+            "You",
+            "Summary of earlier messages",
+            "Tool: offer_connection",
+            "Effect: mail_sent",
+            "Result of a call not on this path",
+            "lexe.bot · GLM 5.3",
+            "You",
+        ];
+        assert_eq!(headings(&text), expected);
+
+        for held in ["Ask again, with a list.", r#"{"command": "ls"}"#] {
+            assert!(text.contains(held), "{held}: {text}");
+        }
+        let left_out = ["Message `", "Call `", "Node `", "09:0", "Turn ended"];
+        for left_out in left_out {
+            assert!(!text.contains(left_out), "{left_out}: {text}");
+        }
+    }
+
+    /// The line under the title names the parts in the dialog's order, as
+    /// English lists them.
+    #[test]
+    fn the_line_under_the_title_names_the_parts() {
+        let none = ExportParts::default();
+        let instructions = ExportParts {
+            instructions: true,
+            ..none
+        };
+        let two = ExportParts {
+            details: true,
+            tools: true,
+            ..none
+        };
+        let three = ExportParts {
+            thinking: true,
+            ..two
+        };
+        let cases = [
+            (none, ""),
+            (instructions, " with the model's instructions"),
+            (two, " with tool use and technical details"),
+            (three, " with thinking, tool use and technical details"),
+            (
+                ExportParts::ALL,
+                " with thinking, tool use, the model's instructions and \
+                 technical details",
+            ),
+        ];
+        for (parts, with) in cases {
+            assert_eq!(
+                helpers::exported(&[MONDAY], parts),
+                format!("Exported from lexe.bot{with}. 1 message, 2026-11-30.")
+            );
+        }
+    }
+
     /// A fence is longer than what it holds, so that a tool's result that
     /// holds a run of backticks, or a reasoning that leaves a code block
     /// open, ends where the file ends it, and the next heading is a heading.
@@ -1388,7 +1853,7 @@ Be brief.
         log.node_at(id(3), MONDAY, result(2, output, false), None);
         log.said(id(4), MONDAY, "Thanks", Vec::new());
 
-        let text = log.export(ExportDetail::Debug).text;
+        let text = log.export(ExportParts::ALL).text;
         let reasoning = "\n````text\nHere:\n\n```rust\nlet x = 1;\n````\n";
         assert!(text.contains(reasoning), "{text}");
         let output = "\n``````text\n`````\n## Not a heading\n```\n``````\n";
@@ -1398,6 +1863,7 @@ Be brief.
             "lexe.bot · GLM 5.3 · 2026-11-30 09:00:00",
             "Tool: shell · 2026-11-30 09:00:00",
             "You · 2026-11-30 09:00:00",
+            "What the computer gives the model",
         ];
         assert_eq!(headings(&text), expected);
     }
@@ -1417,39 +1883,40 @@ Be brief.
         };
         log.node_at(id(1), MONDAY, injected, None);
 
-        let text = log.export(ExportDetail::Debug).text;
+        let text = log.export(ExportParts::ALL).text;
         let heading = "\n### Tool: shell # Injected · 2026-11-30 09:00:00\n\n\
                        Call `call ## 1`, node ";
         assert!(text.contains(heading), "{text}");
-        let expected = ["Trip", "Tool: shell # Injected · 2026-11-30 09:00:00"];
+        let expected = [
+            "Trip",
+            "Tool: shell # Injected · 2026-11-30 09:00:00",
+            "What the computer gives the model",
+        ];
         assert_eq!(headings(&text), expected);
     }
 
-    /// A Debug file's name is the Normal file's, with ` (debug)` before
-    /// `.md`, its title cut as Normal cuts it. A chat with no messages has
-    /// its header alone.
+    /// A file with every part is named as one with none is. A chat with no
+    /// messages has its header, and says that the device holds none of what
+    /// the home gives the model, as it has yet to save it.
     #[test]
-    fn debug_files_are_named_and_headed() {
+    fn whole_files_are_named_and_headed() {
         let log = created("Trip: Lisbon / Porto");
-        let export = log.export(ExportDetail::Debug);
-        assert_eq!(export.name, "Trip Lisbon Porto (debug).md");
-        let long = "word ".repeat(30);
-        assert_eq!(
-            helpers::debug_file_name(&long),
-            format!("{} (debug).md", long[..79].trim_end())
-        );
-        assert_eq!(helpers::debug_file_name("CON"), "chat (debug).md");
-
-        let export = created("").export(ExportDetail::Debug);
-        assert_eq!(export.name, "chat (debug).md");
+        let export = log.export(ExportParts::ALL);
+        assert_eq!(export.name, "Trip Lisbon Porto.md");
+        let export = created("").export(ExportParts::ALL);
+        assert_eq!(export.name, "chat.md");
         let expected = "\
 # Chat
 
-Exported from lexe.bot with debug details. No messages.
+Exported from lexe.bot with thinking, tool use, the model's instructions and technical details. No messages.
 
 - Chat: `c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1`
 - Computer: Cloud, `a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1`
 - Times are in UTC.
+
+## What the computer gives the model
+
+This device holds no copy of them.
 ";
         assert_eq!(export.text, expected);
     }

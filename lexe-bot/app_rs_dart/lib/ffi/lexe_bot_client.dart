@@ -6502,6 +6502,109 @@ class FfiConverterExcerptSpan {
   }
 }
 
+class ExportParts {
+  final bool details;
+  final bool instructions;
+  final bool thinking;
+  final bool tools;
+  const ExportParts({
+    required this.details,
+    required this.instructions,
+    required this.thinking,
+    required this.tools,
+  });
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is ExportParts &&
+          details == other.details &&
+          instructions == other.instructions &&
+          thinking == other.thinking &&
+          tools == other.tools;
+  @override
+  get hashCode => (details, instructions, thinking, tools).hashCode;
+}
+
+class FfiConverterExportParts {
+  static ExportParts lift(RustBuffer buf) {
+    return FfiConverterExportParts.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<ExportParts> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final details_lifted = FfiConverterBool.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final details = details_lifted.value;
+    new_offset += details_lifted.bytesRead;
+    final instructions_lifted = FfiConverterBool.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final instructions = instructions_lifted.value;
+    new_offset += instructions_lifted.bytesRead;
+    final thinking_lifted = FfiConverterBool.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final thinking = thinking_lifted.value;
+    new_offset += thinking_lifted.bytesRead;
+    final tools_lifted = FfiConverterBool.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final tools = tools_lifted.value;
+    new_offset += tools_lifted.bytesRead;
+    return LiftRetVal(
+      ExportParts(
+        details: details,
+        instructions: instructions,
+        thinking: thinking,
+        tools: tools,
+      ),
+      new_offset - buf.offsetInBytes,
+    );
+  }
+
+  static RustBuffer lower(ExportParts value) {
+    final total_length =
+        FfiConverterBool.allocationSize(value.details) +
+        FfiConverterBool.allocationSize(value.instructions) +
+        FfiConverterBool.allocationSize(value.thinking) +
+        FfiConverterBool.allocationSize(value.tools) +
+        0;
+    final buf = Uint8List(total_length);
+    write(value, buf);
+    return toRustBuffer(buf);
+  }
+
+  static int write(ExportParts value, Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    new_offset += FfiConverterBool.write(
+      value.details,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterBool.write(
+      value.instructions,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterBool.write(
+      value.thinking,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterBool.write(
+      value.tools,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset - buf.offsetInBytes;
+  }
+
+  static int allocationSize(ExportParts value) {
+    return FfiConverterBool.allocationSize(value.details) +
+        FfiConverterBool.allocationSize(value.instructions) +
+        FfiConverterBool.allocationSize(value.thinking) +
+        FfiConverterBool.allocationSize(value.tools) +
+        0;
+  }
+}
+
 class FreeView {
   final String line;
   final TimedWords? lead;
@@ -27059,42 +27162,6 @@ class FfiConverterErrorKind {
   }
 
   static int write(ErrorKind value, Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, value.index + 1);
-    return 4;
-  }
-}
-
-enum ExportDetail { normal, debug }
-
-class FfiConverterExportDetail {
-  static LiftRetVal<ExportDetail> read(Uint8List buf) {
-    final index = buf.buffer.asByteData(buf.offsetInBytes).getInt32(0);
-    switch (index) {
-      case 1:
-        return LiftRetVal(ExportDetail.normal, 4);
-      case 2:
-        return LiftRetVal(ExportDetail.debug, 4);
-      default:
-        throw UniffiInternalError(
-          UniffiInternalError.unexpectedEnumCase,
-          "Unable to determine enum variant",
-        );
-    }
-  }
-
-  static ExportDetail lift(RustBuffer buffer) {
-    return FfiConverterExportDetail.read(buffer.asUint8List()).value;
-  }
-
-  static RustBuffer lower(ExportDetail input) {
-    return toRustBuffer(createUint8ListFromInt(input.index + 1));
-  }
-
-  static int allocationSize(ExportDetail _value) {
-    return 4;
-  }
-
-  static int write(ExportDetail value, Uint8List buf) {
     buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, value.index + 1);
     return 4;
   }

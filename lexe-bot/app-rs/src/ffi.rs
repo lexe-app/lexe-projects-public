@@ -56,7 +56,7 @@ use lexe_bot_client::{
     update::Update,
     view::{
         AppleOutcome, AttachmentView, ChatExportView, ErrorKind, ErrorView,
-        ExportDetail, SignupPolicy,
+        ExportParts, SignupPolicy,
     },
 };
 use lexe_bot_core::{
@@ -486,17 +486,17 @@ impl AppClient {
 
     // --- Export --- //
 
-    /// Chat `chat` as a Markdown file with `detail`, made on the runtime
+    /// Chat `chat` as a Markdown file with `parts`, made on the runtime
     /// from what this device holds. Throws `CallException` with why it
     /// failed. See `Client::export_chat`.
     pub async fn export_chat(
         &self,
         chat: String,
-        detail: ExportDetail,
+        parts: ExportParts,
     ) -> Result<ChatExport, CallError> {
         let client = self.client.clone();
         let ChatExportView { name, text } = RUNTIME
-            .spawn_blocking(move || client.export_chat(&chat, detail))
+            .spawn_blocking(move || client.export_chat(&chat, parts))
             .await
             .expect("The export doesn't panic")
             .map_err(call_failed)?;

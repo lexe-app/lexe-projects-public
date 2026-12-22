@@ -1353,8 +1353,8 @@ Future<void> searchChats(Tour t) async {
 
 /// Exports a chat from its row's menu, which a secondary click opens on a
 /// desktop and a long press on a phone, then from the chat's menu: each
-/// menu open, then its dialog's Normal file exported, and nothing shown once
-/// the saver has the file.
+/// menu open, then its dialog's file exported with nothing ticked, and
+/// nothing shown once the saver has the file.
 Future<void> exportChat(Tour t) async {
   final h = t.h;
   final row = find.widgetWithText(ChatTile, "Three days in Lisbon");

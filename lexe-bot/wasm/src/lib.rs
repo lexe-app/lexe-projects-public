@@ -15,7 +15,7 @@ use lexe_bot_client::{
     intent::{Intent, Secret},
     live_view::{self, LiveInput, LiveViewEvent},
     password, qr,
-    view::{AttachmentView, ErrorView, ExportDetail},
+    view::{AttachmentView, ErrorView, ExportParts},
     zones,
 };
 #[cfg(target_arch = "wasm32")]
@@ -499,7 +499,7 @@ impl Client {
 
     // --- Export --- //
 
-    /// Chat `chat` as a Markdown file with `detail`, made from what this
+    /// Chat `chat` as a Markdown file with `parts`, made from what this
     /// device holds. Throws an `ErrorView`. See `Client::export_chat`.
     #[wasm_bindgen(
         js_name = exportChat,
@@ -508,11 +508,13 @@ impl Client {
     pub fn export_chat(
         &self,
         chat: &str,
-        #[wasm_bindgen(unchecked_param_type = "ExportDetail")] detail: &str,
+        #[wasm_bindgen(unchecked_param_type = "ExportParts")] parts: JsValue,
     ) -> Result<JsValue, JsValue> {
-        let detail = serde_json::from_value::<ExportDetail>(detail.into())
+        let json = js_sys::JSON::stringify(&parts)
+            .map_err(|_| JsError::new("The parts aren't JSON"))?;
+        let parts = serde_json::from_str::<ExportParts>(&String::from(json))
             .map_err(JsError::from)?;
-        let export = self.0.export_chat(chat, detail).map_err(|e| to_js(&e))?;
+        let export = self.0.export_chat(chat, parts).map_err(|e| to_js(&e))?;
         Ok(to_js(&export))
     }
 
@@ -911,7 +913,7 @@ mod test {
         declarations.visit::<lexe_bot_client::fake::Scenario>();
         declarations.visit::<lexe_bot_client::qr::QrCode>();
         declarations.visit::<lexe_bot_client::view::ChatExportView>();
-        declarations.visit::<ExportDetail>();
+        declarations.visit::<ExportParts>();
         declarations.visit::<lexe_bot_client::view::LinkView>();
         declarations.visit::<lexe_bot_client::view::SignupPolicy>();
         declarations.visit::<lexe_bot_client::zones::CountryView>();

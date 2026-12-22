@@ -653,7 +653,7 @@ abstract class AppClientInterface {
   Future<void> emptyTrash({required String home});
   Future<ChatExport> exportChat({
     required String chat,
-    required ExportDetail detail,
+    required ExportParts parts,
   });
   Future<ErrorView?> joinWaitlist({required String email});
   AppLiveView liveView({required String chat, required int maxWidth});
@@ -957,13 +957,13 @@ class AppClient implements AppClientInterface {
 
   Future<ChatExport> exportChat({
     required String chat,
-    required ExportDetail detail,
+    required ExportParts parts,
   }) {
     return uniffiRustCallAsync(
       () => uniffi_lexe_bot_app_rs_fn_method_appclient_export_chat(
         uniffiClonePointer(),
         FfiConverterString.lower(chat),
-        FfiConverterExportDetail.lower(detail),
+        FfiConverterExportParts.lower(parts),
       ),
       ffi_lexe_bot_app_rs_rust_future_poll_rust_buffer,
       ffi_lexe_bot_app_rs_rust_future_complete_rust_buffer,
@@ -2728,7 +2728,7 @@ external Pointer<Void> uniffi_lexe_bot_app_rs_fn_method_appclient_empty_trash(
 external Pointer<Void> uniffi_lexe_bot_app_rs_fn_method_appclient_export_chat(
   Pointer<Void> ptr,
   RustBuffer chat,
-  lexe_bot_client.RustBuffer detail,
+  lexe_bot_client.RustBuffer parts,
 );
 
 @Native<Pointer<Void> Function(Pointer<Void>, RustBuffer)>(
@@ -3639,7 +3639,7 @@ void _checkApiChecksums() {
   if (uniffi_lexe_bot_app_rs_checksum_method_appclient_empty_trash() != 55002) {
     throw UniffiInternalError.panicked("UniFFI API checksum mismatch");
   }
-  if (uniffi_lexe_bot_app_rs_checksum_method_appclient_export_chat() != 20230) {
+  if (uniffi_lexe_bot_app_rs_checksum_method_appclient_export_chat() != 20221) {
     throw UniffiInternalError.panicked("UniFFI API checksum mismatch");
   }
   if (uniffi_lexe_bot_app_rs_checksum_method_appclient_join_waitlist() !=

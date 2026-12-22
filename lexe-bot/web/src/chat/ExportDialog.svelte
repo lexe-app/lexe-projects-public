@@ -1,42 +1,56 @@
 <script lang="ts">
 import { onMount } from "svelte";
-import type { ExportDetail } from "../../wasm/lexe_bot_wasm.js";
+import type { ExportParts } from "../../wasm/lexe_bot_wasm.js";
 
 /**
- * A modal that asks which file exporting a chat makes, Normal at first, and
- * calls `onclose` once: with the detail chosen on "Export", else with
- * `null`. Escape, a click outside and Back cancel. Usually opened through
- * `exportChat()` in `./export`.
+ * A modal that asks what a chat's file holds besides its messages, nothing
+ * ticked at first, and calls `onclose` once: with the parts chosen on
+ * "Export", else with `null`. Escape, a click outside and Back cancel.
+ * Usually opened through `exportChat()` in `./export`.
  */
-let { onclose }: { onclose: (detail: ExportDetail | null) => void } = $props();
+let { onclose }: { onclose: (parts: ExportParts | null) => void } = $props();
 
-const CHOICES: { detail: ExportDetail; name: string; line: string }[] = [
+const PARTS: { part: keyof ExportParts; name: string; line: string }[] = [
+  { part: "thinking", name: "Thinking", line: "The agent's reasoning." },
   {
-    detail: "normal",
-    name: "Normal",
-    line: "The messages, and each tool by name.",
+    part: "tools",
+    name: "Tool use",
+    line:
+      "Each tool the agent used, with its input and result. May hold the " +
+      "contents of mail and files that the chat read.",
   },
   {
-    detail: "debug",
-    name: "Debug",
+    part: "instructions",
+    name: "Model's instructions",
     line:
-      "Also each tool's input and result, the model's reasoning, and its " +
-      "instructions. May hold the contents of mail and files that the chat " +
-      "read.",
+      "What the computer gives the model before the chat starts: its " +
+      "instructions and its tools.",
+  },
+  {
+    part: "details",
+    name: "Technical details",
+    line:
+      "Each step's time and id, each answer's model and token counts, and " +
+      "how each turn ended.",
   },
 ];
 
 const id = $props.id();
 let dialog: HTMLDialogElement;
 let form: HTMLFormElement;
-let detail = $state<ExportDetail>("normal");
+let parts = $state<ExportParts>({
+  details: false,
+  instructions: false,
+  thinking: false,
+  tools: false,
+});
 
 onMount(() => {
   dialog.showModal();
-  form.querySelector<HTMLInputElement>("input:checked")?.focus();
+  form.querySelector("input")?.focus();
 });
 
-/** Enter on a choice exports, as it would in a field. */
+/** Enter on a box exports, as it would in a field. */
 function exportOnEnter(e: KeyboardEvent) {
   if (e.key !== "Enter") return;
   e.preventDefault();
@@ -56,8 +70,12 @@ function closeOnBackdrop(e: MouseEvent) {
 <dialog
   bind:this={dialog}
   aria-labelledby="{id}-title"
+  aria-describedby="{id}-holds"
   onclick={closeOnBackdrop}
-  onclose={() => onclose(dialog.returnValue === "export" ? detail : null)}
+  onclose={() => {
+    const chosen = dialog.returnValue === "export";
+    onclose(chosen ? $state.snapshot(parts) : null);
+  }}
 >
   <form
     bind:this={form}
@@ -68,22 +86,24 @@ function closeOnBackdrop(e: MouseEvent) {
     }}
   >
     <h2 id="{id}-title">Export chat</h2>
-    <fieldset aria-labelledby="{id}-title">
-      {#each CHOICES as choice (choice.detail)}
-        <label class="row">
-          <input
-            type="radio"
-            name={id}
-            value={choice.detail}
-            bind:group={detail}
-            onkeydown={exportOnEnter}
-          />
-          <span class="text">
-            <span class="name">{choice.name}</span>
-            <span class="line">{choice.line}</span>
-          </span>
-        </label>
-      {/each}
+    <p id="{id}-holds">The file holds your messages and the agent's answers.</p>
+    <fieldset>
+      <legend>Also include</legend>
+      <div class="rows">
+        {#each PARTS as { part, name, line } (part)}
+          <label class="row">
+            <input
+              type="checkbox"
+              bind:checked={parts[part]}
+              onkeydown={exportOnEnter}
+            />
+            <span class="text">
+              <span class="name">{name}</span>
+              <span class="line">{line}</span>
+            </span>
+          </label>
+        {/each}
+      </div>
     </fieldset>
     <div class="buttons">
       <button type="button" class="ghost" onclick={() => dialog.close()}>
@@ -112,11 +132,26 @@ function closeOnBackdrop(e: MouseEvent) {
     padding: var(--space-6);
   }
 
-  /* The choices, as the payment methods' rows are. */
+  p {
+    margin: 0;
+  }
+
   fieldset {
     min-width: 0;
     margin: 0;
     padding: 0;
+    border: 0;
+  }
+
+  legend {
+    padding: 0 0 var(--space-2);
+    color: var(--text-strong);
+    font-size: var(--fs-sm);
+    font-weight: var(--fw-label);
+  }
+
+  /* The parts, as the payment methods' rows are. */
+  .rows {
     border: 1px solid var(--border);
     border-radius: var(--radius);
     overflow: hidden;
@@ -143,13 +178,13 @@ function closeOnBackdrop(e: MouseEvent) {
   /* Centred on the name's line. */
   .row input {
     flex: none;
-    width: 1rem;
-    height: 1rem;
-    min-height: 0;
-    margin: 0.25rem 0 0;
-    padding: 0;
-    accent-color: var(--text-strong);
+    margin-top: 0.1875rem;
     cursor: inherit;
+  }
+
+  /* Clear of the box, to show beside a ticked one. */
+  .row input:focus-visible {
+    outline-offset: 2px;
   }
 
   .text {
