@@ -31,7 +31,7 @@ use lexe_bot_core::{
 };
 use reqwest::Url;
 use serde_json::{Map, Value, json};
-use tokio::net::TcpListener;
+use tokio::{net::TcpListener, sync::oneshot};
 
 use super::{
     deleted::{RESET_AT, until_idle},
@@ -82,6 +82,9 @@ struct Service {
     scoped: bool,
     /// How many times its `add_task` changed.
     changes: usize,
+    /// Where each list of its tools waits for the test to let it go, if
+    /// lists are held.
+    holds: Option<mpsc::UnboundedSender<oneshot::Sender<()>>>,
 }
 
 impl FakeService {
@@ -108,6 +111,7 @@ impl FakeService {
             scopes: HashMap::new(),
             scoped: false,
             changes: 0,
+            holds: None,
         }));
         let app = Router::new().fallback(answer).with_state(state.clone());
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -165,6 +169,14 @@ impl FakeService {
     /// Changes its `add_task`, as its server lists it.
     fn change(&self) {
         self.state.lock().unwrap().changes += 1;
+    }
+
+    /// Holds each list of its tools from now on, until the test sends on
+    /// the sender that the list sends here.
+    fn hold_lists(&self) -> mpsc::UnboundedReceiver<oneshot::Sender<()>> {
+        let (tx, rx) = mpsc::unbounded_channel();
+        self.state.lock().unwrap().holds = Some(tx);
+        rx
     }
 
     /// An API token made at the service, which its MCP server takes.
@@ -241,6 +253,19 @@ async fn answer(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    let holds = state.lock().unwrap().holds.clone();
+    let lists = || {
+        let request = serde_json::from_slice::<Value>(&body);
+        request.is_ok_and(|request| request["method"] == "tools/list")
+    };
+    if let Some(holds) = holds
+        && lists()
+    {
+        let (go, gone) = oneshot::channel();
+        if holds.send(go).is_ok() {
+            let _ = gone.await;
+        }
+    }
     let mut service = state.lock().unwrap();
     let base = service.base.clone();
     let form = || -> Value {
@@ -419,6 +444,23 @@ impl<'a> Session<'a> {
             _ => None,
         })
         .await
+    }
+
+    /// Waits for the next message of flow `flow`'s, which says it has
+    /// begun.
+    async fn begun(&mut self, flow: ConnectFlowId) {
+        let next = self
+            .until("the flow's next message", |message| {
+                let of = match &message {
+                    ToClient::ConnectBegun { flow }
+                    | ToClient::ConnectOpen { flow, .. }
+                    | ToClient::ConnectEnded { flow, .. } => *flow,
+                    _ => return None,
+                };
+                (of == flow).then_some(message)
+            })
+            .await;
+        assert_eq!(next, ToClient::ConnectBegun { flow });
     }
 
     /// Starts a flow connecting `target`, and waits for its sign-in's URL.
@@ -972,6 +1014,30 @@ async fn a_pasted_token_connects_without_a_sign_in() {
     let (_, vault) = world.vault();
     assert!(entries(&vault).is_empty());
     world.assert_clean().await;
+    running.stop().await;
+}
+
+/// A home's first message of a flow says that the flow has begun, while
+/// the home is still at work on it, and so does its first message to a
+/// device that sends the flow again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_flow_says_it_has_begun_first() {
+    let world = World::new(HomeKind::Cloud).await;
+    let service = FakeService::start().await;
+    let token = service.make_token();
+    let (running, _) = world.start(Vec::new()).await;
+    let mut session = Session::new(&running);
+    let mut lists = service.hold_lists();
+
+    let target = address(&service, None);
+    let flow = session.begin_with(target.clone(), Some(&token));
+    let held = lists.recv().await.unwrap();
+    session.begun(flow).await;
+    session.send(flow, target, Some(&token));
+    session.begun(flow).await;
+    held.send(()).unwrap();
+    lists.recv().await.unwrap().send(()).unwrap();
+    connected(session.ended(flow).await);
     running.stop().await;
 }
 

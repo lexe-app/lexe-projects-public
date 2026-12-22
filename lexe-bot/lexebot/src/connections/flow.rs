@@ -69,10 +69,11 @@ pub(crate) fn begin(
 }
 
 /// Opens flow `flow` for client `client`, which `connect` runs, unless the
-/// home halted. A device sends a flow again when its session opens, so a
-/// flow already open becomes `client`'s, and `client` gets its URL if it is
-/// out. One that ended lately runs no more, so that a pasted token connects
-/// once, and `client` gets its end.
+/// home halted, and tells `client` it has begun. A device sends a flow
+/// again when its session opens, so a flow already open becomes `client`'s,
+/// and `client` hears it has begun, then gets its URL if it is out. One
+/// that ended lately runs no more, so that a pasted token connects once,
+/// and `client` gets its end.
 pub(crate) fn open(
     home: &Arc<Home>,
     client: ClientId,
@@ -83,9 +84,12 @@ pub(crate) fn open(
         home.hub.connect_ended(flow, outcome);
         return;
     }
+    // Under the lock, so that `begun` goes before the flow's URL or end.
+    let begun = ToClient::ConnectBegun { flow };
     let mut flows = home.connections.flows.lock().unwrap();
     if let Some(open) = flows.get_mut(&flow) {
         open.client = client;
+        home.hub.send_to(client, begun);
         if let Some(opened) = &open.opened {
             home.hub.send_to(client, opened.clone());
         }
@@ -112,6 +116,7 @@ pub(crate) fn open(
         opened: None,
     };
     flows.insert(flow, open);
+    home.hub.send_to(client, begun);
 }
 
 /// Runs flow `flow`'s `connect` to its end, which every client hears of,
