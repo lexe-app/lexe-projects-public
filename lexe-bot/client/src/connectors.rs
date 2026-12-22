@@ -891,7 +891,8 @@ pub(crate) mod test {
 
     /// A pasted token goes only in its flow's start, which a session that
     /// opens sends while the flow starts: the flow drops it once it leaves
-    /// starting, however it does. One unheard of ends as such.
+    /// starting, however it does. One unheard of ends as such, cancelled at
+    /// its home, and still takes a connect its home made before the cancel.
     #[test]
     fn a_pasted_token_goes_only_in_its_start() {
         let mut log = started();
@@ -936,13 +937,19 @@ pub(crate) mod test {
         log.offers_connectors(Some(vec![ticktick()]));
         let flow = paste(&mut log);
         assert!(token_kept(&log));
-        log.state.home_flow_unheard(home(), flow);
+        let effects = log.state.home_flow_unheard(home(), flow);
+        assert_eq!(sent(effects), [ToHome::ConnectCancel { flow }]);
         assert!(!token_kept(&log));
         let shown = log.state.home_connect_view(home()).flow.unwrap();
         let ConnectState::Failed { error } = shown.state else {
             panic!("Failed: {:?}", shown.state);
         };
         assert_eq!(error.message, "Couldn't reach Cloud. Try again.");
+        assert!(log.state.home_flow_unheard(home(), flow).is_empty());
+        let ended = ConnectOutcome::ConnectorConnected { connector };
+        log.state.home_flow_ended(home(), flow, ended);
+        let shown = log.state.home_connect_view(home()).flow.unwrap();
+        assert_eq!(shown.state, ConnectState::Connected);
     }
 
     /// A connect that its home would refuse is refused at once, in words.

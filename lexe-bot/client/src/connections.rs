@@ -198,33 +198,51 @@ impl AccountState {
         }
     }
 
-    /// Flow `flow` on `home` ended as `outcome`, if this device runs it.
+    /// Flow `flow` on `home` ended as `outcome`, if this device runs it. One
+    /// that failed unheard still takes a connect, which its home may have
+    /// made before the cancel reached it.
     pub fn home_flow_ended(
         &mut self,
         home: HomeId,
         flow: ConnectFlowId,
         outcome: ConnectOutcome,
     ) {
-        if let Some(shown) = self.home_flow_mut(home, flow)
-            && shown.running()
-        {
+        let connected = matches!(
+            outcome,
+            ConnectOutcome::Connected { .. }
+                | ConnectOutcome::ConnectorConnected { .. }
+        );
+        let Some(shown) = self.home_flow_mut(home, flow) else {
+            return;
+        };
+        let failed = matches!(shown.state, ConnectState::Failed { .. });
+        if shown.running() || (failed && connected) {
             shown.set_state(helpers::ended(outcome));
         }
     }
 
     /// Flow `flow` on `home`, sent to it [`START_WAIT`] ago, fails if it
-    /// starts still, with no word of it from its home since.
-    pub fn home_flow_unheard(&mut self, home: HomeId, flow: ConnectFlowId) {
+    /// starts still, with no word of it from its home since, and is
+    /// cancelled at the home, as a dismissal cancels it.
+    pub fn home_flow_unheard(
+        &mut self,
+        home: HomeId,
+        flow: ConnectFlowId,
+    ) -> Vec<Effect> {
         let name = self
             .home(&home)
             .map_or("the home", |home| home.name.as_str());
         let why = format!("Couldn't reach {name}. Try again.");
-        if let Some(shown) = self.home_flow_mut(home, flow)
-            && shown.state == ConnectState::Starting
-        {
-            let error = ErrorView::new(ErrorKind::Other, why);
-            shown.set_state(ConnectState::Failed { error });
-        }
+        let Some(shown) = self
+            .home_flow_mut(home, flow)
+            .filter(|shown| shown.state == ConnectState::Starting)
+        else {
+            return Vec::new();
+        };
+        let error = ErrorView::new(ErrorKind::Other, why);
+        shown.set_state(ConnectState::Failed { error });
+        let message = ToHome::ConnectCancel { flow };
+        vec![Effect::Session { home, message }]
     }
 
     fn home_flow_mut(

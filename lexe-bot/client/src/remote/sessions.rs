@@ -1093,7 +1093,8 @@ impl Ctx {
     }
 
     /// Fails the flow that `message` starts, if it starts one, once
-    /// [`connections::START_WAIT`] passes with no word of it from `home`.
+    /// [`connections::START_WAIT`] passes with no word of it from `home`,
+    /// and cancels it there.
     fn flow_deadline(&self, home: HomeId, message: &ToHome) {
         let Some(flow) = started_flow(message) else {
             return;
@@ -1101,9 +1102,10 @@ impl Ctx {
         let ctx = self.clone();
         self.spawn_task(Box::pin(async move {
             ctx.platform.sleep(connections::START_WAIT).await;
-            ctx.update_account(|account| {
-                account.state.home_flow_unheard(home, flow);
+            let effects = ctx.update_account(|account| {
+                account.state.home_flow_unheard(home, flow)
             });
+            ctx.run_effects(effects.unwrap_or_default());
         }));
     }
 

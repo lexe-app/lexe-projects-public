@@ -4,13 +4,16 @@
 use lexe_bot_core::ids::ConnectorId;
 
 use super::*;
-use crate::{remote::sessions::FLOWS_KEPT, view::ConnectTarget};
+use crate::{
+    connections::START_WAIT, remote::sessions::FLOWS_KEPT, view::ConnectTarget,
+};
 
 /// A token pasted for a connector goes to its home in each start of its
 /// flow, and nowhere else: no view, error, stored value or session holds
 /// it. A flow pasted while its home is out of reach starts as the home's
 /// session opens, and Cancel cancels it. A flow whose home says no word of
-/// it within its time fails.
+/// it within its time fails and is cancelled there, and still shows a
+/// connect that the home made before the cancel.
 #[tokio::test]
 async fn pastes_a_connectors_token_and_keeps_it_nowhere() {
     const TOKEN: &str = "5f0d1c4e2a9b8c7d6e5f4a3b2c1d0e9f";
@@ -58,7 +61,9 @@ async fn pastes_a_connectors_token_and_keeps_it_nowhere() {
     watch.until("dismissed", |w| flow(w).is_none()).await;
 
     // The home says nothing of the second.
-    client.dispatch(paste.clone());
+    tokio::time::pause();
+    let sent_at = tokio::time::Instant::now();
+    client.dispatch(paste);
     let unheard = "Couldn't reach Cloud. Try again.";
     watch
         .until("unheard", |w| match flow(w) {
@@ -66,20 +71,26 @@ async fn pastes_a_connectors_token_and_keeps_it_nowhere() {
             _ => false,
         })
         .await;
-
-    client.dispatch(paste);
-    poll_until("the third start", async || starts().len() >= 3).await;
+    assert!(sent_at.elapsed() >= START_WAIT);
     let sent = starts();
     assert!(sent.iter().all(|(_, token)| token == TOKEN), "{sent:?}");
+    let &[_, (second, _)] = &sent[..] else {
+        panic!("Two starts: {sent:?}");
+    };
+    let cancel = ToHome::ConnectCancel { flow: second };
+    let cancelled = async || received.lock().unwrap().contains(&cancel);
+    poll_until("its cancel at the deadline", cancelled).await;
+
     let connected = ConnectOutcome::ConnectorConnected {
         connector: ConnectorId::from_array([1; 16]),
     };
     sends.lock().unwrap().push(ToClient::ConnectEnded {
-        flow: sent[2].0,
+        flow: second,
         outcome: connected,
     });
     let done = Some(ConnectState::Connected);
-    watch.until("connected", |w| flow(w) == done).await;
+    watch.until("connected late", |w| flow(w) == done).await;
+    tokio::time::resume();
 
     // Every view and error sent, every value stored, and what each session
     // kept of its flow.

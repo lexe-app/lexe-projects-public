@@ -1063,7 +1063,7 @@ impl Ctx {
     }
 
     /// Runs `effects`, as the client runs an intent's.
-    fn run_effects(&self, effects: Vec<Effect>) {
+    pub(super) fn run_effects(&self, effects: Vec<Effect>) {
         if let Some(client) = self.client.upgrade() {
             client.run(effects);
         }
