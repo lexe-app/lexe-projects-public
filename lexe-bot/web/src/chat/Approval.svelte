@@ -184,9 +184,11 @@ function alwaysAllow() {
     color: var(--warn-text);
   }
 
+  /* A connector's tool title can be one long word. */
   h3 {
     min-width: 0;
     font-size: var(--fs-sm);
+    overflow-wrap: anywhere;
   }
 
   .detail {
@@ -303,8 +305,10 @@ function alwaysAllow() {
     font-size: var(--fs-sm);
   }
 
+  /* Three of them wrap on a narrow phone. */
   .buttons {
     display: flex;
+    flex-wrap: wrap;
     gap: var(--space-2);
     justify-content: flex-end;
   }
