@@ -849,10 +849,12 @@ function wake(home: HomeView, button: HTMLElement) {
     outline-offset: -2px;
   }
 
-  /* Their icons under the search's. */
+  /* Their icons under the search's. Their words stay on one line, where the
+     current one's heavier type would otherwise wrap in half the row. */
   .new a,
   .new button {
     padding: 0 var(--space-3);
+    white-space: nowrap;
   }
 
   .new button {
