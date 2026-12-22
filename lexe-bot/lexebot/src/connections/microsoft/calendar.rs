@@ -49,7 +49,7 @@ use crate::connections::{
     ApiError, ConnectionSource, Moment, Wrote,
     api::Api,
     calendar::{
-        Attendee, Calendar, CalendarInfo, Event, EventChange, EventQuery,
+        self, Attendee, Calendar, CalendarInfo, Event, EventChange, EventQuery,
         EventTime, NewEvent, Organizer, Pattern, Recurrence, Repeats, Response,
         SeriesEnd, Span, Zone,
     },
@@ -273,7 +273,7 @@ impl OutlookCalendar {
     ) -> Result<(), ApiError> {
         if !event.is_organizer {
             return match notify {
-                true => Err(helpers::not_organizer()),
+                true => Err(calendar::not_organizer()),
                 false => Ok(()),
             };
         }
@@ -561,18 +561,6 @@ mod helpers {
             None => vec!["calendar"],
         };
         me(&[calendar.as_slice(), rest].concat())
-    }
-
-    /// The refusal of a write that would reach others to an event the
-    /// account doesn't organize.
-    pub(super) fn not_organizer() -> ApiError {
-        ApiError::Refused(
-            "Nothing was changed: someone else organizes this event, so \
-             Microsoft changes or deletes only the user's own copy of it and \
-             tells nobody. Call again with `notify` false, or answer the \
-             invitation to tell the organizer"
-                .to_owned(),
-        )
     }
 
     /// `when`, an event's start, or its end if `end`, a day if `all_day`.
@@ -1182,7 +1170,7 @@ mod test {
     async fn an_attendee_changes_nothing_for_others() {
         let world = World::new().await;
         let id = world.microsoft.add_event(&carol(), None, invitation());
-        let not_organizer = Err(helpers::not_organizer());
+        let not_organizer = Err(calendar::not_organizer());
         let renamed = world.update(&id, retitle("Mine"), true);
         assert_eq!(renamed.await, not_organizer);
         let both = EventChange {
@@ -1194,7 +1182,7 @@ mod test {
                    call that changes nothing else";
         assert_eq!(both, Err(ApiError::Refused(why.to_owned())));
         let deleted = world.calendar.delete(None, &id, true).await;
-        assert_eq!(deleted, Err(helpers::not_organizer()));
+        assert_eq!(deleted, Err(calendar::not_organizer()));
         assert!(world.calls("PATCH").is_empty());
         assert!(world.calls("POST").is_empty());
         assert!(world.calls("DELETE").is_empty());
@@ -1289,6 +1277,7 @@ mod test {
         let changes = [
             (&invited, retitle("Mine"), true),
             (&invited, both, true),
+            (&invited, invite.clone(), true),
             (&review, answer(Response::Accepted), true),
             (&review, retitle("Final"), false),
             (&alone, invite, false),

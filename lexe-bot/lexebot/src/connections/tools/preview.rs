@@ -8,7 +8,8 @@
 //!    drops it.
 //! 3. What the call does, a line each: `Label: value` for what it sets, as
 //!    `Time: <as it is> → <as it will be>`, and a sentence for the rest.
-//! 4. That the call emails nobody, if so, in a sentence.
+//! 4. That the call emails nobody, if so, in a sentence, which first says if
+//!    the call reaches only the user's own copy of the event.
 //!
 //! What a stranger wrote (a title, a place, an address) is made one line,
 //! inside a line that starts with the tool's own words, so that it can't
@@ -23,7 +24,7 @@ use lexe_bot_core::text;
 use super::{PlannedDelete, PlannedUpdate};
 use crate::connections::{
     Moment,
-    calendar::{Event, EventChange, EventTime, Repeats, Response, Span, Zone},
+    calendar::{Event, EventTime, Repeats, Response, Span, Zone},
 };
 
 /// The most characters of a title or a place shown.
@@ -47,11 +48,7 @@ pub(super) fn update(planned: &PlannedUpdate, user: Option<&Zone>) -> String {
         others,
         ..
     } = planned;
-    let just_answer = EventChange {
-        response: change.response,
-        ..EventChange::default()
-    };
-    let answers_only = change.response.is_some() && *change == just_answer;
+    let answers_only = change.only_answers();
     let organizer = event.organizer.as_ref().filter(|organizer| {
         !organizer.own
             && !organizer.address.eq_ignore_ascii_case(&reached.address)
@@ -67,6 +64,16 @@ pub(super) fn update(planned: &PlannedUpdate, user: Option<&Zone>) -> String {
         ),
         Some(_) if answers_only && !notify => Emailed::Nobody(
             "Doesn't email your answer to the organizer".to_owned(),
+        ),
+        _ if planned.own_copy() => Emailed::Nobody(
+            match change.response {
+                Some(_) =>
+                    "Changes only your copy of the event, but for your \
+                     answer. Nobody is emailed",
+                None =>
+                    "Changes only your copy of the event. Nobody is emailed",
+            }
+            .to_owned(),
         ),
         _ => emails(*others, *notify, &told),
     };
@@ -88,7 +95,12 @@ pub(super) fn delete(planned: &PlannedDelete, user: Option<&Zone>) -> String {
         Repeats::Occurrence { .. } => "Deletes this occurrence",
     };
     let told = shown(&event.guests(&reached.address));
-    let emailed = emails(*others, *notify, &told);
+    let emailed = match planned.own_copy() {
+        true => Emailed::Nobody(
+            "Removes it from your calendar only. Nobody is emailed".to_owned(),
+        ),
+        false => emails(*others, *notify, &told),
+    };
     card(which(event, user), emailed, vec![deletes.to_owned()])
 }
 
@@ -412,7 +424,7 @@ mod test {
     use super::*;
     use crate::{
         connections::{
-            calendar::{Attendee, Calendar, Organizer},
+            calendar::{Attendee, Calendar, EventChange, Organizer},
             google::calendar::GoogleCalendar,
             mail::Address,
             tools::{Reached, helpers},
@@ -1154,13 +1166,47 @@ mod test {
             (
                 changing(
                     organized_by(sync(), "dee@example.com"),
-                    renames_and_answers,
+                    renames_and_answers.clone(),
                     true,
                 ),
                 "“Sync” · Fri, Dec 18, 2026, 3:00 PM\n\
                  Note: Emails the guest, dee@example.com\n\
                  Title: “Sync” → “Lunch”\n\
                  Answers: accepted",
+            ),
+            // A guest's change or delete that emails nobody, which reaches
+            // only the user's copy, but for an answer.
+            (
+                changing(
+                    organized_by(sync(), "dee@example.com"),
+                    titled("Lunch"),
+                    false,
+                ),
+                "“Sync” · Fri, Dec 18, 2026, 3:00 PM\n\
+                 Title: “Sync” → “Lunch”\n\
+                 Changes only your copy of the event. Nobody is emailed",
+            ),
+            (
+                changing(
+                    organized_by(sync(), "dee@example.com"),
+                    renames_and_answers,
+                    false,
+                ),
+                "“Sync” · Fri, Dec 18, 2026, 3:00 PM\n\
+                 Title: “Sync” → “Lunch”\n\
+                 Answers: accepted\n\
+                 Changes only your copy of the event, but for your answer. \
+                 Nobody is emailed",
+            ),
+            (
+                deleting(
+                    organized_by(sync(), "dee@example.com"),
+                    false,
+                    berlin(),
+                ),
+                "“Sync” · Fri, Dec 18, 2026, 3:00 PM\n\
+                 Deletes the event\n\
+                 Removes it from your calendar only. Nobody is emailed",
             ),
             // A change of everything: ten lines, whole under the caps.
             (update(&changes_everything, None), everything_said.as_str()),

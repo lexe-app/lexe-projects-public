@@ -25,15 +25,14 @@
 //! <https://developers.google.com/workspace/calendar/api/v3/reference/events>
 //! An event's zone is its start's `timeZone`, else its calendar's. A
 //! write's `sendUpdates` is `all` when it tells the attendees, else `none`.
-//! But a guest's change, of an event that someone else organizes, reaches
-//! only the account's own copy and tells nobody, whatever its
-//! `sendUpdates`. A move on live accounts showed it, of an event that let
-//! its guests modify it (`guestsCanModify`), and Google's guide says it of
-//! every guest's change:
+//! But of what a guest does to an event that someone else organizes, only
+//! their answer reaches anyone: any other change, or a delete, is of the
+//! account's own copy and tells nobody, whatever its `sendUpdates`. A move
+//! on live accounts showed it, of an event that let its guests modify it
+//! (`guestsCanModify`), and Google's guide says it of every guest's change:
 //! <https://developers.google.com/workspace/calendar/api/concepts/inviting-attendees-to-events>
-//! So a guest's change that is to tell the guests of what they all see is
-//! refused. A guest's delete is written as any other, as what Google does
-//! with one is not yet tried.
+//! So a guest's write that is to tell others is refused, unless it only
+//! answers.
 //!
 //! A series moved keeps the days its rule falls on: its rule's lines name
 //! times, which move with it (see `helpers::moved`).
@@ -56,7 +55,7 @@ use crate::connections::{
     ApiError, ConnectionSource, Moment, Wrote,
     api::Api,
     calendar::{
-        Attendee, Calendar, CalendarInfo, Event, EventChange, EventQuery,
+        self, Attendee, Calendar, CalendarInfo, Event, EventChange, EventQuery,
         EventTime, NewEvent, Organizer, Pattern, Recurrence, Repeats, Response,
         SeriesEnd, Span, Zone,
     },
@@ -180,8 +179,8 @@ impl GoogleCalendar {
     }
 
     /// The properties that `change` of event `id` sets, reading the event
-    /// now if the change keeps some of what it has or is to tell the guests
-    /// of what they all see; or why it can't be made, telling them if
+    /// now if the change keeps some of what it has or is to tell others of
+    /// more than an answer; or why it can't be made, telling them if
     /// `notify`. Both [`Calendar::update`] and [`Calendar::check`] refuse by
     /// it, so that they agree.
     async fn change(
@@ -202,24 +201,14 @@ impl GoogleCalendar {
             body.insert("description".to_owned(), json!(description));
         }
         let lists = change.attendees.is_some() || change.response.is_some();
-        // Whether it is to tell the guests of a change of what they all see.
-        let told = notify
-            && (change.title.is_some()
-                || change.span.is_some()
-                || change.location.is_some()
-                || change.description.is_some());
+        // Whether it is to tell others of more than an answer.
+        let told = notify && !change.only_answers();
         let current = match change.span.is_some() || lists || told {
             true => self.raw(calendar, id).await?,
             false => Value::Null,
         };
         if told && helpers::guests_own(&current) {
-            return Err(ApiError::Refused(
-                "Nothing was changed: someone else organizes this event, so \
-                 Google changes only the user's own copy of it and tells \
-                 nobody. Call again with `notify` false, or answer the \
-                 invitation to tell the organizer"
-                    .to_owned(),
-            ));
+            return Err(calendar::not_organizer());
         }
         if let Some(span) = &change.span {
             let (start, end, rule) = helpers::span(span);
@@ -251,6 +240,21 @@ impl GoogleCalendar {
             }
         }
         Ok(body)
+    }
+
+    /// Refuses a delete of event `id`, telling its guests if `notify`, that
+    /// can't tell them. Both [`Calendar::delete`] and [`Calendar::check`]
+    /// refuse by it, so that they agree.
+    async fn check_delete(
+        &self,
+        calendar: Option<&str>,
+        id: &str,
+        notify: bool,
+    ) -> Result<(), ApiError> {
+        if notify && helpers::guests_own(&self.raw(calendar, id).await?) {
+            return Err(calendar::not_organizer());
+        }
+        Ok(())
     }
 
     /// The attendees `change` leaves the event with, which has `current`,
@@ -405,17 +409,17 @@ impl Calendar for GoogleCalendar {
         id: &str,
         notify: bool,
     ) -> Result<Wrote<()>, ApiError> {
+        self.check_delete(calendar, id, notify).await?;
         let path = helpers::path(calendar, &[id]);
         let query = [helpers::send_updates(notify)];
         self.api.act(Method::DELETE, &path, &query, None).await
     }
 
-    /// A guest's change of what every guest sees, of an event someone else
-    /// organizes, is refused if it is to tell them: Google would change the
-    /// account's copy alone and tell nobody, even where guests may modify
-    /// the event (see the module's doc). Any other change is refused only as
-    /// it can't be made. A delete never is: what Google does with a guest's
-    /// is not yet tried.
+    /// A guest's change or delete that is to tell others is refused, unless
+    /// it only answers: Google would write the account's copy alone and tell
+    /// nobody, even where guests may modify the event (see the module's
+    /// doc). Any other change is refused only as it can't be made, and any
+    /// other delete never is.
     async fn check(
         &self,
         calendar: Option<&str>,
@@ -423,10 +427,11 @@ impl Calendar for GoogleCalendar {
         change: Option<&EventChange>,
         notify: bool,
     ) -> Result<(), ApiError> {
-        if let Some(change) = change {
-            self.change(calendar, id, change, notify).await?;
+        match change {
+            Some(change) =>
+                self.change(calendar, id, change, notify).await.map(drop),
+            None => self.check_delete(calendar, id, notify).await,
         }
-        Ok(())
     }
 
     fn missing_day(&self) -> &'static str {
@@ -453,7 +458,7 @@ mod helpers {
         ("sendUpdates", if notify { "all" } else { "none" })
     }
 
-    /// Whether a change of `event`, as Google has it, is a guest's own:
+    /// Whether a write to `event`, as Google has it, is a guest's own:
     /// someone else organizes it.
     pub(super) fn guests_own(event: &Value) -> bool {
         let organizer = &event["organizer"];

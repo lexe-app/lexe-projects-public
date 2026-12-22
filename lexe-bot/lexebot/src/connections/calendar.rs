@@ -266,6 +266,29 @@ pub struct EventChange {
     pub response: Option<Response>,
 }
 
+/// The refusal of a guest's write that is to tell others, and does more than
+/// answer, to an event that someone else organizes.
+pub fn not_organizer() -> ApiError {
+    ApiError::Refused(
+        "Nothing was changed: someone else organizes this event, so only the \
+         user's answer to it reaches anyone. To tell the organizer, answer \
+         the invitation or write to them. To change or delete the user's own \
+         copy alone, call again with `notify` false."
+            .to_owned(),
+    )
+}
+
+impl EventChange {
+    /// Whether it gives the account's answer and changes nothing else.
+    pub fn only_answers(&self) -> bool {
+        let answer = Self {
+            response: self.response,
+            ..Self::default()
+        };
+        self.response.is_some() && *self == answer
+    }
+}
+
 impl EventTime {
     /// `text`: a date, such as `2026-11-20`, or an RFC 3339 time with an
     /// offset.
@@ -422,6 +445,15 @@ impl Event {
     pub fn response(&self) -> Option<Response> {
         let own = self.attendees.iter().find(|attendee| attendee.own)?;
         Some(own.response)
+    }
+
+    /// Whether someone else organizes it, so that the account is a guest:
+    /// only its answer reaches anyone, and any other change or a delete is
+    /// of its own copy alone.
+    pub fn someone_elses(&self) -> bool {
+        self.organizer
+            .as_ref()
+            .is_some_and(|organizer| !organizer.own)
     }
 
     /// Whom a change to it reaches besides the account, at `account`: its

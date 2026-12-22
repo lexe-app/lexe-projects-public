@@ -2012,6 +2012,14 @@ impl Tool for CreateEvent {
 }
 
 impl PlannedUpdate {
+    /// Whether it changes only the user's own copy of the event, but for
+    /// their answer if it gives one, and tells nobody.
+    fn own_copy(&self) -> bool {
+        !self.notify
+            && self.event.someone_elses()
+            && !self.change.only_answers()
+    }
+
     /// Refuses the change if the provider would before it writes, as the
     /// write itself does.
     async fn check(&self) -> Result<(), String> {
@@ -2116,6 +2124,8 @@ impl UpdateEvent {
         input: Value,
         cx: &mut ToolContext<'_>,
     ) -> Result<String, String> {
+        let planned = self.plan(input, cx.time_zone()).await?;
+        let own_copy = planned.own_copy();
         let PlannedUpdate {
             reached: Reached { name, address },
             calendar,
@@ -2127,7 +2137,7 @@ impl UpdateEvent {
             moved,
             others,
             ..
-        } = self.plan(input, cx.time_zone()).await?;
+        } = planned;
         helpers::guests_as_asked(&event, &address, cx.bound())?;
 
         let on = on.as_deref();
@@ -2135,11 +2145,7 @@ impl UpdateEvent {
         let changed =
             changed.map_err(helpers::failed(Grant::Calendar, &name))?;
         if others {
-            let answer = EventChange {
-                response: change.response,
-                ..EventChange::default()
-            };
-            let (done, maybe, kind) = match change == answer {
+            let (done, maybe, kind) = match change.only_answers() {
                 true => {
                     let to = match event.repeats {
                         Repeats::Series => " to a repeating event",
@@ -2193,6 +2199,12 @@ impl UpdateEvent {
                 return Err(helpers::unanswered(&may, look));
             }
         };
+        if own_copy {
+            answer["own_copy"] = json!(match change.response {
+                Some(_) => helpers::OWN_COPY_ANSWERED,
+                None => helpers::OWN_COPY_CHANGED,
+            });
+        }
         if series_moved {
             answer["occurrences"] = json!(helpers::SERIES_MOVED);
         }
@@ -2215,6 +2227,9 @@ impl Tool for UpdateEvent {
         "Change an event in one of the user's calendars, or the user's answer \
          to an invitation. `notify` says whether the event's guests are \
          emailed about the change; for an answer, whether its organizer is. \
+         On an event that someone else organizes, only the user's answer \
+         reaches anyone: any other change is made to the user's own copy \
+         alone and tells nobody, so with `notify` it is refused. \
          The user approves the call on their device first, unless they \
          turned that off. A call the calendar can't carry out as `notify` \
          says is refused before anything changes, and says why."
@@ -2328,6 +2343,12 @@ impl Tool for UpdateEvent {
 }
 
 impl PlannedDelete {
+    /// Whether it deletes only the user's own copy of the event, and tells
+    /// nobody.
+    fn own_copy(&self) -> bool {
+        !self.notify && self.event.someone_elses()
+    }
+
     /// Refuses the delete if the provider would before it deletes, as the
     /// delete itself does.
     async fn check(&self) -> Result<(), String> {
@@ -2371,6 +2392,8 @@ impl DeleteEvent {
         input: Value,
         cx: &mut ToolContext<'_>,
     ) -> Result<String, String> {
+        let planned = self.plan(input).await?;
+        let own_copy = planned.own_copy();
         let PlannedDelete {
             reached: Reached { name, address },
             calendar,
@@ -2379,7 +2402,7 @@ impl DeleteEvent {
             notify,
             event,
             others,
-        } = self.plan(input).await?;
+        } = planned;
         helpers::guests_as_asked(&event, &address, cx.bound())?;
 
         let on = on.as_deref();
@@ -2398,8 +2421,11 @@ impl DeleteEvent {
         }
         match deleted {
             Wrote::Done(()) | Wrote::Unread => {
-                let deleted = json!({ "account": name, "deleted": id });
-                Ok(deleted.to_string())
+                let mut answer = json!({ "account": name, "deleted": id });
+                if own_copy {
+                    answer["own_copy"] = json!(helpers::OWN_COPY_DELETED);
+                }
+                Ok(answer.to_string())
             }
             Wrote::Unanswered => {
                 let told = if others { ", and the others told" } else { "" };
@@ -2418,7 +2444,9 @@ impl Tool for DeleteEvent {
 
     fn description(&self) -> &str {
         "Delete an event from one of the user's calendars. `notify` says \
-         whether its guests are emailed that it is cancelled. The user \
+         whether its guests are emailed that it is cancelled. An event that \
+         someone else organizes is deleted from the user's own calendar \
+         alone and tells nobody, so with `notify` it is refused. The user \
          approves the call on their device first, unless they turned that \
          off. A call the calendar can't carry out as `notify` says is \
          refused before anything is deleted, and says why."
@@ -3121,6 +3149,23 @@ mod helpers {
         let moment = text.map(|text| Moment::parse(&text)).transpose();
         moment.map_err(|e| format!("`{field}`: {e}"))
     }
+
+    /// What an update's answer says of a change of the user's own copy
+    /// alone, of an event someone else organizes.
+    pub(super) const OWN_COPY_CHANGED: &str = "Only the user's own copy of \
+        the event was changed, and nobody was emailed: someone else organizes \
+        it, and their next change to it may undo this.";
+
+    /// As [`OWN_COPY_CHANGED`], of a change that gives their answer too.
+    pub(super) const OWN_COPY_ANSWERED: &str = "Only the user's own copy of \
+        the event was changed, apart from their answer, and nobody was \
+        emailed: someone else organizes it, and their next change to it may \
+        undo this.";
+
+    /// As [`OWN_COPY_CHANGED`], of a delete.
+    pub(super) const OWN_COPY_DELETED: &str = "Only the user's own copy of \
+        the event was deleted, and nobody was emailed: someone else organizes \
+        it, and their next change to it may bring it back.";
 
     /// What an update's answer says of a series moved.
     pub(super) const SERIES_MOVED: &str = "Moving a series may undo \
