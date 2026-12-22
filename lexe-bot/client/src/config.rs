@@ -158,8 +158,7 @@ impl Config {
 }
 
 impl Environment {
-    /// The key its feedback is sealed to: none in prod until its key pair
-    /// is made, so that prod sends none.
+    /// The key its feedback is sealed to, if it has one.
     pub(crate) fn feedback_key(self) -> Option<hpke::PublicKey> {
         let key = match self {
             Self::Dev => Some(feedback::DEV_KEY),
@@ -208,13 +207,14 @@ mod test {
         }
     }
 
-    /// Prod has no feedback key until its key pair is made: this changes
-    /// with [`feedback::PROD_KEY`].
+    /// Each environment seals its feedback to a key of its own.
     #[test]
-    fn prod_sends_no_feedback_yet() {
-        assert_eq!(Environment::Prod.feedback_key(), None);
+    fn each_environment_has_its_feedback_key() {
         let dev = Environment::Dev.feedback_key().unwrap();
         let staging = Environment::Staging.feedback_key().unwrap();
+        let prod = Environment::Prod.feedback_key().unwrap();
         assert_ne!(dev, staging);
+        assert_ne!(staging, prod);
+        assert_ne!(dev, prod);
     }
 }

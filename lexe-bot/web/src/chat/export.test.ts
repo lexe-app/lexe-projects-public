@@ -161,7 +161,7 @@ describe("a chat's menus", () => {
     ]);
   });
 
-  it("offer no feedback where the client can't send it, as prod's", () => {
+  it("offer no feedback where the client can't send it", () => {
     const { items } = show({ ...taken, held: true }, false);
     expect(items("Chat actions")).toEqual([
       "New chat on this home",

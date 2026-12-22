@@ -90,10 +90,10 @@ impl Draft {
         })
     }
 
-    /// It as feedback from `software`, sealed to `key`, which prod lacks
-    /// until its key pair is made. Each picture is encoded where it holds up
-    /// no task, letting the platform's other work run between them, as the
-    /// web's renders where they are encoded.
+    /// It as feedback from `software`, sealed to `key`, which a deployment
+    /// may lack. Each picture is encoded where it holds up no task, letting
+    /// the platform's other work run between them, as the web's renders
+    /// where they are encoded.
     pub(crate) async fn seal(
         self,
         platform: &dyn Platform,

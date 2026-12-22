@@ -15,8 +15,8 @@ fn screenshot() -> Vec<u8> {
     data
 }
 
-/// The account offers feedback where the environment has a key to seal it
-/// to: nowhere in prod, until its key pair is made.
+/// The account offers feedback in each environment, as each has a key to
+/// seal it to.
 #[tokio::test]
 async fn feedback_is_offered_where_it_can_be_sent() {
     let (_, _, watch) = signed_up().await;
@@ -33,7 +33,7 @@ async fn feedback_is_offered_where_it_can_be_sent() {
         client.inner().read(|state| state.sends_feedback)
     };
     assert!(sends(Environment::Staging));
-    assert!(!sends(Environment::Prod));
+    assert!(sends(Environment::Prod));
 }
 
 /// A feedback goes sealed, with its counts in the query, and with the

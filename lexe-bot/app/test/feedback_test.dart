@@ -66,8 +66,8 @@ class StubFile extends XFile {
   Future<Uint8List> readAsBytes() => this.read();
 }
 
-/// The account on prod's client, which has no key to seal feedback to.
-final prodAccount = AccountView(
+/// The account on a client that has no key to seal feedback to.
+final keylessAccount = AccountView(
   number: readyAccount.number,
   emailRefused: false,
   changingPassword: false,
@@ -254,10 +254,8 @@ void main() {
     expect(find.text(include), findsNothing);
   });
 
-  testWidgets("prod's client, which can't send it, offers it nowhere", (
-    tester,
-  ) async {
-    final t = await pumpApp(tester, account: prodAccount);
+  testWidgets("a client that can't send it offers it nowhere", (tester) async {
+    final t = await pumpApp(tester, account: keylessAccount);
     t.openChat([userBlock("1", "Hi"), replyBlock("2", "Hello")]);
     await tester.pumpAndSettle();
     expect(find.text("Share feedback"), findsNothing);
@@ -273,7 +271,7 @@ void main() {
     await tester.pumpAndSettle();
 
     // Nor a phone's Settings.
-    await pumpApp(tester, size: const Size(390, 844), account: prodAccount);
+    await pumpApp(tester, size: const Size(390, 844), account: keylessAccount);
     await tapAndSettle(tester, find.byTooltip("Settings"));
     final lock = find.widgetWithText(ListTile, "Lock");
     await tester.ensureVisible(lock);

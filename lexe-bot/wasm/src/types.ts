@@ -119,7 +119,7 @@ file_cache: FileCache,
 model_consent: boolean, 
 /**
  * Whether this client can send feedback: its servers' environment has
- * a key to seal it to, which prod lacks until its key pair is made.
+ * a key to seal it to.
  * Where it can't, a UI offers no "Share feedback".
  */
 sends_feedback: boolean, };

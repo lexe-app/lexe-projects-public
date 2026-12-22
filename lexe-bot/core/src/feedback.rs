@@ -29,9 +29,11 @@ pub const DEV_KEY: [u8; 32] = hex::decode_const(
 pub const STAGING_KEY: [u8; 32] = hex::decode_const(
     b"c4d5c01196dd7d6454f3f09ac302b75f1cacb2088bffc3835342f022dd14c270",
 );
-/// Prod's feedback key: a placeholder until its key pair is made, so that
-/// prod's clients refuse to send feedback.
-pub const PROD_KEY: Option<[u8; 32]> = None;
+/// Prod's feedback key. A deployment without one sends no feedback, and its
+/// backend keeps none.
+pub const PROD_KEY: Option<[u8; 32]> = Some(hex::decode_const(
+    b"7bba53b679309e3e1e5955f17a1cfee25cfee7ee6b38b020be5f417f5c53a773",
+));
 
 /// The HPKE `info` of a feedback, which no other sealing uses.
 pub const INFO: &[u8] = b"lexe.bot/feedback/v1";
@@ -466,11 +468,14 @@ mod test {
 
     #[test]
     fn keys_are_keys() {
-        for key in [DEV_KEY, STAGING_KEY] {
+        let prod = PROD_KEY.unwrap();
+        for key in [DEV_KEY, STAGING_KEY, prod] {
             let key = hpke::PublicKey::from_array(key);
             let mut rng = FastRng::from_u64(1);
             assert!(feedback().seal(&mut rng, &key).is_ok());
         }
         assert_ne!(DEV_KEY, STAGING_KEY);
+        assert_ne!(STAGING_KEY, prod);
+        assert_ne!(DEV_KEY, prod);
     }
 }
