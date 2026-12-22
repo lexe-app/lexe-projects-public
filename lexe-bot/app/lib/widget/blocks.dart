@@ -3085,7 +3085,7 @@ String formatBytes(int bytes) {
 /// will do where its tool says: Allow or Deny, and Always allow where the
 /// client offers it, then what was answered. A connector's call is titled by
 /// its preview's first line, and shows its input at first where it offers no
-/// Always allow.
+/// Always allow or its preview doesn't show the whole input.
 class ApprovalCard extends StatelessWidget {
   const ApprovalCard({
     super.key,
@@ -3231,7 +3231,8 @@ class ApprovalCard extends StatelessWidget {
             ),
           const SizedBox(height: Space.s200),
           _Disclosure(
-            open: !named && !this.approval.always,
+            open:
+                !named && (!this.approval.always || !this.approval.showsInput),
             header: Padding(
               padding: const EdgeInsets.only(left: 26),
               child: Text(

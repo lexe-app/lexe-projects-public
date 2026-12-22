@@ -562,6 +562,20 @@ void main() {
       expect(input(), findsOne);
     });
 
+    testWidgets("shows its input at first where its lines show part", (
+      tester,
+    ) async {
+      await showApproval(
+        tester,
+        always: true,
+        alwaysAsks: false,
+        preview: creates,
+        showsInput: false,
+      );
+      expect(input(), findsOne);
+      expect(find.text("Always allow"), findsOne);
+    });
+
     testWidgets("may be allowed always where the client offers it", (
       tester,
     ) async {
