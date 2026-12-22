@@ -164,6 +164,11 @@ struct Fake {
     remotes: HashMap<String, (i64, String)>,
     /// The elements that are password fields.
     passwords: Vec<i64>,
+    /// The tag and attributes of each element, where not as its role makes
+    /// them ([`FakeBrowser::element`]).
+    elements: HashMap<i64, (String, Vec<String>)>,
+    /// Whether a full tree marks the focus ([`FakeBrowser::mark_focus`]).
+    marking_focus: bool,
     /// What a click on each element does, a hover over it, and a press of
     /// each key.
     clicks: HashMap<i64, Vec<Reaction>>,
@@ -339,6 +344,11 @@ impl FakeBrowser {
         self.0.lock().unwrap().focus_moves.insert(id, to);
     }
 
+    /// Has element `id` hold the focus, as a page's script may put it there.
+    pub fn focus(&self, id: i64) {
+        self.0.lock().unwrap().focused = Some(id);
+    }
+
     /// Has element `text`'s name show what field `field` holds, once
     /// something is typed into it.
     pub fn echo(&self, field: i64, text: i64) {
@@ -379,6 +389,20 @@ impl FakeBrowser {
     /// [`Self::PASSWORD`].
     pub fn set_password(&self, id: i64) {
         self.0.lock().unwrap().passwords.push(id);
+    }
+
+    /// Has element `id` be a `tag` of `attributes`, each attribute's name
+    /// then its value, in place of what its role makes it.
+    pub fn element(&self, id: i64, tag: &str, attributes: &[&str]) {
+        let attributes = attributes.iter().map(|a| a.to_string()).collect();
+        let element = (tag.to_owned(), attributes);
+        self.0.lock().unwrap().elements.insert(id, element);
+    }
+
+    /// Has each full tree mark the focus, as a browser's does: the element
+    /// that holds it, and its tree's root, say so. A read then shows it.
+    pub fn mark_focus(&self) {
+        self.0.lock().unwrap().marking_focus = true;
     }
 
     /// Has the page make password field `id` plain, as its "Show password"
@@ -1278,7 +1302,11 @@ impl Fake {
                             self.frame(&url, id).map(|(_, _, nodes)| nodes),
                         None => self.sites.get(&url).map(|site| &site.nodes),
                     });
-                result(json!({ "nodes": nodes.cloned().unwrap_or(json!([])) }))
+                let mut nodes = nodes.cloned().unwrap_or(json!([]));
+                if self.marking_focus {
+                    Self::mark_focus_in(&mut nodes, self.focused);
+                }
+                result(json!({ "nodes": nodes }))
             }
             "Accessibility.getPartialAXTree" => {
                 if self.holding_reads.contains(&node_id) {
@@ -1325,27 +1353,11 @@ impl Fake {
                 _ => error("Could not compute box model."),
             },
             "DOM.describeNode" => {
-                let attributes = match self.passwords.contains(&node_id) {
-                    true => json!([
-                        "type",
-                        "password",
-                        "value",
-                        FakeBrowser::PASSWORD
-                    ]),
-                    false => json!([]),
+                let nodes = self.nodes(session).cloned().unwrap_or_default();
+                let node = match params["depth"] == json!(-1) {
+                    true => self.described_tree(&nodes, node_id),
+                    false => self.described(&nodes, node_id),
                 };
-                let role = self
-                    .nodes(session)
-                    .and_then(|nodes| Self::node(nodes, node_id))
-                    .map(|node| node["role"]["value"].clone());
-                let name = match role.as_ref().and_then(Value::as_str) {
-                    Some("combobox" | "listbox") => "SELECT",
-                    Some("button") => "BUTTON",
-                    Some("textbox") | None => "INPUT",
-                    Some(_) => "DIV",
-                };
-                let node =
-                    json!({ "nodeName": name, "attributes": attributes });
                 result(json!({ "node": node }))
             }
             "DOM.scrollIntoViewIfNeeded" | "DOM.getContentQuads" => {
@@ -1660,6 +1672,78 @@ impl Fake {
             true => &mut tab.remote_scroll,
             false => &mut tab.scroll,
         })
+    }
+
+    /// Element `id` of `nodes`, as `DOM.describeNode` answers it: its tag
+    /// and attributes as [`FakeBrowser::element`] set them, or else its tag
+    /// as its role makes it, and a password field's type and value.
+    fn described(&self, nodes: &[Value], id: i64) -> Value {
+        let element = |tag, attributes| {
+            json!({
+                "backendNodeId": id, "nodeType": 1, "nodeName": tag,
+                "attributes": attributes,
+            })
+        };
+        if let Some((tag, attributes)) = self.elements.get(&id) {
+            return element(tag.as_str(), json!(attributes));
+        }
+        let attributes = match self.passwords.contains(&id) {
+            true => json!(["type", "password", "value", FakeBrowser::PASSWORD]),
+            false => json!([]),
+        };
+        let role = Self::node(nodes, id).map(|node| &node["role"]["value"]);
+        let tag = match role.and_then(Value::as_str) {
+            Some("combobox" | "listbox") => "SELECT",
+            Some("button") => "BUTTON",
+            Some("form") => "FORM",
+            Some("Iframe") => "IFRAME",
+            Some("textbox") | None => "INPUT",
+            Some(_) => "DIV",
+        };
+        element(tag, attributes)
+    }
+
+    /// Element `id` of `nodes` and all under it in their tree, as
+    /// `DOM.describeNode` answers it to every depth: each as
+    /// [`Self::described`] has it, a tree's root as its document.
+    fn described_tree(&self, nodes: &[Value], id: i64) -> Value {
+        let mut described = self.described(nodes, id);
+        let node = Self::node(nodes, id);
+        if node.is_some_and(|node| node["role"]["value"] == "RootWebArea") {
+            described["nodeType"] = json!(9);
+            described["nodeName"] = json!("#document");
+        }
+        let children = node.and_then(|node| node["childIds"].as_array());
+        let children = children.into_iter().flatten().filter_map(|child| {
+            let child = nodes.iter().find(|node| node["nodeId"] == *child)?;
+            child["backendDOMNodeId"].as_i64()
+        });
+        let children = children.map(|child| self.described_tree(nodes, child));
+        described["children"] = children.collect();
+        described
+    }
+
+    /// Marks `focused` in `nodes`, a tree's, if it is there: it and the
+    /// tree's root say they hold the focus.
+    fn mark_focus_in(nodes: &mut Value, focused: Option<i64>) {
+        let Some(nodes) = nodes.as_array_mut() else {
+            return;
+        };
+        let focused = focused.filter(|id| Self::node(nodes, *id).is_some());
+        let Some(focused) = focused else {
+            return;
+        };
+        let focus = json!({ "name": "focused", "value": { "value": true } });
+        for node in nodes {
+            let root = node["role"]["value"] == "RootWebArea";
+            if !root && node["backendDOMNodeId"].as_i64() != Some(focused) {
+                continue;
+            }
+            match node["properties"].as_array_mut() {
+                Some(properties) => properties.push(focus.clone()),
+                None => node["properties"] = json!([focus.clone()]),
+            }
+        }
     }
 
     /// Element `id`'s node in `nodes`.

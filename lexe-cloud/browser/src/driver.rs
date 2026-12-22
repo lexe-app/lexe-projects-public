@@ -55,7 +55,7 @@ use tokio::{
 use url::Url;
 
 use self::{
-    act::Act,
+    act::{Act, Pressed},
     download::{Downloading, Taking},
     live::{Calling, Live},
 };
@@ -740,6 +740,46 @@ impl Driver {
         .await;
         using.keep(computer).await;
         self.worded(outcome)
+    }
+
+    /// What `act` would press in `session`'s tab, as the page names it,
+    /// without doing it: for a click, the thing clicked; for Enter or Space,
+    /// the element that holds the page's focus; for Enter in a field, or a
+    /// text typed with it, the default button of the field's form.
+    ///
+    /// # `None` is unknown
+    ///
+    /// `None` says only that nothing could be named. The act may still
+    /// press something, and a page's script may act on any press, named or
+    /// not, so a caller that keeps a press from paying must not take `None`
+    /// as safe. It is `None` for:
+    ///
+    /// - An act of another kind, or a key other than Enter or Space.
+    /// - Enter or Space where no element is found to hold the focus, as when
+    ///   the document itself holds it, or a frame left unread does.
+    /// - Enter where no default button is found: in a field of no form, or
+    ///   whose form has no submit button, or after a text typed into what isn't
+    ///   an `input`, such as a text area. The browser still submits a form of
+    ///   one text field on Enter (implicit submission), and a page's script may
+    ///   act on Enter or Space in a field of no form.
+    pub async fn pressed(
+        &self,
+        computer: &dyn Machine,
+        session: Option<Session>,
+        act: &Act,
+        say: &mut (dyn FnMut(&str) + Send),
+    ) -> Result<Option<Pressed>, DriverError> {
+        let mut using = self.using_for(computer, session, say).await?;
+        let pressed = async {
+            let open = using.open();
+            let target = open.session_tab(session).await?;
+            let target = target.ok_or_else(|| open.words.no_tab())?;
+            open.arrive(&target).await?;
+            open.pressed(&target, act).await
+        }
+        .await;
+        using.keep(computer).await;
+        self.worded(pressed)
     }
 
     /// The browser's tabs, by number.
@@ -2010,22 +2050,7 @@ impl Open {
         // So that one frame's tree is held at a time.
         drop(main);
 
-        // The other frames: each one's session, its id there unless it is
-        // the session's main frame, and its id in the tab's session.
-        let mut others = Vec::new();
-        // In the page's order, a frame before those it holds.
-        let mut children = tree.child_frames.iter().rev().collect::<Vec<_>>();
-        while let Some(child) = children.pop() {
-            children.extend(child.child_frames.iter().rev());
-            let id = child.frame.id.clone();
-            others.push((tab.session.clone(), Some(id.clone()), id));
-        }
-        let processes = tab.frames.lock().unwrap().clone();
-        // Their targets' main frames, whose ids are the targets'.
-        let processes = processes
-            .into_iter()
-            .map(|(session, target)| (session, None, page::FrameId(target.0)));
-        others.extend(processes);
+        let others = Self::frames_of(tab, &tree);
         // Their `iframe`s first, so that a frame left unread, as after one
         // too large ended the connection, still shows under its own.
         let mut owned = Vec::new();
@@ -2072,6 +2097,30 @@ impl Open {
         })
     }
 
+    /// The frames of `tab`, whose frame tree is `tree`, but its main frame:
+    /// each one's session, its id there unless it is the session's main
+    /// frame, and its id in the tab's session.
+    fn frames_of(
+        tab: &Tab,
+        tree: &page::FrameTree,
+    ) -> Vec<(SessionId, Option<page::FrameId>, page::FrameId)> {
+        let mut others = Vec::new();
+        // In the page's order, a frame before those it holds.
+        let mut children = tree.child_frames.iter().rev().collect::<Vec<_>>();
+        while let Some(child) = children.pop() {
+            children.extend(child.child_frames.iter().rev());
+            let id = child.frame.id.clone();
+            others.push((tab.session.clone(), Some(id.clone()), id));
+        }
+        let processes = tab.frames.lock().unwrap().clone();
+        // Their targets' main frames, whose ids are the targets'.
+        let processes = processes
+            .into_iter()
+            .map(|(session, target)| (session, None, page::FrameId(target.0)));
+        others.extend(processes);
+        others
+    }
+
     /// The document of frame `id` of `session`'s target, or of its main
     /// frame, held by `owner`, and its tree's size in bytes as the browser
     /// sent it, which is at most `max_bytes`.
@@ -2082,15 +2131,7 @@ impl Open {
         owner: Option<(SessionId, dom::BackendNodeId)>,
         max_bytes: usize,
     ) -> Result<(Frame, usize), CdpError> {
-        // Before a session's first tree in a read, its main frame's: one of
-        // too many nodes is too large to read.
-        if id.is_none() && Self::too_many_nodes(cdp, session).await? {
-            let tree = accessibility::GetFullAxTree::METHOD;
-            return Err(CdpError::TooLarge(tree));
-        }
-        let tree = accessibility::GetFullAxTree { frame_id: id };
-        let (tree, bytes) =
-            cdp.call_within(Some(session), &tree, max_bytes).await?;
+        let (tree, bytes) = Self::tree(cdp, session, id, max_bytes).await?;
         let passwords = Self::passwords(cdp, session, &tree.nodes).await;
         let frame = Frame {
             session: session.clone(),
@@ -2099,6 +2140,25 @@ impl Open {
             passwords,
         };
         Ok((frame, bytes))
+    }
+
+    /// The accessibility tree of frame `id` of `session`'s target, or of
+    /// its main frame, and its size in bytes as the browser sent it, which
+    /// is at most `max_bytes`.
+    async fn tree(
+        cdp: &Cdp,
+        session: &SessionId,
+        id: Option<page::FrameId>,
+        max_bytes: usize,
+    ) -> Result<(accessibility::Tree, usize), CdpError> {
+        // Before a session's first tree in a read, its main frame's: one of
+        // too many nodes is too large to read.
+        if id.is_none() && Self::too_many_nodes(cdp, session).await? {
+            let tree = accessibility::GetFullAxTree::METHOD;
+            return Err(CdpError::TooLarge(tree));
+        }
+        let tree = accessibility::GetFullAxTree { frame_id: id };
+        cdp.call_within(Some(session), &tree, max_bytes).await
     }
 
     /// Whether `session`'s renderer holds over [`Self::MAX_NODES`] DOM

@@ -360,6 +360,202 @@ async fn a_settle_waits_for_the_load() {
     );
 }
 
+/// Enter and Space press what holds the page's focus, which `pressed`
+/// names without pressing; another key, or nothing focused, names nothing.
+#[tokio::test]
+async fn enter_and_space_name_the_focused_button() {
+    let (browser, computer) = FakeBrowser::on_machine();
+    let url = "https://example.com/";
+    let order = node(2, "button", "Place order", &[]);
+    browser.serve(url, page("Shop", vec![order]));
+    browser.mark_focus();
+    let driver = test_driver();
+    let on = &*computer;
+    let lines = open(&driver, on, url).await.unwrap().text.view(View::Full);
+    let key = |name| Act::Press(Key::named(name).unwrap());
+    assert_eq!(pressed(&driver, on, &key("Enter")).await.unwrap(), None);
+
+    let click = Act::Click {
+        reference: reference(&lines, "Place order"),
+    };
+    let order = Some(Pressed {
+        role: "button".to_owned(),
+        name: "Place order".to_owned(),
+        frame_host: None,
+    });
+    assert_eq!(pressed(&driver, on, &click).await.unwrap(), order);
+    act(&driver, on, click).await.unwrap();
+    for name in ["Enter", "Space"] {
+        assert_eq!(pressed(&driver, on, &key(name)).await.unwrap(), order);
+    }
+    assert_eq!(pressed(&driver, on, &key("Tab")).await.unwrap(), None);
+    let keys = browser.sent("Input.dispatchKeyEvent");
+    assert!(keys.is_empty(), "{keys:?}");
+}
+
+/// Enter in a field presses its form's default button, its first submit
+/// button, which a type with Enter names, as Enter does once the field
+/// holds the focus; a field of no form, or a type without Enter, names
+/// nothing.
+#[tokio::test]
+async fn a_type_with_enter_names_its_forms_default_button() {
+    let (browser, computer) = FakeBrowser::on_machine();
+    let url = "https://example.com/";
+    let nodes = vec![
+        node(1, "RootWebArea", "Shop", &[2, 6]),
+        node(2, "form", "", &[3, 4, 5]),
+        field(3, "textbox", "Card"),
+        node(4, "button", "Show help", &[]),
+        node(5, "button", "Place order", &[]),
+        field(6, "textbox", "Note"),
+    ];
+    let site = Site {
+        title: "Shop".to_owned(),
+        nodes: Value::Array(nodes),
+    };
+    browser.serve(url, site);
+    browser.element(4, "BUTTON", &["type", "button"]);
+    browser.mark_focus();
+    let driver = test_driver();
+    let on = &*computer;
+    let lines = open(&driver, on, url).await.unwrap().text.view(View::Full);
+    let typed = |name, enter| Act::Type {
+        reference: reference(&lines, name),
+        text: Typed::Text("4242".to_owned()),
+        enter,
+    };
+
+    let order = Some(Pressed {
+        role: "button".to_owned(),
+        name: "Place order".to_owned(),
+        frame_host: None,
+    });
+    let card = pressed(&driver, on, &typed("Card", true)).await.unwrap();
+    assert_eq!(card, order);
+    for typed in [typed("Note", true), typed("Card", false)] {
+        assert_eq!(pressed(&driver, on, &typed).await.unwrap(), None);
+    }
+
+    act(&driver, on, typed("Card", false)).await.unwrap();
+    let enter = Act::Press(Key::named("Enter").unwrap());
+    assert_eq!(pressed(&driver, on, &enter).await.unwrap(), order);
+}
+
+/// A thing in a frame of another site names the frame's host, and one of
+/// the tab's own page none.
+#[tokio::test]
+async fn a_frame_of_another_site_names_its_host() {
+    let (browser, computer) = FakeBrowser::on_machine();
+    let (url, frame_url) = ("https://example.com/", "https://pay.example.net/");
+    let framed = vec![
+        node(2, "button", "Stay", &[]),
+        node(5, "Iframe", "Pay", &[]),
+    ];
+    browser.serve(url, page("Framed", framed));
+    browser.serve(frame_url, page("Pay", vec![node(2, "button", "Buy", &[])]));
+    browser.serve_remote(url, 5, frame_url);
+    let driver = test_driver();
+    let on = &*computer;
+    let lines = open(&driver, on, url).await.unwrap().text.view(View::Full);
+    let host = async |name| {
+        let click = Act::Click {
+            reference: reference(&lines, name),
+        };
+        let pressed = pressed(&driver, on, &click).await.unwrap().unwrap();
+        pressed.frame_host
+    };
+
+    assert_eq!(host("Buy").await.as_deref(), Some("pay.example.net"));
+    assert_eq!(host("Stay").await, None);
+}
+
+/// Enter and Space name the button that holds the focus in a frame, whose
+/// root holds it, while the page's root holds none and the page's own focus
+/// is the frame's element: in a frame of another site with its host, in one
+/// of the page's own site with none.
+#[tokio::test]
+async fn enter_and_space_name_a_frames_focused_button() {
+    a_frames_focused_button_is_named(false).await;
+}
+
+/// The same, where the page's root says it holds the focus too, as a
+/// browser may: the frame's element that holds it is passed over.
+#[tokio::test]
+async fn a_focused_frame_element_is_passed_over() {
+    a_frames_focused_button_is_named(true).await;
+}
+
+/// Enter and Space name the button that holds the focus in a frame, as
+/// [`enter_and_space_name_a_frames_focused_button`] has them, the page's
+/// root saying it holds the focus if `root_focused`.
+async fn a_frames_focused_button_is_named(root_focused: bool) {
+    let (browser, computer) = FakeBrowser::on_machine();
+    let url = "https://example.com/";
+    let (menu_url, pay_url) =
+        ("https://example.com/menu", "https://pay.example.net/");
+    let focused = || json!([{ "name": "focused", "value": { "value": true } }]);
+    // The page, whose own focus is its element of frame `owner`.
+    let framed = |owner| {
+        let frame = |id, name| {
+            let mut frame = node(id, "Iframe", name, &[]);
+            if id == owner {
+                frame["properties"] = focused();
+            }
+            frame
+        };
+        let nodes = vec![
+            node(2, "button", "Stay", &[]),
+            frame(3, "Menu"),
+            frame(5, "Pay"),
+        ];
+        let mut framed = page("Framed", nodes);
+        if root_focused {
+            framed.nodes[0]["properties"] = focused();
+        }
+        framed
+    };
+    browser.serve(url, framed(5));
+    let menu = vec![
+        node(10, "RootWebArea", "Menu", &[11]),
+        node(11, "button", "Open menu", &[]),
+    ];
+    browser.serve_frame_from(url, 3, menu_url, Value::Array(menu));
+    // The fake describes an element of a frame in the page's process only
+    // as `element` has it.
+    browser.element(11, "BUTTON", &[]);
+    let pay = page("Pay", vec![node(7, "button", "Pay now", &[])]);
+    browser.serve(pay_url, pay);
+    browser.serve_remote(url, 5, pay_url);
+    browser.mark_focus();
+    let driver = test_driver();
+    let on = &*computer;
+    open(&driver, on, url).await.unwrap();
+    let named = async |name| {
+        let key = Act::Press(Key::named(name).unwrap());
+        pressed(&driver, on, &key).await.unwrap()
+    };
+    let button = |name: &str, host: Option<&str>| {
+        Some(Pressed {
+            role: "button".to_owned(),
+            name: name.to_owned(),
+            frame_host: host.map(str::to_owned),
+        })
+    };
+
+    browser.focus(7);
+    let pay_now = button("Pay now", Some("pay.example.net"));
+    for name in ["Enter", "Space"] {
+        assert_eq!(named(name).await, pay_now);
+    }
+
+    browser.serve(url, framed(3));
+    browser.focus(11);
+    let open_menu = button("Open menu", None);
+    for name in ["Enter", "Space"] {
+        assert_eq!(named(name).await, open_menu);
+    }
+}
+
 /// A page titled `title`, of `nodes` under its root.
 fn page(title: &str, nodes: Vec<Value>) -> Site {
     let ids = nodes.iter().map(|node| node["backendDOMNodeId"].as_u64());
@@ -386,6 +582,15 @@ async fn act(
     act: Act,
 ) -> Result<Outcome, DriverError> {
     driver.act(computer, None, act, &mut |_| ()).await
+}
+
+/// What `act` would press in session `None`'s tab.
+async fn pressed(
+    driver: &Driver,
+    computer: &dyn Machine,
+    act: &Act,
+) -> Result<Option<Pressed>, DriverError> {
+    driver.pressed(computer, None, act, &mut |_| ()).await
 }
 
 /// Opens a new tab in session `None`, at `url` if one is given.

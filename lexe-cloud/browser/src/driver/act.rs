@@ -21,6 +21,7 @@ use crate::cdp::{
     input::{self, KeyEventKind, MouseEventKind},
 };
 
+mod form;
 #[cfg(test)]
 mod test;
 
@@ -118,6 +119,20 @@ pub trait Admit: Send + Sync {
     fn field(&self, url: &str) -> Result<(), String>;
 }
 
+/// What a press would press, as the page names it ([`Driver::pressed`]). A
+/// press that names none may still press something.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Pressed {
+    /// Its accessibility role, as `button`.
+    pub role: String,
+    /// Its whole accessible name, with a secret's value hidden as a read
+    /// hides it ([`Guarded`]).
+    pub name: String,
+    /// The host of its frame, where that is another than the host of the
+    /// tab's page.
+    pub frame_host: Option<String>,
+}
+
 /// A field's frame, as the browser's accessibility tree has it now.
 struct FieldFrame {
     id: page::FrameId,
@@ -158,6 +173,8 @@ struct Thing {
     role: String,
     /// Its element's tag, in capitals.
     tag: String,
+    /// Its type, if it is an `input` ([`form::input_type`]).
+    input: Option<String>,
     disabled: bool,
     /// Whether one can type into it.
     editable: bool,
@@ -1202,6 +1219,305 @@ impl Open {
         }
         Ok(Names::new(&fields))
     }
+
+    /// What `act` would press in `target`'s tab ([`Driver::pressed`]).
+    pub(super) async fn pressed(
+        &mut self,
+        target: &TargetId,
+        act: &Act,
+    ) -> Result<Option<Pressed>, DriverError> {
+        let (cdp, max_bytes) = (self.cdp.clone(), self.config.max_read);
+        let tab = self.tab(target)?;
+        Self::unless_crashed(&cdp, &tab.session)?;
+        let tree = cdp.call(Some(&tab.session), &page::GetFrameTree {}).await;
+        let tree = tree.map_err(helpers::failed)?.frame_tree;
+        Pressed::of_act(&cdp, tab, &tree, act, max_bytes).await
+    }
+
+    /// The element that holds the page's focus in `tab`, whose frame tree
+    /// is `tree`, by its session and node, unless its document does: found
+    /// in the trees of the tab's frames, as a read finds them, of
+    /// `max_bytes` in all at most. A frame too large for what is left, or
+    /// that went, is left out.
+    ///
+    /// A frame's element that holds the focus passes it to its frame, whose
+    /// tree comes later, so the search goes on: a browser may mark both
+    /// that element and its document's root.
+    async fn focused(
+        cdp: &Cdp,
+        tab: &Tab,
+        tree: &page::FrameTree,
+        max_bytes: usize,
+    ) -> Result<Option<(SessionId, BackendNodeId)>, DriverError> {
+        let others = Self::frames_of(tab, tree).into_iter();
+        let others = others.map(|(session, id, _)| (session, id));
+        let frames = iter::once((tab.session.clone(), None)).chain(others);
+        let mut left = max_bytes;
+        for (session, id) in frames.take(Self::MAX_FRAMES) {
+            let nodes = match Self::tree(cdp, &session, id, left).await {
+                Ok((tree, bytes)) => {
+                    left -= bytes;
+                    tree.nodes
+                }
+                Err(CdpError::Refused { .. } | CdpError::TooLarge(_)) =>
+                    continue,
+                Err(error) => return Err(helpers::failed(error)),
+            };
+            // The root of the frame whose document holds the page's focus
+            // holds it too.
+            let Some((root, nodes)) = nodes.split_first() else {
+                continue;
+            };
+            if !is_focused(root) {
+                continue;
+            }
+            let node = nodes.iter().find(|ax| is_focused(ax));
+            let Some(node) = node.and_then(|ax| ax.backend_dom_node_id) else {
+                return Ok(None);
+            };
+            if !Self::is_frame(cdp, &session, node).await? {
+                return Ok(Some((session, node)));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Whether element `node` of `session`'s holds a frame: an `iframe` or
+    /// a `frame`, whatever role it takes.
+    async fn is_frame(
+        cdp: &Cdp,
+        session: &SessionId,
+        node: BackendNodeId,
+    ) -> Result<bool, DriverError> {
+        let gone = || DriverError::Failed(Self::GONE.to_owned());
+        let describe = dom::DescribeNode {
+            backend_node_id: node,
+        };
+        let described = cdp.call(Some(session), &describe).await;
+        let name = described.map_err(|_| gone())?.node.node_name;
+        let frames = ["IFRAME", "FRAME"];
+        Ok(frames.iter().any(|frame| name.eq_ignore_ascii_case(frame)))
+    }
+
+    /// Element `node`'s accessibility node in `session`.
+    async fn ax_node(
+        cdp: &Cdp,
+        session: &SessionId,
+        node: BackendNodeId,
+    ) -> Result<AxNode, DriverError> {
+        let gone = || DriverError::Failed(Self::GONE.to_owned());
+        let tree = accessibility::GetPartialAxTree {
+            backend_node_id: node,
+            fetch_relatives: false,
+        };
+        let tree = cdp.call(Some(session), &tree).await.map_err(|_| gone())?;
+        let mut nodes = tree.nodes.into_iter();
+        let ax = nodes.find(|ax| ax.backend_dom_node_id == Some(node));
+        ax.ok_or_else(gone)
+    }
+
+    /// Element `node`'s accessibility node in `session`, and the root of
+    /// its document, which names its frame.
+    async fn rooted(
+        cdp: &Cdp,
+        session: &SessionId,
+        node: BackendNodeId,
+    ) -> Result<(AxNode, AxNode), DriverError> {
+        let gone = || DriverError::Failed(Self::GONE.to_owned());
+        let tree = accessibility::GetPartialAxTree {
+            backend_node_id: node,
+            fetch_relatives: true,
+        };
+        let nodes = cdp.call(Some(session), &tree).await.map_err(|_| gone())?;
+        let nodes = nodes.nodes;
+        let ax = nodes.iter().find(|ax| ax.backend_dom_node_id == Some(node));
+        let ax = ax.ok_or_else(gone)?;
+        // Up from it to the root, each node at most once.
+        let mut root = ax;
+        for _ in 0..nodes.len() {
+            if root.frame_id.is_some() {
+                return Ok((ax.clone(), root.clone()));
+            }
+            let parent = root.parent_id.as_ref().and_then(|parent| {
+                nodes.iter().find(|ax| ax.node_id == *parent)
+            });
+            root = parent.ok_or_else(gone)?;
+        }
+        Err(gone())
+    }
+}
+
+impl Pressed {
+    /// What `act` would press in `tab`, whose frame tree is `tree`
+    /// ([`Driver::pressed`]), its trees read to `max_bytes` at most.
+    async fn of_act(
+        cdp: &Cdp,
+        tab: &Tab,
+        tree: &page::FrameTree,
+        act: &Act,
+        max_bytes: usize,
+    ) -> Result<Option<Self>, DriverError> {
+        let main = &tree.frame;
+        match act {
+            Act::Click { reference } => {
+                let thing = Thing::find(cdp, tab, main, reference).await?;
+                Self::of(cdp, tab, main, &thing.session, thing.node)
+                    .await
+                    .map(Some)
+            }
+            Act::Press(key) =>
+                Self::of_key(cdp, tab, tree, *key, max_bytes).await,
+            Act::Type {
+                reference,
+                enter: true,
+                ..
+            } => {
+                let thing = Thing::find(cdp, tab, main, reference).await?;
+                Self::entered(cdp, tab, main, &thing, max_bytes).await
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// Element `node` of `session`'s, in `tab`, whose main frame is `main`.
+    async fn of(
+        cdp: &Cdp,
+        tab: &Tab,
+        main: &page::Frame,
+        session: &SessionId,
+        node: BackendNodeId,
+    ) -> Result<Self, DriverError> {
+        let names = Open::names(cdp, &tab.refs, session).await?;
+        let (ax, root) = Open::rooted(cdp, session, node).await?;
+        Ok(Self::new(&ax, &root, &names, main))
+    }
+
+    /// What `key` presses in `tab`, whose frame tree is `tree`: for Enter or
+    /// Space, the element that holds the page's focus, but for Enter in a
+    /// field that submits its form, that form's default button
+    /// ([`Self::submitted`]). `None` for another key, or where no element
+    /// is found to hold the focus, which is no sign that the key does
+    /// nothing ([`Driver::pressed`]).
+    async fn of_key(
+        cdp: &Cdp,
+        tab: &Tab,
+        tree: &page::FrameTree,
+        key: Key,
+        max_bytes: usize,
+    ) -> Result<Option<Self>, DriverError> {
+        if !["Enter", "Space"].contains(&key.name) {
+            return Ok(None);
+        }
+        let main = &tree.frame;
+        let focused = Open::focused(cdp, tab, tree, max_bytes).await?;
+        let Some((session, node)) = focused else {
+            return Ok(None);
+        };
+        if key.name == "Enter" {
+            let gone = || DriverError::Failed(Open::GONE.to_owned());
+            let describe = dom::DescribeNode {
+                backend_node_id: node,
+            };
+            let described = cdp.call(Some(&session), &describe).await;
+            let described = described.map_err(|_| gone())?.node;
+            let kind =
+                form::input_type(&described.node_name, &described.attributes);
+            if kind.is_some_and(|kind| form::submits(&kind)) {
+                return Self::submitted(
+                    cdp, tab, main, &session, node, max_bytes,
+                )
+                .await;
+            }
+        }
+        Self::of(cdp, tab, main, &session, node).await.map(Some)
+    }
+
+    /// What Enter in `thing`, once typed into, presses: if it is a field
+    /// that submits its form ([`form::submits`]), the form's default button
+    /// ([`Self::submitted`]). `None` otherwise, which is no sign that Enter
+    /// does nothing ([`Driver::pressed`]).
+    async fn entered(
+        cdp: &Cdp,
+        tab: &Tab,
+        main: &page::Frame,
+        thing: &Thing,
+        max_bytes: usize,
+    ) -> Result<Option<Self>, DriverError> {
+        match thing.input.as_deref().is_some_and(form::submits) {
+            true => {
+                let (session, node) = (&thing.session, thing.node);
+                Self::submitted(cdp, tab, main, session, node, max_bytes).await
+            }
+            false => Ok(None),
+        }
+    }
+
+    /// The default button of the form of `field`, an `input` of
+    /// `session`'s, if it has one ([`form::default_button`]), from its
+    /// document's DOM, of `max_bytes` at most.
+    async fn submitted(
+        cdp: &Cdp,
+        tab: &Tab,
+        main: &page::Frame,
+        session: &SessionId,
+        field: BackendNodeId,
+        max_bytes: usize,
+    ) -> Result<Option<Self>, DriverError> {
+        let (_, root) = Open::rooted(cdp, session, field).await?;
+        let document = root.backend_dom_node_id;
+        let document = document
+            .ok_or_else(|| DriverError::Failed(Open::GONE.to_owned()))?;
+        let failed = |error| match error {
+            CdpError::TooLarge(_) => tab.words.too_large(),
+            error => helpers::failed(error),
+        };
+        // A DOM of too many nodes is built whole before any bound refuses
+        // it ([`Open::MAX_NODES`]).
+        if Open::too_many_nodes(cdp, session).await.map_err(failed)? {
+            return Err(tab.words.too_large());
+        }
+        let describe = dom::DescribeTree {
+            backend_node_id: document,
+            depth: -1,
+            pierce: true,
+        };
+        let tree = cdp.call_within(Some(session), &describe, max_bytes).await;
+        let (tree, _) = tree.map_err(failed)?;
+        let button =
+            form::default_button(&tree.node, field).map_err(|error| {
+                let method = dom::DescribeTree::METHOD;
+                helpers::failed(CdpError::Unreadable { method, error })
+            })?;
+        let Some(button) = button else {
+            return Ok(None);
+        };
+        let names = Open::names(cdp, &tab.refs, session).await?;
+        // A button that shows nowhere, as one the page hides, is a node of
+        // no parent here, so the frame is taken from the field.
+        let ax = Open::ax_node(cdp, session, button).await?;
+        Ok(Some(Self::new(&ax, &root, &names, main)))
+    }
+
+    /// `ax`, of the document whose root is `root`, with its name as `names`
+    /// shows it, in a tab whose main frame is `main`.
+    fn new(
+        ax: &AxNode,
+        root: &AxNode,
+        names: &Names,
+        main: &page::Frame,
+    ) -> Self {
+        let host = |url: &str| {
+            let url = Url::parse(url).ok()?;
+            url.host_str().map(str::to_owned)
+        };
+        let frame_host = host(url_of(root));
+        Self {
+            role: role(ax).to_owned(),
+            name: names.name(ax).into_owned(),
+            frame_host: frame_host
+                .filter(|frame| host(&main.url).as_ref() != Some(frame)),
+        }
+    }
 }
 
 impl Thing {
@@ -1216,41 +1532,30 @@ impl Thing {
         let found = tab.refs.node(&main.loader_id, reference);
         let (session, node) = found.map_err(DriverError::Failed)?.clone();
         let names = Open::names(cdp, &tab.refs, &session).await?;
-        let on = Some(&session);
-        let tree = accessibility::GetPartialAxTree {
-            backend_node_id: node,
-            fetch_relatives: false,
-        };
-        let tree = cdp.call(on, &tree).await.map_err(|_| gone())?;
-        let ax = tree
-            .nodes
-            .iter()
-            .find(|ax| ax.backend_dom_node_id == Some(node));
-        let ax = ax.ok_or_else(gone)?;
+        let ax = Open::ax_node(cdp, &session, node).await?;
         let describe = dom::DescribeNode {
             backend_node_id: node,
         };
-        let described = cdp.call(on, &describe).await.map_err(|_| gone())?;
+        let described = cdp.call(Some(&session), &describe).await;
+        let described = described.map_err(|_| gone())?.node;
 
-        let property = |name: &str| {
-            let found = ax.properties.iter().find(|p| p.name == name);
-            found.and_then(|property| property.value.value.clone())
-        };
-        let flag = |name| property(name) == Some(Value::Bool(true));
-        let role = ax.role.as_ref().and_then(|role| role.value.as_ref());
-        let role = role.and_then(Value::as_str).unwrap_or_default();
+        let flag = |name| property(&ax, name) == Some(&Value::Bool(true));
         Ok(Self {
-            label: names.label(ax),
-            role: role.to_owned(),
-            tag: described.node.node_name,
+            label: names.label(&ax),
+            role: role(&ax).to_owned(),
+            input: form::input_type(
+                &described.node_name,
+                &described.attributes,
+            ),
+            tag: described.node_name,
             disabled: flag("disabled"),
-            editable: property("editable").is_some_and(|value| {
+            editable: property(&ax, "editable").is_some_and(|value| {
                 value.as_str().is_some_and(|editable| !editable.is_empty())
             }),
             readonly: flag("readonly"),
-            checked: Self::is_checked(ax),
+            checked: Self::is_checked(&ax),
             hides: tab.refs.hides(&session, node)
-                || helpers::is_password(&described.node.attributes),
+                || helpers::is_password(&described.attributes),
             session,
             node,
             names,
@@ -1403,41 +1708,12 @@ impl FieldFrame {
     /// The frame of `thing`, a field: the root of the document it is in.
     async fn read(cdp: &Cdp, thing: &Thing) -> Result<Self, DriverError> {
         let gone = || DriverError::Failed(Open::GONE.to_owned());
-        let tree = accessibility::GetPartialAxTree {
-            backend_node_id: thing.node,
-            fetch_relatives: true,
-        };
-        let on = Some(&thing.session);
-        let nodes = cdp.call(on, &tree).await.map_err(|_| gone())?.nodes;
-        let field = nodes
-            .iter()
-            .find(|ax| ax.backend_dom_node_id == Some(thing.node))
-            .ok_or_else(gone)?;
-        // Up from the field to the root, each node at most once.
-        let mut root = field;
-        for _ in 0..nodes.len() {
-            if root.frame_id.is_some() {
-                break;
-            }
-            let parent = root.parent_id.as_ref().and_then(|parent| {
-                nodes.iter().find(|ax| ax.node_id == *parent)
-            });
-            root = parent.ok_or_else(gone)?;
-        }
-        let id = root.frame_id.clone().ok_or_else(gone)?;
-
-        let property = |ax: &AxNode, name: &str| {
-            let found = ax.properties.iter().find(|p| p.name == name);
-            found.and_then(|property| property.value.value.clone())
-        };
-        let focused =
-            |ax: &AxNode| property(ax, "focused") == Some(Value::Bool(true));
-        let url = property(root, "url");
-        let url = url.as_ref().and_then(Value::as_str).unwrap_or_default();
+        let rooted = Open::rooted(cdp, &thing.session, thing.node);
+        let (field, root) = rooted.await?;
         Ok(Self {
-            id,
-            url: url.to_owned(),
-            focused: focused(field) && focused(root),
+            id: root.frame_id.clone().ok_or_else(gone)?,
+            url: url_of(&root).to_owned(),
+            focused: is_focused(&field) && is_focused(&root),
         })
     }
 }
@@ -1592,4 +1868,29 @@ impl Wait<'_> {
             }
         }
     }
+}
+
+/// Property `name` of `ax`, as its `focused` state or a document's `url`.
+fn property<'a>(ax: &'a AxNode, name: &str) -> Option<&'a Value> {
+    let found = ax.properties.iter().find(|p| p.name == name);
+    found.and_then(|property| property.value.value.as_ref())
+}
+
+/// Whether `ax` holds the focus: an element its document's, a document's
+/// root the page's, in an active window.
+fn is_focused(ax: &AxNode) -> bool {
+    property(ax, "focused") == Some(&Value::Bool(true))
+}
+
+/// `ax`'s role, as `button`.
+fn role(ax: &AxNode) -> &str {
+    let role = ax.role.as_ref().and_then(|role| role.value.as_ref());
+    role.and_then(Value::as_str).unwrap_or_default()
+}
+
+/// The address of the document whose root is `root`.
+fn url_of(root: &AxNode) -> &str {
+    property(root, "url")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
 }

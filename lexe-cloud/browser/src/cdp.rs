@@ -1208,6 +1208,49 @@ pub mod dom {
         type Returns = Described;
     }
 
+    /// `DOM.describeNode` of a node and those under it, to `depth`, through
+    /// shadow roots, frames' documents and templates' contents if `pierce`.
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct DescribeTree {
+        pub backend_node_id: BackendNodeId,
+        /// -1 for all.
+        pub depth: i32,
+        pub pierce: bool,
+    }
+
+    #[derive(Debug, Deserialize)]
+    pub struct DescribedTree {
+        /// A [`TreeNode`].
+        pub node: Box<RawValue>,
+    }
+
+    /// A node of a [`DescribedTree`], with those under it left unparsed: a
+    /// page may nest them deeper than a parse may recurse.
+    #[derive(Debug, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct TreeNode<'a> {
+        pub backend_node_id: BackendNodeId,
+        /// 1 for an element, 9 for a document, 11 for a shadow root.
+        pub node_type: u32,
+        /// An element's tag, in capitals in an HTML document.
+        pub node_name: String,
+        /// Each attribute's name, then its value.
+        #[serde(default)]
+        pub attributes: Vec<String>,
+        #[serde(default, borrow)]
+        pub children: Vec<&'a RawValue>,
+        #[serde(default, borrow)]
+        pub shadow_roots: Vec<&'a RawValue>,
+        /// A shadow root's kind: `user-agent`, `open` or `closed`.
+        pub shadow_root_type: Option<String>,
+    }
+
+    impl Command for DescribeTree {
+        const METHOD: &'static str = "DOM.describeNode";
+        type Returns = DescribedTree;
+    }
+
     /// `DOM.getFrameOwner`: the `iframe` element that holds a frame.
     #[derive(Serialize)]
     #[serde(rename_all = "camelCase")]
