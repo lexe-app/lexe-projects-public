@@ -5752,6 +5752,7 @@ class CreditsView {
   final String balance;
   final String spendable;
   final String? spendableFrom;
+  final String worth;
   final bool outOfCredit;
   final WhyOut? whyOut;
   final String? whyOutMessage;
@@ -5769,6 +5770,7 @@ class CreditsView {
     required this.balance,
     required this.spendable,
     this.spendableFrom,
+    required this.worth,
     required this.outOfCredit,
     this.whyOut,
     this.whyOutMessage,
@@ -5790,6 +5792,7 @@ class CreditsView {
           balance == other.balance &&
           spendable == other.spendable &&
           spendableFrom == other.spendableFrom &&
+          worth == other.worth &&
           outOfCredit == other.outOfCredit &&
           whyOut == other.whyOut &&
           whyOutMessage == other.whyOutMessage &&
@@ -5808,6 +5811,7 @@ class CreditsView {
     balance,
     spendable,
     spendableFrom,
+    worth,
     outOfCredit,
     whyOut,
     whyOutMessage,
@@ -5850,6 +5854,11 @@ class FfiConverterCreditsView {
     );
     final spendableFrom = spendableFrom_lifted.value;
     new_offset += spendableFrom_lifted.bytesRead;
+    final worth_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final worth = worth_lifted.value;
+    new_offset += worth_lifted.bytesRead;
     final outOfCredit_lifted = FfiConverterBool.read(
       Uint8List.view(buf.buffer, new_offset),
     );
@@ -5916,6 +5925,7 @@ class FfiConverterCreditsView {
         balance: balance,
         spendable: spendable,
         spendableFrom: spendableFrom,
+        worth: worth,
         outOfCredit: outOfCredit,
         whyOut: whyOut,
         whyOutMessage: whyOutMessage,
@@ -5939,6 +5949,7 @@ class FfiConverterCreditsView {
         FfiConverterString.allocationSize(value.balance) +
         FfiConverterString.allocationSize(value.spendable) +
         FfiConverterOptionalString.allocationSize(value.spendableFrom) +
+        FfiConverterString.allocationSize(value.worth) +
         FfiConverterBool.allocationSize(value.outOfCredit) +
         FfiConverterOptionalWhyOut.allocationSize(value.whyOut) +
         FfiConverterOptionalString.allocationSize(value.whyOutMessage) +
@@ -5973,6 +5984,10 @@ class FfiConverterCreditsView {
     );
     new_offset += FfiConverterOptionalString.write(
       value.spendableFrom,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterString.write(
+      value.worth,
       Uint8List.view(buf.buffer, new_offset),
     );
     new_offset += FfiConverterBool.write(
@@ -6031,6 +6046,7 @@ class FfiConverterCreditsView {
         FfiConverterString.allocationSize(value.balance) +
         FfiConverterString.allocationSize(value.spendable) +
         FfiConverterOptionalString.allocationSize(value.spendableFrom) +
+        FfiConverterString.allocationSize(value.worth) +
         FfiConverterBool.allocationSize(value.outOfCredit) +
         FfiConverterOptionalWhyOut.allocationSize(value.whyOut) +
         FfiConverterOptionalString.allocationSize(value.whyOutMessage) +

@@ -25,6 +25,10 @@ export function creditsView(
     balance: "12,345 credits",
     spendable: why_out ? "0 credits" : "17,345 credits",
     spendable_from: null,
+    worth:
+      "1,000 credits are worth $1. Credits pay for your agent's models and " +
+      "web searches, and for the time Cloud's computer is awake and the " +
+      "data that it sends.",
     out_of_credit: why_out !== null,
     why_out,
     why_out_message: why_out && `Out: ${why_out}.`,

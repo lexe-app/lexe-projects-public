@@ -41,6 +41,7 @@ function credits(change: Partial<CreditsView> = {}): CreditsView {
     balance: "0 credits",
     spendable: "5,000 credits",
     spendable_from: null,
+    worth: "1,000 credits are worth $1.",
     out_of_credit: false,
     why_out: null,
     why_out_message: null,

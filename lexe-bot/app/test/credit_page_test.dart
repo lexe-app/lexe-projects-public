@@ -93,7 +93,6 @@ import 'package:lexe_bot/app.dart' show LexeBotApp;
 import 'package:lexe_bot/credits.dart'
     show
         allowanceLine,
-        creditWorth,
         disconnectConfirm,
         endNow,
         expiredLine,
@@ -378,7 +377,7 @@ void main() {
         "You have 3,515 credits",
         "3,515 of this week's 5,000 weekly credits are left, and 0 are extra "
             "credits.",
-        creditWorth(),
+        worthWords,
         "PLAN",
         r"The plan is $25 a month, and includes 5,000 weekly credits.",
         allowanceLine(allowance),
@@ -405,7 +404,7 @@ void main() {
         creditsView(WhyOut.usedUp, plan: activePlan(until)),
       );
       expect(find.text("Out: usedUp."), findsOneWidget);
-      expect(find.text(creditWorth()), findsOneWidget);
+      expect(find.text(worthWords), findsOneWidget);
       expect(find.textContaining("You have "), findsNothing);
     });
 

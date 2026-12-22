@@ -19,7 +19,6 @@ import 'package:lexe_bot/credits.dart'
         Summary,
         SummaryLeft,
         SummaryOut,
-        creditWorth,
         entryAmount,
         entryLabel,
         entryWhen,
@@ -268,7 +267,7 @@ class _Summary extends StatelessWidget {
             ),
           ),
         },
-        _Note(creditWorth()),
+        _Note(this.credits.worth),
       ],
     );
   }

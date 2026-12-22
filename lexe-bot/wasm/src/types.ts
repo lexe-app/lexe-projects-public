@@ -1223,6 +1223,15 @@ spendable: string,
  */
 spendable_from: string | null, 
 /**
+ * What a credit is worth and what spends credits, as the Credits page
+ * says under its lead: `1,000 credits are worth $1. Credits pay for
+ * your agent's models and web searches, and for the time Cloud's
+ * computer is awake and the data that it sends.` On the free tier, the
+ * balance alone runs the computer, so while it is under a credit, the
+ * words leave the computer out.
+ */
+worth: string, 
+/**
  * The account can spend nothing, so turns end and wakes are refused.
  */
 out_of_credit: boolean, 

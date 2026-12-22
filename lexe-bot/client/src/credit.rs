@@ -132,6 +132,22 @@ pub fn top_up_words(cents: i64) -> String {
     words(cents.saturating_mul(CENT_MICRO))
 }
 
+/// What a credit is worth and what spends credits: the models and web
+/// searches, and the cloud computer if `computer`.
+pub(crate) fn worth(computer: bool) -> String {
+    let (credits, dollar) = (top_up_words(100), dollars(100));
+    let computer = match computer {
+        true =>
+            ", and for the time Cloud's computer is awake and the data that \
+             it sends",
+        false => "",
+    };
+    format!(
+        "{credits} are worth {dollar}. Credits pay for your agent's models \
+         and web searches{computer}."
+    )
+}
+
 pub(crate) mod helpers {
     /// `credits`, with `sign` in front of their count: `−1 credit`.
     pub(super) fn signed(sign: &str, credits: i64) -> String {

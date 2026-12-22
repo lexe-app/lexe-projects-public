@@ -446,6 +446,7 @@ void main() {
         balance: base.balance,
         spendable: base.spendable,
         spendableFrom: base.spendableFrom,
+        worth: base.worth,
         outOfCredit: base.outOfCredit,
         whyOut: base.whyOut,
         whyOutMessage: why,

@@ -16,7 +16,7 @@ import {
 import MethodsPanel from "./MethodsPanel.svelte";
 import ModelPrices from "./ModelPrices.svelte";
 import PlanPanel from "./PlanPanel.svelte";
-import { creditWorth, summary } from "./summary";
+import { summary } from "./summary";
 
 /**
  * The account's credit: what it may spend, its plan and balance, the
@@ -122,7 +122,7 @@ async function more(button: HTMLElement) {
           <p class="balance">{top.left}</p>
           {#if top.from}<p class="from">{top.from}</p>{/if}
         {/if}
-        <p class="worth">{creditWorth()}</p>
+        <p class="worth">{credits.worth}</p>
       </div>
       <FollowStripe {credits} />
       <PlanPanel {credits} />

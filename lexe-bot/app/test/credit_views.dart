@@ -43,6 +43,13 @@ const offerView = OfferView(
   searchPrice: "75 credits",
 );
 
+/// What the core says a credit is worth and what spends credits, off the
+/// free tier.
+const worthWords =
+    r"1,000 credits are worth $1. Credits pay for your agent's models and "
+    "web searches, and for the time Cloud's computer is awake and the data "
+    "that it sends.";
+
 /// An account's credit, out of it for `whyOut` unless null, else with
 /// 17,345 credits to spend, with no plan and the offer's $25 plan, but as
 /// the rest says. The core's sentence for `whyOut` stands in as
@@ -72,6 +79,7 @@ CreditsView creditsView(
   balance: "12,345 credits",
   spendable: spendable ?? (whyOut == null ? "17,345 credits" : "0 credits"),
   spendableFrom: spendableFrom,
+  worth: worthWords,
   outOfCredit: whyOut != null,
   whyOut: whyOut,
   whyOutMessage: whyOut == null ? null : "Out: ${whyOut.name}.",

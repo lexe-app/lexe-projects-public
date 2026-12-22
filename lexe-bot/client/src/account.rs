@@ -5398,6 +5398,7 @@ impl Credits {
             balance: credit::words(self.balance_micro),
             spendable: credit::words(self.spendable_micro),
             spendable_from: self.spendable_from(),
+            worth: credit::worth(self.runs_computer()),
             out_of_credit: why_out.is_some(),
             why_out,
             why_out_message,
@@ -5421,6 +5422,13 @@ impl Credits {
             connect: None,
             changing: None,
         }
+    }
+
+    /// Whether the Credits page says that credits run the cloud computer:
+    /// off the free tier, or on it while the balance, which alone runs it
+    /// there, holds a credit.
+    fn runs_computer(&self) -> bool {
+        self.free.is_none() || self.balance_micro >= credit::CREDIT_MICRO
     }
 
     /// Where the user pays, given the offer ([`Pays::given`]); on the free
@@ -5452,7 +5460,8 @@ impl Credits {
         let day_left = self.day_left_micro().map(spendable);
         let daily = credit::count(spendable(free.daily_micro));
         let at = Some(free.resets_at.saturating_mul(1000));
-        let balance = (self.balance_micro >= credit::CREDIT_MICRO)
+        let balance = self
+            .runs_computer()
             .then(|| "Your cloud computer runs on them.".to_owned());
 
         let line = match (&balance, day_left) {
@@ -8384,8 +8393,8 @@ mod test {
     }
 
     /// The free tier's day in words: the line in the place of the credit's,
-    /// what the Credits page leads with, the balance's line and a waiting
-    /// trial's.
+    /// what the Credits page leads with, the balance's line, a waiting
+    /// trial's, and what credits pay for.
     #[test]
     fn says_the_free_tiers_day() {
         use api::FreePause::{Door, SignIn, Unknown};
@@ -8485,8 +8494,14 @@ mod test {
             assert_eq!(day.offers_plan, offers, "{used} {pays:?}");
         }
 
-        // Under a credit, the balance is none to run the computer on.
+        // Under a credit, the balance runs no computer, so the worth line
+        // leaves the computer out.
+        let models = "1,000 credits are worth $1. Credits pay for your agent's \
+                      models and web searches";
+        let computer = ", and for the time Cloud's computer is awake and the \
+                        data that it sends.";
         let view = free(100 * CREDIT, None, 600).view(Pays::Here, true);
+        assert_eq!(view.worth, format!("{models}."));
         let day = view.free.unwrap();
         assert_eq!(
             (day.line.as_str(), day.balance),
@@ -8497,6 +8512,7 @@ mod test {
         let view =
             free(100 * CREDIT, None, 2_400 * CREDIT).view(Pays::Here, true);
         assert!(!view.out_of_credit);
+        assert_eq!(view.worth, format!("{models}{computer}"));
         let day = view.free.unwrap();
         assert_eq!(day.line, "2,400 credits");
         let lead = "0 of 100 free credits left today. They go back to 100 at ";

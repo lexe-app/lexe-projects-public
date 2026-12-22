@@ -226,6 +226,7 @@ void main() {
       balanceMicro: 0,
       balance: "0 credits",
       spendable: "0 credits",
+      worth: read.worth,
       outOfCredit: true,
       whyOut: WhyOut.usedUp,
       plan: read.plan,

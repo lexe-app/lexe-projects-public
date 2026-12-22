@@ -75,9 +75,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         WalletKind,
         WalletPayWith,
         WalletView,
-        WhyOut,
-        dollarWords,
-        topUpCreditWords;
+        WhyOut;
 import 'package:intl/intl.dart' show NumberFormat;
 import 'package:lexe_bot/apple.dart'
     show
@@ -181,12 +179,6 @@ final class SummaryLeft extends Summary {
   final String left;
   final String? from;
 }
-
-/// What a credit is worth, as the core counts it, and what spends them.
-String creditWorth() =>
-    "${topUpCreditWords(cents: 100)} are worth ${dollarWords(cents: 100)}. "
-    "Credits pay for your agent's models and web searches, and for the time "
-    "Cloud's computer is awake and the data that it sends.";
 
 // --- The plan --- //
 

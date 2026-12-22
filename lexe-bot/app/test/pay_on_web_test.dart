@@ -178,6 +178,7 @@ CreditsView saying(CreditsView credits, String message) => CreditsView(
   balance: credits.balance,
   spendable: credits.spendable,
   spendableFrom: credits.spendableFrom,
+  worth: credits.worth,
   outOfCredit: credits.outOfCredit,
   whyOut: credits.whyOut,
   whyOutMessage: message,
