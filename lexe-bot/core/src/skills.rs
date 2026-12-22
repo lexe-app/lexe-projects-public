@@ -3,4 +3,4 @@
 //! reads it.
 
 /// Every built-in skill's name, in the order the prompt lists them.
-pub const NAMES: [&str; 3] = ["shopping", "booking", "travel"];
+pub const NAMES: [&str; 4] = ["shopping", "booking", "travel", "documents"];

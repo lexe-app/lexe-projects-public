@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en" data-kit="1">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{SLOT: title — the deck's title}}</title>
+<link rel="stylesheet" href="house.css">
+</head>
+<body class="deck">
+<div class="deck-bar"></div>
+
+<!-- Slides: each a <section class="slide">. The first has class "title". One idea per slide, its h2 the
+     idea as a sentence; at most 5 bullets or one chart or one .kpis row. A chart is a figure with its
+     data, as chart.js's head says:
+     <figure class="chart" data-chart="bar"><script type="application/json">
+       {"title": "Orders, k", "labels": ["Q2", "Q3"], "series": [{"name": "Orders", "values": [12, 13]}]}
+     </script></figure> -->
+<section class="slide title">
+  <p class="eyebrow">{{SLOT: eyebrow — e.g. "Board update · Q1 2026"}}</p>
+  <h1>{{SLOT: headline — the deck's message}}</h1>
+  <p class="lede">{{SLOT: subtitle — company, period, date}}</p>
+</section>
+{{SLOT: slides — <section class="slide"><h2>Orders rose 8% on two new accounts</h2> and its chart as above, its bullets or its .kpis</section> ...}}
+
+<footer class="deck-foot">
+  <span>{{SLOT: footer — company · period}}</span>
+  <nav class="deck-nav"><button class="deck-back" aria-label="Previous slide">&lsaquo;</button><span class="deck-count"></span><button class="deck-next" aria-label="Next slide">&rsaquo;</button></nav>
+</footer>
+<script src="chart.js" data-kit></script>
+<script src="deck.js" data-kit></script>
+</body>
+</html>

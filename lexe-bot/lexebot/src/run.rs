@@ -878,6 +878,10 @@ impl Running {
             true => connectors::tools::tools(connectors.clone()),
             false => Vec::new(),
         };
+        let kit_places = place.has_computer().then_some(match cloud {
+            true => skills::Places::CLOUD,
+            false => skills::Places::MACHINE,
+        });
         let tools = connections::tools::tools(source)
             .into_iter()
             .chain(schedule::tools(
@@ -894,7 +898,7 @@ impl Running {
             .chain(browsing.unwrap_or_default())
             .chain(user_secrets)
             .chain(connecting)
-            .chain(skills::tools())
+            .chain(skills::tools(kit_places))
             .collect();
         let site = match &place {
             Place::Machine { state_dir, .. } => {

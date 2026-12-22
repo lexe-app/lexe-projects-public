@@ -163,7 +163,8 @@ impl Site {
     /// cloud home with its computer.
     pub fn prompt(&self, harness: &dyn Agent) -> Prompt {
         let mut prompt = harness.prompt();
-        AgentHarness::add_section(&mut prompt, "skills", &skills::section());
+        let skills = skills::section(self.has_computer());
+        AgentHarness::add_section(&mut prompt, "skills", &skills);
         if let Self::Cloud(Some(_)) = self {
             let computer =
                 [Self::NOT_THEIRS, Self::SLEEP, &Self::trash()].join("\n\n");

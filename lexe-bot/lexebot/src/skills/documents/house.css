@@ -1,0 +1,189 @@
+/* House style: one sheet for the page, the dashboard and the deck, in lexe.bot's colours. System fonts
+ * stand in where Inter isn't installed; nothing is fetched. */
+:root {
+  color-scheme: light dark;
+  --accent: #386375;
+  --bg: #ffffff;
+  --surface: #f4f7f8;
+  --text: #1c2123;
+  --strong: #0d1011;
+  --muted: #5c676c;
+  --line: #dbe4e8;
+  --good: #0b7a52;
+  --bad: #b82a14;
+  --title-bg: #386375;
+  /* Chart series: the accent, Lexe's green and lavender, a tint and two greys. */
+  --c1: var(--accent);
+  --c2: color-mix(in oklab, var(--accent) 45%, var(--bg));
+  --c3: #14b87d;
+  --c4: #8d60fb;
+  --c5: #8e9ea5;
+  --c6: #31383b;
+  --font: Inter, "Inter Variable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  /* Type scale, ratio 1.25. */
+  --t-xs: 0.75rem;
+  --t-sm: 0.875rem;
+  --t-md: 1.25rem;
+  --t-lg: 1.56rem;
+  --t-xl: 1.95rem;
+  --t-2xl: 2.44rem;
+  /* Spacing, a 4 px base. */
+  --s1: 4px;
+  --s2: 8px;
+  --s3: 12px;
+  --s4: 16px;
+  --s5: 24px;
+  --s6: 32px;
+  --s7: 48px;
+  --s8: 64px;
+  --radius: 10px;
+  --measure: 70ch;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --accent: color-mix(in oklab, #386375 40%, white);
+    --bg: #141819;
+    --surface: #1c2123;
+    --text: #e3eaed;
+    --strong: #f9fafb;
+    --muted: #8e9ea5;
+    --line: #31383b;
+    --good: #4fd6a3;
+    --bad: #ff8e7c;
+    --title-bg: #22404c;
+    --c2: color-mix(in oklab, var(--accent) 50%, var(--bg));
+    --c4: #a98bfc;
+    --c5: #6c797f;
+    --c6: #c0d1d8;
+  }
+}
+
+/* Base */
+* { box-sizing: border-box; }
+html { font-size: 16px; -webkit-text-size-adjust: 100%; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 400 1rem/1.6 var(--font); font-variant-numeric: tabular-nums; overflow-wrap: break-word; }
+h1, h2, h3 { color: var(--strong); line-height: 1.2; letter-spacing: -0.01em; margin: 0 0 var(--s3); }
+h1 { font-size: var(--t-2xl); font-weight: 700; }
+h2 { font-size: var(--t-lg); font-weight: 650; margin-top: var(--s6); }
+h3 { font-size: var(--t-md); font-weight: 600; margin-top: var(--s5); }
+p, ul, ol { margin: 0 0 var(--s4); }
+li + li { margin-top: var(--s1); }
+a { color: var(--accent); }
+strong { font-weight: 650; }
+small, .small { font-size: var(--t-sm); }
+.muted { color: var(--muted); }
+.eyebrow { font-size: var(--t-xs); font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--accent); margin-bottom: var(--s2); }
+.lede { font-size: var(--t-md); color: var(--muted); max-width: var(--measure); }
+.up, .kpi .up { color: var(--good); }
+.down, .kpi .down { color: var(--bad); }
+
+/* Layout */
+.wrap { max-width: 1120px; margin: 0 auto; padding: var(--s7) var(--s5) var(--s8); }
+.page .wrap { max-width: 820px; }
+.doc-head { border-bottom: 1px solid var(--line); padding-bottom: var(--s5); margin-bottom: var(--s5); }
+.meta { font-size: var(--t-sm); color: var(--muted); margin: 0; }
+.grid { display: grid; gap: var(--s5); align-items: start; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); }
+.grid.two { grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr)); }
+.grid > figure.chart { margin: 0; }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: var(--s5); }
+.card > :last-child { margin-bottom: 0; }
+.callout { border-left: 3px solid var(--accent); background: var(--surface); padding: var(--s4) var(--s5); border-radius: 0 var(--radius) var(--radius) 0; margin: 0 0 var(--s5); }
+.callout.warn { border-left-color: var(--bad); }
+.tag { display: inline-block; font-size: var(--t-xs); font-weight: 600; padding: 2px 8px; border-radius: 999px; background: var(--surface); border: 1px solid var(--line); color: var(--accent); }
+
+/* KPI row: a card is as wide as its figure needs, and the cards of a row share what is left; the row wraps
+   before a figure would overflow. A list with no card takes no room. */
+.kpis { display: flex; flex-wrap: wrap; gap: var(--s4); margin: 0 0 var(--s6); padding: 0; list-style: none; }
+.kpis:not(:has(.kpi)) { display: none; }
+.kpi { flex: 1 1 8.5rem; max-width: 100%; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: var(--s4); margin: 0; }
+.kpi .label { font-size: var(--t-xs); color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; }
+.kpi .value { color: var(--strong); font-size: var(--t-xl); font-weight: 700; line-height: 1.15; margin: var(--s1) 0; white-space: nowrap; }
+.kpi .delta { font-size: var(--t-sm); color: var(--muted); }
+.kpi .flag { color: var(--bad); font-weight: 700; }
+
+/* Tables: numbers right-aligned and tabular. */
+table { width: 100%; border-collapse: collapse; font-size: var(--t-sm); margin: 0 0 var(--s5); }
+th, td { padding: var(--s2) var(--s3); border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+th { font-weight: 600; color: var(--muted); font-size: var(--t-xs); text-transform: uppercase; letter-spacing: 0.05em; }
+td.num, th.num { text-align: right; white-space: nowrap; }
+tr.total td { font-weight: 650; border-top: 1px solid var(--text); }
+.table-scroll { overflow-x: auto; }
+
+/* Charts, drawn by chart.js into figure.chart at the figure's own width. */
+figure.chart { margin: 0 0 var(--s5); background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: var(--s4) var(--s4) var(--s3); min-width: 0; }
+figure.chart figcaption { color: var(--strong); font-size: var(--t-sm); font-weight: 600; margin-bottom: var(--s2); }
+figure.chart > svg { display: block; width: 100%; height: auto; overflow: visible; }
+figure.chart .note { font-size: var(--t-xs); color: var(--muted); margin: var(--s2) 0 0; }
+figure.chart .chart-error { font-size: var(--t-sm); color: var(--bad); margin: 0; }
+svg .rule { stroke: var(--line); stroke-width: 1; }
+svg .axis { stroke: var(--muted); stroke-width: 1; }
+svg .tick { fill: var(--muted); font: 12px var(--font); }
+svg .val { fill: var(--text); font: 600 12px var(--font); }
+svg .big { fill: var(--strong); font: 700 28px var(--font); }
+.legend { display: flex; flex-wrap: wrap; gap: var(--s1) var(--s4); list-style: none; padding: 0; margin: var(--s2) 0 0; font-size: var(--t-xs); color: var(--muted); }
+.legend li { margin: 0; }
+.legend svg { margin-right: 6px; vertical-align: -1px; }
+
+/* Deck: one slide on screen at a time, its content within it; the footer under the content. */
+body.deck { overflow: hidden; }
+.slide {
+  position: fixed;
+  inset: 0;
+  display: none;
+  flex-direction: column;
+  justify-content: safe center;
+  gap: var(--s4);
+  padding: clamp(24px, 6vh, 72px) clamp(20px, 8vw, 120px) calc(clamp(24px, 6vh, 72px) + 24px);
+  overflow: hidden;
+}
+.slide.on { display: flex; }
+.slide > * { margin: 0; }
+.slide h1 { font-size: clamp(2rem, 5.2vw, 4rem); }
+.slide h2 { font-size: clamp(1.4rem, 3.4vw, 2.6rem); }
+.slide > p, .slide > ul > li, .slide > ol > li { font-size: clamp(1rem, 1.8vw, 1.5rem); max-width: 34em; }
+.slide .kpi .value { font-size: clamp(var(--t-lg), 3vw, 2.4rem); }
+/* A chart shrinks to the room the slide has left, its text with it. */
+.slide figure.chart { flex: 0 1 auto; min-height: 0; display: flex; flex-direction: column; max-width: 960px; width: 100%; }
+.slide figure.chart > svg { flex: 0 1 auto; min-height: 0; }
+.slide.title { background: var(--title-bg); color: #fff; }
+.slide.title h1 { color: #fff; }
+.slide.title .eyebrow, .slide.title .lede { color: #ffffffd9; }
+.deck-foot { position: fixed; left: 0; right: 0; bottom: 0; display: flex; justify-content: space-between; align-items: center; gap: var(--s4); padding: var(--s2) var(--s5); font-size: var(--t-xs); color: var(--muted); pointer-events: none; }
+.deck-nav { display: flex; align-items: center; gap: var(--s2); }
+.deck-nav button { pointer-events: auto; font: inherit; font-size: var(--t-sm); line-height: 1; color: inherit; background: none; border: 1px solid currentColor; border-radius: 6px; width: 28px; height: 28px; cursor: pointer; opacity: 0.8; }
+.deck-nav button:hover, .deck-nav button:focus-visible { opacity: 1; }
+body:has(.slide.title.on) .deck-foot { color: #ffffffd9; }
+.deck-bar { position: fixed; z-index: 1; left: 0; top: 0; height: 3px; background: var(--accent); transition: width 0.2s; }
+body:has(.slide.title.on) .deck-bar { background: #fff; }
+
+@media (max-width: 600px) {
+  .wrap { padding: var(--s5) var(--s4) var(--s7); }
+  h1 { font-size: var(--t-xl); }
+  .kpi .value { font-size: var(--t-lg); }
+  th, td { padding: var(--s2); }
+  .slide { padding-left: var(--s4); padding-right: var(--s4); }
+  .slide figure.chart { padding: var(--s3) var(--s2) var(--s2); }
+}
+
+/* Print: light whatever the screen's scheme, no backgrounds wasted, no breaks inside a card, a deck one slide
+   a page. */
+@media print {
+  :root {
+    --accent: #386375; --bg: #fff; --surface: #fff; --text: #000; --strong: #000; --muted: #444; --line: #ccc;
+    --good: #0b7a52; --bad: #b82a14; --title-bg: #386375;
+    --c2: color-mix(in oklab, var(--accent) 45%, var(--bg)); --c4: #8d60fb; --c5: #8e9ea5; --c6: #31383b;
+    color-scheme: light;
+  }
+  body { font-size: 11pt; }
+  .wrap { max-width: none; padding: 0; }
+  .card, .kpi, figure.chart, tr { break-inside: avoid; }
+  /* A chart is redrawn at the paper's width after the pages are counted, so its height stays as drawn. */
+  figure.chart > svg { height: var(--h, auto); }
+  h2, h3 { break-after: avoid; }
+  a { color: inherit; text-decoration: none; }
+  body.deck { overflow: visible; }
+  .slide { position: relative; display: flex; inset: auto; height: 100vh; break-after: page; print-color-adjust: exact; }
+  .deck-foot, .deck-bar { display: none; }
+}
+@page { margin: 16mm; }

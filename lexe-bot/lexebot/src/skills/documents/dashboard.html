@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en" data-kit="1">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{SLOT: title — the dashboard's title}}</title>
+<link rel="stylesheet" href="house.css">
+</head>
+<body>
+<main class="wrap">
+  <header class="doc-head">
+    <p class="eyebrow">{{SLOT: eyebrow — e.g. "Dashboard · Q2 vs Q1"}}</p>
+    <h1>{{SLOT: headline — what the numbers say, in one line}}</h1>
+    <p class="meta">{{SLOT: meta — source file and units, e.g. "From: sales export (XLSX) · USD thousands"}}</p>
+  </header>
+
+  <!-- KPI row: 4 to 6 .kpi items, the most important first. -->
+  <ul class="kpis">
+    {{SLOT: kpis — <li class="kpi"><div class="label">Revenue</div><div class="value">$1,200k</div><div class="delta up">+8% vs last quarter</div></li> ...}}
+  </ul>
+
+  <!-- Charts: 4 to 6, each a figure with its data, as chart.js's head says:
+       <figure class="chart" data-chart="bar"><script type="application/json">
+         {"title": "Revenue, USD k", "labels": ["Q2", "Q3"], "series": [{"name": "Revenue", "values": [1110, 1200]}]}
+       </script></figure>
+       Pick the form by the question: bar to compare, line for a trend, hbar for many or long labels,
+       donut for parts of a whole (at most 6 parts). One message per chart, said in its title. -->
+  <section class="grid two">
+    {{SLOT: figures — the charts, each a figure.chart as above}}
+  </section>
+
+  <!-- Notes: caveats the reader needs before trusting a number. A table goes in a
+       <div class="table-scroll">, so that a wide one scrolls on a phone. -->
+  <section>
+    {{SLOT: notes — <h2>Notes</h2><ul><li>...</li></ul>, or nothing}}
+  </section>
+</main>
+<script src="chart.js" data-kit></script>
+</body>
+</html>

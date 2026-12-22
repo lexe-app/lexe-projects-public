@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en" data-kit="1">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{SLOT: title — the document's title}}</title>
+<link rel="stylesheet" href="house.css">
+</head>
+<body class="page">
+<main class="wrap">
+  <header class="doc-head">
+    <p class="eyebrow">{{SLOT: eyebrow — a short kind label, e.g. "Portfolio brief · Q1 2026"}}</p>
+    <h1>{{SLOT: headline — the one-line conclusion, not a topic}}</h1>
+    <p class="lede">{{SLOT: lede — two sentences: what this is and the main takeaway}}</p>
+    <p class="meta">{{SLOT: meta — sources and date, e.g. "From: the March and June reports (PDF) · 22 Dec 2026"}}</p>
+  </header>
+
+  <!-- Headline figures: 3 to 6 .kpi items, or none. A .delta says the change; add class up or down. A
+       figure that needs a caveat gets <span class="flag">*</span> and the caveat in a note below. -->
+  <ul class="kpis">
+    {{SLOT: kpis — <li class="kpi"><div class="label">Revenue</div><div class="value">$1.2m</div><div class="delta up">+8% vs last quarter</div></li> ..., or nothing}}
+  </ul>
+
+  <!-- Body: h2 sections. Use .callout (or .callout.warn) for what the reader must not miss, a table for
+       figures side by side (td.num for numbers, tr.total for totals) in a <div class="table-scroll">, so
+       that a wide one scrolls on a phone, and a chart if one helps: a figure with its data, as chart.js's
+       head says. Keep it to one printed page or two. -->
+  {{SLOT: body — <h2>What changed</h2> ... <h2>Open questions</h2><ol>...</ol>}}
+
+  <footer class="meta">
+    {{SLOT: footnote — notes on figures, definitions, what was not checked, each a <p>, or nothing}}
+  </footer>
+</main>
+<script src="chart.js" data-kit></script>
+</body>
+</html>

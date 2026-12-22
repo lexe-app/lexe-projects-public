@@ -33,7 +33,9 @@ async fn a_new_chat_lists_the_skills_and_a_cloud_home_its_computer() {
                   find or book a table at a restaurant, or tickets for a \
                   film, a show or an event.\n- travel: The user wants to \
                   find, compare or book a flight or a place to stay, such \
-                  as a hotel.";
+                  as a hotel.\n- documents: The user wants a designed \
+                  report, a dashboard or slides to show someone, or asks \
+                  for such a file.";
     let skills = format!("\n\n<skills>\n{skills}\n</skills>");
     let sleep = "Your computer sleeps a few minutes after your work ends \
                  and the user stops writing, and wakes when they write \
