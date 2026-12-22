@@ -202,7 +202,14 @@ describe("a chat waiting on a home the client can't reach", () => {
     const error = { kind: "rate_limited", message } as const;
     const away: HomeView = { ...online, state: { kind: "unreachable", error } };
     const { row, setChat } = show([], away);
-    setChat({ run: "idle", pending: true });
+    // Nor what the request has cost, as it waits.
+    const cost = {
+      credits: "89 credits",
+      searches: 1,
+      search_credits: "75",
+      model_credits: "14",
+    };
+    setChat({ run: "idle", pending: true, cost });
     expect(words(row())).toBe(
       "Can't reach Cloud An account may have at most 32 sockets open at a " +
         "time. Trying again.",

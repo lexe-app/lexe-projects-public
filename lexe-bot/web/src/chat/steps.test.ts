@@ -204,6 +204,33 @@ describe("a turn's steps", () => {
     );
   });
 
+  it("say one web search as such, and group a count's thousands", () => {
+    const one: CostView = {
+      credits: "76 credits",
+      searches: 1,
+      search_credits: "75",
+      model_credits: "1",
+    };
+    const page = open([ask(one), ...turn.slice(1)]);
+    page.toggle()?.click();
+    flushSync();
+    const lines = () =>
+      words(page.steps()?.querySelector(".body")?.firstElementChild);
+    expect(lines()).toBe("About 76 credits 1 web search: 75 The model: 1");
+
+    const many = {
+      ...one,
+      credits: "90,001 credits",
+      searches: 1_200,
+      search_credits: "90,000",
+    };
+    views.blocks = { chat: chat.id, items: [ask(many), ...turn.slice(1)] };
+    flushSync();
+    expect(lines()).toBe(
+      "About 90,001 credits 1,200 web searches: 90,000 The model: 1",
+    );
+  });
+
   it("say one step as such", () => {
     const page = open([message, read("a", "visitlisbon.example"), reply]);
     expect(words(page.toggle())).toBe("1 step");

@@ -60,7 +60,8 @@ Finder inTile(Finder finder) => find.descendant(
 Finder inPane(Finder finder) =>
     find.descendant(of: find.byType(ChatPane), matching: finder);
 
-/// Opens chat `a` of the cloud home, with a message sent before it halted.
+/// Opens chat `a` of the cloud home, with a message sent before it halted,
+/// whose request has a figure.
 Future<void> openHalted(WidgetTester tester, TestStore t) async {
   t.apply(
     ChatsUpdate(
@@ -97,6 +98,7 @@ Future<void> openHalted(WidgetTester tester, TestStore t) async {
         title: "Look at my notes",
         run: RunView.halted,
         modelQuiet: false,
+        cost: researchCost,
         pending: false,
         held: true,
         browser: false,
@@ -204,7 +206,8 @@ void main() {
     // The send it holds is sent, not sending.
     expect(inPane(find.text("Sending")), findsNothing);
 
-    // Its header says why, with no spinner.
+    // Its header says why, with no spinner, and not what the request has
+    // cost, as it waits.
     final header = find.byType(ChatHeader);
     expect(
       find.descendant(of: header, matching: find.text(halt.title)),
@@ -212,6 +215,10 @@ void main() {
     );
     expect(
       find.descendant(of: header, matching: find.byType(Spinner)),
+      findsNothing,
+    );
+    expect(
+      find.descendant(of: header, matching: find.textContaining("credit")),
       findsNothing,
     );
 

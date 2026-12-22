@@ -374,7 +374,10 @@ void main() {
         ])
           tester.getTopLeft(find.text(text)).dy,
       ];
-      expect(tops, [...tops]..sort());
+      // In this order, each on a row of its own.
+      for (var i = 1; i < tops.length; i++) {
+        expect(tops[i - 1] < tops[i], isTrue);
+      }
       final firstCall = tester.getTopLeft(find.byType(ToolCallCard).first).dy;
       expect(tops.last < firstCall, isTrue);
 
