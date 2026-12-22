@@ -23,8 +23,8 @@ use lexe_bot_core::{
     enclave::EnclaveCheck,
     ghost::{self, Ghost},
     ids::{
-        BlobHash, ChatId, ConnectionId, ConnectorId, HomeId, ModelId, NodeId,
-        RoutineId, WriterId,
+        BlobHash, ChatId, ConnectFlowId, ConnectionId, ConnectorId, HomeId,
+        ModelId, NodeId, RoutineId, WriterId,
     },
     keys::AttachSecret,
     log::{
@@ -395,6 +395,10 @@ pub(crate) struct AccountState {
     /// The user's stop of each chat's open turn, by the turn's opener, until
     /// the home's session takes it. The outbox keeps them.
     pub held_stops: BTreeMap<ChatId, RecordRef>,
+    /// The cancel of each flow that a session sent, by the flow, to its
+    /// home, until a session of the home takes it or the home says the flow
+    /// ended. In memory only, as the flows are.
+    pub held_cancels: BTreeMap<ConnectFlowId, HomeId>,
     /// The machine homes being deleted, until the log and the server agree
     /// each is gone.
     pub deletions: BTreeMap<HomeId, DeletionState>,
@@ -895,6 +899,7 @@ impl AccountState {
             read_wakes: BTreeMap::new(),
             turn_wakes: BTreeMap::new(),
             held_stops: BTreeMap::new(),
+            held_cancels: BTreeMap::new(),
             sandboxes: BTreeMap::new(),
             lexebots: BTreeMap::new(),
             charged_homes: BTreeSet::new(),

@@ -936,8 +936,10 @@ impl Ctx {
                             sent_start_over =
                                 self.send_start_over(home, &mut session);
                         }
-                        // A flow started while the home was out of reach.
+                        // The flows cancelled while the home was out of
+                        // reach, then one started.
                         if opened {
+                            self.send_held_cancels(home, None, &mut session);
                             *flow_sent =
                                 self.send_flow_start(home, None, &mut session);
                             #[cfg(test)]
@@ -1011,6 +1013,11 @@ impl Ctx {
                         });
                         self.outbox_changed();
                     },
+                // A cancel goes only while held. One this session can't
+                // send goes as the next opens.
+                Input::Command(Command::Send(ToHome::ConnectCancel {
+                    flow,
+                })) => self.send_held_cancels(home, Some(flow), &mut session),
                 // A message the session doesn't take now is dropped: it
                 // matters only to the session it was meant for.
                 Input::Command(Command::Send(message)) => {
@@ -1082,6 +1089,21 @@ impl Ctx {
             let _ = session.send(&ToHome::Stop { chat });
         }
         self.outbox_changed();
+    }
+
+    /// Sends on `session` the cancels held for `home`'s flows, or for flow
+    /// `only` if given. Under the account's lock, so that none goes once its
+    /// flow's end is heard.
+    fn send_held_cancels(
+        &self,
+        home: HomeId,
+        only: Option<ConnectFlowId>,
+        session: &mut ClientSession,
+    ) {
+        self.update_account(|account| {
+            let send = |cancel: ToHome| session.send(&cancel).is_ok();
+            account.state.send_held_cancels(home, only, send);
+        });
     }
 
     /// Whether the start over asked of `home` at `asked` still holds.

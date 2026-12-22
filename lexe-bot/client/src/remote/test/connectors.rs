@@ -168,7 +168,7 @@ async fn a_start_sent_again_waits_anew() {
 
 /// A begun flow whose session closes has [`SILENT_WAIT`] from the close for
 /// a session to send it again. With none, it fails, and its token goes no
-/// more: the home's next session is sent no start.
+/// more: the home's next session is sent its cancel, and no start.
 #[tokio::test]
 async fn a_begun_flow_fails_once_its_session_stays_closed() {
     let (client, platform, mut watch) = signed_up().await;
@@ -194,7 +194,7 @@ async fn a_begun_flow_fails_once_its_session_stays_closed() {
 
     let (again, _) = lexebot_heard(&platform, &client, cloud);
     watch.until("online", online(cloud)).await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    poll_until("its cancel", async || cancels(&again) == 1).await;
     assert!(starts(&again).is_empty());
 }
 
@@ -314,6 +314,35 @@ async fn a_pressed_flow_fails_on_a_home_nothing_brings_up() {
         START_WAIT <= elapsed && elapsed < START_WAIT * 2,
         "{elapsed:?}"
     );
+}
+
+/// A flow dismissed while its home's session is closed is cancelled as the
+/// next one opens, which sends no start of it.
+#[tokio::test]
+async fn a_cancel_while_closed_goes_as_a_session_opens() {
+    let (client, platform, mut watch) = signed_up().await;
+    let cloud = *platform.servers().homes.keys().next().unwrap();
+    let (received, _) = lexebot_heard(&platform, &client, cloud);
+    watch.until("online", online(cloud)).await;
+
+    tokio::time::pause();
+    client.dispatch(paste(cloud, Some("api-token")));
+    poll_until("the start", async || starts(&received).len() == 1).await;
+    let cancel = ToHome::ConnectCancel {
+        flow: starts(&received)[0].0,
+    };
+    platform.servers().lexebots.remove(&cloud);
+    watch.until("closed", |w| !online(cloud)(w)).await;
+    client.dispatch(Intent::DismissConnection {
+        home: cloud.to_string(),
+    });
+    watch.until("dismissed", |w| flow(w, cloud).is_none()).await;
+
+    let (again, _) = lexebot_heard(&platform, &client, cloud);
+    let cancelled = async || again.lock().unwrap().contains(&cancel);
+    poll_until("its cancel", cancelled).await;
+    assert!(starts(&again).is_empty());
+    assert_eq!(cancels(&received), 0);
 }
 
 /// A paste of `token`, if any, for the connector at an address, on `home`.

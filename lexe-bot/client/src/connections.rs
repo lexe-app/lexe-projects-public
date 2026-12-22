@@ -214,12 +214,36 @@ impl AccountState {
     /// that a session sent is cancelled at the home.
     pub fn dismiss_home_flow(&mut self, home: HomeId) -> Vec<Effect> {
         match self.connect_flows.remove(&home) {
-            Some(flow) if flow.running() && flow.sent() => {
-                let message = ToHome::ConnectCancel { flow: flow.id };
-                vec![Effect::Session { home, message }]
-            }
+            Some(flow) if flow.running() && flow.sent() =>
+                self.cancel_home_flow(home, flow.id),
             _ => Vec::new(),
         }
+    }
+
+    /// Cancels flow `flow` at `home`, holding the cancel until a session of
+    /// the home takes it.
+    fn cancel_home_flow(
+        &mut self,
+        home: HomeId,
+        flow: ConnectFlowId,
+    ) -> Vec<Effect> {
+        self.held_cancels.insert(flow, home);
+        let message = ToHome::ConnectCancel { flow };
+        vec![Effect::Session { home, message }]
+    }
+
+    /// Sends by `send` the cancels held for `home`'s flows, or for flow
+    /// `only` if given, and lets go of each that `send` takes.
+    pub fn send_held_cancels(
+        &mut self,
+        home: HomeId,
+        only: Option<ConnectFlowId>,
+        mut send: impl FnMut(ToHome) -> bool,
+    ) {
+        self.held_cancels.retain(|&flow, &mut to| {
+            let due = to == home && only.is_none_or(|only| only == flow);
+            !(due && send(ToHome::ConnectCancel { flow }))
+        });
     }
 
     // --- Session messages --- //
@@ -269,15 +293,17 @@ impl AccountState {
         }
     }
 
-    /// Flow `flow` on `home` ended as `outcome`, if this device runs it. One
-    /// that failed unheard still takes a connect, which its home may have
-    /// made before the cancel reached it.
+    /// Flow `flow` on `home` ended as `outcome`, so its cancel, if held, is
+    /// sent no more. If this device runs it, it ends; one that failed
+    /// unheard still takes a connect, which its home may have made before
+    /// the cancel reached it.
     pub fn home_flow_ended(
         &mut self,
         home: HomeId,
         flow: ConnectFlowId,
         outcome: ConnectOutcome,
     ) {
+        self.held_cancels.remove(&flow);
         let connected = matches!(
             outcome,
             ConnectOutcome::Connected { .. }
@@ -315,8 +341,7 @@ impl AccountState {
         if !shown.fail_starting(&why) || !shown.sent() {
             return Vec::new();
         }
-        let message = ToHome::ConnectCancel { flow };
-        vec![Effect::Session { home, message }]
+        self.cancel_home_flow(home, flow)
     }
 
     /// `home` failed to start, so the flow this device runs on it fails if
@@ -844,5 +869,68 @@ pub(crate) mod helpers {
                 ConnectionState::Disconnected { revoked: *revoked },
             log::ConnectionState::Unknown => ConnectionState::Unknown,
         }
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+    use crate::blocks::test::{home, started};
+
+    /// A sent flow's cancel is held until a session of its home takes it, or
+    /// the home says the flow ended. A flow no session sent has none.
+    #[test]
+    fn a_sent_flows_cancel_is_held_until_taken() {
+        let mut log = started();
+        let state = &mut log.state;
+        let start = |state: &mut AccountState| {
+            let target = ConnectorTarget::Listed {
+                key: "tasks".to_owned(),
+            };
+            let name = "Tasks".to_owned();
+            let to = FlowTo::Connector {
+                target,
+                name,
+                token: None,
+            };
+            state.start_flow(home(), to);
+            state.connect_flows[&home()].id
+        };
+        let sent = |state: &mut AccountState| {
+            let flow = start(state);
+            state.home_flow_sent(home(), flow);
+            flow
+        };
+        let taken = |state: &mut AccountState, only| {
+            let mut taken = Vec::new();
+            state.send_held_cancels(home(), only, |cancel| {
+                taken.push(cancel);
+                true
+            });
+            taken
+        };
+
+        start(state);
+        assert!(state.dismiss_home_flow(home()).is_empty());
+        assert!(taken(state, None).is_empty());
+
+        // Held while no session takes it, and for its own flow alone.
+        let flow = sent(state);
+        let effects = state.dismiss_home_flow(home());
+        let cancel = ToHome::ConnectCancel { flow };
+        let [Effect::Session { message, .. }] = &effects[..] else {
+            panic!("A cancel");
+        };
+        assert_eq!(*message, cancel);
+        state.send_held_cancels(home(), None, |_| false);
+        let other = ConnectFlowId::from_rng(&mut SysRng::new());
+        assert!(taken(state, Some(other)).is_empty());
+        assert_eq!(taken(state, Some(flow)), [cancel]);
+        assert!(taken(state, None).is_empty());
+
+        let flow = sent(state);
+        state.dismiss_home_flow(home());
+        state.home_flow_ended(home(), flow, ConnectOutcome::Expired);
+        assert!(taken(state, None).is_empty());
     }
 }

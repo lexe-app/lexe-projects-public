@@ -1182,6 +1182,21 @@ impl Backend for FakeBackend {
                 ctx.platform.sleep(Ctx::LATENCY).await;
                 ctx.upload();
             }),
+            // Held until the home's session takes it, as with a home.
+            Effect::Session {
+                home,
+                message: message @ ToHome::ConnectCancel { flow },
+            } => {
+                if !ctx.lock().home(home).session {
+                    return;
+                }
+                if let Some(client) = ctx.client.upgrade() {
+                    client.update_account(|account| {
+                        account.state.held_cancels.remove(&flow);
+                    });
+                }
+                return ctx.session_message(home, message);
+            }
             Effect::Session { home, message } => {
                 // The state asks for files as it takes a home's message too,
                 // which holds the world, so a task answers.
@@ -3468,12 +3483,13 @@ impl Ctx {
     /// Opens this device's session with `home`: it is online, says what it
     /// can connect, answers a start over, watches the open chat, starts the
     /// flow this device started while it was out of reach, answers the
-    /// change of its secrets, and takes the stops held for it.
+    /// change of its secrets, and takes the cancels and stops held for it.
     fn open_session(&self, home: HomeId) {
         let mut world = self.lock();
         world.home(home).session = true;
         let status = world.home(home).status();
         let connections = world.home(home).connections();
+        let mut cancels = Vec::new();
         let (open, start, secret, start_over, stops) = self
             .client
             .upgrade()
@@ -3488,6 +3504,10 @@ impl Ctx {
                     let start = state.home_flow_start(home);
                     let secret = state.secret_to_send(home);
                     let start_over = state.starting_over.contains_key(&home);
+                    state.send_held_cancels(home, None, |cancel| {
+                        cancels.push(cancel);
+                        true
+                    });
                     let stops = state.take_stops(home);
                     opened = Some((open, start, secret, start_over, stops));
                 });
@@ -3524,6 +3544,9 @@ impl Ctx {
             self.answer_secret(&mut world, home, message);
         }
         drop(world);
+        for cancel in cancels {
+            self.session_message(home, cancel);
+        }
         for chat in stops {
             self.session_message(home, ToHome::Stop { chat });
         }
