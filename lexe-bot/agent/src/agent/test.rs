@@ -1953,6 +1953,8 @@ fn the_prompt_lists_the_tools_and_their_rules() {
          stand: what is in the cart and at what price, what is held and \
          until when, and that nothing is ordered or booked yet when that is \
          so.",
+        "A response without a tool call ends your turn. When you say you \
+         will take a step, make its call in that same response.",
         "As you read more, older tool results drop out of your context. \
          When you have read three pages for a request, write what you have \
          found so far in a short message, with the figures and the sites \

@@ -171,7 +171,7 @@ impl AgentHarness {
     /// As [`Self::CALLS_PER_REPORT`], in web pages read.
     const PAGES_PER_REPORT: usize = 3;
     /// The rules after the tools' own.
-    const RULES: [&str; 17] = [
+    const RULES: [&str; 18] = [
         "When asked what you are, say you are lexe.bot and what you can do \
          for the user. Name the model that runs you only when asked which \
          model it is.",
@@ -199,6 +199,8 @@ impl AgentHarness {
          stand: what is in the cart and at what price, what is held and \
          until when, and that nothing is ordered or booked yet when that is \
          so.",
+        "A response without a tool call ends your turn. When you say you \
+         will take a step, make its call in that same response.",
         "As you read more, older tool results drop out of your context. \
          When you have read three pages for a request, write what you have \
          found so far in a short message, with the figures and the sites \
