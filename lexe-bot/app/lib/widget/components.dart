@@ -1413,9 +1413,9 @@ class _WrappableLinesState extends State<WrappableLines> {
   }
 }
 
-/// Lays `child` out as narrow as it can be without growing taller, so that
-/// the rows of a [Wrap], or the lines of a [Text], are of like widths, with no
-/// lone item in the last.
+/// Lays `child` out as narrow as it can be without growing taller or breaking
+/// a word, so that the rows of a [Wrap], or the lines of a [Text], are of like
+/// widths, with no lone item in the last.
 class Balanced extends SingleChildRenderObjectWidget {
   const Balanced({super.key, required Widget super.child});
 
@@ -1425,7 +1425,8 @@ class Balanced extends SingleChildRenderObjectWidget {
 
 class _RenderBalanced extends RenderProxyBox {
   /// `constraints` at the least width, to the pixel, at which the child is as
-  /// tall as at the greatest.
+  /// tall as at the greatest, and no narrower than its longest word, which
+  /// would break, maybe without making the child taller.
   BoxConstraints _balance(BoxConstraints constraints) {
     final child = this.child;
     if (child == null || !constraints.hasBoundedWidth) return constraints;
@@ -1433,10 +1434,16 @@ class _RenderBalanced extends RenderProxyBox {
         constraints.copyWith(minWidth: 0.0, maxWidth: width);
 
     final full = child.getDryLayout(within(constraints.maxWidth));
-    var (tooNarrow, fits) = (0.0, full.width);
+    bool grows(double width) =>
+        child.getDryLayout(within(width)).height > full.height;
+
+    final word = child.getMinIntrinsicWidth(double.infinity).ceilToDouble();
+    final least = min(word, full.width);
+    if (!grows(least)) return within(least);
+    var (tooNarrow, fits) = (least, full.width);
     while (fits - tooNarrow > 1.0) {
       final width = (tooNarrow + fits) / 2.0;
-      if (child.getDryLayout(within(width)).height > full.height) {
+      if (grows(width)) {
         tooNarrow = width;
       } else {
         fits = width;
