@@ -968,9 +968,11 @@ impl Renderer<'_> {
             | TurnOutcome::Cut => end.outcome.clone(),
             _ if !rest.is_empty() => return,
             TurnOutcome::Failed { .. } => end.outcome.clone(),
-            TurnOutcome::NoCredit { .. } => TurnOutcome::NoCredit {
-                message: self.state.no_credit().message,
-            },
+            TurnOutcome::NoCredit { .. } => {
+                let home = self.state.chat_home(&self.chat);
+                let message = self.state.turn_no_credit(home);
+                TurnOutcome::NoCredit { message }
+            }
         };
         let key = request_key("end", end.re);
         let branches = None;

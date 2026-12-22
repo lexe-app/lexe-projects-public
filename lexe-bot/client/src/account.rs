@@ -412,6 +412,9 @@ pub(crate) struct AccountState {
     /// The homes whose last status came without `sets_effort`, kept while
     /// their session is closed.
     pub lacks_effort: BTreeSet<HomeId>,
+    /// The cloud homes whose last status said they started without their
+    /// computer. Their models spend the other pool, as machine homes' do.
+    pub homes_without_computer: BTreeSet<HomeId>,
     /// The last wake refused for want of credit, which focus doesn't repeat
     /// until the account may spend more.
     pub refused_wake: Option<RefusedWake>,
@@ -1018,6 +1021,7 @@ impl AccountState {
             lexebots: BTreeMap::new(),
             charged_homes: BTreeSet::new(),
             lacks_effort: BTreeSet::new(),
+            homes_without_computer: BTreeSet::new(),
             deletions: BTreeMap::new(),
             deleted: BTreeSet::new(),
             models: Vec::new(),
@@ -1432,7 +1436,8 @@ impl AccountState {
             },
             Outcome::NoCredit => {
                 self.credit_spent = true;
-                let message = self.no_credit().message;
+                let home = chat.and_then(|chat| self.chat_home(&chat));
+                let message = self.turn_no_credit(home);
                 TurnOutcome::NoCredit { message }
             }
             Outcome::Steps { steps } => TurnOutcome::Steps { steps: *steps },
@@ -1617,6 +1622,10 @@ impl AccountState {
                 match charged {
                     true => self.charged_homes.insert(home),
                     false => self.charged_homes.remove(&home),
+                };
+                match no_computer {
+                    true => self.homes_without_computer.insert(home),
+                    false => self.homes_without_computer.remove(&home),
                 };
                 // A status that the home sends as it stops to restart leaves
                 // it restarting.
@@ -3987,11 +3996,11 @@ impl AccountState {
         open.or_else(|| self.new_chat_home())
     }
 
-    /// What a refusal for want of credit, or a turn's end for it, tells the
-    /// user, as the account stands now. Each refusal has the credit read
-    /// again, which says why. Only a wake may start Cloud without its
-    /// computer, so while other credit is left, the words say that the
-    /// computer's credits are spent, on any client.
+    /// What a refusal for want of credit tells the user, as the account
+    /// stands now. Each refusal has the credit read again, which says why.
+    /// Only a wake may start Cloud without its computer, so while other
+    /// credit is left, the words say that the computer's credits are spent,
+    /// on any client.
     pub fn no_credit(&self) -> ErrorView {
         let credits = self.shown_credits();
         let why = credits.and_then(|credits| credits.why_out(false));
@@ -3999,6 +4008,39 @@ impl AccountState {
         let free = credits.and_then(|credits| credits.free.as_ref());
         let pays = credits.map_or(self.pays, |credits| credits.pays(self.pays));
         ErrorView::no_credit(why, balance_micro, free, pays)
+    }
+
+    /// What a turn on `home` that ended for want of credit tells the user,
+    /// as the account stands now. The credit read trails the charge, so on
+    /// the free tier, a turn on a home that spends the day's credits, a
+    /// machine home or a cloud home without its computer, says at once
+    /// that the free credits ran out. A turn on Cloud with its computer
+    /// says that once the read says the day's credits are spent. The words
+    /// stay as more credits arrive. Otherwise the words are a refusal's
+    /// ([`Self::no_credit`]).
+    pub fn turn_no_credit(&self, home: Option<HomeId>) -> String {
+        let credits = self.shown_credits();
+        let free = credits.and_then(|credits| credits.free.as_ref());
+        let spends_day = home.is_some_and(|home| {
+            !self.is_cloud(&home) || self.homes_without_computer.contains(&home)
+        });
+        let ran_out = match credits.and_then(|credits| credits.why_out(false)) {
+            Some(WhyOut::DaySpent) => true,
+            None | Some(WhyOut::ComputerSpent) => spends_day,
+            Some(_) => false,
+        };
+        if !ran_out || free.is_none_or(|free| free.paused.is_some()) {
+            return self.no_credit().message;
+        }
+        let pays = credits.map_or(self.pays, |credits| credits.pays(self.pays));
+        let ask = match WhyOut::DaySpent.asks(pays) {
+            true => ", or start the plan to go on",
+            false => "",
+        };
+        format!(
+            "Your free credits ran out before this reply was done. More \
+             arrive each day{ask}."
+        )
     }
 
     /// The account's credit and plan, once read or as kept, with the
@@ -8586,14 +8628,16 @@ mod test {
                 };
                 let message = view.why_out_message.as_deref();
                 assert_eq!(message, Some(words.as_str()), "{case}");
-                // A turn's end or a refusal for want of credit has these
-                // words on either client.
-                let (mut state, ..) = with_homes();
+                // A refusal for want of credit, or the end of a turn on
+                // Cloud with its computer, has these words on either client.
+                let (mut state, cloud, _) = with_homes();
                 state.credits = Some(credits.clone());
                 state.pays = pays;
                 for without_computer in [true, false] {
                     state.without_computer = without_computer;
                     assert_eq!(state.no_credit().message, words, "{case}");
+                    let ended = state.turn_no_credit(Some(cloud));
+                    assert_eq!(ended, words, "{case}");
                 }
                 let day = view.free.unwrap();
                 assert_eq!(day.line, line, "{case}");
@@ -8622,6 +8666,69 @@ mod test {
                 assert_ne!(why, Some(WhyOut::ComputerSpent), "{credits:?}");
                 let day = view.free.unwrap();
                 assert_eq!(day.computer_spent, None, "{credits:?}");
+            }
+        }
+    }
+
+    /// On the free tier, a turn on a home that spends the day's credits
+    /// ends saying they ran out, before the credit read says so, and after,
+    /// as more arrive. On Cloud with its computer, a turn ends with those
+    /// words once the read says the day's credits are spent, and otherwise
+    /// with a refusal's.
+    #[test]
+    fn says_a_turns_free_credits_ran_out() {
+        const CREDIT: i64 = credit::CREDIT_MICRO;
+        let ran_out = "Your free credits ran out before this reply was done. \
+                       More arrive each day";
+        let (mut state, cloud, machine) = with_homes();
+        let mut given = free(38 * CREDIT, None, 0);
+        given.free.as_mut().unwrap().trial.state =
+            Some(api::TrialState::Granted);
+        let mut sells_none = free(100 * CREDIT, None, 0);
+        sells_none.offer.plan_methods.clear();
+        let spent = free(100 * CREDIT, None, 0);
+        let asks = ", or start the plan to go on.";
+        let cases = [
+            // The read trails the charge, or more arrived.
+            (free(38 * CREDIT, None, 0), Pays::Here, asks),
+            (free(38 * CREDIT, None, 0), Pays::Elsewhere, "."),
+            (given, Pays::Here, asks),
+            // The read says they are spent.
+            (spent.clone(), Pays::Here, asks),
+            (spent, Pays::Elsewhere, "."),
+            (sells_none, Pays::Here, "."),
+        ];
+        for (credits, pays, after) in cases {
+            state.credits = Some(credits.clone());
+            state.pays = pays;
+            let words = format!("{ran_out}{after}");
+            let case = format!("{credits:?} {pays:?}");
+            state.homes_without_computer.clear();
+            assert_eq!(state.turn_no_credit(Some(machine)), words, "{case}");
+            let on_computer = state.turn_no_credit(Some(cloud));
+            let refused = state.no_credit().message;
+            match credits.why_out(false) {
+                Some(WhyOut::DaySpent) =>
+                    assert_eq!(on_computer, words, "{case}"),
+                _ => assert_eq!(on_computer, refused, "{case}"),
+            }
+            state.homes_without_computer.insert(cloud);
+            assert_eq!(state.turn_no_credit(Some(cloud)), words, "{case}");
+        }
+
+        // Not while they are paused, nor below zero by all of them, nor on
+        // a plan.
+        let lapsed = planned(Some(api::PlanState::Lapsed), 0, 0);
+        let cases = [
+            free(38 * CREDIT, Some(api::FreePause::SignIn), 0),
+            free(38 * CREDIT, None, -100 * CREDIT),
+            lapsed,
+        ];
+        for credits in cases {
+            state.credits = Some(credits);
+            let refused = state.no_credit().message;
+            for home in [cloud, machine] {
+                assert_eq!(state.turn_no_credit(Some(home)), refused);
             }
         }
     }
