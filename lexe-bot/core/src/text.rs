@@ -71,13 +71,19 @@ pub fn preview(text: &str) -> Vec<String> {
 }
 
 /// The preview of a press that pays ([`GateReason::Pays`]): what it
-/// presses, on the page at `host`, then what it `settles`. Both are the
-/// model's words, so a client draws each line as it is, by none of its
-/// forms.
+/// presses, on the page at `place`, then a line `more` of what it presses,
+/// if given, then what it `settles`. The page's words and the model's are
+/// in it, so a client draws each line as it is, by none of its forms.
 ///
 /// [`GateReason::Pays`]: crate::log::GateReason::Pays
-pub fn press_preview(pressed: &str, host: &str, settles: &str) -> String {
-    format!("Press {pressed} on {host}\n{settles}")
+pub fn press_preview(
+    pressed: &str,
+    place: &str,
+    more: Option<&str>,
+    settles: &str,
+) -> String {
+    let more = more.map(|more| format!("{more}\n")).unwrap_or_default();
+    format!("Press {pressed} on {place}\n{more}{settles}")
 }
 
 /// Whether `url` is an `http` or `https` address that opens the host it

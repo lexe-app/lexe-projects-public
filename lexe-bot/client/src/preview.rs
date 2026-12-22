@@ -356,6 +356,26 @@ mod test {
         assert_eq!(read_as_written(text::preview(preview)), Some(as_written));
     }
 
+    /// A press's card of three or four lines, with a line more of what it
+    /// presses after the first, draws each line as written.
+    #[test]
+    fn a_press_card_draws_each_line_as_written() {
+        let place = "shop.example, in a frame from pay.example";
+        let more = "Described as “Pay · now”";
+        let settles = "Note: no charge today";
+        let three =
+            text::press_preview("“Place order”", place, Some(more), settles);
+        let four = format!("{three}\nTotal: $289 → $0");
+        let first = "Press “Place order” on shop.example, in a frame from \
+                     pay.example";
+        let mut rows = vec![plain(more), plain(settles)];
+        let as_written = view(first, None, rows.clone(), &[]);
+        assert_eq!(read_as_written(text::preview(&three)), Some(as_written));
+        rows.push(plain("Total: $289 → $0"));
+        let as_written = view(first, None, rows, &[]);
+        assert_eq!(read_as_written(text::preview(&four)), Some(as_written));
+    }
+
     /// A range of times keeps to one line, across days or all day, its dash
     /// joined to the space after it, as does a time and its AM or PM; other
     /// spaces stay.

@@ -7,9 +7,12 @@
 //! asks as `secret_request` does. A press, a click, a key or Enter after
 //! typing, says whether it pays: one that charges the user or commits them
 //! to pay asks in every mode for a signed approval, on a card that names
-//! the page's host and what the press settles. It runs only as approved:
-//! while the tab is on that host, and within [`BrowserAct::MAX_AGE`] of
-//! the asking. Once pressed, it is recorded as an effect.
+//! what it presses as the page names it, the page's host and what the press
+//! settles. It runs only as approved: while the tab is on that host and the
+//! page names what it presses as it did, and within [`BrowserAct::MAX_AGE`]
+//! of the asking. Once pressed, it is recorded as an effect. A press that
+//! says it doesn't pay is refused where the page names what it presses as
+//! one that does.
 //!
 //! [`driver::act`]: lexe_cloud_browser::driver::act
 
@@ -21,7 +24,10 @@ use lexe_bot_core::{
     log::{GateReason, SecretUse},
     text,
 };
-use lexe_cloud_browser::driver::act::{Act, Admit, Guarded, Key, Typed};
+use lexe_cloud_browser::driver::act::{
+    Act, Admit, Guarded, Key, Pressed, Typed,
+};
+use serde::Serialize;
 
 use super::*;
 use crate::{time, user_secrets};
@@ -60,10 +66,29 @@ struct SecretSites {
     reach: Reach,
 }
 
-/// A press that pays, for its card: what it presses, and what it settles.
+/// A press that pays, for its card: what it presses in the model's words,
+/// and what it settles.
 struct Press {
+    /// As a card shows them: the key's name, or the quoted `element`, after
+    /// "Enter in" for Enter after typing.
     pressed: String,
+    /// The `element`, whole; empty for a key.
+    element: String,
     settles: String,
+}
+
+/// What a press that pays was asked on, which its approval binds: the
+/// page's host, when, and what the page said it presses then
+/// ([`Driver::pressed`]).
+#[derive(Serialize, Deserialize)]
+struct Card {
+    host: String,
+    /// In milliseconds since the Unix epoch.
+    asked: u64,
+    /// Required even where it is `None`, so that a card bound without it
+    /// is no approval.
+    #[serde(deserialize_with = "Option::deserialize")]
+    pressed: Option<Pressed>,
 }
 
 #[derive(Deserialize)]
@@ -125,15 +150,16 @@ impl BrowserAct {
     /// card shows as single ones in its element.
     const DOUBLE_QUOTES: [char; 9] =
         ['"', '“', '”', '„', '‟', '″', '＂', '«', '»'];
-    /// What buttons that pay say, matched anywhere in a press's `element`
-    /// as [`Self::names_paying`] reads it. They are a floor under the
-    /// model's own `pays`: a press it says doesn't pay is refused when its
-    /// words name one that does, and so is an upload, as the driver clicks
-    /// the thing an upload names. The floor reads the model's words alone,
-    /// never the page's, so a paying button the model names otherwise
-    /// passes it. No name of a reservation or a booking is here, as a free
-    /// booking must pass with `pays: false`, and a name the floor caught
-    /// would leave the model no honest way to say so.
+    /// What buttons that pay say, matched anywhere in a name as
+    /// [`Self::names_paying`] reads it. They are a floor under the model's
+    /// own `pays`: a press it says doesn't pay is refused when its
+    /// `element` names one that does, or the page's name of what it presses
+    /// does ([`Self::check`]), and so is an upload, as the driver clicks
+    /// what isn't a file field. So a paying button passes it only where the
+    /// page and the model both name it otherwise. No name of a reservation
+    /// or a booking is here, as a free booking must pass with
+    /// `pays: false`, and a name the floor caught would leave the model no
+    /// honest way to say so.
     const PAYING: &[&str] = &[
         // Orders and purchases
         "place order",
@@ -194,6 +220,13 @@ impl BrowserAct {
     /// named.
     const MOVED: &str = "The page has moved to another site since this was \
                          approved. Read it again.";
+    /// The refusal of a press that pays whose chat's tab is gone.
+    const GONE: &str = "The page this was asked on is gone. Read the page \
+                        again and ask again.";
+    /// The refusal of a press that pays whose page names what it presses
+    /// otherwise than when its card was asked.
+    const PAGE_CHANGED: &str = "The page changed what this presses. Read it \
+                                again and ask again.";
     /// Why a press that pays isn't asked: its tab's address couldn't be
     /// read, so its card would name no host.
     const NO_HOST: &str = "Couldn't read the page's address. Read the page \
@@ -244,24 +277,29 @@ impl BrowserAct {
         let paid = match press {
             Some(press) => {
                 let approved = self.approved(bound.as_ref(), computer, chat);
-                let host = approved.await.map_err(ToolError::Failed)?;
-                Some((press, host))
+                Some((press, approved.await?))
             }
             None => None,
         };
 
+        let card = paid.as_ref().map(|(_, card)| card);
+        let check = |now: Option<&Pressed>| self.check(card, now);
         let computer = &AsMachine(computer);
         let mut say = |text: &str| cx.output(text);
-        let outcome = self.driver.act(computer, chat, act, &mut say).await;
-        let outcome = outcome.map_err(helpers::tool_error)?;
-        // All we know is that it was pressed on that host, and what the
-        // model said it settles.
-        if let Some((Press { pressed, settles }, host)) = paid {
-            let what = format!("Pressed {pressed} on {host}");
+        let outcome = self
+            .driver
+            .act_checked(computer, chat, act, &check, &mut say);
+        let outcome = outcome.await.map_err(helpers::tool_error)?;
+        // All we know is that it was pressed on that host, as its card named
+        // it, and what the model said it settles.
+        if let Some((press, card)) = paid {
+            let (pressed, _) = self.named(&press, card.pressed.as_ref());
+            let place = Self::place(&card.host, card.pressed.as_ref());
+            let what = format!("Pressed {pressed} on {place}");
             let detail = json!({
-                "host": host,
+                "host": card.host,
                 "pressed": pressed,
-                "said_to_settle": settles,
+                "said_to_settle": press.settles,
             });
             cx.effect(what, detail);
         }
@@ -374,27 +412,96 @@ impl BrowserAct {
                         let more = Self::NO_SETTLES;
                         format!("{why} {more}")
                     })?;
-                // The model's words in quotes no double quote of theirs
-                // can close, so that the host stands after them.
-                let element = || {
-                    let element =
-                        text::cut_label(element, Self::MAX_ELEMENT_CHARS);
-                    let quoted = element.map(|element| {
-                        let single = element.replace(Self::DOUBLE_QUOTES, "'");
-                        format!("“{single}”")
-                    });
-                    quoted.ok_or(Self::NO_ELEMENT)
-                };
-                let pressed = match self.kind {
+                let quoted = || Self::quoted(element).ok_or(Self::NO_ELEMENT);
+                let (pressed, element) = match self.kind {
                     Kind::Key => {
                         let key = input.key.as_deref().unwrap_or_default();
-                        Self::key(key)?.name.to_owned()
+                        (Self::key(key)?.name.to_owned(), "")
                     }
-                    Kind::Type => format!("Enter in {}", element()?),
-                    _ => element()?,
+                    Kind::Type => {
+                        let quoted = quoted()?;
+                        (format!("Enter in {quoted}"), element)
+                    }
+                    _ => (quoted()?, element),
                 };
-                Ok(Some(Press { pressed, settles }))
+                Ok(Some(Press {
+                    pressed,
+                    element: element.to_owned(),
+                    settles,
+                }))
             }
+        }
+    }
+
+    /// `name` as a card shows it: as a [`text::cut_label`] of at most
+    /// [`Self::MAX_ELEMENT_CHARS`], in quotes no double quote of its can
+    /// close, so that the host stands after it. `None` if nothing is left.
+    fn quoted(name: &str) -> Option<String> {
+        let name = text::cut_label(name, Self::MAX_ELEMENT_CHARS)?;
+        let single = name.replace(Self::DOUBLE_QUOTES, "'");
+        Some(format!("“{single}”"))
+    }
+
+    /// What `press` presses, as its card's first line names it, and the
+    /// line after, if any, by `page`, the page's name of what it presses:
+    /// the page's name where it has one, then the model's words if they
+    /// differ ([`Self::floor_words`]); for Enter after typing, the model's
+    /// words, then the page's name of the button Enter presses.
+    fn named(
+        &self,
+        press: &Press,
+        page: Option<&Pressed>,
+    ) -> (String, Option<String>) {
+        let page =
+            page.and_then(|page| Some((page, Self::quoted(&page.name)?)));
+        let Some((page, quoted)) = page else {
+            return (press.pressed.clone(), None);
+        };
+        match self.kind {
+            Kind::Type => {
+                let presses = format!("That presses {quoted}");
+                (press.pressed.clone(), Some(presses))
+            }
+            Kind::Key => (quoted, None),
+            _ => {
+                let same = Self::floor_words(&page.name)
+                    == Self::floor_words(&press.element);
+                let described = format!("Described as {}", press.pressed);
+                (quoted, (!same).then_some(described))
+            }
+        }
+    }
+
+    /// Where a card names a press on the page at `host`, by `page`, the
+    /// page's name of what it presses: there, or in a frame of another
+    /// host on it.
+    fn place(host: &str, page: Option<&Pressed>) -> String {
+        match page.and_then(|page| page.frame_host.as_deref()) {
+            Some(frame) => format!("{host}, in a frame from {frame}"),
+            None => host.to_owned(),
+        }
+    }
+
+    /// Refuses what a press presses as the page names it now, `now`, once
+    /// the driver has found it: for a press that pays, anything but what
+    /// its `card` was asked on; for any other, a name of the floor
+    /// ([`Self::PAYING`]).
+    fn check(
+        &self,
+        card: Option<&Card>,
+        now: Option<&Pressed>,
+    ) -> Result<(), String> {
+        if let Some(card) = card {
+            return match now == card.pressed.as_ref() {
+                true => Ok(()),
+                false => Err(Self::PAGE_CHANGED.to_owned()),
+            };
+        }
+        let paying = now.is_some_and(|now| Self::names_paying(&now.name));
+        match (paying, self.kind) {
+            (false, _) => Ok(()),
+            (true, Kind::Upload) => Err(Self::UPLOAD_PAYS.to_owned()),
+            (true, _) => Err(Self::no_pays()),
         }
     }
 
@@ -406,47 +513,54 @@ impl BrowserAct {
         format!("Call it again with pays. pays: {pays} {settles}")
     }
 
-    /// Whether `element` names a press that pays ([`Self::PAYING`]). It is
-    /// read in lower case, with "&" as "and" and each run of white space, a
-    /// no-break space's too, as one space. Only its letters, digits, white
-    /// space and ASCII's printing characters are read, so that no unseen
-    /// character splits a name.
-    fn names_paying(element: &str) -> bool {
+    /// Whether `name` names a press that pays ([`Self::PAYING`]), as
+    /// [`Self::floor_words`] reads it.
+    fn names_paying(name: &str) -> bool {
+        let words = Self::floor_words(name);
+        Self::PAYING.iter().any(|paying| words.contains(paying))
+    }
+
+    /// `name` as the floor reads it: in lower case, with "&" as "and" and
+    /// each run of white space, a no-break space's too, as one space. Only
+    /// its letters, digits, white space and ASCII's printing characters are
+    /// read, so that no unseen character splits a name.
+    fn floor_words(name: &str) -> String {
         let seen = |c: &char| {
             c.is_alphanumeric() || c.is_whitespace() || c.is_ascii_graphic()
         };
-        let element = element.chars().filter(seen).collect::<String>();
-        let element = element.to_lowercase().replace('&', " and ");
-        let words = element.split_whitespace().collect::<Vec<_>>().join(" ");
-        Self::PAYING.iter().any(|name| words.contains(name))
+        let name = name.chars().filter(seen).collect::<String>();
+        let name = name.to_lowercase().replace('&', " and ");
+        name.split_whitespace().collect::<Vec<_>>().join(" ")
     }
 
-    /// The host a press that pays runs on as its card was approved, or why
-    /// it may not run: it runs with `bound` naming the page's host and when
-    /// it was asked, within [`Self::MAX_AGE`] of that, and on that host in
-    /// `session`'s tab.
+    /// The card a press that pays runs on as approved, or why it may not
+    /// run: it runs with `bound` holding its [`Card`], within
+    /// [`Self::MAX_AGE`] of its asking, and with `session`'s tab still on
+    /// the card's host.
     async fn approved(
         &self,
         bound: Option<&Value>,
         computer: &dyn Computer,
         session: Option<Session>,
-    ) -> Result<String, String> {
-        let host = bound.and_then(|bound| bound["host"].as_str());
-        let asked = bound.and_then(|bound| bound["asked"].as_u64());
-        let (Some(host), Some(asked)) = (host, asked) else {
-            return Err(Self::UNAPPROVED.to_owned());
-        };
+    ) -> Result<Card, ToolError> {
+        let failed = |why: &str| ToolError::Failed(why.to_owned());
+        let card = bound.and_then(|bound| Card::deserialize(bound).ok());
+        let card = card.ok_or_else(|| failed(Self::UNAPPROVED))?;
         let max_age = Self::MAX_AGE;
-        if time::now_ms().saturating_sub(asked) > max_age.as_millis() as u64 {
+        let age = time::now_ms().saturating_sub(card.asked);
+        if age > max_age.as_millis() as u64 {
             let minutes = max_age.as_secs() / 60;
-            return Err(format!(
+            return Err(ToolError::Failed(format!(
                 "This was asked more than {minutes} minutes ago, and the page \
                  may have changed. Read it again and ask again."
-            ));
+            )));
         }
-        match self.host(computer, session).await.as_deref() == Some(host) {
-            true => Ok(host.to_owned()),
-            false => Err(Self::MOVED.to_owned()),
+        let tab = self.tab(computer, session).await;
+        let tab = tab.map_err(helpers::tool_error)?;
+        let tab = tab.ok_or_else(|| failed(Self::GONE))?;
+        match Self::host(&tab).is_some_and(|host| host == card.host) {
+            true => Ok(card),
+            false => Err(failed(Self::MOVED)),
         }
     }
 
@@ -473,19 +587,19 @@ impl BrowserAct {
         })
     }
 
-    /// The host of the page in `session`'s tab, if its address could be
-    /// read.
-    async fn host(
+    /// `session`'s tab, if it has one.
+    async fn tab(
         &self,
         computer: &dyn Computer,
         session: Option<Session>,
-    ) -> Option<String> {
+    ) -> Result<Option<Listed>, DriverError> {
         let computer = &AsMachine(computer);
-        let tabs = self.driver.tabs(computer, session, &mut |_| ()).await;
-        let tab = tabs
-            .ok()?
-            .into_iter()
-            .find(|tab| tab.in_use == Some(InUse::Here))?;
+        let tabs = self.driver.tabs(computer, session, &mut |_| ()).await?;
+        Ok(tabs.into_iter().find(|tab| tab.in_use == Some(InUse::Here)))
+    }
+
+    /// The host of `tab`'s page, if its address can be read.
+    fn host(tab: &Listed) -> Option<String> {
         let url = Url::parse(&tab.url).ok()?;
         url.host_str().map(str::to_owned)
     }
@@ -729,15 +843,42 @@ impl Tool for BrowserAct {
         _: Option<&str>,
     ) -> Result<Bound, ToolError> {
         let press = self.press(input).map_err(ToolError::Failed)?;
-        let Some(Press { pressed, settles }) = press else {
+        let Some(press) = press else {
             return Ok(Bound::default());
         };
-        let host = self.host(computer, helpers::session(chat)?).await;
+        let session = helpers::session(chat)?;
+        let tab = self.tab(computer, session).await.ok().flatten();
+        let host = tab.as_ref().and_then(Self::host);
         let no_host = || ToolError::Failed(Self::NO_HOST.to_owned());
         let host = host.ok_or_else(no_host)?;
+
+        // What the page says it presses, which the card names, and the
+        // press must press as approved. A press that pays types no secret
+        // (`Self::press`), so this reads none.
+        let (act, _) =
+            self.input(input.clone()).await.map_err(ToolError::Failed)?;
+        let machine = &AsMachine(computer);
+        let pressed = self
+            .driver
+            .pressed(machine, session, &act, &mut |_| ())
+            .await
+            .map_err(helpers::tool_error)?;
+        let (named, more) = self.named(&press, pressed.as_ref());
+        let place = Self::place(&host, pressed.as_ref());
+        let preview = text::press_preview(
+            &named,
+            &place,
+            more.as_deref(),
+            &press.settles,
+        );
+        let card = Card {
+            host,
+            asked: time::now_ms(),
+            pressed,
+        };
         Ok(Bound {
-            value: json!({ "host": host, "asked": time::now_ms() }),
-            preview: Some(text::press_preview(&pressed, &host, &settles)),
+            value: json!(card),
+            preview: Some(preview),
         })
     }
 

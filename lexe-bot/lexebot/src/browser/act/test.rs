@@ -48,6 +48,8 @@ const LONG: &str = "https://example.com/long";
 const FRAMED: &str = "https://example.com/framed";
 /// The page of that frame ([`far`]).
 const FAR: &str = "https://example.net/far";
+/// The shop's checkout ([`checkout`]).
+const CHECKOUT: &str = "https://example.com/checkout";
 /// A page of the shop's site whose sign-in is in a frame of another
 /// ([`framed_sign_in`]).
 const FRAMED_SIGN_IN: &str = "https://example.com/sign-in";
@@ -192,6 +194,28 @@ impl Rig {
         reference(&opened.unwrap(), "link \"Far link\"")
     }
 
+    /// Opens [`checkout`] in chat 1, its button named `button`, on a
+    /// browser that marks the focus, and answers the references of its card
+    /// field, its button and its note field.
+    async fn open_checkout(&self, button: &str) -> [String; 3] {
+        self.browser.serve(CHECKOUT, checkout("button", button));
+        self.browser.mark_focus();
+        let input = json!({ "url": CHECKOUT });
+        let opened = self.call("browser_open", input).await.unwrap();
+        let button = format!("button \"{button}\"");
+        ["textbox \"Card\"", &button, "textbox \"Note\""]
+            .map(|thing| reference(&opened, thing))
+    }
+
+    /// How many events of the mouse's presses and of Enter's it was sent.
+    fn presses(&self) -> (usize, usize) {
+        let inputs = self.browser.inputs();
+        let clicks = inputs.iter().filter(|input| *input == "mousePressed");
+        let keys = self.browser.sent("Input.dispatchKeyEvent");
+        let enters = keys.iter().filter(|key| key["params"]["key"] == "Enter");
+        (clicks.count(), enters.count())
+    }
+
     /// Whether the browser was sent `method`.
     fn was_sent(&self, method: &str) -> bool {
         self.browser.methods().iter().any(|sent| sent == method)
@@ -202,13 +226,6 @@ impl Rig {
 /// sizes, a link, a button for a photo, a line that says `cart`, and a
 /// banner of cookies, each element on a row of its own.
 fn shop(cart: &str) -> Site {
-    let field = |id, name| {
-        let mut field = node(id, "textbox", name, &[]);
-        let editable = json!({ "value": "plaintext" });
-        field["properties"] =
-            json!([{ "name": "editable", "value": editable }]);
-        field
-    };
     let option = |id, name, flag: Option<&str>| {
         let mut option = node(id, "option", name, &[]);
         let flags = flag
@@ -295,6 +312,30 @@ fn far() -> Site {
         title: "Far".to_owned(),
         nodes: Value::Array(nodes),
     }
+}
+
+/// The shop's checkout: a form of a card field and a `role` named `name`,
+/// which is its default button as a button, then a note field of no form.
+fn checkout(role: &str, name: &str) -> Site {
+    let nodes = vec![
+        node(1, "RootWebArea", "Checkout", &[2, 5]),
+        node(2, "form", "", &[3, 4]),
+        field(3, "Card"),
+        node(4, role, name, &[]),
+        field(5, "Note"),
+    ];
+    Site {
+        title: "Checkout".to_owned(),
+        nodes: Value::Array(nodes),
+    }
+}
+
+/// A text field `id` named `name`.
+fn field(id: usize, name: &str) -> Value {
+    let mut field = node(id, "textbox", name, &[]);
+    let editable = json!({ "value": "plaintext" });
+    field["properties"] = json!([{ "name": "editable", "value": editable }]);
+    field
 }
 
 /// `input` of a call to tool `name`, which says that a press doesn't pay
@@ -1329,6 +1370,43 @@ async fn a_paying_name_is_refused_without_pays() {
     }
 }
 
+/// A press that says it doesn't pay, in words that don't name one that
+/// does, is refused where the page names what it presses as one that does,
+/// with nothing pressed, in auto mode too, where nobody is asked: a click,
+/// a key on the focused button, and Enter after typing into the form whose
+/// default button it is.
+#[tokio::test]
+async fn a_paying_page_name_is_refused_without_pays() {
+    let rig = Rig::new();
+    let [card, button, _] = rig.open_checkout("Continue").await;
+    let click = json!({ "ref": button, "element": "the Continue button" });
+    // The click focuses the button, which the page then names as one that
+    // pays.
+    rig.call("browser_click", click.clone()).await.unwrap();
+    rig.browser
+        .serve(CHECKOUT, checkout("button", "Place order"));
+    let pressed = rig.presses();
+
+    let entered = json!({
+        "ref": card, "element": "the card field", "text": "4242",
+        "enter": true,
+    });
+    let presses = [
+        ("browser_click", click),
+        ("browser_key", json!({ "key": "Enter" })),
+        ("browser_type", entered),
+    ];
+    for (name, input) in presses {
+        let input = not_paying(name, input);
+        assert_eq!(rig.tool(name).gate(Mode::Auto, &input), None, "{name}");
+        let why = rig.call(name, input).await.unwrap_err();
+        assert_eq!(why, BrowserAct::no_pays(), "{name}");
+    }
+    // The mouse pressed only to type into the card field.
+    let (clicks, enters) = pressed;
+    assert_eq!(rig.presses(), (clicks + 1, enters));
+}
+
 /// An upload whose element names a press that pays is refused, as the
 /// driver clicks the thing an upload names: before anyone is asked, and in
 /// auto mode, where nobody is, with nothing clicked.
@@ -1347,6 +1425,25 @@ async fn an_upload_naming_a_press_that_pays_is_refused() {
     assert_eq!(why, BrowserAct::UPLOAD_PAYS);
     let inputs = rig.browser.inputs();
     assert!(inputs.is_empty(), "{inputs:?}");
+}
+
+/// An upload into a button the page names as a press that pays is refused
+/// as one whose element names it, in words that don't, with nothing
+/// clicked.
+#[tokio::test]
+async fn an_upload_into_a_paying_button_is_refused() {
+    let rig = Rig::new();
+    let [_, button, _] = rig.open_checkout("Place order").await;
+    rig.browser.on_click(4, vec![Reaction::Chooser]);
+    let input = json!({
+        "ref": button, "element": "the photo button",
+        "path": "~/quokka.jpg",
+    });
+
+    let why = rig.call("browser_upload", input).await.unwrap_err();
+    assert_eq!(why, BrowserAct::UPLOAD_PAYS);
+    assert_eq!(rig.presses(), (0, 0));
+    assert!(rig.browser.files().is_empty());
 }
 
 /// A press that pays as Enter after a secret, whose card would say nothing
@@ -1408,11 +1505,12 @@ fn a_press_that_pays_asks_in_every_mode() {
     }
 }
 
-/// A press that pays has a card that names what it presses and its page's
-/// host, then what it settles, and its approval binds the host and when it
-/// was asked. In a chat without a page, which has no host to name, it
-/// fails. A press that doesn't pay binds nothing. A call the run would
-/// refuse is refused before anyone is asked.
+/// A press that pays has a card that names what it presses as the page
+/// names it and the page's host, then the model's words for it, then what
+/// it settles, and its approval binds the host, when it was asked, and
+/// what the page named. In a chat without a page, which has no host to
+/// name, it fails. A press that doesn't pay binds nothing. A call the run
+/// would refuse is refused before anyone is asked.
 #[tokio::test]
 async fn a_press_that_pays_binds_its_page_host() {
     let rig = Rig::new();
@@ -1421,9 +1519,8 @@ async fn a_press_that_pays_binds_its_page_host() {
     let button = reference(&opened, "button \"Add to cart\"");
     let search = reference(&opened, "textbox \"Search\"");
     let settles = "Anker USB-C cable, $11.99 + $1.02 tax, Visa ending 4242";
-    let card = |pressed: &str| {
-        Some(format!("Press {pressed} on example.com\n{settles}"))
-    };
+    let card = |lines: &str| Some(format!("{lines}\n{settles}"));
+    let add_to_cart = "Press “Add to cart” on example.com";
     let click = |element: &str| {
         json!({
             "ref": button, "element": element, "pays": true,
@@ -1436,13 +1533,18 @@ async fn a_press_that_pays_binds_its_page_host() {
     let bound = bound.unwrap();
     let asked = bound.value["asked"].as_u64().unwrap();
     assert!((before..=crate::time::now_ms()).contains(&asked), "{asked}");
+    let pressed = json!({
+        "role": "button", "name": "Add to cart", "frame_host": null,
+    });
     let expected = Bound {
-        value: json!({ "host": "example.com", "asked": asked }),
-        preview: card("“Place order”"),
+        value: json!({
+            "host": "example.com", "asked": asked, "pressed": pressed,
+        }),
+        preview: card(&format!("{add_to_cart}\nDescribed as “Place order”")),
     };
     assert_eq!(bound, expected);
     // The model's words are quoted with each double quote of theirs made
-    // single, so that none can close the quotes before the host.
+    // single, so that none can close the quotes.
     let quoted = [
         ("the \"Place order\" button", "“the 'Place order' button”"),
         (
@@ -1454,19 +1556,24 @@ async fn a_press_that_pays_binds_its_page_host() {
             "“'Place order' on amazon.com”",
         ),
     ];
-    for (element, pressed) in quoted {
+    for (element, described) in quoted {
         let bound = rig.bind("browser_click", &click(element)).await.unwrap();
-        assert_eq!(bound.preview, card(pressed), "{element}");
+        let lines = format!("{add_to_cart}\nDescribed as {described}");
+        assert_eq!(bound.preview, card(&lines), "{element}");
     }
+    // Enter with nothing focused and in a field of no form presses
+    // nothing the page names.
     let key = json!({ "key": "enter", "pays": true, "settles": settles });
     let bound = rig.bind("browser_key", &key).await.unwrap();
-    assert_eq!(bound.preview, card("Enter"));
+    assert_eq!(bound.value["pressed"], Value::Null);
+    assert_eq!(bound.preview, card("Press Enter on example.com"));
     let entered = json!({
         "ref": search, "element": "Card number", "text": "4242",
         "enter": true, "pays": true, "settles": settles,
     });
     let bound = rig.bind("browser_type", &entered).await.unwrap();
-    assert_eq!(bound.preview, card("Enter in “Card number”"));
+    let lines = "Press Enter in “Card number” on example.com";
+    assert_eq!(bound.preview, card(lines));
 
     let why = rig.bind_in(2, "browser_key", &key).await.unwrap_err();
     assert_eq!(why, BrowserAct::NO_HOST);
@@ -1486,6 +1593,64 @@ async fn a_press_that_pays_binds_its_page_host() {
         why.starts_with("browser_key presses only these keys"),
         "{why}"
     );
+}
+
+/// A press that pays has a card that names what it presses as the page
+/// names it, in quotes no double quote of the page's can close, with the
+/// model's words after it where the floor reads them otherwise, or the
+/// model's words where the page names it nothing. A key names the focused
+/// button, Enter after typing the button it presses after the model's
+/// words, and a thing in a frame of another site the frame's host.
+#[tokio::test]
+async fn a_press_that_pays_names_what_the_page_names() {
+    let rig = Rig::new();
+    let [card, button, _] = rig.open_checkout("Continue").await;
+    // The click focuses the button, which the page then renames.
+    let input = json!({ "ref": button, "element": "the Continue button" });
+    rig.call("browser_click", input).await.unwrap();
+    rig.browser
+        .serve(CHECKOUT, checkout("button", "Place order"));
+    let settles = "A quokka plushie, $12.99 total, Visa ending 4242";
+    let preview = async |name: &str, mut input: Value| {
+        input["pays"] = json!(true);
+        input["settles"] = json!(settles);
+        let bound = rig.bind(name, &input).await.unwrap();
+        // Its last line, what it settles, as "…".
+        bound.preview.unwrap().replace(settles, "…")
+    };
+    let click = |element: &str| json!({ "ref": button, "element": element });
+
+    let same = preview("browser_click", click("place  ORDER")).await;
+    assert_eq!(same, "Press “Place order” on example.com\n…");
+    let other = preview("browser_click", click("the Pay button")).await;
+    let lines = "Press “Place order” on example.com\n\
+                 Described as “the Pay button”\n…";
+    assert_eq!(other, lines);
+    let key = preview("browser_key", json!({ "key": "Enter" })).await;
+    assert_eq!(key, "Press “Place order” on example.com\n…");
+    let entered = json!({
+        "ref": card, "element": "the card field", "text": "4242",
+        "enter": true,
+    });
+    let entered = preview("browser_type", entered).await;
+    let lines = "Press Enter in “the card field” on example.com\n\
+                 That presses “Place order”\n…";
+    assert_eq!(entered, lines);
+
+    rig.browser
+        .serve(CHECKOUT, checkout("button", "Pay \"now\""));
+    let quoted = preview("browser_click", click("Pay \"now\"")).await;
+    assert_eq!(quoted, "Press “Pay 'now'” on example.com\n…");
+    rig.browser.serve(CHECKOUT, checkout("button", ""));
+    let nameless = preview("browser_click", click("the Pay button")).await;
+    assert_eq!(nameless, "Press “the Pay button” on example.com\n…");
+
+    let link = rig.open_framed().await;
+    let framed = json!({ "ref": link, "element": "Far link" });
+    let framed = preview("browser_click", framed).await;
+    let lines =
+        "Press “Far link” on example.com, in a frame from example.net\n…";
+    assert_eq!(framed, lines);
 }
 
 /// A press that pays runs only while its tab is on the host its card
@@ -1515,6 +1680,86 @@ async fn a_press_that_pays_runs_on_its_card_host() {
     let button = rig.open("button").await;
     let input = press(&button);
     rig.sent_in(1, "browser_click", input, bound).await.unwrap();
+}
+
+/// A press that pays runs only while the page names what it presses as it
+/// did when its card was asked: a relabelled button, a link in its place,
+/// a frame of another host, a name where there was none and none where
+/// there was one are each refused, with nothing pressed. The page as it
+/// was is pressed.
+#[tokio::test]
+async fn a_press_that_pays_runs_only_on_what_its_card_named() {
+    let rig = Rig::new();
+    let [card, button, note] = rig.open_checkout("Place order").await;
+    let paying = |mut input: Value| {
+        input["pays"] = json!(true);
+        input["settles"] = json!("A quokka plushie, $12.99 total");
+        input
+    };
+    let click = paying(json!({ "ref": button, "element": "Place order" }));
+    let key = paying(json!({ "key": "Enter" }));
+    let bind = async |name: &str, input: &Value| {
+        Some(rig.bind(name, input).await.unwrap().value)
+    };
+    let refused = async |name: &str, input: &Value, bound| {
+        let ran = rig.sent_in(1, name, input.clone(), bound).await;
+        assert_eq!(ran.unwrap_err(), BrowserAct::PAGE_CHANGED, "{name}");
+    };
+    let type_into = async |field: &str| {
+        let input = json!({ "ref": field, "element": "it", "text": "4242" });
+        rig.call("browser_type", input).await.unwrap();
+    };
+    let clicked = bind("browser_click", &click).await;
+
+    for (role, name) in
+        [("button", "Place your order"), ("link", "Place order")]
+    {
+        rig.browser.serve(CHECKOUT, checkout(role, name));
+        refused("browser_click", &click, clicked.clone()).await;
+    }
+    rig.browser
+        .serve(CHECKOUT, checkout("button", "Place order"));
+    let mut framed = clicked.clone().unwrap();
+    framed["pressed"]["frame_host"] = json!("pay.example.net");
+    refused("browser_click", &click, Some(framed)).await;
+
+    // Enter with nothing focused presses nothing, then the form's button
+    // once its card field is focused, then nothing once the note field of
+    // no form is.
+    let entered = bind("browser_key", &key).await;
+    type_into(&card).await;
+    refused("browser_key", &key, entered).await;
+    let entered = bind("browser_key", &key).await;
+    type_into(&note).await;
+    refused("browser_key", &key, entered).await;
+    // The mouse pressed only to type into each field.
+    assert_eq!(rig.presses(), (2, 0));
+
+    rig.sent_in(1, "browser_click", click, clicked)
+        .await
+        .unwrap();
+    assert_eq!(rig.presses(), (3, 0));
+}
+
+/// A press that pays whose chat's tab is gone is refused, with its words.
+#[tokio::test]
+async fn a_press_that_pays_is_refused_once_its_tab_is_gone() {
+    let rig = Rig::new();
+    let button = rig.open("button").await;
+    let input = json!({
+        "ref": button, "element": "Add to cart", "pays": true,
+        "settles": "A quokka plushie, $12.99 total",
+    });
+    let bound = rig.bind("browser_click", &input).await.unwrap().value;
+    rig.call_in(2, "browser_open", json!({ "url": NEXT }))
+        .await
+        .unwrap();
+    let close = json!({ "close": 1 });
+    rig.call_in(2, "browser_tabs", close).await.unwrap();
+
+    let ran = rig.sent_in(1, "browser_click", input, Some(bound)).await;
+    assert_eq!(ran.unwrap_err(), BrowserAct::GONE);
+    assert_eq!(rig.presses(), (0, 0));
 }
 
 /// A restaurant's "Complete reservation", which a model once pressed with
@@ -1550,8 +1795,8 @@ async fn only_a_press_that_pays_waits_for_a_card() {
 }
 
 /// A press that pays runs only as approved on its card: without an
-/// approval, with one that bound nothing, or with one that bound no time,
-/// it is refused, and nothing is pressed.
+/// approval, with one that bound nothing, or with one that bound no time
+/// or not what the page named, it is refused, and nothing is pressed.
 #[tokio::test]
 async fn a_press_that_pays_runs_only_as_approved() {
     let rig = Rig::new();
@@ -1561,10 +1806,12 @@ async fn a_press_that_pays_runs_only_as_approved() {
         "settles": "A quokka plushie, $12.99 total, Visa ending 4242",
     });
 
+    let asked = crate::time::now_ms();
     let unapproved = [
         None,
         Some(Value::Null),
         Some(json!({ "host": "example.com" })),
+        Some(json!({ "host": "example.com", "asked": asked })),
     ];
     for bound in unapproved {
         let refused =
@@ -1587,11 +1834,13 @@ async fn a_press_that_pays_runs_only_while_its_answer_is_fresh() {
         "ref": button, "element": "it", "pays": true,
         "settles": "A quokka plushie, $12.99 total, Visa ending 4242",
     });
+    let bound = rig.bind("browser_click", &input).await.unwrap().value;
     let max_age = BrowserAct::MAX_AGE.as_millis() as u64;
     let minute = 60 * 1000;
     let asked = |ago: u64| {
-        let asked = crate::time::now_ms() - ago;
-        Some(json!({ "host": "example.com", "asked": asked }))
+        let mut bound = bound.clone();
+        bound["asked"] = json!(crate::time::now_ms() - ago);
+        Some(bound)
     };
 
     let stale = asked(max_age + minute);
@@ -1609,9 +1858,9 @@ async fn a_press_that_pays_runs_only_while_its_answer_is_fresh() {
     assert!(!rig.browser.inputs().is_empty());
 }
 
-/// A press that pays, once pressed as approved, records an effect: that it
-/// was pressed on its card's host, and what it was said to settle. A
-/// refused one records none.
+/// A press that pays, once pressed as approved, records an effect: that
+/// what its card named, as the page names it, was pressed on its card's
+/// host, and what it was said to settle. A refused one records none.
 #[tokio::test]
 async fn a_press_that_pays_records_its_effect() {
     let rig = Rig::new();
@@ -1637,10 +1886,10 @@ async fn a_press_that_pays_records_its_effect() {
     assert!(recorded.is_empty(), "{recorded:?}");
     let (ran, recorded) = effects(bound).await;
     assert!(ran);
-    let what = "Pressed “Place order” on example.com".to_owned();
+    let what = "Pressed “Add to cart” on example.com".to_owned();
     let detail = json!({
         "host": "example.com",
-        "pressed": "“Place order”",
+        "pressed": "“Add to cart”",
         "said_to_settle": settles,
     });
     assert_eq!(recorded, [(what, detail)]);

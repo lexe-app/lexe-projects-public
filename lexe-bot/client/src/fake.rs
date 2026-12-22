@@ -9581,7 +9581,7 @@ Invites: dee@example.com";
     /// What a home says [`place_order`] will do, as lexebot writes it.
     pub(super) fn order_preview() -> String {
         let pressed = "“Place your order”";
-        text::press_preview(pressed, "shop.example", ORDER_SETTLES)
+        text::press_preview(pressed, "shop.example", None, ORDER_SETTLES)
     }
 
     pub(super) const ORDER_PLACED: &str = "Clicked button “Place your order”. \

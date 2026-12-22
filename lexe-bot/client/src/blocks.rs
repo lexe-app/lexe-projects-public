@@ -3639,7 +3639,7 @@ pub(crate) mod test {
         let mut log = started();
         let settles = "Note: no charge today";
         let preview =
-            text::press_preview("“Pay · now”", "shop.example", settles);
+            text::press_preview("“Pay · now”", "shop.example", None, settles);
         let call = Payload::ToolCall {
             call: "call_3".to_owned(),
             name: "browser_click".to_owned(),
