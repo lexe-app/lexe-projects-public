@@ -1060,6 +1060,9 @@ pub enum ErrorKind {
     BadCode,
     /// Not an email, or one that another account signs in with.
     Email,
+    /// A server's address that is empty, has no host, or has a user name or
+    /// password in it.
+    ServerAddress,
     /// Too many attempts; try again later.
     RateLimited,
     /// Signing up needs an invite, and this one is wrong or used.

@@ -26577,6 +26577,7 @@ enum ErrorKind {
   badLogin,
   badCode,
   email,
+  serverAddress,
   rateLimited,
   invite,
   noCredit,
@@ -26609,30 +26610,32 @@ class FfiConverterErrorKind {
       case 6:
         return LiftRetVal(ErrorKind.email, 4);
       case 7:
-        return LiftRetVal(ErrorKind.rateLimited, 4);
+        return LiftRetVal(ErrorKind.serverAddress, 4);
       case 8:
-        return LiftRetVal(ErrorKind.invite, 4);
+        return LiftRetVal(ErrorKind.rateLimited, 4);
       case 9:
-        return LiftRetVal(ErrorKind.noCredit, 4);
+        return LiftRetVal(ErrorKind.invite, 4);
       case 10:
-        return LiftRetVal(ErrorKind.accountDeleted, 4);
+        return LiftRetVal(ErrorKind.noCredit, 4);
       case 11:
-        return LiftRetVal(ErrorKind.accountReset, 4);
+        return LiftRetVal(ErrorKind.accountDeleted, 4);
       case 12:
-        return LiftRetVal(ErrorKind.passwordChanged, 4);
+        return LiftRetVal(ErrorKind.accountReset, 4);
       case 13:
-        return LiftRetVal(ErrorKind.linkGone, 4);
+        return LiftRetVal(ErrorKind.passwordChanged, 4);
       case 14:
-        return LiftRetVal(ErrorKind.nothingToResume, 4);
+        return LiftRetVal(ErrorKind.linkGone, 4);
       case 15:
-        return LiftRetVal(ErrorKind.signupOpen, 4);
+        return LiftRetVal(ErrorKind.nothingToResume, 4);
       case 16:
-        return LiftRetVal(ErrorKind.tooLarge, 4);
+        return LiftRetVal(ErrorKind.signupOpen, 4);
       case 17:
-        return LiftRetVal(ErrorKind.storageFull, 4);
+        return LiftRetVal(ErrorKind.tooLarge, 4);
       case 18:
-        return LiftRetVal(ErrorKind.network, 4);
+        return LiftRetVal(ErrorKind.storageFull, 4);
       case 19:
+        return LiftRetVal(ErrorKind.network, 4);
+      case 20:
         return LiftRetVal(ErrorKind.other, 4);
       default:
         throw UniffiInternalError(

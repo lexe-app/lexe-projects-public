@@ -73,7 +73,7 @@ impl AccountState {
             ConnectTarget::Address { url, name } => {
                 let url = url.trim().to_owned();
                 if let Some(why) = helpers::refused_address(&url) {
-                    return Err(other(why));
+                    return Err(ErrorView::new(ErrorKind::ServerAddress, why));
                 }
                 let name = name.filter(|name| !name.trim().is_empty());
                 let shown = name.clone().unwrap_or_else(|| helpers::host(&url));
@@ -1002,6 +1002,7 @@ pub(crate) mod test {
         };
         let signed = "Take the sign-in out of the address and use an API token";
         let no_host = "A server's address is an https URL with a domain name";
+        // An address's own refusals are by its field.
         for (url, why) in [
             (" ", "Give the server's address"),
             // The home's test refuses these same addresses so.
@@ -1009,8 +1010,19 @@ pub(crate) mod test {
             ("https://me@files.example/mcp", signed),
             ("https://:8443/mcp", no_host),
         ] {
-            assert_eq!(refused(&mut log, address(url), None), why, "{url}");
+            let refused =
+                log.state.connect_connector(home(), address(url), None);
+            let Err(ErrorView { kind, message }) = refused else {
+                panic!("{url} is refused");
+            };
+            assert_eq!(
+                (kind, &*message),
+                (ErrorKind::ServerAddress, why),
+                "{url}"
+            );
         }
+        let error = log.state.connect_connector(home(), listed("linear"), None);
+        assert_eq!(error.err().map(|e| e.kind), Some(ErrorKind::Other));
         assert!(log.state.connect_flows.is_empty());
     }
 
