@@ -1,7 +1,7 @@
 {
   "name": "lexe-bot-web",
   "private": true,
-  "version": "0.1.2-nightly.20261219",
+  "version": "0.1.2",
   "type": "module",
   "scripts": {
     "dev": "vite",
