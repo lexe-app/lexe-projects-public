@@ -23,7 +23,7 @@ const WAKE_LABELS: Record<WakeStep, string> = {
   booting: "Starting a new host. This can take about a minute.",
   verifying: "Verifying the host",
   provisioning: "Handing it your keys",
-  starting: "Starting your computer",
+  starting: "Starting the agent",
 };
 
 /** The icon of `home`'s kind: the cloud, or a computer of the user's. */
