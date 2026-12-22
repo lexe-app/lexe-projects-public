@@ -1,5 +1,5 @@
 <script lang="ts">
-import { flushSync } from "svelte";
+import { flushSync, untrack } from "svelte";
 import type {
   ConnectableProvider,
   ConnectTarget,
@@ -8,13 +8,14 @@ import type {
   ListedConnectorView,
 } from "../../wasm/lexe_bot_wasm.js";
 import { sentence } from "../lib/format";
-import { views } from "../lib/views.svelte";
+import { dispatch, views } from "../lib/views.svelte";
 import Icon from "../ui/Icon.svelte";
 import {
   type ConnectStep,
   chooses,
   DISCLOSED,
   firstAsked,
+  flowPanel,
   grantLabel,
   grantsLine,
   grantsPrompt,
@@ -48,7 +49,7 @@ import { connect, connectConnector } from "./signIn";
  * "Agree and continue", which starts the flow, as does Enter in a field.
  * A step the core refuses opens again, saying why, with what was typed.
  * Cancel goes back to the list, and focuses the button that opened the
- * step.
+ * step. A step that opens takes away how the home's last flow ended.
  */
 let {
   home,
@@ -84,9 +85,17 @@ let serverName = $derived(typedIn(step).name);
 let token = $derived(typedIn(step).token);
 
 // Focus goes to a step as it opens, so that a screen reader reads its
-// heading.
+// heading, and the line of how the last flow ended goes. Untracked, as the
+// home's views change with no step opening.
 $effect(() => {
-  if (step) section?.focus();
+  if (!step) return;
+  section?.focus();
+  untrack(() => {
+    const { kind, line } = flowPanel(shownHome?.connect.flow ?? null);
+    if (kind === "choices" && line) {
+      dispatch({ kind: "dismiss_connection", home });
+    }
+  });
 });
 
 /** What `shown` asks for, as ticked. */

@@ -448,6 +448,28 @@ describe("connecting from Settings", () => {
     click("Cancel");
     expect(sent).toEqual([{ kind: "dismiss_connection", home: "cloud" }]);
   });
+
+  /** The cloud home, whose last flow failed. */
+  function failed(): HomeView {
+    const home = cloud();
+    const error = { kind: "other", message: "Google is down" } as const;
+    home.connect.flow = {
+      provider: "google",
+      grants: ["mail"],
+      connector: null,
+      pasted: false,
+      state: { kind: "failed", error },
+    };
+    return home;
+  }
+
+  it("takes away how the last flow ended as a step opens", () => {
+    const { open, step } = section(failed());
+    expect(sent).toEqual([]);
+    open("Google");
+    expect(step()).not.toBeNull();
+    expect(sent).toEqual([{ kind: "dismiss_connection", home: "cloud" }]);
+  });
 });
 
 const HEY: ListedConnectorView = {

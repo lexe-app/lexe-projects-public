@@ -341,6 +341,13 @@ describe("an offer, as its home's flow goes", () => {
     },
   );
 
+  it("takes away how its flow ended as a step opens", () => {
+    const failed = { kind: "failed", error } as ConnectState;
+    const { click } = card(cloud(READY, failed));
+    click("Continue with Google");
+    expect(sent).toEqual([{ kind: "dismiss_connection", home: "cloud" }]);
+  });
+
   it("shows the home's one flow on each of its cards", () => {
     views.homes = [cloud(READY)];
     const first = render(OfferCard, { chat: "chat-1", content: offer() });
