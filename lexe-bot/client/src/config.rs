@@ -46,8 +46,7 @@ pub struct Config {
     /// Whether this client may start a cloud home without its computer, as
     /// lexe.bot picks at each wake, and so tells each cloud home how far it
     /// read the log, which a home started so waits for before it writes.
-    /// On in staging, where such starts are tried; off in prod until they
-    /// are tried end to end.
+    /// On in each deployment.
     pub without_computer: bool,
     /// Whether this client shows bots: above the chats, on a bot's page and
     /// on the Bots page, which takes the Routines page's place. Off until
@@ -151,7 +150,7 @@ impl Config {
             software,
             pays: Pays::Here,
             max_replica_bytes: Self::MAX_REPLICA_BYTES,
-            without_computer: deployment == Deployment::Staging,
+            without_computer: true,
             bots: false,
             shows_connectors: false,
         }
@@ -208,16 +207,15 @@ mod test {
         }
     }
 
-    /// Prod's clients start no cloud home without its computer until such
-    /// starts are tried end to end there; staging's do.
+    /// Each deployment's clients may start a cloud home without its
+    /// computer.
     #[test]
-    fn prod_starts_no_home_without_its_computer_yet() {
-        let deployed = |deployment| {
+    fn each_deployment_starts_homes_without_their_computer() {
+        for deployment in Deployment::ALL {
             let app = Software::this_build(Software::APP, "ios");
-            Config::deployed(deployment, "Phone".to_owned(), app)
-        };
-        assert!(deployed(Deployment::Staging).without_computer);
-        assert!(!deployed(Deployment::Prod).without_computer);
+            let config = Config::deployed(deployment, "Phone".to_owned(), app);
+            assert!(config.without_computer);
+        }
     }
 
     /// Each environment seals its feedback to a key of its own.
