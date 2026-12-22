@@ -591,8 +591,9 @@ impl Tool for CallConnectorTool {
 
 impl Connectors {
     /// What a call of `tool`, `connector`'s, waits for in `mode`, as
-    /// [`helpers::gate`] says, with the account's `send` and the latest
-    /// `tool_allow` as the log holds them now.
+    /// [`helpers::gate`] says, with the account's `send` as the log holds it
+    /// now, and the latest `tool_allow` that the home trusts
+    /// ([`HomeLog::tool_allow`](crate::log::HomeLog::tool_allow)).
     fn gate(
         &self,
         mode: Mode,
@@ -601,7 +602,7 @@ impl Connectors {
     ) -> Option<Gate> {
         let listed = connector.listed.as_deref().and_then(Listed::find);
         let (send, allowed) = self.log.read(|model| {
-            let allow = model.tool_allow(self.home, connector.id);
+            let allow = self.log.tool_allow(model, connector.id);
             let allowed = allow.is_some_and(|allow| {
                 allow.tools.iter().any(|allowed| {
                     allowed.name == tool.name && allowed.hash == tool.hash

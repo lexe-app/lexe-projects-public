@@ -41,10 +41,11 @@
 //! paired device signed ([`Model::withhold`]). So nothing that reads the
 //! model acts on one, but to refuse it ([`HomeLog::withheld`]). Likewise it
 //! uses only the memory that it wrote or a paired device signed
-//! ([`HomeLog::memory`]), and writes that back over any other. A husk where
-//! a `memory` record stood is that memory erased, whoever erased it: the
-//! home takes it as its memory emptied, and so never goes back to the one
-//! before.
+//! ([`HomeLog::memory`]), and writes that back over any other, and only the
+//! tool settings that a paired device signed ([`HomeLog::tool_allow`]),
+//! since no home writes one. A husk where a `memory` record stood is that
+//! memory erased, whoever erased it: the home takes it as its memory
+//! emptied, and so never goes back to the one before.
 
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -61,11 +62,11 @@ use std::{
 use futures_util::{SinkExt, StreamExt};
 use lexe_bot_core::{
     api::{LiveEpoch, LiveMessage, SealedRecord},
-    ids::{BlobHash, ChatId, HomeId, NodeId, RoutineId, WriterId},
+    ids::{BlobHash, ChatId, ConnectorId, HomeId, NodeId, RoutineId, WriterId},
     keys::HomeKey,
     log::{
         Body, Lossless, Memory, REPLICA_VERSION, Record, RecordRef, Schedule,
-        SignedRecord, erase,
+        SignedRecord, ToolAllow, erase,
         model::{Model, NotApplied, Rejection},
     },
     mark::Mark,
@@ -115,6 +116,10 @@ pub struct HomeLog {
     /// trusts every `memory` record. Changed only while the model is, so it
     /// stands as the model does for whoever reads that.
     memory: Option<Mutex<TrustedMemory>>,
+    /// A machine home's latest `tool_allow` for each of its connectors that
+    /// a paired device signed; `None` on the cloud, which trusts every one.
+    /// Changed only while the model is, as [`Self::memory`] is.
+    tool_allows: Option<Mutex<BTreeMap<ConnectorId, ToolAllow>>>,
     /// The records that accepted purges named, for a machine home to
     /// replace with their husks in its replica.
     named: watch::Sender<BTreeSet<u64>>,
@@ -483,6 +488,7 @@ impl HomeLog {
             mine: Mutex::new(BTreeMap::new()),
             replica: replica.map(Mutex::new),
             memory: pairing.is_some().then(Mutex::default),
+            tool_allows: pairing.is_some().then(Mutex::default),
             pairing,
             named: watch::channel(BTreeSet::new()).0,
             erased: watch::channel(BTreeSet::new()).0,
@@ -564,6 +570,21 @@ impl HomeLog {
                 let entry = model.memory(&self.home());
                 entry.map(|entry| entry.memory.clone())
             }
+        }
+    }
+
+    /// The latest `tool_allow` for the home's `connector` that it trusts,
+    /// which `model`, read under [`Self::read`], holds: on a machine home,
+    /// the latest that a paired device signed; on the cloud the model's
+    /// latest.
+    pub fn tool_allow(
+        &self,
+        model: &Model,
+        connector: ConnectorId,
+    ) -> Option<ToolAllow> {
+        match &self.tool_allows {
+            Some(trusted) => trusted.lock().unwrap().get(&connector).cloned(),
+            None => model.tool_allow(self.home(), connector).cloned(),
         }
     }
 
@@ -1591,7 +1612,8 @@ impl HomeLog {
 
     /// Hands authentic `record`, at `seq`, to the model, withholds a request
     /// that no paired device signed, notes whether the home trusts a
-    /// `memory` record, and notes what it says of the home's own records.
+    /// `memory` or `tool_allow` record, and notes what it says of the home's
+    /// own records.
     /// Returns whether it was authentic: accepted, or rejected, but not
     /// dropped.
     fn reduce(
@@ -1629,6 +1651,9 @@ impl HomeLog {
                     Body::Memory(memory)
                         if WriterId::from(memory.home) == self.me =>
                         self.note_memory(seen, own, husk, device),
+                    Body::ToolAllow(allow)
+                        if WriterId::from(allow.home) == self.me =>
+                        self.note_tool_allow(allow, own, device),
                     Body::Head { chat, head, .. } => {
                         let head = *head;
                         seen.moves.insert(*chat, HeadMove { seq, head });
@@ -1703,6 +1728,24 @@ impl HomeLog {
         if !untrusted {
             let entry = seen.model.memory(&self.home());
             trusted.memory = entry.map(|entry| entry.memory.clone());
+        }
+    }
+
+    /// Keeps `allow`, the `tool_allow` record for a machine home that the
+    /// model just took, if the home trusts it ([`Self::distrust`]). No husk
+    /// stands for one.
+    fn note_tool_allow(
+        &self,
+        allow: &ToolAllow,
+        own: bool,
+        device: Option<ed25519::PublicKey>,
+    ) {
+        let Some(trusted) = &self.tool_allows else {
+            return;
+        };
+        if self.distrust(own, device.as_ref()).is_none() {
+            let mut trusted = trusted.lock().unwrap();
+            trusted.insert(allow.connector, allow.clone());
         }
     }
 

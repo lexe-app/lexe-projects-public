@@ -2,7 +2,8 @@
 //! itself, and refuses the rest, however they come: the account key, which
 //! every signed-in device holds, isn't enough to make a computer act. Its
 //! memory, which every new chat starts with, is likewise only what it or a
-//! paired device wrote.
+//! paired device wrote, and the connectors' tools it runs without asking
+//! only those a paired device allowed.
 
 use std::fs;
 
@@ -12,8 +13,12 @@ use lexe_bot_agent::{
 };
 use lexe_bot_core::{
     api::SealedRecord,
-    ids::{RoutineId, WriterId},
-    log::{Body, HomeKind, Memory, Outcome, Record, Request, Schedule, erase},
+    ids::{ConnectorId, RoutineId, WriterId},
+    log::{
+        AllowedTool, Body, Connector, ConnectorState, ConnectorTool, Gate,
+        HomeKind, Memory, Mode, Outcome, Record, Request, Schedule, ToolAllow,
+        erase,
+    },
     session::ClientEvent,
 };
 use lexe_byte_array::ByteArray;
@@ -31,6 +36,7 @@ use super::{
 use crate::{
     agent_memory,
     cli::Connection,
+    connectors,
     local::{LocalReply, LocalRequest, ToCli},
     pairing::Pairing,
     start::MachineFiles,
@@ -471,6 +477,52 @@ async fn a_cloud_home_answers_any_device() {
     running.stop().await;
 }
 
+/// A machine home runs a connector's tool without asking only as the latest
+/// `tool_allow` that a paired device signed says: an unpaired device's
+/// "Always allow" leaves it asking, and one that comes later doesn't undo a
+/// paired device's.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_paired_device_allows_a_tool() {
+    let mut world = World::new(HomeKind::Machine).await;
+    let connector = tasks(&world);
+    let (running, _) = world.start(Vec::new()).await;
+    world.read_by(&running).await;
+    assert_eq!(add_task_gate(&running), Some(Gate::Approval));
+
+    let mut unpaired = Device::new(&world.account);
+    unpaired.write(&world.backend, allowing(&connector, true));
+    world.read_by(&running).await;
+    assert_eq!(add_task_gate(&running), Some(Gate::Approval));
+    world
+        .device
+        .write(&world.backend, allowing(&connector, true));
+    world.read_by(&running).await;
+    assert_eq!(add_task_gate(&running), None);
+    unpaired.write(&world.backend, allowing(&connector, false));
+    world.read_by(&running).await;
+    assert_eq!(add_task_gate(&running), None);
+    world.assert_clean().await;
+    running.stop().await;
+}
+
+/// A cloud home runs a connector's tool as any device's latest
+/// `tool_allow` says.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cloud_home_takes_any_devices_tool_allow() {
+    let world = World::new(HomeKind::Cloud).await;
+    let connector = tasks(&world);
+    let (running, _) = world.start(Vec::new()).await;
+    let mut other = Device::new(&world.account);
+    other.write(&world.backend, allowing(&connector, true));
+    world.read_by(&running).await;
+    assert_eq!(add_task_gate(&running), None);
+    other.write(&world.backend, allowing(&connector, false));
+    world.read_by(&running).await;
+    assert_eq!(add_task_gate(&running), Some(Gate::Approval));
+    world.assert_clean().await;
+    running.stop().await;
+}
+
 /// A machine home's memory is the latest that it wrote or a paired device
 /// signed. One that an unpaired device writes, one that signs nothing, one
 /// that carries a paired device's signature of other text, isn't: while it
@@ -802,6 +854,57 @@ async fn memory_tool(
         Err(ToolError::Failed(why)) => Err(why),
         Err(error) => panic!("{error}"),
     }
+}
+
+/// A connector named Tasks of `world`'s home, an address the person added,
+/// written as the home before it starts: its `add_task` may change
+/// something.
+fn tasks(world: &World) -> Connector {
+    let connector = Connector {
+        id: ConnectorId::from_rng(&mut SysRng::new()),
+        home: world.home,
+        server: "https://tasks.example/mcp".to_owned(),
+        name: "Tasks".to_owned(),
+        listed: None,
+        tools: vec![ConnectorTool {
+            name: "add_task".to_owned(),
+            title: None,
+            read_only: false,
+            hash: [1; 32],
+        }],
+        state: ConnectorState::Connected,
+        rest: Map::new(),
+    };
+    world.write_as_home(vec![Body::Connector {
+        connector: connector.clone(),
+        re: None,
+    }]);
+    connector
+}
+
+/// A `tool_allow` record of `connector`'s, which allows its tools as they
+/// are if `allow`, else none.
+fn allowing(connector: &Connector, allow: bool) -> Body {
+    let tools = connector.tools.iter().filter(|_| allow);
+    let tools = tools.map(|tool| AllowedTool {
+        name: tool.name.clone(),
+        hash: tool.hash,
+    });
+    Body::ToolAllow(ToolAllow {
+        home: connector.home,
+        connector: connector.id,
+        tools: tools.collect(),
+        rest: Map::new(),
+    })
+}
+
+/// What a call of the Tasks connector's `add_task` waits for in auto mode,
+/// as `running`'s home gates it.
+fn add_task_gate(running: &Running) -> Option<Gate> {
+    let tools = connectors::tools::tools(running.home.connectors.clone());
+    let call = tools.iter().find(|t| t.name() == "call_connector_tool");
+    let input = json!({ "connector": "Tasks", "tool": "add_task" });
+    call.unwrap().gate(Mode::Auto, &input)
 }
 
 /// `record`, sealed with the account key, as anyone signed in can.
