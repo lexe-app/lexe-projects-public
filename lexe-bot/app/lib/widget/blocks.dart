@@ -1547,7 +1547,7 @@ class AssistantMessage extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
-        this.message(context, figure),
+        this.message(context, figure, opened: lines != null),
         if (lines != null)
           Padding(
             padding: const EdgeInsets.only(top: Space.s100),
@@ -1557,8 +1557,9 @@ class AssistantMessage extends StatelessWidget {
     ),
   );
 
-  /// The reply and its actions, `figure` last among them.
-  Widget message(BuildContext context, Widget? figure) {
+  /// The reply and its actions, `figure` last among them, which show while
+  /// its lines are `opened`, so that it can close them.
+  Widget message(BuildContext context, Widget? figure, {required bool opened}) {
     final p = LxPalette.of(context);
     final streaming = this.reply.streaming;
     const none = <MessageAction>[];
@@ -1575,6 +1576,7 @@ class AssistantMessage extends StatelessWidget {
       more: (tooltip: "More for this reply", actions: endsTurn ? rare : none),
       alwaysVisible:
           streaming ||
+          opened ||
           this.actions.blocks.lastReply == this.blockKey ||
           branches != null,
       leading: [

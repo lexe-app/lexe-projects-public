@@ -1,10 +1,10 @@
 // A reply's actions are under its turn's last reply, a fork and a report in
 // a menu. They show under the chat's last reply, and under another on hover,
-// on keyboard focus, on a tap of the reply or while the menu is open; hidden,
-// they keep their semantics. A reply names its model only where the chat is
-// set to another, and a turn's last reply, after it, what the request cost
-// where no steps say so, opening to its lines, which a call logged later
-// raises in place.
+// on keyboard focus, on a tap of the reply, or while the menu or the cost's
+// lines are open; hidden, they keep their semantics. A reply names its model
+// only where the chat is set to another, and a turn's last reply, after it,
+// what the request cost where no steps say so, opening to its lines, which a
+// call logged later raises in place.
 
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show Block, BlocksUpdate, CostView, EffectBlockContent, RunView;
@@ -228,6 +228,38 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text("About 8 credits"), findsNothing);
     semantics.dispose();
+  });
+
+  testWidgets("show under another reply while its cost's lines are open", (
+    tester,
+  ) async {
+    const cost = CostView(
+      credits: "7 credits",
+      searches: 0,
+      searchCredits: "0",
+      modelCredits: "7",
+    );
+    await pump(
+      tester,
+      cost: cost,
+      after: [userBlock("u3", "More?"), replyBlock("r3", "No more")],
+    );
+    expect(shown(tester, "That's all"), isFalse);
+    await tester.tap(find.text("That's all", findRichText: true));
+    await tester.pump();
+    await tester.tap(find.text("about 7 credits"));
+    await tester.pumpAndSettle();
+    expect(find.text("About 7 credits"), findsOne);
+
+    // A tap of the reply hides its actions, but not while the lines are
+    // open, as the figure closes them.
+    await tester.tap(find.text("That's all", findRichText: true));
+    await tester.pump();
+    expect(shown(tester, "That's all"), isTrue);
+    await tester.tap(find.text("about 7 credits"));
+    await tester.pumpAndSettle();
+    expect(find.text("About 7 credits"), findsNothing);
+    expect(shown(tester, "That's all"), isFalse);
   });
 
   testWidgets("say nothing of a request with no figure", (tester) async {
