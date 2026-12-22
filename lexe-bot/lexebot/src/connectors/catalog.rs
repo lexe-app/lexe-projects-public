@@ -26,7 +26,9 @@ pub(crate) struct Listed {
     pub issuer: &'static str,
     /// Tools that ask whatever the server's annotations say.
     pub always_ask: &'static [&'static str],
-    /// Its tools that reach other people, `None` until they are read.
+    /// Its tools that reach other people, `None` until they are read from
+    /// its documentation, while each of its tools that may change something
+    /// asks every time.
     pub sends: Option<&'static [&'static str]>,
     /// Where a person makes an API token that its server takes in place of
     /// a sign-in, if its page says it takes one.

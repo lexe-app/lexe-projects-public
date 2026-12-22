@@ -82,9 +82,10 @@
 //!   once by a pasted token, and the offers waiting for it go on; one to an
 //!   address at a `.invalid` host fails, as no such host resolves. A
 //!   `remove_connector` is answered at once: a listed service's revoked, an
-//!   address's not. A message that names a to-do calls HEY's tool that adds
-//!   one, where HEY is connected, which asks unless the user allowed it always,
-//!   as it is now; HEY's tool that sends asks every time.
+//!   address's not. HEY is a service whose tools that send are read: a message
+//!   that names a to-do calls its tool that adds one, where HEY is connected,
+//!   which asks unless the user allowed it always, as it is now; its tool that
+//!   sends asks every time.
 //! - "Cloud"'s computer holds a few files, which its sessions list and read
 //!   (`files`); "Work laptop" shows none. This device keeps copies of those it
 //!   opens, in memory, until it signs out, and "Cloud" says which of them
