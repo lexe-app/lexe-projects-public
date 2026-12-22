@@ -3,8 +3,8 @@
 // phone's Settings, which offers none, each only where the client can send
 // it; and the form, which takes pictures only, at most 20 of at most 32 MiB
 // and 100 MiB together, names them by place and a file it refuses by its
-// name, holds all while it sends, keeps all on a failure, closes on a tap
-// outside only while empty, and sends the chat only if ticked.
+// name, holds all while it sends, keeps all on a failure, closes on Escape,
+// and on a tap outside only while empty, and sends the chat only if ticked.
 
 import 'dart:async' show Completer, FutureOr, unawaited;
 import 'dart:convert' show base64Decode;
@@ -21,7 +21,9 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         ReadySessionView,
         SessionUpdate;
 import 'package:file_selector/file_selector.dart' show XFile;
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/app.dart' show LexeBotApp;
 import 'package:lexe_bot/style.dart' show LxTheme;
@@ -570,6 +572,50 @@ void main() {
     expect(find.text("Above"), findsOne);
     expect(find.text("Sent. Thank you."), findsOne);
   });
+
+  testWidgets(
+    "Escape closes it whatever it holds, and not while it sends",
+    (tester) async {
+      // Empty, as it opens: its field focused on a computer, else the form.
+      await pumpForm(tester, []);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(open(), isFalse);
+
+      // Filled, its field left by the click outside it on the Mac, and kept
+      // by the tap elsewhere.
+      final t = await pumpForm(tester, [shots(1)]);
+      await tester.enterText(field, "Hi");
+      await tapAndSettle(tester, find.text("Add screenshots"));
+      final focused = tester
+          .widget<EditableText>(find.byType(EditableText))
+          .focusNode
+          .hasFocus;
+      expect(focused, defaultTargetPlatform != TargetPlatform.macOS);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(open(), isFalse);
+      expect(t.sentFeedback, isEmpty);
+
+      final sending = await pumpForm(tester, []);
+      await tester.enterText(field, "Hi");
+      await tester.pump();
+      final sent = Completer<ErrorView?>();
+      sending.answerFeedback = (text, pictures, chat) => sent.future;
+      await tester.tap(find.text("Send feedback"));
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pump();
+      expect(open(), isTrue);
+      sent.complete(null);
+      await tester.pumpAndSettle();
+      expect(open(), isFalse);
+    },
+    variant: TargetPlatformVariant({
+      TargetPlatform.android,
+      TargetPlatform.macOS,
+    }),
+  );
 
   testWidgets("a tap outside closes it only while it holds nothing", (
     tester,

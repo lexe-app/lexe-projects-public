@@ -113,7 +113,7 @@ Future<void> shareFeedback(
   PickPictures pickPictures = _openPictures,
 }) => showDialog<void>(
   context: context,
-  // The form closes on a tap outside only while it holds nothing.
+  // The form takes a tap outside and Escape itself, which this turns off.
   barrierDismissible: false,
   builder: (_) => FeedbackDialog(
     send: send,
@@ -124,9 +124,10 @@ Future<void> shareFeedback(
 
 /// Sends Lexe feedback: what the person writes, the screenshots they add,
 /// each named by its place, and `chat` if they tick it. A failure says why
-/// and keeps all it held; once sent, it closes and says so. It closes on a
-/// tap outside only while it holds nothing, and never while it sends. Open
-/// it by [shareFeedback], whose route leaves that tap to it.
+/// and keeps all it held; once sent, it closes and says so. Escape and
+/// Cancel close it whatever it holds, a tap outside only while it holds
+/// nothing, and nothing while it sends. Open it by [shareFeedback], whose
+/// route leaves that tap and Escape to it.
 class FeedbackDialog extends StatefulWidget {
   const FeedbackDialog({
     super.key,
@@ -385,17 +386,30 @@ class _FeedbackDialogState extends State<FeedbackDialog> {
     );
     return PopScope(
       canPop: !this.sending,
-      child: Stack(
-        children: [
-          // A tap outside the form closes it while it holds nothing to lose.
-          ModalBarrier(
-            dismissible: this.empty,
-            semanticsLabel: MaterialLocalizations.of(
-              context,
-            ).modalBarrierDismissLabel,
+      // Escape closes it as Back does. The scope keeps focus below this
+      // action, ahead of the route's own, wherever it rests in the form.
+      child: Actions(
+        actions: {
+          DismissIntent: CallbackAction<DismissIntent>(
+            onInvoke: (_) => Navigator.maybePop(context),
           ),
-          dialog,
-        ],
+        },
+        child: FocusScope(
+          autofocus: true,
+          child: Stack(
+            children: [
+              // A tap outside the form closes it while it holds nothing to
+              // lose.
+              ModalBarrier(
+                dismissible: this.empty,
+                semanticsLabel: MaterialLocalizations.of(
+                  context,
+                ).modalBarrierDismissLabel,
+              ),
+              dialog,
+            ],
+          ),
+        ),
       ),
     );
   }
