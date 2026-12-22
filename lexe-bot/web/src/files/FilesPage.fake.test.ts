@@ -103,6 +103,11 @@ async function start(scenario: FakeScenario) {
     flushSync();
   };
   const text = () => words(target);
+  /** Where the link to the chat in the path's bar goes, if it shows. */
+  const barToChat = () =>
+    target
+      .querySelector('.path-bar a[aria-label="Back to chat"]')
+      ?.getAttribute("href");
   /** Chooses `item` from the menu of entry `name`. */
   const choose = (name: string, item: string) => {
     const more = target.querySelector(`[aria-label="More for ${name}"]`);
@@ -145,6 +150,7 @@ async function start(scenario: FakeScenario) {
     control,
     click,
     text,
+    barToChat,
     choose,
     name,
     toasted,
@@ -395,14 +401,38 @@ describe("the Files page, on the fake", () => {
     const brief = `/files/${home}?path=companies/acme&file=companies/acme/brief.md`;
     const chat = "/chat/ab12#cd34";
     page.open(brief, chat);
+    // In the path's bar, there as the file loads, and once it shows.
+    expect(page.control("Download")).toBeUndefined();
+    expect(page.barToChat()).toBe(chat);
     await until(() => expect(page.control("Download")).toBeTruthy());
+    expect(page.barToChat()).toBe(chat);
+    // Under the file too, beside the way up.
     expect(page.all(".back")).toEqual(["Back to chat", "Back to acme"]);
-    expect(page.control("Back to chat")?.getAttribute("href")).toBe(chat);
+    const under = page.target.querySelector(".ways-back .back");
+    expect(under?.getAttribute("href")).toBe(chat);
 
     // Opened otherwise, the file offers the way up alone.
     page.open(brief);
     await until(() => expect(page.control("Download")).toBeTruthy());
+    expect(page.barToChat()).toBeUndefined();
     expect(page.all(".back")).toEqual(["Back to acme"]);
+  });
+
+  it("goes back to the chat by the link in the path's bar", {
+    timeout: 30_000,
+  }, async () => {
+    const page = await start(awake);
+    const home = page.views.homes.find((h) => h.selected)!.id;
+    page.open(`/files/${home}?path=companies`, "/chat/ab12#cd34");
+    const link = page.target.querySelector<HTMLElement>(".path-bar .to-chat")!;
+    expect(words(link)).toBe("Chat");
+    expect(link.title).toBe("Back to chat");
+    const { router } = await import("../lib/router.svelte");
+    link.click();
+    // As the app does once the address leaves Files.
+    unmountPage();
+    unmountPage = () => {};
+    expect(router.path + router.hash).toBe("/chat/ab12#cd34");
   });
 
   it("leaves the way back to the chat behind once the file is closed", {
@@ -412,13 +442,15 @@ describe("the Files page, on the fake", () => {
     const home = page.views.homes.find((h) => h.selected)!.id;
     const brief = `/files/${home}?path=companies/acme&file=companies/acme/brief.md`;
     page.open(brief, "/chat/ab12#cd34");
-    await until(() => expect(page.control("Back to chat")).toBeDefined());
+    expect(page.barToChat()).toBe("/chat/ab12#cd34");
 
     page.click("Back to acme");
     await until(() => expect(page.all(".entries li")).toHaveLength(4));
     const row = page.all(".entries a").find((e) => e?.startsWith("brief.md"));
+    expect(page.barToChat()).toBeUndefined();
     page.click(row!);
     await until(() => expect(page.control("Download")).toBeTruthy());
+    expect(page.barToChat()).toBeUndefined();
     expect(page.all(".back")).toEqual(["Back to acme"]);
   });
 
@@ -430,21 +462,21 @@ describe("the Files page, on the fake", () => {
     const acme = `/files/${home}?path=companies/acme`;
     const chat = "/chat/ab12#cd34";
     page.open(acme, chat);
-    // There as the folder loads, and once it lists.
+    // In the path's bar alone, there as the folder loads, and once it lists.
     expect(page.all(".loading")).toEqual(["Loading"]);
-    expect(page.all(".back")).toEqual(["Back to chat"]);
+    expect(page.barToChat()).toBe(chat);
     await until(() => expect(page.all(".entries li")).toHaveLength(4));
-    expect(page.all(".back")).toEqual(["Back to chat"]);
-    expect(page.control("Back to chat")?.getAttribute("href")).toBe(chat);
+    expect(page.barToChat()).toBe(chat);
+    expect(page.all(".back")).toEqual([]);
 
     // Left behind once the user moves within Files.
     page.click("companies");
-    await until(() => expect(page.all(".back")).toEqual([]));
+    await until(() => expect(page.barToChat()).toBeUndefined());
 
     // Opened otherwise, the folder offers none.
     page.open(acme);
     await until(() => expect(page.all(".entries li")).toHaveLength(4));
-    expect(page.all(".back")).toEqual([]);
+    expect(page.barToChat()).toBeUndefined();
   });
 
   it("offers the way back to the chat from a folder that failed", {
@@ -454,7 +486,25 @@ describe("the Files page, on the fake", () => {
     const home = page.views.homes.find((h) => h.selected)!.id;
     page.open(`/files/${home}?path=private`, "/chat/ab12#cd34");
     await until(() => expect(page.all(".callout.bad")).toHaveLength(1));
-    expect(page.all(".back")).toEqual(["Back to chat"]);
+    expect(page.barToChat()).toBe("/chat/ab12#cd34");
+    expect(page.all(".back")).toEqual([]);
+  });
+
+  it("offers the way back to the chat while a home is out of reach", {
+    timeout: 30_000,
+  }, async () => {
+    const page = await start("signed_in");
+    const chat = "/chat/ab12#cd34";
+    const cloud = page.views.homes.find((h) => h.selected)!;
+    const laptop = page.views.homes.find((h) => h.name === "Work laptop")!;
+    // Asleep, then not paired; a folder, then a file.
+    for (const { id } of [cloud, laptop]) {
+      for (const search of ["path=notes", "path=notes&file=notes/summary.md"]) {
+        page.open(`/files/${id}?${search}`, chat);
+        await until(() => expect(page.all("[role=note]")).toHaveLength(1));
+        expect(page.barToChat()).toBe(chat);
+      }
+    }
   });
 
   it("links a home not there to where new chats go", {
@@ -849,6 +899,25 @@ describe("the Files page from this device's copies, on the fake", () => {
       expect(words(entry)).toMatch(/ Wake Cloud to open the file\.$/);
       expect(entry.closest("a, [tabindex]")).toBeNull();
     }
+  });
+
+  it("offers the way back to the chat over a copy", {
+    timeout: 30_000,
+  }, async () => {
+    const page = await start("files_asleep");
+    const chat = "/chat/ab12#cd34";
+    const home = page.views.homes.find((h) => h.selected)!.id;
+    page.open(`/files/${home}?path=notes`, chat);
+    await until(() => expect(page.all(".entries li")).not.toEqual([]));
+    expect(page.all("[role=note] p")).toEqual([
+      expect.stringMatching(asleepCopy),
+    ]);
+    expect(page.barToChat()).toBe(chat);
+
+    page.open(`/files/${home}?path=notes&file=notes/summary.md`, chat);
+    await until(() => expect(page.text()).toContain("Ideas: a reading list"));
+    expect(page.barToChat()).toBe(chat);
+    expect(page.all(".back")).toEqual(["Back to chat", "Back to notes"]);
   });
 
   it("opens a file from its copy while its home sleeps, then the home's", {

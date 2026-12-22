@@ -473,7 +473,7 @@ it. -->
   </div>
 {/snippet}
 
-<!-- The way back to the chat that linked to the file or folder, if one did. -->
+<!-- The way back to the chat that linked to the file, if one did. -->
 {#snippet backToChat()}
   {@const chat = router.back}
   {#if chat}
@@ -572,6 +572,21 @@ it. -->
     <!-- Stays at the top as the rest scrolls, so that a long file or folder
     can be left from anywhere in it. -->
     <div class={["path-bar", scrolled && "scrolled"]}>
+      <!-- The way back to the chat that linked to the file or folder, if one
+      did, whatever shows under it. -->
+      {#if router.back}
+        {@const chat = router.back}
+        <a
+          class="to-chat"
+          href={chat}
+          aria-label="Back to chat"
+          title="Back to chat"
+          onclick={(e) => followLink(e, chat)}
+        >
+          <Icon name="chevron-left" size={16} />
+          <span class="label">Chat</span>
+        </a>
+      {/if}
     <nav class="crumbs" aria-label="Folder path" bind:this={where}>
       <ol>
         {#each crumbsShown as part, i (part.path)}
@@ -740,9 +755,6 @@ it. -->
           </a>
         </div>
       {:else}
-        <!-- Over the list whatever its state: a folder that a chat links to
-        may be one that its computer doesn't share. -->
-        {@render backToChat()}
         {#if folder?.state.kind === "failed"}
           <div class="callout bad">
             <Icon name="alert" size={16} />
@@ -998,6 +1010,80 @@ it. -->
 
   .scrolled .to-top {
     visibility: visible;
+  }
+
+  /* The way back to the chat, as tall as the path's first line and in line
+     with it, and ruled off from the path. On a phone, its icon alone, as the
+     head's buttons. */
+  .to-chat {
+    position: relative;
+    display: flex;
+    flex: none;
+    gap: var(--space-1);
+    align-items: center;
+    align-self: flex-start;
+    min-height: 1lh;
+    margin-right: var(--space-3);
+    /* As much room in its focus ring after the word as before the arrow. */
+    padding-right: var(--space-1);
+    color: var(--accent);
+    font-size: var(--fs-sm);
+    font-weight: var(--fw-label);
+    text-decoration: none;
+  }
+
+  .to-chat:hover {
+    text-decoration: underline;
+  }
+
+  /* What takes a tap: from a gutter before the icon, which on a phone is the
+     page's edge, to the rule, and 44px tall, the link's line at its middle. */
+  .to-chat::before {
+    --past-line: calc((1lh - 44px) / 2);
+
+    position: absolute;
+    inset: var(--past-line) calc(-1 * var(--space-3)) var(--past-line)
+      calc(-1 * var(--gutter));
+    content: "";
+  }
+
+  /* Once scrolled, no further than the bar's padding: the links and buttons
+     that scroll under the bar take their own taps, up to its edge. */
+  .scrolled .to-chat::before {
+    --past-line: calc(-1 * var(--space-2));
+  }
+
+  /* The rule, as tall as a line of the path. */
+  .to-chat::after {
+    position: absolute;
+    top: 0;
+    right: calc(-1 * var(--space-3));
+    width: 1px;
+    height: 1lh;
+    background: var(--border);
+    content: "";
+  }
+
+  @media (max-width: 479px) {
+    .to-chat {
+      padding-right: 0;
+    }
+
+    /* Larger, as it stands alone, in the room of the 16px one. */
+    .to-chat > :global(svg) {
+      width: 20px;
+      height: 20px;
+      margin: -2px;
+    }
+
+    .to-chat .label {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
   }
 
   .crumbs {
