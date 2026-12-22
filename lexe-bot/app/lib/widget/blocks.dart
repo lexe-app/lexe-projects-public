@@ -2161,10 +2161,14 @@ class _Disclosure extends StatefulWidget {
     required this.child,
     this.boxed = false,
     this.label,
+    this.open = false,
   });
 
   final Widget header;
   final Widget child;
+
+  /// Whether it is open at first, until the user chooses.
+  final bool open;
 
   /// The header is in a call's box, and what it opens under the box.
   final bool boxed;
@@ -2178,6 +2182,12 @@ class _Disclosure extends StatefulWidget {
 }
 
 class _DisclosureState extends State<_Disclosure> with _KeptOpen {
+  @override
+  void initState() {
+    super.initState();
+    this._open = this.widget.open;
+  }
+
   void press() {
     DisclosureToggled(this.context).dispatch(this.context);
     this.toggle();
@@ -3072,7 +3082,9 @@ String formatBytes(int bytes) {
 
 /// The agent asks to run a call, why where the client says, and what the call
 /// will do where its tool says: Allow or Deny, and Always allow where the
-/// client offers it, then what was answered.
+/// client offers it, then what was answered. A connector's call is titled by
+/// its preview's first line, and shows its input at first where it offers no
+/// Always allow.
 class ApprovalCard extends StatelessWidget {
   const ApprovalCard({
     super.key,
@@ -3104,6 +3116,14 @@ class ApprovalCard extends StatelessWidget {
     final detail = this.approval.preview == null
         ? this.approval.title.detail
         : null;
+    // The preview's first line, unless it is a connector's call's title.
+    final named = !this.approval.callsConnector;
+    final preview = switch (this.approval.preview) {
+      final preview?
+          when named || preview.rows.isNotEmpty || preview.notes.isNotEmpty =>
+        preview,
+      _ => null,
+    };
 
     final footer = switch (state) {
       AskedApprovalState() => Wrap(
@@ -3200,16 +3220,17 @@ class ApprovalCard extends StatelessWidget {
             ),
           // What the call will do, as its tool says, laid out: a section
           // of its own after why, else under the question.
-          if (this.approval.preview case final preview?)
+          if (preview != null)
             Padding(
               padding: EdgeInsets.only(
                 top: this.approval.why != null ? Space.s300 : Space.s100,
                 left: 26,
               ),
-              child: _Preview(preview: preview),
+              child: _Preview(preview: preview, named: named),
             ),
           const SizedBox(height: Space.s200),
           _Disclosure(
+            open: !named && !this.approval.always,
             header: Padding(
               padding: const EdgeInsets.only(left: 26),
               child: Text(
@@ -3241,9 +3262,12 @@ class ApprovalCard extends StatelessWidget {
 /// a column of its own and a change shown from one side to the other; and
 /// each note, apart, in lavender, which stands apart from the card's amber.
 class _Preview extends StatelessWidget {
-  const _Preview({required this.preview});
+  const _Preview({required this.preview, this.named = true});
 
   final PreviewView preview;
+
+  /// Whether it shows its first line, what the call acts on.
+  final bool named;
 
   @override
   Widget build(BuildContext context) {
@@ -3332,20 +3356,21 @@ class _Preview extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       spacing: Space.s300,
       children: [
-        Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              this.preview.name,
-              style: body.copyWith(
-                fontSize: Fonts.size300,
-                fontVariations: [Fonts.weightSemiBold],
+        if (this.named)
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                this.preview.name,
+                style: body.copyWith(
+                  fontSize: Fonts.size300,
+                  fontVariations: [Fonts.weightSemiBold],
+                ),
               ),
-            ),
-            if (this.preview.detail case final detail?)
-              Text(detail, style: quiet),
-          ],
-        ),
+              if (this.preview.detail case final detail?)
+                Text(detail, style: quiet),
+            ],
+          ),
         // A gap between rows, so that a wrapped row doesn't read as two.
         if (rows.isNotEmpty)
           LayoutBuilder(

@@ -34,10 +34,12 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         ListedConnectorView,
         MemoryView,
         OpenChatIntent,
+        PreviewView,
         ReadyConnectableView,
         RunView,
         SignInConnectorStateView,
         StartingConnectState,
+        TextPreviewRow,
         ToolTitle,
         WaitingOfferState;
 import 'package:flutter/foundation.dart' show ValueListenable;
@@ -484,12 +486,21 @@ void main() {
   });
 
   group("an approval of a connector's tool", () {
+    /// What a call of HEY's tool will do, as the core lays it out.
+    const PreviewView creates = PreviewView(
+      name: "HEY",
+      detail: "Create a to-do",
+      rows: [TextPreviewRow(text: "title: Milk")],
+      notes: [],
+    );
+
     /// Shows an asked approval, which the client lets be allowed always if
-    /// `always`.
+    /// `always`, saying what the call will do as `preview` lays it out.
     Future<List<Intent>> showApproval(
       WidgetTester tester, {
       required bool always,
       required bool alwaysAsks,
+      PreviewView? preview,
     }) async {
       final t = await pumpList(
         tester,
@@ -500,8 +511,9 @@ void main() {
             content: ApprovalBlockContent(
               call: "n-c",
               name: "call_connector_tool",
-              title: const ToolTitle(action: "Adding a to-do"),
-              input: "{}",
+              title: const ToolTitle(action: "HEY · Create a to-do"),
+              input: '{"connector": "HEY", "tool": "create_todo"}',
+              preview: preview,
               callsConnector: true,
               state: const AskedApprovalState(signed: false),
               always: always,
@@ -513,6 +525,39 @@ void main() {
       );
       return t.dispatched;
     }
+
+    /// The raw input's panel.
+    Finder input() => find.textContaining('"tool": "create_todo"');
+
+    testWidgets("names its connector and tool, its input under Details", (
+      tester,
+    ) async {
+      await showApproval(
+        tester,
+        always: true,
+        alwaysAsks: false,
+        preview: creates,
+      );
+      final title = "Allow: HEY · Create a to-do";
+      expect(find.text(title, findRichText: true), findsOne);
+      expect(find.text("title: Milk"), findsOne);
+      expect(find.text("HEY"), findsNothing);
+      expect(input(), findsNothing);
+      await tap(tester, "Details");
+      expect(input(), findsOne);
+    });
+
+    testWidgets("shows its input at first without Always allow", (
+      tester,
+    ) async {
+      await showApproval(
+        tester,
+        always: false,
+        alwaysAsks: true,
+        preview: creates,
+      );
+      expect(input(), findsOne);
+    });
 
     testWidgets("may be allowed always where the client offers it", (
       tester,
