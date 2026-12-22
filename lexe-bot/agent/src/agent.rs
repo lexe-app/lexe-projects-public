@@ -231,7 +231,11 @@ impl AgentHarness {
     read each with tesseract";
     const ATTACHED_RULE: &str = "Call a file the user attached by its name. \
     Give its path only when they ask where it is.";
-    const PATHS_RULE: &str = "Show file paths clearly when working with files";
+    const PATHS_RULE: &str = "Show file paths clearly when you work with \
+    files. To point the user to a file or a folder on your computer, link \
+    it, as in [trip.md](~/notes/trip.md): the user opens it from the link. \
+    Write the link's path whole, from `~` or `/`, end a folder's with `/`, \
+    and put a path that has a space between `<` and `>`.";
     /// What the agent is told of the images a message attaches.
     const IMAGE_RULE: &str = "You see the images a message attaches, unless \
     an image's line says it wasn't shown to you: read them yourself and \
@@ -242,11 +246,13 @@ impl AgentHarness {
     shown to you, you can't see: when asked to look at it, say so plainly, \
     and offer to read its text with tesseract, which reads English";
     /// Rules that a chat's pinned prompt may still say, each with the rule
-    /// that a request says in its place.
-    const OLD_RULES: [(&str, &str); 3] = [
+    /// that a request says in its place. Today's rules hold none of the old
+    /// ones' text, which would be replaced inside them.
+    const OLD_RULES: [(&str, &str); 4] = [
         (Self::BLIND_RULE, Self::IMAGE_RULE),
         (Self::SEEING_RULE, Self::IMAGE_RULE),
         (Self::PROGRAMS_RULE, Self::UPLOADS_RULE),
+        (Self::UNLINKED_RULE, Self::PATHS_RULE),
     ];
     /// What the rules said of images before the agent saw them.
     const BLIND_RULE: &str = "You can't see images, but tesseract can read \
@@ -267,6 +273,9 @@ impl AgentHarness {
     pypdf, openpyxl, docx and pptx. If pdftotext prints nothing, the PDF is \
     a scan, so render its pages with `pdftoppm -r 300 -png` and read each \
     with tesseract";
+    /// What the rules said of paths before the agent was told to link them.
+    const UNLINKED_RULE: &str =
+        "Show file paths clearly when working with files";
 
     pub fn new(
         provider: Arc<dyn Provider>,

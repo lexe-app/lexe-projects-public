@@ -2006,8 +2006,8 @@ fn the_prompt_lists_the_tools_and_their_rules() {
 }
 
 /// A chat pinned with the rules from before the model saw images, or from
-/// before it was told to read them itself, is sent today's in their place;
-/// any other prompt goes as it was pinned.
+/// before it was told to read them itself, or to link files, is sent today's
+/// in their place; any other prompt goes as it was pinned.
 #[test]
 fn a_chat_pinned_before_today_gets_the_new_rules() {
     // The rules, as chats were pinned with them.
@@ -2026,6 +2026,7 @@ fn a_chat_pinned_before_today_gets_the_new_rules() {
                   line says it wasn't shown to you. Then you can't see it: \
                   when asked to look at it, say so plainly, and offer to \
                   read its text with tesseract, which reads English";
+    let unlinked = "Show file paths clearly when working with files";
     let system = |system: String| {
         let prompt = Prompt {
             system,
@@ -2056,9 +2057,30 @@ fn a_chat_pinned_before_today_gets_the_new_rules() {
     let text = format!("<rules>\n- {uploads_now}\n- {image_now}\n</rules>");
     assert_eq!(pinned, Message::System { text });
 
+    let pinned = system(format!("<rules>\n- Be brief\n- {unlinked}\n</rules>"));
+    let paths_now = AgentHarness::PATHS_RULE;
+    let text = format!("<rules>\n- Be brief\n- {paths_now}\n</rules>");
+    assert_eq!(pinned, Message::System { text });
+
     let other = "<rules>\n- Be brief\n</rules>".to_owned();
     let text = other.clone();
     assert_eq!(system(other), Message::System { text });
+}
+
+/// A new chat's prompt has today's rules, and no old rule's text, which a
+/// request would replace inside them.
+#[test]
+fn a_new_chats_prompt_holds_no_old_rule() {
+    let provider = Arc::new(OpenAi::new("http://127.0.0.1:1", None));
+    let harness = AgentHarness::new(provider, tools::builtin(), models(None));
+    let system = harness.prompt(&[]).system;
+    for rule in AgentHarness::RULES {
+        assert!(system.contains(rule), "{rule}");
+    }
+    for (old, _) in AgentHarness::OLD_RULES {
+        assert!(!system.contains(old), "{old}");
+    }
+    assert!(system.contains("link it, as in [trip.md](~/notes/trip.md)"));
 }
 
 /// A harness without a computer leaves out the tools that work on one and

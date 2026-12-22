@@ -286,6 +286,7 @@ impl Folders {
         }
 
         lines.push(helpers::CLOSED.to_owned());
+        lines.push(helpers::LINKS.to_owned());
         lines.push(helpers::INSTALL.to_owned());
         if self.bounds.borrow().workdir.is_some() {
             lines.push(format!("Commands start in {own}."));
@@ -551,6 +552,11 @@ mod helpers {
         Outside the home folder and other drives you can read, but change \
         only the temporary folders, such as `/tmp`. To change a folder \
         there, call request_folder for it.";
+
+    /// What the `<folders>` section says of links to files, which open in
+    /// the client's Files.
+    pub(super) const LINKS: &str = "A link to a file or a folder opens for \
+        the user only inside the folders shared with you.";
 
     /// What the `<folders>` section says of installing.
     pub(super) const INSTALL: &str = "This is the user's own computer: ask \
@@ -1026,6 +1032,8 @@ mod test {
             Outside the home folder and other drives you can read, but change \
             only the temporary folders, such as `/tmp`. To change a folder \
             there, call request_folder for it.\n\
+            A link to a file or a folder opens for the user only inside the \
+            folders shared with you.\n\
             This is the user's own computer: ask before you install anything \
             on it. A command that installs outside the folders shared with \
             you, such as `brew install`, is refused: give the user the \
