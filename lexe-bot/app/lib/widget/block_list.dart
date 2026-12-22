@@ -34,6 +34,13 @@ import 'package:lexe_bot/widget/blocks.dart'
 /// the screen, so the list's physics move the scroll offset by as much, in
 /// the same frame.
 ///
+/// They do so too as the on-screen keyboard opens or closes, which moves the
+/// view's bottom edge: the chat stays where it is on the screen, and the
+/// keyboard covers its end, or uncovers it. Where the list can't scroll that
+/// far, the chat moves with the edge instead: a chat shorter than the view
+/// rises with the keyboard, its first block no further than the top of the
+/// view, and a list at the bottom comes down as the keyboard closes.
+///
 /// It can also go to a block, as a search hit opens its message, or a switch
 /// of versions shows the message they hang from: see
 /// [BlockListViewState.goTo].
@@ -70,10 +77,14 @@ class BlockListView extends StatefulWidget {
 }
 
 class BlockListViewState extends State<BlockListView>
-    with SingleTickerProviderStateMixin {
+    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   final ScrollController controller = ScrollController();
   final ScrollAnchor anchor = ScrollAnchor();
   final ValueNotifier<bool> scrolledUp = ValueNotifier(false);
+
+  /// How much of the screen's bottom the keyboard took when the list last
+  /// looked, in physical pixels.
+  double keyboard = 0.0;
 
   /// The rows, which change with the blocks and the run.
   late _Rows _rows = _Rows(
@@ -106,6 +117,7 @@ class BlockListViewState extends State<BlockListView>
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     this.mark = AnimationController(
       vsync: this,
       duration: const Duration(seconds: 2),
@@ -114,6 +126,16 @@ class BlockListViewState extends State<BlockListView>
     this.hidden = this.jumpsHere;
     this.onJump();
   }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // The keyboard may be open already.
+    this.lookAtKeyboard();
+  }
+
+  @override
+  void didChangeMetrics() => this.lookAtKeyboard();
 
   @override
   void didUpdateWidget(BlockListView oldWidget) {
@@ -141,12 +163,31 @@ class BlockListViewState extends State<BlockListView>
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     this.widget.jump?.removeListener(this.onJump);
     this._rows.dispose();
     this.controller.dispose();
     this.scrolledUp.dispose();
     this.mark.dispose();
     super.dispose();
+  }
+
+  /// If the keyboard moved, has the list's next layout, in this frame, hold
+  /// the chat still on the screen, also under another page, where the list is
+  /// still laid out. It reads the view itself, as a [Scaffold] hides from its
+  /// body the keyboard it made room for.
+  void lookAtKeyboard() {
+    final keyboard = View.of(this.context).viewInsets.bottom;
+    if (keyboard == this.keyboard) return;
+    this.keyboard = keyboard;
+    this.anchor.keyboardMoved = true;
+    _afterFrame(() {
+      this.anchor.keyboardMoved = false;
+      if (!this.mounted || !this.controller.hasClients) return;
+      final pixels = this.controller.position.pixels;
+      this.showScrolledUp(pixels);
+      if (!this.anchor.holds) this.anchor.pick(pixels);
+    });
   }
 
   /// Whether a jump waits for this list's chat.
@@ -318,10 +359,13 @@ class BlockListViewState extends State<BlockListView>
   bool onScroll(ScrollNotification notification) {
     if (notification.depth != 0) return false;
     final pixels = notification.metrics.pixels;
-    this.scrolledUp.value = pixels > 160.0;
+    this.showScrolledUp(pixels);
     this.anchor.pick(pixels);
     return false;
   }
+
+  /// Shows the button to the bottom if the list, at `pixels`, is far from it.
+  void showScrolledUp(double pixels) => this.scrolledUp.value = pixels > 160.0;
 
   /// Holds the block whose header the user pressed still by its top, as it
   /// opens or closes what is under the header.
@@ -647,8 +691,11 @@ class ScrollAnchor {
   /// of its top.
   _RenderAnchorProbe? _held;
 
-  /// Whether a block holds still by its top.
-  bool get holds => this._held != null;
+  /// Whether the keyboard moved since the list was last laid out.
+  bool keyboardMoved = false;
+
+  /// Whether a block, still laid out, holds still by its top.
+  bool get holds => this._held != null && _layoutOffset(this._box!) != null;
 
   /// Holds block `key`, if it is laid out, still by its top until the list
   /// scrolls or picks again: as what is under a header the user pressed
@@ -693,6 +740,14 @@ class ScrollAnchor {
     return shift;
   }
 
+  /// Whether the keyboard moved, once a move: a frame can lay the list out
+  /// in several passes, of which the first takes the move into account.
+  bool takeKeyboardMoved() {
+    final moved = this.keyboardMoved;
+    this.keyboardMoved = false;
+    return moved;
+  }
+
   /// The list's item that holds block `key`, if it is laid out.
   RenderBox? itemOf(String key) {
     for (final probe in this._probes) {
@@ -726,7 +781,8 @@ class ScrollAnchor {
 }
 
 /// The platform's physics, which also hold a scrolled-up view still while the
-/// blocks below it change, as [BlockListView] describes.
+/// blocks below it change, and any view while the keyboard moves its bottom
+/// edge, as [BlockListView] describes.
 class AnchoredScrollPhysics extends ScrollPhysics {
   const AnchoredScrollPhysics({required this.anchor, super.parent});
 
@@ -752,10 +808,14 @@ class AnchoredScrollPhysics extends ScrollPhysics {
       isScrolling: isScrolling,
       velocity: velocity,
     );
+    // What the keyboard took of the view, or gave back.
+    final covered = this.anchor.takeKeyboardMoved()
+        ? oldPosition.viewportDimension - newPosition.viewportDimension
+        : 0.0;
     // At the bottom, the list follows the last block, unless a block holds
     // still by its top.
-    if (oldPosition.pixels <= 0.5 && !this.anchor.holds) return pixels;
-    final shift = this.anchor.takeShift();
+    final follows = oldPosition.pixels <= 0.5 && !this.anchor.holds;
+    final shift = covered + (follows ? 0.0 : this.anchor.takeShift());
     if (shift == 0.0) return pixels;
     return (newPosition.pixels + shift).clamp(
       newPosition.minScrollExtent,

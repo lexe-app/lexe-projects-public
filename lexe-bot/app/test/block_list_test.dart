@@ -1,3 +1,5 @@
+import 'dart:async' show unawaited;
+
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
         AssistantBlockContent,
@@ -23,8 +25,9 @@ import 'package:lexe_bot/style.dart' show LxIcons, LxTheme, Space;
 import 'package:lexe_bot/widget/block_list.dart'
     show BlockListView, BlockListViewState;
 import 'package:lexe_bot/widget/blocks.dart'
-    show AssistantMessage, BlockActions, FileChip, ToolCallCard;
+    show AssistantMessage, BlockActions, EditMessage, FileChip, ToolCallCard;
 import 'package:lexe_bot/widget/components.dart' show SidewaysScroll;
+import 'package:lexe_bot/widget/composer.dart' show Composer;
 import 'package:lexe_bot/widget/markdown.dart' show CodeBlock;
 
 import 'fixtures.dart';
@@ -88,13 +91,21 @@ Future<TestStore> pumpList(
   return t;
 }
 
-/// Chat `a` of 60 messages and a reply, in its page, with `run` running.
-Future<TestStore> pumpChat(WidgetTester tester, RunView run) async {
+/// Chat `a` of 60 messages and a reply, or of `blocks`, in its page, with
+/// `run` running.
+Future<TestStore> pumpChat(
+  WidgetTester tester,
+  RunView run, {
+  List<Block>? blocks,
+}) async {
   final t = TestStore()..signIn();
-  t.openChat([
-    for (var i = 0; i < 60; i++) userBlock("u$i", "Message $i"),
-    reply("last", 4),
-  ]);
+  t.openChat(
+    blocks ??
+        [
+          for (var i = 0; i < 60; i++) userBlock("u$i", "Message $i"),
+          reply("last", 4),
+        ],
+  );
   t.apply(
     ChatUpdate(
       chat: ChatView(
@@ -905,6 +916,301 @@ void main() {
       );
       expect(texts(tester, "line "), [lines(40)]);
       expect(find.text("Show all (100 lines)"), findsOne);
+    });
+  });
+
+  group("a phone's keyboard", () {
+    /// The bottom safe area while the keyboard is closed.
+    const safeArea = 34.0;
+
+    /// The keyboard's heights on its way up, and down.
+    const opening = [20.0, 90.0, 180.0, 260.0, 300.0];
+    const closing = [260.0, 180.0, 90.0, 20.0, 0.0];
+
+    /// Brings the keyboard to `height`, which covers the safe area.
+    void setKeyboard(WidgetTester tester, double height) {
+      final view = tester.view;
+      final ratio = view.devicePixelRatio;
+      view.padding = FakeViewPadding(
+        bottom: (safeArea - height).clamp(0.0, safeArea) * ratio,
+      );
+      view.viewInsets = FakeViewPadding(bottom: height * ratio);
+    }
+
+    /// Slides the keyboard through `heights`, a frame each, and returns what
+    /// `read` gives after each frame.
+    Future<List<double>> slide(
+      WidgetTester tester,
+      List<double> heights,
+      double Function() read,
+    ) async {
+      final values = <double>[];
+      for (final height in heights) {
+        setKeyboard(tester, height);
+        await tester.pump();
+        values.add(read());
+      }
+      // A frame for what follows the slide, such as the button.
+      await settle(tester);
+      return values..add(read());
+    }
+
+    /// A phone, its keyboard closed, showing [pumpChat]'s chat.
+    Future<TestStore> pumpPhone(
+      WidgetTester tester, {
+      RunView run = RunView.idle,
+      List<Block>? blocks,
+    }) async {
+      final view = tester.view;
+      addTearDown(view.reset);
+      view.physicalSize = const Size(390, 844) * view.devicePixelRatio;
+      view.viewPadding = FakeViewPadding(
+        bottom: safeArea * view.devicePixelRatio,
+      );
+      setKeyboard(tester, 0);
+      return pumpChat(tester, run, blocks: blocks);
+    }
+
+    double topOf(WidgetTester tester, String text) =>
+        tester.getTopLeft(find.text(text)).dy;
+    Rect list(WidgetTester tester) =>
+        tester.getRect(find.byType(BlockListView));
+    double inputBottom(WidgetTester tester) =>
+        tester.getRect(find.byType(Composer)).bottom;
+    Matcher all(double value) => everyElement(closeTo(value, 0.5));
+
+    for (final (where, up, message) in [
+      ("at the bottom", 0.0, "Message 59"),
+      ("scrolled up", 400.0, "Message 54"),
+    ]) {
+      testWidgets("moves the input box and not the chat $where", (
+        tester,
+      ) async {
+        await pumpPhone(tester);
+        if (up > 0.0) await scrollUp(tester, up);
+        final offset = position(tester).pixels;
+        final top = topOf(tester, message);
+        final input = inputBottom(tester);
+        expect(top, inInclusiveRange(list(tester).top, list(tester).center.dy));
+
+        double read() => topOf(tester, message);
+        expect(await slide(tester, opening, read), all(top));
+        const risen = 300.0 - safeArea;
+        expect(inputBottom(tester), closeTo(input - risen, 0.5));
+        expect(position(tester).pixels, closeTo(offset + risen, 0.5));
+
+        expect(await slide(tester, closing, read), all(top));
+        expect(inputBottom(tester), closeTo(input, 0.5));
+        expect(position(tester).pixels, closeTo(offset, 0.5));
+      });
+    }
+
+    testWidgets("brings the newest message down with the input box as it "
+        "closes", (tester) async {
+      await pumpPhone(tester);
+      double gap() =>
+          list(tester).bottom -
+          tester.getRect(find.byType(AssistantMessage)).bottom;
+      final before = gap();
+      await slide(tester, opening, gap);
+      position(tester).jumpTo(0.0);
+      await settle(tester);
+      expect(gap(), closeTo(before, 0.5));
+      expect(await slide(tester, closing, gap), all(before));
+      expect(position(tester).pixels, 0.0);
+    });
+
+    for (final (chat, count) in [("fits above it", 3), ("doesn't", 7)]) {
+      testWidgets("keeps the first message of a short chat in view, where "
+          "the chat $chat", (tester) async {
+        await pumpPhone(
+          tester,
+          blocks: [
+            for (var i = 0; i < count; i++) userBlock("u$i", "Message $i"),
+          ],
+        );
+        double read() => topOf(tester, "Message 0");
+        // Where the first message is with the list scrolled to its top.
+        double least() => list(tester).top + Space.s400;
+        final top = read();
+        expect(top, greaterThan(least()));
+        final tops = await slide(tester, opening, read);
+        expect(tops, everyElement(greaterThan(least())));
+        final fits = position(tester).maxScrollExtent == 0.0;
+        expect(fits, count == 3);
+        // It moves as little as it can: with the input box, or to the top.
+        expect(
+          top - tops.last,
+          fits ? closeTo(300.0 - safeArea, 0.5) : lessThan(300.0 - safeArea),
+        );
+        expect(position(tester).pixels, position(tester).maxScrollExtent);
+        final back = await slide(tester, closing, read);
+        expect(back.last, closeTo(top, 0.5));
+      });
+    }
+
+    testWidgets("is all that moves the offset at the bottom", (tester) async {
+      await pumpPhone(tester);
+      final height = list(tester).height;
+      final field = find.byType(TextField);
+
+      // The input box grows, then the window shrinks.
+      await tester.enterText(field, "One\nTwo\nThree");
+      await settle(tester);
+      expect(list(tester).height, lessThan(height));
+      expect(position(tester).pixels, 0.0);
+      tester.view.physicalSize =
+          const Size(390, 700) * tester.view.devicePixelRatio;
+      await settle(tester);
+      expect(position(tester).pixels, 0.0);
+
+      // A keyboard no taller than the safe area leaves the list's height as
+      // it is, and what changes it next isn't the keyboard.
+      final shrunk = list(tester).height;
+      setKeyboard(tester, 20);
+      await tester.pump();
+      expect(list(tester).height, shrunk);
+      await tester.enterText(field, "One\nTwo\nThree\nFour\nFive");
+      await settle(tester);
+      expect(list(tester).height, lessThan(shrunk));
+      expect(position(tester).pixels, 0.0);
+    });
+
+    testWidgets("covers the newest messages, which a button scrolls to", (
+      tester,
+    ) async {
+      await pumpPhone(tester);
+      final button = find.byTooltip("Scroll to the bottom");
+      double scale() => tester
+          .widget<AnimatedScale>(
+            find.ancestor(of: button, matching: find.byType(AnimatedScale)),
+          )
+          .scale;
+      expect(scale(), 0.0);
+      expect((await slide(tester, opening, scale)).last, 1.0);
+      final newest = find.byType(AssistantMessage);
+      expect(tester.getRect(newest).bottom, greaterThan(list(tester).bottom));
+
+      await tester.tap(button);
+      await settle(tester);
+      await settle(tester);
+      expect(position(tester).pixels, 0.0);
+      expect(tester.getRect(newest).bottom, lessThan(list(tester).bottom));
+      expect(scale(), 0.0);
+
+      // Closed with the newest messages covered, it leaves no button.
+      await slide(tester, closing, scale);
+      expect((await slide(tester, opening, scale)).last, 1.0);
+      expect((await slide(tester, closing, scale)).last, 0.0);
+    });
+
+    testWidgets("open, lets the list follow a reply at the bottom, and hold "
+        "still above it", (tester) async {
+      final t = await pumpPhone(tester, run: RunView.thinking);
+      double read() => topOf(tester, "Message 59");
+      final top = read();
+      await slide(tester, opening, read);
+      grow(t, 8);
+      await settle(tester);
+      expect(read(), closeTo(top, 0.5));
+
+      position(tester).jumpTo(0.0);
+      await settle(tester);
+      final bottom = tester.getRect(find.byType(AssistantMessage)).bottom;
+      for (final lines in [10, 14, 20]) {
+        grow(t, lines);
+        await tester.pump();
+        expect(position(tester).pixels, 0.0);
+        expect(
+          tester.getRect(find.byType(AssistantMessage)).bottom,
+          closeTo(bottom, 0.5),
+        );
+      }
+    });
+
+    testWidgets("scrolls a message being edited into view", (tester) async {
+      await pumpPhone(
+        tester,
+        blocks: [for (var i = 0; i < 20; i++) userBlock("u$i", "Message $i")],
+      );
+      await tester.longPress(find.text("Message 19"));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text("Edit message"));
+      await tester.pumpAndSettle();
+      final field = find.descendant(
+        of: find.byType(EditMessage),
+        matching: find.byType(EditableText),
+      );
+      final state = tester.state<EditableTextState>(field);
+      expect(state.widget.focusNode.hasFocus, isTrue);
+      final closed = tester.getRect(field);
+      double bottom() => tester.getRect(field).bottom;
+      await slide(tester, opening, bottom);
+      expect(closed.bottom, greaterThan(list(tester).bottom));
+      expect(bottom(), lessThanOrEqualTo(list(tester).bottom));
+    });
+
+    testWidgets("leaves a block the user opened held by its top", (
+      tester,
+    ) async {
+      Block call(int lines) => Block(
+        key: "call",
+        content: ToolCallBlockContent(
+          node: "n-call",
+          name: "shell",
+          title: const ToolTitle(action: "Ran", detail: "ls ~/notes"),
+          input: '{"command": "ls ~/notes"}',
+          status: ToolStatus.done,
+          output: [TextOutputPart(text: List.filled(lines, "a.md").join("\n"))],
+          effects: const [],
+          watch: false,
+        ),
+      );
+      final t = await pumpPhone(
+        tester,
+        blocks: [
+          for (var i = 0; i < 40; i++) userBlock("u$i", "Message $i"),
+          call(1),
+          for (var i = 40; i < 44; i++) userBlock("u$i", "Message $i"),
+        ],
+      );
+      await tester.tap(find.text("1 step"));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byType(ToolCallCard));
+      await tester.pumpAndSettle();
+      double read() => topOf(tester, "1 step");
+      final top = read();
+      expect(await slide(tester, opening, read), all(top));
+
+      // What is under its header grows.
+      t.apply(BlocksUpdate(chat: "a", blocks: [call(6)]));
+      await settle(tester);
+      expect(read(), closeTo(top, 0.5));
+    });
+
+    testWidgets("open on a page over the chat, leaves the chat where it was", (
+      tester,
+    ) async {
+      await pumpPhone(tester);
+      await scrollUp(tester, 400);
+      double read() => topOf(tester, "Message 54");
+      final top = read();
+      final navigator = tester.state<NavigatorState>(find.byType(Navigator));
+      unawaited(
+        navigator.push(
+          MaterialPageRoute<void>(builder: (_) => const Scaffold()),
+        ),
+      );
+      await settle(tester);
+      for (final height in opening) {
+        setKeyboard(tester, height);
+        await tester.pump();
+      }
+      navigator.pop();
+      await tester.pump();
+      await slide(tester, closing, read);
+      await settle(tester);
+      expect(read(), closeTo(top, 0.5));
     });
   });
 }
