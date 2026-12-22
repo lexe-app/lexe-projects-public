@@ -263,11 +263,13 @@ impl AccountState {
         let tools = connector.tools.iter();
         let tools = tools.filter(|tool| named.insert(&tool.name));
         let tools = tools.map(|tool| {
-            let always_allowed = !tool.read_only && allowed(tool);
+            // As the home, which believes only a listed service's hints.
+            let trusted = connector.listed.is_some() && tool.read_only;
+            let always_allowed = !trusted && allowed(tool);
             ConnectorToolView {
                 name: tool.name.clone(),
                 title: tool.title.clone(),
-                asks: !tool.read_only && !always_allowed,
+                asks: !trusted && !always_allowed,
                 always_allowed,
             }
         });
@@ -727,9 +729,10 @@ pub(crate) mod test {
         assert_eq!(shown(&log).len(), 2);
     }
 
-    /// A tool asks unless it reads, or the user allowed it always as it is
-    /// now, and a removal shows while it waits for the home. A name its
-    /// server lists twice shows once, as the first, which the home calls.
+    /// A tool asks unless it is a listed service's that reads, or the user
+    /// allowed it always as it is now, and a removal shows while it waits
+    /// for the home. A name its server lists twice shows once, as the
+    /// first, which the home calls.
     #[test]
     fn a_tool_asks_unless_it_reads_or_is_allowed() {
         let mut log = started();
@@ -776,6 +779,29 @@ pub(crate) mod test {
         let remove = Request::RemoveConnector { connector: hey.id };
         log.write(device(), asks(None, remove));
         assert!(log.state.connector_views(home())[0].removing);
+
+        // An added server's hints aren't believed: its tool that says it
+        // reads asks, and may be allowed always.
+        let tasks = connector(2, "Tasks", "https://tasks.example/mcp", None);
+        log.keep_connector(tasks.clone());
+        let shown = |log: &Log| {
+            let views = log.state.connector_views(home());
+            let search = &views[1].tools[0];
+            (search.name.clone(), search.asks, search.always_allowed)
+        };
+        assert_eq!(shown(&log), ("search".to_owned(), true, false));
+        log.write(
+            device(),
+            Body::ToolAllow(ToolAllow {
+                connector: tasks.id,
+                tools: vec![AllowedTool {
+                    name: "search".to_owned(),
+                    hash: tool("search", true).hash,
+                }],
+                ..allow([0; 32])
+            }),
+        );
+        assert_eq!(shown(&log), ("search".to_owned(), false, true));
     }
 
     /// A connector connects by a flow, as a connection does: its name shows
