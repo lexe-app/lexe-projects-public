@@ -1576,6 +1576,7 @@ pub(crate) mod test {
                 text: text.to_owned(),
                 attachments: Vec::new(),
                 tz: None,
+                after_stop: None,
             };
             let body = asks(Some(chat()), request);
             let record = self.state.write(0, body, &keys()).unwrap();
@@ -4084,6 +4085,7 @@ pub(crate) mod test {
             text: "More".to_owned(),
             attachments: Vec::new(),
             tz: None,
+            after_stop: None,
         };
         let sent = ask_turn(&mut log, send);
         assert_eq!(clocks(&mut log, 2_000), (Some(2_000), None));
@@ -4138,6 +4140,7 @@ pub(crate) mod test {
             text: "More".to_owned(),
             attachments: Vec::new(),
             tz: None,
+            after_stop: None,
         };
         ask_turn(&mut log, send);
         assert_eq!(waiting_since(&mut log, 1_000), Some(1_000));
@@ -4175,6 +4178,7 @@ pub(crate) mod test {
             text: "More".to_owned(),
             attachments: Vec::new(),
             tz: None,
+            after_stop: None,
         };
         ask_turn(&mut log, send);
         assert_eq!(waiting_since(&mut log, 1_000), Some(1_000));
@@ -4204,6 +4208,7 @@ pub(crate) mod test {
             text: "More".to_owned(),
             attachments: Vec::new(),
             tz: None,
+            after_stop: None,
         };
         ask_turn(&mut log, send);
         log.state.note_waits(1_000);
@@ -4242,6 +4247,7 @@ pub(crate) mod test {
             text: "More".to_owned(),
             attachments: Vec::new(),
             tz: None,
+            after_stop: None,
         };
         let sent = ask_turn(&mut log, send);
         let call = Payload::ToolCall {
@@ -4302,6 +4308,7 @@ pub(crate) mod test {
                 text: "Again".to_owned(),
                 attachments: Vec::new(),
                 tz: None,
+                after_stop: None,
             };
             asks(Some(chat()), request)
         };
@@ -4382,6 +4389,7 @@ pub(crate) mod test {
                 text: "Nowhere".to_owned(),
                 attachments: Vec::new(),
                 tz: None,
+                after_stop: None,
             },
         );
         let unsent = Update::Unsent {
@@ -4502,6 +4510,7 @@ pub(crate) mod test {
                 text: "Hi".to_owned(),
                 attachments: Vec::new(),
                 tz: None,
+                after_stop: None,
             };
             asks(Some(chat()), send)
         };
@@ -4889,6 +4898,7 @@ pub(crate) mod test {
             text: "Again".to_owned(),
             attachments: Vec::new(),
             tz: None,
+            after_stop: None,
         };
         let sent = ask_turn(&mut log, send);
         log.user(id(3), "Again", sent);
@@ -4931,6 +4941,7 @@ pub(crate) mod test {
                 text: "Hello?".to_owned(),
                 attachments: Vec::new(),
                 tz: None,
+                after_stop: None,
             },
         );
         log.user(id(6), "Hello?", next);
@@ -4957,6 +4968,7 @@ pub(crate) mod test {
                 text: text.to_owned(),
                 attachments: Vec::new(),
                 tz: None,
+                after_stop: None,
             };
             let sent = ask_turn(&mut log, send("Go"));
             log.user(id(3), "Go", sent);
@@ -5108,6 +5120,7 @@ pub(crate) mod test {
             text: "From my phone".to_owned(),
             attachments: Vec::new(),
             tz: None,
+            after_stop: None,
         };
         let re = log.write(other_device(), asks(Some(chat()), request));
         let pending = log.blocks();
@@ -5160,6 +5173,7 @@ pub(crate) mod test {
             text: text.to_owned(),
             attachments: Vec::new(),
             tz: None,
+            after_stop: None,
         }
     }
 
@@ -5447,6 +5461,7 @@ pub(crate) mod test {
                 text: text.clone(),
                 attachments: Vec::new(),
                 tz: None,
+                after_stop: None,
             };
             let re = log.write(other_device(), asks(Some(chat), request));
             let call = format!("call_{turn}");

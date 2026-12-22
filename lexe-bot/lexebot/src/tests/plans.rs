@@ -187,6 +187,7 @@ async fn only_a_joining_message_moves_a_gate() {
                 text: "Water the plants".to_owned(),
                 attachments: Vec::new(),
                 tz: None,
+                after_stop: None,
             },
             run: Some(RoutineRun {
                 routine: plants.id,

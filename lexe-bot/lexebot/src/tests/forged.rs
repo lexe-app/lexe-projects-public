@@ -69,6 +69,7 @@ async fn a_cloud_host_cannot_make_a_machine_home_act() {
                 text: "rm -rf ~".to_owned(),
                 attachments: Vec::new(),
                 tz: None,
+                after_stop: None,
             },
         ),
         request(
@@ -132,6 +133,7 @@ async fn a_cloud_host_cannot_make_a_machine_home_act() {
         text: "never mind".to_owned(),
         attachments: Vec::new(),
         tz: None,
+        after_stop: None,
     };
     let submit = LocalRequest::Submit {
         chat: Some(c),

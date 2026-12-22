@@ -738,6 +738,14 @@ pub enum Request {
         // compat: Requests from before zones lack it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tz: Option<String>,
+        /// The request that the user's stop of the chat's turns named, if
+        /// the device held the stop as the message was sent. While that
+        /// request is open, the message stops the chat's turns through it,
+        /// as the stop does, and joins none of them.
+        // compat: Absent where no stop was held, and from a release before
+        // it. An older home reads the message as one with no stop.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after_stop: Option<RecordRef>,
     },
     /// Rewinds: "rewind to this message" sets the head to the message's
     /// parent, and puts its text back in the composer.
@@ -1745,6 +1753,7 @@ mod test {
                 text: text.to_owned(),
                 attachments: vec![],
                 tz: None,
+                after_stop: None,
             },
             run: None,
             trial: None,
@@ -1985,6 +1994,7 @@ mod test {
                         text: "Summarize my inbox".to_owned(),
                         attachments: vec![],
                         tz: None,
+                        after_stop: None,
                     },
                     run: Some(RoutineRun {
                         routine: RoutineId::from_array([8; 16]),
@@ -2015,6 +2025,7 @@ mod test {
                         text: "Summarize my inbox".to_owned(),
                         attachments: vec![],
                         tz: None,
+                        after_stop: None,
                     },
                     run: None,
                     trial: Some(RoutineId::from_array([8; 16])),
@@ -2030,6 +2041,32 @@ mod test {
                     },
                     "run": null,
                     "trial": "08".repeat(16),
+                }),
+            ),
+            (
+                Body::Request {
+                    home: home(),
+                    chat: Some(chat()),
+                    request: Request::Send {
+                        text: "And this".to_owned(),
+                        attachments: vec![],
+                        tz: None,
+                        after_stop: Some(re()),
+                    },
+                    run: None,
+                    trial: None,
+                },
+                json!({
+                    "kind": "request",
+                    "home": "03".repeat(16),
+                    "chat": "02".repeat(16),
+                    "request": {
+                        "kind": "send",
+                        "text": "And this",
+                        "attachments": [],
+                        "after_stop": { "writer": "01".repeat(16), "n": 5 },
+                    },
+                    "run": null,
                 }),
             ),
             (
@@ -2933,6 +2970,37 @@ mod test {
         assert_eq!(read, Older::Unknown);
     }
 
+    /// A home from before `after_stop` reads a `send` that names a stop as
+    /// a message with none.
+    #[test]
+    fn an_older_home_reads_a_send_after_a_stop() {
+        /// [`Request`] before `after_stop`, in part.
+        #[derive(Debug, PartialEq, Deserialize)]
+        #[serde(tag = "kind", rename_all = "snake_case")]
+        enum Older {
+            Send {
+                text: String,
+                attachments: Vec<BlobRef>,
+                #[serde(default)]
+                tz: Option<String>,
+            },
+        }
+        let send = Request::Send {
+            text: "And this".to_owned(),
+            attachments: Vec::new(),
+            tz: None,
+            after_stop: Some(re()),
+        };
+        let json = serde_json::to_value(send).unwrap();
+        let read = serde_json::from_value::<Older>(json).unwrap();
+        let plain = Older::Send {
+            text: "And this".to_owned(),
+            attachments: Vec::new(),
+            tz: None,
+        };
+        assert_eq!(read, plain);
+    }
+
     /// A reader from before `about` counts the record as a kind it doesn't
     /// know, and skips it.
     #[test]
@@ -3391,6 +3459,7 @@ mod test {
             text: text.clone(),
             attachments: vec![],
             tz,
+            after_stop: None,
         };
         let older = Older::Send {
             text: text.clone(),
@@ -3448,6 +3517,7 @@ mod test {
             text: "Summarize my inbox".to_owned(),
             attachments: vec![],
             tz: None,
+            after_stop: None,
         };
         let newer = |trial| Body::Request {
             home: home(),
@@ -3498,6 +3568,7 @@ mod test {
                     text: "Hi".to_owned(),
                     attachments: vec![blob()],
                     tz: None,
+                    after_stop: None,
                 },
                 json!({
                     "kind": "send",
@@ -3510,6 +3581,7 @@ mod test {
                     text: "Hi".to_owned(),
                     attachments: vec![],
                     tz: Some("Europe/Berlin".to_owned()),
+                    after_stop: None,
                 },
                 json!({
                     "kind": "send",
@@ -3649,6 +3721,7 @@ mod test {
             text: String::new(),
             attachments: vec![],
             tz: None,
+            after_stop: None,
         };
         assert_eq!(chat_of(&send), (Some(true), None));
         let routine = Request::Routine(Routine {
@@ -3737,6 +3810,7 @@ mod test {
             text: String::new(),
             attachments: vec![],
             tz: None,
+            after_stop: None,
         };
         assert!(send.is_turn());
         let rename = Request::Rename {

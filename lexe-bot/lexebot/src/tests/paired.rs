@@ -926,6 +926,7 @@ fn send(text: &str) -> Request {
         text: text.to_owned(),
         attachments: Vec::new(),
         tz: None,
+        after_stop: None,
     }
 }
 

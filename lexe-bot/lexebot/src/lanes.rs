@@ -407,12 +407,12 @@ impl ChatLane {
             handed.approve(re, approval);
         }
         handed.steer(steers);
-        // A move of the chat's head behind the turn stops it, as the user's
-        // stop does, so that the move goes.
-        let moved = home
-            .log
-            .read(|model| plan::head_move_behind(model, &opener));
-        if moved || asked {
+        // A move of the chat's head behind the turn stops the turn, as the
+        // user's stop does, so that the move goes. A `send` that is word of
+        // the user's stop stops it too.
+        let stopped =
+            home.log.read(|model| plan::stopped_behind(model, &opener));
+        if stopped || asked {
             handed.stop();
         }
         let mut sink = ChatSink {
@@ -471,12 +471,12 @@ impl ChatLane {
                                 .pending(&home.id())
                                 .any(|pending| pending.re == opener.re);
                             let deleted = model.chat(&chat).is_none() && !open;
-                            let moved = plan::head_move_behind(model, &opener);
-                            (more, deleted || moved)
+                            let stopped = plan::stopped_behind(model, &opener);
+                            (more, deleted || stopped)
                         });
-                        // A deleted chat's turn writes nothing more, and one
-                        // with a move of the head behind it stops for the
-                        // move.
+                        // A deleted chat's turn writes nothing more, and a
+                        // turn with a move of the head, or word of a stop,
+                        // behind it stops.
                         if stop {
                             handed.stop();
                         }

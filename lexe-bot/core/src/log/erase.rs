@@ -362,6 +362,7 @@ impl Request {
                 text,
                 attachments,
                 tz,
+                ..
             }
             | Self::Edit {
                 text,
@@ -712,11 +713,13 @@ mod test {
                     text: "Hi".to_owned(),
                     attachments: vec![],
                     tz: None,
+                    after_stop: None,
                 }),
                 request(Request::Send {
                     text: String::new(),
                     attachments: vec![],
                     tz: None,
+                    after_stop: None,
                 }),
             ),
             (
@@ -900,6 +903,7 @@ mod test {
                 text: "Hi".to_owned(),
                 attachments: vec![file],
                 tz: None,
+                after_stop: None,
             }))
             .unwrap();
         let none = [

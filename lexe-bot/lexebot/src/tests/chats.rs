@@ -392,6 +392,7 @@ async fn a_message_moves_on_from_a_gate() {
         text: "and then?".to_owned(),
         attachments: Vec::new(),
         tz: None,
+        after_stop: None,
     };
     let after = world.requests(vec![(Some(c), approve), (Some(c), message)])[1];
     world.answered(send).await;
@@ -1157,6 +1158,7 @@ async fn a_stop_through_a_later_request_stops_both_turns() {
         text: "more".to_owned(),
         attachments: Vec::new(),
         tz: None,
+        after_stop: None,
     };
     let body = world.asks(Some(c), send);
     let (more, sealed) = world.device.seal(body);
@@ -1208,6 +1210,7 @@ async fn a_stop_named_before_its_request_stops_the_turn_before() {
         text: "more".to_owned(),
         attachments: Vec::new(),
         tz: None,
+        after_stop: None,
     };
     // Another device's message: a later record of the world's device would
     // show the home had read this one.
@@ -1395,6 +1398,155 @@ async fn a_named_stop_ends_a_turn_at_its_gate() {
     running.stop().await;
 }
 
+/// A message sent while its device held the user's stop, read with the
+/// request the stop named and with no stop from a session, is word of the
+/// stop: the named turn stops as it begins, with no step of the model, and
+/// the message runs alone after it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_send_after_a_stop_stops_the_turn_it_names() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    // Either reply may go to the last turn, as a turn stopped as it begins
+    // may take a script.
+    let scripts = vec![vec![say("Reply")], vec![say("Reply")]];
+    let (running, _) = world.start(scripts).await;
+    let c = chat_id();
+
+    let request = Request::NewChat {
+        chat: c,
+        text: "hi".to_owned(),
+        attachments: Vec::new(),
+        model: None,
+        tz: None,
+    };
+    let body = world.asks(None, request);
+    let (new, first) = world.device.seal(body);
+    let body = world.asks(Some(c), after_stop("and this", new));
+    let (more, second) = world.device.seal(body);
+    world.backend.append(vec![first, second]);
+    world.answered(new).await;
+    world.answered(more).await;
+    assert_eq!(outcome(&world, new), Some(Outcome::Stopped));
+    assert_eq!(outcome(&world, more), Some(Outcome::Done));
+    let expected = ["user: hi", "user: and this", "assistant: Reply"];
+    world.path_is(c, &expected).await;
+    assert_eq!(noted(&running), []);
+    world.assert_clean().await;
+    running.stop().await;
+}
+
+/// Word of the user's stop, read while the turn it names runs, stops that
+/// turn, and the message joins none: it runs after, in a turn of its own.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_send_after_a_stop_stops_the_running_turn() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let scripts = vec![vec![say("Busy"), Step::Wait], vec![say("Again")]];
+    let (running, _) = world.start(scripts).await;
+    let c = chat_id();
+    let work = world.new_chat(c, "work");
+    world.path_is(c, &["user: work", "assistant: Busy"]).await;
+
+    let more = world.request(Some(c), after_stop("more", work));
+    world.answered(work).await;
+    world.answered(more).await;
+    assert_eq!(outcome(&world, work), Some(Outcome::Stopped));
+    assert_eq!(outcome(&world, more), Some(Outcome::Done));
+    let expected = [
+        "user: work",
+        "assistant: Busy",
+        "user: more",
+        "assistant: Again",
+    ];
+    world.path_is(c, &expected).await;
+    world.assert_clean().await;
+    running.stop().await;
+}
+
+/// A message that names a stop whose request has ended is a plain one: it
+/// steers the chat's turn running, which ends done.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_send_after_an_ended_stop_is_a_plain_send() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let scripts = vec![
+        vec![say("Hi")],
+        vec![say("Busy"), Step::Wait, say("Steered")],
+    ];
+    let (running, _) = world.start(scripts).await;
+    let c = chat_id();
+    let new = world.new_chat(c, "hi");
+    world.answered(new).await;
+    let work = send_busy(&mut world, c, "work").await;
+
+    let steer = world.request(Some(c), after_stop("and this", new));
+    world.answered(work).await;
+    world.answered(steer).await;
+    assert_eq!(outcome(&world, work), Some(Outcome::Done));
+    assert_eq!(outcome(&world, steer), Some(Outcome::Done));
+    let expected = [
+        "user: hi",
+        "assistant: Hi",
+        "user: work",
+        "assistant: Busy",
+        "user: and this",
+        "assistant: Steered",
+    ];
+    world.path_is(c, &expected).await;
+    world.assert_clean().await;
+    running.stop().await;
+}
+
+/// A session's stop and word of it in a message stop the turn they name
+/// once, whichever the home has first: the message runs after, in full.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_and_its_word_stop_the_turn_once() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let scripts = vec![
+        vec![say("Busy"), Step::Wait],
+        vec![say("Again")],
+        vec![say("Busy"), Step::Wait],
+        vec![say("Again")],
+    ];
+    let (running, _) = world.start(scripts).await;
+    let c = chat_id();
+
+    // The session's stop first, and its word while the turn's end waits.
+    let work = world.new_chat(c, "work");
+    world.path_is(c, &["user: work", "assistant: Busy"]).await;
+    world.backend.hold_after(world.backend.appended());
+    running.home.stop(c, Some(work));
+    world.backend.wait_held().await;
+    let more = world.request(Some(c), after_stop("more", work));
+    world.backend.release();
+    world.answered(more).await;
+    assert_eq!(outcome(&world, work), Some(Outcome::Stopped));
+    assert_eq!(outcome(&world, more), Some(Outcome::Done));
+
+    // Its word first, and the session's stop while the turn's end waits.
+    let next = send_busy(&mut world, c, "next").await;
+    world.backend.hold_after(world.backend.appended());
+    let last = world.request(Some(c), after_stop("last", next));
+    world.backend.wait_held().await;
+    running.home.stop(c, Some(next));
+    world.backend.release();
+    world.answered(last).await;
+    assert_eq!(outcome(&world, next), Some(Outcome::Stopped));
+    assert_eq!(outcome(&world, last), Some(Outcome::Done));
+
+    let expected = [
+        "user: work",
+        "assistant: Busy",
+        "user: more",
+        "assistant: Again",
+        "user: next",
+        "assistant: Busy",
+        "user: last",
+        "assistant: Again",
+    ];
+    world.path_is(c, &expected).await;
+    assert_eq!(noted(&running), []);
+    world.assert_clean().await;
+    running.stop().await;
+}
+
 /// A rename, a model change, a stop and another chat's turn, each written
 /// while the backend holds back a turn's append, wait on no one: the stop
 /// reaches the turn at once, and the rest are answered once the backend
@@ -1549,6 +1701,7 @@ async fn a_message_keeps_a_zone_the_home_knows() {
                 text,
                 attachments: Vec::new(),
                 tz: sent.map(str::to_owned),
+                after_stop: None,
             },
         };
         let chat = (index > 0).then_some(chat);
@@ -1685,6 +1838,17 @@ fn below(model: &Model, node: NodeId) -> Vec<String> {
         at = Some(entry);
     }
     below
+}
+
+/// A message `text` from a device that holds the user's stop of the chat's
+/// turns through `named`.
+fn after_stop(text: &str, named: RecordRef) -> Request {
+    Request::Send {
+        text: text.to_owned(),
+        attachments: Vec::new(),
+        tz: None,
+        after_stop: Some(named),
+    }
 }
 
 /// The stops `running`'s home has noted, by chat and the request each

@@ -2634,7 +2634,12 @@ impl Ctx {
             for pending in pending.collect::<Vec<_>>() {
                 let chat = pending.chat;
                 let busy = home.busy.contains(&chat);
-                if home.taken.contains(&pending.re) || busy {
+                // A `send` that is word of the user's stop waits for the
+                // request it names to end.
+                if home.taken.contains(&pending.re)
+                    || busy
+                    || home.model.stop_named(&pending).is_some()
+                {
                     continue;
                 }
                 // A turn that waits at a gated call goes on at its answer,
@@ -2656,17 +2661,18 @@ impl Ctx {
                 home.busy.insert(chat);
                 if let Some(chat) = chat
                     && pending.request.is_turn()
-                    && home.stops_begun(chat)
+                    && (home.stops_begun(chat)
+                        || home.model.stopped_by_send(&pending))
                 {
                     home.stopping.insert(chat);
                 }
                 work.push((home.id, pending));
             }
 
-            // A move of a chat's head behind the turn it took stops the
-            // turn, as a home does: a running one as it next streams, one
-            // waiting for an approval at once.
-            for chat in home.moved_behind() {
+            // A move of a chat's head behind the turn it took, or word of
+            // the user's stop, stops the turn, as a home does: a running one
+            // as it next streams, one waiting for an approval at once.
+            for chat in home.stopped_behind() {
                 if home.busy.contains(&Some(chat)) {
                     home.stopping.insert(chat);
                 } else {
@@ -4458,6 +4464,7 @@ impl Ctx {
                 text,
                 attachments,
                 tz,
+                ..
             } => {
                 self.user_node(home, chat, re, &text, attachments, tz);
                 text
@@ -7242,6 +7249,7 @@ impl World {
             text: "And a quick one for shoes?".to_owned(),
             attachments: Vec::new(),
             tz: None,
+            after_stop: None,
         };
         seed.request(device, Some(seed.chat), send);
         self.home(home).halted = Some(Ctx::SHORTER_LOG.to_owned());
@@ -8033,16 +8041,19 @@ impl FakeHome {
         read && !model.open_turn(chat).any(|pending| pending.re == *re)
     }
 
-    /// The chats with a move of their head behind the open turn it took.
-    fn moved_behind(&self) -> BTreeSet<ChatId> {
-        let pending = self.model.pending(&self.id);
-        let moves = pending.filter(|pending| pending.request.moves_head());
-        moves
-            .filter_map(|moved| {
-                let chat = moved.chat?;
-                let opener = self.model.open_turn(&chat).next()?;
-                let behind = opener.seq < moved.seq;
-                (behind && self.taken.contains(&opener.re)).then_some(chat)
+    /// The chats with a move of their head, or word of the user's stop,
+    /// behind the open turn it took.
+    fn stopped_behind(&self) -> BTreeSet<ChatId> {
+        let model = &self.model;
+        model
+            .pending(&self.id)
+            .filter_map(|behind| {
+                let chat = behind.chat?;
+                let opener = model.open_turn(&chat).next()?;
+                let moved =
+                    behind.request.moves_head() && opener.seq < behind.seq;
+                let stops = moved || model.stops_turn(behind, opener);
+                (stops && self.taken.contains(&opener.re)).then_some(chat)
             })
             .collect()
     }
@@ -8208,6 +8219,7 @@ impl<'a> Seeder<'a> {
             text: text.to_owned(),
             attachments: Vec::new(),
             tz: None,
+            after_stop: None,
         };
         let re = self.request(writer, Some(self.chat), request);
         self.user_node(re, text);

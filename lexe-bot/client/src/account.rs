@@ -3315,7 +3315,7 @@ impl AccountState {
 
     /// The request that the user's stop of `chat` names, while the stop is
     /// held.
-    fn held_stop(&self, chat: &ChatId) -> Option<RecordRef> {
+    pub fn held_stop(&self, chat: &ChatId) -> Option<RecordRef> {
         let held = *self.held_stops.get(chat)?;
         (!Self::stop_ended(&self.model, chat, &held)).then_some(held)
     }

@@ -1637,6 +1637,42 @@ impl Model {
         })
     }
 
+    /// Whether a `send` of `opener`'s chat stops `opener`'s turn
+    /// ([`Self::stops_turn`]).
+    pub fn stopped_by_send(&self, opener: &PendingRequest) -> bool {
+        let Some(chat) = opener.chat else {
+            return false;
+        };
+        self.open_turn(&chat)
+            .any(|send| self.stops_turn(send, opener))
+    }
+
+    /// Whether `send` is word of the user's stop of `opener`'s turn: it
+    /// names a request at or after `opener` ([`Self::stop_named`]).
+    pub fn stops_turn(
+        &self,
+        send: &PendingRequest,
+        opener: &PendingRequest,
+    ) -> bool {
+        let named = self.stop_named(send);
+        named.is_some_and(|named| named.seq >= opener.seq)
+    }
+
+    /// The request open in its chat that `send` names in `after_stop`, if
+    /// any: the request through which the user's stop, which `send`'s
+    /// device held, stops the chat's turns.
+    pub fn stop_named(&self, send: &PendingRequest) -> Option<&PendingRequest> {
+        let Request::Send {
+            after_stop: Some(named),
+            ..
+        } = &send.request
+        else {
+            return None;
+        };
+        self.open_turn(&send.chat?)
+            .find(|pending| pending.re == *named)
+    }
+
     /// A routine, unless deleted.
     pub fn routine(&self, routine: &RoutineId) -> Option<&Routine> {
         self.routines
@@ -2198,6 +2234,7 @@ mod test {
             text: "hi".to_owned(),
             attachments: vec![],
             tz: None,
+            after_stop: None,
         };
         request_to(home, Some(chat), send)
     }
@@ -4105,6 +4142,7 @@ mod test {
                         text: "hi".to_owned(),
                         attachments: vec![],
                         tz: None,
+                        after_stop: None,
                     },
                 ),
                 WrongChat,
@@ -4473,6 +4511,7 @@ mod test {
                     text: text.clone(),
                     attachments: vec![],
                     tz: None,
+                    after_stop: None,
                 },
             ));
             for payload in [
@@ -4929,6 +4968,7 @@ mod test {
                         text: String::new(),
                         attachments: vec![],
                         tz: None,
+                        after_stop: None,
                     },
                     2 => Request::SetHead { head: Some(node) },
                     3 => Request::Fork {
@@ -5257,6 +5297,7 @@ mod test {
                         text,
                         attachments,
                         tz,
+                        after_stop: None,
                     };
                     about(c, send)
                 }
@@ -5340,6 +5381,7 @@ mod test {
                                 text,
                                 attachments,
                                 tz,
+                                after_stop: None,
                             },
                         ),
                         false => {

@@ -265,6 +265,7 @@ mod test {
             text: text.clone(),
             attachments: Vec::new(),
             tz: None,
+            after_stop: None,
         };
         let re = log.write(device(), asks(Some(chat()), request));
         let user = Payload::User {

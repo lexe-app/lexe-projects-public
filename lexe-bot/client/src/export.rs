@@ -685,6 +685,7 @@ mod test {
                 text: text.to_owned(),
                 attachments: files.clone(),
                 tz: None,
+                after_stop: None,
             };
             let re = self.write(device(), asks(Some(chat()), request));
             let payload = Payload::User {

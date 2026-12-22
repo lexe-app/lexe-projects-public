@@ -386,6 +386,7 @@ fn routine_run(world: &World, auto: bool) -> PendingRequest {
             text: String::new(),
             attachments: Vec::new(),
             tz: None,
+            after_stop: None,
         },
         run: None,
         trial: None,

@@ -126,6 +126,21 @@ fn end_stopped(
     }
 }
 
+/// The request that the newest of `home`'s requests the log has, a `send`,
+/// names in `after_stop`.
+fn newest_after_stop(
+    client: &Client,
+    platform: &TestPlatform,
+    home: HomeId,
+) -> Option<RecordRef> {
+    let model = Writer::of(client).read(&platform.servers());
+    let newest = model.pending(&home).last().expect("A request");
+    let Request::Send { after_stop, .. } = &newest.request else {
+        panic!("Not a send");
+    };
+    *after_stop
+}
+
 /// Brings `home`'s `lexebot` up as one older than named stops, whose status
 /// says nothing of them.
 fn older_up(platform: &TestPlatform, client: &Client, home: HomeId) {
@@ -288,6 +303,7 @@ async fn a_held_stop_keeps_its_name_past_another_devices_message() {
         text: "Hers".to_owned(),
         attachments: Vec::new(),
         tz: None,
+        after_stop: None,
     };
     let hers = Body::Request {
         home,
@@ -396,6 +412,29 @@ async fn a_stop_ahead_of_its_request_stops_the_logged_turn_at_once() {
     let both = [Some(first), Some(second)];
     let taken = async || stops_taken(&platform, home, chat) == both;
     poll_until("the held stop", taken).await;
+}
+
+/// A message sent while the user's stop of its chat is held names the
+/// stop's request, as word of the stop for a home that missed it; one sent
+/// once the stop is let go names none.
+#[tokio::test]
+async fn a_send_while_a_stop_is_held_names_its_request() {
+    let (client, platform, mut watch, home) = online().await;
+    sent(&client, &platform, home, "Hi", 1).await;
+    let (chat, re) = asked(&client, &platform, home);
+    stopped(&client, &mut watch, chat).await;
+    let writer = Writer::of(&client);
+    let logged = |s: &Servers| writer.read(s).pending(&home).count() == 2;
+
+    send(&client, Some(chat), "And this");
+    servers_hold(&platform, "the message logged", logged).await;
+    assert_eq!(newest_after_stop(&client, &platform, home), Some(re));
+
+    end_stopped(&client, &platform, home, chat, re);
+    poll_until("the stop let go", async || held(&client) == Some(0)).await;
+    send(&client, Some(chat), "And more");
+    servers_hold(&platform, "the next logged", logged).await;
+    assert_eq!(newest_after_stop(&client, &platform, home), None);
 }
 
 /// A stop of a chat with no request unanswered names none.

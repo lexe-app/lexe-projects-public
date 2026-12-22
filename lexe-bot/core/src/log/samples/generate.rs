@@ -2172,6 +2172,7 @@ fn erasing() -> Log {
         text: "And a hotel?".to_owned(),
         attachments: vec![room.clone()],
         tz: None,
+        after_stop: None,
     };
     let sent = log.write(
         d1(),
@@ -3602,6 +3603,7 @@ fn send(text: &str) -> Request {
         text: text.to_owned(),
         attachments: vec![],
         tz: None,
+        after_stop: None,
     }
 }
 

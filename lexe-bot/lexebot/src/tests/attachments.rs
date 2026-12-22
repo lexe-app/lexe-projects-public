@@ -408,6 +408,7 @@ pub(super) mod helpers {
                 text,
                 attachments,
                 tz: None,
+                after_stop: None,
             },
         )
     }

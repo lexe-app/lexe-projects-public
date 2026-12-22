@@ -26,6 +26,11 @@
 //!   stops the open turn before it, as the user's stop does, and goes once the
 //!   turn ends. The first such request cuts the turn off: nothing written after
 //!   it reaches the turn, neither a steer nor an approval.
+//! - A `send` written while its device held the user's stop of the chat's turns
+//!   names the request the stop named. While that request is open, the `send`
+//!   is word of the stop, which a home that restarts reads again: it stops each
+//!   turn at or before that request, running or begun, and cuts them off as a
+//!   move of the head does. Once the request ends, the `send` is a plain one.
 //! - A message of more files than one may carry is refused at once too, so that
 //!   the home neither places its files nor names them to the model.
 //! - A user node keeps a time zone: for a message a person sends, the one the
@@ -135,7 +140,7 @@ pub enum Plan {
     /// request, if it waits for an approval, which a stop ends.
     Wait { suspended: Option<RecordRef> },
     /// End as stopped the open turn of this request, which waits for an
-    /// approval, for the move of the chat's head behind it.
+    /// approval and is stopped from behind ([`stopped_behind`]).
     Stop(RecordRef),
     /// Records that answer requests.
     Answer(Answers),
@@ -421,12 +426,19 @@ pub fn plan(
         }
     }
     match suspended {
-        Some(opener) if head_move_behind(model, opener) =>
-            Plan::Stop(opener.re),
+        Some(opener) if stopped_behind(model, opener) => Plan::Stop(opener.re),
         _ => Plan::Wait {
             suspended: suspended.map(|opener| opener.re),
         },
     }
+}
+
+/// Whether the log holds behind `opener`, the request of the chat's open
+/// turn, what stops the turn: a move of the chat's head
+/// ([`head_move_behind`]), or a `send` that is word of the user's stop
+/// ([`Model::stopped_by_send`]).
+pub fn stopped_behind(model: &Model, opener: &PendingRequest) -> bool {
+    head_move_behind(model, opener) || model.stopped_by_send(opener)
 }
 
 /// Whether a request that moves the chat's head waits behind `opener`, the
@@ -469,14 +481,13 @@ pub fn change(
 
 /// Whether `chat`'s open turn can go on without the user: it waits at no
 /// gate, or what its gate waits for has come, an `approve` or a message
-/// that moves it on, or a move of the chat's head stops it.
+/// that moves it on, or the log stops it from behind ([`stopped_behind`]).
 pub fn goes_on(model: &Model, chat: &ChatId) -> bool {
     let Some(opener) = model.open_turn(chat).next() else {
         return false;
     };
     let head = model.chat(chat).and_then(|chat| chat.head);
-    if helpers::awaited(model, head).is_none()
-        || head_move_behind(model, opener)
+    if helpers::awaited(model, head).is_none() || stopped_behind(model, opener)
     {
         return true;
     }
@@ -503,6 +514,7 @@ pub fn steers(
             text,
             attachments,
             tz,
+            ..
         } = &pending.request
         else {
             continue;
@@ -532,7 +544,8 @@ pub fn steers(
 /// wait for no turn. An `approve` waits, so that it opens its gate before
 /// the sends after it reach the turn, as the log orders them. A turn goes
 /// in its opener's mode, attended or not as its opener is, so a routine's
-/// run or try waits for a turn of its own, which takes no `send`.
+/// run or try waits for a turn of its own, which takes no `send`. A `send`
+/// that is word of a stop of the turn waits too.
 fn joining<'a>(
     model: &'a Model,
     chat: ChatId,
@@ -555,7 +568,8 @@ fn joining<'a>(
         })
         .take_while(move |pending| {
             let send = matches!(pending.request, Request::Send { .. });
-            persons_turn && send && pending.routine().is_none()
+            let stops = model.stops_turn(pending, opener);
+            persons_turn && send && pending.routine().is_none() && !stops
         })
 }
 
@@ -606,10 +620,10 @@ fn turn(
     // A turn at a gated call goes on at whichever comes first: an approval
     // of the call, or a `send` that joins the turn, which the harness takes
     // after finishing the call as not approved. A move of the head behind the
-    // turn cuts it off: `steers` stops there, and no approval read with the
-    // move counts, even one written before it, as the turn would run only to
-    // be stopped, its call begun or not as the stop found it. The plan
-    // refuses the approval.
+    // turn, or word of a stop, cuts it off: `steers` stops there, and no
+    // approval read with it counts, even one written before it, as the turn
+    // would run only to be stopped, its call begun or not as the stop found
+    // it. The plan refuses the approval.
     let mut approval = None;
     if prepare.is_empty()
         && let Some(call) = helpers::awaited(model, head)
@@ -619,8 +633,8 @@ fn turn(
             .and_then(|(send, _)| pending.iter().find(|p| p.re == *send))
             .map(|send| send.seq);
         // An approval counts only if written before the first `send`, and
-        // while no move waits.
-        let moved = head_move_behind(model, opener);
+        // while nothing behind the turn stops it.
+        let stopped = stopped_behind(model, opener);
         let approve =
             pending.iter().find_map(|pending| match pending.request {
                 Request::Approve {
@@ -628,7 +642,7 @@ fn turn(
                     allow,
                     sig,
                     ..
-                } if !moved
+                } if !stopped
                     && pending.seq > opener.seq
                     && first_send.is_none_or(|send| pending.seq < send)
                     && asked == call.id =>
@@ -744,6 +758,7 @@ fn prepare(
             text,
             attachments,
             tz,
+            ..
         } if !written && open_call => {
             let tz = helpers::message_zone(model, opener, tz.as_deref());
             message = Some(steer(text, attachments, tz, rng));
@@ -753,6 +768,7 @@ fn prepare(
             text,
             attachments,
             tz,
+            ..
         } if !written => {
             let tz = helpers::message_zone(model, opener, tz.as_deref());
             vec![user(head, text, attachments, tz, rng)]

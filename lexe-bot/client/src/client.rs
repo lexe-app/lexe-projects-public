@@ -1747,15 +1747,16 @@ impl Account {
                 let (chat, home) = state.known_chat_home(&chat)?;
                 let attachments = state.blob_refs(Some(chat), attachments)?;
                 let tz = tz.map(str::to_owned);
-                (
-                    home,
-                    Some(chat),
-                    Request::Send {
-                        text,
-                        attachments,
-                        tz,
-                    },
-                )
+                // Names the held stop's request, for a home that missed the
+                // stop.
+                let after_stop = state.held_stop(&chat);
+                let request = Request::Send {
+                    text,
+                    attachments,
+                    tz,
+                    after_stop,
+                };
+                (home, Some(chat), request)
             }
             // Held until the request it names ends, as a cloud home that
             // isn't up wakes. While the outbox has that request, a stop of
@@ -2957,6 +2958,7 @@ mod test {
                 text: "Again".to_owned(),
                 attachments: Vec::new(),
                 tz: None,
+                after_stop: None,
             };
             let re = log.write(other_device(), asks(Some(chat()), request));
             let user = Payload::User {
@@ -3220,6 +3222,7 @@ mod test {
                     text: "More".to_owned(),
                     attachments: Vec::new(),
                     tz: None,
+                    after_stop: None,
                 };
                 let body = asks(Some(chat()), request);
                 let re = self.update(|log, _| log.write(other_device(), body));
