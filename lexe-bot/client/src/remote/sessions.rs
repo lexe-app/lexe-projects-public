@@ -15,7 +15,7 @@ use futures_channel::{
 use futures_util::{StreamExt, future, stream};
 use lexe_bot_core::{
     api::{BotErrorKind, DesktopState, Empty, RELAY_WAITING, TokenMessage},
-    ids::{AccountNumber, ChatId, HomeId},
+    ids::{AccountNumber, ChatId, ConnectFlowId, HomeId},
     log::{Body, HomeKind},
     session::{
         Abilities, ClientEvent, ClientSession, PairError, RunState, ToClient,
@@ -55,6 +55,14 @@ enum Repair {
     /// Nothing ever: the log has the record, or the home is another
     /// account's.
     Done,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// What each session on this thread kept of the flow that it sent as it
+    /// opened, as JSON, which a test reads for a pasted token.
+    pub(super) static FLOWS_KEPT: std::cell::RefCell<Vec<String>> =
+        const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// What the client asks of a home's session.
@@ -859,8 +867,8 @@ impl Ctx {
             .chain(stream::once(async { Input::Closed }));
         let mut inputs = stream::select(Box::pin(socket), commands);
         let mut useful = false;
-        // The start of the flow this device runs on the home, as sent when
-        // the session opened.
+        // The flow this device runs on the home whose start went as the
+        // session opened: its id alone, as a start may carry a pasted token.
         let mut flow_sent = None;
         // When the start over that this session sent was asked.
         let mut sent_start_over = None;
@@ -919,7 +927,12 @@ impl Ctx {
                             if session.send(&start).is_ok() {
                                 self.flow_deadline(home, &start);
                             }
-                            flow_sent = Some(start);
+                            flow_sent = started_flow(&start);
+                            #[cfg(test)]
+                            FLOWS_KEPT.with_borrow_mut(|kept| {
+                                let json = serde_json::to_string(&flow_sent);
+                                kept.push(json.expect("An id serializes"));
+                            });
                         }
                         // A change of the home's secrets asked while it was
                         // out of reach.
@@ -990,7 +1003,9 @@ impl Ctx {
                 // matters only to the session it was meant for. A flow's
                 // start that went as the session opened goes once.
                 Input::Command(Command::Send(message))
-                    if flow_sent.as_ref() != Some(&message) =>
+                    if flow_sent.is_none_or(|sent| {
+                        started_flow(&message) != Some(sent)
+                    }) =>
                     if session.send(&message).is_ok() {
                         self.flow_deadline(home, &message);
                     },
@@ -1080,10 +1095,8 @@ impl Ctx {
     /// Fails the flow that `message` starts, if it starts one, once
     /// [`connections::START_WAIT`] passes with no word of it from `home`.
     fn flow_deadline(&self, home: HomeId, message: &ToHome) {
-        let flow = match message {
-            ToHome::Connect { flow, .. }
-            | ToHome::ConnectConnector { flow, .. } => *flow,
-            _ => return,
+        let Some(flow) = started_flow(message) else {
+            return;
         };
         let ctx = self.clone();
         self.spawn_task(Box::pin(async move {
@@ -1211,5 +1224,14 @@ impl Ctx {
                 unpaired(Some(ErrorView::wrong_pairing_code())),
             ),
         }
+    }
+}
+
+/// The flow that `message` starts, if it starts one.
+fn started_flow(message: &ToHome) -> Option<ConnectFlowId> {
+    match message {
+        ToHome::Connect { flow, .. }
+        | ToHome::ConnectConnector { flow, .. } => Some(*flow),
+        _ => None,
     }
 }

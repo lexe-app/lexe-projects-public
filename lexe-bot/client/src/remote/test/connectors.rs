@@ -4,11 +4,13 @@
 use lexe_bot_core::ids::ConnectorId;
 
 use super::*;
-use crate::view::ConnectTarget;
+use crate::{remote::sessions::FLOWS_KEPT, view::ConnectTarget};
 
 /// A token pasted for a connector goes to its home in each start of its
-/// flow, and nowhere else: no view, error or stored value holds it. A flow
-/// whose home says no word of it within its time fails.
+/// flow, and nowhere else: no view, error, stored value or session holds
+/// it. A flow pasted while its home is out of reach starts as the home's
+/// session opens, and Cancel cancels it. A flow whose home says no word of
+/// it within its time fails.
 #[tokio::test]
 async fn pastes_a_connectors_token_and_keeps_it_nowhere() {
     const TOKEN: &str = "5f0d1c4e2a9b8c7d6e5f4a3b2c1d0e9f";
@@ -28,10 +30,34 @@ async fn pastes_a_connectors_token_and_keeps_it_nowhere() {
         let flow = home_connect(w, cloud)?.flow.as_ref()?;
         Some(flow.state.clone())
     };
+
+    // The first starts as the session opens.
+    client.dispatch(paste.clone());
+    let starting = Some(ConnectState::Starting);
+    watch.until("starting", |w| flow(w) == starting).await;
     let (received, sends) = lexebot_heard(&platform, &client, cloud);
     watch.until("online", online(cloud)).await;
+    let starts = || {
+        let received = received.lock().unwrap();
+        let starts = received.iter().filter_map(|message| match message {
+            ToHome::ConnectConnector { flow, token, .. } =>
+                Some((*flow, token.as_ref()?.expose().to_owned())),
+            _ => None,
+        });
+        starts.collect::<Vec<_>>()
+    };
+    poll_until("the first start", async || !starts().is_empty()).await;
+    client.dispatch(Intent::DismissConnection {
+        home: cloud.to_string(),
+    });
+    let cancel = ToHome::ConnectCancel {
+        flow: starts()[0].0,
+    };
+    let cancelled = async || received.lock().unwrap().contains(&cancel);
+    poll_until("its cancel", cancelled).await;
+    watch.until("dismissed", |w| flow(w).is_none()).await;
 
-    // The home says nothing of the first.
+    // The home says nothing of the second.
     client.dispatch(paste.clone());
     let unheard = "Couldn't reach Cloud. Try again.";
     watch
@@ -42,29 +68,21 @@ async fn pastes_a_connectors_token_and_keeps_it_nowhere() {
         .await;
 
     client.dispatch(paste);
-    let starts = || {
-        let received = received.lock().unwrap();
-        let starts = received.iter().filter_map(|message| match message {
-            ToHome::ConnectConnector { flow, token, .. } =>
-                Some((*flow, token.as_ref()?.expose().to_owned())),
-            _ => None,
-        });
-        starts.collect::<Vec<_>>()
-    };
-    poll_until("the second start", async || starts().len() >= 2).await;
+    poll_until("the third start", async || starts().len() >= 3).await;
     let sent = starts();
     assert!(sent.iter().all(|(_, token)| token == TOKEN), "{sent:?}");
     let connected = ConnectOutcome::ConnectorConnected {
         connector: ConnectorId::from_array([1; 16]),
     };
     sends.lock().unwrap().push(ToClient::ConnectEnded {
-        flow: sent[1].0,
+        flow: sent[2].0,
         outcome: connected,
     });
     let done = Some(ConnectState::Connected);
     watch.until("connected", |w| flow(w) == done).await;
 
-    // Every view and error sent, and every value stored.
+    // Every view and error sent, every value stored, and what each session
+    // kept of its flow.
     let mut shown = Vec::new();
     while let Some(Some(update)) = updates.next().now_or_never() {
         shown.push(serde_json::to_string(&update).unwrap());
@@ -73,4 +91,7 @@ async fn pastes_a_connectors_token_and_keeps_it_nowhere() {
     assert!(shown.iter().all(|update| !update.contains(TOKEN)));
     let written = platform.written.lock().unwrap();
     assert!(written.iter().all(|value| !holds(value, TOKEN)));
+    let kept = FLOWS_KEPT.take();
+    assert!(!kept.is_empty());
+    assert!(kept.iter().all(|kept| !kept.contains(TOKEN)), "{kept:?}");
 }
