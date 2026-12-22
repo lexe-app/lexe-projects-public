@@ -594,6 +594,18 @@ async fn before_end<T>(
     }
 }
 
+/// Waits until `chat`'s prefill used something.
+async fn prefilled(running: &Running, chat: ChatId) {
+    let tap = &running.home.tap;
+    let used = async {
+        while !tap.has_prefilled(chat) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    let used = tokio::time::timeout(PATIENCE, used).await;
+    assert!(used.is_ok(), "The prefill used nothing");
+}
+
 /// Waits until the home stops itself, as a panic stops it.
 async fn stops(running: &Running) {
     let mut panicked = running.home.panicked.subscribe();

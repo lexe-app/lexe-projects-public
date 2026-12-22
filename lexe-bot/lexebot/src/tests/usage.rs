@@ -95,7 +95,7 @@ async fn a_prefill_counts_at_the_next_message() {
     world.new_chat(steered, "Go");
     let go = |model: &Model| user_node(model, &steered, "Go");
     world.until("the first message", go).await;
-    prefill(&running, steered).await;
+    prefill(&world, &running, steered).await;
     let re = world.send(steered, "And this");
     world.answered(re).await;
 
@@ -103,7 +103,7 @@ async fn a_prefill_counts_at_the_next_message() {
     let opened = chat_id();
     let re = world.new_chat(opened, "Hi");
     world.answered(re).await;
-    prefill(&running, opened).await;
+    prefill(&world, &running, opened).await;
     let re = world.send(opened, "More");
     world.answered(re).await;
     world.assert_clean().await;
@@ -239,18 +239,12 @@ fn summary(model: &ModelId) -> Step {
     }
 }
 
-/// Prefills `chat` as a keystroke does, and waits until the prefill used
-/// something.
-async fn prefill(running: &Running, chat: ChatId) {
+/// Prefills `chat` as a keystroke does, once the home has read the whole
+/// log, and waits until the prefill used something.
+async fn prefill(world: &World, running: &Running, chat: ChatId) {
+    world.read_by(running).await;
     running.home.prefill(chat);
-    let tap = &running.home.tap;
-    let used = async {
-        while !tap.has_prefilled(chat) {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    };
-    let used = tokio::time::timeout(PATIENCE, used).await;
-    assert!(used.is_ok(), "The prefill used nothing");
+    prefilled(running, chat).await;
 }
 
 /// What the `usage` records of each node of `chat`'s path name it for.

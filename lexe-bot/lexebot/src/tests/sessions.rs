@@ -548,7 +548,7 @@ async fn the_local_socket() {
     // A keystroke prefills the provider's cache, whose tokens the home
     // reports as it stops.
     local.send(ToHome::Typing { chat: c }).await.unwrap();
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    prefilled(&running, c).await;
     running.stop().await;
     let usage = world.backend.usage();
     assert_eq!(usage.len(), 1);
