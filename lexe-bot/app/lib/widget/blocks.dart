@@ -63,7 +63,8 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         UserBlockContent,
         WaitingOfferState,
         WaitingQuestionState;
-import 'package:flutter/foundation.dart' show ValueListenable, listEquals;
+import 'package:flutter/foundation.dart'
+    show Listenable, ValueListenable, listEquals;
 import 'package:flutter/gestures.dart'
     show PointerDeviceKind, PointerUpEvent, kLongPressTimeout, kTouchSlop;
 import 'package:flutter/material.dart';
@@ -837,15 +838,19 @@ class StepsView extends StatelessWidget {
   /// figure it shows.
   final ValueListenable<Block>? message;
 
+  /// What a running turn's steps listen to: nothing.
+  static final Listenable _unchanging = Listenable.merge(const []);
+
+  // One shape, running or over, and with a figure or not, so that the
+  // turn's end updates its rows rather than building them all again.
   @override
-  Widget build(BuildContext context) {
-    final message = this.message;
-    if (message == null) return this.steps(context, null);
-    return ValueListenableBuilder(
-      valueListenable: message,
-      builder: (context, message, _) => this.steps(context, _costOf(message)),
-    );
-  }
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: this.message ?? _unchanging,
+    builder: (context, _) {
+      final message = this.message?.value;
+      return this.steps(context, message == null ? null : _costOf(message));
+    },
+  );
 
   /// The steps, and what their request cost, if it has a figure: on their
   /// line, and opened, line by line above them.
@@ -854,7 +859,6 @@ class StepsView extends StatelessWidget {
     final figure = cost == null ? "" : " · about ${cost.credits}";
     final calls = "${this.calls} step${this.calls == 1 ? "" : "s"}";
     final label = "$calls$failed$figure";
-    final rows = _OpenedRows(children: this.rows);
     return _BlockRow(
       padding: const EdgeInsets.symmetric(vertical: Space.s200),
       child: _Disclosure(
@@ -867,21 +871,20 @@ class StepsView extends StatelessWidget {
             fontVariations: [Fonts.weightMedium],
           ),
         ),
-        child: cost == null
-            ? rows
-            : Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Padding(
-                    padding: const EdgeInsets.only(
-                      top: Space.s200,
-                      left: Space.s200,
-                    ),
-                    child: CostLines(cost: cost),
-                  ),
-                  rows,
-                ],
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (cost != null)
+              Padding(
+                padding: const EdgeInsets.only(
+                  top: Space.s200,
+                  left: Space.s200,
+                ),
+                child: CostLines(cost: cost),
               ),
+            _OpenedRows(children: this.rows),
+          ],
+        ),
       ),
     );
   }

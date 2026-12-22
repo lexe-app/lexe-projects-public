@@ -24,7 +24,14 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/widget/blocks.dart'
-    show BlockRow, StepsRow, ToolCallCard, foldRepeats, foldSteps, replyCosts;
+    show
+        BlockRow,
+        StepsRow,
+        StepsView,
+        ToolCallCard,
+        foldRepeats,
+        foldSteps,
+        replyCosts;
 
 import 'block_list_test.dart' show atTop, landAt, markOf, pumpList;
 import 'fixtures.dart';
@@ -417,6 +424,48 @@ void main() {
       );
       expect(find.text("3 steps, 1 failed"), findsOne);
       expect(find.byType(ToolCallCard), findsOne);
+    });
+
+    testWidgets("keep an opened row's state as the turn ends", (tester) async {
+      final blocks = [
+        userBlock("u", "Plan three days in Lisbon", cost: researchCost),
+        ...turn.sublist(1, 5),
+        read("d", "lisbonlux.example"),
+      ];
+      final t = await pumpList(tester, blocks: blocks, run: RunView.thinking);
+      await tester.tap(find.text("3 steps, 1 failed"));
+      await tester.pumpAndSettle();
+      // The first step's card, in the steps while the turn runs and after.
+      final card = find.descendant(
+        of: find.byType(StepsView),
+        matching: find.byType(ToolCallCard),
+      );
+      State<StatefulWidget> first() => tester.state(
+        find
+            .descendant(
+              of: card.first,
+              matching: find.byWidgetPredicate((w) => w is StatefulWidget),
+            )
+            .first,
+      );
+      final opened = first();
+
+      // A message after the turn ends it, and its steps take the newest
+      // call and the request's figure.
+      final next = userBlock("u2", "And Porto?");
+      t.apply(
+        BlocksUpdate(
+          chat: "a",
+          blocks: [next],
+          keys: [
+            for (final block in [...blocks, next]) block.key,
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text("4 steps, 1 failed · about 167 credits"), findsOne);
+      expect(find.byType(ToolCallCard), findsNWidgets(4));
+      expect(first(), same(opened));
     });
 
     testWidgets("open as a search hit goes to a call in them", (tester) async {
