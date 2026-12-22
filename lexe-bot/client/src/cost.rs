@@ -503,4 +503,28 @@ mod test {
         end(&mut log, re, Outcome::Done);
         assert_eq!(cost(&log, id(3)), Some(spent(2)));
     }
+
+    /// A request under a credit shows no figure, running or over, and one
+    /// that reaches a credit shows it.
+    #[test]
+    fn a_request_under_a_credit_shows_none() {
+        let mut log = priced(HomeKind::Cloud);
+        let shown = |cost: Option<Cost>| Some(cost?.view()?.credits);
+        // Tokens read at 0.9 micro-dollars each: 999, and 999.9 rounded up
+        // to a credit.
+        let requests = [(1_110, None, 3), (1_111, Some("1 credit"), 5)];
+        for (input_tokens, credits, message) in requests {
+            let usage = Usage {
+                input_tokens,
+                output_tokens: 0,
+                cached_tokens: 0,
+            };
+            let credits = credits.map(str::to_owned);
+            let re = ask(&mut log, id(message));
+            respond(&mut log, id(message + 1), Some(usage));
+            assert_eq!(shown(log.state.running_cost(&chat())), credits);
+            end(&mut log, re, Outcome::Done);
+            assert_eq!(shown(cost(&log, id(message))), credits);
+        }
+    }
 }
