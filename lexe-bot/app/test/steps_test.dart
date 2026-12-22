@@ -394,6 +394,37 @@ void main() {
       expect(find.text("The model: 20"), findsOne);
     });
 
+    testWidgets("say one web search as such, and group a count's "
+        "thousands", (tester) async {
+      const one = CostView(
+        credits: "76 credits",
+        searches: 1,
+        searchCredits: "75",
+        modelCredits: "1",
+      );
+      final t = await pumpList(
+        tester,
+        blocks: [
+          userBlock("u", "Plan three days in Lisbon", cost: one),
+          ...turn.sublist(1),
+        ],
+      );
+      await tester.tap(find.text("3 steps, 1 failed · about 76 credits"));
+      await tester.pumpAndSettle();
+      expect(find.text("1 web search: 75"), findsOne);
+
+      const many = CostView(
+        credits: "90,001 credits",
+        searches: 1200,
+        searchCredits: "90,000",
+        modelCredits: "1",
+      );
+      final message = userBlock("u", "Plan three days in Lisbon", cost: many);
+      t.apply(BlocksUpdate(chat: "a", blocks: [message]));
+      await tester.pumpAndSettle();
+      expect(find.text("1,200 web searches: 90,000"), findsOne);
+    });
+
     testWidgets("say one step as such", (tester) async {
       await pumpList(
         tester,

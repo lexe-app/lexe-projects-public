@@ -900,9 +900,10 @@ class CostLines extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final cost = this.cost;
+    final count = NumberFormat.decimalPattern("en").format(cost.searches);
     final searches = cost.searches == 1
         ? "1 web search"
-        : "${cost.searches} web searches";
+        : "$count web searches";
     final style = Fonts.fontUI.copyWith(
       color: LxPalette.of(context).fgSecondary,
       fontSize: Fonts.size200,
