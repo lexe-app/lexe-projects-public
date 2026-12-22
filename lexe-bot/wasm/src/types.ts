@@ -1781,7 +1781,17 @@ failed: FailedCheckView | null, };
 /**
  * A span of text, tagged by its `kind`.
  */
-export type Inline = { "kind": "text", text: string, } | { "kind": "code", text: string, } | { "kind": "math", text: string, display: boolean, } | { "kind": "emphasis", inlines: Array<Inline>, } | { "kind": "strong", inlines: Array<Inline>, } | { "kind": "strikethrough", inlines: Array<Inline>, } | { "kind": "link", url: string, inlines: Array<Inline>, } | { "kind": "soft_break" } | { "kind": "hard_break" } | { "kind": "footnote_ref", number: number, url: string | null, };
+export type Inline = { "kind": "text", text: string, } | { "kind": "code", text: string, } | { "kind": "math", text: string, display: boolean, } | { "kind": "emphasis", inlines: Array<Inline>, } | { "kind": "strong", inlines: Array<Inline>, } | { "kind": "strikethrough", inlines: Array<Inline>, } | { "kind": "link", url: string, inlines: Array<Inline>, } | { "kind": "file", 
+/**
+ * From `~` or `/`, as the link has it, but for the `/` that ends a
+ * folder's. Never a URL.
+ */
+path: string, 
+/**
+ * Whether the link says it is a folder, by a `/` at its end, or as
+ * `~`.
+ */
+folder: boolean, inlines: Array<Inline>, } | { "kind": "soft_break" } | { "kind": "hard_break" } | { "kind": "footnote_ref", number: number, url: string | null, };
 
 /**
  * Something the user did, tagged by its `kind`. Ids are those the views

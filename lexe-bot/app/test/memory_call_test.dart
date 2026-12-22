@@ -20,6 +20,7 @@ import 'package:lexe_bot/route/files.dart' show FilesPage;
 import 'package:lexe_bot/route/settings.dart' show SettingsPage;
 import 'package:lexe_bot/style.dart' show LxTheme;
 import 'package:lexe_bot/widget/blocks.dart' show BlockActions, ToolCallCard;
+import 'package:lexe_bot/widget/markdown.dart' show OpenFile;
 import 'package:lexe_bot/widget/memory.dart' show HomeMemory;
 
 import 'fixtures.dart';
@@ -47,7 +48,7 @@ Future<void> pumpCall(
   ToolCallBlockContent call, {
   VoidCallback? onMemory,
   VoidCallback? onAbout,
-  ValueChanged<String>? onFile,
+  OpenFile? onFile,
 }) async {
   final t = TestStore()..signIn();
   await tester.pumpWidget(
@@ -74,7 +75,7 @@ Future<void> pumpCall(
                 onCredits: () {},
                 onMemory: onMemory ?? () {},
                 onAbout: onAbout ?? () {},
-                onFile: onFile ?? (_) {},
+                onFile: onFile ?? (_, {folder = false}) {},
                 onBrowser: ({required control}) {},
               ),
             ),
@@ -204,7 +205,7 @@ void main() {
       await pumpCall(
         tester,
         call(name, ToolStatus.done, wrote("~/notes/summary.md")),
-        onFile: opened.add,
+        onFile: (path, {folder = false}) => opened.add(path),
       );
       await tester.tap(find.text(fileLink));
       expect(opened, ["~/notes/summary.md"], reason: name);

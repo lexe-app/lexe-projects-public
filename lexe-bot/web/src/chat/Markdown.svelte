@@ -2,7 +2,7 @@
 import { onDestroy, untrack } from "svelte";
 import type { MdBlock } from "../../wasm/lexe_bot_wasm.js";
 import { expanded } from "./expanded.svelte";
-import { CodeWraps, renderMarkdown } from "./markdown";
+import { CodeWraps, type FileLinks, renderMarkdown } from "./markdown";
 import { Pacer } from "./pace";
 
 /**
@@ -15,11 +15,14 @@ let {
   blocks,
   streaming = false,
   breaks = false,
+  files,
   key,
 }: {
   blocks: readonly MdBlock[];
   streaming?: boolean;
   breaks?: boolean;
+  /** How its links to files open; without it, they are their text. */
+  files?: FileLinks;
   /**
    * The key of the chat block it draws, under which its code blocks keep
    * whether they wrap as the block scrolls out of the list and back. Without
@@ -58,7 +61,7 @@ onDestroy(() => {
 <div
   class="md"
   {@attach (element) => {
-    pacer.update([element, blocks, streaming, breaks, wraps], streaming);
+    pacer.update([element, blocks, streaming, breaks, wraps, files], streaming);
   }}
 ></div>
 
@@ -162,6 +165,26 @@ onDestroy(() => {
     color: var(--accent);
     text-decoration: underline;
     text-decoration-thickness: 1px;
+  }
+
+  /* A link to a file has an icon, a little apart from its label. A line may
+   * break beside a picture in the text, so the icon is out of the flow, over
+   * the padding of a word joiner, which stays with the label's first word,
+   * and as generated text is not copied. */
+  .md :global(.file-icon) {
+    position: relative;
+    padding-left: calc(14px + 0.2em);
+  }
+
+  .md :global(.file-icon::after) {
+    content: "\2060";
+  }
+
+  .md :global(.file-icon svg) {
+    position: absolute;
+    top: 50%;
+    left: 0;
+    transform: translateY(-50%);
   }
 
   /* A footnote's number, raised and small, a little apart from the text. */

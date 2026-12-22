@@ -4,6 +4,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         CodeInline,
         CodeMdBlock,
         EmphasisInline,
+        FileInline,
         FootnoteRefInline,
         FootnotesMdBlock,
         HardBreakInline,
@@ -25,7 +26,8 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
 import 'package:flutter/gestures.dart'
     show PointerDeviceKind, TapGestureRecognizer;
 import 'package:flutter/material.dart' hide Align;
-import 'package:flutter/rendering.dart' show SelectedContent;
+import 'package:flutter/rendering.dart'
+    show PlaceholderSpan, RenderParagraph, SelectedContent, SemanticsNode;
 import 'package:flutter_math_fork/flutter_math.dart' show Math;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/pace.dart' show paceFloor, paceHold;
@@ -34,7 +36,7 @@ import 'package:lexe_bot/widget/components.dart'
     show FadedEdges, FadedEdgesState, SidewaysScroll;
 import 'package:lexe_bot/widget/highlight.dart' show maxColoured;
 import 'package:lexe_bot/widget/markdown.dart'
-    show CodeBlock, Markdown, PacedMarkdown, markdownText;
+    show CodeBlock, Markdown, OpenFile, PacedMarkdown, markdownText;
 import 'package:lexe_bot/widget/math.dart' show drawnMath, maxTex;
 import 'package:url_launcher_platform_interface/url_launcher_platform_interface.dart'
     show UrlLauncherPlatform;
@@ -49,9 +51,15 @@ Future<void> pumpMarkdown(
   bool streaming = false,
   bool breaks = false,
   bool dark = false,
+  OpenFile? onFile,
 }) => pumpIn(
   tester,
-  Markdown(blocks: blocks, streaming: streaming, breaks: breaks),
+  Markdown(
+    blocks: blocks,
+    streaming: streaming,
+    breaks: breaks,
+    onFile: onFile,
+  ),
   width: width,
   dark: dark,
 );
@@ -356,6 +364,205 @@ void main() {
     ]);
     await tester.tapOnText(find.textRange.ofSubstring("the site"));
     expect(launcher.opened, ["https://lexe.app"]);
+  });
+
+  group("a link to a file on the computer", () {
+    const linked = [
+      ParagraphMdBlock(
+        inlines: [
+          TextInline(text: "Saved to "),
+          FileInline(
+            path: "~/notes/trip.md",
+            folder: false,
+            inlines: [TextInline(text: "trip.md")],
+          ),
+          TextInline(text: " in "),
+          FileInline(
+            path: "~/notes",
+            folder: true,
+            inlines: [TextInline(text: "notes")],
+          ),
+        ],
+      ),
+    ];
+
+    final opened = <(String, bool)>[];
+    setUp(opened.clear);
+    void open(String path, {bool folder = false}) => opened.add((path, folder));
+
+    /// What stands for an icon in a paragraph's plain text.
+    final placeholder = String.fromCharCode(
+      PlaceholderSpan.placeholderCodeUnit,
+    );
+
+    /// Where the first icon after `before` is drawn, in the paragraph that
+    /// holds both, and where `label` starts.
+    (Rect, Rect) iconAndLabel(
+      WidgetTester tester,
+      String before,
+      String label,
+    ) {
+      final paragraph = tester.renderObject<RenderParagraph>(
+        find.textContaining(label, findRichText: true),
+      );
+      final text = paragraph.text.toPlainText(includeSemanticsLabels: false);
+      Rect at(int offset) => paragraph
+          .getBoxesForSelection(
+            TextSelection(baseOffset: offset, extentOffset: offset + 1),
+          )
+          .first
+          .toRect()
+          .shift(paragraph.localToGlobal(Offset.zero));
+      final icon = text.indexOf(placeholder, text.indexOf(before));
+      return (at(icon), at(text.indexOf(label)));
+    }
+
+    testWidgets("opens the file, or the folder, by its label or icon", (
+      tester,
+    ) async {
+      await pumpMarkdown(tester, linked, onFile: open);
+      await tester.tapOnText(find.textRange.ofSubstring("trip.md"));
+      await tester.tapOnText(find.textRange.ofSubstring("notes"));
+      final (fileIcon, _) = iconAndLabel(tester, "Saved to", "trip.md");
+      await tester.tapAt(fileIcon.center);
+      final (folderIcon, _) = iconAndLabel(tester, " in ", "notes");
+      await tester.tapAt(folderIcon.center);
+      const file = ("~/notes/trip.md", false);
+      const folder = ("~/notes", true);
+      expect(opened, [file, folder, file, folder]);
+      expect(launcher.opened, isEmpty);
+    });
+
+    testWidgets("is its label's text where files don't open, or in a link", (
+      tester,
+    ) async {
+      await pumpMarkdown(tester, linked);
+      // The whole text, so without an icon.
+      final text = find.text("Saved to trip.md in notes", findRichText: true);
+      expect(text, findsOneWidget);
+
+      const nested = [
+        ParagraphMdBlock(
+          inlines: [
+            LinkInline(
+              url: "https://lexe.app",
+              inlines: [
+                FileInline(
+                  path: "~/a.md",
+                  folder: false,
+                  inlines: [TextInline(text: "the site")],
+                ),
+              ],
+            ),
+          ],
+        ),
+      ];
+      await pumpMarkdown(tester, nested, onFile: open);
+      expect(find.text("the site", findRichText: true), findsOneWidget);
+      await tester.tapOnText(find.textRange.ofSubstring("the site"));
+      expect(launcher.opened, ["https://lexe.app"]);
+      expect(opened, isEmpty);
+    });
+
+    testWidgets("keeps its icon on its label's line", (tester) async {
+      var wrapped = 0;
+      for (var width = 130.0; width <= 400; width += 5) {
+        await pumpMarkdown(tester, linked, width: width, onFile: open);
+        final (icon, label) = iconAndLabel(tester, "Saved to", "trip.md");
+        expect(
+          (icon.center.dy - label.center.dy).abs(),
+          lessThan(Fonts.size250 / 2),
+          reason: "$width wide",
+        );
+        final start = tester.getTopLeft(find.byType(Markdown));
+        if (icon.top > start.dy + Fonts.size250) wrapped += 1;
+      }
+      // At some widths, the link went to the next line whole.
+      expect(wrapped, greaterThan(0));
+    });
+
+    testWidgets("reads as its label, without its icon", (tester) async {
+      final semantics = tester.ensureSemantics();
+      await pumpMarkdown(tester, linked, onFile: open);
+      final read = <(String, bool)>[];
+      bool visit(SemanticsNode node) {
+        final data = node.getSemanticsData();
+        if (data.label.isNotEmpty || data.flagsCollection.isLink) {
+          read.add((data.label, data.flagsCollection.isLink));
+        }
+        node.visitChildren(visit);
+        return true;
+      }
+
+      visit(tester.getSemantics(find.byType(Markdown)));
+      expect(read, [
+        ("Saved to ", false),
+        ("trip.md", true),
+        (" in ", false),
+        ("notes", true),
+      ]);
+      semantics.dispose();
+    });
+
+    testWidgets("is selected as its label, without its icon", (tester) async {
+      SelectedContent? selected;
+      await pumpIn(
+        tester,
+        SelectionArea(
+          onSelectionChanged: (content) => selected = content,
+          child: Markdown(blocks: linked, onFile: open),
+        ),
+      );
+      final markdown = tester.getRect(find.byType(Markdown));
+      final gesture = await tester.startGesture(
+        markdown.topLeft,
+        kind: PointerDeviceKind.mouse,
+      );
+      await tester.pump();
+      await gesture.moveTo(markdown.bottomRight - const Offset(1, 1));
+      await gesture.up();
+      await tester.pumpAndSettle();
+      expect(selected?.plainText, "Saved to trip.md in notes");
+    });
+
+    testWidgets("shows its path without a label", (tester) async {
+      const bare = [
+        ParagraphMdBlock(
+          inlines: [
+            FileInline(path: "~/out/chart.png", folder: false, inlines: []),
+          ],
+        ),
+      ];
+      await pumpMarkdown(tester, bare, onFile: open);
+      expect(
+        find.textContaining("~/out/chart.png", findRichText: true),
+        findsOneWidget,
+      );
+    });
+
+    test("copies as a link to its path, which parses back to it", () {
+      expect(
+        markdownText(linked),
+        "Saved to [trip.md](~/notes/trip.md) in [notes](~/notes/)",
+      );
+      String copied(String path, {bool folder = false}) => markdownText([
+        ParagraphMdBlock(
+          inlines: [
+            FileInline(
+              path: path,
+              folder: folder,
+              inlines: const [TextInline(text: "it")],
+            ),
+          ],
+        ),
+      ]);
+      expect(copied("~", folder: true), "[it](~)");
+      expect(copied("/", folder: true), "[it](/)");
+      expect(copied("~/My notes/a.md"), "[it](<~/My notes/a.md>)");
+      // Only a `%` that the core would decode with what follows it.
+      expect(copied("~/100%.md"), "[it](~/100%.md)");
+      expect(copied("~/a%20b.md"), "[it](~/a%2520b.md)");
+    });
   });
 
   testWidgets("wraps a long URL at a phone's width", (tester) async {

@@ -240,11 +240,12 @@ class _ChatPaneState extends State<ChatPane> {
                                 store.dispatch(rs.OpenChatIntent(chat: chat)),
                             about: true,
                           ),
-                          onFile: (path) => openFilesPage(
+                          onFile: (path, {folder = false}) => openFilesPage(
                             context,
                             store,
                             home: chat.home,
-                            file: path,
+                            file: folder ? null : path,
+                            folder: folder ? path : null,
                           ),
                           onBrowser: ({required control}) => openLiveView(
                             context,

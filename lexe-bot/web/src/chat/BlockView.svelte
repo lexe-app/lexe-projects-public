@@ -3,8 +3,8 @@ import type { Block, CostView } from "../../wasm/lexe_bot_wasm.js";
 import ConnectorOfferCard from "../connections/ConnectorOfferCard.svelte";
 import OfferCard from "../connections/OfferCard.svelte";
 import type { Answer } from "../lib/blocks";
-import { followLink } from "../lib/router.svelte";
-import { dispatch } from "../lib/views.svelte";
+import { chatPath, followLink } from "../lib/router.svelte";
+import { dispatch, views } from "../lib/views.svelte";
 import Icon from "../ui/Icon.svelte";
 import Spinner from "../ui/Spinner.svelte";
 import Approval from "./Approval.svelte";
@@ -12,6 +12,7 @@ import Branches from "./Branches.svelte";
 import Bubble from "./Bubble.svelte";
 import Disclosure from "./Disclosure.svelte";
 import FolderRequestCard from "./FolderRequestCard.svelte";
+import { fileLinks } from "./fileLinks";
 import HandOverCard from "./HandOverCard.svelte";
 import Markdown from "./Markdown.svelte";
 import MessageFiles from "./MessageFiles.svelte";
@@ -71,6 +72,15 @@ let {
 
 const content = $derived(block.content);
 
+const home = $derived(views.chat?.home);
+const here = $derived(chatPath(chat, block.key));
+/**
+ * How the block's links to files open: on the chat's home, with the way back
+ * to the block. It stays the same as the block streams, so that its markdown
+ * keeps what it drew.
+ */
+const files = $derived(home ? fileLinks(home, here) : undefined);
+
 /** Runs a failed turn again from its message, as a new branch. */
 async function tryAgain() {
   const node = turnMessage;
@@ -116,6 +126,7 @@ function goOn() {
       {endsTurn}
       last={lastReply}
       {cost}
+      {files}
       {effectsAfter}
       {effectsAfterMessage}
     />
@@ -131,6 +142,7 @@ function goOn() {
       <Thought
         blocks={content.markdown}
         streaming={content.streaming}
+        {files}
         key={block.key}
       />
     </Disclosure>
@@ -168,7 +180,7 @@ function goOn() {
         Earlier messages, summarized
       {/snippet}
       <div class="aside">
-        <Markdown blocks={content.markdown} breaks key={block.key} />
+        <Markdown blocks={content.markdown} breaks {files} key={block.key} />
       </div>
     </Disclosure>
   {:else if content.kind === "effect"}

@@ -54,7 +54,7 @@ Future<void> pumpBlocks(WidgetTester tester, List<Block> blocks) async {
             onCredits: () {},
             onMemory: () {},
             onAbout: () {},
-            onFile: (_) {},
+            onFile: (_, {folder = false}) {},
             onBrowser: ({required control}) {},
           ),
         ),

@@ -3,7 +3,10 @@
 import katex from "katex";
 import { describe, expect, it, vi } from "vitest";
 import type { Inline, MdBlock } from "../../wasm/lexe_bot_wasm.js";
+import { filesPath, router } from "../lib/router.svelte";
+import { fileLinks } from "./fileLinks";
 import {
+  type FileLinks,
   MAX_COLOURED,
   markdownText,
   pageUrl,
@@ -24,9 +27,16 @@ const para = (...inlines: Inline[]): MdBlock => ({
   inlines,
 });
 
-function render(blocks: unknown[]): HTMLElement {
+function render(blocks: unknown[], files?: FileLinks): HTMLElement {
   const container = document.createElement("div");
-  renderMarkdown(container, blocks as MdBlock[]);
+  renderMarkdown(
+    container,
+    blocks as MdBlock[],
+    false,
+    false,
+    undefined,
+    files,
+  );
   return container;
 }
 
@@ -562,6 +572,123 @@ describe("an image in a reply", () => {
     expect(links[0].href).toBe("https://lexe.app/");
     expect(links[0].textContent).toBe("tracker");
     expectInert(root);
+  });
+});
+
+describe("a link to a file on the computer", () => {
+  const link = (path: string, folder = false, label = "it"): Inline => ({
+    kind: "file",
+    path,
+    folder,
+    inlines: label ? [text(label)] : [],
+  });
+  const links = fileLinks("h", "/chat/c#b");
+
+  it("opens Files at the file, or at the folder, with its icon", () => {
+    const root = render(
+      [
+        para(
+          link("~/My notes/a&b.md", false, "a"),
+          link("~/notes", true, "notes"),
+          link("/", true, "all"),
+          link("~/b.md", false, ""),
+        ),
+      ],
+      links,
+    );
+    const all = [...root.querySelectorAll("a")];
+    expect(all.map((a) => a.getAttribute("href"))).toEqual([
+      filesPath("h", "~/My notes", "~/My notes/a&b.md"),
+      filesPath("h", "~/notes"),
+      filesPath("h", "/"),
+      filesPath("h", "~", "~/b.md"),
+    ]);
+    // Without a label, as an image's may be, it shows its path.
+    expect(all.map((a) => a.textContent)).toEqual([
+      "a",
+      "notes",
+      "all",
+      "~/b.md",
+    ]);
+    const icons = all.map((a) => a.querySelector("svg")?.innerHTML);
+    expect(icons[0]).toBeTruthy();
+    expect(icons[1]).toBeTruthy();
+    expect(icons[1]).not.toBe(icons[0]);
+    expect(all.some((a) => a.hasAttribute("target"))).toBe(false);
+  });
+
+  it("follows a click in place, with the way back", () => {
+    const root = render([para(link("~/notes/a.md"))], links);
+    root.querySelector("a")!.click();
+    const path = filesPath("h", "~/notes", "~/notes/a.md");
+    expect(router.path + router.search).toBe(path);
+    expect(router.back).toBe("/chat/c#b");
+  });
+
+  it("is its text without a place to open, or in a link", () => {
+    const root = render([para(text("see "), link("~/a.md"))]);
+    expect(root.querySelector("a, svg")).toBeNull();
+    expect(root.textContent).toBe("see it");
+
+    const outer: Inline = {
+      kind: "link",
+      url: "https://lexe.app",
+      inlines: [link("~/a.md")],
+    };
+    const nested = render([para(outer)], links);
+    expect(nested.querySelectorAll("a")).toHaveLength(1);
+    expect(nested.querySelector("svg")).toBeNull();
+    expect(nested.textContent).toBe("it");
+  });
+
+  it("never leads off Files, whatever its path", () => {
+    const paths = [
+      "//evil.example/x",
+      "https://evil.example/x",
+      "javascript:alert(1)",
+      "\\\\evil.example",
+      "../../settings",
+      "~/a?file=b&trash#c",
+    ];
+    for (const path of paths) {
+      for (const folder of [false, true]) {
+        const root = render([para(link(path, folder))], links);
+        const a = root.querySelector("a")!;
+        expect(a.getAttribute("href")).toMatch(/^\/files\/h\?(path|file)=/);
+        const url = new URL(a.getAttribute("href")!, "https://lexe.bot");
+        expect(url.origin + url.pathname).toBe("https://lexe.bot/files/h");
+        expect(url.hash).toBe("");
+        expect(url.searchParams.has("trash")).toBe(false);
+        expect(url.searchParams.get(folder ? "path" : "file")).toBe(path);
+      }
+    }
+  });
+
+  it("is drawn anew once it opens elsewhere", () => {
+    const container = document.createElement("div");
+    const blocks = [para(link("~/a.md"))];
+    const draw = (files?: FileLinks) =>
+      renderMarkdown(container, blocks, false, true, undefined, files);
+    draw();
+    expect(container.querySelector("a")).toBeNull();
+    draw(links);
+    const drawn = container.querySelector("a");
+    expect(drawn).not.toBeNull();
+    draw(links);
+    expect(container.querySelector("a")).toBe(drawn);
+  });
+
+  it("copies as a link to its path, which parses back to it", () => {
+    const copied = (inline: Inline) => markdownText([para(inline)]);
+    expect(copied(link("~/a.md"))).toBe("[it](~/a.md)");
+    expect(copied(link("~/notes", true))).toBe("[it](~/notes/)");
+    expect(copied(link("~", true))).toBe("[it](~)");
+    expect(copied(link("/", true))).toBe("[it](/)");
+    expect(copied(link("~/My notes/a.md"))).toBe("[it](<~/My notes/a.md>)");
+    // Only a `%` that the core would decode with what follows it.
+    expect(copied(link("~/100%.md"))).toBe("[it](~/100%.md)");
+    expect(copied(link("~/a%20b.md"))).toBe("[it](~/a%2520b.md)");
+    expect(copied(link("~/b.md", false, ""))).toBe("[](~/b.md)");
   });
 });
 

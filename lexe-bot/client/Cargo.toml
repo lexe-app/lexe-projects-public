@@ -46,6 +46,7 @@ futures-core = { workspace = true }
 # The pictures of a feedback, shrunk before they are sealed.
 image = { workspace = true }
 miniz_oxide = { workspace = true }
+percent-encoding = { workspace = true }
 pulldown-cmark = { workspace = true }
 ring = { workspace = true }
 secrecy = { workspace = true }

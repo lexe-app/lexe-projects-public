@@ -86,16 +86,22 @@ import 'package:lexe_bot/widget/transfers.dart' show TransferList;
 
 /// Opens the files of `home`, else of the home where new chats go: a page
 /// on a phone, a dialog on a wide screen. With `file`, opens that file, in
-/// its folder.
+/// its folder; else with `folder`, opens at that folder.
 Future<void> openFilesPage(
   BuildContext context,
   ClientStore store, {
   String? home,
   String? file,
+  String? folder,
 }) => openPage(
   context,
-  (inDialog) =>
-      FilesPage(store: store, inDialog: inDialog, home: home, file: file),
+  (inDialog) => FilesPage(
+    store: store,
+    inDialog: inDialog,
+    home: home,
+    file: file,
+    folder: folder,
+  ),
 );
 
 /// A home's files: the folder shown, its path as a trail up, and what it
@@ -117,6 +123,7 @@ class FilesPage extends StatefulWidget {
     this.pickFiles = file_selector.openFiles,
     this.home,
     this.file,
+    this.folder,
   });
 
   final ClientStore store;
@@ -130,6 +137,10 @@ class FilesPage extends StatefulWidget {
 
   /// The path of the file shown first, read as any other: a hidden one too.
   final String? file;
+
+  /// The path of the folder shown first, unless [file] is: its own then, or
+  /// with neither, the agent's working directory.
+  final String? folder;
 
   @override
   State<FilesPage> createState() => _FilesPageState();
@@ -201,6 +212,7 @@ class _FilesPageState extends State<FilesPage> {
   void initState() {
     super.initState();
     this.picked = this.widget.home;
+    this.path = this.widget.folder ?? "";
     if (this.widget.file case final file?) {
       this.path = parentPath(file);
       this.open = (path: file, name: baseName(file), size: null);

@@ -422,6 +422,41 @@ describe("the Files page, on the fake", () => {
     expect(page.all(".back")).toEqual(["Back to acme"]);
   });
 
+  it("offers the way back to the chat a folder was opened from", {
+    timeout: 30_000,
+  }, async () => {
+    const page = await start(awake);
+    const home = page.views.homes.find((h) => h.selected)!.id;
+    const acme = `/files/${home}?path=companies/acme`;
+    const chat = "/chat/ab12#cd34";
+    page.open(acme, chat);
+    // There as the folder loads, and once it lists.
+    expect(page.all(".loading")).toEqual(["Loading"]);
+    expect(page.all(".back")).toEqual(["Back to chat"]);
+    await until(() => expect(page.all(".entries li")).toHaveLength(4));
+    expect(page.all(".back")).toEqual(["Back to chat"]);
+    expect(page.control("Back to chat")?.getAttribute("href")).toBe(chat);
+
+    // Left behind once the user moves within Files.
+    page.click("companies");
+    await until(() => expect(page.all(".back")).toEqual([]));
+
+    // Opened otherwise, the folder offers none.
+    page.open(acme);
+    await until(() => expect(page.all(".entries li")).toHaveLength(4));
+    expect(page.all(".back")).toEqual([]);
+  });
+
+  it("offers the way back to the chat from a folder that failed", {
+    timeout: 30_000,
+  }, async () => {
+    const page = await start(awake);
+    const home = page.views.homes.find((h) => h.selected)!.id;
+    page.open(`/files/${home}?path=private`, "/chat/ab12#cd34");
+    await until(() => expect(page.all(".callout.bad")).toHaveLength(1));
+    expect(page.all(".back")).toEqual(["Back to chat"]);
+  });
+
   it("links a home not there to where new chats go", {
     timeout: 30_000,
   }, async () => {

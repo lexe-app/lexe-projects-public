@@ -2,6 +2,7 @@
 import { untrack } from "svelte";
 import type { MdBlock } from "../../wasm/lexe_bot_wasm.js";
 import Markdown from "./Markdown.svelte";
+import type { FileLinks } from "./markdown";
 
 /**
  * An opened thought, as a quiet aside that scrolls on its own once it is too
@@ -11,10 +12,13 @@ import Markdown from "./Markdown.svelte";
 let {
   blocks,
   streaming,
+  files,
   key,
 }: {
   blocks: readonly MdBlock[];
   streaming: boolean;
+  /** As `Markdown` takes it. */
+  files?: FileLinks;
   /** The chat block's, as `Markdown` takes it. */
   key: string;
 } = $props();
@@ -68,7 +72,7 @@ function follow(box: HTMLElement) {
 <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
 <!-- biome-ignore lint/a11y/noNoninteractiveTabindex: as above. -->
 <div class="thought" class:above class:below tabindex="0" {@attach follow}>
-  <Markdown {blocks} {streaming} breaks {key} />
+  <Markdown {blocks} {streaming} breaks {files} {key} />
 </div>
 
 <style>

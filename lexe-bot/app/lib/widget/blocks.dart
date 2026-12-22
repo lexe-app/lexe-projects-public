@@ -111,7 +111,7 @@ import 'package:lexe_bot/widget/components.dart'
 import 'package:lexe_bot/widget/connections.dart'
     show Connect, ConnectFlowStatus, ConnectSteps;
 import 'package:lexe_bot/widget/markdown.dart'
-    show Markdown, PacedMarkdown, markdownText, openLink;
+    show Markdown, OpenFile, PacedMarkdown, markdownText, openLink;
 import 'package:lexe_bot/widget/menu.dart' show MoreMenu, MoreMenuItem;
 import 'package:lexe_bot/widget/message_cap.dart' show OverCapPaste, maxMessage;
 import 'package:lexe_bot/widget/payment.dart' show Callout;
@@ -205,8 +205,9 @@ class BlockActions {
   /// Opens Settings at what the user set about themselves.
   final VoidCallback onAbout;
 
-  /// Opens Files at the file at a path on the open chat's home.
-  final ValueChanged<String> onFile;
+  /// Opens Files at the file, or the folder, at a path on the open chat's
+  /// home.
+  final OpenFile onFile;
 
   /// Opens the live view of the open chat's tab, taking its control if
   /// asked to.
@@ -362,7 +363,10 @@ class BlockView extends StatelessWidget {
       approval: approval,
       actions: this.actions,
     ),
-    final SummaryBlockContent summary => _Summary(summary: summary),
+    final SummaryBlockContent summary => _Summary(
+      summary: summary,
+      actions: this.actions,
+    ),
     final EffectBlockContent effect => _Effect(effect: effect),
     final OfferBlockContent offer => ValueListenableBuilder(
       valueListenable: this.actions.homes,
@@ -1627,6 +1631,7 @@ class AssistantMessage extends StatelessWidget {
           streaming: streaming,
           breaks: true,
           blockKey: this.blockKey,
+          onFile: this.actions.onFile,
         ),
       ),
     );
@@ -2301,6 +2306,7 @@ class _Reasoning extends StatelessWidget {
               color: p.fgSecondary,
               breaks: true,
               blockKey: _blockKeyOf(context),
+              onFile: this.actions.onFile,
             ),
           ),
         ),
@@ -4062,9 +4068,10 @@ class _EffectLine extends StatelessWidget {
 
 /// Compaction: what stands for the messages before it.
 class _Summary extends StatelessWidget {
-  const _Summary({required this.summary});
+  const _Summary({required this.summary, required this.actions});
 
   final SummaryBlockContent summary;
+  final BlockActions actions;
 
   @override
   Widget build(BuildContext context) {
@@ -4092,6 +4099,7 @@ class _Summary extends StatelessWidget {
             color: p.fgSecondary,
             breaks: true,
             blockKey: _blockKeyOf(context),
+            onFile: this.actions.onFile,
           ),
         ),
       ),

@@ -1,11 +1,12 @@
 /**
  * Renders the core's parsed markdown to DOM, node by node. Text only ever
  * becomes text nodes, never HTML; links keep only `http`, `https` and
- * `mailto` URLs; nothing from a message names an element, an attribute or a
- * style. The core already makes the tree safe, and this holds even for a
- * tree that isn't. Code is coloured by `./highlight`, loaded once a code
- * block shows, by the same rules. Math is drawn by `./math`, loaded once a
- * formula shows, in KaTeX's own elements, classes and styles, which a
+ * `mailto` URLs, or for a path on the chat's computer, the address in Files
+ * that the caller makes of it; nothing from a message names an element, an
+ * attribute or a style. The core already makes the tree safe, and this holds
+ * even for a tree that isn't. Code is coloured by `./highlight`, loaded once
+ * a code block shows, by the same rules. Math is drawn by `./math`, loaded
+ * once a formula shows, in KaTeX's own elements, classes and styles, which a
  * formula's TeX picks among within the bounds that `./math` sets.
  */
 
@@ -53,8 +54,28 @@ function misleads(url: string, parsed: URL): boolean {
   return /^[^/?#]*[@\\]/.test(rest);
 }
 
-/** The previous render's blocks, by container, as JSON, to reuse their DOM. */
-const rendered = new WeakMap<Element, string[]>();
+/** How links to files on the chat's computer open, in Files. */
+export interface FileLinks {
+  /** The app's address for the file, or the `folder`, at `path`. */
+  href(path: string, folder: boolean): string;
+  /** Follows click `e` on a link to `href`. */
+  follow(e: MouseEvent, href: string): void;
+}
+
+/** How inlines are drawn: see `renderMarkdown`. */
+interface Drawing {
+  breaks: boolean;
+  files?: FileLinks;
+}
+
+/**
+ * The previous render, by container, to reuse its DOM: its blocks, as JSON,
+ * and how its links to files open.
+ */
+const rendered = new WeakMap<
+  Element,
+  { blocks: string[]; files?: FileLinks }
+>();
 
 /**
  * Renders `blocks` into `container`, keeping the DOM of each block that is
@@ -64,7 +85,8 @@ const rendered = new WeakMap<Element, string[]>();
  * formulas, each closed, are drawn at once. With `breaks`, as in a chat, a
  * line break in a paragraph's source is drawn as one; without, as in a
  * file, it is a space, as CommonMark has it. Without `wraps`, no code
- * block offers to wrap its lines.
+ * block offers to wrap its lines. Without `files`, a link to a file on the
+ * chat's computer is its text.
  */
 export function renderMarkdown(
   container: HTMLElement,
@@ -72,15 +94,18 @@ export function renderMarkdown(
   streaming = false,
   breaks = false,
   wraps?: CodeWraps,
+  files?: FileLinks,
 ): void {
-  const before = rendered.get(container) ?? [];
+  const last = rendered.get(container);
+  // Links that open elsewhere are drawn anew.
+  const before = last && last.files === files ? last.blocks : [];
   const after = blocks.map((block) => JSON.stringify(block));
   // Marked, so that the block renders again once it is done.
   if (streaming && after.length) after[after.length - 1] += " (streaming)";
   const doc = container.ownerDocument;
   for (let i = 0; i < after.length; i++) {
     if (before[i] === after[i] && container.children[i]) continue;
-    const node = renderBlock(doc, blocks[i], 0, breaks);
+    const node = renderBlock(doc, blocks[i], 0, { breaks, files });
     if (!streaming || i < after.length - 1) colourCode(node);
     drawMath(node);
     wraps?.add(node, i);
@@ -97,7 +122,7 @@ export function renderMarkdown(
     wraps?.remove(dropped);
     dropped.remove();
   }
-  rendered.set(container, after);
+  rendered.set(container, { blocks: after, files });
 }
 
 /** The most quotes and lists, or spans, rendered inside one another. */
@@ -107,31 +132,31 @@ function renderBlock(
   doc: Document,
   block: MdBlock,
   depth: number,
-  breaks: boolean,
+  how: Drawing,
 ): Element {
   switch (block.kind) {
     case "paragraph":
-      return withInlines(doc, doc.createElement("p"), block.inlines, 0, breaks);
+      return withInlines(doc, doc.createElement("p"), block.inlines, 0, how);
     case "heading":
-      return heading(doc, block.level, block.inlines, breaks);
+      return heading(doc, block.level, block.inlines, how);
     case "quote":
       return withBlocks(
         doc,
         doc.createElement("blockquote"),
         block.blocks,
         depth,
-        breaks,
+        how,
       );
     case "list":
-      return list(doc, block.start, block.items, depth, breaks);
+      return list(doc, block.start, block.items, depth, how);
     case "code":
       return codeBlock(doc, block.lang, block.text);
     case "table":
-      return table(doc, block.align, block.head, block.rows);
+      return table(doc, block.align, block.head, block.rows, how);
     case "rule":
       return doc.createElement("hr");
     case "footnotes":
-      return footnotes(doc, block.notes, depth, breaks);
+      return footnotes(doc, block.notes, depth, how);
     default:
       // A kind this UI doesn't know renders as nothing.
       return doc.createElement("div");
@@ -143,7 +168,7 @@ function footnotes(
   doc: Document,
   notes: MdBlock[][],
   depth: number,
-  breaks: boolean,
+  how: Drawing,
 ): Element {
   const element = doc.createElement("ol");
   element.className = "footnotes";
@@ -154,7 +179,7 @@ function footnotes(
     // Focusable, as its reference's target.
     const li = doc.createElement("li");
     li.tabIndex = -1;
-    element.append(withBlocks(doc, li, note, depth, breaks));
+    element.append(withBlocks(doc, li, note, depth, how));
   }
   return element;
 }
@@ -217,11 +242,11 @@ function withBlocks(
   parent: Element,
   blocks: readonly MdBlock[],
   depth: number,
-  breaks: boolean,
+  how: Drawing,
 ): Element {
   if (depth >= MAX_DEPTH || !Array.isArray(blocks)) return parent;
   for (const block of blocks) {
-    parent.append(renderBlock(doc, block, depth + 1, breaks));
+    parent.append(renderBlock(doc, block, depth + 1, how));
   }
   return parent;
 }
@@ -234,13 +259,13 @@ function heading(
   doc: Document,
   level: number,
   inlines: Inline[],
-  breaks: boolean,
+  how: Drawing,
 ): Element {
   const clamped = Number.isInteger(level) ? Math.min(Math.max(level, 1), 6) : 1;
   const tag = HEADING_TAGS[Math.min(clamped + 2, 6) - 1];
   const element = doc.createElement(tag);
   element.className = `h${clamped}`;
-  return withInlines(doc, element, inlines, 0, breaks);
+  return withInlines(doc, element, inlines, 0, how);
 }
 
 const HEADING_TAGS = ["h1", "h2", "h3", "h4", "h5", "h6"] as const;
@@ -250,7 +275,7 @@ function list(
   start: number | null,
   items: ListItem[],
   depth: number,
-  breaks: boolean,
+  how: Drawing,
 ): Element {
   const ordered = typeof start === "number" && Number.isSafeInteger(start);
   const element = doc.createElement(ordered ? "ol" : "ul");
@@ -267,7 +292,7 @@ function list(
       box.disabled = true;
       li.append(box);
     }
-    element.append(withBlocks(doc, li, item.blocks, depth, breaks));
+    element.append(withBlocks(doc, li, item.blocks, depth, how));
   }
   return element;
 }
@@ -511,6 +536,7 @@ function table(
   align: Align[],
   head: Inline[][],
   rows: Inline[][][],
+  how: Drawing,
 ): Element {
   // Wide tables scroll inside their own box.
   const scroll = doc.createElement("div");
@@ -524,7 +550,7 @@ function table(
       const aligned = Array.isArray(align) ? ALIGN_CLASSES[align[i]] : null;
       if (aligned) td.className = aligned;
       // A cell is one line, with no break in it.
-      tr.append(withInlines(doc, td, cell, 0, false));
+      tr.append(withInlines(doc, td, cell, 0, { ...how, breaks: false }));
     });
     return tr;
   };
@@ -540,20 +566,20 @@ function table(
 }
 
 /**
- * `parent` with `inlines` in it, each soft break a line break if `breaks`;
- * `linked` if it is in a link already.
+ * `parent` with `inlines` in it, drawn as `how` says; `linked` if it is in a
+ * link already.
  */
 function withInlines(
   doc: Document,
   parent: Element,
   inlines: readonly Inline[],
   depth: number,
-  breaks: boolean,
+  how: Drawing,
   linked = false,
 ): Element {
   if (!Array.isArray(inlines)) return parent;
   for (const [i, inline] of inlines.entries()) {
-    const node = renderInline(doc, inline, depth, breaks, linked);
+    const node = renderInline(doc, inline, depth, how, linked);
     if (!node) continue;
     // A comma between adjacent references, so that 1 and 3 don't read 13.
     if (
@@ -571,7 +597,7 @@ function renderInline(
   doc: Document,
   inline: Inline,
   depth: number,
-  breaks: boolean,
+  how: Drawing,
   linked: boolean,
 ): Node | null {
   const nested = (tag: string, inlines: Inline[]) =>
@@ -582,7 +608,7 @@ function renderInline(
           doc.createElement(tag),
           inlines,
           depth + 1,
-          breaks,
+          how,
           linked,
         );
   switch (inline.kind) {
@@ -628,10 +654,21 @@ function renderInline(
       link.href = url;
       link.target = "_blank";
       link.rel = "noopener noreferrer nofollow";
-      return withInlines(doc, link, inline.inlines, depth + 1, breaks, true);
+      return withInlines(doc, link, inline.inlines, depth + 1, how, true);
+    }
+    case "file": {
+      const { path, inlines } = inline;
+      if (!how.files || linked || depth >= MAX_DEPTH) {
+        return nested("span", inlines);
+      }
+      const label: Inline[] = inlines?.length
+        ? inlines
+        : [{ kind: "text", text: path }];
+      const link = fileLink(doc, String(path), inline.folder, how.files);
+      return withInlines(doc, link, label, depth + 1, how, true);
     }
     case "soft_break":
-      return breaks ? doc.createElement("br") : doc.createTextNode(" ");
+      return how.breaks ? doc.createElement("br") : doc.createTextNode(" ");
     case "hard_break":
       return doc.createElement("br");
     case "footnote_ref":
@@ -639,6 +676,28 @@ function renderInline(
     default:
       return null;
   }
+}
+
+/**
+ * A link that opens the file, or the `folder`, at `path` in Files, with its
+ * icon, for its label to go in. The path only ever goes through `files`, and
+ * is no address of its own.
+ */
+function fileLink(
+  doc: Document,
+  path: string,
+  folder: boolean,
+  files: FileLinks,
+): Element {
+  const link = doc.createElement("a");
+  const href = files.href(path, folder);
+  link.href = href;
+  link.addEventListener("click", (e) => files.follow(e, href));
+  const icon = doc.createElement("span");
+  icon.className = "file-icon";
+  icon.append(iconElement(doc, folder ? "folder" : "file", 14));
+  link.append(icon);
+  return link;
 }
 
 // --- As text --- //
@@ -710,6 +769,12 @@ function inlinesMarkdown(inlines: readonly Inline[]): string {
           return inlinesMarkdown(inline.inlines);
         case "link":
           return linkMarkdown(String(inline.url), inline.inlines);
+        case "file":
+          return fileMarkdown(
+            String(inline.path),
+            inline.folder === true,
+            inline.inlines,
+          );
         case "footnote_ref":
           return `[^${inline.number}]`;
         case "math":
@@ -795,20 +860,41 @@ const BARE_URL = /^https?:\/\/[\p{L}\p{N}][^<]*(?<![?!.,:*_~])$/u;
 
 /**
  * A link as markdown that parses back to it: bare if its text is its URL and
- * the core links that bare, else `[text](url)`, with `\`, `[` and `]` escaped
- * in the text. A URL that can't stand bare there is in `<>`, with its `\`,
- * `<` and `>` escaped and a line break percent-encoded, as neither form holds
- * one.
+ * the core links that bare, else as `linkTo` writes it.
  */
 function linkMarkdown(url: string, inlines: readonly Inline[]): string {
   const text = inlinesMarkdown(inlines);
-  const bare = standsBare(url);
-  if (bare && (!text || text === url) && BARE_URL.test(url)) return url;
-  const angled = url
+  const bare = standsBare(url) && BARE_URL.test(url);
+  return bare && (!text || text === url) ? url : linkTo(url, text);
+}
+
+/**
+ * A link to a file as markdown that parses back to it: to its path, which
+ * says where the file is once the text is outside the app. A folder's ends
+ * in the `/` that says it is one, and a `%` that would begin an escape is
+ * escaped, as the core decodes a path's.
+ */
+function fileMarkdown(
+  path: string,
+  folder: boolean,
+  inlines: readonly Inline[],
+): string {
+  const whole = folder && path !== "~" && path !== "/" ? `${path}/` : path;
+  const dest = whole.replace(/%(?=[0-9a-f]{2})/gi, "%25");
+  return linkTo(dest, inlinesMarkdown(inlines));
+}
+
+/**
+ * `[text](dest)`, with `\`, `[` and `]` escaped in the text. A destination
+ * that can't stand bare there is in `<>`, with its `\`, `<` and `>` escaped
+ * and a line break percent-encoded, as neither form holds one.
+ */
+function linkTo(dest: string, text: string): string {
+  const angled = dest
     .replace(/[\\<>]/g, "\\$&")
     .replace(/[\r\n]/g, encodeURIComponent);
-  const dest = bare ? url : `<${angled}>`;
-  return `[${text.replace(/[\\[\]]/g, "\\$&")}](${dest})`;
+  const shown = standsBare(dest) ? dest : `<${angled}>`;
+  return `[${text.replace(/[\\[\]]/g, "\\$&")}](${shown})`;
 }
 
 /**
@@ -839,6 +925,7 @@ function inlinesText(inlines: readonly Inline[]): string {
         case "strong":
         case "strikethrough":
         case "link":
+        case "file":
           return inlinesText(inline.inlines);
         case "soft_break":
           return " ";

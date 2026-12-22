@@ -1,0 +1,114 @@
+// @vitest-environment happy-dom
+import { afterEach, describe, expect, it } from "vitest";
+import type {
+  BlockContent,
+  ChatView,
+  MdBlock,
+} from "../../wasm/lexe_bot_wasm.js";
+import { filesPath, router } from "../lib/router.svelte";
+import { views } from "../lib/views.svelte";
+import { render } from "../test/mount.svelte";
+import BlockView from "./BlockView.svelte";
+import { expanded } from "./expanded.svelte";
+
+const notes: ChatView = {
+  id: "c",
+  home: "h",
+  title: "Notes",
+  model: null,
+  run: "idle",
+  model_quiet: false,
+  cost: null,
+  waiting_since: null,
+  pending: false,
+  held: true,
+  browser: false,
+  bot: null,
+};
+
+const markdown: MdBlock[] = [
+  {
+    kind: "paragraph",
+    inlines: [
+      {
+        kind: "file",
+        path: "~/notes/trip.md",
+        folder: false,
+        inlines: [{ kind: "text", text: "trip.md" }],
+      },
+    ],
+  },
+];
+
+function show(content: BlockContent) {
+  return render(BlockView, {
+    block: { key: "ab12", at: 0, content },
+    chat: "c",
+    running: false,
+    endsTurn: false,
+    effectsAfter: () => [],
+    effectsAfterMessage: () => [],
+  });
+}
+
+afterEach(() => {
+  views.chat = null;
+  expanded.clear();
+});
+
+describe("a file's link in a chat", () => {
+  const file = filesPath("h", "~/notes", "~/notes/trip.md");
+
+  it("opens Files on the chat's home, as opened from its block", () => {
+    views.chat = notes;
+    const blocks: BlockContent[] = [
+      {
+        kind: "assistant",
+        node: "n",
+        markdown,
+        streaming: false,
+        model: "m",
+        branches: null,
+      },
+      {
+        kind: "reasoning",
+        node: "n",
+        markdown,
+        streaming: false,
+        branches: null,
+      },
+      { kind: "summary", node: "n", markdown },
+    ];
+    // The reasoning and the summary are opened first.
+    expanded.set("ab12", true);
+    for (const content of blocks) {
+      router.path = "/";
+      const { control, click } = show(content);
+      expect(control("trip.md").getAttribute("href")).toBe(file);
+      click("trip.md");
+      expect(router.path + router.search, content.kind).toBe(file);
+      expect(router.back, content.kind).toBe("/chat/c#ab12");
+      document.body.replaceChildren();
+      history.replaceState(null, "", "/");
+    }
+  });
+
+  it("keeps its DOM as the reply streams", () => {
+    views.chat = notes;
+    const streamed = (text: string): BlockContent => ({
+      kind: "assistant",
+      node: "n",
+      markdown: [
+        ...markdown,
+        { kind: "paragraph", inlines: [{ kind: "text", text }] },
+      ],
+      streaming: false,
+      model: "m",
+      branches: null,
+    });
+    const { control, set } = show(streamed("a"));
+    const link = control("trip.md");
+    set({ block: { key: "ab12", at: 0, content: streamed("a b") } });
+    expect(control("trip.md")).toBe(link);
+  });
+});

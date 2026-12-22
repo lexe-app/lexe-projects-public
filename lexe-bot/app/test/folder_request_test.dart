@@ -66,7 +66,7 @@ Future<List<rs.Intent>> pumpCard(
             onCredits: () {},
             onMemory: () {},
             onAbout: () {},
-            onFile: (_) {},
+            onFile: (_, {folder = false}) {},
             onBrowser: ({required control}) {},
           ),
         ),

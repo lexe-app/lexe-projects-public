@@ -8750,8 +8750,9 @@ I can save a one-page summary of all three to `~/notes/summary.md`.";
 
     pub(super) const WROTE: &str = "Wrote 101 bytes to ~/notes/summary.md";
 
-    pub(super) const SAVED_REPLY: &str =
-        "Saved to `~/notes/summary.md`. Ask me any time to change it.";
+    pub(super) const SAVED_REPLY: &str = "\
+Saved to [summary.md](~/notes/summary.md), in [notes](~/notes/). \
+Ask me any time to change it.";
 
     pub(super) const DENIED_REPLY: &str = "Okay, I won't write the file.";
 

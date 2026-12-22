@@ -16,6 +16,9 @@ import 'package:lexe_bot/widget/highlight.dart' show highlight;
 import 'package:lexe_bot/widget/math.dart' show drawnMath, mathText;
 import 'package:url_launcher/url_launcher.dart' as url_launcher;
 
+/// Opens the file, or the `folder`, at `path` on a home's computer.
+typedef OpenFile = void Function(String path, {bool folder});
+
 /// Markdown blocks, in a column. Blocks that didn't change since the last
 /// build keep their widgets, so a streaming reply redraws only its tail.
 class Markdown extends StatefulWidget {
@@ -26,6 +29,7 @@ class Markdown extends StatefulWidget {
     this.streaming = false,
     this.breaks = false,
     this.blockKey,
+    this.onFile,
   });
 
   final List<md.MdBlock> blocks;
@@ -46,6 +50,10 @@ class Markdown extends StatefulWidget {
   /// as the block scrolls out of the list and back; or null to keep it only
   /// while they show.
   final String? blockKey;
+
+  /// Opens a link to a file on the chat's computer, or null to draw one as
+  /// its text.
+  final OpenFile? onFile;
 
   @override
   State<Markdown> createState() => _MarkdownState();
@@ -115,6 +123,7 @@ class PacedMarkdown extends StatefulWidget {
     this.color,
     this.breaks = false,
     this.blockKey,
+    this.onFile,
     this.clock,
   });
 
@@ -131,6 +140,9 @@ class PacedMarkdown extends StatefulWidget {
 
   /// As [Markdown.blockKey].
   final String? blockKey;
+
+  /// As [Markdown.onFile].
+  final OpenFile? onFile;
 
   /// The pacer's clock: a [FrameClock], unless a test gives its own.
   final PaceClock? clock;
@@ -158,6 +170,7 @@ class _PacedMarkdownState extends State<PacedMarkdown> {
     streaming: paced.streaming,
     breaks: paced.breaks,
     blockKey: paced.blockKey,
+    onFile: paced.onFile,
   );
 
   @override
@@ -495,17 +508,17 @@ class _InlinesState extends State<_Inlines> {
         children: this.spans(inlines, style, link),
       ),
       md.LinkInline(:final url, :final inlines) => TextSpan(
-        style: TextStyle(
-          color: m.palette.link,
-          decoration: TextDecoration.underline,
-          decorationColor: m.palette.link.withValues(alpha: 0.5),
-        ),
+        style: this.linkStyle,
         children: this.spans(
           inlines.isEmpty ? [md.TextInline(text: url)] : inlines,
           style,
           this.recognizer(() => openLink(url)),
         ),
       ),
+      // In a link, or where files don't open, its text.
+      md.FileInline(:final inlines) when link != null || this.onFile == null =>
+        TextSpan(children: this.spans(inlines, style, link)),
+      final md.FileInline file => this.fileLink(file, style),
       // A raised number, which opens its note's link if the note is only a
       // link, and else scrolls to the note. In a link, it opens the link.
       md.FootnoteRefInline(:final number, :final url) => TextSpan(
@@ -527,6 +540,95 @@ class _InlinesState extends State<_Inlines> {
     };
   }
 
+  TextStyle get linkStyle {
+    final color = this.widget.markdown.palette.link;
+    return TextStyle(
+      color: color,
+      decoration: TextDecoration.underline,
+      decorationColor: color.withValues(alpha: 0.5),
+    );
+  }
+
+  /// The markdown's [Markdown.onFile], read as it is now: a block that
+  /// didn't change keeps its widgets.
+  OpenFile? get onFile =>
+      this.context.findAncestorWidgetOfExactType<Markdown>()?.onFile;
+
+  /// The link to `file`: a file's or a folder's icon, then its label, or its
+  /// path if it has none.
+  InlineSpan fileLink(md.FileInline file, TextStyle style) {
+    final md.FileInline(:path, :folder, :inlines) = file;
+    final link = this.recognizer(
+      () async => this.onFile?.call(path, folder: folder),
+    );
+    return TextSpan(
+      children: [
+        ...this.linkIcon(folder ? LxIcons.folder : LxIcons.file, style, link),
+        TextSpan(
+          style: this.linkStyle,
+          children: this.spans(
+            inlines.isEmpty ? [md.TextInline(text: path)] : inlines,
+            style,
+            link,
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// `icon` before a link's label, and the gap between them, as text: a line
+  /// may break beside a widget, but not within the word that the icon, a
+  /// no-break space and the label's first word make.
+  List<InlineSpan> linkIcon(
+    IconData icon,
+    TextStyle style,
+    TapGestureRecognizer link,
+  ) {
+    final theme = IconTheme.of(this.context);
+    final size = style.fontSize ?? Fonts.size250;
+    // The glyph stands on the text's baseline, which is too high beside the
+    // label. A span can't be lowered, but its shadow can, so that is what
+    // shows.
+    final drop = MediaQuery.textScalerOf(this.context).scale(size) * 0.12;
+    return [
+      _IconSpan(
+        text: String.fromCharCode(icon.codePoint),
+        // But for its colour and its shadow, as `Icon` styles its glyph.
+        style: TextStyle(
+          color: Colors.transparent,
+          decoration: TextDecoration.none,
+          fontFamily: icon.fontFamily,
+          package: icon.fontPackage,
+          fontSize: size,
+          fontStyle: FontStyle.normal,
+          fontVariations: [
+            FontVariation("FILL", theme.fill ?? 0),
+            FontVariation("wght", theme.weight ?? 400),
+            FontVariation("GRAD", theme.grade ?? 0),
+            FontVariation("opsz", theme.opticalSize ?? 48),
+          ],
+          height: 1,
+          leadingDistribution: TextLeadingDistribution.even,
+          letterSpacing: 0,
+          shadows: [
+            Shadow(
+              color: this.widget.markdown.palette.link,
+              offset: Offset(0, drop),
+            ),
+          ],
+        ),
+        recognizer: link,
+        mouseCursor: SystemMouseCursors.click,
+      ),
+      _IconSpan(
+        text: "\u202F",
+        style: const TextStyle(decoration: TextDecoration.none),
+        recognizer: link,
+        mouseCursor: SystemMouseCursors.click,
+      ),
+    ];
+  }
+
   TapGestureRecognizer recognizer(Future<void> Function() onTap) {
     final recognizer = TapGestureRecognizer()..onTap = () => unawaited(onTap());
     this.recognizers.add(recognizer);
@@ -539,6 +641,40 @@ class _InlinesState extends State<_Inlines> {
     final note = markdown?.note(number).currentContext;
     if (note != null) await Scrollable.ensureVisible(note, alignment: 0.5);
   }
+}
+
+/// Text that draws an icon. A selection leaves it out, and a screen reader
+/// doesn't read it or stop at it, as with a widget in the text.
+class _IconSpan extends TextSpan {
+  const _IconSpan({
+    required String super.text,
+    super.style,
+    super.recognizer,
+    super.mouseCursor,
+  });
+
+  @override
+  void computeToPlainText(
+    StringBuffer buffer, {
+    bool includeSemanticsLabels = true,
+    bool includePlaceholders = true,
+  }) {
+    if (!includePlaceholders) return;
+    // As long as the text, so that offsets in the paragraph hold.
+    for (var i = 0; i < this.text!.length; i++) {
+      buffer.writeCharCode(PlaceholderSpan.placeholderCodeUnit);
+    }
+  }
+
+  @override
+  void computeSemanticsInformation(
+    List<InlineSpanSemanticsInformation> collector, {
+    Locale? inheritedLocale,
+    bool inheritedSpellOut = false,
+  }) => collector.add(
+    // Without the recognizer, which would make it a link with no name.
+    InlineSpanSemanticsInformation(this.text!, semanticsLabel: ""),
+  );
 }
 
 /// `inlines` without the line breaks at their ends.
@@ -1041,6 +1177,8 @@ String inlineText(List<md.Inline> inlines, {bool linked = false}) {
           md.StrongInline(:final inlines) => "**${within(inlines)}**",
           md.StrikethroughInline(:final inlines) => "~~${within(inlines)}~~",
           md.LinkInline(:final url, :final inlines) => _linkText(url, inlines),
+          md.FileInline(:final path, :final folder, :final inlines) =>
+            _fileText(path, inlines, folder: folder),
           md.FootnoteRefInline(:final number) => "[^$number]",
           md.SoftBreakInline() => "\n",
           md.HardBreakInline() => "  \n",
@@ -1060,21 +1198,33 @@ final _bareUrl = RegExp(
 );
 
 /// A link as markdown that parses back to it: bare if its text is its URL and
-/// the core links that bare, else `[text](url)`, with `\`, `[` and `]` escaped
-/// in the text. A URL that can't stand bare there is in `<>`, with its `\`,
-/// `<` and `>` escaped and a line break percent-encoded, as neither form holds
-/// one.
+/// the core links that bare, else as [_linkTo] writes it.
 String _linkText(String url, List<md.Inline> inlines) {
   final text = inlineText(inlines);
-  final bare = _standsBare(url);
-  if (bare && (text.isEmpty || text == url) && _bareUrl.hasMatch(url)) {
-    return url;
-  }
-  final angled = url
+  final bare = _standsBare(url) && _bareUrl.hasMatch(url);
+  return bare && (text.isEmpty || text == url) ? url : _linkTo(url, inlines);
+}
+
+/// A link to a file as markdown that parses back to it: to its path, which
+/// says where the file is once the text is outside the app. A folder's ends
+/// in the `/` that says it is one, and a `%` that would begin an escape is
+/// escaped, as the core decodes a path's.
+String _fileText(String path, List<md.Inline> inlines, {required bool folder}) {
+  final whole = folder && path != "~" && path != "/" ? "$path/" : path;
+  final escape = RegExp("%(?=[0-9a-f]{2})", caseSensitive: false);
+  return _linkTo(whole.replaceAll(escape, "%25"), inlines);
+}
+
+/// `[text](dest)`, where the text is that of `inlines`, with `\`, `[` and `]`
+/// escaped. A destination that can't stand bare there is in `<>`, with its
+/// `\`, `<` and `>` escaped and a line break percent-encoded, as neither form
+/// holds one.
+String _linkTo(String dest, List<md.Inline> inlines) {
+  final angled = dest
       .replaceAllMapped(RegExp(r"[\\<>]"), _escape)
       .replaceAllMapped(RegExp("[\r\n]"), (m) => Uri.encodeComponent(m[0]!));
-  final dest = bare ? url : "<$angled>";
-  return "[${inlineText(inlines, linked: true)}]($dest)";
+  final shown = _standsBare(dest) ? dest : "<$angled>";
+  return "[${inlineText(inlines, linked: true)}]($shown)";
 }
 
 /// Whether `url` can stand bare as a link's destination: it has no space,

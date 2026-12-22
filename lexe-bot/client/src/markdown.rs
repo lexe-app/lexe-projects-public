@@ -20,6 +20,9 @@
 //!   a browser drops. Any other becomes its text. A bare URL is a link only for
 //!   `http` and `https`, and a footnote's reference links only to its note's
 //!   link.
+//! - A link to a path on the chat's computer, such as `~/notes/trip.md`, keeps
+//!   the path, apart from the URLs, as an [`Inline::File`], for a UI to open
+//!   itself.
 //! - An image becomes a link to it, labelled with its alt text, so that no
 //!   message makes a UI load anything; and no link is inside another, so an
 //!   image inside a link is only its alt text.
@@ -40,6 +43,7 @@ use std::{
 };
 
 use lexe_bot_core::text;
+use percent_encoding::percent_decode_str;
 use pulldown_cmark::{
     Alignment, CodeBlockKind, CowStr, Event, HeadingLevel, LinkType, Options,
     Parser, Tag, TagEnd,
@@ -193,6 +197,18 @@ pub enum Inline {
     /// An `http`, `https` or `mailto` link, or an image's URL.
     Link {
         url: String,
+        inlines: Vec<Inline>,
+    },
+    /// A link to a file or a folder on the chat's computer, or an image's
+    /// path there. Only the computer knows whether it is there, and may be
+    /// shown.
+    File {
+        /// From `~` or `/`, as the link has it, but for the `/` that ends a
+        /// folder's. Never a URL.
+        path: String,
+        /// Whether the link says it is a folder, by a `/` at its end, or as
+        /// `~`.
+        folder: bool,
         inlines: Vec<Inline>,
     },
     /// A line break in a paragraph's source, which CommonMark shows as a
@@ -527,14 +543,26 @@ enum InlinesKind {
     Emphasis,
     Strong,
     Strikethrough,
-    /// A link, or `None` for one whose URL is refused: its text stays.
-    Link(Option<String>),
+    /// A link, or `None` for one whose target is refused: its text stays.
+    Link(Option<Target>),
+}
+
+/// Where a link leads.
+enum Target {
+    Url(String),
+    /// As [`Inline::File`] has them.
+    File {
+        path: String,
+        folder: bool,
+    },
 }
 
 /// Builds blocks from a parser's events.
 struct Builder<'a> {
     /// The text parsed, as written.
     text: &'a str,
+    /// Whether the events have each amount's `$` [hidden](amounts::hide).
+    hides_amounts: bool,
     bounds: Bounds,
     /// What the text has drawn, from the text before it on.
     counts: Counts,
@@ -546,7 +574,7 @@ struct Builder<'a> {
     stack: Vec<Frame>,
     block_depth: usize,
     inline_depth: usize,
-    /// How many links with a URL are open.
+    /// How many links with a [`Target`] are open.
     open_links: usize,
     /// Where the event being built starts.
     at: usize,
@@ -599,6 +627,7 @@ impl Parsed {
             parser.reference_definitions().iter().next().is_some();
         let mut builder = Builder {
             text,
+            hides_amounts: matches!(hidden, Cow::Owned(_)),
             bounds,
             counts,
             cut: None,
@@ -904,8 +933,8 @@ impl Builder<'_> {
                 };
                 // A link inside a link, as an image in one is, keeps only
                 // its text.
-                let url = safe_url(url).filter(|_| self.open_links == 0);
-                self.nest_inline(InlinesKind::Link(url))
+                let target = self.target(url).filter(|_| self.open_links == 0);
+                self.nest_inline(InlinesKind::Link(target))
             }
             // Never flat, so that each note its references number is kept.
             Tag::FootnoteDefinition(label) => {
@@ -930,6 +959,16 @@ impl Builder<'_> {
             (Some(Frame::Flat(run)), Frame::Flat(more)) => *run += more,
             (_, frame) => self.stack.push(frame),
         }
+    }
+
+    /// Where a link to `url` leads, if a UI may link there.
+    fn target(&self, url: String) -> Option<Target> {
+        // A hidden `$` is a control character, which no path may hold.
+        let file = match self.hides_amounts {
+            true => file_path(&url.replace(amounts::STAND_IN, "$")),
+            false => file_path(&url),
+        };
+        file.or_else(|| safe_url(url).map(Target::Url))
     }
 
     /// `frame`, a quote or list, unless that is too deep.
@@ -1106,9 +1145,16 @@ impl Builder<'_> {
             InlinesKind::Emphasis => Inline::Emphasis { inlines },
             InlinesKind::Strong => Inline::Strong { inlines },
             InlinesKind::Strikethrough => Inline::Strikethrough { inlines },
-            InlinesKind::Link(Some(url)) => {
+            InlinesKind::Link(Some(target)) => {
                 self.open_links -= 1;
-                Inline::Link { url, inlines }
+                match target {
+                    Target::Url(url) => Inline::Link { url, inlines },
+                    Target::File { path, folder } => Inline::File {
+                        path,
+                        folder,
+                        inlines,
+                    },
+                }
             }
             InlinesKind::Link(None) => {
                 self.inline_depth -= 1;
@@ -1619,13 +1665,14 @@ fn visit_inlines(
             Inline::Emphasis { inlines }
             | Inline::Strong { inlines }
             | Inline::Strikethrough { inlines }
-            | Inline::Link { inlines, .. } => visit_inlines(inlines, on_inline),
+            | Inline::Link { inlines, .. }
+            | Inline::File { inlines, .. } => visit_inlines(inlines, on_inline),
             _ => (),
         }
     }
 }
 
-/// The bytes of text and URLs in `blocks`: about what a copy copies.
+/// The bytes of text, URLs and paths in `blocks`: about what a copy copies.
 #[cfg(test)]
 pub(crate) fn text_bytes(blocks: &[MdBlock]) -> usize {
     let bytes = std::cell::Cell::new(0);
@@ -1640,6 +1687,7 @@ pub(crate) fn text_bytes(blocks: &[MdBlock]) -> usize {
         | Inline::Code { text }
         | Inline::Math { text, .. } => add(text),
         Inline::Link { url, .. } => add(url),
+        Inline::File { path, .. } => add(path),
         _ => (),
     };
     visit(&mut blocks.to_vec(), on_block, on_inline);
@@ -1669,6 +1717,30 @@ fn safe_url(url: String) -> Option<String> {
     let (scheme, _) = url.split_once(':')?;
     let mail = scheme.eq_ignore_ascii_case("mailto");
     (mail || text::web_link(&url)).then_some(url)
+}
+
+/// The file or folder on the chat's computer that `target`, a link's, names:
+/// a path from `~` or `/`, with its percent-escapes decoded if that gives
+/// UTF-8, as markdown viewers do. A relative path, another user's `~name`, a
+/// `//host` and a path with a control character are none.
+fn file_path(target: &str) -> Option<Target> {
+    let path = percent_decode_str(target)
+        .decode_utf8()
+        .unwrap_or(Cow::Borrowed(target));
+    let home = path == "~" || path.starts_with("~/");
+    let absolute = path.starts_with('/') && !path.starts_with("//");
+    if !(home || absolute) || path.contains(char::is_control) {
+        return None;
+    }
+    let (path, folder) = match path.strip_suffix('/') {
+        Some("") => ("/", true),
+        Some(folder) => (folder, true),
+        None => (&*path, path == "~"),
+    };
+    Some(Target::File {
+        path: path.to_owned(),
+        folder,
+    })
 }
 
 fn heading_level(level: HeadingLevel) -> u8 {
@@ -2323,6 +2395,14 @@ mod test {
         }
     }
 
+    fn file(path: &str, folder: bool, label: &str) -> Inline {
+        Inline::File {
+            path: path.to_owned(),
+            folder,
+            inlines: vec![text(label)],
+        }
+    }
+
     /// A bare URL's link.
     fn bare(url: &str) -> Inline {
         link(url, vec![text(url)])
@@ -2394,7 +2474,8 @@ mod test {
                     Inline::Emphasis { inlines }
                     | Inline::Strong { inlines }
                     | Inline::Strikethrough { inlines }
-                    | Inline::Link { inlines, .. } =>
+                    | Inline::Link { inlines, .. }
+                    | Inline::File { inlines, .. } =>
                         1 + inlines_depth(inlines),
                     _ => 0,
                 })
@@ -2592,6 +2673,114 @@ fn main() {}
             },
         ])];
         assert_eq!(blocks, expected);
+    }
+
+    /// A link to a path from `~` or `/` keeps the path, decoded, and whether
+    /// it is a folder's; any other that isn't a URL is its text.
+    #[test]
+    fn a_link_to_a_path_is_a_file() {
+        let files = [
+            ("~/notes/trip.md", "~/notes/trip.md", false),
+            ("/var/log/app.log", "/var/log/app.log", false),
+            ("~/notes/", "~/notes", true),
+            ("/srv/", "/srv", true),
+            ("~", "~", true),
+            ("~/", "~", true),
+            ("/", "/", true),
+            // One `/` goes from the end.
+            ("~/notes//", "~/notes/", true),
+            // An escape is decoded, unless that isn't UTF-8.
+            (
+                "<~/My Documents/q3 report.pdf>",
+                "~/My Documents/q3 report.pdf",
+                false,
+            ),
+            (
+                "~/My%20Documents/caf%C3%A9.md",
+                "~/My Documents/café.md",
+                false,
+            ),
+            ("%7E/a.md", "~/a.md", false),
+            ("~/caf%E9%20a.md", "~/caf%E9%20a.md", false),
+            ("~/100%.md", "~/100%.md", false),
+            // Nothing else is read in it.
+            ("~/a.md?b#c", "~/a.md?b#c", false),
+            ("~/a/../b.md", "~/a/../b.md", false),
+            // An amount in it keeps its `$`.
+            ("~/$5.md", "~/$5.md", false),
+        ];
+        for (target, path, folder) in files {
+            let parsed = parse(&format!("see [it]({target})"));
+            let inlines = vec![text("see "), file(path, folder, "it")];
+            assert_eq!(parsed, vec![paragraph(inlines)], "{target}");
+        }
+
+        let refused = [
+            "",
+            "notes/a.md",
+            "./a.md",
+            "../a.md",
+            "~name/a.md",
+            "~name",
+            "//host/x",
+            "%2F/host/x",
+            "file:///etc/hosts",
+            "~/a%0Ab.md",
+            "~/a%00",
+            "~/a%7Fb.md",
+            "~/a&#127;b.md",
+            "~/a%1F",
+            "~/a%C2%85b.md",
+        ];
+        for target in refused {
+            let parsed = parse(&format!("see [it]({target})"));
+            assert_eq!(
+                parsed,
+                vec![paragraph(vec![text("see it")])],
+                "{target}"
+            );
+        }
+    }
+
+    /// An image's path is a link with its alt text, and a link in a link, of
+    /// either kind, is its text.
+    #[test]
+    fn a_file_link_is_as_other_links() {
+        let blocks = parse(
+            "![chart](~/out/chart.png) [![logo](~/a.png) Lexe](https://lexe.app) \
+             [![logo](https://img.example/a.png)](~/notes/) \
+             [![logo](~/a.png)](~/b.md) [pay $5](~/c.md)",
+        );
+        let expected = vec![paragraph(vec![
+            file("~/out/chart.png", false, "chart"),
+            text(" "),
+            link("https://lexe.app", vec![text("logo Lexe")]),
+            text(" "),
+            file("~/notes", true, "logo"),
+            text(" "),
+            file("~/b.md", false, "logo"),
+            text(" "),
+            file("~/c.md", false, "pay $5"),
+        ])];
+        assert_eq!(blocks, expected);
+
+        // As a link's address, a path shows no part of itself as it streams.
+        let reply = "see [the notes](~/not";
+        let shown = vec![paragraph(vec![text("see the notes")])];
+        assert_eq!(stream(reply, 1).blocks(), shown);
+    }
+
+    /// The tag and fields that the web reads.
+    #[test]
+    fn a_file_link_is_tagged_file() {
+        let json = serde_json::to_value(file("~/notes", true, "n")).unwrap();
+        let expected = serde_json::json!({
+            "kind": "file",
+            "path": "~/notes",
+            "folder": true,
+            "inlines": [{ "kind": "text", "text": "n" }],
+        });
+        assert_eq!(json, expected);
     }
 
     /// A `$` that begins an amount of money never delimits math.
@@ -4244,6 +4433,7 @@ https://bank.example@evil.example/pay(https://x.example) see[^1]
             "[x]",
             "[x]: https://x\n",
             "(https://y)",
+            "(~/y/)",
             "https://z.test/(p",
             "[^a]",
             "[^A]: ",

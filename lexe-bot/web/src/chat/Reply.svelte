@@ -8,7 +8,7 @@ import Branches from "./Branches.svelte";
 import CostLines from "./CostLines.svelte";
 import { expanded } from "./expanded.svelte";
 import Markdown from "./Markdown.svelte";
-import { markdownText } from "./markdown";
+import { type FileLinks, markdownText } from "./markdown";
 import { confirmPastEffects } from "./past";
 import ReportReply from "./ReportReply.svelte";
 import { REPORT } from "./report";
@@ -29,6 +29,7 @@ let {
   endsTurn,
   last = false,
   cost = null,
+  files,
   effectsAfter,
   effectsAfterMessage,
 }: {
@@ -41,6 +42,8 @@ let {
   last?: boolean;
   /** What the request cost, which its steps don't show. */
   cost?: CostView | null;
+  /** As `Markdown` takes it. */
+  files?: FileLinks;
   /** What the agent did after this, which a fork leaves behind. */
   effectsAfter: () => string[];
   /** What the agent did after its turn's message: Regenerate can't undo it. */
@@ -95,6 +98,7 @@ async function fork() {
       blocks={content.markdown}
       streaming={content.streaming}
       breaks
+      {files}
       {key}
     />
   {/if}

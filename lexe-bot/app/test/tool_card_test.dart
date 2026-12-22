@@ -73,7 +73,7 @@ Future<void> pumpCall(
                 onCredits: () {},
                 onMemory: () {},
                 onAbout: () {},
-                onFile: (_) {},
+                onFile: (_, {folder = false}) {},
                 onBrowser: ({required control}) {},
               ),
             ),

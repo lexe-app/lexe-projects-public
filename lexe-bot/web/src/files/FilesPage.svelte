@@ -473,6 +473,16 @@ it. -->
   </div>
 {/snippet}
 
+<!-- The way back to the chat that linked to the file or folder, if one did. -->
+{#snippet backToChat()}
+  {@const chat = router.back}
+  {#if chat}
+    <a class="back" href={chat} onclick={(e) => followLink(e, chat)}>
+      <Icon name="chevron-left" size={16} /> Back to chat
+    </a>
+  {/if}
+{/snippet}
+
 <div
   class="files"
   bind:this={page}
@@ -702,7 +712,6 @@ it. -->
       {:else if filePath !== null}
         {@const newer = home.files.file?.newer}
         {@const back = filesPath(home.id, shownPath, null, route.pageNumber)}
-        {@const chat = router.back}
         {#if newer === "changed"}
           <div class="callout" role="status">
             <Icon name="refresh" size={16} />
@@ -725,169 +734,170 @@ it. -->
         />
         <!-- A file opened from a chat leads back to it, as well as up. -->
         <div class="ways-back">
-          {#if chat}
-            <a class="back" href={chat} onclick={(e) => followLink(e, chat)}>
-              <Icon name="chevron-left" size={16} /> Back to chat
-            </a>
-          {/if}
+          {@render backToChat()}
           <a class="back" href={back} onclick={(e) => go(e, back)}>
             <Icon name="chevron-left" size={16} /> Back to {parts.at(-1)?.label}
           </a>
         </div>
-      {:else if folder?.state.kind === "failed"}
-        <div class="callout bad">
-          <Icon name="alert" size={16} />
-          <p>{folder.state.why}</p>
-          <button type="button" class="secondary sm" onclick={relist}>
-            Try again
-          </button>
-        </div>
-      {:else if !listing}
-        <p class="loading" aria-busy="true"><Spinner size={16} /> Loading</p>
       {:else}
-        <!-- Dropping files is a shortcut for Upload, which the keyboard
-        reaches. -->
-        <!-- svelte-ignore a11y_no_static_element_interactions -->
-        <!-- biome-ignore lint/a11y/noStaticElementInteractions: as above. -->
-        <div
-          class={["folder", dragging && "dragging"]}
-          {ondragover}
-          ondragleave={(e) => {
-            const to = e.relatedTarget as Node | null;
-            if (!e.currentTarget.contains(to)) dragging = false;
-          }}
-          {ondrop}
-        >
-          <!-- Whether it does is known only while its session is open. -->
-          {#if !home.files.changes_files && !notice}
-            <p class="none">
-              {home.name} needs an update before its files can be changed.
-            </p>
-          {/if}
-          {#if entries.length || naming?.kind === "folder"}
-            <ul
-              class="entries"
-              aria-label="In {parts.at(-1)?.label}"
-              bind:this={list}
-            >
-              {#if naming?.kind === "folder"}
-                <li>
-                  <span class="entry">
-                    <Icon name="folder" size={16} />
-                    <NameField label="New folder's name" ondone={named} />
-                  </span>
-                </li>
-              {/if}
-              {#each pageEntries(entries, pageNumber) as entry (entry.name)}
-                {@const at = childPath(shownPath, entry.name)}
-                {@const to =
-                  entry.kind === "dir"
-                    ? filesPath(home.id, at)
-                    : filesPath(home.id, shownPath, at, pageNumber)}
-                {@const icon = entry.kind === "dir" ? "folder" : "file"}
-                {@const renaming =
-                  naming?.kind === "rename" && naming.entry === entry.name}
-                <li>
-                  {#if renaming}
+        <!-- Over the list whatever its state: a folder that a chat links to
+        may be one that its computer doesn't share. -->
+        {@render backToChat()}
+        {#if folder?.state.kind === "failed"}
+          <div class="callout bad">
+            <Icon name="alert" size={16} />
+            <p>{folder.state.why}</p>
+            <button type="button" class="secondary sm" onclick={relist}>
+              Try again
+            </button>
+          </div>
+        {:else if !listing}
+          <p class="loading" aria-busy="true"><Spinner size={16} /> Loading</p>
+        {:else}
+          <!-- Dropping files is a shortcut for Upload, which the keyboard
+          reaches. -->
+          <!-- svelte-ignore a11y_no_static_element_interactions -->
+          <!-- biome-ignore lint/a11y/noStaticElementInteractions: as above. -->
+          <div
+            class={["folder", dragging && "dragging"]}
+            {ondragover}
+            ondragleave={(e) => {
+              const to = e.relatedTarget as Node | null;
+              if (!e.currentTarget.contains(to)) dragging = false;
+            }}
+            {ondrop}
+          >
+            <!-- Whether it does is known only while its session is open. -->
+            {#if !home.files.changes_files && !notice}
+              <p class="none">
+                {home.name} needs an update before its files can be changed.
+              </p>
+            {/if}
+            {#if entries.length || naming?.kind === "folder"}
+              <ul
+                class="entries"
+                aria-label="In {parts.at(-1)?.label}"
+                bind:this={list}
+              >
+                {#if naming?.kind === "folder"}
+                  <li>
                     <span class="entry">
-                      <Icon name={icon} size={16} />
-                      <NameField
-                        label="New name for {entry.name}"
-                        value={entry.name}
-                        ondone={named}
-                      />
+                      <Icon name="folder" size={16} />
+                      <NameField label="New folder's name" ondone={named} />
                     </span>
-                  {:else if entry.kind === "other"}
-                    <span class="entry other" data-entry={entry.name}>
-                      <Icon name="file" size={16} />
-                      <span class="name">{entry.name}</span>
-                      <span class="detail">Can't be opened here</span>
-                    </span>
-                  {:else if fromCopy && !entry.kept}
-                    {@const why = `Wake ${home.name} to open the file.`}
-                    <span
-                      class="entry unkept"
-                      data-entry={entry.name}
-                      title={why}
-                    >
-                      <Icon name={icon} size={16} />
-                      <span class="name">{entry.name}</span>
-                      {#if entry.size !== null}
-                        <span class="detail">{formatSize(entry.size)}</span>
-                      {/if}
-                      <span class="sr-only">{why}</span>
-                    </span>
-                  {:else}
-                    <a
-                      class="entry"
-                      href={to}
-                      data-entry={entry.name}
-                      onclick={(e) => go(e, to)}
-                    >
-                      <Icon name={icon} size={16} />
-                      <span class="name">{entry.name}</span>
-                      {#if entry.size !== null}
-                        <span class="detail">{formatSize(entry.size)}</span>
-                      {/if}
-                    </a>
-                  {/if}
-                  {#if hasMenu(entry) && !renaming}
-                    <Menu label="More for {entry.name}">
-                      {#if entry.kind === "file"}
-                        <button
-                          type="button"
-                          role="menuitem"
-                          onclick={() =>
-                            startDownload(home.id, at, entry.size ?? 0)}
-                        >
-                          <Icon name="download" size={16} /> Download
-                        </button>
-                      {/if}
-                      {#if changeable}
-                        <button
-                          type="button"
-                          role="menuitem"
-                          onclick={() =>
-                            (naming = { kind: "rename", entry: entry.name })}
-                        >
-                          <Icon name="pencil" size={16} /> Rename
-                        </button>
-                        <button
-                          type="button"
-                          role="menuitem"
-                          class="danger"
-                          onclick={() => remove(entry)}
-                        >
-                          <Icon name="trash" size={16} /> Delete
-                        </button>
-                      {/if}
-                    </Menu>
-                  {/if}
-                </li>
-              {/each}
-            </ul>
-          {:else}
-            <p class="none">This folder is empty.</p>
-          {/if}
-          {#if pages > 1}
-            <Pager
-              current={pageNumber}
-              count={pages}
-              href={(n) => filesPath(home.id, shownPath, null, n)}
-              {go}
-            />
-          {/if}
-          {#if listing.more && pageNumber === pages}
-            <p class="none">This folder holds more files than shown here.</p>
-          {/if}
-          {#if shares}
-            <p class="none">
-              {home.name} shares these folders with the agent. To share
-              another folder, run this command on {home.name}:
-              <code>lexebot folders add &lt;folder&gt;</code>
-            </p>
-          {/if}
-        </div>
+                  </li>
+                {/if}
+                {#each pageEntries(entries, pageNumber) as entry (entry.name)}
+                  {@const at = childPath(shownPath, entry.name)}
+                  {@const to =
+                    entry.kind === "dir"
+                      ? filesPath(home.id, at)
+                      : filesPath(home.id, shownPath, at, pageNumber)}
+                  {@const icon = entry.kind === "dir" ? "folder" : "file"}
+                  {@const renaming =
+                    naming?.kind === "rename" && naming.entry === entry.name}
+                  <li>
+                    {#if renaming}
+                      <span class="entry">
+                        <Icon name={icon} size={16} />
+                        <NameField
+                          label="New name for {entry.name}"
+                          value={entry.name}
+                          ondone={named}
+                        />
+                      </span>
+                    {:else if entry.kind === "other"}
+                      <span class="entry other" data-entry={entry.name}>
+                        <Icon name="file" size={16} />
+                        <span class="name">{entry.name}</span>
+                        <span class="detail">Can't be opened here</span>
+                      </span>
+                    {:else if fromCopy && !entry.kept}
+                      {@const why = `Wake ${home.name} to open the file.`}
+                      <span
+                        class="entry unkept"
+                        data-entry={entry.name}
+                        title={why}
+                      >
+                        <Icon name={icon} size={16} />
+                        <span class="name">{entry.name}</span>
+                        {#if entry.size !== null}
+                          <span class="detail">{formatSize(entry.size)}</span>
+                        {/if}
+                        <span class="sr-only">{why}</span>
+                      </span>
+                    {:else}
+                      <a
+                        class="entry"
+                        href={to}
+                        data-entry={entry.name}
+                        onclick={(e) => go(e, to)}
+                      >
+                        <Icon name={icon} size={16} />
+                        <span class="name">{entry.name}</span>
+                        {#if entry.size !== null}
+                          <span class="detail">{formatSize(entry.size)}</span>
+                        {/if}
+                      </a>
+                    {/if}
+                    {#if hasMenu(entry) && !renaming}
+                      <Menu label="More for {entry.name}">
+                        {#if entry.kind === "file"}
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onclick={() =>
+                              startDownload(home.id, at, entry.size ?? 0)}
+                          >
+                            <Icon name="download" size={16} /> Download
+                          </button>
+                        {/if}
+                        {#if changeable}
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onclick={() =>
+                              (naming = { kind: "rename", entry: entry.name })}
+                          >
+                            <Icon name="pencil" size={16} /> Rename
+                          </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            class="danger"
+                            onclick={() => remove(entry)}
+                          >
+                            <Icon name="trash" size={16} /> Delete
+                          </button>
+                        {/if}
+                      </Menu>
+                    {/if}
+                  </li>
+                {/each}
+              </ul>
+            {:else}
+              <p class="none">This folder is empty.</p>
+            {/if}
+            {#if pages > 1}
+              <Pager
+                current={pageNumber}
+                count={pages}
+                href={(n) => filesPath(home.id, shownPath, null, n)}
+                {go}
+              />
+            {/if}
+            {#if listing.more && pageNumber === pages}
+              <p class="none">This folder holds more files than shown here.</p>
+            {/if}
+            {#if shares}
+              <p class="none">
+                {home.name} shares these folders with the agent. To share
+                another folder, run this command on {home.name}:
+                <code>lexebot folders add &lt;folder&gt;</code>
+              </p>
+            {/if}
+          </div>
+        {/if}
       {/if}
     {/if}
   </div>

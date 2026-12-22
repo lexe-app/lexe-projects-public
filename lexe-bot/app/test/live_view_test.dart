@@ -891,6 +891,6 @@ BlockActions actions(TestStore t, {List<String>? sent, List<bool>? opened}) =>
       onCredits: () {},
       onMemory: () {},
       onAbout: () {},
-      onFile: (_) {},
+      onFile: (_, {folder = false}) {},
       onBrowser: ({required control}) => opened?.add(control),
     );

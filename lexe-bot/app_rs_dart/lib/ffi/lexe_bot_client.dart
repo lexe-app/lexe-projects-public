@@ -18346,18 +18346,24 @@ class FfiConverterInline {
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 8:
-        final lifted = SoftBreakInline.read(subview);
+        final lifted = FileInline.read(subview);
         return LiftRetVal<Inline>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 9:
-        final lifted = HardBreakInline.read(subview);
+        final lifted = SoftBreakInline.read(subview);
         return LiftRetVal<Inline>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 10:
+        final lifted = HardBreakInline.read(subview);
+        return LiftRetVal<Inline>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 11:
         final lifted = FootnoteRefInline.read(subview);
         return LiftRetVal<Inline>(
           lifted.value,
@@ -18723,6 +18729,81 @@ class LinkInline extends Inline {
   get hashCode => (url, _uniffiDeepHash(inlines)).hashCode;
 }
 
+class FileInline extends Inline {
+  final String path;
+  final bool folder;
+  final List<Inline> inlines;
+  const FileInline({
+    required this.path,
+    required this.folder,
+    required this.inlines,
+  });
+  FileInline._(String this.path, bool this.folder, List<Inline> this.inlines);
+  static LiftRetVal<FileInline> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final path_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final path = path_lifted.value;
+    new_offset += path_lifted.bytesRead;
+    final folder_lifted = FfiConverterBool.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final folder = folder_lifted.value;
+    new_offset += folder_lifted.bytesRead;
+    final inlines_lifted = FfiConverterSequenceInline.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final inlines = inlines_lifted.value;
+    new_offset += inlines_lifted.bytesRead;
+    return LiftRetVal(FileInline._(path, folder, inlines), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return FfiConverterString.allocationSize(path) +
+        FfiConverterBool.allocationSize(folder) +
+        FfiConverterSequenceInline.allocationSize(inlines) +
+        4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 8);
+    int new_offset = buf.offsetInBytes + 4;
+    new_offset += FfiConverterString.write(
+      path,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterBool.write(
+      folder,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterSequenceInline.write(
+      inlines,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is FileInline &&
+          path == other.path &&
+          folder == other.folder &&
+          _uniffiDeepEquals(inlines, other.inlines);
+  @override
+  get hashCode => (path, folder, _uniffiDeepHash(inlines)).hashCode;
+}
+
 class SoftBreakInline extends Inline {
   const SoftBreakInline();
   SoftBreakInline._();
@@ -18745,7 +18826,7 @@ class SoftBreakInline extends Inline {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 8);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 9);
     int new_offset = buf.offsetInBytes + 4;
     return new_offset;
   }
@@ -18778,7 +18859,7 @@ class HardBreakInline extends Inline {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 9);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 10);
     int new_offset = buf.offsetInBytes + 4;
     return new_offset;
   }
@@ -18825,7 +18906,7 @@ class FootnoteRefInline extends Inline {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 10);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 11);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterUInt32.write(
       number,
