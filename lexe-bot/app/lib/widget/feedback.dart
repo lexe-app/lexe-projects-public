@@ -22,6 +22,9 @@ const maxPictures = 20;
 /// `lexe_bot_core::feedback::MAX_SEALED_LEN`, 32 MiB.
 const maxPictureBytes = 32 * 1024 * 1024;
 
+/// The most bytes a feedback's screenshot files take together: 100 MiB.
+const maxTotalBytes = 100 * 1024 * 1024;
+
 /// What the form, and the actions that open it, say.
 final feedback = (
   action: "Share feedback",
@@ -34,8 +37,12 @@ final feedback = (
   remove: (int place) => "Remove screenshot $place",
   tooMany: "You can add up to $maxPictures screenshots.",
   notPicture: "Only PNG, JPEG, GIF and WebP pictures can be added.",
-  tooLarge: (int place) => "Screenshot $place is too large to add.",
-  unread: (int place) => "Couldn't read screenshot $place.",
+  tooLarge: (String name) =>
+      "${_named(name, "A pasted picture")} is too large to add.",
+  tooMuch: (String name) =>
+      "${_named(name, "A pasted picture")} would make this too large. "
+      "Remove a screenshot first.",
+  unread: (String name) => "Couldn't read ${_named(name, "a pasted picture")}.",
   include: (String title) => 'Include the chat "$title"',
   included:
       "Lexe's team will be able to read this whole chat: every message and "
@@ -50,6 +57,26 @@ final feedback = (
   // As the client's own, should the call itself fail.
   notSent: "Couldn't send. Nothing was lost; try again.",
 );
+
+/// File `name` in quotes, without control characters and cut in the middle
+/// if long, as the web's chips cut it, else `pasted` if that leaves nothing.
+String _named(String name, String pasted) {
+  const longest = 28;
+  final chars = name
+      .replaceAll(RegExp(r"\p{Cc}", unicode: true), "")
+      .trim()
+      .runes
+      .toList();
+  if (chars.isEmpty) return pasted;
+  if (chars.length <= longest) return '"${String.fromCharCodes(chars)}"';
+  // The end, with its extension, and as much of the start as fits.
+  final dot = chars.lastIndexOf(".".codeUnitAt(0));
+  final extension = dot > 0 ? chars.length - dot : 0;
+  final tail = (extension + 4).clamp(8, longest ~/ 2);
+  final head = String.fromCharCodes(chars.take(longest - 1 - tail));
+  final end = String.fromCharCodes(chars.skip(chars.length - tail));
+  return '"$head…$end"';
+}
 
 /// A chat that the form may offer to include.
 typedef OfferedChat = ({String id, String title, bool held});
@@ -146,33 +173,39 @@ class _FeedbackDialogState extends State<FeedbackDialog> {
   }
 
   /// Adds the pictures the user picks, in order, up to the most a feedback
-  /// holds, each of at most [maxPictureBytes], reading none past the room
-  /// left. Says why the first file it skips wasn't added. A pick that ends
-  /// while the form sends adds nothing.
+  /// holds, each of at most [maxPictureBytes] and all of at most
+  /// [maxTotalBytes], reading none past the room left. Says why the first
+  /// file it skips wasn't added, by its name. A pick that ends while the form
+  /// sends adds nothing.
   Future<void> pick() async {
     final picked = await this.widget.pickPictures();
     if (!this.mounted || picked.isEmpty || this.sending) return;
     this.setState(() => this.reading = true);
     final added = <Uint8List>[];
+    var held = this.pictures.fold(0, (sum, picture) => sum + picture.length);
     String? skipped;
     for (final file in picked) {
-      final place = this.pictures.length + added.length + 1;
       // iOS and macOS give no media type, so the name tells it there.
       final mediaType = file.mimeType ?? lookupMimeType(file.name);
       if (mediaType == null || !_pictureTypes.contains(mediaType)) {
         skipped ??= feedback.notPicture;
-      } else if (place > maxPictures) {
+      } else if (this.pictures.length + added.length >= maxPictures) {
         skipped ??= feedback.tooMany;
       } else {
         // A file moved or deleted since it was picked can't be read.
         try {
-          if (await file.length() > maxPictureBytes) {
-            skipped ??= feedback.tooLarge(place);
+          final length = await file.length();
+          if (length > maxPictureBytes) {
+            skipped ??= feedback.tooLarge(file.name);
+          } else if (held + length > maxTotalBytes) {
+            skipped ??= feedback.tooMuch(file.name);
           } else {
-            added.add(await file.readAsBytes());
+            final picture = await file.readAsBytes();
+            added.add(picture);
+            held += picture.length;
           }
         } on Exception {
-          skipped ??= feedback.unread(place);
+          skipped ??= feedback.unread(file.name);
         }
       }
     }

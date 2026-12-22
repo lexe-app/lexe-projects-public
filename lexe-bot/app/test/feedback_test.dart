@@ -1,10 +1,10 @@
 // "Share feedback": the left bar's foot, which offers the open chat, both
 // chat menus, which offer their chat once the device holds it, and a
 // phone's Settings, which offers none, each only where the client can send
-// it; and the form, which takes pictures only, at most 20 of at most 32 MiB,
-// names them by place, holds all while it sends, keeps all on a failure,
-// closes on a tap outside only while empty, and sends the chat only if
-// ticked.
+// it; and the form, which takes pictures only, at most 20 of at most 32 MiB
+// and 100 MiB together, names them by place and a file it refuses by its
+// name, holds all while it sends, keeps all on a failure, closes on a tap
+// outside only while empty, and sends the chat only if ticked.
 
 import 'dart:async' show Completer, FutureOr, unawaited;
 import 'dart:convert' show base64Decode;
@@ -28,7 +28,12 @@ import 'package:lexe_bot/style.dart' show LxTheme;
 import 'package:lexe_bot/widget/chats.dart' show ChatTile;
 import 'package:lexe_bot/widget/components.dart' show Spinner;
 import 'package:lexe_bot/widget/feedback.dart'
-    show FeedbackDialog, feedback, maxPictureBytes, shareFeedback;
+    show
+        FeedbackDialog,
+        feedback,
+        maxPictureBytes,
+        maxTotalBytes,
+        shareFeedback;
 
 import 'fixtures.dart';
 
@@ -357,10 +362,10 @@ void main() {
       findsOne,
     );
 
-    // Refused by its size alone, by the place it would take.
+    // Refused by its size alone, by its name.
     await tapAndSettle(tester, find.text("Add screenshots"));
     expect(thumbnails, findsExactly(4));
-    expect(find.text("Screenshot 4 is too large to add."), findsOne);
+    expect(find.text('"large.png" is too large to add.'), findsOne);
 
     await tapAndSettle(tester, find.text("Add screenshots"));
     expect(thumbnails, findsExactly(20));
@@ -368,6 +373,47 @@ void main() {
     expect(find.text("You can add up to 20 screenshots."), findsOne);
     final add = find.widgetWithText(OutlinedButton, "Add screenshots");
     expect(tester.widget<OutlinedButton>(add).onPressed, isNull);
+  });
+
+  testWidgets("it takes at most 100 MiB together, naming the file past it", (
+    tester,
+  ) async {
+    /// A PNG named `name` whose file is `length` bytes.
+    StubFile sized(String name, int length) => StubFile(
+      name,
+      read: () async => Uint8List(length)..setAll(0, png),
+      length: length,
+    );
+    final full = [
+      for (var i = 1; i <= 3; i++) sized("full$i.png", maxPictureBytes),
+    ];
+    final left = maxTotalBytes - 3 * maxPictureBytes;
+    // Named as a chip names it, without its control characters.
+    final over = StubFile(
+      "screenshot\u0007-of-the-settings-page-on-a-phone.png",
+      read: () => fail("A file past the cap was read."),
+      length: left + 1,
+    );
+    await pumpForm(tester, [
+      [...full, over, sized("fits.png", left)],
+      shots(1),
+      shots(1, from: 2),
+    ]);
+    String tooMuch(String name) =>
+        "$name would make this too large. Remove a screenshot first.";
+    await tapAndSettle(tester, find.text("Add screenshots"));
+    expect(thumbnails, findsExactly(4));
+    expect(find.text(tooMuch('"screenshot-of-the-s…hone.png"')), findsOne);
+
+    await tapAndSettle(tester, find.text("Add screenshots"));
+    expect(thumbnails, findsExactly(4));
+    expect(find.text(tooMuch('"shot1.png"')), findsOne);
+
+    // One removed, there is room again.
+    await tapAndSettle(tester, find.byTooltip("Remove screenshot 1"));
+    await tapAndSettle(tester, find.text("Add screenshots"));
+    expect(thumbnails, findsExactly(4));
+    expect(find.textContaining("too large"), findsNothing);
   });
 
   testWidgets("it holds all while sending, keeps all on a failure, and "
@@ -441,7 +487,7 @@ void main() {
     ]);
     await tapAndSettle(tester, find.text("Add screenshots"));
     expect(names(tester), ["Screenshot 1", "Screenshot 2"]);
-    const unread = "Couldn't read screenshot 2.";
+    const unread = 'Couldn\'t read "moved.png".';
     expect(find.text(unread), findsOne);
     // There, it is read out as it shows.
     final line = tester.getSemantics(find.text(unread));
