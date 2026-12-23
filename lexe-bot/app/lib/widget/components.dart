@@ -147,30 +147,83 @@ TextSpan spacedGroups(
   );
 }
 
-/// The wordmark: the ghost, then "lexe.bot".
+/// The ghost and name, with a deployment tag on staging and dev.
 class LxLogo extends StatelessWidget {
-  const LxLogo({super.key, this.size = Fonts.size500});
+  const LxLogo({
+    super.key,
+    this.size = Fonts.size500,
+    this.flavor = cfg.flavor,
+  });
 
   final double size;
+  final String flavor;
 
   @override
   Widget build(BuildContext context) {
-    final color = LxPalette.of(context).foreground;
-    return Text.rich(
+    final p = LxPalette.of(context);
+    final tag = cfg.flavorTag(this.flavor);
+    final logo = Text.rich(
       TextSpan(
         children: [
           WidgetSpan(
             alignment: PlaceholderAlignment.baseline,
             baseline: TextBaseline.alphabetic,
-            child: LxGhost(fontSize: this.size, color: color),
+            child: LxGhost(fontSize: this.size, color: p.foreground),
           ),
           const TextSpan(text: "lexe.bot"),
+          if (tag != null)
+            WidgetSpan(
+              alignment: PlaceholderAlignment.middle,
+              child: _FlavorTag(tag, size: this.size),
+            ),
         ],
       ),
-      style: Fonts.fontLogo.copyWith(fontSize: this.size, color: color),
-      // A widget in the text would split its semantics node, so the label
-      // keeps the one node the name alone has, without the ghost.
-      semanticsLabel: "lexe.bot",
+      style: Fonts.fontLogo.copyWith(fontSize: this.size, color: p.foreground),
+    );
+
+    // Read the name and tag as one label, without the decorative ghost.
+    return Semantics(
+      label: tag == null ? "lexe.bot" : "lexe.bot $tag",
+      excludeSemantics: true,
+      child: tag == null ? logo : FittedBox(fit: BoxFit.scaleDown, child: logo),
+    );
+  }
+}
+
+/// The pill beside [LxLogo], sized to match the web wordmark.
+class _FlavorTag extends StatelessWidget {
+  const _FlavorTag(this.tag, {required this.size});
+
+  final String tag;
+
+  /// The wordmark's font size.
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    final fontSize = 0.6 * this.size;
+    return Container(
+      margin: EdgeInsets.only(left: 0.3 * this.size),
+      padding: EdgeInsets.symmetric(
+        horizontal: 0.5 * fontSize,
+        vertical: 0.2 * fontSize,
+      ),
+      decoration: BoxDecoration(
+        color: p.link,
+        borderRadius: BorderRadius.circular(fontSize),
+      ),
+      child: Text(
+        this.tag,
+        // WidgetSpan already scales the whole pill with the name.
+        textScaler: TextScaler.noScaling,
+        style: Fonts.fontUI.copyWith(
+          fontSize: fontSize,
+          height: 1.0,
+          color: p.background,
+          fontVariations: [Fonts.weightSemiBold],
+        ),
+      ),
     );
   }
 }

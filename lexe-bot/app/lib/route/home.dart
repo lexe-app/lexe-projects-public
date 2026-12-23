@@ -149,9 +149,9 @@ class _SidebarHeader extends StatelessWidget {
     child: Padding(
       padding: const EdgeInsets.only(left: Space.s400, right: Space.s200),
       child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          const LxLogo(),
-          const Spacer(),
+          const Flexible(child: LxLogo()),
           IconButton(
             tooltip: "Files",
             onPressed: this.onFiles,

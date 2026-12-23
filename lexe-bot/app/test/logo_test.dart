@@ -50,4 +50,72 @@ void main() {
     expect(tester.getSemantics(find.byType(LxLogo)).label, "lexe.bot");
     semantics.dispose();
   });
+
+  testWidgets("a test deployment's wordmark carries its tag", (tester) async {
+    final semantics = tester.ensureSemantics();
+    for (final (flavor, tag) in [
+      ("staging", "Staging"),
+      ("dev", "Dev"),
+      ("prod", null),
+      ("design", null),
+    ]) {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: LxTheme.light(),
+          home: Scaffold(body: LxLogo(flavor: flavor)),
+        ),
+      );
+      final logo = find.byType(LxLogo);
+      final label = tag == null ? "lexe.bot" : "lexe.bot $tag";
+      expect(tester.getSemantics(logo).label, label, reason: flavor);
+      final tags = find.descendant(of: logo, matching: find.byType(Text));
+      // The name's own text, and the tag's if it has one.
+      expect(tags, findsNWidgets(tag == null ? 1 : 2), reason: flavor);
+      if (tag != null) expect(find.text(tag), findsOneWidget);
+    }
+    semantics.dispose();
+  });
+
+  testWidgets("the tagged logo fits at double text size", (tester) async {
+    for (final (family, file) in [
+      ("Hubot Sans", "Hubot-Sans"),
+      (Fonts.inter, "InterVariable"),
+    ]) {
+      final loader = FontLoader(family)
+        ..addFont(rootBundle.load("fonts/$file.ttf"));
+      await loader.load();
+    }
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+
+    // A 320 px toolbar with three actions, the desktop sidebar, and the
+    // signed-out page with its gutters.
+    for (final (width, size) in [
+      (140.0, Fonts.size500),
+      (228.0, Fonts.size500),
+      (272.0, Fonts.size700),
+    ]) {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: LxTheme.light(),
+          home: Scaffold(
+            body: Center(
+              child: SizedBox(
+                width: width,
+                child: LxLogo(size: size, flavor: "staging"),
+              ),
+            ),
+          ),
+        ),
+      );
+      final logo = find.byType(LxLogo);
+      final mark = tester.getRect(logo);
+      final tag = tester.getRect(find.text("Staging"));
+      expect(tester.getSemantics(logo).label, "lexe.bot Staging");
+      expect(tag.right, lessThanOrEqualTo(mark.right));
+      expect(tag.left, greaterThan(mark.center.dx));
+      expect(tag.center.dy, closeTo(mark.center.dy, mark.height * 0.2));
+      expect(tag.height / mark.height, closeTo(0.6, 0.06));
+    }
+  });
 }

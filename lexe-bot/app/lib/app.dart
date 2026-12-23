@@ -25,6 +25,7 @@ import 'package:flutter/gestures.dart' show GestureBinding;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show HardwareKeyboard;
 import 'package:lexe_bot/appearance.dart' show Appearance, AppearanceScope;
+import 'package:lexe_bot/cfg.dart' as cfg;
 import 'package:lexe_bot/places.dart' show placesOf;
 import 'package:lexe_bot/route/home.dart' show HomeShell;
 import 'package:lexe_bot/route/signed_out.dart'
@@ -69,7 +70,7 @@ class LexeBotApp extends StatelessWidget {
     child: ValueListenableBuilder(
       valueListenable: this.appearance,
       builder: (context, themeMode, _) => MaterialApp(
-        title: "lexe.bot",
+        title: cfg.appName,
         debugShowCheckedModeBanner: false,
         theme: LxTheme.light(),
         darkTheme: LxTheme.dark(),

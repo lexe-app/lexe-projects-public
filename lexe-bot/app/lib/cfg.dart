@@ -32,6 +32,21 @@ const String flavor =
     appFlavor ??
     String.fromEnvironment("LEXE_BOT_FLAVOR", defaultValue: "design");
 
+/// What a test deployment's client carries after the name, so that it isn't
+/// taken for production's: null for `prod` and for `design`, whose pictures
+/// are the store's.
+String? flavorTag(String flavor) => switch (flavor) {
+  "staging" => "Staging",
+  "dev" => "Dev",
+  _ => null,
+};
+
+/// The app's name, with the build's tag: `lexe.bot Staging`.
+final String appName = switch (flavorTag(flavor)) {
+  null => "lexe.bot",
+  final tag => "lexe.bot $tag",
+};
+
 /// The Store ID of the flavor's product in the Microsoft Store, which only
 /// prod has.
 const String? microsoftStoreId = flavor == "prod" ? "9PD5WCV5SQ9G" : null;

@@ -4,6 +4,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart' as rs;
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:lexe_bot/cfg.dart' as cfg;
 import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/widget/components.dart' show isDesktop;
 
@@ -74,7 +75,7 @@ class AppMenus extends StatelessWidget {
     return PlatformMenuBar(
       menus: [
         PlatformMenu(
-          label: "lexe.bot",
+          label: cfg.appName,
           menus: [
             const PlatformProvidedMenuItem(
               type: PlatformProvidedMenuItemType.about,
