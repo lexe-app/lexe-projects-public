@@ -21,7 +21,7 @@ use lexe_bot_core::{
     ids::{ConnectFlowId, ConnectorId},
     log::{
         AllowedTool, Connector, ConnectorState, ConnectorTool, Gate, Mode,
-        Outcome, ToolAllow,
+        Outcome, SendMode, ToolAllow,
     },
     offer,
     session::{
@@ -34,6 +34,7 @@ use serde_json::{Map, Value, json};
 use tokio::{net::TcpListener, sync::oneshot};
 
 use super::{
+    connections::settings,
     deleted::{RESET_AT, until_idle},
     memory::system,
     refusals::ack,
@@ -82,6 +83,8 @@ struct Service {
     scoped: bool,
     /// How many times its `add_task` changed.
     changes: usize,
+    /// Its server lists HEY's `update_draft` too.
+    drafts: bool,
     /// Where each list of its tools waits for the test to let it go, if
     /// lists are held.
     holds: Option<mpsc::UnboundedSender<oneshot::Sender<()>>>,
@@ -111,6 +114,7 @@ impl FakeService {
             scopes: HashMap::new(),
             scoped: false,
             changes: 0,
+            drafts: false,
             holds: None,
         }));
         let app = Router::new().fallback(answer).with_state(state.clone());
@@ -171,6 +175,11 @@ impl FakeService {
         self.state.lock().unwrap().changes += 1;
     }
 
+    /// Has its server list HEY's `update_draft` too.
+    fn draft(&self) {
+        self.state.lock().unwrap().drafts = true;
+    }
+
     /// Holds each list of its tools from now on, until the test sends on
     /// the sender that the list sends here.
     fn hold_lists(&self) -> mpsc::UnboundedReceiver<oneshot::Sender<()>> {
@@ -199,6 +208,18 @@ impl Service {
                     let changed =
                         format!("Adds a task, change {}", self.changes);
                     tools[1]["description"] = json!(changed);
+                }
+                if self.drafts {
+                    let tools = tools.as_array_mut().unwrap();
+                    tools.push(json!({
+                        "name": "update_draft",
+                        "title": "Edit a draft",
+                        "description": "Edits a draft",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": { "body": { "type": "string" } },
+                        },
+                    }));
                 }
                 json!({ "tools": tools, "ttlMs": 0 })
             }
@@ -1511,6 +1532,78 @@ async fn the_agent_lists_and_calls_a_connectors_tools() {
     assert_eq!(connectors_section(&requests[0]), section);
     let sent = requests.iter().map(Value::to_string).collect::<String>();
     assert!(!sent.contains(&service.server()));
+    world.assert_clean().await;
+    running.stop().await;
+}
+
+/// A listed service's tool that its list holds to reach nobody else, as
+/// HEY's holds `update_draft`, runs unasked in `auto` and asks in `ask`,
+/// as each turn's listing says.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_listed_services_tool_asks_only_in_ask() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let service = FakeService::start().await;
+    service.draft();
+    let connector = Connector {
+        name: "HEY".to_owned(),
+        listed: Some("hey".to_owned()),
+        ..world.connector_at(&service.server(), ConnectorState::Connected)
+    };
+    world.write_as_home(vec![record(connector.clone())]);
+    let vault = Vault {
+        entries: vec![entry(&service, connector.id, &refresh_token(0))],
+        rest: Default::default(),
+    };
+    world.set_vault(1, &vault);
+    let list = r#"{"connector":"HEY"}"#;
+    let edit = json!({
+        "connector": "HEY",
+        "tool": "update_draft",
+        "arguments": { "body": "Hi" },
+    });
+    let edit = edit.to_string();
+    let replies = [
+        Reply::calls("", &[("l1", "list_connector_tools", list)]),
+        Reply::calls("", &[("c1", "call_connector_tool", &edit)]),
+        Reply::text("Edited"),
+        Reply::calls("", &[("l2", "list_connector_tools", list)]),
+        Reply::calls("", &[("c2", "call_connector_tool", &edit)]),
+        Reply::text("Edited again"),
+    ];
+    let endpoint = ScriptedEndpoint::start(replies).await;
+    let running = world.start_agent(&endpoint).await;
+
+    // Whether each of `read_tasks`, `add_task` and `update_draft` asks, as
+    // a listing's result says. HEY's list names no `add_task`, so
+    // `add_task` may reach other people.
+    let asks = |result: &str| {
+        let (_, listing) = result.split_once(": ").unwrap();
+        let listing = serde_json::from_str::<Value>(listing).unwrap();
+        let tools = listing["tools"].as_array().unwrap().iter();
+        tools
+            .map(|tool| tool["asks"].as_bool().unwrap())
+            .collect::<Vec<_>>()
+    };
+    let chat = chat_id();
+    world.new_chat(chat, "Edit my draft");
+    let path = path_until(&world, chat, "assistant: Edited").await;
+    assert_eq!(asks(&path[3]), [false, true, false]);
+    assert_eq!(path[5], "call c1");
+    assert!(path[6].contains("Done: update_draft"), "{path:?}");
+
+    world
+        .device
+        .write(&world.backend, settings(Mode::Ask, SendMode::Ask));
+    let again = chat_id();
+    world.new_chat(again, "Edit it again");
+    let path = path_until(&world, again, "call c2 (gated)").await;
+    assert_eq!(asks(&path[3]), [false, true, true]);
+    let call = head(&world.model(), &again).unwrap();
+    world.approve(again, call, true);
+    let path = path_until(&world, again, "assistant: Edited again").await;
+    assert_eq!(path[path.len() - 3], "allowed");
+    let edited = ("update_draft".to_owned(), json!({ "body": "Hi" }));
+    assert_eq!(service.calls(), [edited.clone(), edited]);
     world.assert_clean().await;
     running.stop().await;
 }

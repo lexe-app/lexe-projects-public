@@ -2374,7 +2374,7 @@ fn sends(send: SendMode) -> Body {
 }
 
 /// Settings in `mode` with `send` as given.
-fn settings(mode: Mode, send: SendMode) -> Body {
+pub(super) fn settings(mode: Mode, send: SendMode) -> Body {
     Body::Settings(Settings {
         model: None,
         model_fixed: false,

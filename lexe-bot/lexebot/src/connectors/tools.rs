@@ -334,15 +334,15 @@ impl Tool for OfferConnector {
 }
 
 impl ListConnectorTools {
-    /// The tools of the connector `input` names, cut to what the model
-    /// reads at once.
-    async fn list(&self, input: Value) -> Result<String, String> {
+    /// The tools of the connector `input` names, each saying whether a call
+    /// of it asks in `mode`, cut to what the model reads at once.
+    async fn list(&self, input: Value, mode: Mode) -> Result<String, String> {
         let input = args::read::<ToolsInput>(self, &input)?;
         let connector = self.0.named(&input.connector)?;
         let list = self.0.tools(&connector).await?;
         let tools = list.tools.iter().map(|tool| {
             let kept = Connectors::kept(&connector, tool);
-            let asks = self.0.gate(Mode::Auto, &connector, &kept).is_some();
+            let asks = self.0.gate(mode, &connector, &kept).is_some();
             json!({
                 "name": tool.name,
                 "description": tool
@@ -402,9 +402,9 @@ impl Tool for ListConnectorTools {
     async fn run(
         &self,
         input: Value,
-        _: &mut ToolContext<'_>,
+        cx: &mut ToolContext<'_>,
     ) -> Result<String, ToolError> {
-        self.list(input).await.map_err(ToolError::Failed)
+        self.list(input, cx.mode()).await.map_err(ToolError::Failed)
     }
 }
 
@@ -487,8 +487,8 @@ impl Tool for CallConnectorTool {
 
     fn description(&self) -> &str {
         "Call one of a connector's tools, with arguments that fit its input \
-         schema as list_connector_tools gives it. A tool that may change \
-         something asks the user first, unless they allowed it always."
+         schema as list_connector_tools gives it. It asks the user first \
+         where list_connector_tools says so."
     }
 
     fn schema(&self) -> Value {
@@ -502,8 +502,8 @@ impl Tool for CallConnectorTool {
                 },
                 "tool": {
                     "type": "string",
-                    "description": "The tool's name, as \
-                                    list_connector_tools gives it.",
+                    "description": "One that list_connector_tools \
+                                    gave; it has no tool that lists tools.",
                 },
                 "arguments": {
                     "type": "object",
@@ -674,8 +674,11 @@ mod helpers {
     /// then runs unasked if it is a listed service's, whose `sends` names
     /// it and whose list doesn't have it always ask, and else asks. One
     /// that [`Listed::always_asks`] asks in every mode, allowed or not. Any
-    /// other asks in every mode, unless it is a listed service's read-only
-    /// tool, or is allowed.
+    /// other of a listed service's, which its list holds to reach nobody
+    /// else, runs unasked in `auto`, and in `ask` if it is read-only or
+    /// allowed. Nothing sorted the tools of a connector added by its
+    /// address, at a listed host or another, so any other tool of it asks
+    /// in both modes unless it is allowed.
     pub(super) fn gate(
         mode: Mode,
         send: SendMode,
@@ -700,7 +703,8 @@ mod helpers {
         if rules.is_some_and(|rules| rules.always_asks(tool)) {
             return Some(Gate::Approval);
         }
-        let trusted = listed.is_some() && tool.read_only;
+        let trusted =
+            listed.is_some() && (mode == Mode::Auto || tool.read_only);
         (!trusted && !allowed).then_some(Gate::Approval)
     }
 
@@ -807,11 +811,12 @@ mod test {
     /// sending tools nor its other tools name it, follows the account's
     /// `send`, whatever is allowed; one that the list has always ask, or
     /// that may change something while the service's sending tools are
-    /// unread, asks in every mode whatever is allowed; and any other asks
-    /// in every mode unless it is a listed service's read-only tool, or the
-    /// user allowed it. A connector added by an address at a listed
-    /// service's host is held to those rules, but no tool of its runs
-    /// unasked unless the user allowed it.
+    /// unread, asks in every mode whatever is allowed; any other of a listed
+    /// service's runs unasked in `auto`, and in `ask` if it is read-only or
+    /// allowed; and any other asks in every mode unless the user allowed
+    /// it. A connector added by an address at a listed service's host is
+    /// held to those rules, but no tool of its runs unasked unless the user
+    /// allowed it.
     #[test]
     fn a_calls_gate() {
         let listed = Listed {
@@ -850,9 +855,13 @@ mod test {
             (ask, SendMode::Ask, listed, &read, false, None),
             // An added address's hints aren't believed.
             (auto, SendMode::Ask, None, &read, false, asks),
-            (auto, SendMode::Auto, listed, &write, false, asks),
             (ask, SendMode::Ask, listed, &write, true, None),
             (ask, SendMode::Ask, None, &write, true, None),
+            // An added address's tools ask in both modes unless allowed.
+            (ask, SendMode::Ask, None, &write, false, asks),
+            (auto, SendMode::Ask, None, &write, false, asks),
+            (auto, SendMode::Auto, None, &write, false, asks),
+            (auto, SendMode::Auto, None, &write, true, None),
             (auto, SendMode::Ask, listed, &pay, false, asks),
             (auto, SendMode::Auto, listed, &pay, true, asks),
             (ask, SendMode::Ask, listed, &pay, true, asks),
@@ -867,10 +876,14 @@ mod test {
             (ask, SendMode::Ask, listed, &edit, true, signed),
             (auto, SendMode::Ask, listed, &edit, true, signed),
             (auto, SendMode::Auto, listed, &edit, true, asks),
-            // One that the other tools name asks, and may be allowed.
+            // One that `others` names asks only in `ask`, and may be allowed.
             (ask, SendMode::Ask, listed, &find, false, asks),
+            (ask, SendMode::Auto, listed, &write, false, asks),
+            (Mode::Unknown, SendMode::Auto, listed, &write, false, asks),
             (ask, SendMode::Ask, listed, &find, true, None),
-            (auto, SendMode::Auto, listed, &find, false, asks),
+            (auto, SendMode::Ask, listed, &write, false, None),
+            (auto, SendMode::Auto, listed, &write, false, None),
+            (auto, SendMode::Auto, listed, &find, false, None),
             (auto, SendMode::Ask, listed, &find, true, None),
             // Until a service's sending tools are read, any may send.
             (ask, SendMode::Ask, unread, &read, false, None),
@@ -888,6 +901,10 @@ mod test {
         let hosted = [
             (auto, SendMode::Auto, listed, &read, false, asks),
             (ask, SendMode::Ask, listed, &read, true, None),
+            (ask, SendMode::Ask, listed, &write, false, asks),
+            (auto, SendMode::Ask, listed, &write, false, asks),
+            (auto, SendMode::Auto, listed, &write, false, asks),
+            (auto, SendMode::Auto, listed, &find, false, asks),
             (ask, SendMode::Ask, listed, &write, true, None),
             (auto, SendMode::Auto, listed, &pay, true, asks),
             (auto, SendMode::Auto, listed, &send, true, asks),
