@@ -195,15 +195,19 @@ const PICTURES: Record<string, string> = {
 
 /**
  * How a file named `name` shows here, by its name's ending, and its type:
- * a picture in place, a PDF in the browser's own viewer, or neither.
+ * a picture in place, a PDF in the browser's own viewer, a page in the page
+ * viewer, or none of these.
  */
 export function shownAs(
   name: string,
-): { kind: "picture" | "pdf"; type: string } | null {
+): { kind: "picture" | "pdf" | "page"; type: string } | null {
   const dot = name.lastIndexOf(".");
   if (dot < 0) return null;
   const ending = name.slice(dot + 1).toLowerCase();
   if (ending === "pdf") return { kind: "pdf", type: "application/pdf" };
+  if (ending === "html" || ending === "htm") {
+    return { kind: "page", type: "text/html" };
+  }
   const picture = PICTURES[ending];
   return picture ? { kind: "picture", type: picture } : null;
 }

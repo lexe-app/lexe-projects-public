@@ -206,6 +206,9 @@ pub enum FileKind {
 pub struct FileView {
     /// As asked until the home reads it, then as it resolved.
     pub path: String,
+    /// As `read_file` was given it. A home may spell the path it answers
+    /// another way, so the UI that asked finds the file by this one.
+    pub asked_path: String,
     /// The path's last part, under which it downloads.
     pub name: String,
     pub state: FileState,
@@ -410,7 +413,10 @@ enum Ask {
 
 /// The file that `read_file` asked for last.
 pub(crate) struct ShownFile {
+    /// Its `path` becomes the path as the home answered.
     asked: Asked<FileState>,
+    /// The path as `read_file` was given it.
+    asked_path: String,
     /// The SHA-256 of what shows, once it is read whole.
     hash: Option<FileHash>,
     /// What the home has in its place since.
@@ -1296,6 +1302,7 @@ impl AccountState {
         });
         let file = files.file.as_ref().map(|file| FileView {
             path: file.asked.path.clone(),
+            asked_path: file.asked_path.clone(),
             name: helpers::name(&file.asked.path).to_owned(),
             state: file.asked.state.clone(),
             copy: file.asked.copy(file.hash.is_some()),
@@ -1559,6 +1566,7 @@ impl Ask {
 impl ShownFile {
     fn new(path: String) -> Self {
         Self {
+            asked_path: path.clone(),
             asked: Asked::new(path, FileState::Loading),
             hash: None,
             newer: None,
@@ -2076,6 +2084,46 @@ mod test {
         let mut download = Download::new("a.md".to_owned());
         let large = range(0, MAX_COPY_LEN + 1, b"abc");
         assert_eq!(download.take(large), Read::Changed);
+    }
+
+    /// A cloud home answers `~/a.html` as `a.html`, and a computer answers a
+    /// path under its home folder from `~/`. A file's view keeps the path
+    /// asked for beside the path answered.
+    #[test]
+    fn keeps_the_path_asked_for() {
+        let account = Keys::from_seed_bytes([1; 32]).account;
+        let device = Device::with_writer(WriterId::from_array([2; 16]));
+        let mut state =
+            AccountState::new(device, Model::new(*account.public_key(), 0));
+        let home = HomeId::from_array([3; 16]);
+        state.session_opened(home);
+        for (asked, answered) in [
+            ("~/pages/a.html", "pages/a.html"),
+            ("./pages/a.html", "pages/a.html"),
+            ("/Users/me/pages/a.html", "~/pages/a.html"),
+        ] {
+            state.read_file(home, asked.to_owned(), 0);
+            let effects = std::mem::take(&mut state.effects);
+            let request = effects.into_iter().find_map(|effect| match effect {
+                Effect::Session {
+                    message: ToHome::ReadFile { request, .. },
+                    ..
+                } => Some(request),
+                _ => None,
+            });
+            let outcome = FileOutcome::Read {
+                path: answered.to_owned(),
+                size: 2,
+                data: b"Hi".to_vec(),
+            };
+            state.file_read(home, request.unwrap(), outcome, 0);
+
+            let file = state.home_files_view(home).file.unwrap();
+            assert_eq!(file.path, answered);
+            assert_eq!(file.asked_path, asked);
+            assert_eq!(file.name, "a.html");
+            assert!(matches!(file.state, FileState::Text { .. }), "{asked}");
+        }
     }
 
     /// Paths of one file resolve alike, as its cloud home does.

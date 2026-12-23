@@ -228,7 +228,7 @@ describe("copyNotice", () => {
 });
 
 describe("shownAs", () => {
-  it("shows pictures and PDFs by their names' endings", () => {
+  it("shows pictures, PDFs and pages by their names' endings", () => {
     expect(shownAs("logo.PNG")).toEqual({
       kind: "picture",
       type: "image/png",
@@ -238,10 +238,13 @@ describe("shownAs", () => {
       kind: "pdf",
       type: "application/pdf",
     });
+    for (const name of ["deck.html", "Old.HTM"]) {
+      expect(shownAs(name)).toEqual({ kind: "page", type: "text/html" });
+    }
   });
 
   it("shows nothing else", () => {
-    for (const name of ["notes.md", "png", "archive.zip", "photo.heic"]) {
+    for (const name of ["notes.md", "png", "a.xhtml", "html", "a.html.txt"]) {
       expect(shownAs(name)).toBeNull();
     }
   });

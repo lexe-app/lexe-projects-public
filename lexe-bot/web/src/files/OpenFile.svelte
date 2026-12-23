@@ -10,6 +10,7 @@ import Icon from "../ui/Icon.svelte";
 import Spinner from "../ui/Spinner.svelte";
 import { decodeBase64, download } from "./download";
 import { formatSize, isCsv, shownAs } from "./files";
+import { openPage } from "./openPage";
 import {
   Changed,
   MAX_DOWNLOAD,
@@ -22,10 +23,10 @@ import {
 /**
  * A file on a home's computer: its name and size, Download, and what it
  * holds: a picture in place, a PDF to open in the browser's own viewer,
- * markdown as a reply shows it, other text as it is, or why it can't show
- * here. A file too large for `read_file` is read by ranges, from a home
- * that takes them: a picture or a PDF up to `MAX_SHOWN`, to show, and any
- * file up to `MAX_DOWNLOAD`, to download.
+ * markdown as a reply shows it, other text as it is, a page's with View
+ * page, or why it can't show here. A file too large for `read_file` is read
+ * by ranges, from a home that takes them: a picture or a PDF up to
+ * `MAX_SHOWN`, to show, and any file up to `MAX_DOWNLOAD`, to download.
  */
 let {
   home,
@@ -89,7 +90,7 @@ $effect(() => {
  * those read by ranges. Gives what stops the reading and frees the URL.
  */
 function showWhole(): (() => void) | undefined {
-  if (!file || !shown) return;
+  if (!file || !shown || shown.kind === "page") return;
   const { type } = shown;
   const show = (data: Blob) => {
     blob = { kind: "read", url: URL.createObjectURL(data), data };
@@ -160,6 +161,16 @@ function save() {
           >
             Open PDF
           </a>
+        {/if}
+        {#if shown?.kind === "page" && file && contents.kind === "text"}
+          {@const path = file.path}
+          <button
+            type="button"
+            class="secondary sm"
+            onclick={() => openPage(home.id, path)}
+          >
+            <Icon name="eye" size={14} /> View page
+          </button>
         {/if}
         <button type="button" class="secondary sm" onclick={save}>
           <Icon name="download" size={14} /> Download

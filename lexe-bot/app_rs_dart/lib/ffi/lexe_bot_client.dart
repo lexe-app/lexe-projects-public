@@ -264,12 +264,14 @@ class FfiConverterFileRangeView {
 
 class FileView {
   final String path;
+  final String askedPath;
   final String name;
   final FileState state;
   final CopyView? copy;
   final Newer? newer;
   const FileView({
     required this.path,
+    required this.askedPath,
     required this.name,
     required this.state,
     this.copy,
@@ -280,12 +282,13 @@ class FileView {
       identical(this, other) ||
       other is FileView &&
           path == other.path &&
+          askedPath == other.askedPath &&
           name == other.name &&
           state == other.state &&
           copy == other.copy &&
           newer == other.newer;
   @override
-  get hashCode => (path, name, state, copy, newer).hashCode;
+  get hashCode => (path, askedPath, name, state, copy, newer).hashCode;
 }
 
 class FfiConverterFileView {
@@ -300,6 +303,11 @@ class FfiConverterFileView {
     );
     final path = path_lifted.value;
     new_offset += path_lifted.bytesRead;
+    final askedPath_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final askedPath = askedPath_lifted.value;
+    new_offset += askedPath_lifted.bytesRead;
     final name_lifted = FfiConverterString.read(
       Uint8List.view(buf.buffer, new_offset),
     );
@@ -321,7 +329,14 @@ class FfiConverterFileView {
     final newer = newer_lifted.value;
     new_offset += newer_lifted.bytesRead;
     return LiftRetVal(
-      FileView(path: path, name: name, state: state, copy: copy, newer: newer),
+      FileView(
+        path: path,
+        askedPath: askedPath,
+        name: name,
+        state: state,
+        copy: copy,
+        newer: newer,
+      ),
       new_offset - buf.offsetInBytes,
     );
   }
@@ -329,6 +344,7 @@ class FfiConverterFileView {
   static RustBuffer lower(FileView value) {
     final total_length =
         FfiConverterString.allocationSize(value.path) +
+        FfiConverterString.allocationSize(value.askedPath) +
         FfiConverterString.allocationSize(value.name) +
         FfiConverterFileState.allocationSize(value.state) +
         FfiConverterOptionalCopyView.allocationSize(value.copy) +
@@ -343,6 +359,10 @@ class FfiConverterFileView {
     int new_offset = buf.offsetInBytes;
     new_offset += FfiConverterString.write(
       value.path,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterString.write(
+      value.askedPath,
       Uint8List.view(buf.buffer, new_offset),
     );
     new_offset += FfiConverterString.write(
@@ -366,6 +386,7 @@ class FfiConverterFileView {
 
   static int allocationSize(FileView value) {
     return FfiConverterString.allocationSize(value.path) +
+        FfiConverterString.allocationSize(value.askedPath) +
         FfiConverterString.allocationSize(value.name) +
         FfiConverterFileState.allocationSize(value.state) +
         FfiConverterOptionalCopyView.allocationSize(value.copy) +

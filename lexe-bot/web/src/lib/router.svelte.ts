@@ -225,6 +225,11 @@ export function takeFragment(): string {
   }
 }
 
+/** Whether `e` is a plain click: the main button, without a modifier key. */
+export function plainClick(e: MouseEvent): boolean {
+  return e.button === 0 && !(e.metaKey || e.ctrlKey || e.shiftKey || e.altKey);
+}
+
 /**
  * Follows an in-app link without a page load, as opened from the in-app path
  * `back` if given, unless a modifier key asks for a new tab. Returns whether
@@ -235,9 +240,7 @@ export function followLink(
   path: string,
   back?: string,
 ): boolean {
-  if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) {
-    return false;
-  }
+  if (!plainClick(e)) return false;
   e.preventDefault();
   navigate(path, { back });
   return true;

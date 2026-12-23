@@ -1585,6 +1585,11 @@ export type FileView = {
  */
 path: string, 
 /**
+ * As `read_file` was given it. A home may spell the path it answers
+ * another way, so the UI that asked finds the file by this one.
+ */
+asked_path: string, 
+/**
  * The path's last part, under which it downloads.
  */
 name: string, state: FileState, 

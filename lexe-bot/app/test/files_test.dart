@@ -2043,7 +2043,12 @@ HomeView _withFiles(
     ),
     file: file == null
         ? null
-        : FileView(path: "data.csv", name: "data.csv", state: file),
+        : FileView(
+            path: "data.csv",
+            askedPath: "data.csv",
+            name: "data.csv",
+            state: file,
+          ),
   ),
 );
 
