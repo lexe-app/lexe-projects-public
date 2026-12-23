@@ -7,12 +7,10 @@ import type {
 } from "../../wasm/lexe_bot_wasm.js";
 import { announceChanges, live } from "../lib/announce.svelte";
 import { render } from "../test/mount.svelte";
-import { PATHS } from "../ui/icons";
 import Approval from "./Approval.svelte";
 
 type Asks = Extract<BlockContent, { kind: "approval" }>;
 
-const SVG = "http://www.w3.org/2000/svg";
 const WHY =
   "This computer runs commands outside a sandbox, so the agent asks first.";
 const ASKED = { kind: "asked", signed: false } as const;
@@ -130,23 +128,6 @@ describe("an approval's card", () => {
 
     set({ content: always({ kind: "answering", allow: true }) });
     expect(text()).toBe("Allow: Running ls $ ls Allowing…");
-  });
-
-  it("marks Deny and Allow with a symbol, which isn't read out", () => {
-    const { control } = render(Approval, {
-      chat: "c",
-      content: { ...approval(ASKED, null), always: true },
-    });
-    const symbols = { Deny: PATHS.x, Allow: PATHS.check };
-    for (const [name, path] of Object.entries(symbols)) {
-      const symbol = control(name).querySelector("svg");
-      expect(symbol?.getAttribute("aria-hidden")).toBe("true");
-      const drawn = document.createElementNS(SVG, "svg");
-      drawn.innerHTML = path;
-      const shapes = [...(symbol?.children ?? [])].map((e) => e.outerHTML);
-      expect(shapes).toEqual([...drawn.children].map((e) => e.outerHTML));
-    }
-    expect(control("Always allow").querySelector("svg")).toBeNull();
   });
 
   it("allows a tool that asks every time, or may, only once", () => {

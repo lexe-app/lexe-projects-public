@@ -128,7 +128,6 @@ function alwaysAllow() {
   {#if state.kind === "asked"}
     <div class="buttons">
       <button type="button" class="secondary sm" onclick={() => answer(false)}>
-        <Icon name="x" size={14} stroke={2.75} />
         Deny
       </button>
       {#if content.always}
@@ -137,7 +136,6 @@ function alwaysAllow() {
         </button>
       {/if}
       <button type="button" class="sm" onclick={() => answer(true)}>
-        <Icon name="check" size={14} stroke={2.75} />
         Allow
       </button>
     </div>
@@ -434,7 +432,6 @@ function alwaysAllow() {
   }
 
   .buttons button {
-    gap: var(--space-1);
     min-width: 5.5rem;
   }
 </style>
