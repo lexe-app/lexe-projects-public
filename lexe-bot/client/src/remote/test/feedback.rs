@@ -17,7 +17,7 @@ fn screenshot() -> Vec<u8> {
 
 /// The account offers feedback in each environment, as each has a key to
 /// seal it to.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn feedback_is_offered_where_it_can_be_sent() {
     let (_, _, watch) = signed_up().await;
     let Some(SessionView::Ready { account }) = &watch.session else {
@@ -38,7 +38,7 @@ async fn feedback_is_offered_where_it_can_be_sent() {
 
 /// A feedback goes sealed, with its counts in the query, and with the
 /// chat in view if asked.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_feedback_is_sealed_and_sent() {
     let (client, platform, mut watch) = signed_up().await;
     let home = *platform.servers().homes.keys().next().unwrap();
@@ -68,7 +68,7 @@ async fn a_feedback_is_sealed_and_sent() {
 /// words; its refusal of one too large says what to leave out; a server
 /// from before feedback, and any other failure, say to try again; and a
 /// locked device sends none.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_refused_feedback_says_why() {
     let (client, platform, _watch) = signed_up().await;
     let send = || client.send_feedback("Hi".to_owned(), Vec::new(), None);
