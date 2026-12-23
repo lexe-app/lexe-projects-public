@@ -52,6 +52,7 @@ pub mod mark;
 pub mod offer;
 pub mod order;
 pub mod pictures;
+pub mod places;
 pub mod products;
 pub mod question;
 pub mod release;
