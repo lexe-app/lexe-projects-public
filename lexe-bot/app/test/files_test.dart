@@ -825,6 +825,45 @@ void main() {
       expect(find.text("lost+found"), findsNothing);
     });
 
+    testWidgets("on a desktop, showing hidden entries moves nothing in the "
+        "header", (tester) async {
+      final store = await start(tester, "connections_none");
+      await show(tester, store, width: 1000);
+      await untilShown(tester, find.text("archive.zip"));
+
+      // Where the header's buttons are, and the toggle's icon and label.
+      List<Rect> places(String label, IconData icon) => [
+        for (final button in [
+          find.byTooltip("New folder"),
+          find.byTooltip("Upload"),
+          find.ancestor(
+            of: find.text(label),
+            matching: find.bySubtype<TextButton>(),
+          ),
+          find.ancestor(
+            of: find.text("Trash"),
+            matching: find.bySubtype<TextButton>(),
+          ),
+          find.byTooltip("Refresh"),
+          find.byIcon(icon),
+        ])
+          tester.getRect(button),
+      ];
+      const shows = "Show hidden (3)";
+      const hide = "Hide hidden";
+      final before = places(shows, LxIcons.visibility);
+      final labelAt = tester.getTopLeft(find.text(shows));
+      expect(find.text(hide), findsNothing);
+
+      await tester.tap(find.text(shows));
+      await tester.pumpAndSettle();
+      expect(find.text("lost+found"), findsOneWidget);
+      expect(places(hide, LxIcons.visibilityOff), before);
+      expect(tester.getTopLeft(find.text(hide)), labelAt);
+      expect(find.text(shows), findsNothing);
+      expect(find.byIcon(LxIcons.visibility), findsNothing);
+    });
+
     testWidgets("a phone's header holds New folder, Upload, and a menu that "
         "refreshes, shows hidden entries and opens the Trash, after the "
         "home's name, cut to fit", (tester) async {

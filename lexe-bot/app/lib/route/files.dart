@@ -720,14 +720,16 @@ class _FilesPageState extends State<FilesPage> {
     required int hidden,
     required bool trash,
   }) {
-    final label = this.showHidden ? "Hide hidden" : "Show hidden ($hidden)";
+    final show = "Show hidden ($hidden)";
+    const hide = "Hide hidden";
     final icon = this.showHidden ? LxIcons.visibilityOff : LxIcons.visibility;
     void toggle() => this.setState(() => this.showHidden = !this.showHidden);
 
     if (MediaQuery.sizeOf(context).width < LxBreakpoints.wide) {
       final items = [
         if (refresh) MoreMenuItem(LxIcons.regenerate, "Refresh", this.refresh),
-        if (hidden > 0) MoreMenuItem(icon, label, toggle),
+        if (hidden > 0)
+          MoreMenuItem(icon, this.showHidden ? hide : show, toggle),
         if (trash) MoreMenuItem(LxIcons.delete, "Trash", this.openTrash),
       ];
       return switch (items) {
@@ -752,7 +754,11 @@ class _FilesPageState extends State<FilesPage> {
           onPressed: toggle,
           style: labelled,
           icon: Icon(icon),
-          label: Text(label),
+          // As wide as the wider label, so that a press moves no button.
+          label: IndexedStack(
+            index: this.showHidden ? 1 : 0,
+            children: [Text(show), const Text(hide)],
+          ),
         ),
       if (trash)
         TextButton.icon(
