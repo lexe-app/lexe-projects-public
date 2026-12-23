@@ -462,8 +462,9 @@ class SectionLabel extends StatelessWidget {
   }
 }
 
-/// The title of a part of a section, quieter than a [SectionLabel]: a home's
-/// "Secrets" in Settings, or Sign-in's "Password".
+/// The title of a part of a section: a home's "Secrets" in Settings, or
+/// Sign-in's "Password". It has the colour of the rows under it, but is
+/// smaller and bolder, so that it reads as their name and not as one of them.
 class PartTitle extends StatelessWidget {
   const PartTitle(this.title, {super.key});
 
@@ -473,7 +474,7 @@ class PartTitle extends StatelessWidget {
   Widget build(BuildContext context) => Text(
     this.title,
     style: Fonts.fontUI.copyWith(
-      color: LxPalette.of(context).fgSecondary,
+      color: LxPalette.of(context).foreground,
       fontSize: Fonts.size100,
       fontVariations: [Fonts.weightSemiBold],
     ),
