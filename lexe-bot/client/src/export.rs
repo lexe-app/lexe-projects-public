@@ -208,7 +208,9 @@ impl AccountState {
                         body.fenced("json", &helpers::pretty(tool));
                     }
                 }
-                None => body.line("This device holds no copy of them."),
+                None => body.line(
+                    "This device holds no copy of the model's instructions.",
+                ),
             }
         }
 
@@ -1916,7 +1918,7 @@ Exported from lexe.bot with thinking, tool use, the model's instructions and tec
 
 ## What the computer gives the model
 
-This device holds no copy of them.
+This device holds no copy of the model's instructions.
 ";
         assert_eq!(export.text, expected);
     }

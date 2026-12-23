@@ -208,7 +208,7 @@ describe("exporting a chat, on the fake", () => {
       // The fake's homes save no copy of what they give the model.
       const noCopy =
         "\n\n## What the computer gives the model\n\n" +
-        "This device holds no copy of them.\n";
+        "This device holds no copy of the model's instructions.\n";
       expect(text.endsWith(noCopy)).toBe(part === "instructions");
     }
 
