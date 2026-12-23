@@ -64,7 +64,7 @@ async fn read_whole(client: &Client, platform: &TestPlatform, writer: &Writer) {
 /// another device's record, one forged, one nobody can read and one
 /// replayed, as they come live, as another device reads them a page of
 /// any size at a time, and as the replica gives them after a restart.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_chain_is_the_logs_own() {
     let (client, platform, watch) = signed_up().await;
     let writer = Writer::of(&client);
@@ -96,7 +96,7 @@ async fn the_chain_is_the_logs_own() {
 
 /// A server that reorders this device's records is refused, and the device
 /// still says it read as far as before them, across a restart too.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn refused_entries_never_enter_the_chain() {
     let (client, platform, mut watch) = signed_up().await;
     let writer = Writer::of(&client);
@@ -137,7 +137,7 @@ async fn refused_entries_never_enter_the_chain() {
 /// old one holds an entry of each kind it keeps: signed records, husks, an
 /// unsigned entry that opened, one that didn't, and an uncounted one, so
 /// the rebuild must chain each as the old one did.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_rebuild_states_the_old_chain() {
     let (client, platform, mut watch) = signed_up().await;
     super::erase::start_erasing(&platform, &mut watch).await;
@@ -218,7 +218,7 @@ async fn a_rebuild_states_the_old_chain() {
 /// past it, and to each entry as it judged it. A log that took one back or
 /// changed one meanwhile is refused, and the device states the old chain,
 /// across a restart too.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_rebuild_reads_again_as_it_judged() {
     for shorter in [true, false] {
         let (platform, writer, read) = read_three().await;
@@ -251,7 +251,7 @@ async fn a_rebuild_reads_again_as_it_judged() {
 /// A rebuild starts only with the old replica's chain: a replica that
 /// won't read whole fails the unlock and stays, and the next unlock
 /// rebuilds it, holding the log to the entries before its last.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_rebuild_starts_with_the_old_chain() {
     let (platform, writer, _) = read_three().await;
     rebuilds(&platform).await;
@@ -284,7 +284,7 @@ async fn a_rebuild_starts_with_the_old_chain() {
 
 /// A refused rebuild keeps stating the old replica's chain, after a later
 /// release's stamp too, which a refused replica never rebuilds for.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_refused_rebuild_keeps_the_old_chain() {
     let (platform, writer, read) = read_three().await;
     rebuilds(&platform).await;
@@ -353,7 +353,7 @@ async fn refused_as_different(watch: &mut Watch) {
 /// Neither a shorter log, one that changed an entry, one of another epoch
 /// nor a server that fails takes away how far the device read, across a
 /// restart too.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_server_cant_empty_a_replica() {
     #[derive(Debug)]
     enum Server {
@@ -409,7 +409,7 @@ async fn the_server_cant_empty_a_replica() {
 
 /// A cloud home hears how far the device read as its session opens, and
 /// again as the replica grows; a machine home's session hears none of it.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn seen_goes_only_to_cloud_homes() {
     let (client, platform) = client_with(without_computer());
     let (client, platform, mut watch) = sign_up_shown(client, platform).await;
@@ -494,7 +494,7 @@ async fn seen_goes_only_to_cloud_homes() {
 }
 
 /// A client whose config doesn't say so tells no home how far it read.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn sends_no_seen_unless_its_config_says() {
     let (client, platform, mut watch) = signed_up().await;
     let cloud = cloud_home(&platform).await;
