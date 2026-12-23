@@ -41,7 +41,7 @@ import 'package:url_launcher_platform_interface/url_launcher_platform_interface.
 
 import 'credit_page_test.dart' show day, dayOf, until;
 import 'credit_views.dart' show creditsView, visa;
-import 'fake.dart' show startFake, untilShown;
+import 'fake.dart' show drawUntil, startFake, untilShown;
 import 'fixtures.dart' show RecordingLauncher, TestStore;
 import 'pay_on_web_test.dart' show buttons, ios, says;
 import 'storefront_test.dart' show inStore;
@@ -315,7 +315,13 @@ void main() {
       await untilShown(tester, find.text("Subscribe"));
 
       await tester.tap(find.text("Subscribe"));
-      await untilShown(tester, find.text("Renews through the App Store."));
+      // The credit update can arrive before the purchase outcome.
+      final renewal = find.text("Renews through the App Store.");
+      await drawUntil(
+        tester,
+        () => renewal.evaluate().isNotEmpty && appStore.finished.isNotEmpty,
+        what: "the renewal and the finished purchase",
+      );
       expect(appStore.bought, [(product: planProduct, token: token)]);
       expect(appStore.finished, hasLength(1));
       expect(find.text(appStoreMethod), findsOneWidget);
