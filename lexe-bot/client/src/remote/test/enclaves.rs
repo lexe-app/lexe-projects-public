@@ -66,7 +66,7 @@ async fn kept(platform: &TestPlatform) -> Option<Vec<u8>> {
 /// A cloud home's report shows, and a status without one, as an older
 /// home's, changes nothing. A restart reads it back, unless it is mangled
 /// or too large, and a sign-out deletes it.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn keeps_the_cloud_homes_report() {
     let (client, platform, mut watch) = signed_up_with_credit().await;
     let cloud = *platform.servers().homes.keys().next().unwrap();
@@ -140,7 +140,7 @@ async fn keeps_the_cloud_homes_report() {
 
 /// A computer's report doesn't show, as nothing on the page vouches for a
 /// computer, and isn't kept.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn keeps_no_report_of_a_computer() {
     let (client, platform, mut watch) = signed_up().await;
     let laptop = machine_home(&platform, &Writer::of(&client), "Laptop", false);
