@@ -5,7 +5,11 @@
 //! `1-30/2`). As in Vixie cron, if both day fields are restricted, a day
 //! that matches either matches.
 
-use std::str::FromStr;
+use std::{
+    fmt::{self, Display, Formatter},
+    num::IntErrorKind,
+    str::FromStr,
+};
 
 use jiff::{
     Timestamp,
@@ -27,10 +31,40 @@ pub struct Cron {
     any_weekday: bool,
 }
 
-/// Not a cron expression.
+/// Why a text isn't a cron expression. Its words are the whole refusal of
+/// a routine's `cron`, for the model to try again by.
 #[derive(Debug, Eq, PartialEq, thiserror::Error)]
-#[error("Invalid cron expression: {0}")]
-pub struct InvalidCron(&'static str);
+pub enum InvalidCron {
+    /// It has this many fields.
+    Count(usize),
+    /// `field`, given as `text`, is the first that is wrong.
+    Field {
+        field: Field,
+        text: String,
+        fault: Fault,
+    },
+}
+
+/// One of the five fields, which takes values from `min` to `max`.
+#[derive(Debug, Eq, PartialEq)]
+pub struct Field {
+    name: &'static str,
+    min: u32,
+    max: u32,
+}
+
+/// What is wrong with a field.
+#[derive(Debug, Eq, PartialEq)]
+pub enum Fault {
+    /// This part of it isn't a number, where one is needed.
+    NotANumber(String),
+    /// A value is under the field's least or over its most.
+    OutOfRange,
+    /// A range runs from the larger number to the smaller.
+    Backwards,
+    /// A step isn't a number, or is zero.
+    Step,
+}
 
 impl Cron {
     /// How far ahead to look for a match before giving up, as for an
@@ -105,44 +139,6 @@ impl Cron {
         month && day
     }
 
-    /// A field's values from `min` to `max`, as bits.
-    fn field(s: &str, min: u32, max: u32) -> Result<u64, InvalidCron> {
-        let mut bits = 0u64;
-        for part in s.split(',') {
-            let (range, step) = match part.split_once('/') {
-                Some((range, step)) => {
-                    let step = step
-                        .parse::<u32>()
-                        .map_err(|_| InvalidCron("Bad step"))?;
-                    if step == 0 {
-                        return Err(InvalidCron("A step of zero"));
-                    }
-                    (range, step)
-                }
-                None => (part, 1),
-            };
-            let (start, end) = match range {
-                "*" => (min, max),
-                range => {
-                    let value = |s: &str| {
-                        s.parse::<u32>().map_err(|_| InvalidCron("Bad value"))
-                    };
-                    match range.split_once('-') {
-                        Some((start, end)) => (value(start)?, value(end)?),
-                        None => (value(range)?, value(range)?),
-                    }
-                }
-            };
-            if start < min || end > max || start > end {
-                return Err(InvalidCron("A value out of range"));
-            }
-            for value in (start..=end).step_by(step as usize) {
-                bits |= 1 << value;
-            }
-        }
-        Ok(bits)
-    }
-
     fn has(bits: u64, value: u32) -> bool {
         bits & (1 << value) != 0
     }
@@ -159,22 +155,120 @@ impl FromStr for Cron {
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         let fields = s.split_whitespace().collect::<Vec<_>>();
         let [minutes, hours, days, months, weekdays] = fields[..] else {
-            return Err(InvalidCron("Not five fields"));
+            return Err(InvalidCron::Count(fields.len()));
         };
-        let mut weekday_bits = Self::field(weekdays, 0, 7)?;
+        // In the order written, so that the first wrong field is refused.
+        let minute_bits = Field::MINUTE.read(minutes)?;
+        let hour_bits = Field::HOUR.read(hours)?;
+        let day_bits = Field::DAY.read(days)?;
+        let month_bits = Field::MONTH.read(months)?;
+        let mut weekday_bits = Field::WEEKDAY.read(weekdays)?;
         // Sunday is 0 and 7.
         if Self::has(weekday_bits, 7) {
             weekday_bits |= 1;
         }
         Ok(Self {
-            minutes: Self::field(minutes, 0, 59)?,
-            hours: Self::field(hours, 0, 23)?,
-            days: Self::field(days, 1, 31)?,
-            months: Self::field(months, 1, 12)?,
+            minutes: minute_bits,
+            hours: hour_bits,
+            days: day_bits,
+            months: month_bits,
             weekdays: weekday_bits & 0x7f,
             any_day: days == "*",
             any_weekday: weekdays == "*",
         })
+    }
+}
+
+impl Field {
+    const MINUTE: Self = Self::new("minute", 0, 59);
+    const HOUR: Self = Self::new("hour", 0, 23);
+    const DAY: Self = Self::new("day of month", 1, 31);
+    const MONTH: Self = Self::new("month", 1, 12);
+    const WEEKDAY: Self = Self::new("day of week", 0, 7);
+
+    const fn new(name: &'static str, min: u32, max: u32) -> Self {
+        Self { name, min, max }
+    }
+
+    /// The values that `text` names, as bits.
+    fn read(self, text: &str) -> Result<u64, InvalidCron> {
+        self.bits(text).map_err(|fault| InvalidCron::Field {
+            field: self,
+            text: text.to_owned(),
+            fault,
+        })
+    }
+
+    fn bits(&self, text: &str) -> Result<u64, Fault> {
+        let mut bits = 0u64;
+        for part in text.split(',') {
+            let (range, step) = match part.split_once('/') {
+                Some((range, step)) => match step.parse::<u32>() {
+                    Ok(0) | Err(_) => return Err(Fault::Step),
+                    Ok(step) => (range, step),
+                },
+                None => (part, 1),
+            };
+            let (start, end) = match range.split_once('-') {
+                _ if range == "*" => (self.min, self.max),
+                Some((start, end)) => (self.value(start)?, self.value(end)?),
+                None => {
+                    let value = self.value(range)?;
+                    (value, value)
+                }
+            };
+            if start > end {
+                return Err(Fault::Backwards);
+            }
+            for value in (start..=end).step_by(step as usize) {
+                bits |= 1 << value;
+            }
+        }
+        Ok(bits)
+    }
+
+    /// The value that `text`, one end of a range or a value alone, gives.
+    fn value(&self, text: &str) -> Result<u32, Fault> {
+        match text.parse::<u32>() {
+            Ok(value) if (self.min..=self.max).contains(&value) => Ok(value),
+            Ok(_) => Err(Fault::OutOfRange),
+            Err(e) if *e.kind() == IntErrorKind::PosOverflow =>
+                Err(Fault::OutOfRange),
+            Err(_) => Err(Fault::NotANumber(text.to_owned())),
+        }
+    }
+}
+
+impl Display for InvalidCron {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        let (field, text, fault) = match self {
+            Self::Count(count) => {
+                let fields = if *count == 1 { "field" } else { "fields" };
+                return write!(
+                    f,
+                    "`cron` has {count} {fields}, and takes five: minute, \
+                     hour, day of month, month and day of week, as in \
+                     \"0 9 * * 1-5\"."
+                );
+            }
+            Self::Field { field, text, fault } => (field, text, fault),
+        };
+        let Field { name, min, max } = field;
+        write!(f, "`cron`'s {name} is \"{text}\"")?;
+        match fault {
+            Fault::NotANumber(part) => write!(
+                f,
+                ", and \"{part}\" isn't a number: give numbers only, {min} \
+                 to {max}, as in 1-5."
+            ),
+            Fault::OutOfRange => write!(f, ": give {min} to {max}."),
+            Fault::Backwards => write!(
+                f,
+                ": a range runs from the smaller number to the larger."
+            ),
+            Fault::Step =>
+                write!(f, ": a step is a number from 1, as in */15."),
+        }
     }
 }
 
@@ -264,22 +358,73 @@ mod test {
         assert_eq!(cron.last(until, &TimeZone::UTC), None);
     }
 
+    /// A refusal names the first wrong field in the order written, what it
+    /// was given as and what to give instead.
     #[test]
-    fn invalid_expressions() {
-        for expr in [
-            "",
-            "* * * *",
-            "* * * * * *",
-            "60 * * * *",
-            "* 24 * * *",
-            "* * 0 * *",
-            "* * * 13 *",
-            "* * * * 8",
-            "*/0 * * * *",
-            "5-1 * * * *",
-            "a * * * *",
-        ] {
-            Cron::from_str(expr).unwrap_err();
+    fn refusals() {
+        let count = |count: &str| {
+            format!(
+                "`cron` has {count}, and takes five: minute, hour, day of \
+                 month, month and day of week, as in \"0 9 * * 1-5\"."
+            )
+        };
+        let field = |refusal: &str| format!("`cron`'s {refusal}");
+        let step = "a step is a number from 1, as in */15.";
+        let cases = [
+            // A wrong count of fields.
+            ("", count("0 fields")),
+            ("@daily", count("1 field")),
+            ("0 9 * *", count("4 fields")),
+            ("0 9 * * * *", count("6 fields")),
+            // A part that isn't a number.
+            (
+                "0 9 * * MON-FRI",
+                field(
+                    "day of week is \"MON-FRI\", and \"MON\" isn't a \
+                     number: give numbers only, 0 to 7, as in 1-5.",
+                ),
+            ),
+            (
+                "0 9 ? * 1",
+                field(
+                    "day of month is \"?\", and \"?\" isn't a number: give \
+                     numbers only, 1 to 31, as in 1-5.",
+                ),
+            ),
+            (
+                "0 9 * 1,,3 *",
+                field(
+                    "month is \"1,,3\", and \"\" isn't a number: give \
+                     numbers only, 1 to 12, as in 1-5.",
+                ),
+            ),
+            // Out of range, at each field's ends.
+            ("60 * * * *", field("minute is \"60\": give 0 to 59.")),
+            ("0 25 * * *", field("hour is \"25\": give 0 to 23.")),
+            ("* * 0 * *", field("day of month is \"0\": give 1 to 31.")),
+            ("* * * 1-13 *", field("month is \"1-13\": give 1 to 12.")),
+            ("* * * * 8", field("day of week is \"8\": give 0 to 7.")),
+            (
+                "* 99999999999 * * *",
+                field("hour is \"99999999999\": give 0 to 23."),
+            ),
+            // A range that runs backwards.
+            (
+                "0 9 20-10 * *",
+                field(
+                    "day of month is \"20-10\": a range runs from the \
+                     smaller number to the larger.",
+                ),
+            ),
+            // A step that isn't a number, or is zero.
+            ("*/0 * * * *", field(&format!("minute is \"*/0\": {step}"))),
+            ("0 */x * * *", field(&format!("hour is \"*/x\": {step}"))),
+            // Of two wrong fields, the first.
+            ("0 25 * * MON", field("hour is \"25\": give 0 to 23.")),
+        ];
+        for (expr, refusal) in cases {
+            let refused = Cron::from_str(expr).unwrap_err();
+            assert_eq!(refused.to_string(), refusal, "{expr}");
         }
     }
 }
