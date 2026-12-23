@@ -31,7 +31,7 @@ use image::{
 use lexe_bot_agent::{
     agent::images::{self, Decoded, Undecoded},
     computer::{Computer, ComputerError},
-    tools::{Tool, ToolContext, ToolError},
+    tools::{Tool, ToolContext, ToolError, args},
 };
 use lexe_bot_core::{
     api::BotErrorKind,
@@ -394,8 +394,9 @@ impl Tool for ShowPictures {
         input: Value,
         cx: &mut ToolContext<'_>,
     ) -> Result<String, ToolError> {
-        let pictures =
-            Pictures::from_value(input).map_err(ToolError::Failed)?;
+        let pictures = Pictures::from_value(input.clone()).map_err(|why| {
+            ToolError::Failed(args::refusal(self, &input, why))
+        })?;
         let pictures = pictures.0.iter().zip(1..);
         let pictures = pictures.map(|(picture, n)| (n, picture.url.as_str()));
         let (shown, blobs) =

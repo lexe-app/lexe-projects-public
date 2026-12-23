@@ -11,7 +11,7 @@ use std::{
 use async_trait::async_trait;
 use lexe_bot_agent::{
     computer::{self, local::reach::Reach},
-    tools::{Tool, ToolContext, ToolError},
+    tools::{Tool, ToolContext, ToolError, args},
 };
 use lexe_bot_core::{
     folders,
@@ -53,6 +53,7 @@ impl RequestFolder {
     /// What a call with `input` asks for, if it asks: it can, and the list
     /// doesn't share the folder to that access yet.
     fn asking(&self, input: &Value) -> Option<Asked> {
+        let input = Input::deserialize(input).ok()?;
         let asked = Asked::of(&self.0, input).ok()?;
         (!asked.shared(&self.0)).then_some(asked)
     }
@@ -117,7 +118,9 @@ impl Tool for RequestFolder {
         input: Value,
         cx: &mut ToolContext<'_>,
     ) -> Result<String, ToolError> {
-        let asked = Asked::of(&self.0, &input).map_err(ToolError::Failed)?;
+        let input =
+            args::read::<Input>(self, &input).map_err(ToolError::Failed)?;
+        let asked = Asked::of(&self.0, input).map_err(ToolError::Failed)?;
         let path = &asked.path;
         match (asked.shared(&self.0), cx.bound().is_some()) {
             (true, true) => {
@@ -136,9 +139,8 @@ impl Asked {
     /// What a call with `input` asks for, or why it can't ask: its path
     /// isn't plain, isn't the folder's real path, or is one that `lexebot
     /// folders add` refuses.
-    fn of(folders: &Folders, input: &Value) -> Result<Self, String> {
-        let Input { path, access } = Input::deserialize(input)
-            .map_err(|e| format!("Invalid arguments: {e}"))?;
+    fn of(folders: &Folders, input: Input) -> Result<Self, String> {
+        let Input { path, access } = input;
         let access = match access.as_str() {
             "read" => Access::Read,
             "change" => Access::Change,
@@ -222,7 +224,8 @@ pub(crate) fn approval(
         return None;
     }
     let input = serde_json::from_str::<Value>(input).ok()?;
-    let asked = Asked::of(folders, &input).ok()?;
+    let input = Input::deserialize(&input).ok()?;
+    let asked = Asked::of(folders, input).ok()?;
     asked.shared(folders).then_some(Request::Approve {
         call: head.node.id,
         allow: true,

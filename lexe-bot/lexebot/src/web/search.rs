@@ -19,7 +19,7 @@ use std::{
 };
 
 use async_trait::async_trait;
-use lexe_bot_agent::tools::{Tool, ToolContext, ToolError, truncate};
+use lexe_bot_agent::tools::{Tool, ToolContext, ToolError, args, truncate};
 use lexe_bot_core::log::{Gate, Mode};
 use reqwest::{StatusCode, header};
 use serde::Deserialize;
@@ -111,7 +111,7 @@ impl WebSearch {
         input: Value,
         number: usize,
     ) -> Result<String, String> {
-        let input = super::helpers::input::<Input>(input)?;
+        let input = args::read::<Input>(self, &input)?;
         let query = input.query.trim();
         let max_chars = Self::MAX_QUERY_CHARS;
         if query.is_empty() || query.chars().count() > max_chars {

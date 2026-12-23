@@ -18,7 +18,8 @@ use jiff::{
 use lexe_bot_agent::{
     computer::{Computer, ComputerError, EntryKind, MAX_WRITE},
     tools::{
-        self as agent_tools, Bound, Tool, ToolContext, ToolError, truncate,
+        self as agent_tools, Bound, Tool, ToolContext, ToolError, args,
+        truncate,
     },
 };
 use lexe_bot_core::{
@@ -31,7 +32,7 @@ use lexe_bot_core::{
     offer,
 };
 use lexe_sha256::sha256;
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use super::{
@@ -786,7 +787,7 @@ impl OfferConnection {
         let named = bound
             .and_then(|bound| bound.get("named"))
             .and_then(|named| Connection::deserialize(named).ok());
-        let offer = helpers::input::<OfferInput>(input)?;
+        let offer = args::read::<OfferInput>(self, &input)?;
         if offer.kind == Grant::Unknown {
             return Err("`kind` is mail, calendar or files".to_owned());
         }
@@ -1065,7 +1066,7 @@ fn offer_hint(
 impl DisconnectAccount {
     /// Disconnects the account `input` names, and says so.
     async fn disconnect(&self, input: Value) -> Result<String, String> {
-        let input = helpers::input::<DisconnectInput>(input)?;
+        let input = args::read::<DisconnectInput>(self, &input)?;
         let connection = self.0.named(&input.account, None)?;
         // Named before it goes, while it may share its address.
         let name = self.0.name(&connection);
@@ -1152,7 +1153,7 @@ impl SearchMail {
     const MAX_LIMIT: usize = 50;
 
     async fn search(&self, input: Value) -> Result<String, String> {
-        let input = helpers::input::<SearchInput>(input)?;
+        let input = args::read::<SearchInput>(self, &input)?;
         let (account, mailbox) = self.0.mailbox(input.account.as_deref())?;
         let limit = input.limit.map_or(Self::LIMIT, |limit| {
             (limit.max(1.0) as usize).min(Self::MAX_LIMIT)
@@ -1273,7 +1274,7 @@ impl Tool for SearchMail {
 
 impl ReadMail {
     async fn read(&self, input: Value) -> Result<String, String> {
-        let input = helpers::input::<ReadInput>(input)?;
+        let input = args::read::<ReadInput>(self, &input)?;
         let (account, mailbox) = self.0.mailbox(input.account.as_deref())?;
         let mail = mailbox
             .read(&input.id)
@@ -1343,7 +1344,7 @@ impl SaveAttachment {
         cx: &mut ToolContext<'_>,
     ) -> Result<String, ToolError> {
         let input =
-            helpers::input::<SaveInput>(input).map_err(ToolError::Failed)?;
+            args::read::<SaveInput>(self, &input).map_err(ToolError::Failed)?;
         let position = input.attachment;
         if position < 1.0 || position.fract() != 0.0 {
             let why = "`attachment` is a position in read_mail's list, from 1";
@@ -1476,7 +1477,7 @@ impl DraftMail {
         input: Value,
         files: Vec<NewAttachment>,
     ) -> Result<String, String> {
-        let input = helpers::input::<MailInput>(input)?;
+        let input = args::read::<MailInput>(self, &input)?;
         let (account, mailbox) = self.0.mailbox(input.account.as_deref())?;
         let mail = helpers::outgoing(input)?.with_attachments(files);
         let drafted = mailbox
@@ -1538,7 +1539,7 @@ impl Tool for DraftMail {
         _: Option<NodeId>,
         _: Option<&str>,
     ) -> Result<Bound, ToolError> {
-        helpers::bind(input, computer).await.map(Bound::from)
+        helpers::bind(self, input, computer).await.map(Bound::from)
     }
 
     async fn run(
@@ -1546,7 +1547,7 @@ impl Tool for DraftMail {
         input: Value,
         cx: &mut ToolContext<'_>,
     ) -> Result<String, ToolError> {
-        let files = helpers::files(&input, cx).await?;
+        let files = helpers::files(self, &input, cx).await?;
         self.draft(input, files).await.map_err(ToolError::Failed)
     }
 }
@@ -1559,7 +1560,7 @@ impl SendMail {
         files: Vec<NewAttachment>,
         cx: &mut ToolContext<'_>,
     ) -> Result<String, String> {
-        let input = helpers::input::<MailInput>(input)?;
+        let input = args::read::<MailInput>(self, &input)?;
         let (account, mailbox) = self.0.mailbox(input.account.as_deref())?;
         let mail = helpers::outgoing(input)?.with_attachments(files);
         let sent = mailbox
@@ -1642,7 +1643,7 @@ impl Tool for SendMail {
         _: Option<NodeId>,
         _: Option<&str>,
     ) -> Result<Bound, ToolError> {
-        helpers::bind(input, computer).await.map(Bound::from)
+        helpers::bind(self, input, computer).await.map(Bound::from)
     }
 
     async fn run(
@@ -1650,7 +1651,7 @@ impl Tool for SendMail {
         input: Value,
         cx: &mut ToolContext<'_>,
     ) -> Result<String, ToolError> {
-        let files = helpers::files(&input, cx).await?;
+        let files = helpers::files(self, &input, cx).await?;
         self.send(input, files, cx).await.map_err(ToolError::Failed)
     }
 }
@@ -1659,7 +1660,7 @@ impl Tool for SendMail {
 
 impl ListCalendars {
     async fn list(&self, input: Value) -> Result<String, String> {
-        let input = helpers::input::<AccountInput>(input)?;
+        let input = args::read::<AccountInput>(self, &input)?;
         let (Reached { name, .. }, calendar) =
             self.0.calendar(input.account.as_deref())?;
         let calendars = calendar
@@ -1728,7 +1729,7 @@ impl ListEvents {
     const MAX_EVENTS: usize = 100;
 
     async fn list(&self, input: Value) -> Result<String, String> {
-        let input = helpers::input::<EventsInput>(input)?;
+        let input = args::read::<EventsInput>(self, &input)?;
         let (Reached { name, .. }, calendar) =
             self.0.calendar(input.account.as_deref())?;
         let from =
@@ -1837,7 +1838,7 @@ impl CreateEvent {
         input: Value,
         cx: &mut ToolContext<'_>,
     ) -> Result<String, String> {
-        let input = helpers::input::<CreateInput>(input)?;
+        let input = args::read::<CreateInput>(self, &input)?;
         let (Reached { name, address }, calendar) =
             self.0.calendar(input.account.as_deref())?;
         let start = Given::parse("start", &input.start)?;
@@ -2054,7 +2055,7 @@ impl UpdateEvent {
         input: Value,
         time_zone: Option<&str>,
     ) -> Result<PlannedUpdate, String> {
-        let input = helpers::input::<UpdateInput>(input)?;
+        let input = args::read::<UpdateInput>(self, &input)?;
         let (reached, calendar) = self.0.calendar(input.account.as_deref())?;
         let given = |field: &str, text: Option<String>| {
             text.map(|text| Given::parse(field, &text)).transpose()
@@ -2380,7 +2381,7 @@ impl DeleteEvent {
     /// provider would refuse is left to [`PlannedDelete::check`] and to the
     /// write.
     async fn plan(&self, input: Value) -> Result<PlannedDelete, String> {
-        let input = helpers::input::<DeleteInput>(input)?;
+        let input = args::read::<DeleteInput>(self, &input)?;
         let (reached, calendar) = self.0.calendar(input.account.as_deref())?;
         let on = input.calendar.as_deref();
         let failed = helpers::failed(Grant::Calendar, &reached.name);
@@ -2782,13 +2783,6 @@ mod helpers {
         })
     }
 
-    /// `input`, as `T`.
-    pub(super) fn input<T: DeserializeOwned>(
-        input: Value,
-    ) -> Result<T, String> {
-        serde_json::from_value(input).map_err(|e| format!("Invalid input: {e}"))
-    }
-
     /// A change of the user's alone: it waits for approval when the mode
     /// asks.
     pub(super) fn changes(mode: Mode) -> Option<Gate> {
@@ -2964,10 +2958,11 @@ mod helpers {
     /// What a mail's `input` binds its approval to: the size and SHA-256
     /// of each file it attaches, read now.
     pub(super) async fn bind(
+        tool: &dyn Tool,
         input: &Value,
         computer: &dyn Computer,
     ) -> Result<Value, ToolError> {
-        let paths = paths(input)?;
+        let paths = paths(tool, input)?;
         if paths.is_empty() {
             return Ok(Value::Null);
         }
@@ -2979,10 +2974,11 @@ mod helpers {
     /// The files that a mail's `input` attaches, read now, which must be
     /// as they were when the call's approval, if any, was asked.
     pub(super) async fn files(
+        tool: &dyn Tool,
         input: &Value,
         cx: &mut ToolContext<'_>,
     ) -> Result<Vec<NewAttachment>, ToolError> {
-        let paths = paths(input)?;
+        let paths = paths(tool, input)?;
         if paths.is_empty() {
             return Ok(Vec::new());
         }
@@ -3013,11 +3009,13 @@ mod helpers {
         Ok(files)
     }
 
-    /// The paths of the files that a mail's `input` attaches.
-    fn paths(input: &Value) -> Result<Vec<String>, ToolError> {
+    /// The paths of the files that a mail's `input`, given to `tool`,
+    /// attaches.
+    fn paths(tool: &dyn Tool, input: &Value) -> Result<Vec<String>, ToolError> {
         let paths = Option::<Vec<String>>::deserialize(&input["attachments"]);
         let paths = paths.map_err(|e| {
-            ToolError::Failed(format!("Invalid input: `attachments`: {e}"))
+            let why = format!("Invalid arguments: `attachments`: {e}");
+            ToolError::Failed(args::refusal(tool, input, why))
         })?;
         Ok(paths.unwrap_or_default())
     }

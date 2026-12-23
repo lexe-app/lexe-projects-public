@@ -269,7 +269,10 @@ async fn a_bad_input_fails_before_anything_runs() {
     let Err(ToolError::Failed(why)) = result else {
         panic!("{result:?}");
     };
-    assert!(why.contains("unknown variant `returned`"), "{why}");
+    let stages = "Give `stage` as one of \"ordered\", \"shipped\", \
+                  \"out_for_delivery\", \"delivered\", \"delayed\", \
+                  \"cancelled\".";
+    assert_eq!(why, stages);
 
     let tool = ShowProducts::new(world.keeper.clone());
     let mut bad = input(&[Some("https://cdn.example/1.png")]);

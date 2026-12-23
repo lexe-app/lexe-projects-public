@@ -92,7 +92,8 @@ impl Tool for ShellTool {
         input: Value,
         cx: &mut ToolContext<'_>,
     ) -> Result<String, ToolError> {
-        let Input { command, timeout } = args(input)?;
+        let Input { command, timeout } =
+            args::read(self, &input).map_err(ToolError::Failed)?;
         let duration = match timeout {
             None => None,
             Some(secs) if secs.is_finite() && secs > 0.0 =>

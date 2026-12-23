@@ -68,7 +68,8 @@ impl Tool for ListTool {
         input: Value,
         cx: &mut ToolContext<'_>,
     ) -> Result<String, ToolError> {
-        let Input { path: shown, limit } = args(input)?;
+        let Input { path: shown, limit } =
+            args::read(self, &input).map_err(ToolError::Failed)?;
         let shown = shown.filter(|path| !path.is_empty());
         let shown = shown.as_deref().unwrap_or(".");
         // Models send numbers as floats; a count is whole.

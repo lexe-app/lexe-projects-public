@@ -186,6 +186,9 @@ async fn hand_over_needs_a_page() {
     let long = json!({ "task": "a".repeat(HandOver::MAX_TASK_CHARS + 1) });
     let too_long = "The task has 81 characters, and may have at most 80.";
     assert_eq!(run(long, false).await, Err(too_long.to_owned()));
+    let missing = "Give `task`: What the user should do, as plain text of at \
+                   most 80 characters, as \"Sign in to example.com\".";
+    assert_eq!(run(json!({}), false).await, Err(missing.to_owned()));
 }
 
 /// `browser_open` answers the page's address, title and top, framed, and

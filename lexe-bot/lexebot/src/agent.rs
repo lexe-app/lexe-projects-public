@@ -866,7 +866,7 @@ mod helpers {
 }
 
 #[cfg(test)]
-mod test {
+pub(crate) mod test {
     use std::{collections::BTreeMap, fs};
 
     use lexe_bot_agent::{
@@ -1146,7 +1146,7 @@ mod test {
     }
 
     /// An input that `schema` takes, with each required field filled.
-    fn sample(schema: &Value) -> Value {
+    pub(crate) fn sample(schema: &Value) -> Value {
         match schema["type"].as_str() {
             Some("object") => {
                 let required = schema["required"].as_array();
@@ -1159,6 +1159,7 @@ mod test {
             Some("array") => json!([sample(&schema["items"])]),
             Some("integer" | "number") => json!(1),
             Some("boolean") => json!(false),
+            _ if schema["enum"].is_array() => schema["enum"][0].clone(),
             _ if schema["format"] == "uri" => json!("https://example.com"),
             _ => json!("x"),
         }

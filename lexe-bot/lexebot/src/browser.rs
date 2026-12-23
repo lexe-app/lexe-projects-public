@@ -29,7 +29,7 @@ use futures_util::{
     FutureExt,
     future::{self, BoxFuture},
 };
-use lexe_bot_agent::tools::{Tool, ToolContext, ToolError, truncate};
+use lexe_bot_agent::tools::{Tool, ToolContext, ToolError, args, truncate};
 use lexe_bot_core::{
     browser::{HandOver, WAITING},
     ids::{ChatId, HomeId, NodeId},
@@ -47,7 +47,7 @@ use lexe_cloud_browser::{
     page::View,
 };
 use reqwest::Url;
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::time::Instant;
 
@@ -560,7 +560,7 @@ impl BrowserOpen {
         cx: &mut ToolContext<'_>,
     ) -> Result<String, ToolError> {
         let input =
-            helpers::input::<OpenInput>(input).map_err(ToolError::Failed)?;
+            args::read::<OpenInput>(self, &input).map_err(ToolError::Failed)?;
         let url = Url::parse(&input.url)
             .ok()
             .filter(|url| matches!(url.scheme(), "http" | "https"))
@@ -646,7 +646,7 @@ impl BrowserRead {
         cx: &mut ToolContext<'_>,
     ) -> Result<String, ToolError> {
         let input =
-            helpers::input::<ReadInput>(input).map_err(ToolError::Failed)?;
+            args::read::<ReadInput>(self, &input).map_err(ToolError::Failed)?;
         // Models send numbers as floats; a line number is whole.
         let from = input
             .from
@@ -753,7 +753,7 @@ impl BrowserTabs {
         cx: &mut ToolContext<'_>,
     ) -> Result<String, ToolError> {
         let input =
-            helpers::input::<TabsInput>(input).map_err(ToolError::Failed)?;
+            args::read::<TabsInput>(self, &input).map_err(ToolError::Failed)?;
         let chat = helpers::session(cx.chat())?;
         let computer = &AsMachine(cx.computer().await?);
         let mut say = |text: &str| cx.output(text);
@@ -911,7 +911,9 @@ impl Tool for BrowserHandOver {
         input: Value,
         cx: &mut ToolContext<'_>,
     ) -> Result<String, ToolError> {
-        HandOver::from_value(input).map_err(ToolError::Failed)?;
+        HandOver::from_value(input.clone()).map_err(|why| {
+            ToolError::Failed(args::refusal(self, &input, why))
+        })?;
         let chat = helpers::session(cx.chat())?;
         let computer = &AsMachine(cx.computer().await?);
         let mut say = |text: &str| cx.output(text);
@@ -1050,14 +1052,6 @@ mod helpers {
             Mode::Auto => None,
             Mode::Ask | Mode::Unknown => Some(Gate::Approval),
         }
-    }
-
-    /// A call's input, as `T`.
-    pub(super) fn input<T: DeserializeOwned>(
-        input: Value,
-    ) -> Result<T, String> {
-        serde_json::from_value(input)
-            .map_err(|e| format!("Invalid arguments: {e}"))
     }
 
     /// `loaded`'s address and title, framed, and whether it is loading.

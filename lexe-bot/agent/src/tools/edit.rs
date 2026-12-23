@@ -119,7 +119,9 @@ impl Tool for EditTool {
         input: Value,
         cx: &mut ToolContext<'_>,
     ) -> Result<String, ToolError> {
-        let Input { path: shown, edits } = args(Self::repair(input))?;
+        let input = Self::repair(input);
+        let Input { path: shown, edits } =
+            args::read(self, &input).map_err(ToolError::Failed)?;
         if edits.is_empty() {
             let msg = "Edit tool input is invalid. edits must contain at \
                        least one replacement.";

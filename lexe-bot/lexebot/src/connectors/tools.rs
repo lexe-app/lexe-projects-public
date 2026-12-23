@@ -13,7 +13,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use lexe_bot_agent::{
     computer::Computer,
-    tools::{Bound, Tool, ToolContext, ToolError, truncate},
+    tools::{Bound, Tool, ToolContext, ToolError, args, truncate},
 };
 use lexe_bot_core::{
     ids::{ChatId, ConnectorId, HomeId, NodeId},
@@ -25,7 +25,7 @@ use lexe_bot_core::{
     offer, text,
 };
 use reqwest::Url;
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use super::{Connectors, catalog::Listed, mcp::tools::ToolList};
@@ -170,7 +170,7 @@ impl OfferConnector {
         input: Value,
         bound: Option<&Value>,
     ) -> Result<String, String> {
-        let offer = helpers::input::<OfferInput>(input)?;
+        let offer = args::read::<OfferInput>(self, &input)?;
         let Some(bound) = bound else {
             if let Some(why) = self.refusal(&offer) {
                 return Err(why);
@@ -337,7 +337,7 @@ impl ListConnectorTools {
     /// The tools of the connector `input` names, cut to what the model
     /// reads at once.
     async fn list(&self, input: Value) -> Result<String, String> {
-        let input = helpers::input::<ToolsInput>(input)?;
+        let input = args::read::<ToolsInput>(self, &input)?;
         let connector = self.0.named(&input.connector)?;
         let list = self.0.tools(&connector).await?;
         let tools = list.tools.iter().map(|tool| {
@@ -437,7 +437,7 @@ impl CallConnectorTool {
         bound: Option<&Value>,
         mode: Mode,
     ) -> Result<String, String> {
-        let call = helpers::input::<CallInput>(input)?;
+        let call = args::read::<CallInput>(self, &input)?;
         let (connector, list, at) = self.reach(&call).await?;
         let tool = &list.tools[at];
         let kept = Connectors::kept(&connector, tool);
@@ -555,8 +555,8 @@ impl Tool for CallConnectorTool {
         _: Option<NodeId>,
         _: Option<&str>,
     ) -> Result<Bound, ToolError> {
-        let call = helpers::input::<CallInput>(input.clone())
-            .map_err(ToolError::Failed)?;
+        let call =
+            args::read::<CallInput>(self, input).map_err(ToolError::Failed)?;
         let (connector, list, at) =
             self.reach(&call).await.map_err(ToolError::Failed)?;
         let kept = Connectors::kept(&connector, &list.tools[at]);
@@ -702,13 +702,6 @@ mod helpers {
         }
         let trusted = listed.is_some() && tool.read_only;
         (!trusted && !allowed).then_some(Gate::Approval)
-    }
-
-    /// `input` as a `T`, or why not.
-    pub(super) fn input<T: DeserializeOwned>(
-        input: Value,
-    ) -> Result<T, String> {
-        serde_json::from_value(input).map_err(|e| format!("Invalid input: {e}"))
     }
 
     /// The listing of connector `name`'s `tools`, from `list`, cut to

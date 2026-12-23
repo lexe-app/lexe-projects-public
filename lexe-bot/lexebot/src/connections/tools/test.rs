@@ -1818,6 +1818,45 @@ fn event(title: &str, start: &str, end: &str, attendees: &[&str]) -> Value {
     })
 }
 
+/// An input that a tool can't read is refused in the words of its entry,
+/// which name the field and say what to give.
+#[tokio::test]
+async fn an_input_that_doesnt_fit_names_its_field() {
+    let world = World::ada().await;
+    let cases = [
+        (
+            "create_event",
+            json!({
+                "title": "Run",
+                "start": "2026-11-20T07:00",
+                "end": "2026-11-20T08:00",
+                "repeat": { "every": "week", "days": "mon" },
+            }),
+            "Give `repeat.days` as a list, such as [\"mon\"].",
+        ),
+        (
+            "update_event",
+            json!({ "id": "e1", "notify": false, "response": "accept" }),
+            "Give `response` as one of \"accepted\", \"declined\", \
+             \"tentative\".",
+        ),
+        (
+            "draft_mail",
+            json!({
+                "to": ["bob@example.com"],
+                "subject": "Hi",
+                "text": "Hi",
+                "attachments": "a.pdf",
+            }),
+            "Give `attachments` as a list, such as [\"a.pdf\"].",
+        ),
+    ];
+    for (name, input, refusal) in cases {
+        let refused = world.run(name, input).await;
+        assert_eq!(refused.unwrap_err(), refusal, "{name}");
+    }
+}
+
 /// An event of the user's alone is made, changed and deleted, telling
 /// nobody and writing no effect.
 #[tokio::test]

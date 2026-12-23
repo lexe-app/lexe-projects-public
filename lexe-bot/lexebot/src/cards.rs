@@ -13,7 +13,7 @@ use std::{
 use async_trait::async_trait;
 use lexe_bot_agent::{
     computer::{Computer, ComputerError},
-    tools::{Tool, ToolContext, ToolError},
+    tools::{Tool, ToolContext, ToolError, args},
 };
 use lexe_bot_core::{
     ids::NodeId,
@@ -263,8 +263,9 @@ impl Tool for ShowProducts {
         input: Value,
         cx: &mut ToolContext<'_>,
     ) -> Result<String, ToolError> {
-        let products =
-            Products::from_value(input).map_err(ToolError::Failed)?;
+        let products = Products::from_value(input.clone()).map_err(|why| {
+            ToolError::Failed(args::refusal(self, &input, why))
+        })?;
         let (chat, message) = (cx.chat(), cx.message());
         self.check_once(chat, message, &products)?;
         let pictures = products.0.iter().zip(1..).filter_map(|(p, n)| {
@@ -371,7 +372,9 @@ impl Tool for ShowOrder {
         input: Value,
         _: &mut ToolContext<'_>,
     ) -> Result<String, ToolError> {
-        Order::from_value(input).map_err(ToolError::Failed)?;
+        Order::from_value(input.clone()).map_err(|why| {
+            ToolError::Failed(args::refusal(self, &input, why))
+        })?;
         Ok(Self::SHOWN.to_owned())
     }
 }

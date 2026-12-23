@@ -11,7 +11,7 @@ use std::{path::Path, sync::Arc};
 use async_trait::async_trait;
 use lexe_bot_agent::{
     computer::{Computer, ComputerError, MAX_WRITE},
-    tools::{self as agent_tools, Bound, Tool, ToolContext, ToolError},
+    tools::{self as agent_tools, Bound, Tool, ToolContext, ToolError, args},
 };
 use lexe_bot_core::{
     ids::NodeId,
@@ -158,7 +158,7 @@ impl Opened {
 
 impl SearchFiles {
     async fn search(&self, input: Value) -> Result<String, String> {
-        let input = helpers::input::<SearchInput>(input)?;
+        let input = args::read::<SearchInput>(self, &input)?;
         let query = input.query.trim();
         let count = query.chars().count();
         if count == 0 || count > MAX_QUERY {
@@ -229,7 +229,7 @@ impl Tool for SearchFiles {
 
 impl ListFolder {
     async fn list(&self, input: Value) -> Result<String, String> {
-        let input = helpers::input::<ListInput>(input)?;
+        let input = args::read::<ListInput>(self, &input)?;
         let folder = input.folder.as_deref();
         let folder = folder.map(|id| cloud::id(id, "folder")).transpose()?;
         let page = cloud::page(input.page.as_deref())?;
@@ -297,7 +297,7 @@ impl Tool for ListFolder {
 
 impl ReadFile {
     async fn read(&self, input: Value) -> Result<String, String> {
-        let input = helpers::input::<ReadInput>(input)?;
+        let input = args::read::<ReadInput>(self, &input)?;
         let opened = self.0.drive(input.account.as_deref())?;
         let item = opened.item(&input.id).await?;
         let mut answer = opened.answer();
@@ -407,7 +407,7 @@ impl SaveFile {
         cx: &mut ToolContext<'_>,
     ) -> Result<String, ToolError> {
         let failed = |why: String| ToolError::Failed(why);
-        let input = helpers::input::<SaveInput>(input).map_err(failed)?;
+        let input = args::read::<SaveInput>(self, &input).map_err(failed)?;
         let opened = self.0.drive(input.account.as_deref()).map_err(failed)?;
         let item = opened.item(&input.id).await.map_err(failed)?;
         let computer = cx.computer().await?;
@@ -519,7 +519,7 @@ impl UploadFile {
         cx: &mut ToolContext<'_>,
     ) -> Result<String, ToolError> {
         let failed = |why: String| ToolError::Failed(why);
-        let input = helpers::input::<UploadInput>(input).map_err(failed)?;
+        let input = args::read::<UploadInput>(self, &input).map_err(failed)?;
         let folder = input.folder.as_deref();
         let folder = folder.map(|id| cloud::id(id, "folder")).transpose();
         let folder = folder.map_err(failed)?;
@@ -720,7 +720,7 @@ impl Tool for UploadFile {
         _: Option<NodeId>,
         _: Option<&str>,
     ) -> Result<Bound, ToolError> {
-        let input = helpers::input::<UploadInput>(input.clone())
+        let input = args::read::<UploadInput>(self, input)
             .map_err(ToolError::Failed)?;
         computer.ready().await?;
         let (_, data) = Self::file(computer, &input.path).await?;

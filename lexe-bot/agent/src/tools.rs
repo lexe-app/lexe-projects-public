@@ -16,7 +16,6 @@ use lexe_bot_core::{
     log::{BlobRef, Gate, GateReason, Mode, RecordRef},
     session::DeltaField,
 };
-use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::{
@@ -24,6 +23,7 @@ use crate::{
     harness::TurnSink,
 };
 
+pub mod args;
 pub mod ask;
 pub mod edit;
 pub mod list;
@@ -425,12 +425,6 @@ fn changes(mode: Mode) -> Option<Gate> {
         Mode::Auto => None,
         Mode::Ask | Mode::Unknown => Some(Gate::Approval),
     }
-}
-
-/// A call's input, as `T`.
-fn args<T: DeserializeOwned>(input: Value) -> Result<T, ToolError> {
-    serde_json::from_value(input)
-        .map_err(|e| ToolError::Failed(format!("Invalid arguments: {e}")))
 }
 
 /// A path as the model gave it, less a leading `@`, for the computer to

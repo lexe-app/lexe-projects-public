@@ -84,7 +84,7 @@ impl Tool for ReadTool {
             path: shown,
             offset,
             limit,
-        } = args(input)?;
+        } = args::read(self, &input).map_err(ToolError::Failed)?;
         let computer = cx.computer().await?;
         let data = computer
             .read(model_path(&shown), Some(0..MAX_FILE))
@@ -244,7 +244,13 @@ mod test {
             Err(ToolError::Computer(ComputerError::NotFound(_)))
         ));
         let invalid = read(&computer, json!({ "file": "notes.txt" }));
-        assert!(failure(invalid).starts_with("Invalid arguments"));
+        let path = "Give `path`: Path to the file to read (relative or \
+                    absolute).";
+        assert_eq!(failure(invalid), path);
+        let text =
+            read(&computer, json!({ "path": "notes.txt", "offset": "10" }));
+        let number = "Give `offset` as a number, such as 10.";
+        assert_eq!(failure(text), number);
     }
 
     #[test]

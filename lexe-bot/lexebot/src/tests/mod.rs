@@ -18,6 +18,7 @@ mod deleted;
 mod desktop;
 mod disk;
 mod early;
+mod entries;
 mod erase;
 mod file_watch;
 mod files;

@@ -18,7 +18,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use lexe_bot_agent::{
     agent::AgentHarness,
-    tools::{Tool, ToolContext, ToolError},
+    tools::{Tool, ToolContext, ToolError, args},
 };
 use lexe_bot_core::{
     ids::HomeId,
@@ -199,7 +199,7 @@ impl Tool for Remember {
     ) -> Result<String, ToolError> {
         let unattended = cx.unattended();
         let remember = async {
-            let input = helpers::input::<RememberInput>(input)?;
+            let input = args::read::<RememberInput>(self, &input)?;
             let memory = self.0.current(unattended)?;
             let text = helpers::remembered(&memory.text, &input.note)?;
             let shown = self.0.write(memory, text).await?;
@@ -265,7 +265,7 @@ impl Tool for EditMemory {
     ) -> Result<String, ToolError> {
         let unattended = cx.unattended();
         let edit = async {
-            let input = helpers::input::<EditInput>(input)?;
+            let input = args::read::<EditInput>(self, &input)?;
             let memory = self.0.current(unattended)?;
             let text = helpers::edited(&memory.text, &input.old, &input.new)?;
             let shown = self.0.write(memory, text).await?;
@@ -361,13 +361,6 @@ mod helpers {
             grouped.push(digit);
         }
         grouped
-    }
-
-    /// A call's input, as `T`.
-    pub(super) fn input<T: for<'de> Deserialize<'de>>(
-        input: Value,
-    ) -> Result<T, String> {
-        serde_json::from_value(input).map_err(|e| format!("Invalid input: {e}"))
     }
 }
 

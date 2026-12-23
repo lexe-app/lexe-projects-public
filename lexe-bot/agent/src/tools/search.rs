@@ -108,7 +108,8 @@ impl Tool for SearchTool {
         input: Value,
         cx: &mut ToolContext<'_>,
     ) -> Result<String, ToolError> {
-        let input = args::<Input>(input)?;
+        let input =
+            args::read::<Input>(self, &input).map_err(ToolError::Failed)?;
         // Models send numbers as floats; a count is whole.
         let limit = input
             .limit

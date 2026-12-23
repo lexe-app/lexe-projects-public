@@ -19,11 +19,11 @@ use lexe_bot_agent::{
     computer::{
         Computer, ComputerError, Exec, ExecEvent, ExecStream, ExitStatus,
     },
-    tools::{Tool, ToolContext, ToolError, truncate},
+    tools::{Tool, ToolContext, ToolError, args, truncate},
 };
 use lexe_bot_core::log::{Gate, Mode};
 use reqwest::{StatusCode, Url};
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::time::Instant;
 
@@ -151,7 +151,7 @@ impl ReadPage {
         cx: &mut ToolContext<'_>,
     ) -> Result<String, ToolError> {
         let input =
-            helpers::input::<ReadInput>(input).map_err(ToolError::Failed)?;
+            args::read::<ReadInput>(self, &input).map_err(ToolError::Failed)?;
         let url = Url::parse(&input.url)
             .ok()
             .filter(|url| matches!(url.scheme(), "http" | "https"))
@@ -772,14 +772,6 @@ impl Kind {
 
 mod helpers {
     use super::*;
-
-    /// A call's input, as `T`.
-    pub(super) fn input<T: DeserializeOwned>(
-        input: Value,
-    ) -> Result<T, String> {
-        serde_json::from_value(input)
-            .map_err(|e| format!("Invalid arguments: {e}"))
-    }
 
     /// Adds to `read` the lines of `text` from line `from` on, framed, as
     /// many as fit, which they are, and where to read on from.

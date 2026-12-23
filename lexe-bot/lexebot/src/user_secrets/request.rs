@@ -20,7 +20,7 @@ use std::{
 
 use async_trait::async_trait;
 use lexe_bot_agent::tools::{
-    Tool, ToolContext, ToolError, shell::ShellTool, truncate,
+    Tool, ToolContext, ToolError, args, shell::ShellTool, truncate,
 };
 use lexe_bot_core::log::{Gate, Mode, SecretUse};
 use reqwest::{
@@ -384,9 +384,8 @@ impl Tool for SecretRequest {
         input: Value,
         _: &mut ToolContext<'_>,
     ) -> Result<String, ToolError> {
-        let input = serde_json::from_value::<Input>(input).map_err(|e| {
-            ToolError::Failed(format!("Invalid arguments: {e}"))
-        })?;
+        let input =
+            args::read::<Input>(self, &input).map_err(ToolError::Failed)?;
         let kept = self.source.secret(&input.secret).await;
         let kept = kept.map_err(ToolError::Failed)?;
         let ready = Self::ready(input, &kept).map_err(ToolError::Failed)?;

@@ -19,7 +19,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use lexe_bot_agent::{
     agent::AgentHarness,
-    tools::{Tool, ToolContext, ToolError},
+    tools::{Tool, ToolContext, ToolError, args},
 };
 use lexe_bot_core::{
     ids::HomeId,
@@ -176,8 +176,8 @@ impl Tool for SetAboutUser {
         if cx.unattended() {
             return Err(ToolError::Failed(UNATTENDED.to_owned()));
         }
-        let input = serde_json::from_value::<Input>(input)
-            .map_err(|e| ToolError::Failed(format!("Invalid input: {e}")))?;
+        let input =
+            args::read::<Input>(self, &input).map_err(ToolError::Failed)?;
         let (shown, changed) = self
             .set(input, cx.message())
             .await

@@ -20,7 +20,7 @@ use std::{
 
 use async_trait::async_trait;
 use jiff::{Timestamp, civil::DateTime, tz::TimeZone};
-use lexe_bot_agent::tools::{self, Tool, ToolContext, ToolError};
+use lexe_bot_agent::tools::{self, Tool, ToolContext, ToolError, args};
 use lexe_bot_core::{
     ids::{ChatId, HomeId, RoutineId},
     log::{
@@ -31,7 +31,7 @@ use lexe_bot_core::{
     text,
 };
 use lexe_crypto::rng::SysRng;
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use tokio::task::JoinSet;
 
@@ -453,6 +453,7 @@ impl CreateRoutine {
             .get("bot_name")
             .and_then(Value::as_str)
             .and_then(|name| text::label(name, Routine::MAX_NAME_CHARS));
+        let input = args::read::<CreateInput>(self, &input)?;
         let (mut routine, tz) =
             Self::routine(routines.home, input, cx.time_zone())?;
         if routines.bots {
@@ -478,10 +479,9 @@ impl CreateRoutine {
     /// carries.
     fn routine(
         home: HomeId,
-        input: Value,
+        input: CreateInput,
         user_tz: Option<&str>,
     ) -> Result<(Routine, String), String> {
-        let input = helpers::input::<CreateInput>(input)?;
         let tz = input.tz.or_else(|| user_tz.map(str::to_owned));
         let tz = tz.unwrap_or_else(|| "UTC".to_owned());
         let zone = TimeZone::get(&tz)
@@ -690,7 +690,7 @@ impl DeleteRoutine {
         input: Value,
         cx: &mut ToolContext<'_>,
     ) -> Result<String, String> {
-        let input = helpers::input::<DeleteInput>(input)?;
+        let input = args::read::<DeleteInput>(self, &input)?;
         let routine = self.0.get(&input.id).ok_or("No such routine")?;
         let chat = routine.chat;
         let deleted = Routine {
@@ -1116,13 +1116,6 @@ mod helpers {
             .map_err(|_| "`at` is before 1970".to_owned())
     }
 
-    /// A call's input, as `T`.
-    pub(super) fn input<T: DeserializeOwned>(
-        input: Value,
-    ) -> Result<T, String> {
-        serde_json::from_value(input).map_err(|e| format!("Invalid input: {e}"))
-    }
-
     /// Changes something, so it waits for approval when the mode asks.
     pub(super) fn gate_in_ask(mode: Mode) -> Option<Gate> {
         match mode {
@@ -1270,6 +1263,7 @@ mod test {
             if let Some(name) = name {
                 input["name"] = json!(name);
             }
+            let input = serde_json::from_value(input).unwrap();
             let (routine, _) = CreateRoutine::routine(home, input, None)
                 .expect("A valid routine");
             routine.name
@@ -1336,6 +1330,7 @@ mod test {
                 }
             }
             let home = HomeId::from_array([0; 16]);
+            let input = serde_json::from_value(input).unwrap();
             let (routine, _) = CreateRoutine::routine(home, input, None).unwrap();
             prop_assert!(!routine.auto);
         }

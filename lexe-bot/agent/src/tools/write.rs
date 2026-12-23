@@ -68,7 +68,7 @@ impl Tool for WriteTool {
         let Input {
             path: shown,
             content,
-        } = args(input)?;
+        } = args::read(self, &input).map_err(ToolError::Failed)?;
         let computer = cx.computer().await?;
         computer
             .write(model_path(&shown), content.as_bytes())

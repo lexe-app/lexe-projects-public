@@ -18,7 +18,7 @@
 
 use lexe_bot_agent::{
     computer::Computer,
-    tools::{Bound, shell::ShellTool},
+    tools::{Bound, args, shell::ShellTool},
 };
 use lexe_bot_core::{
     log::{GateReason, SecretUse},
@@ -270,7 +270,7 @@ impl BrowserAct {
     ) -> Result<String, ToolError> {
         let press = self.press(&input).map_err(ToolError::Failed)?;
         let (act, secret) =
-            self.input(input).await.map_err(ToolError::Failed)?;
+            self.input(&input).await.map_err(ToolError::Failed)?;
         let chat = helpers::session(cx.chat())?;
         let bound = cx.bound().cloned();
         let computer = cx.computer().await?;
@@ -315,7 +315,7 @@ impl BrowserAct {
     /// types, if it types one.
     async fn input(
         &self,
-        input: Value,
+        input: &Value,
     ) -> Result<(Act, Option<String>), String> {
         // As `e3`, which models may send as browser_read shows it, `[e3]`.
         let reference = |reference: String| {
@@ -326,13 +326,13 @@ impl BrowserAct {
         let mut secret = None;
         let act = match self.kind {
             Kind::Click => {
-                let input = helpers::input::<ThingInput>(input)?;
+                let input = args::read::<ThingInput>(self, input)?;
                 Act::Click {
                     reference: reference(input.reference),
                 }
             }
             Kind::Type => {
-                let input = helpers::input::<TypeInput>(input)?;
+                let input = args::read::<TypeInput>(self, input)?;
                 let both = "Give either text or a secret, not both.";
                 let neither = "Give the text to type, or a secret's name.";
                 let no_site = "Give site, the host of the field's page, \
@@ -355,19 +355,19 @@ impl BrowserAct {
                 }
             }
             Kind::Choose => {
-                let input = helpers::input::<ChooseInput>(input)?;
+                let input = args::read::<ChooseInput>(self, input)?;
                 Act::Choose {
                     reference: reference(input.reference),
                     option: input.option,
                 }
             }
             Kind::Key => {
-                let input = helpers::input::<KeyInput>(input)?;
+                let input = args::read::<KeyInput>(self, input)?;
                 Act::Press(Self::key(&input.key)?)
             }
             Kind::Back => Act::Back,
             Kind::Upload => {
-                let input = helpers::input::<UploadInput>(input)?;
+                let input = args::read::<UploadInput>(self, input)?;
                 Act::Upload {
                     reference: reference(input.reference),
                     path: input.path,
@@ -394,7 +394,7 @@ impl BrowserAct {
         if !self.presses(input) {
             return Ok(None);
         }
-        let input = helpers::input::<PressInput>(input.clone())?;
+        let input = args::read::<PressInput>(self, input)?;
         let element = input.element.as_deref().unwrap_or_default();
         match input.pays {
             None => Err(Self::no_pays()),
@@ -855,8 +855,7 @@ impl Tool for BrowserAct {
         // What the page says it presses, which the card names, and the
         // press must press as approved. A press that pays types no secret
         // (`Self::press`), so this reads none.
-        let (act, _) =
-            self.input(input.clone()).await.map_err(ToolError::Failed)?;
+        let (act, _) = self.input(input).await.map_err(ToolError::Failed)?;
         let machine = &AsMachine(computer);
         let pressed = self
             .driver
