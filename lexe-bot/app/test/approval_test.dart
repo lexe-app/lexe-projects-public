@@ -16,6 +16,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         NoteList,
         OpenChatIntent,
         PreviewNote,
+        PreviewSubject,
         PreviewView,
         RunView,
         TextPreviewRow,
@@ -47,6 +48,7 @@ const String note =
 
 /// What a move of an event will do, as its tool says, laid out.
 const PreviewView moves = PreviewView(
+  subject: PreviewSubject.other,
   name: "“Project sync”",
   detail: "Fri, Dec 18, 2026, 3:00 PM",
   rows: [
@@ -60,6 +62,7 @@ const PreviewView moves = PreviewView(
 
 /// What an older home says of a move, in sentences: a name and plain rows.
 const PreviewView moved = PreviewView(
+  subject: PreviewSubject.other,
   name: "“cool event with cool people”, Fri, Dec 18, 2026, 12:30 PM",
   rows: [
     TextPreviewRow(
@@ -332,6 +335,7 @@ void main() {
     tester,
   ) async {
     const long = PreviewView(
+      subject: PreviewSubject.other,
       name: "“Project sync”",
       rows: [
         FieldPreviewRow(
@@ -405,7 +409,12 @@ void main() {
   testWidgets("shows a name alone, where its tool says no more", (
     tester,
   ) async {
-    const alone = PreviewView(name: "Deletes it", rows: [], notes: []);
+    const alone = PreviewView(
+      subject: PreviewSubject.other,
+      name: "Deletes it",
+      rows: [],
+      notes: [],
+    );
     await pumpCard(tester, why: unsandboxed, preview: alone);
     final name = find.text("Deletes it");
     expect(name, findsOne);
@@ -436,6 +445,7 @@ void main() {
   testWidgets("shows each line as the text it is", (tester) async {
     const said = ["<b>Sync</b> &amp;", "[Sync](https://evil.example) *now*"];
     final preview = PreviewView(
+      subject: PreviewSubject.other,
       name: said[0],
       rows: [TextPreviewRow(text: said[1])],
       notes: [],
@@ -582,6 +592,7 @@ void main() {
       "This commits your money. It can't be taken back.",
     );
     const shown = PreviewView(
+      subject: PreviewSubject.other,
       name: "Press “Place your order” on shop.example",
       rows: [
         TextPreviewRow(
@@ -602,6 +613,7 @@ void main() {
     expect(asked(store)!.name, "update_event");
     // Its times tied, so that a range keeps to one line.
     const shown = PreviewView(
+      subject: PreviewSubject.changedEvent,
       name: "“Project sync”",
       detail: "Fri, Dec 18, 2026, 3:00\u00a0PM",
       rows: [

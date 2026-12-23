@@ -2640,10 +2640,21 @@ list: NoteList | null, };
 export type PreviewRow = { "kind": "field", label: string, from: string | null, to: string, } | { "kind": "text", text: string, };
 
 /**
+ * What a [`PreviewView`] is of. A UI shows an event as its calendar entry,
+ * `name` its title and `detail` when it is, and the call's input under
+ * Details, closed at first.
+ */
+export type PreviewSubject = "added_event" | "changed_event" | "deleted_event" | "other";
+
+/**
  * What a call will do, as its tool said when the call was planned,
  * laid out by the forms of its lines.
  */
 export type PreviewView = { 
+/**
+ * What it is of, which a UI lays it out by.
+ */
+subject: PreviewSubject, 
 /**
  * What the call acts on, from the first line: an event's title.
  */

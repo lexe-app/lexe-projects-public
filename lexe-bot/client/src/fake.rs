@@ -10301,11 +10301,11 @@ mod test {
             HomeUpdate, HomeView, MissedView, ModelView, NotKeptReason,
             NoteList, NwcWallet, OfferState, OrderStage, OrderView, PayMethod,
             PayWith, PaymentState, PaymentView, PictureView, PlaceCardView,
-            PlanStanding, PortalView, PreviewNote, PreviewRow, PreviewView,
-            ProductView, RoutineView, RunView, SandboxView, ScheduleView,
-            SearchView, SendMode, SendView, SessionView, SettingsView,
-            ToolStatus, TurnOutcome, WaitingView, WalletKind, WalletStanding,
-            WhyOut,
+            PlanStanding, PortalView, PreviewNote, PreviewRow, PreviewSubject,
+            PreviewView, ProductView, RoutineView, RunView, SandboxView,
+            ScheduleView, SearchView, SendMode, SendView, SessionView,
+            SettingsView, ToolStatus, TurnOutcome, WaitingView, WalletKind,
+            WalletStanding, WhyOut,
         },
     };
 
@@ -11401,6 +11401,7 @@ mod test {
             Some("This commits your money. It can't be taken back.")
         );
         let settles = PreviewView {
+            subject: PreviewSubject::Other,
             name: "Press “Place your order” on shop.example".to_owned(),
             detail: None,
             rows: vec![PreviewRow::Text {
@@ -11443,6 +11444,7 @@ mod test {
         ui.until("the approval", |m| approval(m).is_some()).await;
         let (call, preview) = approval(&ui.mirror).unwrap();
         let moves = PreviewView {
+            subject: PreviewSubject::ChangedEvent,
             name: "“Project sync”".to_owned(),
             detail: Some("Fri, Dec 18, 2026, 3:00\u{a0}PM".to_owned()),
             rows: vec![

@@ -22,6 +22,7 @@ const NOTE =
   "Emails the 3 guests: amy@example.com, bo@example.com, dee@example.com";
 /** What a move of an event will do, as its tool says, laid out. */
 const PREVIEW: PreviewView = {
+  subject: "other",
   name: "“Project sync”",
   detail: "Fri, Dec 18, 2026, 3:00 PM",
   rows: [
@@ -73,6 +74,7 @@ const connectorCall = (
   always: boolean,
 ): Asks => ({
   ...approval(state, null, {
+    subject: "other",
     name: "HEY",
     detail: "Create a to-do",
     rows: [{ kind: "text", text: "title: Milk" }],
@@ -229,6 +231,7 @@ describe("an approval's card", () => {
 
   it("shows an older home's sentences, its first line strong", () => {
     const moved = {
+      subject: "other" as const,
       name: "“cool event with cool people”, Fri, Dec 18, 2026, 12:30 PM",
       detail: null,
       rows: [
@@ -252,7 +255,13 @@ describe("an approval's card", () => {
   });
 
   it("shows a name alone, where its tool says no more", () => {
-    const named = { name: "Deletes it", detail: null, rows: [], notes: [] };
+    const named = {
+      subject: "other" as const,
+      name: "Deletes it",
+      detail: null,
+      rows: [],
+      notes: [],
+    };
     const { target, lines } = render(Approval, {
       chat: "c",
       content: approval(ASKED, WHY, named),
@@ -317,6 +326,7 @@ describe("an approval's card", () => {
   it("shows each line as the text it is", () => {
     const said = ["<b>Sync</b> &amp;", "[Sync](https://evil.example) *now*"];
     const preview = {
+      subject: "other" as const,
       name: said[0],
       detail: null,
       rows: [{ kind: "text", text: said[1] } as const],

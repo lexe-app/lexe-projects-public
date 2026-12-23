@@ -4,7 +4,7 @@
 // once loaded, stays.
 
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
-    show NoteList, PreviewNote, PreviewView;
+    show NoteList, PreviewNote, PreviewSubject, PreviewView;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show FontLoader, rootBundle;
 import 'package:flutter_test/flutter_test.dart';
@@ -36,7 +36,12 @@ Future<void> pumpNote(
   required double width,
 }) => pumpCard(
   tester,
-  preview: PreviewView(name: "“Sync”", rows: const [], notes: [note]),
+  preview: PreviewView(
+    subject: PreviewSubject.other,
+    name: "“Sync”",
+    rows: const [],
+    notes: [note],
+  ),
   width: width,
 );
 

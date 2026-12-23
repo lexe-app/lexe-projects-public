@@ -2095,6 +2095,8 @@ pub enum ApprovalState {
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[cfg_attr(feature = "ts", derive(TS))]
 pub struct PreviewView {
+    /// What it is of, which a UI lays it out by.
+    pub subject: PreviewSubject,
     /// What the call acts on, from the first line: an event's title.
     pub name: String,
     /// The rest of the first line, after its last ` · `: when the
@@ -2104,6 +2106,28 @@ pub struct PreviewView {
     pub rows: Vec<PreviewRow>,
     /// What the user should know before answering, a note each.
     pub notes: Vec<PreviewNote>,
+}
+
+/// What a [`PreviewView`] is of. A UI shows an event as its calendar entry,
+/// `name` its title and `detail` when it is, and the call's input under
+/// Details, closed at first.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(rename_all = "snake_case")]
+pub enum PreviewSubject {
+    /// An event the call adds: `rows` are the event's own, shown in its
+    /// entry.
+    AddedEvent,
+    /// An event the call changes: `rows` are what the call does to it, shown
+    /// apart from its entry, as its changes.
+    ChangedEvent,
+    /// An event the call deletes: `rows` are what else there is to say of
+    /// that, shown apart from its entry.
+    DeletedEvent,
+    /// Anything else, a connector's call and a press that pays among them:
+    /// shown as a plain record.
+    Other,
 }
 
 /// What the user should know before answering, as whom the call emails.

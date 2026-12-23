@@ -9378,11 +9378,13 @@ class FfiConverterPreviewNote {
 }
 
 class PreviewView {
+  final PreviewSubject subject;
   final String name;
   final String? detail;
   final List<PreviewRow> rows;
   final List<PreviewNote> notes;
   const PreviewView({
+    required this.subject,
     required this.name,
     this.detail,
     required this.rows,
@@ -9392,13 +9394,19 @@ class PreviewView {
   operator ==(other) =>
       identical(this, other) ||
       other is PreviewView &&
+          subject == other.subject &&
           name == other.name &&
           detail == other.detail &&
           _uniffiDeepEquals(rows, other.rows) &&
           _uniffiDeepEquals(notes, other.notes);
   @override
-  get hashCode =>
-      (name, detail, _uniffiDeepHash(rows), _uniffiDeepHash(notes)).hashCode;
+  get hashCode => (
+    subject,
+    name,
+    detail,
+    _uniffiDeepHash(rows),
+    _uniffiDeepHash(notes),
+  ).hashCode;
 }
 
 class FfiConverterPreviewView {
@@ -9408,6 +9416,11 @@ class FfiConverterPreviewView {
 
   static LiftRetVal<PreviewView> read(Uint8List buf) {
     int new_offset = buf.offsetInBytes;
+    final subject_lifted = FfiConverterPreviewSubject.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final subject = subject_lifted.value;
+    new_offset += subject_lifted.bytesRead;
     final name_lifted = FfiConverterString.read(
       Uint8List.view(buf.buffer, new_offset),
     );
@@ -9429,13 +9442,20 @@ class FfiConverterPreviewView {
     final notes = notes_lifted.value;
     new_offset += notes_lifted.bytesRead;
     return LiftRetVal(
-      PreviewView(name: name, detail: detail, rows: rows, notes: notes),
+      PreviewView(
+        subject: subject,
+        name: name,
+        detail: detail,
+        rows: rows,
+        notes: notes,
+      ),
       new_offset - buf.offsetInBytes,
     );
   }
 
   static RustBuffer lower(PreviewView value) {
     final total_length =
+        FfiConverterPreviewSubject.allocationSize(value.subject) +
         FfiConverterString.allocationSize(value.name) +
         FfiConverterOptionalString.allocationSize(value.detail) +
         FfiConverterSequencePreviewRow.allocationSize(value.rows) +
@@ -9448,6 +9468,10 @@ class FfiConverterPreviewView {
 
   static int write(PreviewView value, Uint8List buf) {
     int new_offset = buf.offsetInBytes;
+    new_offset += FfiConverterPreviewSubject.write(
+      value.subject,
+      Uint8List.view(buf.buffer, new_offset),
+    );
     new_offset += FfiConverterString.write(
       value.name,
       Uint8List.view(buf.buffer, new_offset),
@@ -9468,7 +9492,8 @@ class FfiConverterPreviewView {
   }
 
   static int allocationSize(PreviewView value) {
-    return FfiConverterString.allocationSize(value.name) +
+    return FfiConverterPreviewSubject.allocationSize(value.subject) +
+        FfiConverterString.allocationSize(value.name) +
         FfiConverterOptionalString.allocationSize(value.detail) +
         FfiConverterSequencePreviewRow.allocationSize(value.rows) +
         FfiConverterSequencePreviewNote.allocationSize(value.notes) +
@@ -30975,6 +31000,46 @@ class TextPreviewRow extends PreviewRow {
       identical(this, other) || other is TextPreviewRow && text == other.text;
   @override
   get hashCode => text.hashCode;
+}
+
+enum PreviewSubject { addedEvent, changedEvent, deletedEvent, other }
+
+class FfiConverterPreviewSubject {
+  static LiftRetVal<PreviewSubject> read(Uint8List buf) {
+    final index = buf.buffer.asByteData(buf.offsetInBytes).getInt32(0);
+    switch (index) {
+      case 1:
+        return LiftRetVal(PreviewSubject.addedEvent, 4);
+      case 2:
+        return LiftRetVal(PreviewSubject.changedEvent, 4);
+      case 3:
+        return LiftRetVal(PreviewSubject.deletedEvent, 4);
+      case 4:
+        return LiftRetVal(PreviewSubject.other, 4);
+      default:
+        throw UniffiInternalError(
+          UniffiInternalError.unexpectedEnumCase,
+          "Unable to determine enum variant",
+        );
+    }
+  }
+
+  static PreviewSubject lift(RustBuffer buffer) {
+    return FfiConverterPreviewSubject.read(buffer.asUint8List()).value;
+  }
+
+  static RustBuffer lower(PreviewSubject input) {
+    return toRustBuffer(createUint8ListFromInt(input.index + 1));
+  }
+
+  static int allocationSize(PreviewSubject _value) {
+    return 4;
+  }
+
+  static int write(PreviewSubject value, Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, value.index + 1);
+    return 4;
+  }
 }
 
 enum PrivacyLevelView { tee, zdr, unchecked }

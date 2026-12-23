@@ -23,6 +23,7 @@ describe("a press that pays, on the fake", () => {
       name: "browser_click",
       why: "This commits your money. It can't be taken back.",
       preview: {
+        subject: "other",
         name: "Press “Place your order” on shop.example",
         detail: null,
         rows: [

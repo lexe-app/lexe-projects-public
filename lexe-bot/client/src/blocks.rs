@@ -660,7 +660,7 @@ impl Renderer<'_> {
             // a preview may read.
             false if reason == Some(GateReason::Pays) =>
                 lines.and_then(preview::read_as_written),
-            false => lines.and_then(preview::read),
+            false => lines.and_then(|lines| preview::read(name, lines)),
         };
         let title = calls_connector
             .then(|| connectors::helpers::call_title(input, preview.as_ref()))
@@ -1446,8 +1446,8 @@ pub(crate) mod test {
         update::Update,
         view::{
             self, ErrorKind, ErrorView, HomeState, OrderStage, PreviewNote,
-            PreviewRow, PreviewView, RatingView, RoutineRef, RunView,
-            TurnOutcome, WakeStep,
+            PreviewRow, PreviewSubject, PreviewView, RatingView, RoutineRef,
+            RunView, TurnOutcome, WakeStep,
         },
     };
 
@@ -3742,6 +3742,7 @@ pub(crate) mod test {
         };
         // A preview of `name` alone and plain `rows`.
         let plain = |name: String, rows: Vec<String>| PreviewView {
+            subject: PreviewSubject::DeletedEvent,
             name,
             detail: None,
             rows: rows
@@ -3756,6 +3757,7 @@ pub(crate) mod test {
                        Deletes the event";
         let (previewed, said) = shown(Some(deletes));
         let laid_out = PreviewView {
+            subject: PreviewSubject::DeletedEvent,
             name: "“Sync”".to_owned(),
             detail: Some("Fri, Dec 18, 2026, 3:00\u{a0}PM".to_owned()),
             rows: vec![PreviewRow::Text {
@@ -3809,6 +3811,7 @@ pub(crate) mod test {
                     _ => None,
                 });
         let plain = PreviewView {
+            subject: PreviewSubject::Other,
             name: "Press “Pay · now” on shop.example".to_owned(),
             detail: None,
             rows: vec![PreviewRow::Text {
@@ -3893,6 +3896,35 @@ pub(crate) mod test {
         let (action, _, marked) = approval("create_todo", Some(previewed));
         assert_ne!(action, "HEY · Create a to-do");
         assert!(!marked);
+    }
+
+    /// A connector's call and a press that pays are of no event, whatever
+    /// their tool is called.
+    #[test]
+    fn a_connectors_call_and_a_paying_press_are_of_no_event() {
+        let input = r#"{"connector":"HEY","tool":"update_event"}"#;
+        let subject = |name: &str, reason: Option<GateReason>| {
+            let mut log = started();
+            let call = Payload::ToolCall {
+                call: "call_3".to_owned(),
+                name: name.to_owned(),
+                input: input.to_owned(),
+                gate: Some(Gate::Approval),
+                reason,
+                preview: Some("HEY · update_event\ntitle: Sync".to_owned()),
+            };
+            log.node(id(3), call, None);
+            let mut blocks = log.blocks().into_iter();
+            let preview = blocks.find_map(|block| match block.content {
+                BlockContent::Approval { preview, .. } => preview,
+                _ => None,
+            });
+            preview.expect("A preview").subject
+        };
+        let pays = Some(GateReason::Pays);
+        assert_eq!(subject("call_connector_tool", None), PreviewSubject::Other);
+        assert_eq!(subject("update_event", pays), PreviewSubject::Other);
+        assert_eq!(subject("update_event", None), PreviewSubject::ChangedEvent);
     }
 
     /// Writes call `n` of tool `name` with arguments `input`, and as node

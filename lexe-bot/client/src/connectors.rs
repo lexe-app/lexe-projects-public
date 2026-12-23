@@ -584,7 +584,7 @@ pub(crate) mod test {
         connections::ConnectFlow,
         view::{
             ApprovalState, BlockContent, ConnectState, ConnectionProvider,
-            Grant, OfferState, PreviewRow,
+            Grant, OfferState, PreviewRow, PreviewSubject,
         },
     };
 
@@ -1601,6 +1601,7 @@ pub(crate) mod test {
             title.map(|title| title.action)
         };
         let preview = PreviewView {
+            subject: PreviewSubject::Other,
             name: "HEY".to_owned(),
             detail: Some("Send an email".to_owned()),
             rows: Vec::new(),

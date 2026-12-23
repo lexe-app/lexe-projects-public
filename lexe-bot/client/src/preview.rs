@@ -13,18 +13,20 @@
 //! splits none. Once split, each part keeps a range of times on one line, as
 //! [`tied`] ties it.
 
-use crate::view::{NoteList, PreviewNote, PreviewRow, PreviewView};
+use crate::view::{
+    NoteList, PreviewNote, PreviewRow, PreviewSubject, PreviewView,
+};
 
 /// The most characters of a field's label.
 const MAX_LABEL_CHARS: usize = 20;
 /// The most words of a field's label.
 const MAX_LABEL_WORDS: usize = 3;
 
-/// `lines`, a call's preview as [`text::preview`] caps it, laid out by
-/// their forms. `None` if there are none.
+/// `lines`, the preview of a call of `tool` as [`text::preview`] caps it,
+/// laid out by their forms. `None` if there are none.
 ///
 /// [`text::preview`]: lexe_bot_core::text::preview
-pub(crate) fn read(lines: Vec<String>) -> Option<PreviewView> {
+pub(crate) fn read(tool: &str, lines: Vec<String>) -> Option<PreviewView> {
     let mut lines = lines.into_iter();
     let (name, detail) = head(&lines.next()?);
     let mut rows = Vec::new();
@@ -38,6 +40,7 @@ pub(crate) fn read(lines: Vec<String>) -> Option<PreviewView> {
         }
     }
     Some(PreviewView {
+        subject: subject(tool),
         name,
         detail,
         rows,
@@ -52,6 +55,7 @@ pub(crate) fn read_plain(lines: Vec<String>) -> Option<PreviewView> {
     let (name, detail) = head(&lines.next()?);
     let rows = lines.map(|line| PreviewRow::Text { text: tied(&line) });
     Some(PreviewView {
+        subject: PreviewSubject::Other,
         name,
         detail,
         rows: rows.collect(),
@@ -69,6 +73,16 @@ pub(crate) fn read_as_written(lines: Vec<String>) -> Option<PreviewView> {
         detail: None,
         ..view
     })
+}
+
+/// What the preview of a call of `tool`, one of the agent's own, is of.
+fn subject(tool: &str) -> PreviewSubject {
+    match tool {
+        "create_event" => PreviewSubject::AddedEvent,
+        "update_event" => PreviewSubject::ChangedEvent,
+        "delete_event" => PreviewSubject::DeletedEvent,
+        _ => PreviewSubject::Other,
+    }
 }
 
 /// A preview's first line, as what the call acts on and, after its last
@@ -180,10 +194,10 @@ mod test {
 
     use super::*;
 
-    /// What a client shows of a preview of `text`, capped as a client caps
-    /// it.
+    /// What a client shows of a preview of `text`, of a call that is of no
+    /// event, capped as a client caps it.
     fn shown(text: &str) -> Option<PreviewView> {
-        read(text::preview(text))
+        read("shell", text::preview(text))
     }
 
     /// `text` as the reader writes it, where each `~` stands for a tie, as
@@ -201,6 +215,7 @@ mod test {
         notes: &[&str],
     ) -> PreviewView {
         PreviewView {
+            subject: PreviewSubject::Other,
             name: nb(name),
             detail: detail.map(nb),
             rows,
@@ -238,6 +253,25 @@ mod test {
     /// The plain line `text`.
     fn plain(text: &str) -> PreviewRow {
         PreviewRow::Text { text: nb(text) }
+    }
+
+    /// A preview is of an event only where its call is one of the agent's
+    /// own tools for them.
+    #[test]
+    fn a_preview_says_what_it_is_of() {
+        let read_as = |tool: &str| {
+            let lines = text::preview("“Sync” · Fri, Dec 18, 2026, 3:00 PM");
+            read(tool, lines).map(|view| view.subject)
+        };
+        let cases = [
+            ("create_event", PreviewSubject::AddedEvent),
+            ("update_event", PreviewSubject::ChangedEvent),
+            ("delete_event", PreviewSubject::DeletedEvent),
+            ("send_mail", PreviewSubject::Other),
+        ];
+        for (tool, subject) in cases {
+            assert_eq!(read_as(tool), Some(subject), "{tool}");
+        }
     }
 
     /// A home's change of everything: the event's name and when it is, the
@@ -507,6 +541,6 @@ mod test {
         let name = view("Deletes it", None, Vec::new(), &[]);
         assert_eq!(shown("Deletes it"), Some(name));
         assert_eq!(shown(" \n\u{7}\n"), None);
-        assert_eq!(read(Vec::new()), None);
+        assert_eq!(read("shell", Vec::new()), None);
     }
 }

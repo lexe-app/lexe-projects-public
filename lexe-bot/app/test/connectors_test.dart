@@ -34,6 +34,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         ListedConnectorView,
         MemoryView,
         OpenChatIntent,
+        PreviewSubject,
         PreviewView,
         ReadyConnectableView,
         RunView,
@@ -503,6 +504,7 @@ void main() {
   group("an approval of a connector's tool", () {
     /// What a call of HEY's tool will do, as the core lays it out.
     const PreviewView creates = PreviewView(
+      subject: PreviewSubject.other,
       name: "HEY",
       detail: "Create a to-do",
       rows: [TextPreviewRow(text: "title: Milk")],
