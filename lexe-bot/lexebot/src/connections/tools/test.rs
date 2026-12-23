@@ -2457,8 +2457,7 @@ async fn an_asked_event_call_says_what_it_does() {
         let (path, _, call) =
             ask(&world, &computer, "delete_event", delete).await;
         let deletes = "“Lunch” · Fri, Nov 20, 2026, 1:00 PM\n\
-                       Note: Emails the guest, bob@example.com\n\
-                       Deletes the event";
+                       Note: Emails the guest, bob@example.com";
         let shown = card(&path, call);
         assert_eq!(shown.as_deref(), Some(deletes), "{provider:?}");
 

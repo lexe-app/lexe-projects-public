@@ -7,7 +7,9 @@
 //!    so that an older app, which keeps a preview's first four lines, never
 //!    drops it.
 //! 3. What the call does, a line each: `Label: value` for what it sets, as
-//!    `Time: <as it is> → <as it will be>`, and a sentence for the rest.
+//!    `Time: <as it is> → <as it will be>`, and a sentence for the rest. A
+//!    delete of an event that doesn't repeat has none, as the card's title says
+//!    what it does.
 //! 4. That the call emails nobody, if so, in a sentence, which first says if
 //!    the call reaches only the user's own copy of the event.
 //!
@@ -89,10 +91,10 @@ pub(super) fn delete(planned: &PlannedDelete, user: Option<&Zone>) -> String {
         others,
         ..
     } = planned;
-    let deletes = match event.repeats {
-        Repeats::Once => "Deletes the event",
-        Repeats::Series => "Deletes every occurrence",
-        Repeats::Occurrence { .. } => "Deletes this occurrence",
+    let does = match event.repeats {
+        Repeats::Once => None,
+        Repeats::Series => Some("Deletes every occurrence"),
+        Repeats::Occurrence { .. } => Some("Deletes this occurrence"),
     };
     let told = shown(&event.guests(&reached.address));
     let emailed = match planned.own_copy() {
@@ -101,7 +103,7 @@ pub(super) fn delete(planned: &PlannedDelete, user: Option<&Zone>) -> String {
         ),
         false => emails(*others, *notify, &told),
     };
-    card(which(event, user), emailed, vec![deletes.to_owned()])
+    card(which(event, user), emailed, does.map(str::to_owned))
 }
 
 /// Whom a call emails, in a sentence.
@@ -113,8 +115,13 @@ enum Emailed {
 }
 
 /// A card's lines: `which` event; whom the call emails, if anyone, as a
-/// note; what it `does`, a line each; and that it emails nobody, if so.
-fn card(which: String, emailed: Emailed, does: Vec<String>) -> String {
+/// note; what it `does`, a line each, if the card's title doesn't say it;
+/// and that it emails nobody, if so.
+fn card(
+    which: String,
+    emailed: Emailed,
+    does: impl IntoIterator<Item = String>,
+) -> String {
     let (note, nobody) = match emailed {
         Emailed::Someone(whom) => (Some(format!("Note: {whom}")), None),
         Emailed::Nobody(nobody) => (None, Some(nobody)),
@@ -651,7 +658,7 @@ mod test {
             ..sync()
         };
         let long = format!(
-            "“{}…” · Fri, Dec 18, 2026, 3:00 PM\nDeletes the event\n\
+            "“{}…” · Fri, Dec 18, 2026, 3:00 PM\n\
              The event has no guests",
             "a".repeat(79),
         );
@@ -757,25 +764,21 @@ mod test {
             (
                 deleting(event("Project\nsync\r\t"), false, berlin()),
                 "“Project sync” · Fri, Dec 18, 2026, 3:00 PM\n\
-                 Deletes the event\n\
                  The event has no guests",
             ),
             (
                 deleting(event("Say “hi”"), false, berlin()),
                 "“Say “hi”” · Fri, Dec 18, 2026, 3:00 PM\n\
-                 Deletes the event\n\
                  The event has no guests",
             ),
             (
                 deleting(event("\u{202E}Sync\u{200B}"), false, berlin()),
                 "“Sync” · Fri, Dec 18, 2026, 3:00 PM\n\
-                 Deletes the event\n\
                  The event has no guests",
             ),
             (
                 deleting(event(" \n\u{2066} "), false, berlin()),
                 "An untitled event · Fri, Dec 18, 2026, 3:00 PM\n\
-                 Deletes the event\n\
                  The event has no guests",
             ),
             (
@@ -787,25 +790,21 @@ mod test {
             (
                 deleting(sync(), false, ny),
                 "“Sync” · Fri, Dec 18, 2026, 9:00 AM\n\
-                 Deletes the event\n\
                  The event has no guests",
             ),
             (
                 deleting(sync(), false, None),
                 "“Sync” · Fri, Dec 18, 2026, 3:00 PM (Europe/Berlin)\n\
-                 Deletes the event\n\
                  The event has no guests",
             ),
             (
                 deleting(zoneless(), false, None),
                 "“Sync” · Fri, Dec 18, 2026, 3:00 PM (UTC+01:00)\n\
-                 Deletes the event\n\
                  The event has no guests",
             ),
             (
                 deleting(all_day(), false, berlin()),
                 "“Offsite” · Fri, Dec 18, 2026 (all day)\n\
-                 Deletes the event\n\
                  The event has no guests",
             ),
             // A series, and one of its occurrences.
@@ -835,8 +834,7 @@ mod test {
             (
                 deleting(with_guests(sync(), &[BO]), true, berlin()),
                 "“Sync” · Fri, Dec 18, 2026, 3:00 PM\n\
-                 Note: Emails the guest, bo@example.com\n\
-                 Deletes the event",
+                 Note: Emails the guest, bo@example.com",
             ),
             (
                 deleting(
@@ -849,25 +847,21 @@ mod test {
                 ),
                 "“Sync” · Fri, Dec 18, 2026, 3:00 PM\n\
                  Note: Emails the 4 guests: bo@example.com, cy@example.com, \
-                 d@x.com and 1 more\n\
-                 Deletes the event",
+                 d@x.com and 1 more",
             ),
             (
                 deleting(with_guests(sync(), &[BO]), false, berlin()),
                 "“Sync” · Fri, Dec 18, 2026, 3:00 PM\n\
-                 Deletes the event\n\
                  Doesn't email the guest",
             ),
             (
                 deleting(with_guests(sync(), &[BO, CY]), false, berlin()),
                 "“Sync” · Fri, Dec 18, 2026, 3:00 PM\n\
-                 Deletes the event\n\
                  Doesn't email the 2 guests",
             ),
             (
                 deleting(sync(), true, berlin()),
                 "“Sync” · Fri, Dec 18, 2026, 3:00 PM\n\
-                 Deletes the event\n\
                  The event has no guests",
             ),
             // What a change changes, a line each, in order: its title,
@@ -1205,7 +1199,6 @@ mod test {
                     berlin(),
                 ),
                 "“Sync” · Fri, Dec 18, 2026, 3:00 PM\n\
-                 Deletes the event\n\
                  Removes it from your calendar only. Nobody is emailed",
             ),
             // A change of everything: ten lines, whole under the caps.
