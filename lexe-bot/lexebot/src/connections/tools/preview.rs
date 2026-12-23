@@ -11,8 +11,9 @@
 //!    `Time: <as it is> → <as it will be>`, and a sentence for the rest. A
 //!    delete of an event that doesn't repeat has none, as the card's title says
 //!    what it does.
-//! 4. That the call emails nobody, if so, in a sentence, which first says if
-//!    the call reaches only the user's own copy of the event.
+//! 4. That the call emails nobody though the event has guests, if so, in a
+//!    sentence, which first says if the call reaches only the user's own copy
+//!    of the event.
 //!
 //! What a stranger wrote (a title, a place, an address) is made one line,
 //! inside a line that starts with the tool's own words, so that it can't
@@ -62,13 +63,13 @@ pub(super) fn update(planned: &PlannedUpdate, user: Option<&Zone>) -> String {
 
     // A call that gives only an answer tells the organizer alone.
     let emailed = match organizer {
-        Some(organizer) if answers_only && *others => Emailed::Someone(
+        Some(organizer) if answers_only && *others => Some(Emailed::Someone(
             format!("Emails your answer to the organizer, {organizer}"),
-        ),
-        Some(_) if answers_only && !notify => Emailed::Nobody(
+        )),
+        Some(_) if answers_only && !notify => Some(Emailed::Nobody(
             "Doesn't email your answer to the organizer".to_owned(),
-        ),
-        _ if planned.own_copy() => Emailed::Nobody(
+        )),
+        _ if planned.own_copy() => Some(Emailed::Nobody(
             match change.response {
                 Some(_) =>
                     "Changes only your copy of the event, but for your \
@@ -77,7 +78,7 @@ pub(super) fn update(planned: &PlannedUpdate, user: Option<&Zone>) -> String {
                     "Changes only your copy of the event. Nobody is emailed",
             }
             .to_owned(),
-        ),
+        )),
         _ => emails(*others, *notify, &told),
     };
     card(which(event, user), emailed, changes(planned, user))
@@ -99,9 +100,9 @@ pub(super) fn delete(planned: &PlannedDelete, user: Option<&Zone>) -> String {
     };
     let told = shown(&event.guests(&reached.address));
     let emailed = match planned.own_copy() {
-        true => Emailed::Nobody(
+        true => Some(Emailed::Nobody(
             "Removes it from your calendar only. Nobody is emailed".to_owned(),
-        ),
+        )),
         false => emails(*others, *notify, &told),
     };
     card(which(event, user), emailed, does.map(str::to_owned))
@@ -117,15 +118,16 @@ enum Emailed {
 
 /// A card's lines: `which` event; whom the call emails, if anyone, as a
 /// note; what it `does`, a line each, if the card's title doesn't say it;
-/// and that it emails nobody, if so.
+/// and that it emails nobody, where `emailed` says so.
 fn card(
     which: String,
-    emailed: Emailed,
+    emailed: Option<Emailed>,
     does: impl IntoIterator<Item = String>,
 ) -> String {
     let (note, nobody) = match emailed {
-        Emailed::Someone(whom) => (Some(format!("Note: {whom}")), None),
-        Emailed::Nobody(nobody) => (None, Some(nobody)),
+        Some(Emailed::Someone(whom)) => (Some(format!("Note: {whom}")), None),
+        Some(Emailed::Nobody(nobody)) => (None, Some(nobody)),
+        None => (None, None),
     };
     let lines = iter::once(which).chain(note).chain(does).chain(nobody);
     lines.collect::<Vec<_>>().join("\n")
@@ -324,10 +326,11 @@ fn moves(event: &Event, span: &Span) -> bool {
 }
 
 /// Whom a call emails, which tells others if `others` as `notify` asks:
-/// `told`, those its event reaches and those it invites.
-fn emails(others: bool, notify: bool, told: &[String]) -> Emailed {
+/// `told`, those its event reaches and those it invites. `None` if there is
+/// nobody to tell.
+fn emails(others: bool, notify: bool, told: &[String]) -> Option<Emailed> {
     let count = told.len();
-    match told {
+    let emailed = match told {
         [guest] if others =>
             Emailed::Someone(format!("Emails the guest, {guest}")),
         [_, ..] if others => Emailed::Someone(format!(
@@ -337,8 +340,9 @@ fn emails(others: bool, notify: bool, told: &[String]) -> Emailed {
         [_] if !notify => Emailed::Nobody("Doesn't email the guest".to_owned()),
         [_, ..] if !notify =>
             Emailed::Nobody(format!("Doesn't email the {count} guests")),
-        _ => Emailed::Nobody("The event has no guests".to_owned()),
-    }
+        _ => return None,
+    };
+    Some(emailed)
 }
 
 /// `at`, an event's time, in the zone a card shows its event in, with the
@@ -628,8 +632,8 @@ mod test {
     }
 
     /// Each card says which event; whom the call emails, if anyone, second;
-    /// what the call does, a line each; and that it emails nobody, if so,
-    /// last; whole.
+    /// what the call does, a line each; and that it emails nobody, though
+    /// the event has guests, last; whole.
     #[test]
     fn a_card_says_what_the_call_does() {
         let sync = || event("Sync");
@@ -658,11 +662,8 @@ mod test {
             location: Some("Room 4".to_owned()),
             ..sync()
         };
-        let long = format!(
-            "“{}…” · Fri, Dec 18, 2026, 3:00 PM\n\
-             The event has no guests",
-            "a".repeat(79),
-        );
+        let long =
+            format!("“{}…” · Fri, Dec 18, 2026, 3:00 PM", "a".repeat(79));
         let moves_repeat = PlannedUpdate {
             repeat: true,
             ..planned(
@@ -764,23 +765,19 @@ mod test {
             // or none.
             (
                 deleting(event("Project\nsync\r\t"), false, berlin()),
-                "“Project sync” · Fri, Dec 18, 2026, 3:00 PM\n\
-                 The event has no guests",
+                "“Project sync” · Fri, Dec 18, 2026, 3:00 PM",
             ),
             (
                 deleting(event("Say “hi”"), false, berlin()),
-                "“Say “hi”” · Fri, Dec 18, 2026, 3:00 PM\n\
-                 The event has no guests",
+                "“Say “hi”” · Fri, Dec 18, 2026, 3:00 PM",
             ),
             (
                 deleting(event("\u{202E}Sync\u{200B}"), false, berlin()),
-                "“Sync” · Fri, Dec 18, 2026, 3:00 PM\n\
-                 The event has no guests",
+                "“Sync” · Fri, Dec 18, 2026, 3:00 PM",
             ),
             (
                 deleting(event(" \n\u{2066} "), false, berlin()),
-                "An untitled event · Fri, Dec 18, 2026, 3:00 PM\n\
-                 The event has no guests",
+                "An untitled event · Fri, Dec 18, 2026, 3:00 PM",
             ),
             (
                 deleting(event(&"a".repeat(100)), false, berlin()),
@@ -790,45 +787,38 @@ mod test {
             // named; else at its offset, named; or its first day.
             (
                 deleting(sync(), false, ny),
-                "“Sync” · Fri, Dec 18, 2026, 9:00 AM\n\
-                 The event has no guests",
+                "“Sync” · Fri, Dec 18, 2026, 9:00 AM",
             ),
             (
                 deleting(sync(), false, None),
-                "“Sync” · Fri, Dec 18, 2026, 3:00 PM (Europe/Berlin)\n\
-                 The event has no guests",
+                "“Sync” · Fri, Dec 18, 2026, 3:00 PM (Europe/Berlin)",
             ),
             (
                 deleting(zoneless(), false, None),
-                "“Sync” · Fri, Dec 18, 2026, 3:00 PM (UTC+01:00)\n\
-                 The event has no guests",
+                "“Sync” · Fri, Dec 18, 2026, 3:00 PM (UTC+01:00)",
             ),
             (
                 deleting(all_day(), false, berlin()),
-                "“Offsite” · Fri, Dec 18, 2026 (all day)\n\
-                 The event has no guests",
+                "“Offsite” · Fri, Dec 18, 2026 (all day)",
             ),
             // A series, and one of its occurrences.
             (
                 deleting(series(), false, berlin()),
                 "“Standup” · a repeating event, first on \
                  Fri, Dec 18, 2026, 3:00 PM\n\
-                 Deletes every occurrence\n\
-                 The event has no guests",
+                 Deletes every occurrence",
             ),
             (
                 deleting(untitled_series, false, berlin()),
                 "An untitled event · a repeating event, first on \
                  Fri, Dec 18, 2026, 3:00 PM\n\
-                 Deletes every occurrence\n\
-                 The event has no guests",
+                 Deletes every occurrence",
             ),
             (
                 deleting(occurrence, false, berlin()),
                 "“Standup” · Fri, Dec 18, 2026, 3:00 PM \
                  (an occurrence of a repeating event)\n\
-                 Deletes this occurrence\n\
-                 The event has no guests",
+                 Deletes this occurrence",
             ),
             // Whom a delete emails, as a note second, or that it emails
             // nobody, last.
@@ -862,8 +852,7 @@ mod test {
             ),
             (
                 deleting(sync(), true, berlin()),
-                "“Sync” · Fri, Dec 18, 2026, 3:00 PM\n\
-                 The event has no guests",
+                "“Sync” · Fri, Dec 18, 2026, 3:00 PM",
             ),
             // What a change changes, a line each, in order: its title,
             // when, its place and description.
@@ -872,27 +861,23 @@ mod test {
                 "“Sync” · Fri, Dec 18, 2026, 3:00 PM\n\
                  Title: “Sync” → “Weekly sync”\n\
                  Place: none → Room 4\n\
-                 New description\n\
-                 The event has no guests",
+                 New description",
             ),
             (
                 changing(placed, no_place, true),
                 "“Sync” · Fri, Dec 18, 2026, 3:00 PM\n\
                  Place: Room 4 → none\n\
-                 Removes the description\n\
-                 The event has no guests",
+                 Removes the description",
             ),
             (
                 changing(sync(), titled(" \n"), true),
                 "“Sync” · Fri, Dec 18, 2026, 3:00 PM\n\
-                 Title: “Sync” → none\n\
-                 The event has no guests",
+                 Title: “Sync” → none",
             ),
             (
                 changing(event(""), titled("Kickoff"), true),
                 "An untitled event · Fri, Dec 18, 2026, 3:00 PM\n\
-                 Title: none → “Kickoff”\n\
-                 The event has no guests",
+                 Title: none → “Kickoff”",
             ),
             // A `→` in a title or a place of a field, made `->`, so that
             // the field holds one; elsewhere, kept.
@@ -900,8 +885,7 @@ mod test {
                 changing(arrows, arrowed, true),
                 "“Plan → do” · Fri, Dec 18, 2026, 3:00 PM\n\
                  Title: “Plan -> do” → “Do -> review”\n\
-                 Place: Hall -> Room 4 → Room->5\n\
-                 The event has no guests",
+                 Place: Hall -> Room 4 → Room->5",
             ),
             // When it is and will be: the second without its day if both
             // are at times on one day.
@@ -915,8 +899,7 @@ mod test {
                     true,
                 ),
                 "“Sync” · Fri, Dec 18, 2026, 3:00 PM\n\
-                 Time: Fri, Dec 18, 2026, 3:00 – 4:00 PM → 5:00 – 6:00 PM\n\
-                 The event has no guests",
+                 Time: Fri, Dec 18, 2026, 3:00 – 4:00 PM → 5:00 – 6:00 PM",
             ),
             (
                 changing(
@@ -929,8 +912,7 @@ mod test {
                 ),
                 "“Sync” · Fri, Dec 18, 2026, 3:00 PM\n\
                  Time: Fri, Dec 18, 2026, 3:00 – 4:00 PM → \
-                 11:30 AM – 1:00 PM\n\
-                 The event has no guests",
+                 11:30 AM – 1:00 PM",
             ),
             (
                 changing(
@@ -943,8 +925,7 @@ mod test {
                 ),
                 "“Sync” · Fri, Dec 18, 2026, 3:00 PM\n\
                  Time: Fri, Dec 18, 2026, 3:00 – 4:00 PM → \
-                 Sat, Dec 19, 2026, 3:00 – 3:30 PM\n\
-                 The event has no guests",
+                 Sat, Dec 19, 2026, 3:00 – 3:30 PM",
             ),
             (
                 changing(
@@ -957,8 +938,7 @@ mod test {
                 ),
                 "“Sync” · Fri, Dec 18, 2026, 3:00 PM\n\
                  Time: Fri, Dec 18, 2026, 3:00 – 4:00 PM → \
-                 Sat, Dec 19, 2026, 11:30 AM – 1:00 PM\n\
-                 The event has no guests",
+                 Sat, Dec 19, 2026, 11:30 AM – 1:00 PM",
             ),
             (
                 changing(
@@ -971,8 +951,7 @@ mod test {
                 ),
                 "“Sync” · Fri, Dec 18, 2026, 3:00 PM\n\
                  Time: Fri, Dec 18, 2026, 3:00 – 4:00 PM → \
-                 Fri, Dec 18, 2026, 11:00 PM – Sat, Dec 19, 2026, 1:00 AM\n\
-                 The event has no guests",
+                 Fri, Dec 18, 2026, 11:00 PM – Sat, Dec 19, 2026, 1:00 AM",
             ),
             // Each side in its zone, named, if the user's isn't known.
             (
@@ -989,8 +968,7 @@ mod test {
                 ),
                 "“Sync” · Fri, Dec 18, 2026, 3:00 PM (Europe/Berlin)\n\
                  Time: Fri, Dec 18, 2026, 3:00 – 4:00 PM (Europe/Berlin) → \
-                 5:00 – 6:00 PM (Europe/Berlin)\n\
-                 The event has no guests",
+                 5:00 – 6:00 PM (Europe/Berlin)",
             ),
             (
                 update(
@@ -1006,8 +984,7 @@ mod test {
                 ),
                 "“Sync” · Fri, Dec 18, 2026, 3:00 PM (UTC+01:00)\n\
                  Time: Fri, Dec 18, 2026, 3:00 – 4:00 PM (UTC+01:00) → \
-                 Sat, Dec 19, 2026, 3:00 – 3:30 PM (Europe/Berlin)\n\
-                 The event has no guests",
+                 Sat, Dec 19, 2026, 3:00 – 3:30 PM (Europe/Berlin)",
             ),
             // Whole days, and a move from them to times and back.
             (
@@ -1018,8 +995,7 @@ mod test {
                 ),
                 "“Offsite” · Fri, Dec 18, 2026 (all day)\n\
                  Time: Fri, Dec 18, 2026 (all day) → \
-                 Sat, Dec 19, 2026 (all day)\n\
-                 The event has no guests",
+                 Sat, Dec 19, 2026 (all day)",
             ),
             (
                 changing(
@@ -1029,8 +1005,7 @@ mod test {
                 ),
                 "“Offsite” · Fri, Dec 18, 2026 (all day)\n\
                  Time: Fri, Dec 18, 2026 (all day) → \
-                 Sat, Dec 19, 2026 – Sun, Dec 20, 2026 (all day)\n\
-                 The event has no guests",
+                 Sat, Dec 19, 2026 – Sun, Dec 20, 2026 (all day)",
             ),
             (
                 changing(
@@ -1043,15 +1018,13 @@ mod test {
                 ),
                 "“Offsite” · Fri, Dec 18, 2026 (all day)\n\
                  Time: Fri, Dec 18, 2026 (all day) → \
-                 Fri, Dec 18, 2026, 3:00 – 3:30 PM\n\
-                 The event has no guests",
+                 Fri, Dec 18, 2026, 3:00 – 3:30 PM",
             ),
             (
                 changing(sync(), moved_days("2026-12-18", "2026-12-18"), true),
                 "“Sync” · Fri, Dec 18, 2026, 3:00 PM\n\
                  Time: Fri, Dec 18, 2026, 3:00 – 4:00 PM → \
-                 Fri, Dec 18, 2026 (all day)\n\
-                 The event has no guests",
+                 Fri, Dec 18, 2026 (all day)",
             ),
             (
                 update(&moves_repeat, berlin().as_ref()),
@@ -1059,16 +1032,14 @@ mod test {
                  Fri, Dec 18, 2026, 3:00 PM\n\
                  Time: Fri, Dec 18, 2026, 3:00 – 4:00 PM → \
                  Mon, Dec 21, 2026, 3:00 – 4:00 PM\n\
-                 Changes how the event repeats\n\
-                 The event has no guests",
+                 Changes how the event repeats",
             ),
             // A move to the times it has already, which says nothing.
             (
                 update(&repeat_only, berlin().as_ref()),
                 "“Standup” · a repeating event, first on \
                  Fri, Dec 18, 2026, 3:00 PM\n\
-                 Changes how the event repeats\n\
-                 The event has no guests",
+                 Changes how the event repeats",
             ),
             (
                 changing(
@@ -1077,8 +1048,7 @@ mod test {
                     true,
                 ),
                 "“Offsite” · Fri, Dec 18, 2026 (all day)\n\
-                 Changes nothing\n\
-                 The event has no guests",
+                 Changes nothing",
             ),
             // Whom it invites and uninvites, and whom that emails.
             (
