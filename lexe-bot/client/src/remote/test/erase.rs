@@ -507,9 +507,9 @@ async fn a_rate_limited_purge_goes_again_after_a_wait() {
     servers_hold(&platform, "the refusal", |s| purges_sent(s) == 1).await;
     platform.servers().refuse_on = None;
     tokio::time::pause();
-    platform.sleep_by_clock(Duration::from_secs(59)).await;
+    tokio::time::sleep(Duration::from_secs(59)).await;
     assert_eq!(purges_sent(&platform.servers()), 1);
-    platform.sleep_by_clock(Duration::from_secs(62)).await;
+    tokio::time::sleep(Duration::from_secs(62)).await;
     tokio::time::resume();
     servers_hold(&platform, "the purge", |s| purges(&writer, s).len() == 1)
         .await;
@@ -551,7 +551,7 @@ async fn a_record_written_while_a_purge_waits_lets_it_go() {
 
     platform.servers().refuse_on = None;
     tokio::time::pause();
-    platform.sleep_by_clock(Duration::from_secs(121)).await;
+    tokio::time::sleep(Duration::from_secs(121)).await;
     tokio::time::resume();
     servers_hold(&platform, "the purge", |s| purges(&writer, s).len() == 1)
         .await;
@@ -587,7 +587,7 @@ async fn a_refused_purge_is_logged_by_its_kind_and_code() {
     });
     servers_hold(&platform, "the refusal", |s| purges_sent(s) == 1).await;
     tokio::time::pause();
-    platform.sleep_by_clock(Duration::from_secs(150)).await;
+    tokio::time::sleep(Duration::from_secs(150)).await;
     tokio::time::resume();
     assert_eq!(purges_sent(&platform.servers()), 1);
 

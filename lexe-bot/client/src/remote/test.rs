@@ -7,7 +7,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{
         Arc, LazyLock, Mutex, MutexGuard,
-        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -3951,8 +3951,6 @@ struct TestPlatform {
     /// task of a dropped client might append them.
     late_appends: Mutex<Vec<Kept>>,
     held_load: Mutex<Option<HeldLoad>>,
-    /// The latest reading of [`Platform::now_ms`].
-    last_ms: AtomicU64,
     /// Natively always; in a browser, by the user's choice.
     seed_kept: SeedKept,
 }
@@ -4036,16 +4034,26 @@ impl Drop for TestLease {
 }
 
 impl Platform for TestPlatform {
-    /// The wall clock, moved on as far as a paused test clock skipped ahead
-    /// of it. The two are read at different instants, so a reading can fall
-    /// a millisecond behind the one before. The code assumes a clock that
-    /// never goes back, so such a reading gives the latest instead.
+    /// The wall clock in ms, as tokio's clock tells it: real time until a
+    /// test pauses that clock, and then only what the paused clock moves on
+    /// by. The code under test counts its waits on this clock and a test
+    /// measures them on tokio's, so the two must not come apart while the
+    /// test's own work takes real time.
     fn now_ms(&self) -> u64 {
-        let skipped = tokio::time::Instant::now()
-            .into_std()
-            .saturating_duration_since(Instant::now());
-        let now = self.native.now_ms() + skipped.as_millis() as u64;
-        self.last_ms.fetch_max(now, Ordering::Relaxed).max(now)
+        /// The wall clock in ms at one instant, the same for every platform.
+        static ANCHOR: LazyLock<(u64, Instant)> = LazyLock::new(|| {
+            let since_epoch = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("The clock is after 1970");
+            (since_epoch.as_millis() as u64, Instant::now())
+        });
+        let (anchor_ms, anchor) = *ANCHOR;
+        let now = tokio::time::Instant::now().into_std();
+        match now.checked_duration_since(anchor) {
+            Some(since) => anchor_ms + since.as_millis() as u64,
+            // A clock paused before the anchor was read is behind it.
+            None => anchor_ms - (anchor - now).as_millis() as u64,
+        }
     }
 
     fn spawn(&self, task: BoxFuture<'static, ()>) {
@@ -4654,7 +4662,6 @@ fn device_keeping(seed_kept: SeedKept) -> Arc<TestPlatform> {
         written: Mutex::default(),
         late_appends: Mutex::default(),
         held_load: Mutex::default(),
-        last_ms: AtomicU64::default(),
         seed_kept,
     })
 }
@@ -4729,19 +4736,6 @@ impl TestPlatform {
             release: release_rx,
         });
         (asked_rx, release)
-    }
-
-    /// Sleeps until `wait` has passed by [`Platform::now_ms`], the clock the
-    /// code under test reads. A paused sleep moves that clock only as far as
-    /// the paused clock passes the wall clock, so this sleeps again until it
-    /// has.
-    async fn sleep_by_clock(&self, wait: Duration) {
-        let until = self.now_ms() + wait.as_millis() as u64;
-        let mut left = wait;
-        while !left.is_zero() {
-            tokio::time::sleep(left).await;
-            left = Duration::from_millis(until.saturating_sub(self.now_ms()));
-        }
     }
 }
 
@@ -4872,7 +4866,6 @@ fn another_device(platform: &TestPlatform) -> Arc<TestPlatform> {
         written: Mutex::default(),
         late_appends: Mutex::default(),
         held_load: Mutex::default(),
-        last_ms: AtomicU64::default(),
         seed_kept: SeedKept::Always,
     })
 }
@@ -5724,7 +5717,6 @@ async fn keeps_an_account_reset_by_another_client() {
         written: Mutex::default(),
         late_appends: Mutex::default(),
         held_load: Mutex::default(),
-        last_ms: AtomicU64::default(),
         seed_kept: SeedKept::Always,
     });
     let second = Client::new(config(), tab).unwrap();
@@ -12452,7 +12444,6 @@ async fn acts_on_the_first_answer_about_the_homes() {
         written: Mutex::default(),
         late_appends: Mutex::default(),
         held_load: Mutex::default(),
-        last_ms: AtomicU64::default(),
         seed_kept: SeedKept::Always,
     });
     {
@@ -13305,7 +13296,6 @@ async fn resets_a_store_a_newer_build_laid_out() {
         written: Mutex::default(),
         late_appends: Mutex::default(),
         held_load: Mutex::default(),
-        last_ms: AtomicU64::default(),
         seed_kept: SeedKept::Always,
     });
     let client = Client::new(config(), platform.clone()).unwrap();
@@ -13914,7 +13904,6 @@ async fn stores_what_it_wrote_before_it_lets_go() {
         written: Mutex::default(),
         late_appends: Mutex::default(),
         held_load: Mutex::default(),
-        last_ms: AtomicU64::default(),
         seed_kept: SeedKept::Always,
     });
     let second = Client::new(config(), tab).unwrap();
@@ -14213,7 +14202,6 @@ async fn one_client_at_a_time() {
         written: Mutex::default(),
         late_appends: Mutex::default(),
         held_load: Mutex::default(),
-        last_ms: AtomicU64::default(),
         seed_kept: SeedKept::Always,
     });
     let second = Client::new(config(), tab).unwrap();
@@ -15143,9 +15131,7 @@ async fn reads_the_desktop_often_only_early_in_a_wake() {
         client.dispatch(Intent::Wake {
             home: home.to_string(),
         });
-        platform
-            .sleep_by_clock(Duration::from_millis(answered_after))
-            .await;
+        tokio::time::sleep(Duration::from_millis(answered_after)).await;
         platform.servers().hold_wakes = false;
         servers_hold(&platform, "provisioned", |s| !s.provisioned.is_empty())
             .await;
@@ -15790,9 +15776,7 @@ async fn a_wake_whose_host_is_ready_early_never_boots() {
         client.dispatch(Intent::Wake {
             home: home.to_string(),
         });
-        platform
-            .sleep_by_clock(Duration::from_secs(answer_after))
-            .await;
+        tokio::time::sleep(Duration::from_secs(answer_after)).await;
         platform.servers().hold_wakes = false;
 
         let shown = shown_until(&mut watch, home, |s| *s == STARTING).await;
@@ -15822,7 +15806,7 @@ async fn a_wake_tried_again_counts_from_the_try_taken() {
     client.dispatch(Intent::Wake {
         home: home.to_string(),
     });
-    platform.sleep_by_clock(Duration::from_millis(1_900)).await;
+    tokio::time::sleep(Duration::from_millis(1_900)).await;
     platform.servers().hold_wakes = false;
 
     let shown = shown_until(&mut watch, home, |s| *s == STARTING).await;
@@ -15859,7 +15843,7 @@ async fn a_wake_that_makes_a_computer_counts_from_its_ask() {
     client.dispatch(Intent::Wake {
         home: home.to_string(),
     });
-    platform.sleep_by_clock(Duration::from_secs(12)).await;
+    tokio::time::sleep(Duration::from_secs(12)).await;
     platform.servers().hold_makes = false;
 
     let shown = shown_until(&mut watch, home, |s| *s == STARTING).await;
@@ -16386,13 +16370,12 @@ async fn a_wake_slow_to_fail_tries_last_by_its_bound() {
     };
     let bound = began + Ctx::WAKE_RETRY_FOR.as_millis() as u64;
     let hold = (bound - 50).saturating_sub(platform.now_ms());
-    platform.sleep_by_clock(Duration::from_millis(hold)).await;
+    tokio::time::sleep(Duration::from_millis(hold)).await;
     platform.servers().hold_wakes = false;
 
     shown_until(&mut watch, home, failed).await;
     let times = platform.servers().wake_times.clone();
     assert_eq!(times.len(), 6, "{times:?}");
-    // Allows for the real time that the test takes.
     assert!(times[5] < bound + 50, "Bound {bound}: {times:?}");
 }
 

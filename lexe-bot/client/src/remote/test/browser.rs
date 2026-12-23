@@ -241,7 +241,6 @@ async fn a_tab_letting_go_keeps_the_seed() {
         written: Mutex::default(),
         late_appends: Mutex::default(),
         held_load: Mutex::default(),
-        last_ms: AtomicU64::default(),
         seed_kept: SeedKept::Chosen,
     });
     let second = Client::new(config(), tab).unwrap();

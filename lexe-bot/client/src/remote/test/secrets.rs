@@ -109,7 +109,6 @@ fn reopened(
         written: Mutex::default(),
         late_appends: Mutex::default(),
         held_load: Mutex::default(),
-        last_ms: AtomicU64::default(),
         seed_kept: platform.seed_kept,
     })
 }
