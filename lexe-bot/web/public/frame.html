@@ -1,0 +1,25 @@
+<!doctype html>
+<!-- The page frame, which runs in a sandbox of its own and shows a page
+the agent made by the frame's own scripts alone (frame/). The first two
+are the documents kit's, which the build copies from the kit's folder, and
+they find nothing to draw on this empty page. The third moves the page in
+and then calls the kit's to draw its charts and run its deck. The backend sends
+this policy as a header too, which names the scripts' path. The copy here
+can't know the site's origin, so it names the scripts by 'self', which
+Chromium, Firefox and WebKit match to this page's host in its sandbox's
+opaque origin. -->
+<meta charset="utf-8" />
+<meta http-equiv="Content-Security-Policy" content="script-src 'self'; default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; form-action 'none'; base-uri 'none'" />
+<style>
+  /* A link whose address moved off it (frame/frame.js), as a link. */
+  :where([data-href]) {
+    cursor: pointer;
+  }
+  :where(a[data-href]) {
+    color: LinkText;
+    text-decoration: underline;
+  }
+</style>
+<script defer src="/frame/chart.js"></script>
+<script defer src="/frame/deck.js"></script>
+<script defer src="/frame/frame.js"></script>

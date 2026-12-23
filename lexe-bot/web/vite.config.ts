@@ -1,7 +1,7 @@
-import { copyFileSync, readdirSync } from "node:fs";
+import { copyFileSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
-import { loadEnv, type Plugin } from "vite";
+import { loadEnv, type Plugin, searchForWorkspaceRoot } from "vite";
 import { defineConfig } from "vitest/config";
 
 // In a dev stack, lexe.bot's backend, whose API the page reaches at its own
@@ -44,11 +44,41 @@ function stagingIcons(client: string): Plugin {
   };
 }
 
+/** The documents kit, which lexebot writes to the agent's computer. */
+const KIT = "../lexebot/src/skills/documents";
+
+/**
+ * The page frame's copy of the kit (public/frame.html), served and built as
+ * frame/chart.js and frame/deck.js from the kit's own files, so that no
+ * second copy can drift from them.
+ */
+function frameKit(): Plugin {
+  const scripts = ["chart.js", "deck.js"];
+  const read = (file: string) => readFileSync(join(KIT, file));
+  return {
+    name: "frame-kit",
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        const file = scripts.find((name) => req.url === `/frame/${name}`);
+        if (!file) return next();
+        res.setHeader("Content-Type", "text/javascript");
+        res.end(read(file));
+      });
+    },
+    generateBundle() {
+      for (const file of scripts) {
+        const fileName = `frame/${file}`;
+        this.emitFile({ type: "asset", fileName, source: read(file) });
+      }
+    },
+  };
+}
+
 export default defineConfig(({ command, mode }) => {
   const env = loadEnv(mode, process.cwd(), "VITE_LEXE_BOT_");
   if (command === "build") checkClient(env);
   return {
-    plugins: [svelte(), stagingIcons(env.VITE_LEXE_BOT_CLIENT)],
+    plugins: [svelte(), stagingIcons(env.VITE_LEXE_BOT_CLIENT), frameKit()],
     build: {
       outDir: "out",
       // No asset becomes a `data:` URL, which the backend's content security
@@ -56,6 +86,8 @@ export default defineConfig(({ command, mode }) => {
       assetsInlineLimit: 0,
     },
     server: {
+      // The kit's folder too, whose scripts the frame's tests import.
+      fs: { allow: [searchForWorkspaceRoot(process.cwd()), KIT] },
       // The API, and the page a connect flow's return redirects to.
       proxy: backend
         ? { "/v1": { target: backend, ws: true }, "/open": backend }
