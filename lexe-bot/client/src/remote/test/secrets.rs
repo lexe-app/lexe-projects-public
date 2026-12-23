@@ -152,7 +152,7 @@ fn unmoved(dir: &Path, secrets: &[(String, Vec<u8>)]) {
 /// alone, where it does too, and a build without the store then refuses to
 /// open. A store that refuses afterwards fails the client as unreadable,
 /// and costs it neither its identity nor its account.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn moves_the_secrets_without_signing_out() {
     let install = tempfile::tempdir().unwrap();
     let dir = install.path();
@@ -229,7 +229,7 @@ async fn moves_the_secrets_without_signing_out() {
 /// secret before its next open, as one quit at once does, finds an earlier
 /// install's secrets in the store. That open clears them, and the database's
 /// mark outlasts a sign-out.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_new_install_clears_the_store_first() {
     let install = tempfile::tempdir().unwrap();
     let dir = install.path();
