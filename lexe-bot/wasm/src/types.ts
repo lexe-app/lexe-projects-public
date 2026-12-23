@@ -481,7 +481,11 @@ call: string, pictures: Array<PictureView>, } | { "kind": "products",
 /**
  * The call's node.
  */
-call: string, products: Array<ProductView>, } | { "kind": "order", 
+call: string, products: Array<ProductView>, } | { "kind": "places", 
+/**
+ * The call's node.
+ */
+call: string, places: Array<PlaceCardView>, } | { "kind": "order", 
 /**
  * The call's node.
  */
@@ -2520,6 +2524,38 @@ caption: string | null,
 link: string | null, };
 
 /**
+ * A place a `show_places` call showed. Each text is a label, as a page
+ * words it.
+ */
+export type PlaceCardView = { name: string, 
+/**
+ * What kind of place it is, as "Tennis courts".
+ */
+kind: string | null, 
+/**
+ * With the name, what a UI's map link looks up.
+ */
+address: string | null, rating: RatingView | null, 
+/**
+ * As its page says them. A UI shows them as they are, and reckons
+ * nothing from them, such as whether it is open now.
+ */
+hours: string | null, 
+/**
+ * Why it fits what the user asked.
+ */
+note: string | null, 
+/**
+ * The page its values came from, which a UI's link opens as a reply's
+ * link does.
+ */
+link: string | null, 
+/**
+ * Its picture, as a [`PictureView`]'s file, if the call showed one.
+ */
+picture: AttachmentView | null, };
+
+/**
  * An entry of a country's second list. No two of a country share a name.
  */
 export type PlaceView = { name: string, 
@@ -2709,6 +2745,23 @@ dark: Array<boolean>, };
  * Where a question is, tagged by its `kind`.
  */
 export type QuestionState = { "kind": "waiting" } | { "kind": "answered", picked: number | null, };
+
+/**
+ * A place's rating on a page, which a UI shows with whose it is.
+ */
+export type RatingView = { 
+/**
+ * Out of 5, to one decimal, as "4.5".
+ */
+score: string, 
+/**
+ * Whose rating it is, as "Rate It".
+ */
+by: string, 
+/**
+ * How many ratings it is of.
+ */
+count: number | null, };
 
 /**
  * Where a replacement of the account's recovery code is, tagged by its

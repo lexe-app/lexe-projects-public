@@ -42,6 +42,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         OrderBlockContent,
         PendingSendBlockContent,
         PicturesBlockContent,
+        PlacesBlockContent,
         PreviewView,
         ProductsBlockContent,
         QuestionBlockContent,
@@ -398,6 +399,8 @@ class BlockView extends StatelessWidget {
       load: this.actions.picture,
     ),
     final OrderBlockContent order => OrderCard(order: order),
+    // TODO(ai): Remove once the app draws place cards.
+    PlacesBlockContent() => const SizedBox.shrink(),
     final ConnectorOfferBlockContent offer => ValueListenableBuilder(
       valueListenable: this.actions.homes,
       builder: (context, homes, _) => ConnectorOfferCard(

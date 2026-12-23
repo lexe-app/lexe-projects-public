@@ -204,6 +204,7 @@ impl ToolTitle {
                 (words("Showing pictures", "Showed pictures"), None),
             "show_products" =>
                 (words("Showing products", "Showed products"), None),
+            "show_places" => (words("Showing places", "Showed places"), None),
             "show_order" =>
                 (words("Showing an order", "Showed an order"), None),
             name => {
@@ -555,6 +556,7 @@ mod test {
     ask_user question: Asking | Asked
     show_pictures -: Showing pictures | Showed pictures
     show_products -: Showing products | Showed products
+    show_places -: Showing places | Showed places
     show_order -: Showing an order | Showed an order
     ";
 

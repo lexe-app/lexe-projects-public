@@ -8927,6 +8927,170 @@ class FfiConverterPictureView {
   }
 }
 
+class PlaceCardView {
+  final String name;
+  final String? kind;
+  final String? address;
+  final RatingView? rating;
+  final String? hours;
+  final String? note;
+  final String? link;
+  final AttachmentView? picture;
+  const PlaceCardView({
+    required this.name,
+    this.kind,
+    this.address,
+    this.rating,
+    this.hours,
+    this.note,
+    this.link,
+    this.picture,
+  });
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is PlaceCardView &&
+          name == other.name &&
+          kind == other.kind &&
+          address == other.address &&
+          rating == other.rating &&
+          hours == other.hours &&
+          note == other.note &&
+          link == other.link &&
+          picture == other.picture;
+  @override
+  get hashCode =>
+      (name, kind, address, rating, hours, note, link, picture).hashCode;
+}
+
+class FfiConverterPlaceCardView {
+  static PlaceCardView lift(RustBuffer buf) {
+    return FfiConverterPlaceCardView.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<PlaceCardView> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final name_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final name = name_lifted.value;
+    new_offset += name_lifted.bytesRead;
+    final kind_lifted = FfiConverterOptionalString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final kind = kind_lifted.value;
+    new_offset += kind_lifted.bytesRead;
+    final address_lifted = FfiConverterOptionalString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final address = address_lifted.value;
+    new_offset += address_lifted.bytesRead;
+    final rating_lifted = FfiConverterOptionalRatingView.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final rating = rating_lifted.value;
+    new_offset += rating_lifted.bytesRead;
+    final hours_lifted = FfiConverterOptionalString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final hours = hours_lifted.value;
+    new_offset += hours_lifted.bytesRead;
+    final note_lifted = FfiConverterOptionalString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final note = note_lifted.value;
+    new_offset += note_lifted.bytesRead;
+    final link_lifted = FfiConverterOptionalString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final link = link_lifted.value;
+    new_offset += link_lifted.bytesRead;
+    final picture_lifted = FfiConverterOptionalAttachmentView.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final picture = picture_lifted.value;
+    new_offset += picture_lifted.bytesRead;
+    return LiftRetVal(
+      PlaceCardView(
+        name: name,
+        kind: kind,
+        address: address,
+        rating: rating,
+        hours: hours,
+        note: note,
+        link: link,
+        picture: picture,
+      ),
+      new_offset - buf.offsetInBytes,
+    );
+  }
+
+  static RustBuffer lower(PlaceCardView value) {
+    final total_length =
+        FfiConverterString.allocationSize(value.name) +
+        FfiConverterOptionalString.allocationSize(value.kind) +
+        FfiConverterOptionalString.allocationSize(value.address) +
+        FfiConverterOptionalRatingView.allocationSize(value.rating) +
+        FfiConverterOptionalString.allocationSize(value.hours) +
+        FfiConverterOptionalString.allocationSize(value.note) +
+        FfiConverterOptionalString.allocationSize(value.link) +
+        FfiConverterOptionalAttachmentView.allocationSize(value.picture) +
+        0;
+    final buf = Uint8List(total_length);
+    write(value, buf);
+    return toRustBuffer(buf);
+  }
+
+  static int write(PlaceCardView value, Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    new_offset += FfiConverterString.write(
+      value.name,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterOptionalString.write(
+      value.kind,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterOptionalString.write(
+      value.address,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterOptionalRatingView.write(
+      value.rating,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterOptionalString.write(
+      value.hours,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterOptionalString.write(
+      value.note,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterOptionalString.write(
+      value.link,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterOptionalAttachmentView.write(
+      value.picture,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset - buf.offsetInBytes;
+  }
+
+  static int allocationSize(PlaceCardView value) {
+    return FfiConverterString.allocationSize(value.name) +
+        FfiConverterOptionalString.allocationSize(value.kind) +
+        FfiConverterOptionalString.allocationSize(value.address) +
+        FfiConverterOptionalRatingView.allocationSize(value.rating) +
+        FfiConverterOptionalString.allocationSize(value.hours) +
+        FfiConverterOptionalString.allocationSize(value.note) +
+        FfiConverterOptionalString.allocationSize(value.link) +
+        FfiConverterOptionalAttachmentView.allocationSize(value.picture) +
+        0;
+  }
+}
+
 class PlanFailureView {
   final int at;
   final String? wallet;
@@ -9508,6 +9672,86 @@ class FfiConverterProductView {
         FfiConverterOptionalString.allocationSize(value.shop) +
         FfiConverterOptionalString.allocationSize(value.note) +
         FfiConverterOptionalAttachmentView.allocationSize(value.picture) +
+        0;
+  }
+}
+
+class RatingView {
+  final String score;
+  final String by;
+  final int? count;
+  const RatingView({required this.score, required this.by, this.count});
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is RatingView &&
+          score == other.score &&
+          by == other.by &&
+          count == other.count;
+  @override
+  get hashCode => (score, by, count).hashCode;
+}
+
+class FfiConverterRatingView {
+  static RatingView lift(RustBuffer buf) {
+    return FfiConverterRatingView.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<RatingView> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final score_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final score = score_lifted.value;
+    new_offset += score_lifted.bytesRead;
+    final by_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final by = by_lifted.value;
+    new_offset += by_lifted.bytesRead;
+    final count_lifted = FfiConverterOptionalUInt32.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final count = count_lifted.value;
+    new_offset += count_lifted.bytesRead;
+    return LiftRetVal(
+      RatingView(score: score, by: by, count: count),
+      new_offset - buf.offsetInBytes,
+    );
+  }
+
+  static RustBuffer lower(RatingView value) {
+    final total_length =
+        FfiConverterString.allocationSize(value.score) +
+        FfiConverterString.allocationSize(value.by) +
+        FfiConverterOptionalUInt32.allocationSize(value.count) +
+        0;
+    final buf = Uint8List(total_length);
+    write(value, buf);
+    return toRustBuffer(buf);
+  }
+
+  static int write(RatingView value, Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    new_offset += FfiConverterString.write(
+      value.score,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterString.write(
+      value.by,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterOptionalUInt32.write(
+      value.count,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset - buf.offsetInBytes;
+  }
+
+  static int allocationSize(RatingView value) {
+    return FfiConverterString.allocationSize(value.score) +
+        FfiConverterString.allocationSize(value.by) +
+        FfiConverterOptionalUInt32.allocationSize(value.count) +
         0;
   }
 }
@@ -22766,24 +23010,30 @@ class FfiConverterBlockContent {
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 14:
-        final lifted = OrderBlockContent.read(subview);
+        final lifted = PlacesBlockContent.read(subview);
         return LiftRetVal<BlockContent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 15:
-        final lifted = SummaryBlockContent.read(subview);
+        final lifted = OrderBlockContent.read(subview);
         return LiftRetVal<BlockContent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 16:
-        final lifted = EffectBlockContent.read(subview);
+        final lifted = SummaryBlockContent.read(subview);
         return LiftRetVal<BlockContent>(
           lifted.value,
           lifted.bytesRead - subview.offsetInBytes + 4,
         );
       case 17:
+        final lifted = EffectBlockContent.read(subview);
+        return LiftRetVal<BlockContent>(
+          lifted.value,
+          lifted.bytesRead - subview.offsetInBytes + 4,
+        );
+      case 18:
         final lifted = TurnEndBlockContent.read(subview);
         return LiftRetVal<BlockContent>(
           lifted.value,
@@ -24476,6 +24726,65 @@ class ProductsBlockContent extends BlockContent {
   get hashCode => (call, _uniffiDeepHash(products)).hashCode;
 }
 
+class PlacesBlockContent extends BlockContent {
+  final String call;
+  final List<PlaceCardView> places;
+  const PlacesBlockContent({required this.call, required this.places});
+  PlacesBlockContent._(String this.call, List<PlaceCardView> this.places);
+  static LiftRetVal<PlacesBlockContent> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final call_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final call = call_lifted.value;
+    new_offset += call_lifted.bytesRead;
+    final places_lifted = FfiConverterSequencePlaceCardView.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final places = places_lifted.value;
+    new_offset += places_lifted.bytesRead;
+    return LiftRetVal(PlacesBlockContent._(call, places), new_offset);
+  }
+
+  @override
+  RustBuffer lower() {
+    final buf = Uint8List(allocationSize());
+    write(buf);
+    return toRustBuffer(buf);
+  }
+
+  @override
+  int allocationSize() {
+    return FfiConverterString.allocationSize(call) +
+        FfiConverterSequencePlaceCardView.allocationSize(places) +
+        4;
+  }
+
+  @override
+  int write(Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 14);
+    int new_offset = buf.offsetInBytes + 4;
+    new_offset += FfiConverterString.write(
+      call,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterSequencePlaceCardView.write(
+      places,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset;
+  }
+
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is PlacesBlockContent &&
+          call == other.call &&
+          _uniffiDeepEquals(places, other.places);
+  @override
+  get hashCode => (call, _uniffiDeepHash(places)).hashCode;
+}
+
 class OrderBlockContent extends BlockContent {
   final String call;
   final OrderView order;
@@ -24512,7 +24821,7 @@ class OrderBlockContent extends BlockContent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 14);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 15);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       call,
@@ -24569,7 +24878,7 @@ class SummaryBlockContent extends BlockContent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 15);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 16);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       node,
@@ -24639,7 +24948,7 @@ class EffectBlockContent extends BlockContent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 16);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 17);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterString.write(
       node,
@@ -24703,7 +25012,7 @@ class TurnEndBlockContent extends BlockContent {
 
   @override
   int write(Uint8List buf) {
-    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 17);
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, 18);
     int new_offset = buf.offsetInBytes + 4;
     new_offset += FfiConverterTurnOutcome.write(
       outcome,
@@ -36998,6 +37307,52 @@ class FfiConverterOptionalQrCode {
   }
 }
 
+class FfiConverterOptionalRatingView {
+  static RatingView? lift(RustBuffer buf) {
+    return FfiConverterOptionalRatingView.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<RatingView?> read(Uint8List buf) {
+    if (ByteData.view(buf.buffer, buf.offsetInBytes).getInt8(0) == 0) {
+      return LiftRetVal(null, 1);
+    }
+    final result = FfiConverterRatingView.read(
+      Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
+    );
+    return LiftRetVal<RatingView?>(result.value, result.bytesRead + 1);
+  }
+
+  static int allocationSize([RatingView? value]) {
+    if (value == null) {
+      return 1;
+    }
+    return FfiConverterRatingView.allocationSize(value) + 1;
+  }
+
+  static RustBuffer lower(RatingView? value) {
+    if (value == null) {
+      return toRustBuffer(Uint8List.fromList([0]));
+    }
+    final length = FfiConverterOptionalRatingView.allocationSize(value);
+    final buf = Uint8List(length);
+    FfiConverterOptionalRatingView.write(value, buf);
+    return toRustBuffer(buf);
+  }
+
+  static int write(RatingView? value, Uint8List buf) {
+    if (value == null) {
+      buf[0] = 0;
+      return 1;
+    }
+    buf[0] = 1;
+    return FfiConverterRatingView.write(
+          value,
+          Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
+        ) +
+        1;
+  }
+}
+
 class FfiConverterOptionalRecoveryChange {
   static RecoveryChange? lift(RustBuffer buf) {
     return FfiConverterOptionalRecoveryChange.read(buf.asUint8List()).value;
@@ -39219,6 +39574,51 @@ class FfiConverterSequencePictureView {
   }
 
   static RustBuffer lower(List<PictureView> value) {
+    final buf = Uint8List(allocationSize(value));
+    write(value, buf);
+    return toRustBuffer(buf);
+  }
+}
+
+class FfiConverterSequencePlaceCardView {
+  static List<PlaceCardView> lift(RustBuffer buf) {
+    return FfiConverterSequencePlaceCardView.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<List<PlaceCardView>> read(Uint8List buf) {
+    List<PlaceCardView> res = [];
+    final length = buf.buffer.asByteData(buf.offsetInBytes).getInt32(0);
+    int offset = buf.offsetInBytes + 4;
+    for (var i = 0; i < length; i++) {
+      final ret = FfiConverterPlaceCardView.read(
+        Uint8List.view(buf.buffer, offset),
+      );
+      offset += ret.bytesRead;
+      res.add(ret.value);
+    }
+    return LiftRetVal(res, offset - buf.offsetInBytes);
+  }
+
+  static int write(List<PlaceCardView> value, Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, value.length);
+    int offset = buf.offsetInBytes + 4;
+    for (var i = 0; i < value.length; i++) {
+      offset += FfiConverterPlaceCardView.write(
+        value[i],
+        Uint8List.view(buf.buffer, offset),
+      );
+    }
+    return offset - buf.offsetInBytes;
+  }
+
+  static int allocationSize(List<PlaceCardView> value) {
+    return value
+            .map((l) => FfiConverterPlaceCardView.allocationSize(l))
+            .fold(0, (a, b) => a + b) +
+        4;
+  }
+
+  static RustBuffer lower(List<PlaceCardView> value) {
     final buf = Uint8List(allocationSize(value));
     write(value, buf);
     return toRustBuffer(buf);

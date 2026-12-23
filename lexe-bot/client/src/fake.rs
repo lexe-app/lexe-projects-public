@@ -63,6 +63,9 @@
 //!   would take. One with "my order" gets a `show_order` call of an order of
 //!   two mugs, at the stage its words name ("ordered", "shipped", "out for
 //!   delivery", "delivered", "delayed" or "cancelled"), else out for delivery.
+//! - A message with "places" in it gets an answer, then a `show_places` call of
+//!   six made-up tennis courts, each with every value and a picture kept as a
+//!   blob. With "bare" in it too, the call shows one place by its name alone.
 //! - A message with "browser" in it gets a `browser_open` of a made-up shop's
 //!   sign-in page in the chat's tab of "Cloud"'s browser, then a
 //!   `browser_hand_over` of the sign-in, which ends the turn. A message that is
@@ -157,6 +160,7 @@ use lexe_bot_core::{
     },
     order::Order,
     pictures::Pictures,
+    places::Places,
     products::Products,
     question::Question,
     release::{Commit, Release},
@@ -4684,6 +4688,9 @@ impl Ctx {
             self.show_pictures(home, chat, broken).await
         } else if words.contains("product") {
             self.show_products(home, chat).await
+        } else if words.contains("places") {
+            let bare = words.contains("bare");
+            self.show_places(home, chat, bare).await
         } else if words.contains("my order") {
             self.show_order(home, chat, &words).await
         } else if words.contains("choose") {
@@ -5396,6 +5403,47 @@ impl Ctx {
             .await?;
         self.run(home, chat, RunState::Thinking);
         self.say(home, chat, script::PRODUCTS_REPLY).await
+    }
+
+    /// Answers, then shows six tennis courts as places, each with every
+    /// value and a picture; or if `bare`, one by its name alone.
+    async fn show_places(
+        &self,
+        home: HomeId,
+        chat: ChatId,
+        bare: bool,
+    ) -> Result<Option<Outcome>, Stopped> {
+        self.assistant(home, chat, None, script::PLACES_REPLY)
+            .await?;
+        let input = script::places(bare);
+        let call = self
+            .tool_call(home, chat, Places::TOOL, &input, None)
+            .await?;
+        self.run(home, chat, RunState::Tool);
+        let shown = match bare {
+            true => 0,
+            false => script::PLACES.len(),
+        };
+        let blobs = script::PLACES.iter().zip(1..).take(shown);
+        let blobs = blobs.map(|(place, n)| {
+            self.keep(File {
+                name: format!("picture-{n}.png"),
+                media_type: "image/png".to_owned(),
+                data: script::png(place.color),
+            })
+        });
+        let blobs = blobs.collect::<Vec<_>>();
+        let output = json!({ "shown": (1..=shown).collect::<Vec<_>>() });
+        self.tool_result_with(
+            home,
+            chat,
+            &call,
+            &output.to_string(),
+            blobs,
+            false,
+        )
+        .await?;
+        Ok(Some(Outcome::Done))
     }
 
     /// Shows an order of two mugs at the stage `words` name, then replies.
@@ -9295,6 +9343,114 @@ Ask me any time to change it.";
     pub(super) const PRODUCTS_REPLY: &str = "I would take the blue one: it costs less than the stoneware, and \
          won't break if dropped.";
 
+    /// A place the fake shows, with the color of its picture.
+    pub(super) struct Place {
+        pub name: &'static str,
+        pub kind: &'static str,
+        pub address: &'static str,
+        /// Out of 5, by "Rate It".
+        pub score: f64,
+        pub count: u32,
+        pub hours: &'static str,
+        pub note: &'static str,
+        pub color: [u8; 3],
+    }
+
+    /// The places the fake shows: the last with a name long enough to wrap.
+    pub(super) const PLACES: [Place; 6] = [
+        Place {
+            name: "Harbor Park Courts",
+            kind: "Tennis courts",
+            address: "12 Quay Street, Bayview",
+            score: 4.6,
+            count: 212,
+            hours: "Lights until 10 PM",
+            note: "Six lit courts, free to play",
+            color: [60, 130, 80],
+        },
+        Place {
+            name: "Elm Hollow Tennis Center",
+            kind: "Tennis club",
+            address: "480 Elm Hollow Road, Bayview",
+            score: 4.3,
+            count: 88,
+            hours: "Open daily 7 AM to 10 PM",
+            note: "Lit courts to book online by the hour",
+            color: [40, 90, 170],
+        },
+        Place {
+            name: "Marina Green Courts",
+            kind: "Public tennis courts",
+            address: "2 Seawall Drive, Bayview",
+            score: 4.0,
+            count: 64,
+            hours: "Lights until 9 PM",
+            note: "Four courts by the water, first come first served",
+            color: [70, 150, 160],
+        },
+        Place {
+            name: "Lakeside Racquet Club",
+            kind: "Racquet club",
+            address: "77 Lakeside Avenue, Millbrook",
+            score: 4.8,
+            count: 301,
+            hours: "Mon to Fri 6 AM to 11 PM, Sat and Sun 7 AM to 9 PM",
+            note: "Indoor and outdoor courts; guests play with a member",
+            color: [170, 90, 40],
+        },
+        Place {
+            name: "Cedar School Courts",
+            kind: "School tennis courts",
+            address: "150 Cedar Lane, Millbrook",
+            score: 3.9,
+            count: 27,
+            hours: "Open to all after 6 PM; lights until 10 PM",
+            note: "Free in the evening and at weekends",
+            color: [120, 110, 100],
+        },
+        Place {
+            name: "Northshore Community Park and Recreation Center Tennis \
+                   Courts",
+            kind: "Park",
+            address: "9 Northshore Boulevard, Port Alder",
+            score: 4.4,
+            count: 1204,
+            hours: "Lights until 10:30 PM",
+            note: "Two lit courts beside a playground",
+            color: [150, 60, 110],
+        },
+    ];
+
+    /// A `show_places` call's input, of [`PLACES`]; or if `bare`, of the
+    /// first's name alone.
+    pub(super) fn places(bare: bool) -> String {
+        if bare {
+            return json!({ "places": [{ "name": PLACES[0].name }] })
+                .to_string();
+        }
+        let places = PLACES.iter().zip(1..).map(|(place, n)| {
+            json!({
+                "name": place.name,
+                "kind": place.kind,
+                "address": place.address,
+                "rating": {
+                    "score": place.score,
+                    "by": "Rate It",
+                    "count": place.count,
+                },
+                "hours": place.hours,
+                "note": place.note,
+                "link": format!("https://rate.example/places/{n}"),
+                "picture": format!("https://rate.example/photos/{n}.jpg"),
+            })
+        });
+        json!({ "places": places.collect::<Vec<_>>() }).to_string()
+    }
+
+    pub(super) const PLACES_REPLY: &str = "Harbor Park Courts suits you best: its six courts are free, \
+         and lit until 10 PM. Elm Hollow Tennis Center has lit courts \
+         too, which you book by the hour.";
+
     /// A `show_order` call's input: an order of two mugs, at the stage
     /// `words` name, else out for delivery.
     pub(super) fn order(words: &str) -> String {
@@ -10161,11 +10317,12 @@ mod test {
             DeletionState, DepositView, DrawnFrom, ErrorView, ExportParts,
             HomeUpdate, HomeView, MissedView, ModelView, NotKeptReason,
             NoteList, NwcWallet, OfferState, OrderStage, OrderView, PayMethod,
-            PayWith, PaymentState, PaymentView, PictureView, PlanStanding,
-            PortalView, PreviewNote, PreviewRow, PreviewView, ProductView,
-            RoutineView, RunView, SandboxView, ScheduleView, SearchView,
-            SendMode, SendView, SessionView, SettingsView, ToolStatus,
-            TurnOutcome, WaitingView, WalletKind, WalletStanding, WhyOut,
+            PayWith, PaymentState, PaymentView, PictureView, PlaceCardView,
+            PlanStanding, PortalView, PreviewNote, PreviewRow, PreviewView,
+            ProductView, RoutineView, RunView, SandboxView, ScheduleView,
+            SearchView, SendMode, SendView, SessionView, SettingsView,
+            ToolStatus, TurnOutcome, WaitingView, WalletKind, WalletStanding,
+            WhyOut,
         },
     };
 
@@ -14402,6 +14559,44 @@ mod test {
             let data = client.picture(file).await.unwrap();
             assert!(data.starts_with(b"\x89PNG\r\n\x1a\n"));
         }
+    }
+
+    /// A message about places gets an answer, then a card of each, with its
+    /// labels, its rating to one decimal, its link and its picture, which
+    /// downloads whole; or with "bare", one card of a name alone.
+    #[tokio::test(start_paused = true)]
+    async fn shows_places() {
+        let places = |content: &BlockContent| match content {
+            BlockContent::Places { places, .. } => Some(places.clone()),
+            _ => None,
+        };
+        let (client, shown) =
+            card_for("Find places to play tennis", places).await;
+        let names = shown.iter().map(|p| p.name.as_str());
+        assert!(names.eq(script::PLACES.iter().map(|p| p.name)));
+        let PlaceCardView {
+            address,
+            rating,
+            link,
+            ..
+        } = &shown[2];
+        assert_eq!(address.as_deref(), Some("2 Seawall Drive, Bayview"));
+        let rating = rating.as_ref().expect("A rating");
+        assert_eq!((rating.score.as_str(), rating.count), ("4.0", Some(64)));
+        assert_eq!(link.as_deref(), Some("https://rate.example/places/3"));
+        for place in shown {
+            let data = client.picture(place.picture.unwrap()).await.unwrap();
+            assert!(data.starts_with(b"\x89PNG\r\n\x1a\n"));
+        }
+
+        let (_, shown) = card_for("Bare places, please", places).await;
+        let [bare] = shown.as_slice() else {
+            panic!("One place: {shown:?}");
+        };
+        let name = script::PLACES[0].name.to_owned();
+        assert_eq!(bare.name, name);
+        assert_eq!(bare.address, None);
+        assert_eq!(bare.picture, None);
     }
 
     /// A message about an order gets its card, at the stage the message

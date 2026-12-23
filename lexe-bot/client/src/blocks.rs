@@ -20,6 +20,7 @@ use lexe_bot_core::{
     offer,
     order::Order,
     pictures::Pictures,
+    places::Places,
     products::Products,
     question::Question,
     session::DeltaField,
@@ -36,8 +37,8 @@ use crate::{
     view::{
         ApprovalState, AttachmentView, Block, BlockContent, Branches,
         EffectView, FolderRequestState, OfferState, OrderView, OutputPart,
-        PictureView, ProductView, QuestionState, RunView, ToolStatus,
-        ToolTitle, TurnOutcome,
+        PictureView, PlaceCardView, ProductView, QuestionState, RunView,
+        ToolStatus, ToolTitle, TurnOutcome,
     },
 };
 
@@ -550,6 +551,12 @@ impl Renderer<'_> {
             && let Some(products) = products(node, input, output)
         {
             return self.push(node.id.to_string(), Some(node.at), products);
+        }
+        if name == Places::TOOL
+            && let Some((output, false)) = result
+            && let Some(places) = places(node, input, output)
+        {
+            return self.push(node.id.to_string(), Some(node.at), places);
         }
         if name == Order::TOOL
             && let Some((_, false)) = result
@@ -1268,6 +1275,22 @@ fn products(node: &Node, input: &str, output: &[Part]) -> Option<BlockContent> {
     })
 }
 
+/// A `show_places` call's card, if the tool takes its `input`, and its
+/// `output` pairs a blob with each picture it says it showed, each one a
+/// device draws.
+fn places(node: &Node, input: &str, output: &[Part]) -> Option<BlockContent> {
+    let places = Places::parse(input).ok()?;
+    let places = places
+        .pair(output)?
+        .into_iter()
+        .map(|(place, blob)| PlaceCardView::of(place, blob))
+        .collect::<Option<Vec<_>>>()?;
+    Some(BlockContent::Places {
+        call: node.id.to_string(),
+        places,
+    })
+}
+
 /// The address an `offer_connection` call's `result` names connected, or
 /// the connector an `offer_connector` call's does, if it ran and did.
 fn connected_to((output, is_error): (&[Part], bool)) -> Option<String> {
@@ -1423,8 +1446,8 @@ pub(crate) mod test {
         update::Update,
         view::{
             self, ErrorKind, ErrorView, HomeState, OrderStage, PreviewNote,
-            PreviewRow, PreviewView, RoutineRef, RunView, TurnOutcome,
-            WakeStep,
+            PreviewRow, PreviewView, RatingView, RoutineRef, RunView,
+            TurnOutcome, WakeStep,
         },
     };
 
@@ -2861,6 +2884,126 @@ pub(crate) mod test {
             let action = match result {
                 Some((_, _, false)) => "Showed products",
                 _ => "Showing products",
+            };
+            assert_eq!(title.action, action);
+        }
+    }
+
+    /// Two places to show: the first with its picture and every label, to
+    /// be cleaned, the second bare.
+    fn places_input() -> String {
+        serde_json::json!({ "places": [
+            {
+                "name": " Harbor Park\n Courts \u{202E}",
+                "kind": "Tennis courts",
+                "address": "12 Quay Street",
+                "rating": { "score": 4.5, "by": "Rate It", "count": 120 },
+                "hours": "Lights until 10 PM",
+                "note": "Six lit courts",
+                "link": "https://rate.example/harbor-park",
+                "picture": "https://cdn.example/1.jpg",
+            },
+            { "name": "Elm Courts" },
+        ] })
+        .to_string()
+    }
+
+    /// A `show_places` call shows as a card of each place, in order,
+    /// cleaned, each with the blob of its picture if the result shows it,
+    /// and its rating to one decimal. A place without a picture, or whose
+    /// picture wasn't shown, has none.
+    #[test]
+    fn places_show_as_cards() {
+        let said = r#"{"shown":[1]}"#;
+        let blobs = [picture_blob(1, "image/jpeg", PictureView::MAX_SIZE)];
+        let mut log = started();
+        log.call(
+            3,
+            Places::TOOL,
+            &places_input(),
+            Some((said, &blobs, false)),
+        );
+        let elm = PlaceCardView {
+            name: "Elm Courts".to_owned(),
+            kind: None,
+            address: None,
+            rating: None,
+            hours: None,
+            note: None,
+            link: None,
+            picture: None,
+        };
+        let harbor = PlaceCardView {
+            name: "Harbor Park Courts".to_owned(),
+            kind: Some("Tennis courts".to_owned()),
+            address: Some("12 Quay Street".to_owned()),
+            rating: Some(RatingView {
+                score: "4.5".to_owned(),
+                by: "Rate It".to_owned(),
+                count: Some(120),
+            }),
+            hours: Some("Lights until 10 PM".to_owned()),
+            note: Some("Six lit courts".to_owned()),
+            link: Some("https://rate.example/harbor-park".to_owned()),
+            picture: Some(AttachmentView::of(&blobs[0])),
+        };
+        let expected = BlockContent::Places {
+            call: id(3).to_string(),
+            places: vec![harbor, elm.clone()],
+        };
+        assert_eq!(log.block(id(3)), Some(expected));
+
+        // A place whose picture failed shows without it, and a whole score
+        // has its decimal.
+        let none = r#"{"shown":[],"not_shown":[{"picture":1,"why":"no"}]}"#;
+        let input = places_input().replace("4.5", "4");
+        let mut log = started();
+        log.call(3, Places::TOOL, &input, Some((none, &[], false)));
+        let Some(BlockContent::Places { places, .. }) = log.block(id(3)) else {
+            panic!("A card of places");
+        };
+        assert_eq!(places[0].picture, None);
+        let score = places[0].rating.as_ref().map(|r| r.score.as_str());
+        assert_eq!(score, Some("4.0"));
+        assert_eq!(places[1], elm);
+    }
+
+    /// A `show_places` call shows as a plain call while it is written or
+    /// runs, once it failed, and if the tool wouldn't take its input, or its
+    /// result doesn't pair a blob with each picture it says it showed, or a
+    /// device wouldn't draw one of them.
+    #[test]
+    fn places_that_cant_show_are_a_plain_call() {
+        let good = places_input();
+        let shown = r#"{"shown":[1]}"#;
+        let jpeg = |size| [picture_blob(1, "image/jpeg", size)];
+        let over = PictureView::MAX_SIZE + 1;
+        let unrated = good.replace("4.5", "9");
+        let cases = [
+            (good.clone(), None),
+            (good.clone(), Some((shown, &jpeg(1)[..], true))),
+            (good.clone(), Some((shown, &jpeg(over)[..], false))),
+            (
+                good.clone(),
+                Some((r#"{"shown":[2]}"#, &jpeg(1)[..], false)),
+            ),
+            (good, Some(("Shown.", &[][..], false))),
+            (unrated, Some((shown, &jpeg(1)[..], false))),
+            (
+                r#"{"places":[]}"#.to_owned(),
+                Some((r#"{"shown":[]}"#, &[][..], false)),
+            ),
+        ];
+        for (input, result) in cases {
+            let mut log = started();
+            log.call(3, Places::TOOL, &input, result);
+            let block = log.block(id(3));
+            let Some(BlockContent::ToolCall { title, .. }) = block else {
+                panic!("A plain call: {input}, {result:?}, {block:?}");
+            };
+            let action = match result {
+                Some((_, _, false)) => "Showed places",
+                _ => "Showing places",
             };
             assert_eq!(title.action, action);
         }

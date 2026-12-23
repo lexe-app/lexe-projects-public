@@ -12,6 +12,7 @@ use lexe_bot_core::{
     log::{self, BlobRef},
     order::{Order, Stage},
     pictures::Picture,
+    places::{Place, Rating},
     products::Product,
     seal::MAX_BLOB_DATA_LEN,
     session::DiskUse,
@@ -1689,6 +1690,16 @@ pub enum BlockContent {
         call: String,
         products: Vec<ProductView>,
     },
+    /// The agent shows the user places, by a `show_places` call that ran: a
+    /// card of each, in order, with its picture if the call showed one,
+    /// paired and drawn as a product's is. A UI adds a map link of its own
+    /// to a place with an address. A call that can't show as cards shows
+    /// as a plain `ToolCall`, as a product's does.
+    Places {
+        /// The call's node.
+        call: String,
+        places: Vec<PlaceCardView>,
+    },
     /// The agent shows the user an order, by a `show_order` call that ran:
     /// a card of where it stood when the call was made. The core cleans it,
     /// with at most 6 items. A call whose input the tool wouldn't take shows
@@ -1837,6 +1848,74 @@ impl ProductView {
             note: product.note.clone(),
             picture,
         })
+    }
+}
+
+/// A place a `show_places` call showed. Each text is a label, as a page
+/// words it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct PlaceCardView {
+    pub name: String,
+    /// What kind of place it is, as "Tennis courts".
+    pub kind: Option<String>,
+    /// With the name, what a UI's map link looks up.
+    pub address: Option<String>,
+    pub rating: Option<RatingView>,
+    /// As its page says them. A UI shows them as they are, and reckons
+    /// nothing from them, such as whether it is open now.
+    pub hours: Option<String>,
+    /// Why it fits what the user asked.
+    pub note: Option<String>,
+    /// The page its values came from, which a UI's link opens as a reply's
+    /// link does.
+    pub link: Option<String>,
+    /// Its picture, as a [`PictureView`]'s file, if the call showed one.
+    pub picture: Option<AttachmentView>,
+}
+
+impl PlaceCardView {
+    /// `place`, shown with `blob` as its picture, if a device draws it.
+    pub(crate) fn of(place: &Place, blob: Option<&BlobRef>) -> Option<Self> {
+        let picture = match blob {
+            Some(blob) => Some(PictureView::file(blob)?),
+            None => None,
+        };
+        Some(Self {
+            name: place.name.clone(),
+            kind: place.kind.clone(),
+            address: place.address.clone(),
+            rating: place.rating.as_ref().map(RatingView::from),
+            hours: place.hours.clone(),
+            note: place.note.clone(),
+            link: place.link.clone(),
+            picture,
+        })
+    }
+}
+
+/// A place's rating on a page, which a UI shows with whose it is.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct RatingView {
+    /// Out of 5, to one decimal, as "4.5".
+    pub score: String,
+    /// Whose rating it is, as "Rate It".
+    pub by: String,
+    /// How many ratings it is of.
+    pub count: Option<u32>,
+}
+
+impl From<&Rating> for RatingView {
+    fn from(rating: &Rating) -> Self {
+        let (whole, tenth) = (rating.tenths / 10, rating.tenths % 10);
+        Self {
+            score: format!("{whole}.{tenth}"),
+            by: rating.by.clone(),
+            count: rating.count,
+        }
     }
 }
 
