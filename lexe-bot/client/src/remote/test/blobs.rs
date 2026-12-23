@@ -20,7 +20,7 @@ fn keys(client: &Client) -> Arc<Keys> {
 /// An attached file is sealed under the log key and uploaded: the server
 /// holds a blob named by its hash that opens to the file. Its download
 /// opens what the upload sealed. A file without a type is untyped bytes.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn uploads_and_downloads() {
     let (client, platform, _watch) = signed_up().await;
     let data = b"Notes for the weekly report".to_vec();
@@ -64,7 +64,7 @@ async fn uploads_and_downloads() {
 /// A file over the limit fails at once, by name, and asks nothing of the
 /// server; one past the account's storage fails as the server says, and
 /// offers the plan to an account without one.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn refuses_too_large_and_a_full_storage() {
     let (client, platform, mut watch) = signed_up().await;
     let requests = platform.servers().requests;
@@ -96,7 +96,7 @@ async fn refuses_too_large_and_a_full_storage() {
 }
 
 /// A file attached while signed out, or downloaded, fails at once.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn refuses_without_an_unlocked_account() {
     let (client, _platform) = client();
     let locked = ErrorView::new(
