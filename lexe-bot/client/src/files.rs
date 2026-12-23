@@ -32,6 +32,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    mem,
     time::Duration,
 };
 
@@ -53,7 +54,8 @@ use crate::{
     account::AccountState,
     client::{Answer, Effect},
     copies::{CopyHead, CopyKind},
-    markdown::{self, MdBlock},
+    credit::helpers::grouped,
+    markdown::{self, Align, Inline, MAX_TABLE_CELLS, MdBlock},
     view::{ErrorKind, ErrorView, HomeState},
 };
 
@@ -236,7 +238,9 @@ pub enum FileState {
     /// Asked of the home, or to be once its session opens.
     Loading,
     /// UTF-8 `text`, which downloads as it is, with its `markdown` for a
-    /// name ending in `.md` or `.markdown`, parsed as a reply's is.
+    /// name ending in `.md` or `.markdown`, parsed as a reply's is. For
+    /// `.csv`, it is a table of the file's rows, and a note of those left
+    /// out, if any, or `None` for a file with no row or too many columns.
     Text {
         /// In bytes.
         size: u64,
@@ -1798,7 +1802,7 @@ mod helpers {
     }
 
     /// What a file read at `path` shows: its text, and for a markdown file
-    /// its markdown, if it is UTF-8.
+    /// its markdown, if it is UTF-8. A CSV file's rows are a table there.
     pub(super) fn read_state(
         path: &str,
         size: u64,
@@ -1812,13 +1816,143 @@ mod helpers {
             }
         };
         let name = name(path).to_lowercase();
-        let markdown = (name.ends_with(".md") || name.ends_with(".markdown"))
-            .then(|| markdown::parse(&text));
+        let markdown = if name.ends_with(".md") || name.ends_with(".markdown") {
+            Some(markdown::parse(&text))
+        } else if name.ends_with(".csv") {
+            csv_blocks(&text)
+        } else {
+            None
+        };
         FileState::Text {
             size,
             text,
             markdown,
         }
+    }
+
+    /// The rows of `text`, a CSV file's, as a table with the first as its
+    /// head, then a note of the rows left out, if any: those from the first
+    /// that would take the table past [`MAX_TABLE_CELLS`]. `None` if there is
+    /// no row, or if the head and one row would pass it.
+    fn csv_blocks(text: &str) -> Option<Vec<MdBlock>> {
+        let mut rows = csv_rows(text);
+        let total = rows.len();
+        let mut columns = 0;
+        let mut shown = 0;
+        for row in &rows {
+            let widest = columns.max(row.len());
+            // The head counts with a row under it.
+            let height = (shown + 1).max(2);
+            if widest * height > MAX_TABLE_CELLS {
+                break;
+            }
+            columns = widest;
+            shown += 1;
+        }
+        // No row, or a head without the row that comes after it.
+        if shown == 0 || (shown == 1 && total > 1) {
+            return None;
+        }
+
+        rows.truncate(shown);
+        let cells = |row: Vec<String>| {
+            row.iter().map(|cell| csv_cell(cell)).collect::<Vec<_>>()
+        };
+        let mut rows = rows.into_iter().map(cells);
+        let mut head = rows.next()?;
+        head.resize(columns, Vec::new());
+        let table = MdBlock::Table {
+            align: vec![Align::None; columns],
+            head,
+            rows: rows.collect::<Vec<_>>(),
+        };
+        if shown == total {
+            return Some(vec![table]);
+        }
+
+        // The head is no row of the counts.
+        let rows = match shown - 1 {
+            1 => "row".to_owned(),
+            shown => format!("{} rows", grouped(shown as u64)),
+        };
+        let total = grouped(total as u64 - 1);
+        let text = format!(
+            "The first {rows} of {total}. Download the file for the rest."
+        );
+        let inlines = vec![Inline::Text { text }];
+        Some(vec![table, MdBlock::Paragraph { inlines }])
+    }
+
+    /// The rows of CSV `text`, each its cells. No text is refused: a quote
+    /// never closed runs to the text's end, and what follows a closing quote
+    /// joins its cell. A line with nothing on it is no row.
+    pub(super) fn csv_rows(text: &str) -> Vec<Vec<String>> {
+        // A spreadsheet's export may begin with a byte-order mark.
+        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+        let mut chars = text.chars().peekable();
+        let mut rows = Vec::new();
+        let mut row = Vec::new();
+        let mut cell = String::new();
+        // Whether the cell is inside quotes, and whether it has begun, as an
+        // empty one in quotes has.
+        let mut quoted = false;
+        let mut begun = false;
+
+        while let Some(c) = chars.next() {
+            match c {
+                '"' if quoted =>
+                    if chars.next_if_eq(&'"').is_some() {
+                        cell.push('"');
+                    } else {
+                        quoted = false;
+                    },
+                _ if quoted => cell.push(c),
+                '"' if !begun => {
+                    quoted = true;
+                    begun = true;
+                }
+                ',' => {
+                    row.push(mem::take(&mut cell));
+                    begun = false;
+                }
+                '\r' | '\n' => {
+                    if c == '\r' {
+                        chars.next_if_eq(&'\n');
+                    }
+                    if begun || !row.is_empty() {
+                        row.push(mem::take(&mut cell));
+                        rows.push(mem::take(&mut row));
+                    }
+                    begun = false;
+                }
+                _ => {
+                    cell.push(c);
+                    begun = true;
+                }
+            }
+        }
+        // The last row needs no line end.
+        if begun || !row.is_empty() {
+            row.push(cell);
+            rows.push(row);
+        }
+        rows
+    }
+
+    /// A CSV cell's text as it is, with its line ends as hard breaks.
+    fn csv_cell(cell: &str) -> Vec<Inline> {
+        let cell = cell.replace("\r\n", "\n");
+        let mut inlines = Vec::new();
+        for (i, line) in cell.split(['\r', '\n']).enumerate() {
+            if i > 0 {
+                inlines.push(Inline::HardBreak);
+            }
+            if !line.is_empty() {
+                let text = line.to_owned();
+                inlines.push(Inline::Text { text });
+            }
+        }
+        inlines
     }
 }
 
@@ -1829,7 +1963,10 @@ mod test {
     use lexe_bot_core::{ids::WriterId, log::model::Model};
     use lexe_byte_array::ByteArray;
 
-    use super::{helpers::resolve, *};
+    use super::{
+        helpers::{csv_rows, read_state, resolve},
+        *,
+    };
     use crate::keys::{Device, Keys};
 
     /// The request and `after` of the one `list_files` that `state` sent
@@ -1959,5 +2096,210 @@ mod test {
         ] {
             assert_eq!(resolve(path), resolved, "{path:?}");
         }
+    }
+
+    /// The markdown of a file named `name` that holds `text`.
+    fn markdown_of(name: &str, text: &str) -> Option<Vec<MdBlock>> {
+        let data = text.as_bytes().to_vec();
+        let state = read_state(name, data.len() as u64, data);
+        let FileState::Text {
+            text: kept,
+            markdown,
+            ..
+        } = state
+        else {
+            panic!("Not text: {state:?}");
+        };
+        assert_eq!(kept, text);
+        markdown
+    }
+
+    fn text(text: &str) -> Inline {
+        let text = text.to_owned();
+        Inline::Text { text }
+    }
+
+    /// A table of `rows`, the first its head, of cells of one text each, or
+    /// none if empty.
+    fn table(rows: &[&[&str]]) -> MdBlock {
+        let cell = |cell: &&str| match *cell {
+            "" => Vec::new(),
+            cell => vec![text(cell)],
+        };
+        let row = |row: &&[&str]| row.iter().map(cell).collect::<Vec<_>>();
+        let mut rows = rows.iter().map(row);
+        let head = rows.next().unwrap();
+        MdBlock::Table {
+            align: vec![Align::None; head.len()],
+            head,
+            rows: rows.collect::<Vec<_>>(),
+        }
+    }
+
+    /// A CSV of a head and `rows` rows, `columns` wide.
+    fn csv_of(columns: usize, rows: usize) -> String {
+        let row = vec!["x"; columns].join(",") + "\n";
+        row.repeat(rows + 1)
+    }
+
+    /// The columns and the rows under the head of `blocks`' table, and the
+    /// text of the paragraph after it, if any.
+    fn shape(blocks: &[MdBlock]) -> (usize, usize, Option<&str>) {
+        let (MdBlock::Table { align, head, rows }, rest) =
+            blocks.split_first().unwrap()
+        else {
+            panic!("No table: {blocks:?}");
+        };
+        assert_eq!(align.len(), head.len());
+        let note = match rest {
+            [] => None,
+            [MdBlock::Paragraph { inlines }] => match &inlines[..] {
+                [Inline::Text { text }] => Some(text.as_str()),
+                _ => panic!("Not one text: {inlines:?}"),
+            },
+            _ => panic!("Not one paragraph: {rest:?}"),
+        };
+        (head.len(), rows.len(), note)
+    }
+
+    #[test]
+    fn reads_the_rows_of_a_csv() {
+        for (csv, rows) in [
+            ("a,b\n1,2\n", &[&["a", "b"][..], &["1", "2"]][..]),
+            ("a\r\nb\rc\nd", &[&["a"], &["b"], &["c"], &["d"]]),
+            // A final line end starts no row, and the last row needs none.
+            ("a\nb", &[&["a"], &["b"]]),
+            ("a\nb\n", &[&["a"], &["b"]]),
+            // A byte-order mark, before a quoted cell too.
+            ("\u{feff}a,b", &[&["a", "b"]]),
+            ("\u{feff}\"a,b\"", &[&["a,b"]]),
+            // Quoted: a comma, a doubled quote and line ends.
+            ("\"a,\"\"b\"\"\nc\r\nd\",e", &[&["a,\"b\"\nc\r\nd", "e"]]),
+            ("\"\"", &[&[""]]),
+            ("a,\"\",b", &[&["a", "", "b"]]),
+            ("\"\"\"\"", &[&["\""]]),
+            // After a closing quote, in a cell's middle, and never closed.
+            ("\"a\"b,c", &[&["ab", "c"]]),
+            ("\"a\"b\"c", &[&["ab\"c"]]),
+            ("a\"b", &[&["a\"b"]]),
+            ("a,\"b,c\nd", &[&["a", "b,c\nd"]]),
+            // A blank line is no row, though one of a comma is.
+            ("a\n\n\r\n\rb", &[&["a"], &["b"]]),
+            (",", &[&["", ""]]),
+            ("a,", &[&["a", ""]]),
+            ("a,\nb", &[&["a", ""], &["b"]]),
+            ("a,b\n1\n1,2,3", &[&["a", "b"], &["1"], &["1", "2", "3"]]),
+            (" a , b ", &[&[" a ", " b "]]),
+            ("", &[]),
+            ("\n\r\n\r", &[]),
+            ("\u{feff}", &[]),
+        ] {
+            assert_eq!(csv_rows(csv), rows, "{csv:?}");
+        }
+    }
+
+    #[test]
+    fn shows_a_csv_as_a_table() {
+        for (csv, rows) in [
+            ("a,b\n1,2\n", &[&["a", "b"][..], &["1", "2"]][..]),
+            // Nothing is markdown.
+            ("*a*,`b`\n$x$,\n", &[&["*a*", "`b`"], &["$x$", ""]]),
+            // Rows shorter and longer than the head.
+            ("a,b\n1\n", &[&["a", "b"], &["1"]]),
+            (
+                "a\n1,2,3\n4,5\n",
+                &[&["a", "", ""], &["1", "2", "3"], &["4", "5"]],
+            ),
+            // A head alone.
+            ("a,b\n", &[&["a", "b"]]),
+        ] {
+            let blocks = markdown_of("data.csv", csv);
+            assert_eq!(blocks, Some(vec![table(rows)]), "{csv:?}");
+        }
+    }
+
+    #[test]
+    fn breaks_a_csv_cell_at_its_line_ends() {
+        let blocks = markdown_of("data.csv", "a\n\"1\r\n2\r3\n\n4\"\n");
+        let cell = vec![
+            text("1"),
+            Inline::HardBreak,
+            text("2"),
+            Inline::HardBreak,
+            text("3"),
+            Inline::HardBreak,
+            Inline::HardBreak,
+            text("4"),
+        ];
+        let table = MdBlock::Table {
+            align: vec![Align::None],
+            head: vec![vec![text("a")]],
+            rows: vec![vec![cell]],
+        };
+        assert_eq!(blocks, Some(vec![table]));
+    }
+
+    #[test]
+    fn knows_a_csv_by_its_name() {
+        let csv = "a,b\n1,2\n";
+        assert!(markdown_of("notes/DATA.CSV", csv).is_some());
+        assert_eq!(markdown_of("data.txt", csv), None);
+        assert_eq!(markdown_of("csv", csv), None);
+
+        let data = b"a,b\n\xff,2\n".to_vec();
+        let size = data.len() as u64;
+        let state = read_state("data.csv", size, data.clone());
+        assert_eq!(state, FileState::Binary { size, data });
+    }
+
+    #[test]
+    fn shows_a_csv_of_no_rows_as_text() {
+        for csv in ["", "\n", "\r\n\n\n", "\u{feff}"] {
+            assert_eq!(markdown_of("data.csv", csv), None, "{csv:?}");
+        }
+    }
+
+    /// A CSV's table holds up to `MAX_TABLE_CELLS`, its head's included, in
+    /// whole rows, and says how many more there are.
+    #[test]
+    fn bounds_a_csv_table() {
+        assert_eq!(MAX_TABLE_CELLS, 2_000);
+        let blocks = |csv: &str| markdown_of("data.csv", csv).unwrap();
+        let rest = |shown: &str, total: &str| {
+            format!(
+                "The first {shown} rows of {total}. Download the file for \
+                 the rest."
+            )
+        };
+
+        let full = blocks(&csv_of(10, 199));
+        assert_eq!(shape(&full), (10, 199, None));
+        let over = blocks(&csv_of(10, 200));
+        assert_eq!(shape(&over), (10, 199, Some(&*rest("199", "200"))));
+        let over = blocks(&csv_of(10, 12_344));
+        assert_eq!(shape(&over), (10, 199, Some(&*rest("199", "12,344"))));
+        let over = blocks(&csv_of(1, 2_000));
+        assert_eq!(shape(&over), (1, 1_999, Some(&*rest("1,999", "2,000"))));
+
+        // A wide row makes every row as wide, and one too wide ends the
+        // table, though narrower ones follow.
+        let wide = csv_of(1, 9) + &csv_of(100, 0) + &csv_of(1, 20);
+        let over = blocks(&wide);
+        assert_eq!(shape(&over), (100, 19, Some(&*rest("19", "31"))));
+        let wide = csv_of(1, 9) + &csv_of(1_000, 0) + &csv_of(1, 20);
+        let over = blocks(&wide);
+        assert_eq!(shape(&over), (1, 9, Some(&*rest("9", "31"))));
+
+        let over = blocks(&csv_of(1_000, 2));
+        let note = "The first row of 2. Download the file for the rest.";
+        assert_eq!(shape(&over), (1_000, 1, Some(note)));
+
+        // Of too many columns for the head and a row, none shows.
+        let widest = blocks(&csv_of(1_000, 1));
+        assert_eq!(shape(&widest), (1_000, 1, None));
+        assert_eq!(markdown_of("data.csv", &csv_of(1_001, 1)), None);
+        assert_eq!(markdown_of("data.csv", &csv_of(1_001, 0)), None);
+        let wide = csv_of(1, 0) + &csv_of(1_001, 0);
+        assert_eq!(markdown_of("data.csv", &wide), None);
     }
 }

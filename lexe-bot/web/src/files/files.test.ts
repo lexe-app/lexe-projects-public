@@ -10,6 +10,7 @@ import {
   copyNotice,
   crumbs,
   formatSize,
+  isCsv,
   PER_PAGE,
   pageCount,
   pageEntries,
@@ -243,6 +244,13 @@ describe("shownAs", () => {
     for (const name of ["notes.md", "png", "archive.zip", "photo.heic"]) {
       expect(shownAs(name)).toBeNull();
     }
+  });
+});
+
+describe("isCsv", () => {
+  it("knows a CSV by its name's ending", () => {
+    expect(["data.csv", "DATA.CSV"].every(isCsv)).toBe(true);
+    expect(["data.csv.md", "csv", "data.tsv"].some(isCsv)).toBe(false);
   });
 });
 

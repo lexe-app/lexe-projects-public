@@ -208,6 +208,11 @@ export function shownAs(
   return picture ? { kind: "picture", type: picture } : null;
 }
 
+/** Whether the file `name` is a CSV, by its name's ending, as the core reads it. */
+export function isCsv(name: string): boolean {
+  return name.toLowerCase().endsWith(".csv");
+}
+
 /**
  * Why `name` can't be a file's or folder's name in a folder, or null if it
  * can be.

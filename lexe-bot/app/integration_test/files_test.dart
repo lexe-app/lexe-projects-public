@@ -1,6 +1,6 @@
 // The Files page on the fake, on a device: "Cloud"'s top folder, an empty
 // one, an upload under way beside the question whether to replace a file,
-// a picture, text, an SVG and markdown open, and a rename the home refuses;
+// a picture, a CSV, an SVG and markdown open, and a rename the home refuses;
 // in a desktop's window, files dragged over the folder and over a chat. It
 // screenshots each, in light and in dark.
 //
@@ -124,8 +124,8 @@ Future<void> tour(Harness h) async {
   await h.tap(within(find.text("Back to Cloud")));
 
   await h.tap(within(find.text("data.csv")));
-  await h.until(within(find.textContaining("Germany,42,EUR")));
-  await h.shoot("120-files-text");
+  await h.until(within(find.text("Germany")));
+  await h.shoot("120-files-csv");
   await h.tap(within(find.text("Back to Cloud")));
 
   // An SVG of 40,000 cells, read by ranges.

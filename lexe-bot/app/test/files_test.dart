@@ -10,6 +10,7 @@ import 'dart:typed_data' show Uint8List;
 import 'package:app_rs_dart/ffi/app_rs.dart' show trashNote;
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
+        Align,
         AsleepHomeState,
         ComputerView,
         CreditsView,
@@ -24,6 +25,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         HomeState,
         HomeView,
         HomesUpdate,
+        Inline,
         ListFilesIntent,
         ListTrashIntent,
         ListedFolderState,
@@ -31,7 +33,9 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         LoadingTrashState,
         OnlineHomeState,
         ReadFileIntent,
+        TableMdBlock,
         TextFileState,
+        TextInline,
         TooLargeFileState,
         TrashEntryView,
         TrashState,
@@ -39,7 +43,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         WakingHomeState,
         WhyOut;
 import 'package:file_selector/file_selector.dart' show XFile;
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart' hide Align;
 import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter_svg/flutter_svg.dart' show SvgPicture;
 import 'package:flutter_test/flutter_test.dart';
@@ -55,10 +59,13 @@ import 'package:lexe_bot/files.dart'
         safePdfName;
 import 'package:lexe_bot/route/files.dart' show FilesPage, openFilesPage;
 import 'package:lexe_bot/store.dart' show ClientStore;
-import 'package:lexe_bot/style.dart' show Fonts, LxIcons, LxTheme;
+import 'package:lexe_bot/style.dart' show Fonts, LxIcons, LxTheme, Space;
 import 'package:lexe_bot/transfers.dart' show SavedTransfer;
+import 'package:lexe_bot/widget/components.dart'
+    show FadedEdgesState, SidewaysScroll;
 import 'package:lexe_bot/widget/composer.dart' show PickFiles;
 import 'package:lexe_bot/widget/drop.dart' show DashedOutline, FileDrop;
+import 'package:lexe_bot/widget/markdown.dart' show Markdown;
 import 'package:lexe_bot/widget/pager.dart' show Pager;
 import 'package:url_launcher_platform_interface/url_launcher_platform_interface.dart'
     show UrlLauncherPlatform;
@@ -1457,10 +1464,13 @@ void main() {
     ) async {
       final saver = TestSaver();
       final store = await listed(tester, saver: saver);
-      final csv = find.textContaining("Germany,42,EUR");
-      await open(tester, "data.csv", csv);
-      final shown = tester.widget<Text>(csv);
-      expect(shown.data, startsWith("country,contractors,currency\n"));
+      const text = "country,contractors\nGermany,42";
+      final file = XFile.fromData(utf8.encode(text), path: "data.txt");
+      await uploaded(tester, store, file);
+      final lines = find.textContaining("Germany,42");
+      await open(tester, "data.txt", lines);
+      final shown = tester.widget<Text>(lines);
+      expect(shown.data, text);
       expect(shown.style?.fontFamily, Fonts.fontMono.fontFamily);
       // Selectable, as a reply is; a folder's listing isn't. The trail, the
       // file's head and the way back stand outside the selection.
@@ -1468,7 +1478,7 @@ void main() {
       final outside = find.byWidgetPredicate(
         (widget) => widget is SelectionContainer && widget.registrar == null,
       );
-      for (final text in ["Back to Cloud", "data.csv"]) {
+      for (final text in ["Back to Cloud", "data.txt"]) {
         expect(
           find.ancestor(of: find.text(text), matching: outside),
           findsWidgets,
@@ -1481,8 +1491,88 @@ void main() {
         tester,
         () => store.transfers.all.firstOrNull?.state is SavedTransfer,
       );
-      final saved = File("${saver.folder.path}/data.csv").readAsStringSync();
-      expect(saved, "${shown.data}\n");
+      final saved = File("${saver.folder.path}/data.txt").readAsStringSync();
+      expect(saved, text);
+    });
+
+    testWidgets("a CSV shows as a table", (tester) async {
+      await listed(tester);
+      await open(tester, "data.csv", find.text("Germany"));
+      final table = tester.widget<Table>(find.byType(Table));
+      expect(table.children, hasLength(5));
+      for (final cell in ["country", "contractors", "currency", "42", "SEK"]) {
+        expect(find.text(cell), findsOneWidget);
+      }
+      expect(find.textContaining("Germany,"), findsNothing);
+    });
+
+    /// A note longer than a table's cell is wide.
+    final long = "Call back after the holidays. " * 8;
+
+    /// The size of the table's cell around `text`.
+    Size cellSize(WidgetTester tester, Finder text) => tester.getSize(
+      find.ancestor(of: text, matching: find.byType(Padding)).first,
+    );
+
+    testWidgets("a CSV's column is as wide as its cells, up to a cap, "
+        "where a reply's narrows to fit", (tester) async {
+      final store = await listed(tester);
+      final csv = "date,note,link\n2026-05-18,$long,${"x" * 80}";
+      final file = XFile.fromData(utf8.encode(csv), path: "calls.csv");
+      await uploaded(tester, store, file);
+      await open(tester, "calls.csv", find.text("2026-05-18"));
+      final note = find.textContaining("Call back");
+
+      final date = tester.getSize(find.text("2026-05-18"));
+      expect(date.height, tester.getSize(find.text("date")).height);
+      // On a phone, what shows of the table between its edges' fades.
+      final view = tester.getSize(find.byType(SidewaysScroll)).width;
+      final clear = view - 2 * FadedEdgesState.fade;
+      expect(clear, lessThan(320));
+      expect(cellSize(tester, note).width, clear);
+      // A word past the cap breaks, rather than widen its column.
+      expect(cellSize(tester, find.textContaining("xx")).width, clear);
+      expect(tester.getSize(find.byType(Table)).width, greaterThan(390));
+
+      tester.view.physicalSize = const Size(1000, 1600);
+      await tester.pump();
+      expect(cellSize(tester, note).width, 320 + 2 * Space.s300);
+      tester.view.physicalSize = const Size(390, 1600);
+
+      List<Inline> text(String text) => [TextInline(text: text)];
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: LxTheme.light(),
+          home: Scaffold(
+            body: Markdown(
+              blocks: [
+                TableMdBlock(
+                  align: const [Align.none, Align.none],
+                  head: [text("date"), text("note")],
+                  rows: [
+                    [text("2026-05-18"), text(long)],
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      expect(tester.getSize(find.byType(Table)).width, lessThanOrEqualTo(390));
+      expect(cellSize(tester, note).width, lessThan(320));
+    });
+
+    testWidgets("a markdown file's table narrows to fit, as a reply's does", (
+      tester,
+    ) async {
+      final store = await listed(tester);
+      final text = "| date | note |\n|---|---|\n| 2026-05-18 | $long |\n";
+      final file = XFile.fromData(utf8.encode(text), path: "calls.md");
+      await uploaded(tester, store, file);
+      await open(tester, "calls.md", find.text("2026-05-18"));
+      expect(tester.getSize(find.byType(Table)).width, lessThanOrEqualTo(390));
+      final note = find.textContaining("Call back");
+      expect(cellSize(tester, note).width, lessThan(320));
     });
 
     testWidgets("a file that isn't text offers Download", (tester) async {
@@ -1738,7 +1828,7 @@ void main() {
     ) async {
       final store = await start(tester, "files_change");
       await show(tester, store);
-      final csv = find.textContaining("Germany,42,EUR");
+      final csv = find.text("Germany");
       await untilShown(tester, find.text("data.csv"));
       await tester.tap(find.text("data.csv"));
       await tester.pump();

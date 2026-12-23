@@ -11,6 +11,7 @@ use crate::{
         FileKind, FileState, FileView, FolderState, HomeFilesView, Newer,
         TrashEntryView, TrashState,
     },
+    markdown::MdBlock,
 };
 
 /// The files that `name`'s view shows.
@@ -123,7 +124,14 @@ async fn lists_and_reads_the_cloud_homes_files() {
     read_file("data.csv");
     ui.until("the data", read("Cloud", "data.csv")).await;
     let state = files(&ui.mirror, "Cloud").file.clone().unwrap().state;
-    assert!(matches!(state, FileState::Text { markdown: None, .. }));
+    let FileState::Text { text, markdown, .. } = state else {
+        panic!("Not text: {state:?}");
+    };
+    assert!(text.starts_with("country,contractors,currency\n"));
+    let blocks = markdown.unwrap();
+    assert!(
+        matches!(&blocks[..], [MdBlock::Table { rows, .. }] if rows.len() == 4)
+    );
 
     read_file("logo.png");
     ui.until("the logo", read("Cloud", "logo.png")).await;

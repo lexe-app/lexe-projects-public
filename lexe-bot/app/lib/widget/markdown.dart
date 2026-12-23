@@ -11,7 +11,7 @@ import 'package:lexe_bot/pace.dart' show FrameClock, PaceClock, Pacer;
 import 'package:lexe_bot/style.dart'
     show Fonts, LxCodeColors, LxIcons, LxPalette, LxRadius, Space;
 import 'package:lexe_bot/widget/components.dart'
-    show SidewaysScroll, WrapButton, WrappableLines, copyText;
+    show FadedEdgesState, SidewaysScroll, WrapButton, WrappableLines, copyText;
 import 'package:lexe_bot/widget/highlight.dart' show highlight;
 import 'package:lexe_bot/widget/math.dart' show drawnMath, mathText;
 import 'package:url_launcher/url_launcher.dart' as url_launcher;
@@ -28,6 +28,7 @@ class Markdown extends StatefulWidget {
     this.color,
     this.streaming = false,
     this.breaks = false,
+    this.roomyTables = false,
     this.blockKey,
     this.onFile,
   });
@@ -44,6 +45,10 @@ class Markdown extends StatefulWidget {
   /// Whether a line break in a paragraph's source draws as one, as a chat
   /// sets, rather than as a space, as CommonMark has it for a file.
   final bool breaks;
+
+  /// Whether a table's columns keep their cells' natural width, up to a cap,
+  /// though the table must then scroll sideways, rather than narrow to fit.
+  final bool roomyTables;
 
   /// The key of the chat's block it is in, by which its code blocks keep
   /// whether they wrap in the list's [PageStorage], so that it outlives them
@@ -78,6 +83,7 @@ class _MarkdownState extends State<Markdown> {
       context,
       this.widget.color,
       breaks: this.widget.breaks,
+      roomyTables: this.widget.roomyTables,
     );
     final blocks = this.widget.blocks;
     // A new style rebuilds every block.
@@ -198,12 +204,14 @@ class MarkdownStyle {
     required this.palette,
     required this.codeColors,
     required this.breaks,
+    required this.roomyTables,
   });
 
   factory MarkdownStyle.of(
     BuildContext context,
     Color? color, {
     required bool breaks,
+    required bool roomyTables,
   }) {
     final p = LxPalette.of(context);
     return MarkdownStyle(
@@ -212,6 +220,7 @@ class MarkdownStyle {
       palette: p,
       codeColors: LxCodeColors.of(context),
       breaks: breaks,
+      roomyTables: roomyTables,
     );
   }
 
@@ -225,6 +234,9 @@ class MarkdownStyle {
   /// As [Markdown.breaks].
   final bool breaks;
 
+  /// As [Markdown.roomyTables].
+  final bool roomyTables;
+
   /// This style, with code blocks plain.
   MarkdownStyle get plain => MarkdownStyle(
     body: this.body,
@@ -232,6 +244,7 @@ class MarkdownStyle {
     palette: this.palette,
     codeColors: null,
     breaks: this.breaks,
+    roomyTables: this.roomyTables,
   );
 
   TextStyle heading(int level) => this.body.copyWith(
@@ -253,7 +266,8 @@ class MarkdownStyle {
       other.code == this.code &&
       other.palette == this.palette &&
       other.codeColors == this.codeColors &&
-      other.breaks == this.breaks;
+      other.breaks == this.breaks &&
+      other.roomyTables == this.roomyTables;
 
   @override
   int get hashCode => Object.hash(
@@ -262,6 +276,7 @@ class MarkdownStyle {
     this.palette,
     this.codeColors,
     this.breaks,
+    this.roomyTables,
   );
 }
 
@@ -735,6 +750,7 @@ class _Quote extends StatelessWidget {
       palette: p,
       codeColors: this.style.codeColors,
       breaks: this.style.breaks,
+      roomyTables: this.style.roomyTables,
     );
     return Container(
       padding: const EdgeInsets.only(left: Space.s400),
@@ -846,6 +862,7 @@ class _Footnotes extends StatelessWidget {
       palette: p,
       codeColors: this.style.codeColors,
       breaks: this.style.breaks,
+      roomyTables: this.style.roomyTables,
     );
     final markdown = context.findAncestorStateOfType<_MarkdownState>()!;
     return Container(
@@ -1013,7 +1030,9 @@ class _Table extends StatelessWidget {
         child: _WidthAtLeastMin(
           width: constraints.maxWidth,
           child: Table(
-            defaultColumnWidth: const _ColumnWidth(),
+            defaultColumnWidth: this.style.roomyTables
+                ? _RoomyColumnWidth(constraints.maxWidth)
+                : const _ColumnWidth(),
             border: TableBorder(
               horizontalInside: BorderSide(color: p.border),
               bottom: BorderSide(color: p.border),
@@ -1069,6 +1088,30 @@ class _ColumnWidth extends TableColumnWidth {
     final natural = this.maxIntrinsicWidth(cells, containerWidth);
     return math.max(longestWord, math.min(natural, minimum));
   }
+}
+
+/// A table column as wide as its widest cell, up to [cap], past which its
+/// cells wrap. It never narrows further.
+class _RoomyColumnWidth extends IntrinsicColumnWidth {
+  const _RoomyColumnWidth(this.view);
+
+  /// The width of the sideways scroll that the table is in.
+  final double view;
+
+  /// A cell's text at most 320 wide, and its padding; and in a narrow view,
+  /// no wider than shows between the fades of its two edges.
+  double get cap => math.max(
+    _ColumnWidth.minimum,
+    math.min(320.0 + 2 * Space.s300, this.view - 2 * FadedEdgesState.fade),
+  );
+
+  @override
+  double maxIntrinsicWidth(Iterable<RenderBox> cells, double containerWidth) =>
+      math.min(super.maxIntrinsicWidth(cells, containerWidth), this.cap);
+
+  @override
+  double minIntrinsicWidth(Iterable<RenderBox> cells, double containerWidth) =>
+      this.maxIntrinsicWidth(cells, containerWidth);
 }
 
 /// Lays its child out at most `width` wide, or at its minimum width if that

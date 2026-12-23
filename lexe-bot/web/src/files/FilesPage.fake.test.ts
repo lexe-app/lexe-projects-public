@@ -269,6 +269,7 @@ describe("the Files page, on the fake", () => {
     show("companies/acme", "companies/acme/brief.md");
     await until(() => expect(target.querySelector(".md table")).not.toBeNull());
     expect(target.querySelector(".md")?.textContent).toContain("Acme Robotics");
+    expect(target.querySelector(".sheet")).toBeNull();
     // A paragraph wrapped in the file's source is one, as CommonMark has it.
     const wrapped = [...target.querySelectorAll(".md p")].find((p) =>
       p.textContent?.startsWith("Acme builds"),
@@ -281,9 +282,19 @@ describe("the Files page, on the fake", () => {
 
   it("shows other text as it is", { timeout: 30_000 }, async () => {
     const { show, target } = await start(awake);
-    show("", "data.csv");
+    show("", ".bash_history");
     await until(() => expect(target.querySelector("pre")).not.toBeNull());
-    expect(target.querySelector("pre")?.textContent).toMatch(/^country,/);
+    expect(target.querySelector("pre")?.textContent).toMatch(/^ls\n/);
+  });
+
+  it("shows a CSV as a table", { timeout: 30_000 }, async () => {
+    const { show, target, all } = await start(awake);
+    show("", "data.csv");
+    await until(() => expect(target.querySelector("table")).not.toBeNull());
+    expect(all("th")).toEqual(["country", "contractors", "currency"]);
+    expect(all("tbody tr:first-child td")).toEqual(["Germany", "42", "EUR"]);
+    expect(target.querySelector(".sheet table")).not.toBeNull();
+    expect(target.querySelector("pre")).toBeNull();
   });
 
   it("offers a binary file to download, not to read", {
@@ -987,7 +998,7 @@ describe("the Files page from this device's copies, on the fake", () => {
   }, async () => {
     const { show, all, control, text } = await start("files_change");
     show("", "data.csv");
-    await until(() => expect(text()).toContain("Germany,42,EUR"));
+    await until(() => expect(text()).toContain("Germany"));
     await until(
       () =>
         expect(all(".callout.warn p")).toEqual([
@@ -996,7 +1007,7 @@ describe("the Files page from this device's copies, on the fake", () => {
       20_000,
     );
     expect(control("Show new version")).toBeUndefined();
-    expect(text()).toContain("Germany,42,EUR");
+    expect(text()).toContain("Germany");
   });
 });
 
@@ -1089,7 +1100,9 @@ describe("the Trash, on the fake", () => {
     await until(() => expect(page.all(".entries li")).toHaveLength(4));
     expect(page.control("Trash")).toBeDefined();
     page.show("", "data.csv");
-    await until(() => expect(page.target.querySelector("pre")).not.toBeNull());
+    await until(() =>
+      expect(page.target.querySelector("table")).not.toBeNull(),
+    );
     expect(page.control("Trash")).toBeUndefined();
     // Nor over the Trash itself.
     page.show("", null, null, true);

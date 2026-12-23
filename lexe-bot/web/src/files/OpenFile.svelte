@@ -9,7 +9,7 @@ import Markdown from "../chat/Markdown.svelte";
 import Icon from "../ui/Icon.svelte";
 import Spinner from "../ui/Spinner.svelte";
 import { decodeBase64, download } from "./download";
-import { formatSize, shownAs } from "./files";
+import { formatSize, isCsv, shownAs } from "./files";
 import {
   Changed,
   MAX_DOWNLOAD,
@@ -198,7 +198,9 @@ function save() {
       Open PDF shows the file in a new tab, in your browser's own viewer.
     </p>
   {:else if contents.kind === "text" && contents.markdown}
-    <div class="body"><Markdown blocks={contents.markdown} /></div>
+    <div class={["body", isCsv(named) && "sheet"]}>
+      <Markdown blocks={contents.markdown} />
+    </div>
   {:else if contents.kind === "text"}
     <!-- Focusable, so that the keyboard can scroll long lines. -->
     <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
@@ -275,6 +277,19 @@ function save() {
     border: 1px solid var(--border);
     border-radius: var(--radius-lg);
     background: var(--surface);
+  }
+
+  /* A CSV's table: a column is as wide as its widest cell, up to 20rem of
+     text, or in a narrow box to what shows between the 2rem fades of its two
+     edges, past which the cell wraps. A table wider than its box scrolls
+     sideways: see `.sideways`. */
+  .sheet :global(.md table) {
+    width: max-content;
+    min-width: 100%;
+  }
+
+  .sheet :global(:is(th, td)) {
+    max-width: min(20rem + 2 * var(--space-3), 100cqi - 2 * 2rem);
   }
 
   @media (max-width: 639px) {

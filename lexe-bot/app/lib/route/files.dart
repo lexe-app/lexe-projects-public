@@ -52,6 +52,7 @@ import 'package:lexe_bot/files.dart'
         copyNotice,
         crumbs,
         filesNotice,
+        isCsv,
         isPdf,
         isPicture,
         pageCount,
@@ -1084,7 +1085,10 @@ class _FilesPageState extends State<FilesPage> {
       _ when pdf != null => [
         words("Open PDF shows the file in your computer's own viewer."),
       ],
-      TextFileState(:final markdown?) => _markdownPieces(markdown),
+      TextFileState(:final markdown?) => _markdownPieces(
+        markdown,
+        roomyTables: isCsv(name),
+      ),
       TextFileState() => _textPieces(read?.pieces ?? const []),
       BinaryFileState() => [
         words(
@@ -1232,7 +1236,10 @@ List<Widget> _textPieces(List<String> pieces) => [
 
 /// A markdown file's `blocks` in runs, each its own [Markdown], for the
 /// list to lay out only those in view, spaced as one would space them.
-List<Widget> _markdownPieces(List<MdBlock> blocks) {
+List<Widget> _markdownPieces(
+  List<MdBlock> blocks, {
+  required bool roomyTables,
+}) {
   // A footnote's number finds its note, which the core puts last, only within
   // its own [Markdown], so a file with notes is one run.
   final run = blocks.lastOrNull is FootnotesMdBlock ? blocks.length : 64;
@@ -1248,6 +1255,7 @@ List<Widget> _markdownPieces(List<MdBlock> blocks) {
         ),
         child: Markdown(
           blocks: blocks.sublist(start, min(start + run, blocks.length)),
+          roomyTables: roomyTables,
         ),
       ),
   ];

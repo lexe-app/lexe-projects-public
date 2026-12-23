@@ -180,6 +180,10 @@ bool isPicture(String name) {
 /// Whether the file `name` is a PDF, by its name's ending.
 bool isPdf(String name) => name.toLowerCase().endsWith(".pdf");
 
+/// Whether the file `name` is a CSV, by its name's ending, as the core reads
+/// it.
+bool isCsv(String name) => name.toLowerCase().endsWith(".csv");
+
 /// `name`, a file's on a home and so untrusted, as a name safe to write on
 /// this device: its last part, of letters, digits, spaces and `._()-`
 /// alone, with no dot or space at either end, and at most 200 bytes in
