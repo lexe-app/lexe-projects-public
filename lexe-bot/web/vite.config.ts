@@ -12,19 +12,19 @@ const backend = process.env.LEXE_BOT_DEV_BACKEND;
 const CLIENTS = ["fake", "dev", "staging", "prod"];
 
 /**
- * A build runs the client its environment names (src/lib/client.ts), and
- * fails without one, so that no deployment runs the fake by default.
+ * Require an explicit client for every build so a deployment never runs
+ * the fake client by default.
  */
 function checkClient(env: Record<string, string>) {
   const client = env.VITE_LEXE_BOT_CLIENT;
   if (!CLIENTS.includes(client)) {
     const clients = CLIENTS.join(", ");
     throw new Error(
-      `VITE_LEXE_BOT_CLIENT must name this build's client: ${clients}`,
+      `To build the web client, set VITE_LEXE_BOT_CLIENT to one of ${clients}.`,
     );
   }
   if (client === "dev" && !env.VITE_LEXE_BOT_CLOUD_URL) {
-    throw new Error("A dev client's build needs VITE_LEXE_BOT_CLOUD_URL");
+    throw new Error("Set VITE_LEXE_BOT_CLOUD_URL for dev builds.");
   }
 }
 
@@ -51,9 +51,8 @@ function deployment(client: string | undefined): Plugin {
 const KIT = "../lexebot/src/skills/documents";
 
 /**
- * The page frame's copy of the kit (public/frame.html), served and built as
- * frame/chart.js and frame/deck.js from the kit's own files, so that no
- * second copy can drift from them.
+ * Serve and bundle the kit's chart.js and deck.js under frame/ so
+ * public/frame.html always uses the same scripts as the documents.
  */
 function frameKit(): Plugin {
   const scripts = ["chart.js", "deck.js"];
@@ -84,19 +83,19 @@ export default defineConfig(({ command, mode }) => {
     plugins: [svelte(), deployment(env.VITE_LEXE_BOT_CLIENT), frameKit()],
     build: {
       outDir: "out",
-      // No asset becomes a `data:` URL, which the backend's content security
-      // policy refuses for fonts: each is a file of this origin.
+      // Keep assets as separate files. The backend's content security
+      // policy blocks data: URLs for fonts.
       assetsInlineLimit: 0,
     },
     server: {
-      // The kit's folder too, whose scripts the frame's tests import.
+      // Frame tests import scripts from the kit directory.
       fs: { allow: [searchForWorkspaceRoot(process.cwd()), KIT] },
-      // The API, and the page a connect flow's return redirects to.
+      // Proxy API calls and the redirect back from connecting an account.
       proxy: backend
         ? { "/v1": { target: backend, ws: true }, "/open": backend }
         : undefined,
     },
-    // Tests mount components as a browser does, not as a server renders.
+    // Use the browser version of Svelte so tests can mount components.
     resolve: process.env.VITEST ? { conditions: ["browser"] } : undefined,
     test: {
       include: ["src/**/*.test.ts"],

@@ -2,20 +2,17 @@ import { readFileSync } from "node:fs";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
 import { defineConfig } from "vitest/config";
 
-// The release log the site trusts hosts by, built into it: the
-// environment's `policy.json`, at `LEXE_CLOUD_LOG_POLICY`, as the Nix package
-// sets it, or else staging's.
+// Embed the release log policy the site uses to verify hosts. Nix sets
+// LEXE_CLOUD_LOG_POLICY for each environment. The default is staging.
 const logPolicy = readFileSync(
   process.env.LEXE_CLOUD_LOG_POLICY ??
     "../nix/hosts/staging-log-policy.json",
   "utf8",
 );
-// Where the source is published, which `/transparency` links, from
-// `LEXE_CLOUD_SOURCE_URL`, which the Nix package sets once it is public; or
-// none.
+// Link to the source from /transparency when Nix supplies a public URL.
 const sourceUrl = process.env.LEXE_CLOUD_SOURCE_URL || null;
-// The prices the landing page shows, prerendered without the API, which
-// the control plane takes as its defaults.
+// Render the landing page without an API call using the control plane's
+// default prices.
 const prices = readFileSync("prices.json", "utf8");
 
 export default defineConfig({
@@ -27,8 +24,8 @@ export default defineConfig({
   },
   build: { outDir: "out" },
   server: {
-    // The backend's default `LEXE_CLOUD_LISTEN_ADDR`, the desktop's
-    // WebSocket, and the fake mailer's kept mail.
+    // Proxy API calls, the desktop WebSocket and the fake mailer's inbox
+    // to the backend's default address (LEXE_CLOUD_LISTEN_ADDR).
     proxy: {
       "/api": { target: "http://127.0.0.1:3100", ws: true },
       "/fake": "http://127.0.0.1:3100",
