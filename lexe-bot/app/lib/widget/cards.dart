@@ -7,6 +7,7 @@ import 'dart:typed_data' show Uint8List;
 
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
+        AttachmentView,
         OrderBlockContent,
         OrderStage,
         OrderView,
@@ -52,11 +53,10 @@ class ProductsCard extends StatelessWidget {
   );
 }
 
-/// A product the agent showed: its picture's box, quiet while it downloads
-/// and where there is none, then its name, price, shop and note. The card
-/// is one link to its page, opened as a reply's link is, named by its name,
-/// price and shop.
-class _Product extends StatefulWidget {
+/// A product the agent showed: its picture's box, then its name, price,
+/// shop and note. The card is one link to its page, opened as a reply's
+/// link is, named by its name, price and shop.
+class _Product extends StatelessWidget {
   const _Product({
     required this.product,
     required this.width,
@@ -68,53 +68,13 @@ class _Product extends StatefulWidget {
   final LoadPicture load;
 
   @override
-  State<_Product> createState() => _ProductState();
-}
-
-class _ProductState extends State<_Product> {
-  late Future<Uint8List>? data = this.picture();
-
-  Future<Uint8List>? picture() {
-    final file = this.widget.product.picture;
-    return file == null ? null : this.widget.load(file);
-  }
-
-  @override
-  void didUpdateWidget(_Product old) {
-    super.didUpdateWidget(old);
-    if (old.product.picture?.hash != this.widget.product.picture?.hash) {
-      this.data = this.picture();
-    }
-  }
-
-  @override
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
-    final product = this.widget.product;
-    final width = this.widget.width;
-    // A picture is decoded at most to its box's size in the device's pixels.
-    final px = (width * MediaQuery.devicePixelRatioOf(context)).ceil();
+    final product = this.product;
     final small = Fonts.fontUI.copyWith(fontSize: Fonts.size200, height: 1.35);
 
-    // One that can't be drawn keeps the quiet box.
-    final data = this.data;
-    final picture = data == null
-        ? null
-        : FutureBuilder(
-            future: data,
-            builder: (context, data) => switch (data) {
-              AsyncSnapshot(:final data?) => Image(
-                image: fitted(data, px),
-                fit: BoxFit.contain,
-                excludeFromSemantics: true,
-                errorBuilder: (_, _, _) => const SizedBox.shrink(),
-              ),
-              _ => const SizedBox.shrink(),
-            },
-          );
-
     final card = Container(
-      width: width,
+      width: this.width,
       clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(
         color: p.surface,
@@ -124,14 +84,10 @@ class _ProductState extends State<_Product> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Container(
-            width: width,
-            height: width,
-            decoration: BoxDecoration(
-              color: p.sunken,
-              border: Border(bottom: BorderSide(color: p.border)),
-            ),
-            child: picture,
+          _PictureBox(
+            file: product.picture,
+            width: this.width,
+            load: this.load,
           ),
           Padding(
             padding: const EdgeInsets.all(Space.s300),
@@ -181,6 +137,70 @@ class _ProductState extends State<_Product> {
               onTap: open,
               borderRadius: BorderRadius.circular(LxRadius.r300),
               child: card,
+            ),
+    );
+  }
+}
+
+/// A card's picture, in a box `width` a side: quiet while it downloads,
+/// where there is none, and where it can't be drawn.
+class _PictureBox extends StatefulWidget {
+  const _PictureBox({
+    required this.file,
+    required this.width,
+    required this.load,
+  });
+
+  final AttachmentView? file;
+  final double width;
+  final LoadPicture load;
+
+  @override
+  State<_PictureBox> createState() => _PictureBoxState();
+}
+
+class _PictureBoxState extends State<_PictureBox> {
+  late Future<Uint8List>? data = this.picture();
+
+  Future<Uint8List>? picture() {
+    final file = this.widget.file;
+    return file == null ? null : this.widget.load(file);
+  }
+
+  @override
+  void didUpdateWidget(_PictureBox old) {
+    super.didUpdateWidget(old);
+    if (old.file?.hash != this.widget.file?.hash) this.data = this.picture();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    final width = this.widget.width;
+    // A picture is decoded at most to its box's size in the device's pixels.
+    final px = (width * MediaQuery.devicePixelRatioOf(context)).ceil();
+
+    final data = this.data;
+    return Container(
+      width: width,
+      height: width,
+      decoration: BoxDecoration(
+        color: p.sunken,
+        border: Border(bottom: BorderSide(color: p.border)),
+      ),
+      child: data == null
+          ? null
+          : FutureBuilder(
+              future: data,
+              builder: (context, data) => switch (data) {
+                AsyncSnapshot(:final data?) => Image(
+                  image: fitted(data, px),
+                  fit: BoxFit.contain,
+                  excludeFromSemantics: true,
+                  errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                ),
+                _ => const SizedBox.shrink(),
+              },
             ),
     );
   }
