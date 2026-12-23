@@ -2131,6 +2131,53 @@ async fn a_guests_change_or_delete_told_is_refused() {
     }
 }
 
+/// The card of a new event says what it is, asked without a call to the
+/// provider, whether or not it invites anyone. One of a call that the run
+/// refuses says nothing.
+#[tokio::test]
+async fn a_new_events_card_says_what_it_is() {
+    for provider in PROVIDERS {
+        let world = World::ada_at(provider).await;
+        let computer = MemoryComputer::new(ComputerState::Ready);
+        let alone = json!({
+            "title": "Lunch",
+            "start": "2026-11-20T12:00",
+            "end": "2026-11-20T13:00",
+            "location": "Harbor Room",
+        });
+        let mut invites = alone.clone();
+        invites["attendees"] = json!(["bob@example.com"]);
+        let mut backwards = alone.clone();
+        backwards["end"] = json!("2026-11-20T11:00");
+        let cases = [
+            (
+                alone,
+                Some(
+                    "“Lunch” · Fri, Nov 20, 2026, 12:00 – 1:00 PM\n\
+                     Place: Harbor Room",
+                ),
+            ),
+            (
+                invites,
+                Some(
+                    "“Lunch” · Fri, Nov 20, 2026, 12:00 – 1:00 PM\n\
+                     Note: Emails the guest, bob@example.com\n\
+                     Place: Harbor Room",
+                ),
+            ),
+            (backwards, None),
+        ];
+        for (input, expected) in cases {
+            let calls = world.calls();
+            let (path, _, call) =
+                ask_in(&world, &computer, Mode::Ask, "create_event", input)
+                    .await;
+            assert_eq!(card(&path, call).as_deref(), expected);
+            assert_eq!(world.calls(), calls);
+        }
+    }
+}
+
 /// The card of a guest's change or delete without `notify` says that it
 /// reaches only the user's copy, and the call is made once approved.
 #[tokio::test]

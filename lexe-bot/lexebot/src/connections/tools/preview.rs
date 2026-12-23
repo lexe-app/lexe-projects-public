@@ -1,8 +1,9 @@
-//! What the card that asks for a change or a delete of an event says, as
-//! the tool knows it from the event as the provider has it, in plain
-//! English lines whose forms a client can lay out:
+//! What the card that asks for a new event, or for a change or a delete of
+//! one, says, as the tool knows it from the call, or from the event as the
+//! provider has it, in plain English lines whose forms a client can lay out:
 //!
-//! 1. Which event: its title, then ` · ` and when it starts.
+//! 1. Which event: its title, then ` · ` and when it starts, or, of a new one,
+//!    when it is.
 //! 2. Whom the call emails, if anyone: `Note: ` and a sentence. It comes second
 //!    so that an older app, which keeps a preview's first four lines, never
 //!    drops it. Two guests or more end it as a list that a client can lay out:
@@ -10,28 +11,38 @@
 //! 3. What the call does, a line each: `Label: value` for what it sets, as
 //!    `Time: <as it is> → <as it will be>`, and a sentence for the rest. A
 //!    delete of an event that doesn't repeat has none, as the card's title says
-//!    what it does.
+//!    what it does. A new event has a line for each thing it has besides its
+//!    title and time, as `Place: <where>`.
 //! 4. That the call emails nobody though the event has guests, if so, in a
 //!    sentence, which first says if the call reaches only the user's own copy
 //!    of the event.
 //!
-//! What a stranger wrote (a title, a place, an address) is made one line,
-//! inside a line that starts with the tool's own words, so that it can't
-//! pass for a line or a label of its own; and each `→` in a title or a
-//! place in a field is made `->`, so that a field holds one ` → ` at most.
+//! What a stranger or the model wrote (a title, a place, a description, an
+//! address) is made one line, inside a line that starts with the tool's own
+//! words, so that it can't pass for a line or a label of its own; and each
+//! `→` in a title, a place or a description in a field is made `->`, so that
+//! a field holds one ` → ` at most.
 
 use std::{fmt, iter};
 
-use jiff::{Zoned, civil::Date, tz::TimeZone};
+use jiff::{
+    Zoned,
+    civil::{Date, Weekday},
+    tz::TimeZone,
+};
 use lexe_bot_core::text;
 
-use super::{PlannedDelete, PlannedUpdate};
+use super::{PlannedCreate, PlannedDelete, PlannedUpdate};
 use crate::connections::{
     Moment,
-    calendar::{Event, EventTime, Repeats, Response, Span, Zone},
+    calendar::{
+        Event, EventTime, NewEvent, Pattern, Repeats, Response, SeriesEnd,
+        Span, Week, Zone,
+    },
+    mail::Address,
 };
 
-/// The most characters of a title or a place shown.
+/// The most characters of a title, a place or a description shown.
 const MAX_CHARS: usize = 80;
 /// How many addresses a list shows before it says how many more.
 const MAX_ADDRESSES: usize = 3;
@@ -39,6 +50,33 @@ const MAX_ADDRESSES: usize = 3;
 const DAY: &str = "%a, %b %-d, %Y";
 /// A time of day, as `3:00 PM`.
 const CLOCK: &str = "%-I:%M %p";
+
+/// What a card that asks for the new event `planned` says: its title and
+/// when it is, for a user in zone `user`, if known; whom the call invites;
+/// and what else the event has, a line each.
+pub(super) fn create(planned: &PlannedCreate, user: Option<&Zone>) -> String {
+    let NewEvent {
+        title,
+        span,
+        location,
+        description,
+        attendees: _,
+    } = &planned.event;
+    let told = shown(planned.invited().map(Address::address));
+    // A guest is always told of the event they are invited to.
+    let emailed = emails(!told.is_empty(), true, &told);
+    let given = |label: &str, text: &Option<String>| {
+        let text = text.as_deref().and_then(side)?;
+        Some(format!("{label}: {text}"))
+    };
+    let has = [
+        repeats(span, user),
+        given("Place", location),
+        given("Description", description),
+    ];
+    let which = named(title, &When::span(span, user).to_string());
+    card(which, emailed, has.into_iter().flatten())
+}
 
 /// What a card that asks for `planned` says: which event, for a user in
 /// zone `user`, if known; whom the change emails; and what it does.
@@ -98,7 +136,7 @@ pub(super) fn delete(planned: &PlannedDelete, user: Option<&Zone>) -> String {
         Repeats::Series => Some("Deletes every occurrence"),
         Repeats::Occurrence { .. } => Some("Deletes this occurrence"),
     };
-    let told = shown(&event.guests(&reached.address));
+    let told = shown(event.guests(&reached.address));
     let emailed = match planned.own_copy() {
         true => Some(Emailed::Nobody(
             "Removes it from your calendar only. Nobody is emailed".to_owned(),
@@ -142,7 +180,12 @@ fn which(event: &Event, user: Option<&Zone>) -> String {
         Repeats::Occurrence { .. } =>
             format!("{start} (an occurrence of a repeating event)"),
     };
-    match text::cut_label(&event.title, MAX_CHARS) {
+    named(&event.title, &when)
+}
+
+/// The line that names an event: its `title`, then ` · ` and `when`.
+fn named(title: &str, when: &str) -> String {
+    match text::cut_label(title, MAX_CHARS) {
         Some(title) => format!("“{title}” · {when}"),
         None => format!("An untitled event · {when}"),
     }
@@ -209,7 +252,68 @@ fn changes(planned: &PlannedUpdate, user: Option<&Zone>) -> Vec<String> {
     lines
 }
 
-/// A title or a place, `text`, as a side of a field's change: made one
+/// How a new event at `span` repeats, if it does: `Repeats: every 2 weeks on
+/// Mon and Wed, until Fri, Mar 5, 2027`. Its days are those of its own zone,
+/// which is named if the user's, `user`, is known and another.
+fn repeats(span: &Span, user: Option<&Zone>) -> Option<String> {
+    let rule = span.repeat()?;
+    let first = span.first_day();
+    let (unit, on) = match rule.pattern {
+        Pattern::Daily => ("day", String::new()),
+        Pattern::Weekly(days) => {
+            let days = days.iter().map(short).collect::<Vec<_>>();
+            let days = match &days[..] {
+                [days @ .., last] if !days.is_empty() =>
+                    format!("{} and {last}", days.join(", ")),
+                _ => days.concat(),
+            };
+            ("week", format!(" on {days}"))
+        }
+        Pattern::MonthlyOnDay => ("month", format!(" on day {}", first.day())),
+        Pattern::MonthlyOnWeekday { week, day } => {
+            let week = match week {
+                Week::First => "first",
+                Week::Second => "second",
+                Week::Third => "third",
+                Week::Fourth => "fourth",
+                Week::Last => "last",
+            };
+            ("month", format!(" on the {week} {}", short(day)))
+        }
+        Pattern::Yearly =>
+            ("year", format!(" on {}", first.strftime("%b %-d"))),
+    };
+    let every = match rule.interval.get() {
+        1 => format!("every {unit}"),
+        interval => format!("every {interval} {unit}s"),
+    };
+    let zone = span
+        .zone()
+        .filter(|zone| user.is_some_and(|user| user != *zone));
+    let zone = zone.map_or_else(String::new, |zone| format!(" ({zone})"));
+    let end = match rule.end {
+        SeriesEnd::Never => String::new(),
+        SeriesEnd::Until(day) => format!(", until {}", day.strftime(DAY)),
+        SeriesEnd::Count(count) if count.get() == 1 => ", once".to_owned(),
+        SeriesEnd::Count(count) => format!(", {count} times"),
+    };
+    Some(format!("Repeats: {every}{on}{zone}{end}"))
+}
+
+/// `day`, as `Mon`.
+fn short(day: Weekday) -> &'static str {
+    match day {
+        Weekday::Monday => "Mon",
+        Weekday::Tuesday => "Tue",
+        Weekday::Wednesday => "Wed",
+        Weekday::Thursday => "Thu",
+        Weekday::Friday => "Fri",
+        Weekday::Saturday => "Sat",
+        Weekday::Sunday => "Sun",
+    }
+}
+
+/// A title, a place or a description, `text`, as a side of a field: made one
 /// line, cut at [`MAX_CHARS`], with each `→` made `->`, so that the field
 /// holds one ` → ` at most. `None` if nothing is left.
 fn side(text: &str) -> Option<String> {
@@ -388,9 +492,11 @@ fn hours(start: &Zoned, end: &Zoned) -> String {
 }
 
 /// `addresses`, each made one line, in lowercase, sorted, each once.
-fn shown<'a>(addresses: impl IntoIterator<Item = &'a String>) -> Vec<String> {
-    let addresses = addresses.into_iter().map(String::as_str);
-    let mut shown = addresses.filter_map(address).collect::<Vec<_>>();
+fn shown<A: AsRef<str>>(addresses: impl IntoIterator<Item = A>) -> Vec<String> {
+    let addresses = addresses.into_iter();
+    let mut shown = addresses
+        .filter_map(|given| address(given.as_ref()))
+        .collect::<Vec<_>>();
     shown.sort();
     shown.dedup();
     shown
@@ -425,7 +531,7 @@ fn answer(response: Response) -> &'static str {
 
 #[cfg(test)]
 mod test {
-    use std::sync::Arc;
+    use std::{num::NonZeroU32, sync::Arc};
 
     use lexe_bot_core::{
         ids::{ConnectionId, HomeId},
@@ -436,9 +542,11 @@ mod test {
     use super::*;
     use crate::{
         connections::{
-            calendar::{Attendee, Calendar, EventChange, Organizer},
+            calendar::{
+                Attendee, Calendar, EventChange, Organizer, Recurrence,
+                Weekdays,
+            },
             google::calendar::GoogleCalendar,
-            mail::Address,
             tools::{Reached, helpers},
         },
         test_utils::connections::FakeConnections,
@@ -531,6 +639,42 @@ mod test {
                 own: false,
             }),
             ..with_guests(event, &[organizer])
+        }
+    }
+
+    /// What the card of a new event called `title` at `span`, with `fields`
+    /// set, says to a user in `user`.
+    fn creating(
+        title: &str,
+        span: Span,
+        user: Option<Zone>,
+        fields: impl FnOnce(&mut NewEvent),
+    ) -> String {
+        let mut event = NewEvent {
+            title: title.to_owned(),
+            span,
+            location: None,
+            description: None,
+            attendees: Vec::new(),
+        };
+        fields(&mut event);
+        let planned = PlannedCreate {
+            reached: ada(),
+            calendar: calendar(),
+            on: None,
+            event,
+        };
+        create(&planned, user.as_ref())
+    }
+
+    /// 3:00 to 4:00 PM in Berlin on Fri, Dec 18, 2026, repeating as `repeat`
+    /// says.
+    fn afternoon(repeat: Option<Recurrence>) -> Span {
+        Span::At {
+            start: at("2026-12-18T15:00:00+01:00").at,
+            end: at("2026-12-18T16:00:00+01:00").at,
+            zone: berlin().unwrap(),
+            repeat,
         }
     }
 
@@ -629,6 +773,159 @@ mod test {
             response: Some(response),
             ..EventChange::default()
         }
+    }
+
+    /// The card of a new event says its title and when it is, whole; whom it
+    /// invites, if anyone; and its place and description, if given, each on
+    /// one line.
+    #[test]
+    fn a_new_events_card_says_what_it_is() {
+        let ny = zone("America/New_York");
+        let parse = |a: &&str| Address::parse(a).unwrap();
+        let days = |first: &str, last: &str| Span::Days {
+            first: first.parse().unwrap(),
+            last: last.parse().unwrap(),
+            repeat: None,
+        };
+        let cases = [
+            (
+                creating(
+                    "Lunch\nwith Jess",
+                    afternoon(None),
+                    berlin(),
+                    |event| {
+                        // The account's own address is no guest's.
+                        let guests = [BO, "Ada@Example.com", CY];
+                        event.attendees = guests.iter().map(parse).collect();
+                        event.location =
+                            Some("Harbor Room,\n4th floor".to_owned());
+                        event.description =
+                            Some("Agenda → budget\n\n…".to_owned());
+                    },
+                ),
+                "“Lunch with Jess” · Fri, Dec 18, 2026, 3:00 – 4:00 PM\n\
+                 Note: Emails the 2 guests: bo@example.com, cy@example.com\n\
+                 Place: Harbor Room, 4th floor\n\
+                 Description: Agenda -> budget …"
+                    .to_owned(),
+            ),
+            (
+                creating("Run", afternoon(None), ny, |event| {
+                    event.attendees = vec![parse(&BO)];
+                    event.location = Some(" ".to_owned());
+                    event.description = Some("d".repeat(100));
+                }),
+                format!(
+                    "“Run” · Fri, Dec 18, 2026, 9:00 – 10:00 AM\n\
+                     Note: Emails the guest, bo@example.com\n\
+                     Description: {}…",
+                    "d".repeat(79),
+                ),
+            ),
+            (
+                creating("", afternoon(None), None, |event| {
+                    event.attendees = vec![parse(&ADA)];
+                }),
+                "An untitled event · \
+                 Fri, Dec 18, 2026, 3:00 – 4:00 PM (Europe/Berlin)"
+                    .to_owned(),
+            ),
+            (
+                creating(
+                    "Offsite",
+                    days("2026-12-18", "2026-12-18"),
+                    berlin(),
+                    |_| (),
+                ),
+                "“Offsite” · Fri, Dec 18, 2026 (all day)".to_owned(),
+            ),
+            (
+                creating(
+                    "Offsite",
+                    days("2026-12-18", "2026-12-20"),
+                    berlin(),
+                    |_| (),
+                ),
+                "“Offsite” · Fri, Dec 18, 2026 – Sun, Dec 20, 2026 (all day)"
+                    .to_owned(),
+            ),
+        ];
+        for (shown, expected) in cases {
+            assert_eq!(shown, expected);
+            assert_eq!(text::preview(&shown).join("\n"), shown);
+        }
+    }
+
+    /// The card of a new event that repeats says how, naming the event's
+    /// zone, whose days the rule falls on, where the user's is another.
+    #[test]
+    fn a_new_events_card_says_how_it_repeats() {
+        let weekly = |days: &[Weekday]| {
+            Pattern::Weekly(Weekdays::new(days.iter().copied()).unwrap())
+        };
+        let first_monday = Pattern::MonthlyOnWeekday {
+            week: Week::First,
+            day: Weekday::Monday,
+        };
+        let count = |count| SeriesEnd::Count(NonZeroU32::new(count).unwrap());
+        let until = SeriesEnd::Until("2027-03-05".parse().unwrap());
+        let weekdays = [Weekday::Monday, Weekday::Wednesday, Weekday::Friday];
+        let never = SeriesEnd::Never;
+        let cases = [
+            (Pattern::Daily, 1, never, "every day"),
+            (Pattern::Daily, 3, count(10), "every 3 days, 10 times"),
+            (Pattern::Daily, 1, count(1), "every day, once"),
+            (weekly(&weekdays[2..]), 1, never, "every week on Fri"),
+            (
+                weekly(&weekdays[1..]),
+                2,
+                until,
+                "every 2 weeks on Wed and Fri, until Fri, Mar 5, 2027",
+            ),
+            (
+                weekly(&weekdays),
+                1,
+                never,
+                "every week on Mon, Wed and Fri",
+            ),
+            (Pattern::MonthlyOnDay, 1, never, "every month on day 18"),
+            (first_monday, 1, never, "every month on the first Mon"),
+            (Pattern::Yearly, 1, never, "every year on Dec 18"),
+        ];
+        let creating = |rule: &Recurrence, user: Option<Zone>| {
+            creating("Standup", afternoon(Some(rule.clone())), user, |_| ())
+        };
+        for (pattern, interval, end, expected) in cases {
+            let rule = Recurrence {
+                pattern,
+                interval: NonZeroU32::new(interval).unwrap(),
+                end,
+            };
+            assert_eq!(
+                creating(&rule, berlin()),
+                format!(
+                    "“Standup” · Fri, Dec 18, 2026, 3:00 – 4:00 PM\n\
+                     Repeats: {expected}"
+                ),
+            );
+        }
+
+        let rule = Recurrence {
+            pattern: weekly(&weekdays[2..]),
+            interval: NonZeroU32::MIN,
+            end: count(4),
+        };
+        assert_eq!(
+            creating(&rule, zone("Asia/Tokyo")),
+            "“Standup” · Fri, Dec 18, 2026, 11:00 PM – \
+             Sat, Dec 19, 2026, 12:00 AM\n\
+             Repeats: every week on Fri (Europe/Berlin), 4 times",
+        );
+        assert_eq!(
+            creating(&rule, None),
+            "“Standup” · Fri, Dec 18, 2026, 3:00 – 4:00 PM (Europe/Berlin)\n\
+             Repeats: every week on Fri, 4 times",
+        );
     }
 
     /// Each card says which event; whom the call emails, if anyone, second;

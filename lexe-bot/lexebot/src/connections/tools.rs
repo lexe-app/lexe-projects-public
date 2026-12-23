@@ -333,6 +333,15 @@ struct Moves {
     repeat: Option<RepeatInput>,
 }
 
+/// A new event, not yet made.
+struct PlannedCreate {
+    reached: Reached,
+    calendar: Box<dyn Calendar>,
+    /// The id of the calendar the event goes on: the main one if `None`.
+    on: Option<String>,
+    event: NewEvent,
+}
+
 /// A change of an event as the provider had it when planned, not yet
 /// made.
 struct PlannedUpdate {
@@ -1832,18 +1841,29 @@ impl Tool for ListEvents {
     }
 }
 
+impl PlannedCreate {
+    /// Whom it invites besides the account.
+    fn invited(&self) -> impl Iterator<Item = &Address> {
+        let own = &self.reached.address;
+        let attendees = self.event.attendees.iter();
+        attendees.filter(|a| !a.address().eq_ignore_ascii_case(own))
+    }
+}
+
 impl CreateEvent {
-    async fn create(
+    /// The event `input` asks for, for a user in IANA zone `time_zone`, if
+    /// known; or why the tool refuses it. Nothing is read from the provider
+    /// or written.
+    fn plan(
         &self,
-        input: Value,
-        cx: &mut ToolContext<'_>,
-    ) -> Result<String, String> {
-        let input = args::read::<CreateInput>(self, &input)?;
-        let (Reached { name, address }, calendar) =
-            self.0.calendar(input.account.as_deref())?;
+        input: &Value,
+        time_zone: Option<&str>,
+    ) -> Result<PlannedCreate, String> {
+        let input = args::read::<CreateInput>(self, input)?;
+        let (reached, calendar) = self.0.calendar(input.account.as_deref())?;
         let start = Given::parse("start", &input.start)?;
         let end = Given::parse("end", &input.end)?;
-        let user = cx.time_zone().and_then(Zone::get);
+        let user = time_zone.and_then(Zone::get);
         let span = helpers::span(
             start,
             end,
@@ -1852,19 +1872,37 @@ impl CreateEvent {
             user,
             input.repeat,
         )?;
-        let missing_day = helpers::missing_day(&span, &*calendar);
         let attendees = helpers::addresses("attendees", input.attendees)?;
-        let others = attendees
-            .iter()
-            .any(|a| !a.address().eq_ignore_ascii_case(&address));
-        let event = NewEvent {
-            title: input.title,
-            span,
-            location: input.location,
-            description: input.description,
-            attendees,
-        };
-        let on = input.calendar.as_deref();
+
+        Ok(PlannedCreate {
+            reached,
+            calendar,
+            on: input.calendar,
+            event: NewEvent {
+                title: input.title,
+                span,
+                location: input.location,
+                description: input.description,
+                attendees,
+            },
+        })
+    }
+
+    async fn create(
+        &self,
+        input: Value,
+        cx: &mut ToolContext<'_>,
+    ) -> Result<String, String> {
+        let planned = self.plan(&input, cx.time_zone())?;
+        let others = planned.invited().next().is_some();
+        let PlannedCreate {
+            reached: Reached { name, address },
+            calendar,
+            on,
+            event,
+        } = planned;
+        let missing_day = helpers::missing_day(&event.span, &*calendar);
+        let on = on.as_deref();
         let created = calendar.create(on, &event, others).await;
         let created =
             created.map_err(helpers::failed(Grant::Calendar, &name))?;
@@ -2015,6 +2053,24 @@ impl Tool for CreateEvent {
 
     async fn ready(&self) {
         self.0.source.ready().await
+    }
+
+    /// Says what the event is. A call that the run will refuse is asked
+    /// about without that, and the run says why.
+    async fn bind(
+        &self,
+        input: &Value,
+        _: &dyn Computer,
+        _: Option<NodeId>,
+        time_zone: Option<&str>,
+    ) -> Result<Bound, ToolError> {
+        let user = time_zone.and_then(Zone::get);
+        let planned = self.plan(input, time_zone).ok();
+        Ok(Bound {
+            value: Value::Null,
+            preview: planned
+                .map(|planned| preview::create(&planned, user.as_ref())),
+        })
     }
 
     async fn run(
