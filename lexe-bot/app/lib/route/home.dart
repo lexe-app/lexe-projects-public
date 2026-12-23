@@ -23,6 +23,8 @@ import 'package:lexe_bot/widget/plan.dart' show PlanWelcome;
 import 'package:lexe_bot/widget/sync.dart'
     show SyncNote, SyncOfflineLine, SyncRefusedBanner;
 
+typedef _OpenChat = void Function(String? chat, {String? at});
+
 class HomeShell extends StatefulWidget {
   const HomeShell({super.key, required this.store});
 
@@ -58,27 +60,46 @@ class _HomeShellState extends State<HomeShell> {
     }
   }
 
+  /// Settings can outlive either layout. Decide whether to push a chat
+  /// when the user chooses it, from the shell that survives a resize.
+  void openChat(String? chat, {String? at}) {
+    final store = this.store;
+    store.openChat(chat, at: at);
+    if (MediaQuery.sizeOf(this.context).width >= LxBreakpoints.wide) return;
+    Navigator.of(this.context).push(
+      MaterialPageRoute(
+        builder: (_) => _ChatPage(
+          store: store,
+          requested: chat,
+          // Debug keeps this page. A routine closes it before opening its run.
+          onChat: (id) => id == null ? store.openChat(null) : this.openChat(id),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, constraints) =>
         constraints.maxWidth >= LxBreakpoints.wide
-        ? _WideHome(store: this.store)
-        : _NarrowHome(store: this.store),
+        ? _WideHome(store: this.store, openChat: this.openChat)
+        : _NarrowHome(store: this.store, openChat: this.openChat),
   );
 }
 
 class _WideHome extends StatelessWidget {
-  const _WideHome({required this.store});
+  const _WideHome({required this.store, required this.openChat});
 
   final ClientStore store;
+  final _OpenChat openChat;
 
   @override
   Widget build(BuildContext context) {
     final store = this.store;
     final p = LxPalette.of(context);
-    void openChat(String chat, {String? at}) => store.openChat(chat, at: at);
+    final openChat = this.openChat;
     final commands = HomeCommands(
-      newChat: () => store.dispatch(const rs.OpenChatIntent()),
+      newChat: () => openChat(null),
       settings: () => openSettings(context, store, onChat: openChat),
       routines: () => openRoutines(context, store, onChat: openChat),
       files: () => openFilesPage(context, store),
@@ -128,7 +149,7 @@ class _WideHome extends StatelessWidget {
               child: SafeArea(
                 bottom: false,
                 left: false,
-                child: ChatPane(store: store),
+                child: ChatPane(store: store, onChat: openChat),
               ),
             ),
           ],
@@ -276,27 +297,18 @@ class _FeedbackRow extends StatelessWidget {
 
 /// A phone: the chats, from which a chat is pushed.
 class _NarrowHome extends StatelessWidget {
-  const _NarrowHome({required this.store});
+  const _NarrowHome({required this.store, required this.openChat});
 
   final ClientStore store;
-
-  void open(BuildContext context, String? chat, {String? at}) {
-    this.store.openChat(chat, at: at);
-    Navigator.of(context).push(
-      MaterialPageRoute(
-        builder: (_) => _ChatPage(store: this.store, requested: chat),
-      ),
-    );
-  }
+  final _OpenChat openChat;
 
   @override
   Widget build(BuildContext context) {
     final store = this.store;
     final p = LxPalette.of(context);
-    void openChat(String chat, {String? at}) =>
-        this.open(context, chat, at: at);
+    final openChat = this.openChat;
     final commands = HomeCommands(
-      newChat: () => this.open(context, null),
+      newChat: () => openChat(null),
       settings: () => openSettings(context, store, onChat: openChat),
       routines: () => openRoutines(context, store, onChat: openChat),
       files: () => openFilesPage(context, store),
@@ -397,7 +409,13 @@ class _NarrowHome extends StatelessWidget {
 /// A phone's chat page. Until the chat it was opened for arrives, it shows
 /// that chat loading rather than the one open before; going back closes it.
 class _ChatPage extends StatefulWidget {
-  const _ChatPage({required this.store, required this.requested});
+  const _ChatPage({
+    required this.store,
+    required this.requested,
+    required this.onChat,
+  });
+
+  final ValueChanged<String?> onChat;
 
   final ClientStore store;
 
@@ -420,15 +438,18 @@ class _ChatPageState extends State<_ChatPage> {
       onPressed: () => Navigator.of(context).maybePop(),
       icon: Icon(LxIcons.back),
     );
-    // A wide window shows the chat beside the chats instead.
-    if (MediaQuery.sizeOf(context).width >= LxBreakpoints.wide) {
+    // On widening, uncover the sidebar once any pages above us close.
+    final wide = MediaQuery.sizeOf(context).width >= LxBreakpoints.wide;
+    if (wide && ModalRoute.isCurrentOf(context) == true) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (this.mounted) Navigator.of(context).maybePop();
+        if (this.mounted && ModalRoute.of(context)!.isCurrent) {
+          Navigator.of(context).maybePop();
+        }
       });
     }
     return PopScope(
       onPopInvokedWithResult: (didPop, _) {
-        if (didPop) store.dispatch(const rs.OpenChatIntent());
+        if (didPop && !wide) store.dispatch(const rs.OpenChatIntent());
       },
       child: Scaffold(
         body: SafeArea(
@@ -453,7 +474,11 @@ class _ChatPageState extends State<_ChatPage> {
                 );
               }
               this.waitingFor = null;
-              return ChatPane(store: store, leading: back);
+              return ChatPane(
+                store: store,
+                leading: back,
+                onChat: this.widget.onChat,
+              );
             },
           ),
         ),

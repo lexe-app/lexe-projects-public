@@ -48,6 +48,7 @@ import 'package:lexe_bot/date_format.dart' as date_format;
 import 'package:lexe_bot/models.dart' show hasPrices, modelChoices;
 import 'package:lexe_bot/route/add_computer.dart' show openAddComputer;
 import 'package:lexe_bot/route/credits.dart' show openCredits;
+import 'package:lexe_bot/route/debug.dart' show openDebug;
 import 'package:lexe_bot/route/delete_account.dart' show confirmDeleteAccount;
 import 'package:lexe_bot/route/recovery_code.dart' show openReplaceRecoveryCode;
 import 'package:lexe_bot/route/routines.dart' show openRoutines;
@@ -80,6 +81,7 @@ import 'package:lexe_bot/widget/components.dart'
         smallOutlined;
 import 'package:lexe_bot/widget/connections.dart' show HomeConnections;
 import 'package:lexe_bot/widget/feedback.dart' show feedback, shareFeedback;
+import 'package:lexe_bot/widget/five_taps.dart' show FiveTaps;
 import 'package:lexe_bot/widget/homes.dart'
     show
         DiskRow,
@@ -102,12 +104,12 @@ import 'package:lexe_bot/widget/sync.dart' show erasesDeleted;
 
 /// Opens settings: a page on a phone, a dialog on a wide screen, scrolled to
 /// the home `homeOf`, to what the home `memoryOf` remembers, or
-/// with `about` to what the user set about themselves, if given. A link to
-/// a chat from the routines closes it too, then calls `onChat`.
+/// with `about` to what the user set about themselves, if given. Routines
+/// and Debug close Settings before calling `onChat`.
 Future<void> openSettings(
   BuildContext context,
   ClientStore store, {
-  required ValueChanged<String> onChat,
+  required ValueChanged<String?> onChat,
   String? homeOf,
   String? memoryOf,
   bool about = false,
@@ -136,8 +138,8 @@ class SettingsPage extends StatefulWidget {
 
   final ClientStore store;
 
-  /// Opens a chat, after the routines' link to it closes this.
-  final ValueChanged<String> onChat;
+  /// Opens a chat by id, or New chat for null.
+  final ValueChanged<String?> onChat;
 
   /// Shown in a dialog, which closes, rather than a page, which goes back.
   final bool inDialog;
@@ -201,7 +203,9 @@ class _SettingsPageState extends State<SettingsPage> {
           return ScrollableSinglePageBody(
             // A dialog is as wide as its page may be.
             useFullWidth: inDialog,
-            padding: EdgeInsets.zero,
+            padding: EdgeInsets.only(
+              bottom: MediaQuery.paddingOf(context).bottom,
+            ),
             margin: margin,
             // So a home is built to scroll to, however far down.
             lazy: false,
@@ -428,6 +432,40 @@ class _SettingsPageState extends State<SettingsPage> {
                   ),
                   onTap: () => confirmDeleteAccount(context, store),
                 ),
+              ),
+              ValueListenableBuilder(
+                valueListenable: store.settings,
+                builder: (context, settings, _) => settings == null
+                    ? const SizedBox.shrink()
+                    : Padding(
+                        padding: const EdgeInsets.fromLTRB(
+                          Space.s400,
+                          Space.s300,
+                          Space.s400,
+                          0,
+                        ),
+                        child: Align(
+                          alignment: AlignmentDirectional.centerStart,
+                          child: FiveTaps(
+                            onFive: () => openDebug(
+                              context,
+                              store,
+                              onNewChat: () {
+                                // Keep the chat route if it opened Settings.
+                                Navigator.of(context).pop();
+                                this.widget.onChat(null);
+                              },
+                            ),
+                            child: Text(
+                              settings.version,
+                              style: Fonts.fontUI.copyWith(
+                                color: p.fgSecondary,
+                                fontSize: Fonts.size200,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
               ),
               const SizedBox(height: Space.s600),
             ],

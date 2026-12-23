@@ -1168,6 +1168,36 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await h.shoot("76-connections-none-connected");
     await shootConnections(t, "76-connections-none-settings-connected");
   },
+  "bots": (t) async {
+    final h = t.h;
+    Set<String> bots() => {
+      for (final chat in h.store.chats.value)
+        if (chat.bot != null) chat.id,
+    };
+    await h.untilThat("the bots", () => bots().length == 2);
+    final before = bots();
+    for (final (i, (entry, task, shot)) in [
+      ("Show the first chat again", "robot vacuums", "124-debug-opening"),
+      ("Show it as a free account", "weekend in Lisbon", "124-debug-free"),
+    ].indexed) {
+      await openDebug(t, shoot: i == 0);
+      await h.tap(find.text(entry));
+      await h.until(find.textContaining(task));
+      await h.shoot(shot);
+      await t.send("A quick fact");
+      expect(h.store.chat.value!.bot, isNull);
+      expect(bots(), before);
+      await t.back();
+      await h.tap(find.text("New chat"));
+      await h.until(find.text("What should we do?"));
+      await t.back();
+    }
+  },
+  "free_day_spent": (t) async {
+    await openDebug(t);
+    await t.h.until(find.textContaining("You have used your free credits"));
+    await t.h.shoot("124-debug-blocked");
+  },
   // An account's first chat starts from the opening, whose connect line
   // gives way to the steps, for mail alone.
   "first_chat": (t) async {
@@ -1346,6 +1376,22 @@ void main() {
       });
     }
   }
+}
+
+/// Opens Debug from the version line at the foot of Settings.
+Future<void> openDebug(Tour t, {bool shoot = false}) async {
+  final h = t.h;
+  await h.untilThat("settings", () => h.store.settings.value != null);
+  await t.openSettings();
+  final version = find.text(h.store.settings.value!.version);
+  await t.scrollSettingsTo(version);
+  if (shoot) await h.shoot("124-settings-version");
+  for (var i = 0; i < 5; i++) {
+    await h.tester.tap(version);
+  }
+  await h.until(find.text("Show the first chat again"));
+  await h.settle();
+  if (shoot) await h.shoot("124-debug");
 }
 
 /// Waits for the account and its credit, and on a phone opens a new chat:

@@ -72,7 +72,8 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         ToolCallBlockContent,
         UnsentUpdate,
         Update,
-        UserBlockContent;
+        UserBlockContent,
+        ViewingIntent;
 import 'package:flutter/foundation.dart';
 import 'package:lexe_bot/connections.dart' show startsAgain;
 import 'package:lexe_bot/desktop_view.dart' show OpenDesktopView;
@@ -357,6 +358,20 @@ class ClientStore {
       this._switched = null;
     }
     this._dispatch(intent);
+  }
+
+  // The outgoing phone page can overlap its replacement during a pop.
+  final Set<Object> _viewers = {};
+
+  /// Clear the viewed chat only when the last visible pane leaves.
+  void viewing(Object pane, String? chat) {
+    if (chat == null) {
+      this._viewers.remove(pane);
+      if (this._viewers.isNotEmpty) return;
+    } else {
+      this._viewers.add(pane);
+    }
+    this.dispatch(ViewingIntent(chat: chat));
   }
 
   /// Opens chat `chat`, or a new chat, at block `at` if it shows it, else at

@@ -12,6 +12,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         CreditsView,
         DuePlanStanding,
         DueView,
+        FreeView,
         MethodsView,
         OfferView,
         PayWith,
@@ -52,6 +53,7 @@ CreditsView creditsView(
   int balanceMicro = 12345678,
   String? spendable,
   String? spendableFrom,
+  FreeView? free,
   PlanView? plan,
   CardView? card,
   List<WalletView> wallets = const [],
@@ -73,6 +75,7 @@ CreditsView creditsView(
   outOfCredit: whyOut != null,
   whyOut: whyOut,
   whyOutMessage: whyOut == null ? null : "Out: ${whyOut.name}.",
+  free: free,
   plan: plan,
   methods: MethodsView(
     card: card,

@@ -84,9 +84,12 @@ import 'package:lexe_bot/widget/verified.dart' show HostFailedLine, hostFailed;
 
 /// The open chat, or a new chat's welcome when none is open.
 class ChatPane extends StatefulWidget {
-  const ChatPane({super.key, required this.store, this.leading});
+  const ChatPane({super.key, required this.store, this.leading, this.onChat});
 
   final ClientStore store;
+
+  /// Opens a chat from Settings after any change in layout or route.
+  final ValueChanged<String?>? onChat;
 
   /// Before the title, such as a phone's back button.
   final Widget? leading;
@@ -140,7 +143,7 @@ class _ChatPaneState extends State<ChatPane> {
     this.lifecycle.dispose();
     this.widget.store.chat.removeListener(this.tellViewing);
     if (this.viewing != null) {
-      this.widget.store.dispatch(const rs.ViewingIntent());
+      this.widget.store.viewing(this, null);
     }
     super.dispose();
   }
@@ -168,7 +171,7 @@ class _ChatPaneState extends State<ChatPane> {
     final viewing = this.foreground && this.onstage ? open : null;
     if (viewing == this.viewing) return;
     this.viewing = viewing;
-    this.widget.store.dispatch(rs.ViewingIntent(chat: viewing));
+    this.widget.store.viewing(this, viewing);
   }
 
   @override
@@ -243,15 +246,13 @@ class _ChatPaneState extends State<ChatPane> {
                           onMemory: () => openSettings(
                             context,
                             store,
-                            onChat: (chat) =>
-                                store.dispatch(rs.OpenChatIntent(chat: chat)),
+                            onChat: this.widget.onChat ?? store.openChat,
                             memoryOf: chat.home,
                           ),
                           onAbout: () => openSettings(
                             context,
                             store,
-                            onChat: (chat) =>
-                                store.dispatch(rs.OpenChatIntent(chat: chat)),
+                            onChat: this.widget.onChat ?? store.openChat,
                             about: true,
                           ),
                           onFile: (path, {folder = false}) => openFilesPage(
