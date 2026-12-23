@@ -284,6 +284,8 @@ type Closing = (DesktopClosed, String);
 
 /// How an attempt to open the screen ended.
 enum Attempt {
+    #[cfg(feature = "fake")]
+    Skipped,
     /// It opened, and dropped after it stayed open for `lasted`.
     Dropped { lasted: Duration },
     /// The desktop sleeps.
@@ -314,6 +316,9 @@ pub(crate) struct DesktopHost {
 pub(crate) struct DesktopStream {
     pub socket: Socket,
     pub key: SessionKey,
+    /// Only the demo player can ask to skip to a new recording.
+    #[cfg(feature = "fake")]
+    pub skip: Option<oneshot::Receiver<()>>,
 }
 
 /// Why the desktop's host or screen can't be had now.
@@ -561,32 +566,39 @@ impl View {
     /// Wakes `home`'s desktop, then opens its screen, and opens it again
     /// after each drop while that may help: why the view closes.
     async fn drive(&self, home: HomeId) -> Closing {
-        if let Err(closing) = self.open_first(home).await {
-            return closing;
-        }
+        let mut ended = match self.open_first(home).await {
+            Ok(ended) => ended,
+            Err(closing) => return closing,
+        };
         let mut waits = RECONNECT_WAITS.iter();
         loop {
-            let Some(wait) = waits.next() else {
-                return (DesktopClosed::Dropped, words::DROPPED.into());
-            };
-            self.set_step(DesktopStep::Reconnecting);
-            self.client.platform.sleep(*wait).await;
-            match self.attempt(true).await {
+            let wait = match ended {
                 Attempt::Closed(closing) => return closing,
                 Attempt::Asleep =>
                     return (DesktopClosed::Slept, words::SLEPT.into()),
-                Attempt::Dropped { lasted } if lasted >= STAYED_OPEN =>
-                    waits = RECONNECT_WAITS.iter(),
-                Attempt::Dropped { .. }
-                | Attempt::Refused { .. }
-                | Attempt::Failed { .. } => (),
-            }
+                // A new recording doesn't spend a retry.
+                #[cfg(feature = "fake")]
+                Attempt::Skipped => Duration::from_secs(1),
+                _ => {
+                    if matches!(ended, Attempt::Dropped { lasted } if lasted >= STAYED_OPEN)
+                    {
+                        waits = RECONNECT_WAITS.iter();
+                    }
+                    let Some(&wait) = waits.next() else {
+                        return (DesktopClosed::Dropped, words::DROPPED.into());
+                    };
+                    wait
+                }
+            };
+            self.set_step(DesktopStep::Reconnecting);
+            self.client.platform.sleep(wait).await;
+            ended = self.attempt(true).await;
         }
     }
 
     /// Wakes `home`'s desktop and opens its screen, until the stream first
     /// drops; or why the view closes.
-    async fn open_first(&self, home: HomeId) -> Result<(), Closing> {
+    async fn open_first(&self, home: HomeId) -> Result<Attempt, Closing> {
         let bound_at = self.now() + WAKE_BOUND.as_millis() as u64;
         // When the wait last saw the computer turn ready, or first saw it so.
         let mut ready_at = 0;
@@ -603,7 +615,9 @@ impl View {
             // that finds the desktop asleep, is tried again, after the wake
             // and the wait, until the host should have admitted it.
             let closing = match self.attempt(retrying && !waited).await {
-                Attempt::Dropped { .. } => return Ok(()),
+                ended @ Attempt::Dropped { .. } => return Ok(ended),
+                #[cfg(feature = "fake")]
+                Attempt::Skipped => return Ok(Attempt::Skipped),
                 Attempt::Closed(closing) => return Err(closing),
                 Attempt::Failed { why } =>
                     return Err((DesktopClosed::Failed, why)),
@@ -703,31 +717,47 @@ impl View {
         };
         step(DesktopStep::Connecting);
         let effect = |answer| Effect::DesktopStream { host, answer };
-        let DesktopStream { socket, key } = match self.ask(effect).await {
+        let stream = match self.ask(effect).await {
             Ok(stream) => stream,
             Err(ended) => return ended,
         };
 
+        let key = stream.key;
         let opened_at = self.now();
         let sealer = Sealer::new(&key, Direction::ClientToHost);
         let opener = Opener::new(&key, Direction::HostToClient);
         drop(key);
-        let Socket { tx, rx } = socket;
+        let Socket { tx, rx } = stream.socket;
         self.opened(tx, sealer);
-        let closing = self.read(rx, opener).await;
-        {
-            let mut shared = self.lock();
-            shared.open = None;
-            shared.received = Held::default();
-        }
-        match closing {
-            Some(closing) => Attempt::Closed(closing),
-            None => {
-                let lasted = self.now().saturating_sub(opened_at);
-                let lasted = Duration::from_millis(lasted);
-                Attempt::Dropped { lasted }
+        let read = async {
+            match self.read(rx, opener).await {
+                Some(closing) => Attempt::Closed(closing),
+                None => {
+                    let lasted = self.now().saturating_sub(opened_at);
+                    Attempt::Dropped {
+                        lasted: Duration::from_millis(lasted),
+                    }
+                }
             }
-        }
+        };
+        #[cfg(feature = "fake")]
+        let read = async {
+            let Some(skip) = stream.skip else {
+                return read.await;
+            };
+            match future::select(skip, std::pin::pin!(read)).await {
+                Either::Left((Ok(()), _)) => Attempt::Skipped,
+                Either::Left((Err(_), _)) => Attempt::Dropped {
+                    lasted: Duration::ZERO,
+                },
+                Either::Right((ended, _)) => ended,
+            }
+        };
+        let ended = read.await;
+        let mut shared = self.lock();
+        shared.open = None;
+        shared.received = Held::default();
+        ended
     }
 
     /// Asks the backend what `effect` asks, while the view's unlock lasts:

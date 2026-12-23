@@ -45,6 +45,7 @@ export const CLIENT_LABELS: Record<ClientKind, string | null> = {
 export const FAKE_SCENARIOS: Record<FakeScenario, string> = {
   signed_out: "Signed out",
   signed_in: "Signed in, with a few chats",
+  demo: "Signed in, with Cloud playing recorded chats",
   first_chat: "Signed in, to an account with no chat yet",
   first_chat_free: "Signed in, to a free account with no chat yet",
   invite_required: "Signed out, where signing up needs an invite",

@@ -341,6 +341,9 @@ pub(crate) trait Backend: MaybeSendSync {
     #[cfg(feature = "fake")]
     fn end_wallet(&self, _end: crate::fake::WalletEnd) {}
 
+    #[cfg(feature = "fake")]
+    fn demo(&self, _action: crate::fake::demo::DemoAction) {}
+
     /// Whether it can send feedback: its environment has a key to seal it
     /// to.
     fn sends_feedback(&self) -> bool {
@@ -503,6 +506,12 @@ impl Client {
     #[cfg(feature = "fake")]
     pub fn end_wallet(&self, end: crate::fake::WalletEnd) {
         self.inner.backend.end_wallet(end);
+    }
+
+    /// Controls the current story in the fake's demo.
+    #[cfg(feature = "fake")]
+    pub fn demo(&self, action: crate::fake::demo::DemoAction) {
+        self.inner.backend.demo(action);
     }
 
     #[cfg(test)]
@@ -2723,7 +2732,11 @@ impl AccountState {
     }
 
     /// Opens `chat`, or none, and watches it, at `now`.
-    fn open_chat(&mut self, chat: Option<ChatId>, now: u64) -> Vec<Effect> {
+    pub(crate) fn open_chat(
+        &mut self,
+        chat: Option<ChatId>,
+        now: u64,
+    ) -> Vec<Effect> {
         if self.open == chat {
             return Vec::new();
         }

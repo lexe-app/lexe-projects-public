@@ -81,22 +81,7 @@ async fn serves_a_client_that_reads_the_name_first() {
         held: Vec::new(),
     };
 
-    let version = novnc.read(12).await;
-    novnc.view.send(&version);
-    let types = novnc.read(1).await[0];
-    novnc.read(usize::from(types)).await;
-    // The security type None, then a shared ClientInit.
-    novnc.view.send(&[1]);
-    novnc.read(4).await;
-    novnc.view.send(&[1]);
-    let init = novnc.read(24).await;
-    let name = u32::from_be_bytes(init[20..24].try_into().unwrap());
-    novnc.read(usize::try_from(name).unwrap()).await;
-
-    // A FramebufferUpdateRequest of the whole screen, whose width and
-    // height start ServerInit, gets a FramebufferUpdate.
-    let request = [&[3, 0, 0, 0, 0, 0][..], &init[..4]].concat();
-    novnc.view.send(&request);
+    novnc.greet().await;
     assert_eq!(novnc.read(1).await, [0]);
 }
 
@@ -116,15 +101,34 @@ async fn has_no_desktop_otherwise() {
 
 /// A client of a desktop view's stream that reads each of the server's
 /// messages whole before it answers, as the web's noVNC does.
-struct NoVnc {
-    view: DesktopView,
+pub(super) struct NoVnc {
+    pub(super) view: DesktopView,
     /// What came of the stream that isn't read yet.
-    held: Vec<u8>,
+    pub(super) held: Vec<u8>,
 }
 
 impl NoVnc {
+    pub(super) async fn greet(&mut self) {
+        let version = self.read(12).await;
+        self.view.send(&version);
+        let types = self.read(1).await[0];
+        self.read(usize::from(types)).await;
+        // The security type None, then a shared ClientInit.
+        self.view.send(&[1]);
+        self.read(4).await;
+        self.view.send(&[1]);
+        let init = self.read(24).await;
+        let name = u32::from_be_bytes(init[20..24].try_into().unwrap());
+        self.read(usize::try_from(name).unwrap()).await;
+
+        // A FramebufferUpdateRequest of the whole screen, whose width and
+        // height start ServerInit, gets a FramebufferUpdate.
+        let request = [&[3, 0, 0, 0, 0, 0][..], &init[..4]].concat();
+        self.view.send(&request);
+    }
+
     /// The stream's next `n` bytes, once they came.
-    async fn read(&mut self, n: usize) -> Vec<u8> {
+    pub(super) async fn read(&mut self, n: usize) -> Vec<u8> {
         while self.held.len() < n {
             let next = timeout(Duration::from_secs(60), self.view.next());
             match next.await.expect("More of the stream") {

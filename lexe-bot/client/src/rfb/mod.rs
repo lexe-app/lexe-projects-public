@@ -335,22 +335,24 @@ impl Decoder {
     pub(crate) fn turns(stream: &[u8]) -> Vec<usize> {
         let mut decoder = Self::new();
         let mut turns = Vec::new();
-        let mut answered = false;
         for (at, byte) in stream.iter().enumerate() {
             decoder.want_frame();
             if decoder.feed(std::slice::from_ref(byte)).is_err() {
                 break;
             }
-            answered |= !decoder.take_output().is_empty();
-            // This decoder answers ServerInit before it passes over the
-            // desktop's name, but noVNC reads the name first, so a run ends
-            // only with the message it answers.
-            if answered && !matches!(decoder.step, Step::Skip { .. }) {
+            if decoder.answered() {
                 turns.push(at.saturating_add(1));
-                answered = false;
             }
         }
         turns
+    }
+
+    /// ServerInit produces output before its name has been read. noVNC
+    /// waits for the name, so only end a turn after passing over it.
+    #[cfg(any(test, feature = "fake"))]
+    pub(crate) fn answered(&mut self) -> bool {
+        !matches!(self.step, Step::Skip { .. })
+            && !self.take_output().is_empty()
     }
 
     /// Takes steps while `input` holds all that each reads: how many bytes

@@ -6,8 +6,11 @@
 
 use std::{future, mem};
 
-use futures_channel::mpsc;
-use futures_util::StreamExt;
+use futures_channel::{mpsc, oneshot};
+use futures_util::{
+    StreamExt,
+    future::{Either, select},
+};
 use lexe_cloud_core::{
     attest::Nonce,
     ids::ContainerId,
@@ -41,7 +44,9 @@ impl Ctx {
         &self,
         answer: DesktopAnswer<DesktopHost>,
     ) {
-        self.platform.sleep(Self::LATENCY).await;
+        if self.scenario != Scenario::Demo {
+            self.platform.sleep(Self::LATENCY).await;
+        }
         let host = DesktopHost {
             instance: InstanceId::from_array([1; 16]),
             container: ContainerId::from_array([3; 16]),
@@ -58,15 +63,37 @@ impl Ctx {
         answer: DesktopAnswer<DesktopStream>,
     ) {
         self.platform.sleep(Self::LATENCY).await;
+        self.open_desktop(answer, None);
+    }
+
+    pub(super) fn play_desktop(
+        &self,
+        answer: DesktopAnswer<DesktopStream>,
+        chunks: mpsc::UnboundedReceiver<Vec<u8>>,
+    ) -> oneshot::Sender<()> {
+        let (tx, skip) = oneshot::channel();
+        self.open_desktop(answer, Some((chunks, skip)));
+        tx
+    }
+
+    fn open_desktop(
+        &self,
+        answer: DesktopAnswer<DesktopStream>,
+        chunks: Option<(
+            mpsc::UnboundedReceiver<Vec<u8>>,
+            oneshot::Receiver<()>,
+        )>,
+    ) {
         let key = SessionKey::derive(b"fake", b"desktop");
         let sealer = Sealer::new(&key, Direction::HostToClient);
         let opener = Opener::new(&key, Direction::ClientToHost);
         let (tx, from_client) = mpsc::unbounded();
         let (to_client, rx) = mpsc::channel(Socket::QUEUE);
-        let replay = replay(sealer, opener, from_client, to_client);
+        let (chunks, skip) = chunks.unzip();
+        let replay = replay(sealer, opener, from_client, to_client, chunks);
         self.platform.spawn(Box::pin(replay));
         let socket = Socket { tx, rx };
-        let _ = answer.send(Ok(DesktopStream { socket, key }));
+        let _ = answer.send(Ok(DesktopStream { socket, key, skip }));
     }
 }
 
@@ -88,7 +115,12 @@ async fn replay(
     mut opener: Opener,
     mut from_client: mpsc::UnboundedReceiver<SocketMessage>,
     mut to_client: mpsc::Sender<SocketMessage>,
+    chunks: Option<mpsc::UnboundedReceiver<Vec<u8>>>,
 ) {
+    if let Some(chunks) = chunks {
+        play(sealer, opener, from_client, to_client, chunks).await;
+        return;
+    }
     let mut parts = RECORDING.iter();
     let mut client = ClientSide::default();
     let mut due = 1;
@@ -110,6 +142,78 @@ async fn replay(
             return;
         };
         due = client.answers(&payload);
+    }
+}
+
+/// The first four answers pace the greeting, including the full desktop
+/// name. After that the clock alone sets the pace. Keep draining input so
+/// a pointer move, a key or another update request can never advance it.
+async fn play(
+    mut sealer: Sealer,
+    mut opener: Opener,
+    mut input: mpsc::UnboundedReceiver<SocketMessage>,
+    mut output: mpsc::Sender<SocketMessage>,
+    mut chunks: mpsc::UnboundedReceiver<Vec<u8>>,
+) {
+    let mut client = ClientSide::default();
+    let mut decoder = Some(Decoder::new());
+    let mut turns = 0;
+    let mut waiting = false;
+    let mut bytes = Vec::new();
+    let mut offset = 0;
+    loop {
+        if !waiting && offset < bytes.len() {
+            let start = offset;
+            if let Some(rfb) = &mut decoder {
+                while offset < bytes.len() {
+                    rfb.want_frame();
+                    if rfb.feed(&bytes[offset..=offset]).is_err() {
+                        return;
+                    }
+                    offset += 1;
+                    if rfb.answered() {
+                        turns += 1;
+                        waiting = true;
+                        break;
+                    }
+                }
+                if turns == 4 {
+                    decoder = None;
+                }
+            } else {
+                offset = bytes.len();
+            }
+            let sealed =
+                SocketMessage::Binary(sealer.seal(&bytes[start..offset]));
+            let ready = future::poll_fn(|cx| output.poll_ready(cx)).await;
+            if ready.and_then(|()| output.start_send(sealed)).is_err() {
+                return;
+            }
+            continue;
+        }
+        let message = if waiting {
+            input.next().await
+        } else {
+            match select(input.next(), chunks.next()).await {
+                Either::Left((message, _)) => message,
+                Either::Right((Some(chunk), _)) => {
+                    bytes = chunk;
+                    offset = 0;
+                    continue;
+                }
+                Either::Right((None, _)) => return,
+            }
+        };
+        match message {
+            Some(SocketMessage::Binary(sealed)) => {
+                let Ok(payload) = opener.open(sealed) else {
+                    return;
+                };
+                waiting = waiting && client.answers(&payload) == 0;
+            }
+            Some(SocketMessage::Text(_)) => (),
+            _ => return,
+        }
     }
 }
 

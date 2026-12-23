@@ -140,7 +140,12 @@ impl Ctx {
             let unreachable = self.cloud.unreachable("the desktop's screen");
             failed(unreachable.into())
         })?;
-        Ok(DesktopStream { socket, key })
+        Ok(DesktopStream {
+            socket,
+            key,
+            #[cfg(feature = "fake")]
+            skip: None,
+        })
     }
 }
 

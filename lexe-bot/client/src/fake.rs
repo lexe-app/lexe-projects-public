@@ -233,6 +233,7 @@ use crate::{
 };
 
 mod browser;
+pub mod demo;
 mod desktop;
 mod files;
 
@@ -298,6 +299,8 @@ const EARLIER_KEY_HOST: [u8; 65] = [5; 65];
 pub enum Scenario {
     SignedOut,
     SignedIn,
+    /// Cloud plays a recorded story in each chat.
+    Demo,
     /// Signed in, to the seed's account without its chats: the cloud home
     /// asleep, nothing connected and no name, so that a new chat on the
     /// cloud home starts from the opening.
@@ -680,6 +683,13 @@ impl Client {
         pays: Pays,
         shows_connectors: bool,
     ) -> Self {
+        if scenario == Scenario::Demo {
+            return Self::demo_from(
+                platform,
+                demo::Source::Web("/tapes".into()),
+                demo::stories(),
+            );
+        }
         let now = platform.now_ms();
         let mut world = match scenario {
             Scenario::FirstChat | Scenario::FirstChatFree =>
@@ -1010,6 +1020,7 @@ impl Client {
             world.routine_replied(now);
         }
         let backend = FakeBackend {
+            demo: None,
             world: Arc::new(Mutex::new(world)),
             scenario,
             lease: Arc::default(),
@@ -1033,6 +1044,7 @@ pub enum WalletEnd {
 }
 
 struct FakeBackend {
+    demo: Option<Arc<demo::Demo>>,
     world: Arc<Mutex<World>>,
     scenario: Scenario,
     /// As the real client's: one client at a time has the account.
@@ -1195,6 +1207,8 @@ impl CodeFlow {
 
 /// A fake `lexebot`.
 struct FakeHome {
+    /// The player answers these chats.
+    stories: BTreeSet<ChatId>,
     id: HomeId,
     kind: HomeKind,
     /// Its key, which its `home` record names.
@@ -1260,6 +1274,7 @@ struct Stopped;
 /// What a fake task works with.
 #[derive(Clone)]
 struct Ctx {
+    demo: Weak<demo::Demo>,
     world: Arc<Mutex<World>>,
     client: Weak<Inner>,
     platform: Arc<dyn Platform>,
@@ -1271,6 +1286,12 @@ struct Ctx {
 impl Backend for FakeBackend {
     fn end_wallet(&self, end: WalletEnd) {
         self.world.lock().unwrap().wallet_end = Some(end);
+    }
+
+    fn demo(&self, action: demo::DemoAction) {
+        if let Some(demo) = &self.demo {
+            demo.send(demo::Command::Control(action));
+        }
     }
 
     fn start(&self, inner: &Arc<Inner>) {
@@ -1286,6 +1307,10 @@ impl Backend for FakeBackend {
                 Box::pin(async move { ctx.account(intent).await }),
             // Taken once the task runs, as the client may append while it
             // reads what the world just wrote, which holds the world.
+            Effect::Append(_) if self.demo.is_some() => Box::pin(async move {
+                ctx.demo_upload(None);
+                ctx.poke();
+            }),
             Effect::Append(records) => Box::pin(async move {
                 ctx.lock().uploads.extend(records);
                 ctx.platform.sleep(Ctx::LATENCY).await;
@@ -1306,6 +1331,18 @@ impl Backend for FakeBackend {
                 }
                 return ctx.session_message(home, message);
             }
+            Effect::Session {
+                home,
+                message:
+                    ToHome::BrowserFrame {
+                        chat,
+                        request,
+                        after,
+                        ..
+                    },
+            } if self.demo.is_some()
+                && ctx.lock().home(home).stories.contains(&chat) =>
+                ctx.demo_picture(home, chat, request, after),
             Effect::Session { home, message } => {
                 // The state asks for files as it takes a home's message too,
                 // which holds the world, so a task answers.
@@ -1475,10 +1512,19 @@ impl Backend for FakeBackend {
                 let _ = answer.send(Ok(ctx.apple(transactions).await));
             }),
             Effect::DesktopHost { answer }
-                if ctx.scenario == Scenario::DesktopShown =>
+                if matches!(
+                    ctx.scenario,
+                    Scenario::DesktopShown | Scenario::Demo
+                ) =>
                 Box::pin(async move { ctx.desktop_host(answer).await }),
             Effect::DesktopHost { answer } =>
                 return helpers::no_desktop(answer),
+            Effect::DesktopStream { answer, .. } if self.demo.is_some() => {
+                if let Some(demo) = &self.demo {
+                    demo.send(demo::Command::Desktop(answer));
+                }
+                return;
+            }
             Effect::DesktopStream { answer, .. }
                 if ctx.scenario == Scenario::DesktopShown =>
                 Box::pin(async move { ctx.desktop_stream(answer).await }),
@@ -1496,6 +1542,7 @@ impl Backend for FakeBackend {
 impl FakeBackend {
     fn ctx(&self, inner: &Arc<Inner>) -> Ctx {
         Ctx {
+            demo: self.demo.as_ref().map(Arc::downgrade).unwrap_or_default(),
             world: self.world.clone(),
             client: Arc::downgrade(inner),
             platform: inner.platform.clone(),
@@ -1590,7 +1637,13 @@ impl Ctx {
                     let session = Session::OpenElsewhere { error: None };
                     ctx.update(|current| *current = session);
                 }));
-                return self.start();
+                self.start();
+                // A busy tab still has its whole story when it takes over.
+                if let Some(player) = self.demo.upgrade().and_then(|d| d.take())
+                {
+                    self.platform.spawn(Box::pin(player.play(self.clone())));
+                }
+                return;
             }
             self.platform.sleep(Duration::from_millis(250)).await;
         }
@@ -2374,6 +2427,7 @@ impl Ctx {
                 world.code.as_ref().expect("The scenario's").session(error)
             }
             Scenario::SignedIn
+            | Scenario::Demo
             | Scenario::FirstChat
             | Scenario::FirstChatFree
             | Scenario::SyncOffline
@@ -2570,6 +2624,7 @@ impl Ctx {
             }
             Scenario::SignedOut
             | Scenario::SignedIn
+            | Scenario::Demo
             | Scenario::FirstChat
             | Scenario::InviteRequired
             | Scenario::SignUpUnfinished
@@ -2786,7 +2841,8 @@ impl Ctx {
                 let busy = !at_once && home.busy.contains(&chat);
                 // A `send` that is word of the user's stop waits for the
                 // request it names to end.
-                if home.taken.contains(&pending.re)
+                if chat.is_some_and(|id| home.stories.contains(&id))
+                    || home.taken.contains(&pending.re)
                     || busy
                     || home.model.stop_named(&pending).is_some()
                 {
@@ -2825,6 +2881,9 @@ impl Ctx {
             // the user's stop, stops the turn, as a home does: a running one
             // as it next streams, one waiting for an approval at once.
             for chat in home.stopped_behind() {
+                if home.stories.contains(&chat) {
+                    continue;
+                }
                 if home.busy.contains(&Some(chat)) {
                     home.stopping.insert(chat);
                 } else {
@@ -3762,6 +3821,7 @@ impl Ctx {
             // nothing. Else it is noted, and a turn running stops as it
             // next streams, one waiting for an approval at once, and one
             // not begun as it begins.
+            ToHome::Stop { chat, .. } if fake.stories.contains(&chat) => (),
             ToHome::Stop { chat, turn } => {
                 fake.let_go_stops();
                 let model = &fake.model;
@@ -8613,6 +8673,7 @@ impl FakeHome {
                 _ => Some(SandboxState::InForce),
             },
             runs: BTreeMap::new(),
+            stories: BTreeSet::new(),
             streamed: BTreeMap::new(),
             connectable: match kind {
                 HomeKind::Cloud => ConnectionsState::ready(
@@ -11018,6 +11079,7 @@ mod test {
 
     mod browser;
     mod cost;
+    mod demo;
     mod desktop;
     mod efforts;
     mod files;
@@ -13101,6 +13163,7 @@ mod test {
         let names = [
             ("signed_out", Scenario::SignedOut),
             ("signed_in", Scenario::SignedIn),
+            ("demo", Scenario::Demo),
             ("invite_required", Scenario::InviteRequired),
             ("sign_up_unfinished", Scenario::SignUpUnfinished),
             ("code_sign_up", Scenario::CodeSignUp),
