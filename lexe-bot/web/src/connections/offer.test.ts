@@ -37,8 +37,7 @@ const ASKS =
   "sends any mail.";
 const SENDS =
   "The agent can read your mail and write drafts, and sends mail without " +
-  'asking you first. To have it ask, change "Before the agent sends mail or ' +
-  'invites people" in Settings.';
+  'asking you first. To have it ask, change this under "Agent" in Settings.';
 /** The settings, whose send setting says `mail` of connected mail. */
 const settings = (mail: string) => ({ send: { mail } }) as SettingsView;
 

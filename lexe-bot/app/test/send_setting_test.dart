@@ -150,6 +150,27 @@ void main() {
     });
   }
 
+  testWidgets("stands under the heading that the offer to connect mail names", (
+    tester,
+  ) async {
+    final semantics = tester.ensureSemantics();
+    final (:store, sent: _) = await pumpOn(tester, "send_auto");
+    final send = sendOf(store);
+    final name = RegExp(
+      r'under "(.+)" in Settings\.$',
+    ).firstMatch(send.mail)!.group(1)!;
+    final heading = find.text(name);
+    expect(
+      tester.getSemantics(heading),
+      isSemantics(label: name, isHeader: true),
+    );
+    expect(
+      tester.getTopLeft(heading).dy,
+      lessThan(tester.getTopLeft(find.text(send.label)).dy),
+    );
+    semantics.dispose();
+  });
+
   testWidgets("going ahead asks first in the view's words, the act in the "
       "error color and Cancel focused; confirming sends send: auto with the "
       "rest as shown, and the choice follows the view", (tester) async {

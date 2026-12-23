@@ -708,7 +708,6 @@ impl SendView {
     /// The setting at `mode`, in the words that are true beside the
     /// approval mode `approval`.
     pub(crate) fn new(mode: SendMode, approval: ApprovalMode) -> Self {
-        let label = "Before the agent sends mail or invites people";
         let detail = match (mode, approval) {
             (SendMode::Ask, _) =>
                 "The agent asks before it sends a mail or invites people to \
@@ -724,22 +723,24 @@ impl SendView {
                  to events without showing you first.",
         };
         let can = "The agent can read your mail and write drafts";
+        // The section of Settings that each UI has the setting in.
+        let there = "change this under \"Agent\" in Settings";
         let mail = match (mode, approval) {
             (SendMode::Ask, _) =>
                 format!("{can}, and always asks before it sends any mail."),
             (SendMode::Auto, ApprovalMode::Ask) => format!(
                 "{can}. It asks before it sends mail in a chat, but not in \
                  a routine that goes ahead without asking. To have it always \
-                 ask, change \"{label}\" in Settings."
+                 ask, {there}."
             ),
             (SendMode::Auto, ApprovalMode::Auto) => format!(
                 "{can}, and sends mail without asking you first. To have it \
-                 ask, change \"{label}\" in Settings."
+                 ask, {there}."
             ),
         };
         Self {
             mode,
-            label: label.to_owned(),
+            label: "Before the agent sends mail or invites people".to_owned(),
             detail: detail.to_owned(),
             mail,
             confirm: ConfirmView {
@@ -4173,7 +4174,7 @@ mod test {
 
     /// Where the agent offers to connect mail, only a setting that asks says
     /// that it always does. Each other says that a send may go unasked, and
-    /// names the setting that has it ask.
+    /// names the section of Settings where the user has it ask.
     #[test]
     fn a_send_setting_says_what_connecting_mail_allows() {
         let always = "always asks";
@@ -4183,12 +4184,11 @@ mod test {
             assert!(asks.contains(always), "{asks}");
             assert!(!asks.contains(unasked), "{asks}");
 
-            let SendView { label, mail, .. } =
-                SendView::new(SendMode::Auto, approval);
+            let mail = SendView::new(SendMode::Auto, approval).mail;
             assert!(!mail.contains(always), "{mail}");
             assert!(mail.contains(unasked), "{mail}");
-            let setting = format!("change \"{label}\" in Settings.");
-            assert!(mail.ends_with(&setting), "{mail}");
+            let there = "change this under \"Agent\" in Settings.";
+            assert!(mail.ends_with(there), "{mail}");
         }
     }
 

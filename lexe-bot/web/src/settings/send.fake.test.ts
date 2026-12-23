@@ -6,6 +6,7 @@ import type {
   SendMode,
 } from "../../wasm/lexe_bot_wasm.js";
 import { startFake } from "../test/fake";
+import { entries } from "./sections";
 
 // The fake, which the test starts itself, rather than the app's own.
 const makeClient = vi.hoisted(() => vi.fn(() => new Promise(() => {})));
@@ -137,6 +138,20 @@ describe("sending without asking, in Settings on the fake", () => {
     const hint = group().querySelector(".hint")!;
     expect(group().getAttribute("aria-describedby")).toBe(hint.id);
     expect(document.querySelector("dialog")).toBeNull();
+  });
+
+  it("is in the section that the offer to connect mail names", {
+    timeout: 30_000,
+  }, async () => {
+    const { views, target, group } = await start("send_auto", "auto");
+    const { mail } = views.settings!.send;
+    const name = /under "(.+)" in Settings\.$/.exec(mail)?.[1];
+    const shown = { settings: true, away: false, notifications: false };
+    const entry = entries(shown, []).find(({ label }) => label === name);
+    expect(entry, `The nav's "${name}"`).toBeDefined();
+    const heading = target.querySelector(`#${entry!.id}`)!;
+    expect(words(heading)).toBe(name);
+    expect(heading.closest("section")!.contains(group())).toBe(true);
   });
 
   it("asks first, and Cancel, a click outside or Back write nothing", {

@@ -136,8 +136,8 @@ const String asksLine =
     "sends any mail.";
 const String sendsLine =
     "The agent can read your mail and write drafts, and sends mail without "
-    "asking you first. To have it ask, change \"Before the agent sends mail "
-    "or invites people\" in Settings.";
+    "asking you first. To have it ask, change this under \"Agent\" in "
+    "Settings.";
 
 /// The settings, whose send setting is at `mode` and says `mail` of
 /// connected mail.
@@ -843,8 +843,8 @@ void main() {
         find.text(
           "The agent can read your mail and write drafts. It asks before it "
           "sends mail in a chat, but not in a routine that goes ahead without "
-          "asking. To have it always ask, change \"Before the agent sends mail "
-          "or invites people\" in Settings.",
+          "asking. To have it always ask, change this under \"Agent\" in "
+          "Settings.",
         ),
         findsOneWidget,
       );
