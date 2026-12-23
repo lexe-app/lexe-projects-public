@@ -123,7 +123,7 @@ async fn changes(received: &Mutex<Vec<ToHome>>, len: usize) -> Vec<ToHome> {
 /// session opens, with its sites in lowercase and blank lines left out. An
 /// answer to another request changes nothing, and a refusal shows by its
 /// field, with no value left to send.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_put_wakes_the_home_and_goes_once_open() {
     let (client, platform, mut watch) = signed_up().await;
     let cloud = *platform.servers().homes.keys().next().unwrap();
@@ -206,7 +206,7 @@ async fn a_put_wakes_the_home_and_goes_once_open() {
 /// program's secret goes with no sites. A delete that the home never
 /// answers fails, as from a home too old to know secrets; dismissed, it
 /// shows no more.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_change_shows_its_answer_or_fails_unanswered() {
     let (client, platform, mut watch) = signed_up().await;
     let cloud = *platform.servers().homes.keys().next().unwrap();
@@ -273,7 +273,7 @@ async fn a_change_shows_its_answer_or_fails_unanswered() {
 /// and no value, and shows the home's answer: done, or refused by its
 /// field. A use or a site this device can check fails at once, and sends
 /// nothing. One the home never answers fails as a put does.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_change_of_uses_goes_without_a_value() {
     let (client, platform, mut watch) = signed_up().await;
     let cloud = *platform.servers().homes.keys().next().unwrap();
@@ -365,7 +365,7 @@ async fn a_change_of_uses_goes_without_a_value() {
 /// A change of uses asleep wakes the home, and goes once its session opens.
 /// Whether the home takes one follows its last status, kept while the home
 /// sleeps.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn whether_uses_change_follows_the_status() {
     let (client, platform, mut watch) = signed_up_with_credit().await;
     let cloud = *platform.servers().homes.keys().next().unwrap();
@@ -403,7 +403,7 @@ async fn whether_uses_change_follows_the_status() {
 
 /// A machine home keeps no secrets, so a change of uses of one is refused
 /// at once.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_machine_home_takes_no_change_of_uses() {
     let (client, platform, mut watch) = signed_up().await;
     let laptop = machine_home(&platform, &Writer::of(&client), "Laptop", false);
