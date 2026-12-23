@@ -1,31 +1,27 @@
-# What a container may ask of its host's kernel, and what it sees of the
-# container in the next slot, on a VM of the image's host modules with two
-# slots' containers, started as hostd starts them but on tmpfs roots and
-# without their homes (as `tenant-egress.nix`). With `kernel-probe`, beside
-# this file, it checks:
+# Check kernel restrictions and isolation between two containers on a
+# VM using the image's host modules. As in `tenant-egress.nix`, the
+# containers start as hostd starts them, with tmpfs roots and no homes.
+# The kernel checks use `kernel-probe.c` in this directory.
 #
-# - from root in a container, that each system call host.nix denies
-#   containers fails with EPERM, that a socket of each family but the
-#   internet's, Unix's and netlink's fails with EAFNOSUPPORT, and that those
-#   four work; and that a 32-bit program, whose `socketcall` would pass the
-#   families' filter, can't run there though it runs on the host;
-# - from root and the desktop's user in a container, that they reach no
-#   Unix socket the host lists as its own, by its path, by a copy the
-#   container sees, or by its abstract name; and that `/run/host`, which
-#   nspawn fills, holds only what this test lists;
-# - on the host, that modules are locked before hostd starts, that a module
-#   not loaded by then can't be, and that sockets of the families whose
-#   modules aren't loaded load none; and the kernel's settings;
-# - that root in one container sees none of the other's processes, files,
-#   System V and POSIX IPC objects, or its hostname;
-# - that what a desktop needs still works in a container: a nested user
-#   namespace and a mount in it, `sudo`, and the desktop's own firewall.
+# - As root in the container, check that denied system calls return EPERM.
+#   Only IPv4, IPv6, Unix and netlink sockets should work. Other families
+#   should return EAFNOSUPPORT. The 32-bit test program should run only
+#   on the host.
+# - As root and as the desktop user, check that host Unix sockets are
+#   inaccessible by path, by a visible copy or by abstract name. Check
+#   that /run/host contains only the expected entries.
+# - Check the host's kernel settings and the module lock. The lock must
+#   take effect before hostd starts and prevent further module loads,
+#   including automatic loads when a socket opens.
+# - Check that root in one container cannot see the other container's
+#   processes, files, System V or POSIX IPC objects, or hostname.
+# - Check that the desktop can still use a nested user namespace, mount
+#   a filesystem there, run `sudo` and use its own firewall.
 #
-# Unlike the image, this host runs a Nix daemon, which containers reach and
-# whose builds run outside them: what a container could do through it, the
-# image can't, and this test doesn't show. The VM boots on QEMU's devices,
-# so the modules loaded before the lock differ from those of the image on
-# Azure; the lock and its list are the same.
+# The test host runs a Nix daemon that containers can reach. Its builds
+# run outside the containers. The image has no such daemon, and the test
+# does not cover access through it. QEMU and Azure devices load different
+# modules before the lock takes effect. Both use the same lock and list.
 { hostModules }:
 { lib, pkgs, ... }:
 let

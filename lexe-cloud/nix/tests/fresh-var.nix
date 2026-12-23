@@ -1,21 +1,19 @@
-# The image's /var and the Azure agent across reboots, on a VM booted
-# through the UKI from a copy of the image's own disk, of the image's and
-# Azure's modules alone. Checks that /var is plain dm-crypt with an ext4
-# without a journal, and that a file written there is ciphertext on the
-# partition; that an agent planted in waagent's old state directory,
-# /var/lib/waagent, is not run, and that one planted in its state
-# directory now is, so a run would show; that after a reboot /var has a
-# new key and filesystem, and neither the file nor the planted agent is
-# there or run; and that /var is made again after a power loss, and at
-# each of ten cold boots more. A stand-in for Azure's wire server answers
-# protocol detection alone, which is as far as the agent's daemon needs to
-# get to choose an agent to run.
+# Boot a VM through the UKI from a copy of the disk built with the image
+# and Azure modules. A stand-in for Azure's wire server answers only
+# protocol detection, which lets the daemon choose a waagent executable.
 #
-# Also checks, at the first boot and after a reboot, that the live PCR 4,
-# 9 and 11 are those `measurements` predicts for the VM's UKI, as the
-# manifest gives them for the image's; and that the ESP's boot-secret
-# mixin is still 4 bytes, so systemd-stub has made no secret
-# (`image.nix`).
+# Check that /var uses plain dm-crypt and ext4 without a journal, and that
+# a file written to /var appears as ciphertext on the partition. Plant
+# an agent in the old state directory, /var/lib/waagent, and one in the
+# current state directory. Only the second runs, which confirms the test
+# can detect a run. After reboot, check that /var has a new key and
+# filesystem, the file is gone and no planted agent runs. Check that
+# /var is recreated after power loss and at each of ten more cold boots.
+#
+# At first boot and after reboot, compare live PCRs 4, 9 and 11 with
+# the values that `measurements` predicts for the VM's UKI. Check that
+# the ESP's boot-secret mixin stays at 4 bytes, which means systemd-stub
+# has made no secret (`image.nix`).
 { azureModule, imageModule }:
 { lib, pkgs, ... }:
 let

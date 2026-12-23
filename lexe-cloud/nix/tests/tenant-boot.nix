@@ -1,27 +1,29 @@
-# A container booting in a slot, on a VM of the image's modules,
-# started as hostd starts one (`hostd/src/runner.rs`): its instance volume,
-# a LUKS2 file here, made, opened and mounted as hostd does
-# (`hostd/src/storage.rs`), then its unit, which boots as far
-# as it does without its home; then its home, another, brought into the
-# running container by a unit sandboxed as hostd is, once another such
-# unit has grown its ext4 to fill its file, which grows between the first
-# two boots as a data disk grows while detached. Checks that the
-# machine is `desktop` in every slot, that nothing needing the home runs
-# before it arrives, that the start leaves the slot's routing in place and
-# what the container serves listening, VNC's port by one rule, again once
-# the container's firewall restarts, that the home keeps the agent's files
-# as uid 1000 on disk in another slot too and reserves no blocks for root,
-# grown or not, that a notification shows on its desktop, that the agent
-# keeps a secret in the Secret Service and finds it at the next boot, that
-# Brave, opened in it, quits cleanly at the stop although it runs outside
-# the desktop's unit, and shows its page again when opened at the next boot,
-# though its lock then names another machine, that the stop needs no
-# SIGKILL, even with the agent's xfconfd, which the desktop's panel calls as
-# it exits, stopped first, and that it kills the agent's programs that
-# ignore SIGTERM: the session's 5 s in, and the user manager's services 2 s
-# after; and prints how long each step took, the CPU the start used, the
-# container's boot as its systemd saw it, and the program and the service
-# each stop waited for longest, or what it killed and what that was doing.
+# Boot a container in a VM using the image's modules and the startup
+# sequence in hostd/src/runner.rs and hostd/src/storage.rs. Create, open
+# and mount a LUKS2 file for the instance volume, then start the unit
+# without the home. Use units sandboxed like hostd to grow the home's
+# ext4 filesystem and mount the home in the running container. Between
+# the first two boots, grow the backing file as if the data disk grew
+# while detached.
+#
+# Check that the container keeps the hostname `desktop` in every slot.
+# Services that need the home must wait for it. Check the slot's routes
+# and the container's listening ports after startup. VNC must have exactly
+# one firewall rule even after the firewall restarts. The home filesystem
+# must reserve no blocks for root before or after it grows. The agent's
+# files must keep UID 1000 on disk when the home moves to another slot.
+#
+# Check desktop notifications, Secret Service persistence and Brave
+# session restore. Brave runs outside the desktop unit, quits cleanly
+# at shutdown and restores the same page even when the old lock names
+# another machine. The usual stop needs no SIGKILL, even if xfconfd is
+# stopped first and the panel calls it as it exits. For programs that
+# ignore SIGTERM, the stop script kills session programs after 5 s and
+# user manager services 2 s later.
+#
+# Report step timings, CPU used at startup and systemd's view of the
+# boot. Report the program and service each stop waited for longest, or
+# what it killed and what those processes were doing.
 { hostModules }:
 { lib, pkgs, ... }:
 let
@@ -66,9 +68,9 @@ let
     step close
   '';
 
-  # Waits until each of ports `$2`... of address `$1` accepts, and prints
-  # `<port> <ms>` for each, in ms since it began. A port the container's
-  # firewall drops would hang a connect, so each try is bounded.
+  # Wait for each port in `$2` and later arguments on address `$1`.
+  # Print `<port> <ms>` with elapsed milliseconds for each open port.
+  # Bound each attempt so a firewall drop cannot hang the check.
   waitPorts = pkgs.writeShellScript "lexe-cloud-wait-ports" ''
     ${timer}
     address=$1

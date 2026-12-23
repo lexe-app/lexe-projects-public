@@ -1,18 +1,21 @@
-# What listens on a host, and who reaches it and a container's tool server, on
-# a VM of the image's modules. Each container is a network
-# namespace behind its slot's veth, as the host names them (`ve-<slot>`), so
-# the host's rules apply to it as to a container; a third namespace,
-# `outside`, is the internet. Each serves port 3300, as `lexebot computer`
-# does. `outside` also holds the cloud's endpoints and a VNet neighbour, as
-# `tenant-egress.nix`'s outside machine does. The `lexe-bot` service's unit
-# runs a probe in place of `lexebot run` (in slot2, a stand-in for its
-# restart reset), and the proxies' units a listener on their own addresses,
-# as the proxies need their enclaves: the units' confinement is unchanged.
-# hostd runs as on a host, with no vTPM to serve evidence from. An empty
-# slot's container address is refused at once, and to a container, as a running
-# container's. And a home's restart reset reaches systemd from inside its unit.
-# A home awake without its desktop, `lexe-bot` in a service-only slot, reaches
-# what a container slot's does, but no container.
+# Check what listens on a host and who can reach those listeners and the
+# container tool servers. The VM uses the image's modules. Each simulated
+# container runs in a network namespace behind its slot's `ve-<slot>`, so
+# the host applies its container rules. The namespaces listen on port 3300
+# like `lexebot computer`. The `outside` namespace also represents the
+# internet, cloud endpoints and a VNet neighbour.
+#
+# Keep the systemd confinement for each service. The `lexe-bot` units run
+# probes in place of `lexebot run`, including the restart-counter reset in
+# slot2. The proxy units run listeners on the proxy addresses without
+# enclaves. With no vTPM, hostd cannot serve evidence.
+#
+# Check that the host promptly reports an empty slot's container address
+# as unreachable. From another container, connections to empty and
+# occupied slots both time out.
+# Check that the reset reaches systemd from inside the unit. A home in a
+# service-only slot reaches the same host and internet destinations as a
+# home with a container, and reaches no container.
 { hostModules }:
 { lib, pkgs, ... }:
 let
@@ -41,9 +44,9 @@ let
     echo probed
     exec sleep infinity
   '';
-  # In place of `lexebot run` in slot2: lists what of `/run` its unit sees,
-  # then resets its restart counter as `lexebot run` does, from the unit's
-  # main process, and fails.
+  # Replace `lexebot run` in slot2 with a probe that lists the visible
+  # entries under `/run`, resets the restart counter from the unit's main
+  # process, and fails.
   resetter = pkgs.writeShellScript "lexe-cloud-resetter" ''
     find /run -mindepth 1 -maxdepth 2 -printf 'sees %p\n'
     # systemd takes a reset only once it has seen the unit start running.

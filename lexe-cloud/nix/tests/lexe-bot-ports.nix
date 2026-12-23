@@ -1,11 +1,13 @@
-# The lexe.bot profile's three ports, tinfoil-proxy's 3301, maple-proxy's
-# 3302 and claude-code-router's 3456, refuse whatever a web page could send
-# them and serve a program as before, on a VM with the profile and an `agent`
-# user. Nothing leaves the VM, and its only keys are made up. A refusal is
-# the guard's: a 403 with its fixed text, and no line in the program's
-# journal. A served request gets the program's own answer: with no network,
-# a 502 or 503, a 401 for want of a key, or a health line. And the `ccr` on
-# the agent's PATH loads the router's guard.
+# Run the lexe.bot profile with an `agent` user on a VM. The test uses
+# dummy keys and makes no requests outside the VM.
+#
+# Check that tinfoil-proxy (3301), maple-proxy (3302) and
+# claude-code-router (3456) reject requests a web page can send. A
+# rejection returns the guard's 403 and fixed text without writing to
+# the program's journal. Requests from programs reach the normal
+# handlers, which return 502 or 503 without network access, 401 when a
+# key is missing, or a health response. Check that `ccr` on the agent's
+# PATH loads the router guard.
 { lexeBotModule }:
 { lib, pkgs, ... }:
 let
@@ -26,7 +28,7 @@ let
 in
 {
   name = "lexe-cloud-lexe-bot-ports";
-  # As `tenant-service.nix`: the checking host has no KVM.
+  # The check runs on hosts without KVM.
   requiredFeatures.kvm = false;
 
   nodes.desktop = {

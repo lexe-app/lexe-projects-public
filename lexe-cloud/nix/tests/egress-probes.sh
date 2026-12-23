@@ -1,39 +1,43 @@
 #!/usr/bin/env bash
-# What a container reaches through its host (`nix/modules/host.nix`): a list of
-# probes, each expected to reach its target or to be blocked, and checks of
-# the slots' traffic shaping. Run on a host as root or a sudoer, with
-# containers in slot1 and slot2 and slot3 empty, and ports 5901, 5902, 5903 and
-# 3300 listening in both containers, as a desktop's do. `tenant-egress.nix` runs
-# it on VMs, against stand-ins for the internet and the cloud's endpoints; an
-# operator runs it on a debug image's host:
+# Check which destinations containers can reach through their host and
+# verify the slots' traffic shaping. Run as root or with sudo access
+# on a host with containers in slot1 and slot2 and an empty slot3. Both
+# containers must listen on ports 5901, 5902, 5903 and 3300.
+# `tenant-egress.nix` runs these checks with simulated internet and cloud
+# endpoints. An operator can run them on a host booted from a debug image.
 #
 #   ssh <host> 'NEIGHBOUR=<address> bash -s' < egress-probes.sh
 #
-# Each line is `ok`, `FAIL` or `skip`, then the probe and what it got; it
-# fails if a probe did. A probe gets one of: `reached`; `blocked`, nothing
-# answering in 5 s (or 4 for UDP), as the host's rules all drop, or no
-# neighbour answering for a link-local address, and only once a name has
-# resolved; or neither, printed as itself, which fails either way:
-# `could not try: ...` (a name didn't resolve, a tool or the slot is
-# missing) or `answered: ...` (a reset or unreachable, which no drop
-# sends). Addresses are the host's, read here, and the internet's and the
-# cloud's own.
+# Each probe line starts with `ok`, `FAIL` or `skip` and gives the probe
+# and its result. The script fails if any probe fails. The probes use
+# addresses read from the host and addresses on the internet and cloud
+# network.
 #
-#   NEIGHBOUR  a private address beside the host, not a host's, listening
-#              on port 22022; unset, its probe is skipped
-#   BANDWIDTH  the slots' ceiling in Mbit/s (default 20, host.nix's)
+# - `reached` means the target responded as expected.
+# - `blocked` means a resolved target did not answer in 5 s (4 s for UDP),
+#   or no neighbour answered for a link-local target. The host drops
+#   blocked traffic.
+# - `could not try: ...` reports a probe that could not run, for example
+#   if a name failed to resolve, a tool was missing or a slot was missing.
+# - `answered: ...` reports a reset or an unreachable error.
 #
-# With `ceiling`, it measures slot1's bandwidth instead, which no VM stands
-# in for: one 30 s flow down, from ash-speed.hetzner.com, and one up, to
-# speed.cloudflare.com.
+# The last two results fail the probe regardless of the expected result.
+#
+#   NEIGHBOUR  Private address of another machine on the host's network
+#              listening on port 22022. Leave unset to skip that probe.
+#   BANDWIDTH  Slot bandwidth limit in Mbit/s (default 20 from host.nix).
+#
+# Use `ceiling` to measure slot1's bandwidth. The VM test leaves this
+# measurement out. The script measures a download from
+# ash-speed.hetzner.com and an upload to speed.cloudflare.com, with a
+# 30 s limit per transfer.
 #
 #   ssh <host> 'bash -s ceiling' < egress-probes.sh
 set -uo pipefail
 bandwidth=${BANDWIDTH:-20}
 
-# Shell helpers for the probes, defined wherever they run. A probe's exit
-# status is its outcome: 0 reached, 10 blocked, any other neither, with why
-# as the last line of its errors.
+# Load these helpers wherever a probe runs. Exit status 0 means reached
+# and 10 means blocked. For any other status, the last error line says why.
 # shellcheck disable=SC2016 # expanded where they run
 helpers='
 # $1 if it is an address, else its first IPv4 address (IPv6 with -6), looked
@@ -110,8 +114,8 @@ as_root() {
   if [ "$(id -u)" = 0 ]; then "$@"; else sudo "$@"; fi
 }
 
-# Runs a snippet of shell, with the helpers, in slot $1's container. Unless
-# told not to, systemd-run expands `${...}` in the snippet itself.
+# Run the shell snippet and helpers in the container in slot $1. Disable
+# environment expansion so systemd-run passes `${...}` through to Bash.
 in_slot() {
   as_root lexe-cloud-tenant run "$1" --uid=agent --expand-environment=no \
     -- bash -c "$helpers$2"
@@ -257,7 +261,7 @@ else
   skip "slot1: IPv6" "it has no IPv6 route, so the host's rule is not reached"
 fi
 
-# The few connections slot1 opened above leave its bucket all but full.
+# The preceding probes left almost all of slot1's connection tokens available.
 echo "--- new connections: 50 a second after a burst of 200, per slot"
 expect reached slot1 "about 200 of 400 at once" 'burst 400 180 260'
 expect reached host "slot1's desktop at $t1:5901 right after" "tcp $t1 5901"

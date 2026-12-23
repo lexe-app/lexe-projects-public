@@ -1,9 +1,9 @@
-# Two container slots' and two service-only slots' instances of a container
-# service at once, on a VM: each runs as a user of its own, in a PID namespace
-# of its own, and neither of a pair sees, reads, signals or reaches the other.
-# A container slot's instance reaches its own container, a service-only slot's
-# none. hostd is a stand-in; the test writes each instance's files where hostd
-# does, and starts it as hostd does.
+# Run one container service in two container slots and two service-only
+# slots on a VM. Each instance has its own user and PID namespace. Check
+# that instances cannot see, read, signal or connect to each other. Each
+# container slot's instance can reach its own container. Service-only
+# instances reach no container. The test stands in for hostd by writing
+# each instance's files and starting its unit.
 { hostModule }:
 { pkgs, ... }:
 let

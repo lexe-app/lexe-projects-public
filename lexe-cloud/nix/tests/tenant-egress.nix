@@ -1,23 +1,19 @@
-# What a container reaches through its host, on VMs of the image's host
-# modules: `egress-probes.sh`, the probes an operator runs on a host, run
-# on a host with two containers, beside an `outside` machine that stands in
-# for the internet and the cloud. The outside routes for the host and is
-# its resolver, holds the addresses the probes name (1.1.1.1, 8.8.8.8, the
-# metadata service 169.254.169.254, the wire server 168.63.129.16, a
-# neighbour 10.4.0.4) and the test's addresses for the names they resolve,
-# and listens on the probes' ports.
+# Run the operator's `egress-probes.sh` against two containers on a VM
+# with the image's host modules. The `outside` VM stands in for the
+# internet and cloud. It routes and resolves names for the host. It
+# listens on the probe ports at 1.1.1.1, 8.8.8.8, the metadata endpoint
+# 169.254.169.254, the wire server 168.63.129.16, the neighbour 10.4.0.4,
+# and the test addresses returned by DNS.
 #
-# Left out of the image: `image.nix`, its measured disk and confidential
-# boot. In place of the image's: hostd's and the proxies' units run a
-# listener, as hostd needs a vTPM and the proxies their enclaves; containers
-# leave through eth1, the test's network, by routes and a resolver set
-# here rather than by Azure's DHCP. Each container runs in its slot,
-# started as hostd starts one but on a tmpfs, not its instance volume, and
-# without its home, so its desktop and tool server stay stopped: a
-# listener in each stands in for them, and its root opens its firewall, so
-# that the host's rules alone decide. So that they alone keep IPv6 in too,
-# the host forwards IPv6, which Azure's doesn't, and slot1's container has an
-# address and a route through it.
+# The test omits image.nix, the measured disk and confidential boot.
+# Listeners stand in for hostd and the proxies, which would need a vTPM
+# and enclaves. The test configures routes and DNS on eth1 in place of
+# Azure DHCP.
+#
+# Each container boots on tmpfs without its home. Listeners stand in for
+# the desktop and tool server. The test leaves container firewalls open
+# so the host rules alone determine the results. For the IPv6 check, the
+# test host forwards IPv6 and slot1 has an address and a route through it.
 { hostModules }:
 { lib, pkgs, ... }:
 let
