@@ -485,6 +485,24 @@ impl Watcher {
         items
     }
 
+    /// Waits until it is told of `count` finished nodes since the last call.
+    async fn until_items(&mut self, count: usize) {
+        let mut items = 0;
+        let wait = async {
+            while items < count {
+                let (_, message) = self.0.recv().await.expect("Connected");
+                if let Outbound::Session(ToClient::Item { .. }) = message {
+                    items += 1;
+                }
+            }
+        };
+        let told = tokio::time::timeout(PATIENCE, wait).await;
+        assert!(
+            told.is_ok(),
+            "Timed out waiting for {count} finished nodes, told of {items}",
+        );
+    }
+
     /// Waits until it is told its chat's run is in `state`, returning the
     /// error the run says.
     async fn until_run(&mut self, state: RunState) -> Option<String> {

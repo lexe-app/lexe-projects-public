@@ -879,7 +879,9 @@ async fn a_stop_reaches_a_turn_waiting_for_the_log() {
     world.backend.release();
     world.answered(new).await;
     world.path_is(c, &["user: hi", "assistant: Partly"]).await;
-    assert_eq!(watcher.items(), 2);
+    // The home tells its watchers of the reply once it has read it back,
+    // which may be after the reply is in the log.
+    watcher.until_items(2).await;
     let acks = test_utils::records(&world.backend, &world.account);
     let stopped = acks.iter().any(|record| {
         matches!(
@@ -889,6 +891,7 @@ async fn a_stop_reaches_a_turn_waiting_for_the_log() {
     });
     assert!(stopped);
     world.assert_clean().await;
+    assert_eq!(watcher.items(), 0);
     running.stop().await;
 }
 
