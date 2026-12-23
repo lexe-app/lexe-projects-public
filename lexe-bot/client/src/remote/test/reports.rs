@@ -5,7 +5,7 @@ use super::*;
 
 /// A report sends the reply's text, its model and the note. Only a reply
 /// is reported.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_report_sends_the_reply() {
     let (client, platform, mut watch) = signed_up().await;
     let home = *platform.servers().homes.keys().next().unwrap();
@@ -32,7 +32,7 @@ async fn a_report_sends_the_reply() {
 
 /// Of a reply over the limit, a report sends the most whole characters
 /// within it. The reply's reasoning, which shows apart, isn't sent.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_long_reply_is_cut() {
     let (client, platform, mut watch) = signed_up().await;
     let home = *platform.servers().homes.keys().next().unwrap();
@@ -73,7 +73,7 @@ async fn a_long_reply_is_cut() {
 
 /// lexe.bot's refusal reaches the caller in its words, as past the day's
 /// reports; and a locked device sends none.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_refused_report_says_why() {
     let (client, platform, mut watch) = signed_up().await;
     let home = *platform.servers().homes.keys().next().unwrap();
