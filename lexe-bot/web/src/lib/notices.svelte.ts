@@ -202,11 +202,12 @@ function seen(): boolean {
   return document.visibilityState === "visible" && document.hasFocus();
 }
 
+/** Whether the browser has notifications at all. */
+export function canNotify(): boolean {
+  return typeof Notification !== "undefined";
+}
+
 /** Whether the user turned notifications on, and the browser allows them. */
 function notifies(): boolean {
-  return (
-    device.notify &&
-    typeof Notification !== "undefined" &&
-    Notification.permission === "granted"
-  );
+  return device.notify && canNotify() && Notification.permission === "granted";
 }

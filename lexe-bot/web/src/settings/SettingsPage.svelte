@@ -14,6 +14,7 @@ import { openDesktopView } from "../desktop/open";
 import { signOut } from "../lib/actions";
 import { checkPassword } from "../lib/client";
 import { device, type Theme } from "../lib/device.svelte";
+import { canNotify } from "../lib/notices.svelte";
 import { followLink } from "../lib/router.svelte";
 import { dispatch, setSettings, views } from "../lib/views.svelte";
 import HaltNotice from "../main/HaltNotice.svelte";
@@ -228,22 +229,18 @@ function wake(home: HomeView, next: HTMLElement | null | undefined) {
         <div class="cards">
           <section class="card" aria-labelledby="account-title">
             <h3 id="account-title" tabindex="-1">Account number</h3>
-            <div class="line">
-              <div class="line-text">
-                <p class="label">Account number</p>
-                <p class="value mono">
-                  <AccountNumber number={account.number} />
-                </p>
-              </div>
-            </div>
-            <div class="line part email">
+            <p class="value mono">
+              <AccountNumber number={account.number} />
+            </p>
+          </section>
+
+          <section class="card" aria-labelledby="email-title">
+            <h3 id="email-title" tabindex="-1">Email</h3>
+            <div class="line email">
               <div class="line-head">
-                <div class="line-text">
-                  <p class="label">Email</p>
-                  <p class={["value", !account.email && "muted"]}>
-                    {account.email ?? "None"}
-                  </p>
-                </div>
+                <p class={["value", !account.email && "muted"]}>
+                  {account.email ?? "None"}
+                </p>
                 <div class="line-actions" bind:this={emailActions}>
                   {#if account.email}
                     <button
@@ -400,7 +397,7 @@ function wake(home: HomeView, next: HTMLElement | null | undefined) {
                 Your old recovery code no longer works. Make a new code.
               </p>
             {:else}
-              <p class="muted small">
+              <p class="hint">
                 If you lost your recovery code, or someone else may have seen
                 the code, replace the code. The old code then stops working.
               </p>
@@ -408,7 +405,7 @@ function wake(home: HomeView, next: HTMLElement | null | undefined) {
             <div class="row">
               <button
                 type="button"
-                class="secondary"
+                class="secondary sm"
                 onclick={() => {
                   codeTaken = null;
                   replacingCode = true;
@@ -456,10 +453,9 @@ function wake(home: HomeView, next: HTMLElement | null | undefined) {
 
         <section aria-labelledby="agent-title">
           <h2 id="agent-title" tabindex="-1">Agent</h2>
-          <div class="card">
-            <div class="field">
-              <!-- The picker's own label says this, to a screen reader. -->
-              <p class="label" aria-hidden="true">Model for new chats</p>
+          <div class="cards">
+            <section class="card" aria-labelledby="model-title">
+              <h3 id="model-title" tabindex="-1">Model for new chats</h3>
               <ModelPicker
                 field
                 models={views.models}
@@ -472,94 +468,111 @@ function wake(home: HomeView, next: HTMLElement | null | undefined) {
                 onpick={(model) =>
                   setSettings(settings, { model, model_fixed: true })}
               />
-            </div>
-            <fieldset class="choice">
-              <legend>Before the agent changes things</legend>
-              <label class="radio">
-                <input
-                  type="radio"
-                  name="mode"
-                  checked={settings.mode === "ask"}
-                  onchange={() => setSettings(settings, { mode: "ask" })}
-                />
-                Ask me first
-              </label>
-              <label class="radio">
-                <input
-                  type="radio"
-                  name="mode"
-                  checked={settings.mode === "auto"}
-                  onchange={() => setSettings(settings, { mode: "auto" })}
-                />
-                Go ahead without asking
-              </label>
-              {#if settings.mode === "auto"}
-                {#each stillAsking(views.homes) as line (line)}
-                  <p class="hint asking">{line}</p>
-                {/each}
-              {/if}
-            </fieldset>
-            <!-- A mail sent can't be taken back, so going ahead asks first. -->
-            <fieldset class="choice" aria-describedby="send-hint">
-              <legend>{settings.send.label}</legend>
-              <label class="radio">
-                <input
-                  type="radio"
-                  name="send"
-                  checked={settings.send.mode === "ask"}
-                  onchange={() => setSettings(settings, { send: "ask" })}
-                  bind:this={askToSend}
-                />
-                Ask me first
-              </label>
-              <label class="radio">
-                <input
-                  type="radio"
-                  name="send"
-                  checked={settings.send.mode === "auto"}
-                  onchange={() => sendUnasked(settings)}
-                />
-                Go ahead without asking
-              </label>
-              <p class="hint" id="send-hint">{settings.send.detail}</p>
-            </fieldset>
+            </section>
+
+            <section class="card" aria-labelledby="approvals-title">
+              <h3 id="approvals-title" tabindex="-1">Approvals</h3>
+              <div class="apart">
+                <fieldset class="choice">
+                  <legend>Before the agent changes things</legend>
+                  <label class="radio">
+                    <input
+                      type="radio"
+                      name="mode"
+                      checked={settings.mode === "ask"}
+                      onchange={() => setSettings(settings, { mode: "ask" })}
+                    />
+                    Ask me first
+                  </label>
+                  <label class="radio">
+                    <input
+                      type="radio"
+                      name="mode"
+                      checked={settings.mode === "auto"}
+                      onchange={() => setSettings(settings, { mode: "auto" })}
+                    />
+                    Go ahead without asking
+                  </label>
+                  {#if settings.mode === "auto"}
+                    {#each stillAsking(views.homes) as line (line)}
+                      <p class="hint asking">{line}</p>
+                    {/each}
+                  {/if}
+                </fieldset>
+                <!-- A mail sent can't be taken back, so going ahead asks
+                  first. -->
+                <fieldset class="choice" aria-describedby="send-hint">
+                  <legend>{settings.send.label}</legend>
+                  <label class="radio">
+                    <input
+                      type="radio"
+                      name="send"
+                      checked={settings.send.mode === "ask"}
+                      onchange={() => setSettings(settings, { send: "ask" })}
+                      bind:this={askToSend}
+                    />
+                    Ask me first
+                  </label>
+                  <label class="radio">
+                    <input
+                      type="radio"
+                      name="send"
+                      checked={settings.send.mode === "auto"}
+                      onchange={() => sendUnasked(settings)}
+                    />
+                    Go ahead without asking
+                  </label>
+                  <p class="hint" id="send-hint">{settings.send.detail}</p>
+                </fieldset>
+              </div>
+            </section>
+
             <!-- What lexe.cloud holds of the cloud home, which nothing here
               changes. -->
             {#if deposit.length}
-              <fieldset
-                class="choice deposit"
+              <section
+                class="card deposit"
+                aria-labelledby="away-title"
                 tabindex="-1"
                 bind:this={awayBlock}
               >
-                <legend>While you're away</legend>
-                {#each deposit as line (line)}<p class="hint">{line}</p>{/each}
-                {#if toWake}
-                  <button
-                    type="button"
-                    class="secondary sm"
-                    onclick={() => wake(toWake.home, awayBlock)}
-                  >
-                    {toWake.label}
-                  </button>
-                {/if}
-              </fieldset>
+                <h3 id="away-title" tabindex="-1">While you're away</h3>
+                <div class="choice">
+                  {#each deposit as line (line)}
+                    <p class="hint">{line}</p>
+                  {/each}
+                  {#if toWake}
+                    <button
+                      type="button"
+                      class="secondary sm"
+                      onclick={() => wake(toWake.home, awayBlock)}
+                    >
+                      {toWake.label}
+                    </button>
+                  {/if}
+                </div>
+              </section>
             {/if}
-            <label class="check">
-              <input
-                type="checkbox"
-                checked={settings.memory}
-                onchange={(e) =>
-                  setSettings(settings, { memory: e.currentTarget.checked })}
-              />
-              <span>
-                Remember across chats
-                <span class="hint">
-                  When this setting is off, new chats start without the
-                  memory, and your agent adds nothing to the memory. The
-                  memory stays until you clear it.
+
+            <section class="card" aria-labelledby="memory-title">
+              <h3 id="memory-title" tabindex="-1">Memory</h3>
+              <label class="check">
+                <input
+                  type="checkbox"
+                  checked={settings.memory}
+                  onchange={(e) =>
+                    setSettings(settings, { memory: e.currentTarget.checked })}
+                />
+                <span>
+                  Remember across chats
+                  <span class="hint">
+                    When this setting is off, new chats start without the
+                    memory, and your agent adds nothing to the memory. The
+                    memory stays until you clear it.
+                  </span>
                 </span>
-              </span>
-            </label>
+              </label>
+            </section>
           </div>
         </section>
       {/if}
@@ -729,73 +742,98 @@ function wake(home: HomeView, next: HTMLElement | null | undefined) {
       {/if}
 
       <section aria-labelledby="device-title">
-        <h2 id="device-title" tabindex="-1">This device</h2>
-        <div class="card">
+        <div class="section-head">
+          <h2 id="device-title" tabindex="-1">This device</h2>
           <ClientBadge />
           <MacApp class="muted small" />
-          <fieldset class="choice">
-            <legend>Appearance</legend>
-            {#each THEMES as [theme, label] (theme)}
-              <label class="radio">
-                <input
-                  type="radio"
-                  name="theme"
-                  checked={device.theme === theme}
-                  onchange={() => device.setTheme(theme)}
-                />
-                {label}
-              </label>
-            {/each}
-          </fieldset>
-          <NotifySetting />
-          <fieldset class="choice" aria-describedby="file-cache-hint">
-            <legend>Copies of files</legend>
-            {#each FILE_CACHES as [size, label] (size)}
-              <label class="radio">
-                <input
-                  type="radio"
-                  name="file-cache"
-                  checked={account.file_cache === size}
-                  onchange={() => dispatch({ kind: "set_file_cache", size })}
-                />
-                {label}
-              </label>
-            {/each}
-            <p class="hint" id="file-cache-hint">
-              Files you open on Cloud stay on this device, so that they open
-              while Cloud sleeps. When the copies run out of room, the files
-              opened longest ago are removed first.
-            </p>
-          </fieldset>
-          {#if account.keep_unlocked !== null}
-            <KeepUnlocked
-              bind:keep={
-                () => account.keep_unlocked ?? false,
-                (keep) => dispatch({ kind: "keep_unlocked", keep })
-              }
-              hint="Otherwise, you enter your password each time this page loads."
-            />
+        </div>
+        <div class="cards">
+          <section class="card" aria-labelledby="appearance-title">
+            <h3 id="appearance-title" tabindex="-1">Appearance</h3>
+            <fieldset class="choice" aria-labelledby="appearance-title">
+              {#each THEMES as [theme, label] (theme)}
+                <label class="radio">
+                  <input
+                    type="radio"
+                    name="theme"
+                    checked={device.theme === theme}
+                    onchange={() => device.setTheme(theme)}
+                  />
+                  {label}
+                </label>
+              {/each}
+            </fieldset>
+          </section>
+
+          {#if canNotify()}
+            <section class="card" aria-labelledby="notifications-title">
+              <h3 id="notifications-title" tabindex="-1">Notifications</h3>
+              <NotifySetting />
+            </section>
           {/if}
-          <p class="muted small">
-            Lock keeps the account on this device, locked until you enter
-            your password. Sign out removes the account from this device.
-          </p>
-          <div class="row">
-            <button
-              type="button"
-              class="secondary"
-              onclick={() => dispatch({ kind: "lock" })}
+
+          <section class="card" aria-labelledby="copies-title">
+            <h3 id="copies-title" tabindex="-1">Copies of files</h3>
+            <fieldset
+              class="choice"
+              aria-labelledby="copies-title"
+              aria-describedby="file-cache-hint"
             >
-              <Icon name="lock" size={16} /> Lock
-            </button>
-            <button
-              type="button"
-              class="secondary"
-              onclick={() => signOut(account.email)}
-            >
-              <Icon name="log-out" size={16} /> Sign out
-            </button>
-          </div>
+              {#each FILE_CACHES as [size, label] (size)}
+                <label class="radio">
+                  <input
+                    type="radio"
+                    name="file-cache"
+                    checked={account.file_cache === size}
+                    onchange={() => dispatch({ kind: "set_file_cache", size })}
+                  />
+                  {label}
+                </label>
+              {/each}
+              <p class="hint" id="file-cache-hint">
+                Files you open on Cloud stay on this device, so that they open
+                while Cloud sleeps. When the copies run out of room, the files
+                opened longest ago are removed first.
+              </p>
+            </fieldset>
+          </section>
+
+          <section class="card" aria-labelledby="lock-title">
+            <h3 id="lock-title" tabindex="-1">Lock and sign out</h3>
+            <div class="apart">
+              {#if account.keep_unlocked !== null}
+                <KeepUnlocked
+                  bind:keep={
+                    () => account.keep_unlocked ?? false,
+                    (keep) => dispatch({ kind: "keep_unlocked", keep })
+                  }
+                  hint="Otherwise, you enter your password each time this page loads."
+                />
+              {/if}
+              <div class="leave">
+                <p class="hint">
+                  Lock keeps the account on this device, locked until you enter
+                  your password. Sign out removes the account from this device.
+                </p>
+                <div class="row">
+                  <button
+                    type="button"
+                    class="secondary sm"
+                    onclick={() => dispatch({ kind: "lock" })}
+                  >
+                    <Icon name="lock" size={16} /> Lock
+                  </button>
+                  <button
+                    type="button"
+                    class="secondary sm"
+                    onclick={() => signOut(account.email)}
+                  >
+                    <Icon name="log-out" size={16} /> Sign out
+                  </button>
+                </div>
+              </div>
+            </div>
+          </section>
         </div>
       </section>
 
@@ -852,15 +890,15 @@ function wake(home: HomeView, next: HTMLElement | null | undefined) {
 
   /* The nav, where the page has room for it, beside the sections and centred
    * with them. The sections narrow from 37rem to 29rem for it, today's 40rem
-   * to 32rem less their gutters: 44.5rem with the nav, the gap and padding. */
+   * to 32rem less their gutters: 45.5rem with the nav, the gap and padding. */
   .body > :global(nav) {
     display: none;
   }
 
-  @container settings (width >= 44.5rem) {
+  @container settings (width >= 45.5rem) {
     .body {
       display: grid;
-      grid-template-columns: 11rem minmax(0, 37rem);
+      grid-template-columns: 12rem minmax(0, 37rem);
       gap: var(--space-8);
       justify-content: center;
       /* The head's, so the nav's words start under its title at the least. */
@@ -919,6 +957,20 @@ function wake(home: HomeView, next: HTMLElement | null | undefined) {
     background: var(--surface);
   }
 
+  /* The settings of one card, further from each other than their own parts
+   * are. */
+  .apart {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-6);
+  }
+
+  .leave {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+  }
+
   /* A part of a card, under a rule from edge to edge, as far from it on
    * each side as the card's edges are from its words. */
   .part {
@@ -933,8 +985,8 @@ function wake(home: HomeView, next: HTMLElement | null | undefined) {
     font-weight: var(--fw-strong);
   }
 
-  /* A line of the account: its label and value, its buttons at the right,
-   * or under it where they don't fit. */
+  /* The email: its value, its buttons at the right, or under it where they
+   * don't fit. */
   .line {
     display: flex;
     flex-direction: column;
@@ -948,24 +1000,19 @@ function wake(home: HomeView, next: HTMLElement | null | undefined) {
     align-items: center;
   }
 
-  .line-text {
+  .line .value {
     flex: 1 1 auto;
     min-width: 0;
   }
 
-  .line .label {
-    color: var(--text-muted);
-    font-size: var(--fs-sm);
-  }
-
   /* The number too, which `.mono` alone would make smaller. */
-  .line .value {
+  .card .value {
     color: var(--text-strong);
     font-size: var(--fs-sm);
     overflow-wrap: anywhere;
   }
 
-  .line .value.muted {
+  .card .value.muted {
     color: var(--text-muted);
   }
 
@@ -1103,9 +1150,25 @@ function wake(home: HomeView, next: HTMLElement | null | undefined) {
     font-weight: var(--fw-label);
   }
 
+  /* A checkbox's row as a radio's: its words are an option's, not a name's. */
+  .settings :global(.check) {
+    gap: var(--space-2);
+    color: var(--text);
+    font-weight: 400;
+  }
+
+  .settings :global(.check input) {
+    width: 1rem;
+    height: 1rem;
+  }
+
+  /* A connection's grants are options too. */
+  .settings :global(label.grant .name) {
+    font-weight: 400;
+  }
+
   .check .hint {
     display: block;
-    font-weight: 400;
   }
 
   .deposit button {

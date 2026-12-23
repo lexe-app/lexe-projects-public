@@ -88,9 +88,12 @@ function settings(email: string | null, change: EmailChange | null = null) {
 const submitButton = (dialog: HTMLDialogElement | null) =>
   dialog?.querySelector<HTMLButtonElement>("button[type=submit]");
 
-/** The email line's words, buttons and all. */
+/** The words of the email's card, buttons and all. */
 const emailRow = (target: HTMLElement) =>
-  target.querySelector(".line.email")?.textContent?.replace(/\s+/g, " ").trim();
+  target
+    .querySelector("[aria-labelledby=email-title]")
+    ?.textContent?.replace(/\s+/g, " ")
+    .trim();
 
 describe("the account's email, in Settings", () => {
   it("is none, which the user can add", () => {

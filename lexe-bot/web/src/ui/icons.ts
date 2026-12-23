@@ -2,7 +2,7 @@
 
 /**
  * Stroke paths on a 24px grid, drawn in `currentColor`. Some icons are from
- * Lucide: `card`, `check`, `chevron-down`, `plug`, `plus`, `wallet`,
+ * Lucide: `bell`, `card`, `check`, `chevron-down`, `plug`, `plus`, `wallet`,
  * `wrap-text` and `x`, under the license in `Lucide-LICENSE.txt`.
  */
 export const PATHS = {
@@ -11,6 +11,7 @@ export const PATHS = {
   "arrow-down": '<path d="M12 5v14M6 13l6 6 6-6"/>',
   "arrow-right": '<path d="M5 12h14M13 6l6 6-6 6"/>',
   "arrow-up": '<path d="M12 19V5M6 11l6-6 6 6"/>',
+  bell: '<path d="M10.268 21a2 2 0 0 0 3.464 0"/><path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326"/>',
   bookmark: '<path d="M6.5 3.5h11v17L12 16.5l-5.5 4Z"/>',
   bot: '<rect x="4" y="8" width="16" height="12" rx="2.5"/><path d="M12 8V4.5M9 13v2M15 13v2"/>',
   branch:

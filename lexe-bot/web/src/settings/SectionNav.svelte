@@ -1,19 +1,26 @@
 <script lang="ts">
 import { on } from "svelte/events";
 import { prefersReducedMotion } from "svelte/motion";
+import { canNotify } from "../lib/notices.svelte";
 import { views } from "../lib/views.svelte";
 import Icon from "../ui/Icon.svelte";
+import { depositLines } from "./deposit";
 import { type Entry, entries, inView, keepPin, type Pin } from "./sections";
 
 /**
- * Settings' sections, and Sign-in's cards and the homes under theirs, each a
+ * Settings' sections, with their cards and the homes under them, each a
  * button that goes to it, with the one in view of `scroller`, the page's
  * scrolling box, marked. The page shows it where it has the width.
  */
 let { scroller }: { scroller: HTMLElement } = $props();
 
 let nav: HTMLElement;
-const list = $derived(entries(!!views.settings, views.homes));
+const list = $derived.by(() => {
+  const { settings, homes } = views;
+  const away = !!settings && depositLines(settings, null).length > 0;
+  const notifications = canNotify();
+  return entries({ settings: !!settings, away, notifications }, homes);
+});
 /** Each entry, those under it after it, in the page's order. */
 const flat = $derived(list.flatMap((entry) => [entry, ...(entry.under ?? [])]));
 /** The entry in view, as the page last stood. */
@@ -69,6 +76,23 @@ $effect(() => {
   };
 });
 
+/** How far the nav's cut edges fade, in pixels: `--fade`. */
+const FADE = 32;
+
+// As another entry is marked, where the nav is taller than its box: scrolls
+// the nav as little as shows the entry whole, clear of the fade.
+$effect(() => {
+  if (!current) return;
+  const marked = nav.querySelector<HTMLElement>("[aria-current]");
+  if (!marked) return;
+  const top = marked.offsetTop - FADE;
+  const bottom = marked.offsetTop + marked.offsetHeight + FADE;
+  if (nav.scrollTop > top) nav.scrollTop = top;
+  else if (nav.scrollTop + nav.clientHeight < bottom) {
+    nav.scrollTop = bottom - nav.clientHeight;
+  }
+});
+
 /**
  * Scrolls `entry`'s place up level with the nav, or as far as it goes, and
  * focuses its heading, for the keyboard and a screen reader to follow.
@@ -122,17 +146,93 @@ function go(entry: Entry) {
 {/snippet}
 
 <style>
+  /* How far each end of the nav is cut: 0 with nothing past it, rising to 1
+   * over its first `--fade`. */
+  @property --cut-top {
+    syntax: "<number>";
+    inherits: false;
+    initial-value: 0;
+  }
+
+  @property --cut-bottom {
+    syntax: "<number>";
+    inherits: false;
+    initial-value: 0;
+  }
+
   nav {
+    --fade: 2rem;
+
     position: sticky;
     top: var(--space-4);
     align-self: start;
-    max-height: calc(100dvh - var(--space-8));
+    /* The window's, less the page's head and the gap above and below, so its
+     * last entry shows before the page has scrolled too. */
+    max-height: calc(100dvh - 3.5rem - var(--space-8));
     /* The first entry's words level with the first section's title, a line
      * of `--fs-lg` at 1.25, and the icons at the column's edge, their hover
      * and mark past it. */
     margin: calc(var(--space-4) - (2rem - 1.25 * var(--fs-lg)) / 2) 0 0
       calc(-1 * var(--space-3));
     overflow-y: auto;
+  }
+
+  /* As a `.sideways` box's sides: an end with more past it fades out, and
+   * neither does while all fits. The nav has no border to keep, so the mask
+   * is on the box itself, and stays as its content scrolls. */
+  @supports (animation-timeline: scroll()) {
+    nav {
+      mask-image: linear-gradient(
+        to bottom,
+        rgb(0 0 0 / calc(1 - var(--cut-top))),
+        #000 var(--fade),
+        #000 calc(100% - var(--fade)),
+        rgb(0 0 0 / calc(1 - var(--cut-bottom)))
+      );
+      animation:
+        1ms linear both cut-top,
+        1ms linear both cut-bottom;
+      animation-timeline: scroll(self y);
+      animation-range:
+        0 min(var(--fade), 100%),
+        max(0%, 100% - var(--fade)) 100%;
+    }
+  }
+
+  /* Without them, a faint shadow, which covers in the page's colour scroll
+   * over at either end. */
+  @supports not (animation-timeline: scroll()) {
+    nav {
+      --edge: rgb(13 16 17 / 0.05);
+      background:
+        linear-gradient(to bottom, var(--bg) 50%, transparent) left top / 100%
+        var(--fade) no-repeat local,
+        linear-gradient(to top, var(--bg) 50%, transparent) left bottom / 100%
+        var(--fade) no-repeat local,
+        linear-gradient(to bottom, var(--edge), transparent) left top / 100%
+        1rem no-repeat scroll,
+        linear-gradient(to top, var(--edge), transparent) left bottom / 100%
+        1rem no-repeat scroll;
+    }
+
+    :global(:root[data-theme="dark"]) nav {
+      --edge: rgb(0 0 0 / 0.3);
+    }
+  }
+
+  @keyframes cut-top {
+    to {
+      --cut-top: 1;
+    }
+  }
+
+  @keyframes cut-bottom {
+    from {
+      --cut-bottom: 1;
+    }
+    to {
+      --cut-bottom: 0;
+    }
   }
 
   ul {

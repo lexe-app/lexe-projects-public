@@ -98,9 +98,4 @@ describe("the setting to notify of a turn's end", () => {
     expect(box().checked).toBe(false);
     expect(lines()).toEqual([BLOCKED]);
   });
-
-  it("isn't there without the browser's notifications", () => {
-    vi.stubGlobal("Notification", undefined);
-    expect(show().text()).toBe("");
-  });
 });

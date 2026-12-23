@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { flushSync } from "svelte";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   AccountView,
   Client,
@@ -13,7 +13,11 @@ import { verificationView } from "../test/verification";
 import SettingsPage from "./SettingsPage.svelte";
 
 connect({ subscribe() {}, dispatch() {} } as unknown as Client);
+beforeEach(() => {
+  vi.stubGlobal("Notification", { permission: "default" });
+});
 afterEach(() => {
+  vi.unstubAllGlobals();
   views.settings = null;
   views.homes = [];
 });
@@ -80,8 +84,7 @@ const home = (id: string, name: string): HomeView => ({
 });
 
 /**
- * Settings, and its nav: each entry's words, indented under Sign-in and
- * Homes.
+ * Settings, and its nav: each entry's words, indented under its section's.
  */
 function page() {
   const shown = render(SettingsPage, { account, ondelete: () => {} });
@@ -100,21 +103,33 @@ function page() {
     )!;
   const current = () =>
     nav().querySelector("[aria-current=location]")?.textContent?.trim();
-  return { ...shown, nav, entries, entry, current };
+  /** The page's own headings, of its sections, their cards and the homes. */
+  const headings = () =>
+    [
+      ...shown.target.querySelectorAll<HTMLElement>(
+        ".sections > section > h2, .section-head > h2, .cards > section > h3, .home h3",
+      ),
+    ].map((heading) => heading.textContent?.trim());
+  return { ...shown, nav, entries, entry, current, headings };
 }
 
 describe("Settings' nav", () => {
-  it("lists the sections, Sign-in's cards under it, and About you, Agent and Verification once they come", () => {
+  it("lists the sections, their cards under them, and About you, Agent and Verification once they come", () => {
     views.homes = [home("cloud", "Cloud")];
     const { entries } = page();
     expect(entries()).toEqual([
       "Sign-in",
       "  Account number",
+      "  Email",
       "  Password",
       "  Recovery code",
       "Homes",
       "  Cloud",
       "This device",
+      "  Appearance",
+      "  Notifications",
+      "  Copies of files",
+      "  Lock and sign out",
       "Delete account",
     ]);
 
@@ -123,14 +138,23 @@ describe("Settings' nav", () => {
     expect(entries()).toEqual([
       "Sign-in",
       "  Account number",
+      "  Email",
       "  Password",
       "  Recovery code",
       "About you",
       "Agent",
+      "  Model for new chats",
+      "  Approvals",
+      "  While you're away",
+      "  Memory",
       "Homes",
       "  Cloud",
       "Verification",
       "This device",
+      "  Appearance",
+      "  Notifications",
+      "  Copies of files",
+      "  Lock and sign out",
       "Delete account",
     ]);
   });
@@ -140,7 +164,7 @@ describe("Settings' nav", () => {
     const { entries } = page();
     const homes = () =>
       entries()
-        .slice(entries().indexOf("Homes"))
+        .slice(entries().indexOf("Homes"), entries().indexOf("This device"))
         .filter((e) => e?.startsWith("  "));
 
     views.homes = [home("cloud", "Cloud"), home("laptop", "Work laptop")];
@@ -181,6 +205,27 @@ describe("Settings' nav", () => {
     expect(current()).toBe("Verification");
   });
 
+  it("scrolls itself just far enough to show the marked entry, clear of its fade", () => {
+    const { nav, entry } = page();
+    // A nav 200 px high, whose entries are 32 px each, one under another.
+    const buttons = [...nav().querySelectorAll("button")];
+    Object.defineProperty(nav(), "clientHeight", { value: 200 });
+    buttons.forEach((button, i) => {
+      Object.defineProperty(button, "offsetTop", { value: 32 * i });
+      Object.defineProperty(button, "offsetHeight", { value: 32 });
+    });
+    const go = (i: number) => {
+      entry(buttons[i].textContent!.trim()).click();
+      flushSync();
+      return nav().scrollTop;
+    };
+
+    expect(go(2)).toBe(0);
+    expect(go(8)).toBe(9 * 32 + 32 - 200);
+    expect(go(7)).toBe(9 * 32 + 32 - 200);
+    expect(go(3)).toBe(3 * 32 - 32);
+  });
+
   it("goes to a home's name, and to the section without a heading", () => {
     views.homes = [home("cloud", "Cloud"), home("laptop", "Work laptop")];
     const { entry, current } = page();
@@ -202,15 +247,18 @@ describe("Settings' nav", () => {
   it("names each entry as its section's heading does, or its card's", () => {
     views.settings = settings;
     views.homes = [home("cloud", "Cloud")];
-    const { target, nav } = page();
-    const headings = [
-      ...target.querySelectorAll<HTMLElement>(
-        ".sections > section > h2, .section-head > h2, .cards > section > h3, .home h3",
-      ),
-    ].map((heading) => heading.textContent?.trim());
-    const labels = [...nav().querySelectorAll("button")].map((button) =>
-      button.textContent?.trim(),
-    );
-    expect([...headings, "Delete account"]).toEqual(labels);
+    const { headings, entries } = page();
+    const labels = () => entries().map((entry) => entry?.trim());
+    expect([...headings(), "Delete account"]).toEqual(labels());
+  });
+
+  it("has no card, and no entry, for what there is nothing to say or set of", () => {
+    vi.stubGlobal("Notification", undefined);
+    views.settings = { ...settings, deposit: { kind: "no_cloud_home" } };
+    const { headings, entries } = page();
+    const labels = entries().map((entry) => entry?.trim());
+    expect(labels).not.toContain("While you're away");
+    expect(labels).not.toContain("Notifications");
+    expect([...headings(), "Delete account"]).toEqual(labels);
   });
 });

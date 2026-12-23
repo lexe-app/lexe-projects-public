@@ -226,7 +226,7 @@ function setTz(tz: string | null) {
   .about {
     display: flex;
     flex-direction: column;
-    gap: var(--space-4);
+    gap: var(--space-6);
   }
 
   .name {
@@ -244,6 +244,8 @@ function setTz(tz: string | null) {
     display: flex;
     flex-direction: column;
     gap: var(--space-1);
+    /* Nearer than another setting would be. */
+    margin-top: calc(-1 * var(--space-2));
   }
 
   .count.over {

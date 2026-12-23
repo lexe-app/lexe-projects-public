@@ -816,7 +816,7 @@ async function failTwice({ page, shot }) {
 
 /** Settings' "While you're away": what lexe.cloud holds of the key. */
 async function away({ page, shot }) {
-  const block = page.getByRole("group", { name: "While you're away" });
+  const block = page.getByRole("region", { name: "While you're away" });
   await block.scrollIntoViewIfNeeded();
   await shot("away");
 }

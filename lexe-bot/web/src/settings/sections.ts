@@ -6,8 +6,8 @@ import type { IconName } from "../ui/icons";
 
 /**
  * An entry of the nav: the id of the heading it focuses, or of a section
- * without one, its icon and words, and the entries under it: Sign-in's for
- * each of its cards, Homes' for each home.
+ * without one, its icon and words, and the entries under it: Homes' for each
+ * home, and another section's for each of its cards, where they have titles.
  */
 export type Entry = {
   id: string;
@@ -24,17 +24,24 @@ export function homeTitle(home: HomeView): string {
   return `home-${home.id}-title`;
 }
 
-/**
- * The nav's entries, in the page's order. About you, Agent and Verification
- * show once the account's `settings` have come.
- */
-export function entries(settings: boolean, homes: HomeView[]): Entry[] {
+/** Which of the sections and cards that come and go the page shows. */
+export type Shown = {
+  /** About you, Agent and Verification, once the account's settings come. */
+  settings: boolean;
+  /** "While you're away", in Agent, while it has a line. */
+  away: boolean;
+  /** Notifications, where the browser has them. */
+  notifications: boolean;
+};
+
+/** The nav's entries, in the page's order. */
+export function entries(shown: Shown, homes: HomeView[]): Entry[] {
   const homeEntries = homes.map((home) => ({
     id: homeTitle(home),
     icon: homeIcon(home),
     label: home.name,
   }));
-  const withSettings = (...list: Entry[]) => (settings ? list : []);
+  const only = (when: boolean, ...list: Entry[]) => (when ? list : []);
   return [
     {
       id: "sign-in-title",
@@ -42,21 +49,51 @@ export function entries(settings: boolean, homes: HomeView[]): Entry[] {
       label: "Sign-in",
       under: [
         { id: "account-title", icon: "id-card", label: "Account number" },
+        { id: "email-title", icon: "mail", label: "Email" },
         { id: "password-title", icon: "lock", label: "Password" },
         { id: "recovery-title", icon: "key", label: "Recovery code" },
       ],
     },
-    ...withSettings(
+    ...only(
+      shown.settings,
       { id: "about-title", icon: "user", label: "About you" },
-      { id: "agent-title", icon: "bot", label: "Agent" },
+      {
+        id: "agent-title",
+        icon: "bot",
+        label: "Agent",
+        under: [
+          { id: "model-title", icon: "zap", label: "Model for new chats" },
+          { id: "approvals-title", icon: "check", label: "Approvals" },
+          ...only(shown.away, {
+            id: "away-title",
+            icon: "clock",
+            label: "While you're away",
+          }),
+          { id: "memory-title", icon: "bookmark", label: "Memory" },
+        ],
+      },
     ),
     { id: "homes-title", icon: "house", label: "Homes", under: homeEntries },
-    ...withSettings({
+    ...only(shown.settings, {
       id: "verification-title",
       icon: "shield-check",
       label: "Verification",
     }),
-    { id: "device-title", icon: "monitor", label: "This device" },
+    {
+      id: "device-title",
+      icon: "monitor",
+      label: "This device",
+      under: [
+        { id: "appearance-title", icon: "eye", label: "Appearance" },
+        ...only(shown.notifications, {
+          id: "notifications-title",
+          icon: "bell",
+          label: "Notifications",
+        }),
+        { id: "copies-title", icon: "file", label: "Copies of files" },
+        { id: "lock-title", icon: "log-out", label: "Lock and sign out" },
+      ],
+    },
     { id: "delete-account", icon: "trash", label: "Delete account" },
   ];
 }
@@ -66,15 +103,25 @@ export type View = { scrolled: number; height: number; content: number };
 
 /**
  * Which of the places at `tops`, in pixels below the top of `view`, is in
- * view: the last whose top has risen to a quarter of the way down, else the
- * first. The last places are too short to rise that far, so once the view is
- * scrolled to its end, it is the last.
+ * view: the first whose top is in the view's first quarter, else the last
+ * above it, else the first. Over the last of the scrolling, as much as the
+ * view is high, the quarter moves down the view to its end: the last places
+ * are too short to rise to the top, and so each has its turn, the last at
+ * the end.
  */
 export function inView(tops: number[], view: View): number {
   const { scrolled, height, content } = view;
-  if (scrolled > 0 && scrolled + height >= content - 1) return tops.length - 1;
+  const room = Math.max(content - height, 0);
+  const span = Math.min(room, height);
+  // Where the quarter begins: the view's top, until the last `span` of
+  // scrolling takes it to the view's end.
+  const line =
+    span > 0 ? (height * Math.max(scrolled - (room - span), 0)) / span : 0;
+  // A heading a click brought to the top may sit a fraction above it.
+  const first = tops.findIndex((top) => top >= line - 1);
+  if (first >= 0 && tops[first] <= line + height / 4) return first;
   return Math.max(
-    tops.findLastIndex((top) => top <= height / 4),
+    tops.findLastIndex((top) => top < line),
     0,
   );
 }
