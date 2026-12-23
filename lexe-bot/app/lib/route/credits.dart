@@ -29,7 +29,8 @@ import 'package:lexe_bot/models.dart' show hasPrices;
 import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/style.dart'
     show Fonts, LxIcons, LxPalette, LxRadius, Space;
-import 'package:lexe_bot/widget/components.dart' show SectionLabel, openPage;
+import 'package:lexe_bot/widget/components.dart'
+    show SectionLabel, dialogMargin, insetAppBar, openPage;
 import 'package:lexe_bot/widget/methods.dart' show MethodsPanel;
 import 'package:lexe_bot/widget/models.dart' show ModelPrices;
 import 'package:lexe_bot/widget/payment.dart'
@@ -155,18 +156,23 @@ class _CreditsPageState extends State<CreditsPage> {
   Widget build(BuildContext context) {
     final store = this.widget.store;
     final p = LxPalette.of(context);
-    final background = this.widget.inDialog ? p.surface : p.background;
+    final inDialog = this.widget.inDialog;
+    final background = inDialog ? p.surface : p.background;
+    final margin = inDialog ? dialogMargin : EdgeInsets.zero;
     return Scaffold(
       backgroundColor: background,
-      appBar: AppBar(
-        backgroundColor: background,
-        title: const Text("Credits"),
-        automaticallyImplyLeading: false,
-        leading: IconButton(
-          tooltip: "Close",
-          onPressed: () => Navigator.of(context).pop(),
-          icon: Icon(this.widget.inDialog ? LxIcons.close : LxIcons.back),
+      appBar: insetAppBar(
+        AppBar(
+          backgroundColor: background,
+          title: const Text("Credits"),
+          automaticallyImplyLeading: false,
+          leading: IconButton(
+            tooltip: "Close",
+            onPressed: () => Navigator.of(context).pop(),
+            icon: Icon(inDialog ? LxIcons.close : LxIcons.back),
+          ),
         ),
+        margin,
       ),
       body: ShowFocus(
         child: ListenableBuilder(
@@ -179,7 +185,7 @@ class _CreditsPageState extends State<CreditsPage> {
             final history = store.creditHistory.value;
             final credits = this.credits;
             return ListView(
-              padding: const EdgeInsets.only(bottom: Space.s600),
+              padding: margin.copyWith(bottom: Space.s600),
               children: [
                 if (credits != null) ...[
                   _Summary(credits: credits),

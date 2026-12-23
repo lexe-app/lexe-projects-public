@@ -74,6 +74,8 @@ import 'package:lexe_bot/widget/components.dart'
         bareAccountNumber,
         confirmForGood,
         copyText,
+        dialogMargin,
+        insetAppBar,
         openPage,
         smallOutlined;
 import 'package:lexe_bot/widget/connections.dart' show HomeConnections;
@@ -170,21 +172,25 @@ class _SettingsPageState extends State<SettingsPage> {
     final store = this.widget.store;
     final inDialog = this.widget.inDialog;
     final p = LxPalette.of(context);
+    final margin = inDialog ? dialogMargin : EdgeInsets.zero;
     return Scaffold(
       backgroundColor: inDialog ? p.surface : p.background,
-      appBar: AppBar(
-        backgroundColor: inDialog ? p.surface : p.background,
-        title: const Text("Settings"),
-        automaticallyImplyLeading: false,
-        leading: IconButton(
-          tooltip: "Close",
-          onPressed: () => Navigator.of(context).pop(),
-          icon: Icon(inDialog ? LxIcons.close : LxIcons.back),
+      appBar: insetAppBar(
+        AppBar(
+          backgroundColor: inDialog ? p.surface : p.background,
+          title: const Text("Settings"),
+          automaticallyImplyLeading: false,
+          leading: IconButton(
+            tooltip: "Close",
+            onPressed: () => Navigator.of(context).pop(),
+            icon: Icon(inDialog ? LxIcons.close : LxIcons.back),
+          ),
+          actions: const [
+            _SectionsMenu(),
+            SizedBox(width: Space.s100),
+          ],
         ),
-        actions: const [
-          _SectionsMenu(),
-          SizedBox(width: Space.s100),
-        ],
+        margin,
       ),
       body: ValueListenableBuilder(
         valueListenable: store.session,
@@ -196,6 +202,7 @@ class _SettingsPageState extends State<SettingsPage> {
             // A dialog is as wide as its page may be.
             useFullWidth: inDialog,
             padding: EdgeInsets.zero,
+            margin: margin,
             // So a home is built to scroll to, however far down.
             lazy: false,
             body: [

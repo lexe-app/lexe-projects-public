@@ -302,6 +302,34 @@ void main() {
     });
   }
 
+  testWidgets("a dialog sets the page in from its edges further than a phone "
+      "does, its bar's buttons too, and scrolls from the margins", (
+    tester,
+  ) async {
+    /// How far in from the page's left edge the account number's title and
+    /// the bar's "Close" are, and from its right edge the menu's button.
+    Future<List<double>> insets({required bool wide}) async {
+      await pumpSettings(tester, wide: wide);
+      final page = tester.getRect(find.byType(SettingsPage));
+      expect(tester.getSize(find.byType(CustomScrollView)).width, page.width);
+      return [
+        tester.getTopLeft(find.text("Account number").first).dx - page.left,
+        tester.getTopLeft(find.byIcon(wide ? LxIcons.close : LxIcons.back)).dx -
+            page.left,
+        page.right - tester.getTopRight(button).dx,
+      ];
+    }
+
+    final dialog = await insets(wide: true);
+    // Lined up with one another.
+    expect(dialog.toSet(), hasLength(1));
+    await tester.pumpWidget(const SizedBox.shrink());
+    final phone = await insets(wide: false);
+    for (final (i, inset) in dialog.indexed) {
+      expect(inset, greaterThan(phone[i]));
+    }
+  });
+
   testWidgets("a part's entry scrolls the page until its title is at the "
       "top, and focuses it", (tester) async {
     await pumpSettings(tester);

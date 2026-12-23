@@ -254,6 +254,17 @@ Future<void> openPage(
   );
 }
 
+/// What a page adds at its sides in a dialog, past its tiles' and labels' own
+/// padding, so that it isn't cramped there.
+const EdgeInsets dialogMargin = EdgeInsets.symmetric(horizontal: Space.s400);
+
+/// `bar` with its title and buttons set in by `margin`, in line with a page
+/// set in by the same.
+PreferredSizeWidget insetAppBar(AppBar bar, EdgeInsets margin) => PreferredSize(
+  preferredSize: bar.preferredSize,
+  child: Padding(padding: margin, child: bar),
+);
+
 /// The body of a single page: a scrollable column of `body`, at most
 /// [LxBreakpoints.mobile] wide and centered, and an optional `bottom`, such as
 /// the page's buttons, which fills what is left of the viewport and sits at
@@ -264,6 +275,7 @@ class ScrollableSinglePageBody extends StatelessWidget {
     required this.body,
     this.useFullWidth = false,
     this.padding = const EdgeInsets.symmetric(horizontal: Space.s600),
+    this.margin = EdgeInsets.zero,
     this.bottom,
     this.bottomPadding = const EdgeInsets.only(bottom: Space.s600),
     this.lazy = true,
@@ -275,7 +287,13 @@ class ScrollableSinglePageBody extends StatelessWidget {
   /// tell.
   final bool useFullWidth;
 
+  /// Around what scrolls, scrollbar and all.
   final EdgeInsets padding;
+
+  /// Within what scrolls, so that it scrolls from its margins too, and its
+  /// scrollbar stays at the edge.
+  final EdgeInsets margin;
+
   final Widget? bottom;
   final EdgeInsets bottomPadding;
 
@@ -326,18 +344,18 @@ class ScrollableSinglePageBody extends StatelessWidget {
       child: CustomScrollView(
         primary: true,
         scrollBehavior: const CupertinoScrollBehavior(),
-        slivers: this.useFullWidth
-            ? slivers
-            : [
-                for (final sliver in slivers)
-                  SliverPadding(
-                    padding: innerPadding,
-                    sliver: SliverConstrainedCrossAxis(
+        slivers: [
+          for (final sliver in slivers)
+            SliverPadding(
+              padding: innerPadding + this.margin,
+              sliver: this.useFullWidth
+                  ? sliver
+                  : SliverConstrainedCrossAxis(
                       maxExtent: maxWidth,
                       sliver: sliver,
                     ),
-                  ),
-              ],
+            ),
+        ],
       ),
     );
   }

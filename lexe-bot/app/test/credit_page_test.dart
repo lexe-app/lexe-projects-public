@@ -216,12 +216,13 @@ final failure = PlanFailureView(
   why: "No budget",
 );
 
-/// The page over `credits`, 800 wide and tall enough to build all of it,
-/// and what it sends from now.
+/// The page over `credits`, 800 wide and tall enough to build all of it, as
+/// in a dialog if `inDialog`, and what it sends from now.
 Future<TestStore> openPage(
   WidgetTester tester,
   CreditsView credits, {
   Size size = const Size(800, 3000),
+  bool inDialog = false,
 }) async {
   tester.view.physicalSize = size * tester.view.devicePixelRatio;
   addTearDown(tester.view.resetPhysicalSize);
@@ -231,7 +232,7 @@ Future<TestStore> openPage(
   await tester.pumpWidget(
     MaterialApp(
       theme: LxTheme.light(),
-      home: CreditsPage(store: t.store),
+      home: CreditsPage(store: t.store, inDialog: inDialog),
     ),
   );
   t.dispatched.clear();
@@ -1002,6 +1003,26 @@ void main() {
         expect(focused(tester, find.text("Retry now")), isTrue);
       }
     });
+  });
+
+  testWidgets("a dialog sets the page in from its edges further than a phone "
+      "does, its bar's button too, and scrolls from the margins", (
+    tester,
+  ) async {
+    Future<(double, double)> insets({required bool inDialog}) async {
+      await openPage(tester, noPlan(), inDialog: inDialog);
+      final page = tester.getRect(find.byType(CreditsPage));
+      expect(tester.getSize(find.byType(ListView)).width, page.width);
+      return (
+        tester.getTopLeft(find.text("PLAN")).dx - page.left,
+        tester.getTopLeft(find.byTooltip("Close")).dx - page.left,
+      );
+    }
+
+    final (label, close) = await insets(inDialog: true);
+    final (phoneLabel, phoneClose) = await insets(inDialog: false);
+    expect(label, greaterThan(phoneLabel));
+    expect(close, greaterThan(phoneClose));
   });
 
   group("extra credits", () {
