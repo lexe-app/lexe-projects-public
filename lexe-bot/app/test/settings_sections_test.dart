@@ -12,6 +12,7 @@ import 'package:lexe_bot/appearance.dart' show Appearance, AppearanceScope;
 import 'package:lexe_bot/route/settings.dart' show SettingsPage, openSettings;
 import 'package:lexe_bot/style.dart' show LxIcons, LxTheme;
 import 'package:lexe_bot/widget/chats.dart' show CreditsLabel;
+import 'package:lexe_bot/widget/components.dart' show AccountNumber, PartTitle;
 import 'package:lexe_bot/widget/homes.dart' show HomeTile;
 
 import 'fixtures.dart' show TestStore, aboutNothing, sendAsk, unverified;
@@ -172,6 +173,7 @@ void main() {
     expect(names(tester), [
       "Sign-in",
       "Account number",
+      "Email",
       "Password",
       "Recovery code",
       "Agent",
@@ -192,6 +194,7 @@ void main() {
     expect(names(tester), [
       "Sign-in",
       "Account number",
+      "Email",
       "Password",
       "Recovery code",
       "About you",
@@ -210,6 +213,7 @@ void main() {
         .dx;
     for (final under in [
       "Account number",
+      "Email",
       "Password",
       "Recovery code",
       "Cloud",
@@ -227,6 +231,7 @@ void main() {
     final headings = [
       "Sign-in",
       "Account number",
+      "Email",
       "Password",
       "Recovery code",
       "About you",
@@ -285,7 +290,47 @@ void main() {
       "Recovery code",
     );
     expect(gap(find.text("Sign-in"), "Account number"), lessThan(later));
+    expect(gap(find.text("Agent"), "Model for new chats"), lessThan(later));
     expect(gap(find.text("This device"), "Appearance"), lessThan(later));
+  });
+
+  testWidgets("a setting's name is written once, as its part's title, a "
+      "header, and no row has it", (tester) async {
+    await pumpSettings(tester);
+    for (final name in [
+      "Account number",
+      "Email",
+      "Password",
+      "Recovery code",
+      "Time zone",
+      "Model for new chats",
+      "Before the agent changes things",
+      "Memory",
+      "Appearance",
+      "Copies of files",
+    ]) {
+      expect(find.text(name), findsOne, reason: name);
+      expect(find.widgetWithText(PartTitle, name), findsOne, reason: name);
+      expect(headerOf(find.text(name)), findsOne, reason: name);
+    }
+    // Nothing to say of it here, so no title either.
+    expect(find.text("While you're away"), findsNothing);
+  });
+
+  testWidgets("two settings are further apart than a setting's choices, and "
+      "the routines' row is set apart from the memory's", (tester) async {
+    await pumpSettings(tester);
+    double between(Finder above, Finder below) =>
+        tester.getTopLeft(below).dy - tester.getBottomLeft(above).dy;
+    final choices = between(find.text("Light"), find.text("Dark"));
+    final settings = between(find.text("Dark"), find.text("Copies of files"));
+    // Tiles of one part touch.
+    final routines = between(
+      find.widgetWithText(SwitchListTile, "Remember across chats"),
+      find.widgetWithText(ListTile, "Your routines"),
+    );
+    expect(settings, greaterThan(choices + 4));
+    expect(routines, greaterThan(0));
   });
 
   testWidgets("Sign-in has the account's number and email, its password, and "
@@ -294,9 +339,11 @@ void main() {
     double top(Finder finder) => tester.getTopLeft(finder).dy;
     final order = [
       find.text("Sign-in"),
-      find.text("Account number").first,
-      find.text("Account number").last,
+      find.text("Account number"),
+      find.byType(AccountNumber),
       find.text("Email"),
+      find.text("None"),
+      find.widgetWithText(OutlinedButton, "Add"),
       find.text("Password"),
       find.widgetWithText(OutlinedButton, "Change password"),
       find.text("Recovery code"),
@@ -305,6 +352,14 @@ void main() {
     ];
     final tops = [for (final finder in order) top(finder)];
     expect(tops, [...tops]..sort());
+
+    // The number and the email are drawn alike, and so are the buttons.
+    TextStyle styleOf(Finder row) =>
+        DefaultTextStyle.of(tester.element(row)).style;
+    expect(styleOf(find.byType(AccountNumber)), styleOf(find.text("None")));
+    double height(String label) =>
+        tester.getSize(find.widgetWithText(OutlinedButton, label)).height;
+    expect(height("Replace recovery code"), height("Change password"));
 
     // The password's form waits behind its button.
     expect(find.text("Current password"), findsNothing);
@@ -328,9 +383,9 @@ void main() {
         await tester.sendKeyEvent(LogicalKeyboardKey.enter);
         await tester.pumpAndSettle();
         expect(entries, findsAtLeast(10));
-        // Sign-in, Account number, Password, Recovery code, About you, Agent,
-        // Homes, Cloud, Work laptop.
-        for (var i = 0; i < 9; i++) {
+        // Sign-in, Account number, Email, Password, Recovery code, About you,
+        // Agent, Homes, Cloud, Work laptop.
+        for (var i = 0; i < 10; i++) {
           await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
           await tester.pump();
         }

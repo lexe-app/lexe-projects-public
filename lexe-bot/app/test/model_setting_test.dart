@@ -181,9 +181,9 @@ SetSettingsIntent written(
 );
 
 void main() {
-  testWidgets("at 360 wide, the label takes one line, the menu under it", (
-    tester,
-  ) async {
+  testWidgets("at 360 wide, the title takes one line, the menu under it, in "
+      "line with it, which a screen reader calls by the title", (tester) async {
+    final semantics = tester.ensureSemantics();
     await pumpSettings(
       tester,
       models: const [
@@ -206,11 +206,21 @@ void main() {
     );
     expect({for (final box in boxes) box.top}, hasLength(1));
 
-    final menu = find.text("DeepSeek V4.1 Flash (1017)");
+    final shown = find.text("DeepSeek V4.1 Flash (1017)");
     expect(
-      tester.getTopLeft(menu).dy,
+      tester.getTopLeft(shown).dy,
       greaterThanOrEqualTo(tester.getBottomLeft(label).dy),
     );
+    expect(tester.getTopLeft(shown).dx, tester.getTopLeft(label).dx);
+    expect(
+      tester.getSemantics(menu),
+      isSemantics(
+        label: "$title\nDeepSeek V4.1 Flash (1017)",
+        isButton: true,
+        hasTapAction: true,
+      ),
+    );
+    semantics.dispose();
   });
 
   testWidgets("a fixed setting with no model shows the default, and a model "

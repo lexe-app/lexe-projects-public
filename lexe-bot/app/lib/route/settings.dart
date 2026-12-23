@@ -59,12 +59,13 @@ import 'package:lexe_bot/widget/about.dart' show AboutYou;
 import 'package:lexe_bot/widget/components.dart'
     show
         AccountNumber,
+        Description,
         DoneNote,
         ErrorLine,
         ErrorMessage,
         ErrorMessageSection,
         LxRadioTile,
-        PartTitle,
+        PartHeading,
         PasswordField,
         PasswordVerdict,
         ScrollableSinglePageBody,
@@ -212,8 +213,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 first: true,
               ),
               ListTile(
-                title: const Text("Account number"),
-                subtitle: AccountNumber(account.number),
+                title: AccountNumber(account.number),
                 trailing: IconButton(
                   tooltip: "Copy",
                   onPressed: () => copyText(
@@ -224,15 +224,11 @@ class _SettingsPageState extends State<SettingsPage> {
                   icon: const Icon(LxIcons.copy, size: 18),
                 ),
               ),
+              const _PartHeading("Email", icon: LxIcons.mail),
               EmailSetting(store: store, account: account),
               const _PartHeading("Password", icon: LxIcons.lock),
               Padding(
-                padding: const EdgeInsets.fromLTRB(
-                  Space.s400,
-                  Space.s100,
-                  Space.s400,
-                  0,
-                ),
+                padding: _partPadding,
                 child: ChangePasswordForm(
                   store: store,
                   changing: account.changingPassword,
@@ -267,23 +263,18 @@ class _SettingsPageState extends State<SettingsPage> {
               const _Rule(),
               const _Heading("Homes", LxIcons.home),
               // What the page says of all the homes, as About you's intro.
-              Padding(
-                padding: const EdgeInsets.fromLTRB(
+              const Padding(
+                padding: EdgeInsets.fromLTRB(
                   Space.s400,
                   0,
                   Space.s400,
                   Space.s200,
                 ),
-                child: Text(
+                child: Description(
                   "A home is where the agent runs: Cloud, or your own "
                   "computer with lexebot. New chats go to the home you "
                   "choose. To use your computer from this device, pair this "
                   "device with the computer.",
-                  style: Fonts.fontUI.copyWith(
-                    color: p.fgSecondary,
-                    fontSize: Fonts.size200,
-                    height: 1.35,
-                  ),
                 ),
               ),
               ListenableBuilder(
@@ -377,15 +368,17 @@ class _SettingsPageState extends State<SettingsPage> {
                 child: ListTile(
                   leading: const Icon(LxIcons.shield),
                   title: const Text("Verification"),
-                  subtitle: const Text("What this device checked of the hosts"),
+                  subtitle: const Description(
+                    "What this device checked of the hosts",
+                  ),
                   onTap: () => openVerification(context, store),
                 ),
               ),
               const _Rule(),
               const _Heading("This device", LxIcons.monitor),
-              const _PartHeading("Appearance", first: true),
+              const PartHeading("Appearance", first: true),
               const _AppearanceSetting(),
-              const _PartHeading("Copies of files"),
+              const PartHeading("Copies of files"),
               _FileCacheSetting(
                 cache: account.fileCache,
                 dispatch: store.dispatch,
@@ -403,7 +396,7 @@ class _SettingsPageState extends State<SettingsPage> {
               ListTile(
                 leading: const Icon(LxIcons.lock),
                 title: const Text("Lock"),
-                subtitle: const Text(
+                subtitle: const Description(
                   "Keeps the account on this device, locked until you enter "
                   "your password",
                 ),
@@ -415,7 +408,9 @@ class _SettingsPageState extends State<SettingsPage> {
               ListTile(
                 leading: Icon(LxIcons.logout, color: p.error),
                 title: Text("Sign out", style: TextStyle(color: p.error)),
-                subtitle: const Text("Removes the account from this device"),
+                subtitle: const Description(
+                  "Removes the account from this device",
+                ),
                 onTap: () => confirmSignOut(context, store),
               ),
               // Apple requires deleting the account to be findable in the
@@ -490,37 +485,33 @@ class _Heading extends StatelessWidget {
 }
 
 /// The title of a part of a section, as Sign-in's "Password", which the
-/// menu of sections lists under the section by `icon`, if given.
+/// menu of sections lists under the section by `icon`.
 class _PartHeading extends StatelessWidget {
-  const _PartHeading(this.name, {this.icon, this.first = false});
+  const _PartHeading(this.name, {required this.icon, this.first = false});
 
   final String name;
-  final IconData? icon;
+  final IconData icon;
 
-  /// First in its section, whose name above it already sets it off.
+  /// First in its section.
   final bool first;
 
   @override
-  Widget build(BuildContext context) {
-    final heading = Semantics(
-      header: true,
-      // Nearer to what it names than to what is above it, past a tile's own
-      // padding, or past the space under the section's name.
-      child: Padding(
-        padding: EdgeInsets.fromLTRB(
-          Space.s400,
-          this.first ? Space.s200 : Space.s450,
-          Space.s400,
-          0,
-        ),
-        child: PartTitle(this.name),
-      ),
-    );
-    final icon = this.icon;
-    if (icon == null) return heading;
-    return _Place(name: this.name, icon: icon, under: true, child: heading);
-  }
+  Widget build(BuildContext context) => _Place(
+    name: this.name,
+    icon: this.icon,
+    under: true,
+    child: PartHeading(this.name, first: this.first),
+  );
 }
+
+/// Around a part's text and buttons, under its title, with room before what
+/// follows, as a tile has of its own.
+const EdgeInsets _partPadding = EdgeInsets.fromLTRB(
+  Space.s400,
+  Space.s100,
+  Space.s400,
+  Space.s300,
+);
 
 /// What a part's choices do, under them, with room before what follows.
 class _PartHint extends StatelessWidget {
@@ -531,14 +522,7 @@ class _PartHint extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Padding(
     padding: const EdgeInsets.fromLTRB(Space.s400, 0, Space.s400, Space.s300),
-    child: Text(
-      this.hint,
-      style: Fonts.fontUI.copyWith(
-        color: LxPalette.of(context).fgSecondary,
-        fontSize: Fonts.size200,
-        height: 1.35,
-      ),
-    ),
+    child: Description(this.hint),
   );
 }
 
@@ -728,30 +712,19 @@ class _RecoveryCodeSettingState extends State<RecoveryCodeSetting> {
         : first
         ? "Your old recovery code no longer works. Make a new code."
         : null;
-    final secondary = Fonts.fontUI.copyWith(
-      color: p.fgSecondary,
-      fontSize: Fonts.size200,
-      height: 1.35,
-    );
     // Under its title, which names it: why, then a button, as the password's
-    // part has, with room under it as the email's buttons have.
+    // part has.
     return Padding(
-      padding: const EdgeInsets.fromLTRB(
-        Space.s400,
-        Space.s100,
-        Space.s400,
-        Space.s300,
-      ),
+      padding: _partPadding,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           if (warning != null)
-            Text(warning, style: secondary.copyWith(color: p.warning))
+            Description(warning, color: p.warning)
           else
-            Text(
+            const Description(
               "If you lost your recovery code, or someone else may have seen "
               "the code, replace the code. The old code then stops working.",
-              style: secondary,
             ),
           const SizedBox(height: Space.s300),
           OutlinedButton(
@@ -759,6 +732,7 @@ class _RecoveryCodeSettingState extends State<RecoveryCodeSetting> {
               this.setState(() => this.taken = null);
               openReplaceRecoveryCode(context, this.widget.store);
             },
+            style: smallOutlined(),
             child: Text(
               first ? "Make a recovery code" : "Replace recovery code",
             ),
@@ -987,34 +961,28 @@ class _EmailSettingState extends State<EmailSetting> {
       RemovingEmailChange() => true,
       _ => false,
     };
-    final secondary = Fonts.fontUI.copyWith(
-      color: p.fgSecondary,
-      fontSize: Fonts.size200,
-      height: 1.35,
-    );
 
     // The tile's own padding, for what is under it.
     const inset = EdgeInsets.symmetric(horizontal: Space.s400);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        ListTile(title: const Text("Email"), subtitle: Text(current ?? "None")),
+        ListTile(title: Text(current ?? "None")),
         if (account.emailRefused)
           Padding(
             padding: inset.copyWith(bottom: Space.s200),
-            child: Text(
+            child: Description(
               "Mail to this address isn't getting through. Change the "
               "address, or notices and a reset link won't reach you.",
-              style: secondary.copyWith(color: p.warning),
+              color: p.warning,
             ),
           ),
         if (current != null && !this.editing)
-          Padding(
+          const Padding(
             padding: inset,
-            child: Text(
+            child: Description(
               "You sign in with this email. Each sign-in with the email "
               "takes a code from your inbox.",
-              style: secondary,
             ),
           ),
         Padding(
@@ -1364,7 +1332,6 @@ class _AgentSettings extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final store = this.store;
-    final p = LxPalette.of(context);
     return ListenableBuilder(
       listenable: Listenable.merge([
         store.settings,
@@ -1397,87 +1364,95 @@ class _AgentSettings extends StatelessWidget {
         final chosen = settings.modelFixed ? model : _lastUsedValue;
         // "Last used"'s row, and its name on the closed menu.
         const lastUsed = Text("Last used");
+        const modelTitle = "Model for new chats";
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // The menu under its label, where a model's long name fits.
+            // The menu under its title, where a model's long name fits.
+            const PartHeading(modelTitle, first: true),
             ListTile(
-              title: const Text("Model for new chats"),
-              subtitle: DropdownButton<String>(
-                value: chosen,
-                isExpanded: true,
-                // As tall as the caption needs.
-                itemHeight: null,
-                underline: const SizedBox.shrink(),
-                onChanged: (value) {
-                  if (value == _pricesValue) {
-                    openModelPrices(context, models);
-                  } else if (value == _lastUsedValue) {
-                    store.setSettings(modelFixed: false);
-                  } else {
-                    store.setSettings(model: value, modelFixed: true);
-                  }
-                },
-                selectedItemBuilder: (context) => [
-                  const SizedBox.shrink(),
-                  lastUsed,
-                  for (final choice in choices) Text(choice.name),
-                  if (hasPrices(models)) const SizedBox.shrink(),
-                ],
-                items: [
-                  // A rule under the caption, and over the prices' item.
-                  const DropdownMenuItem(
-                    value: _captionValue,
-                    enabled: false,
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        SizedBox(height: Space.s200),
-                        ModelsCaption(),
-                        SizedBox(height: Space.s300),
-                        Divider(),
-                      ],
-                    ),
-                  ),
-                  const DropdownMenuItem(
-                    value: _lastUsedValue,
-                    child: lastUsed,
-                  ),
-                  for (final choice in choices)
-                    DropdownMenuItem(
-                      value: choice.id,
-                      child: ModelChoice(model: choice),
-                    ),
-                  if (hasPrices(models))
-                    DropdownMenuItem(
-                      value: _pricesValue,
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const Divider(),
-                          // The rule at the item's top, as tall as the others.
-                          ConstrainedBox(
-                            constraints: const BoxConstraints(
-                              minHeight: kMinInteractiveDimension - 1,
-                            ),
-                            child: const Row(
-                              children: [
-                                Icon(LxIcons.credits, size: 18),
-                                SizedBox(width: Space.s300),
-                                Flexible(child: Text(pricesItem)),
-                              ],
-                            ),
-                          ),
-                        ],
+              // One node, which a screen reader calls by the title.
+              title: MergeSemantics(
+                child: Semantics(
+                  label: modelTitle,
+                  child: DropdownButton<String>(
+                    value: chosen,
+                    isExpanded: true,
+                    // As tall as the caption needs.
+                    itemHeight: null,
+                    underline: const SizedBox.shrink(),
+                    onChanged: (value) {
+                      if (value == _pricesValue) {
+                        openModelPrices(context, models);
+                      } else if (value == _lastUsedValue) {
+                        store.setSettings(modelFixed: false);
+                      } else {
+                        store.setSettings(model: value, modelFixed: true);
+                      }
+                    },
+                    selectedItemBuilder: (context) => [
+                      const SizedBox.shrink(),
+                      lastUsed,
+                      for (final choice in choices) Text(choice.name),
+                      if (hasPrices(models)) const SizedBox.shrink(),
+                    ],
+                    items: [
+                      // A rule under the caption, and over the prices' item.
+                      const DropdownMenuItem(
+                        value: _captionValue,
+                        enabled: false,
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            SizedBox(height: Space.s200),
+                            ModelsCaption(),
+                            SizedBox(height: Space.s300),
+                            Divider(),
+                          ],
+                        ),
                       ),
-                    ),
-                ],
+                      const DropdownMenuItem(
+                        value: _lastUsedValue,
+                        child: lastUsed,
+                      ),
+                      for (final choice in choices)
+                        DropdownMenuItem(
+                          value: choice.id,
+                          child: ModelChoice(model: choice),
+                        ),
+                      if (hasPrices(models))
+                        DropdownMenuItem(
+                          value: _pricesValue,
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Divider(),
+                              // The rule at the item's top, as tall as the
+                              // others.
+                              ConstrainedBox(
+                                constraints: const BoxConstraints(
+                                  minHeight: kMinInteractiveDimension - 1,
+                                ),
+                                child: const Row(
+                                  children: [
+                                    Icon(LxIcons.credits, size: 18),
+                                    SizedBox(width: Space.s300),
+                                    Flexible(child: Text(pricesItem)),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
               ),
             ),
             // Before the agent changes things, it asks or goes ahead, but a
             // machine home without a sandbox still asks for some tools.
-            const _PartHeading("Before the agent changes things"),
+            const PartHeading("Before the agent changes things"),
             RadioGroup<ApprovalMode>(
               groupValue: settings.mode,
               onChanged: (mode) => store.setSettings(mode: mode),
@@ -1497,7 +1472,7 @@ class _AgentSettings extends StatelessWidget {
                           for (final line in asking)
                             Padding(
                               padding: const EdgeInsets.only(top: Space.s100),
-                              child: Text(line),
+                              child: Description(line),
                             ),
                         ],
                       ),
@@ -1508,7 +1483,7 @@ class _AgentSettings extends StatelessWidget {
               ),
             ),
             // A mail sent can't be taken back, so going ahead asks first.
-            _PartHeading(send.label),
+            PartHeading(send.label),
             RadioGroup<SendMode>(
               groupValue: send.mode,
               onChanged: (mode) async {
@@ -1537,50 +1512,50 @@ class _AgentSettings extends StatelessWidget {
             _PartHint(send.detail),
             // What lexe.cloud holds of the cloud home, which nothing here
             // changes.
-            if (away.isNotEmpty)
-              ListTile(
-                title: const Text("While you're away"),
-                subtitle: DefaultTextStyle.merge(
-                  style: TextStyle(color: p.fgSecondary),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    spacing: Space.s200,
-                    children: [for (final line in away) Text(line)],
-                  ),
-                ),
-              ),
-            if (toWake != null)
+            if (away.isNotEmpty) ...[
+              const PartHeading("While you're away"),
               Padding(
-                padding: const EdgeInsets.fromLTRB(
-                  Space.s400,
-                  0,
-                  Space.s400,
-                  Space.s200,
-                ),
-                child: Align(
-                  alignment: AlignmentDirectional.centerStart,
-                  child: OutlinedButton(
-                    onPressed: () =>
-                        store.dispatch(rs.WakeIntent(home: toWake.home.id)),
-                    style: smallOutlined(),
-                    child: Text(toWake.label),
-                  ),
+                padding: _partPadding,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      spacing: Space.s200,
+                      children: [for (final line in away) Description(line)],
+                    ),
+                    if (toWake != null) ...[
+                      const SizedBox(height: Space.s300),
+                      OutlinedButton(
+                        onPressed: () =>
+                            store.dispatch(rs.WakeIntent(home: toWake.home.id)),
+                        style: smallOutlined(),
+                        child: Text(toWake.label),
+                      ),
+                    ],
+                  ],
                 ),
               ),
+            ],
+            const PartHeading("Memory"),
             SwitchListTile.adaptive(
               title: const Text("Remember across chats"),
-              subtitle: Text(
+              subtitle: const Description(
                 "When this setting is off, new chats start without the "
                 "memory, and your agent adds nothing to the memory. The "
                 "memory stays until you clear it.",
-                style: TextStyle(color: p.fgSecondary),
               ),
               value: settings.memory,
               onChanged: (memory) => store.setSettings(memory: memory),
             ),
+            // A way to another page, not part of "Memory": as far from it as a
+            // part's title would be.
+            const SizedBox(height: Space.s300),
             ListTile(
               title: const Text("Your routines"),
-              subtitle: const Text("Prompts your homes run on a schedule"),
+              subtitle: const Description(
+                "Prompts your homes run on a schedule",
+              ),
               trailing: const Icon(LxIcons.chevronRight),
               onTap: () => openRoutines(context, store, onChat: this.onChat),
             ),
@@ -1770,7 +1745,6 @@ class _ChangePasswordFormState extends State<ChangePasswordForm> {
 
   @override
   Widget build(BuildContext context) {
-    final p = LxPalette.of(context);
     final changing = this.widget.changing;
     if (!this.open) {
       return Wrap(
@@ -1795,15 +1769,10 @@ class _ChangePasswordFormState extends State<ChangePasswordForm> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Text(
+          const Description(
             "Your password encrypts your account. Changing your password "
             "signs out your other devices, but your recovery code stays the "
             "same and your agent keeps running.",
-            style: Fonts.fontUI.copyWith(
-              color: p.fgSecondary,
-              fontSize: Fonts.size200,
-              height: 1.35,
-            ),
           ),
           const SizedBox(height: Space.s300),
           PasswordField(

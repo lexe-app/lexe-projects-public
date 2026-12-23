@@ -40,6 +40,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/appearance.dart' show Appearance, AppearanceScope;
 import 'package:lexe_bot/route/settings.dart' show SettingsPage, depositLines;
 import 'package:lexe_bot/style.dart' show LxTheme;
+import 'package:lexe_bot/widget/components.dart' show PartTitle;
 
 import 'fake.dart';
 import 'fixtures.dart'
@@ -162,6 +163,11 @@ void main() {
       final wakes = offered("Wake now");
       expect(wakes, findsNWidgets(2));
       final under = wakes.first;
+      final title = find.widgetWithText(PartTitle, "While you're away");
+      expect(
+        tester.getTopLeft(title).dy,
+        lessThan(tester.getTopLeft(under).dy),
+      );
       expect(
         tester.getTopLeft(under).dy,
         lessThan(tester.getTopLeft(find.text("Remember across chats")).dy),

@@ -24,7 +24,15 @@ import 'package:lexe_bot/about.dart'
 import 'package:lexe_bot/style.dart'
     show Fonts, LxIcons, LxPalette, LxRadius, Space;
 import 'package:lexe_bot/widget/components.dart'
-    show DoneNote, LxRadioTile, SectionLabel, announce, openPage, seconds;
+    show
+        Description,
+        DoneNote,
+        LxRadioTile,
+        PartHeading,
+        SectionLabel,
+        announce,
+        openPage,
+        seconds;
 
 /// What the user saved last in [AboutYou].
 enum _Saved { name, tz }
@@ -235,14 +243,9 @@ class _AboutYouState extends State<AboutYou> {
         this.widget.heading,
         Padding(
           padding: inset,
-          child: Text(
+          child: const Description(
             "Your agent uses this name and time zone in every chat. You can "
             "also tell your agent to change the name or time zone.",
-            style: Fonts.fontUI.copyWith(
-              color: p.fgSecondary,
-              fontSize: Fonts.size200,
-              height: 1.35,
-            ),
           ),
         ),
         const SizedBox(height: Space.s300),
@@ -272,6 +275,9 @@ class _AboutYouState extends State<AboutYou> {
             padding: EdgeInsets.fromLTRB(Space.s400, Space.s200, Space.s400, 0),
             child: DoneNote("Name saved"),
           ),
+        // As much room as the page's other parts end in.
+        const SizedBox(height: Space.s300),
+        const PartHeading("Time zone"),
         RadioGroup<bool>(
           groupValue: chosen,
           onChanged: (fixed) {
@@ -286,7 +292,6 @@ class _AboutYouState extends State<AboutYou> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              const ListTile(title: Text("Time zone")),
               LxRadioTile(
                 value: false,
                 title: Text(

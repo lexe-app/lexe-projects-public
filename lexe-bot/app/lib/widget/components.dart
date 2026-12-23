@@ -480,6 +480,55 @@ class PartTitle extends StatelessWidget {
   );
 }
 
+/// A [PartTitle] with the space Settings has around it: the same above each
+/// one but a section's first, so what is above it ends in room of its own, as
+/// a tile does.
+class PartHeading extends StatelessWidget {
+  const PartHeading(this.title, {super.key, this.first = false});
+
+  final String title;
+
+  /// First in its section, whose name above it already sets it off.
+  final bool first;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    header: true,
+    // Nearer to what it names than to what is above it, past a tile's own
+    // padding, or past the space under the section's name.
+    child: Padding(
+      padding: EdgeInsets.fromLTRB(
+        Space.s400,
+        this.first ? Space.s200 : Space.s500,
+        Space.s400,
+        0,
+      ),
+      child: PartTitle(this.title),
+    ),
+  );
+}
+
+/// What Settings says of a setting, or of a section, under its title or in
+/// its row, in `color` if not the secondary one, as a warning is.
+class Description extends StatelessWidget {
+  const Description(this.text, {super.key, this.color});
+
+  final String text;
+  final Color? color;
+
+  @override
+  Widget build(BuildContext context) => Text(
+    this.text,
+    style: Fonts.fontUI.copyWith(
+      color: this.color ?? LxPalette.of(context).fgSecondary,
+      fontSize: Fonts.size200,
+      height: 1.35,
+      // The page's own, which a tile's subtitle doesn't inherit.
+      letterSpacing: Theme.of(context).textTheme.bodyMedium?.letterSpacing,
+    ),
+  );
+}
+
 /// A card's button, smaller than a page's: the answers to an approval, and
 /// the ways to connect mail or calendar.
 final ButtonStyle smallButton = ButtonStyle(
