@@ -176,18 +176,25 @@ $effect(() => {
   textarea.focus();
 });
 
-/** The draft whose text took the box to its CSS max-height, at what length. */
-let tallest: { draft: typeof draft; length: number } | null = null;
+// The border box keeps its width when the scrollbar appears.
+let width = $state(0);
+let tallest: { draft: typeof draft; length: number; width: number } | null = null;
 
 // Grow with the text, up to the CSS max-height. There, a longer text only
 // scrolls, so it isn't measured, which would lay all of it out again.
 $effect(() => {
   const length = draft.text.length;
-  if (tallest?.draft === draft && length >= tallest.length) return;
+  if (
+    width === tallest?.width &&
+    tallest.draft === draft &&
+    length >= tallest.length
+  ) {
+    return;
+  }
   textarea.style.height = "auto";
   const height = textarea.scrollHeight;
   textarea.style.height = `${height}px`;
-  tallest = height > textarea.clientHeight ? { draft, length } : null;
+  tallest = height > textarea.clientHeight ? { draft, length, width } : null;
 });
 </script>
 
@@ -228,6 +235,7 @@ $effect(() => {
   <textarea
     id="composer-text"
     bind:this={textarea}
+    bind:offsetWidth={width}
     bind:value={draft.text}
     rows="1"
     placeholder={placeholder(!!chat, bot)}

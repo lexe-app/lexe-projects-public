@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { flushSync } from "svelte";
 import { afterEach, describe, expect, it } from "vitest";
 import type {
   BlockContent,
@@ -6,6 +7,7 @@ import type {
   MdBlock,
   SessionView,
 } from "../../wasm/lexe_bot_wasm.js";
+import PageDialog from "../files/PageDialog.svelte";
 import { filesPath, router } from "../lib/router.svelte";
 import { views } from "../lib/views.svelte";
 import { render } from "../test/mount.svelte";
@@ -117,7 +119,8 @@ describe("a file's link in a chat", () => {
 
   it("opens a page over the chat, but in Files with a modifier", () => {
     views.chat = notes;
-    views.session = { kind: "ready" } as SessionView;
+    views.session = { kind: "ready", account: { number: "1" } } as SessionView;
+    render(PageDialog, {});
     router.path = "/chat/c";
     const page = "~/notes/deck.html";
     const reply: BlockContent = {
@@ -153,6 +156,7 @@ describe("a file's link in a chat", () => {
     expect(router.path).toBe("/chat/c");
 
     link.click();
+    flushSync();
     expect(dialog()?.getAttribute("aria-label")).toBe("Page deck.html");
     expect(router.path).toBe("/chat/c");
   });

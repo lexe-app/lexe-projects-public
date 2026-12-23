@@ -11,16 +11,22 @@ import { type FrameMessage, handOver, pageName } from "./page";
  * The page that the file at `path` on home `home` holds, in the frame page's
  * sandbox, under a bar of the client's own: the file's name, its source, a
  * download, a link the page asks to open, and whether the frame removed the
- * page's own scripts. Escape in the page and Close call `onclose`.
+ * page's own scripts. Full size is offered beside a chat.
  */
 let {
   home,
   path,
   onclose,
+  onescape = onclose,
+  full = false,
+  ontoggle,
 }: {
   home: string;
   path: string;
   onclose: () => void;
+  onescape?: () => void;
+  full?: boolean;
+  ontoggle?: () => void;
 } = $props();
 
 /**
@@ -50,8 +56,6 @@ let settled = $state(false);
 /** How many of the page's own scripts the frame removed. */
 let scripts = $state(0);
 
-read();
-
 $effect(() => {
   if (!link) return;
   settled = false;
@@ -64,7 +68,7 @@ function read() {
 }
 
 function told(message: FrameMessage) {
-  if (message.kind === "escape") onclose();
+  if (message.kind === "escape") onescape();
   else if (message.kind === "scripts") scripts = message.count;
   else link = message.url;
 }
@@ -93,6 +97,11 @@ function told(message: FrameMessage) {
           <Icon name="download" size={14} /> Download
         </button>
       {/if}
+      {#if ontoggle}
+        <button type="button" class="secondary sm" onclick={ontoggle}>
+          {full ? "Beside chat" : "Full size"}
+        </button>
+      {/if}
       <button
         type="button"
         class="ghost icon sm"
@@ -105,7 +114,12 @@ function told(message: FrameMessage) {
   </header>
   {#if link}
     <div class="line link">
-      <p class="address">This page links to: {link}</p>
+      {#key link}
+        <!-- Keyboard users can scroll the full address before opening it. -->
+        <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+        <!-- biome-ignore lint/a11y/noNoninteractiveTabindex: as above. -->
+        <p class="address" tabindex="0">This page links to: {link}</p>
+      {/key}
       <a
         class="button secondary sm"
         href={settled ? link : undefined}
@@ -162,7 +176,7 @@ function told(message: FrameMessage) {
           This file is {formatSize(contents.size)}, too large to show as a
           page.
         {/if}
-        <a href={files} onclick={(e) => followLink(e, files) && onclose()}>
+        <a href={files} onclick={(e) => followLink(e, files)}>
           Open in Files
         </a>
       </p>
@@ -235,7 +249,9 @@ function told(message: FrameMessage) {
   .address {
     flex: 1;
     min-width: 0;
+    max-height: min(6lh, 20dvh);
     margin: 0;
+    overflow-y: auto;
     font-size: var(--fs-sm);
     overflow-wrap: anywhere;
   }

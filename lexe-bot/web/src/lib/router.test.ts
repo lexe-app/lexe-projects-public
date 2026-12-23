@@ -298,3 +298,14 @@ describe("where an entry was opened from", () => {
     expect(router.back).toBe(chat);
   });
 });
+
+it("drops a pasted or reloaded page fragment, even with a history step", async () => {
+  for (const state of [null, { page: "old" }]) {
+    history.replaceState(state, "", "/chat/ab#page=~/reports/a.html");
+    vi.resetModules();
+    const fresh = await import("./router.svelte");
+    expect(fresh.router.viewer).toBeNull();
+    expect(fresh.router.hash).toBe("");
+    expect(location.hash).toBe("");
+  }
+});

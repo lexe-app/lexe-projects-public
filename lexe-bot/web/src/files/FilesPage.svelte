@@ -441,8 +441,13 @@ async function pair() {
 }
 </script>
 
-<!-- Back and Forward focus where they went, as the page's links do. -->
-<svelte:window onpopstate={() => focusHere()} />
+<!-- A step into or out of the viewer leaves the same file underneath.
+The viewer itself restores focus. -->
+<svelte:window
+  onpopstate={() => {
+    if (!router.lastViewer) focusHere();
+  }}
+/>
 
 <!-- Why the home's files can't be asked of it, in `words`, and what mends
 it. -->

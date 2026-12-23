@@ -8,6 +8,7 @@ const until = (check: () => void) =>
 let unmountComposer = () => {};
 afterEach(() => {
   unmountComposer();
+  vi.unstubAllGlobals();
   document.body.replaceChildren();
 });
 
@@ -34,6 +35,48 @@ async function mountComposer() {
 }
 
 describe("the composer's box, on the fake", () => {
+  it("measures a rewrapped draft again even after reaching the height cap", {
+    timeout: 30_000,
+  }, async () => {
+    let resized: (entries: { target: Element }[]) => void;
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(tell: typeof resized) {
+          resized = tell;
+        }
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    const { box, type, flushSync } = await mountComposer();
+    let width = 600;
+    const measure = vi.fn(() => (width === 600 ? 120 : 260));
+    Object.defineProperties(box, {
+      offsetWidth: { get: () => width },
+      scrollHeight: { get: measure },
+      clientHeight: { get: () => Math.min(parseFloat(box.style.height), 200) },
+    });
+    function resize(to: number) {
+      width = to;
+      resized([{ target: box }]);
+      flushSync();
+    }
+    type("A draft that wraps. ".repeat(20));
+    box.focus();
+    box.setSelectionRange(12, 32);
+    resize(300);
+    expect(box.style.height).toBe("260px");
+    resize(600);
+    expect(box.style.height).toBe("120px");
+    measure.mockClear();
+    resize(600);
+    expect(measure).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(box);
+    expect([box.selectionStart, box.selectionEnd]).toEqual([12, 32]);
+  });
+
   it("grows to its tallest, then measures longer text no more", {
     timeout: 30_000,
   }, async () => {

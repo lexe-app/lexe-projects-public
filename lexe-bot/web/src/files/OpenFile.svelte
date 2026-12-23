@@ -163,7 +163,7 @@ function save() {
           </a>
         {/if}
         {#if shown?.kind === "page" && file && contents.kind === "text"}
-          {@const path = file.path}
+          {@const path = file.asked_path}
           <button
             type="button"
             class="secondary sm"

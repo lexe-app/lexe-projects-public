@@ -5,10 +5,17 @@
 
 import { flushSync } from "svelte";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { HomeView, SessionView } from "../../wasm/lexe_bot_wasm.js";
+import type {
+  ChatView,
+  HomeView,
+  SessionView,
+} from "../../wasm/lexe_bot_wasm.js";
+import { navigate, router, takeFragment } from "../lib/router.svelte";
+import * as client from "../lib/views.svelte";
 import { views } from "../lib/views.svelte";
 import { render } from "../test/mount.svelte";
 import { openPage } from "./openPage";
+import PageDialog from "./PageDialog.svelte";
 import PageView from "./PageView.svelte";
 import {
   Flood,
@@ -19,17 +26,28 @@ import {
   pageName,
 } from "./page";
 
-type HappyDom = { happyDOM: { setURL(url: string): void } };
+type HappyDom = {
+  happyDOM: {
+    setURL(url: string): void;
+    setViewport(viewport: { width: number }): void;
+  };
+};
+const { happyDOM } = window as unknown as HappyDom;
+const originalWidth = window.innerWidth;
 const ORIGIN = location.origin;
 
 /** Moves the test's window to `url`, a new page load. */
 function setUrl(url: string) {
-  (window as unknown as HappyDom).happyDOM.setURL(url);
+  happyDOM.setURL(url);
 }
 
 afterEach(() => {
+  document.documentElement.style.removeProperty("font-size");
   views.homes = [];
+  views.chat = null;
+  happyDOM.setViewport({ width: originalWidth });
   views.session = null;
+  vi.restoreAllMocks();
   vi.useRealTimers();
   setUrl(ORIGIN);
 });
@@ -267,6 +285,26 @@ describe("the page's viewer", () => {
     expect(onclose).toHaveBeenCalledOnce();
   });
 
+  it("keeps the whole address available to the keyboard before Open", () => {
+    vi.useFakeTimers();
+    views.homes = [page];
+    const { target, control } = render(PageView, {
+      home: "h",
+      path: "~/deck.html",
+      onclose() {},
+    });
+    const { post } = standIn(target.querySelector("iframe")!);
+    post({ kind: "ready" });
+    const url = `https://example.org/?q=${"W".repeat(1300)}`;
+    post({ kind: "link", url });
+    const address = target.querySelector<HTMLElement>(".address")!;
+    expect(address.tabIndex).toBe(0);
+    expect(address.textContent).toContain(url);
+    vi.advanceTimersByTime(1000);
+    flushSync();
+    expect(control("Open").getAttribute("href")).toBe(url);
+  });
+
   it("says when the frame removed the page's own scripts", () => {
     views.homes = [page];
     const { target, text } = render(PageView, {
@@ -306,15 +344,17 @@ describe("the page's viewer", () => {
 describe("a page over the app", () => {
   const dialog = () => document.querySelector("dialog.page-dialog");
 
-  it("is a step of history that nothing under it hears", async () => {
-    views.session = { kind: "ready" } as SessionView;
+  it("keeps the Files selection and lets other dialogs hear history", async () => {
+    views.session = { kind: "ready", account: { number: "1" } } as SessionView;
+    render(PageDialog, {});
     views.homes = [{ id: "h", files: { file: null } } as unknown as HomeView];
-    history.replaceState({ back: "/chat/c" }, "", "/files/h?file=a.html");
+    navigate("/files/aa?file=a.html", { back: "/chat/c" });
     const at = location.href;
     const length = history.length;
     const under = vi.fn();
     addEventListener("popstate", under);
 
+    const send = vi.spyOn(client, "dispatch");
     openPage("h", "~/a.html");
     flushSync();
     expect(dialog()?.getAttribute("aria-label")).toBe("Page a.html");
@@ -328,14 +368,136 @@ describe("a page over the app", () => {
     history.forward();
     await vi.waitFor(() => expect(dialog()).not.toBeNull());
     flushSync();
-    expect(under).not.toHaveBeenCalled();
+    expect(under).toHaveBeenCalledTimes(2);
 
     // Its Close takes the step away.
     dialog()!.querySelector<HTMLElement>("[aria-label='Close']")!.click();
     await vi.waitFor(() => expect(history.state?.page).toBeUndefined());
     expect(dialog()).toBeNull();
     expect(location.href).toBe(at);
-    expect(under).not.toHaveBeenCalled();
+    expect(under).toHaveBeenCalledTimes(3);
+    expect(send).not.toHaveBeenCalled();
     removeEventListener("popstate", under);
   });
+});
+
+describe("a page beside its chat", () => {
+  const session = { kind: "ready", account: { number: "1" } } as SessionView;
+  const chat = { id: "ab", home: "h" } as ChatView;
+  const path = "~/a #&/deck.html";
+  function show(width = 1440) {
+    happyDOM.setViewport({ width });
+    views.session = session;
+    views.chat = chat;
+    views.homes = [
+      {
+        id: "h",
+        files: {
+          file: {
+            asked_path: path,
+            path,
+            name: "deck.html",
+            state: { kind: "text", text: "Hello" },
+          },
+        },
+      } as unknown as HomeView,
+    ];
+    navigate("/chat/ab");
+    const shown = render(PageDialog, {});
+    const resize = (width: number) => {
+      happyDOM.setViewport({ width });
+      flushSync();
+    };
+    openPage("h", path);
+    flushSync();
+    return { ...shown, resize };
+  }
+
+  it.each([
+    [16, 1099, false],
+    [16, 1100, true],
+    [32, 1100, false],
+    [32, 2175, false],
+    [32, 2176, true],
+  ] as const)("at %ipx text and %ipx wide, pane is %s", (font, width, pane) => {
+    // happy-dom measures em in a media query by the root font size.
+    document.documentElement.style.fontSize = `${font}px`;
+    const { target } = show(width);
+    expect(!!target.querySelector(".page-dialog.pane")).toBe(pane);
+  });
+
+  it("keeps the frame through Full size, Escape and a resize", () => {
+    const { target, click, resize } = show(390);
+    resize(1440);
+    const dialog = target.querySelector("dialog")!;
+    const frame = target.querySelector("iframe")!;
+    const { post } = standIn(frame);
+    const composer = document.createElement("div");
+    composer.className = "composer";
+    const box = composer.appendChild(document.createElement("textarea"));
+    document.body.append(composer);
+    box.focus();
+    post({ kind: "ready" });
+    expect(document.activeElement).toBe(box);
+    expect(dialog.classList.contains("pane")).toBe(true);
+    const length = history.length;
+    click("Full size");
+    expect(dialog.classList.contains("pane")).toBe(false);
+    post({ kind: "escape" });
+    expect(dialog.classList.contains("pane")).toBe(true);
+    post({ kind: "escape" });
+    expect(document.activeElement).toBe(box);
+    resize(390);
+    expect(dialog.classList.contains("pane")).toBe(false);
+    resize(1440);
+    expect(dialog.classList.contains("pane")).toBe(true);
+    expect(target.querySelector("iframe")).toBe(frame);
+    expect(history.length).toBe(length);
+  });
+
+  it("shares one step between files and keeps block jumps separate", async () => {
+    const { target } = show();
+    const length = history.length;
+    expect(location.hash).toBe("#page=~/a%20%23%26/deck.html");
+    expect(location.search).toBe("");
+    navigate("/chat/ab#block");
+    expect(takeFragment()).toBe("block");
+    expect(location.hash).toBe("#page=~/a%20%23%26/deck.html");
+    openPage("h", "./next.html");
+    flushSync();
+    expect(target.querySelector("bdi")?.textContent).toBe("next.html");
+    expect(target.querySelector("iframe")).toBeNull();
+    expect(history.length).toBe(length);
+    history.back();
+    await vi.waitFor(() => expect(target.querySelector("dialog")).toBeNull());
+    expect(location.hash).toBe("");
+    history.forward();
+    await vi.waitFor(() =>
+      expect(target.querySelector("bdi")?.textContent).toBe("next.html"),
+    );
+    expect(location.hash).toBe("#page=./next.html");
+    navigate("/chat/c");
+    flushSync();
+    expect(router.lastViewer).toBeNull();
+    expect(target.querySelector("dialog")).toBeNull();
+    expect(location.pathname).toBe("/chat/c");
+  });
+
+  it.each(["locked", "signed_out", "account", "chat"])(
+    "forgets the page on %s",
+    (change) => {
+      const { target } = show();
+      if (change === "chat") views.chat = { ...chat, id: "c" };
+      else if (change === "account")
+        views.session = {
+          kind: "ready",
+          account: { number: "2" },
+        } as SessionView;
+      else views.session = { kind: change } as SessionView;
+      flushSync();
+      expect(target.querySelector("dialog")).toBeNull();
+      expect(router.lastViewer).toBeNull();
+      expect(location.hash).toBe("");
+    },
+  );
 });

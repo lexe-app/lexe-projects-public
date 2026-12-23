@@ -171,10 +171,76 @@ function backOf(state: unknown): string | null {
   return typeof back === "string" && /^\/(?![/\\])/.test(back) ? back : null;
 }
 
+/** Only a click supplies a file. Forward can repeat it within this tab. */
+type Viewer = {
+  home: string;
+  path: string;
+  account: string;
+  chat: string | null;
+  step: string;
+  href: string;
+  under: string;
+  open: boolean;
+};
+
+let last = $state<Viewer | null>(null);
+let opened = 0;
+
+/**
+ * A viewer adds one step. Another page takes its place. The file is in
+ * the chat's fragment only, never sent to the server. A block key escapes
+ * '='. Files already has its own address.
+ */
+export function showPage(home: string, path: string, account: string): void {
+  const route = parseRoute(router.path);
+  const chat = route.page === "chat" ? route.chat : null;
+  const step = `${performance.timeOrigin}/${++opened}`;
+  const state = { ...history.state, page: step };
+  const under = router.viewer?.under ?? location.href;
+  const url = new URL(under);
+  if (chat) {
+    url.hash = `page=${encodeURIComponent(path).replaceAll("%2F", "/")}`;
+  }
+
+  if (router.viewer) history.replaceState(state, "", url);
+  else history.pushState(state, "", url);
+  last = { home, path, account, chat, step, href: url.href, under, open: true };
+}
+
+/** Forget a page even after Back, so Forward can't reopen it. */
+export function forgetPage(): void {
+  if (router.viewer) {
+    history.replaceState({ back: router.back }, "", router.viewer.under);
+  }
+  last = null;
+}
+
+/** Discard a viewer fragment on reload or from a pasted address. */
+function fragment(): string {
+  if (
+    location.pathname.startsWith("/chat/") &&
+    location.hash.startsWith("#page=")
+  ) {
+    history.replaceState(
+      { back: backOf(history.state) },
+      "",
+      location.pathname + location.search,
+    );
+    return "";
+  }
+  return location.hash;
+}
+
 export const router = $state({
   path: location.pathname,
   search: location.search,
-  hash: location.hash,
+  hash: fragment(),
+  get viewer(): Viewer | null {
+    return last?.open ? last : null;
+  },
+  get lastViewer(): Viewer | null {
+    return last;
+  },
   /** The in-app path the current entry was opened from, if it says. */
   back: backOf(history.state),
 });
@@ -182,11 +248,23 @@ export const router = $state({
 function follow() {
   router.path = location.pathname;
   router.search = location.search;
-  router.hash = location.hash;
+  router.hash = fragment();
   router.back = backOf(history.state);
 }
 
-window.addEventListener("popstate", follow);
+window.addEventListener("popstate", () => {
+  // A viewer step leaves the route alone. Other dialogs still hear Back.
+  if (last) {
+    const here =
+      location.href === last.href && history.state?.page === last.step;
+    if (here || (router.viewer && location.href === last.under)) {
+      last.open = here;
+      return;
+    }
+    last = null;
+  }
+  follow();
+});
 
 /**
  * Goes to `path`, with any query and fragment, without a page load: a new
@@ -200,11 +278,17 @@ export function navigate(
 ): void {
   const [where] = path.split("#");
   if (where === location.pathname + location.search) {
+    if (router.viewer) {
+      // A jump in this chat leaves the page in place.
+      router.hash = path.slice(where.length);
+      return;
+    }
     history.replaceState(history.state, "", path);
-  } else if (replace) {
-    history.replaceState(null, "", path);
   } else {
-    history.pushState(back ? { back } : null, "", path);
+    const state = back && !replace ? { back } : null;
+    if (replace || router.viewer) history.replaceState(state, "", path);
+    else history.pushState(state, "", path);
+    last = null;
   }
   follow();
 }
@@ -216,7 +300,13 @@ export function navigate(
 export function takeFragment(): string {
   const fragment = router.hash.slice(1);
   if (!fragment) return "";
-  history.replaceState(history.state, "", location.pathname + location.search);
+  if (!router.viewer) {
+    history.replaceState(
+      history.state,
+      "",
+      location.pathname + location.search,
+    );
+  }
   router.hash = "";
   try {
     return decodeURIComponent(fragment);

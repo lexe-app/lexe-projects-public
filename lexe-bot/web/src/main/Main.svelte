@@ -10,6 +10,7 @@ import CreditsPage from "../credits/CreditsPage.svelte";
 import { followCredits } from "../credits/places.svelte";
 import { checksOnReturn } from "../credits/stripe";
 import FilesPage from "../files/FilesPage.svelte";
+import PageDialog from "../files/PageDialog.svelte";
 import { navigate, type Route } from "../lib/router.svelte";
 import { dispatch, views } from "../lib/views.svelte";
 import RoutinesPage from "../routines/RoutinesPage.svelte";
@@ -198,6 +199,7 @@ function back() {
       {/if}
     </div>
   </main>
+  <PageDialog />
 </div>
 
 {#if deleting}
@@ -210,6 +212,11 @@ function back() {
     grid-template-columns: var(--w-sidebar) 1fr;
     height: 100%;
     min-height: 0;
+  }
+
+  .main:has(> :global(.page-dialog.pane)) {
+    grid-template-columns: var(--w-sidebar) minmax(24rem, 2fr) minmax(0, 3fr);
+    grid-template-rows: minmax(0, 1fr);
   }
 
   .main.narrow {

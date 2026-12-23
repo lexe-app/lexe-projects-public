@@ -123,7 +123,9 @@ export function handOver(
     }
     handed = true;
     window.postMessage(text, "*");
-    frame.focus();
+    // The person may already be writing a follow-up.
+    if (frame.closest("dialog")?.contains(document.activeElement))
+      frame.focus();
   };
   addEventListener("message", listen);
   return () => removeEventListener("message", listen);

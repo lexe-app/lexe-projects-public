@@ -16,7 +16,7 @@ describe("a page that a chat links, on the fake", () => {
     vi.resetModules();
     const { views, dispatch } = await startFake("signed_in");
     // The blocks, after the fake, so that all use the same Svelte and views.
-    const { flushSync, mount } = await import("svelte");
+    const { flushSync, mount, unmount } = await import("svelte");
     const BlockView = (await import("./BlockView.svelte")).default;
     await until(() => expect(views.session?.kind).toBe("ready"));
 
@@ -37,6 +37,10 @@ describe("a page that a chat links, on the fake", () => {
     expect(home?.name).toBe("Cloud");
 
     const target = document.body.appendChild(document.createElement("div"));
+    const { navigate, chatPath } = await import("../lib/router.svelte");
+    navigate(chatPath(chat.id));
+    const PageDialog = (await import("../files/PageDialog.svelte")).default;
+    const viewer = mount(PageDialog, { target });
     for (const block of [last("tool_call")!, last("assistant")!]) {
       const props = {
         block,
@@ -66,6 +70,10 @@ describe("a page that a chat links, on the fake", () => {
         const why = `${shows}; the file's view: ${JSON.stringify(file)}`;
         expect(dialog()?.querySelector("iframe"), why).toBeTruthy();
       });
+      expect(dialog()?.querySelector(".name bdi")?.textContent).toBe(
+        "plan.html",
+      );
+      expect(location.hash).toMatch(/^#page=(~|\.)\/artifacts\/plan.html$/);
       const frame = dialog()!.querySelector("iframe")!;
       const window = { postMessage: vi.fn() };
       Object.defineProperty(frame, "contentWindow", { value: window });
@@ -79,10 +87,16 @@ describe("a page that a chat links, on the fake", () => {
         "*",
       );
       dialog()!.querySelector<HTMLElement>("[aria-label='Close']")!.click();
-      await until(() => expect(dialog()).toBeNull());
+      await until(() => {
+        expect(dialog()).toBeNull();
+        expect(
+          views.homes.find((h) => h.id === chat.home)?.files.file,
+        ).toBeNull();
+      });
     }
 
     await opens(link("your slides"));
     await opens(link("View page"));
+    await unmount(viewer);
   });
 });

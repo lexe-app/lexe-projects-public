@@ -8,7 +8,7 @@ import type { FileLinks } from "./markdown";
 /**
  * Links that open in the Files of `home`, a file in its folder, from which
  * Files leads back to the in-app path `back`. A plain click on a page's link
- * opens the page over the chat instead.
+ * opens the page in the chat.
  */
 export function fileLinks(home: string, back: string): FileLinks {
   const href = (path: string, folder: boolean) =>

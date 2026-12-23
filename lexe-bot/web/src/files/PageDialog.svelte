@@ -1,48 +1,104 @@
 <script lang="ts">
-import { onMount } from "svelte";
-import { views } from "../lib/views.svelte";
+import { onDestroy } from "svelte";
+import { MediaQuery } from "svelte/reactivity";
+import { forgetPage, router } from "../lib/router.svelte";
+import { dispatch, views } from "../lib/views.svelte";
 import { baseName } from "./files";
 import PageView from "./PageView.svelte";
 import { pageName } from "./page";
 
-/**
- * The page that the file at `path` on home `home` holds, as a dialog over
- * the app, the whole window when it is narrow, that opens on mount and calls
- * `onclose` once closed. Escape, Close and `close` close it.
- */
-let {
-  home,
-  path,
-  onclose,
-}: {
-  home: string;
-  path: string;
-  onclose: () => void;
-} = $props();
+// Leave 17rem for the sidebar, 24rem for the chat and 27rem for the page
+// even with a large default font.
+const wide = new MediaQuery("(min-width: 1100px) and (min-width: 68em)");
+const page = $derived(router.viewer);
+const beside = $derived(!!page?.chat && wide.current);
+let full = $state(false);
+const pane = $derived(beside && !full);
+let dialog = $state<HTMLDialogElement>();
 
-let dialog: HTMLDialogElement;
-
-onMount(() => dialog.showModal());
-
-export function close() {
-  dialog.close();
-}
-
-// A lock or a sign-out puts its form in the app's place, so the page closes
-// with the app instead of standing over the form.
-$effect(() => {
-  if (views.session?.kind !== "ready") dialog.close();
+// A lock or sign-out removes Main. A direct switch can leave it mounted.
+onDestroy(forgetPage);
+$effect.pre(() => {
+  const last = router.lastViewer;
+  if (!last) return;
+  const session = views.session;
+  const chat = views.chat;
+  if (
+    session?.kind !== "ready" ||
+    session.account.number !== last.account ||
+    (last.chat && (chat?.id !== last.chat || chat.home !== last.home))
+  ) {
+    forgetPage();
+  }
 });
+
+// Only the chat owns its read. Files keeps its own source open underneath.
+$effect.pre(() => {
+  const opened = page;
+  full = false;
+  if (!opened) return;
+  const opener = document.activeElement;
+  if (opened.chat) {
+    dispatch({ kind: "read_file", home: opened.home, path: opened.path });
+  }
+  return () => {
+    if (opened.chat) dispatch({ kind: "close_file", home: opened.home });
+    if (opener instanceof HTMLElement && dialog?.contains(document.activeElement)) {
+      dialog.close();
+      opener.focus({ preventScroll: true });
+    }
+  };
+});
+
+// Keep the same frame and slide as the dialog enters or leaves the top layer.
+$effect(() => {
+  const element = dialog;
+  if (!element) return;
+  if (pane) element.show();
+  else element.showModal();
+  element.querySelector<HTMLElement>("iframe, pre")?.focus();
+  return () => element.close();
+});
+
+function leavePage() {
+  if (pane) {
+    const box = document.querySelector<HTMLElement>(".composer textarea");
+    if (box) box.focus();
+    else history.back();
+  } else if (beside) {
+    full = false;
+  } else {
+    history.back();
+  }
+}
 </script>
 
-<dialog
-  bind:this={dialog}
-  class="page-dialog"
-  aria-label={`Page ${pageName(baseName(path))}`}
-  {onclose}
->
-  <PageView {home} {path} onclose={() => dialog.close()} />
-</dialog>
+{#if page}
+  {#key page.step}
+    <dialog
+      bind:this={dialog}
+      class="page-dialog"
+      class:pane
+      aria-label={`Page ${pageName(baseName(page.path))}`}
+      oncancel={(e) => {
+        e.preventDefault();
+        leavePage();
+      }}
+      onkeydown={(e) => {
+        if (pane && e.key === "Escape") leavePage();
+      }}
+    >
+      <PageView
+        home={page.home}
+        path={page.path}
+        onclose={() => history.back()}
+        onescape={leavePage}
+        ontoggle={beside ? () => (full = !full) : undefined}
+        {full}
+      />
+    </dialog>
+  {/key}
+{/if}
 
 <style>
   .page-dialog {
@@ -56,6 +112,19 @@ $effect(() => {
   .page-dialog[open] {
     display: flex;
     flex-direction: column;
+  }
+
+  .page-dialog.pane {
+    position: static;
+    width: auto;
+    height: 100%;
+    min-width: 0;
+    min-height: 0;
+    margin: 0;
+    border: 0;
+    border-left: 1px solid var(--border);
+    border-radius: 0;
+    box-shadow: none;
   }
 
   @media (max-width: 639px) {

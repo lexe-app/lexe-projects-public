@@ -1,6 +1,5 @@
 <script lang="ts">
 import { type Snippet, tick, untrack } from "svelte";
-import { MediaQuery } from "svelte/reactivity";
 import type { HomeView } from "../../wasm/lexe_bot_wasm.js";
 import { makeBot } from "../bots/makeBot";
 import { newBot, sendMessage } from "../bots/newBot.svelte";
@@ -130,12 +129,6 @@ type Row =
   | { key: "host-failed" };
 
 const rowKey = (row: Row) => ("block" in row ? row.block.key : row.key);
-
-/**
- * A phone's width, where the header gives the title the room: the home moves
- * into the chat's menu, and Browser and Desktop show as icons.
- */
-const phone = new MediaQuery("max-width: 639px");
 
 /** The address names a chat that hasn't opened yet. */
 const awaited = $derived(routed !== null && routed !== views.chat?.id);
@@ -627,8 +620,8 @@ $effect.pre(() => {
         </button>
       {/if}
     {/if}
-    {#if home && !(chat && phone.current)}
-      <span class="where" title="Where this chat runs">
+    {#if home}
+      <span class="where" class:movable={!!chat} title="Where this chat runs">
         <Icon name={homeIcon(home)} size={14} />
         {home.name}
       </span>
@@ -637,30 +630,30 @@ $effect.pre(() => {
       {#if chat?.browser}
         <button
           type="button"
-          class={["ghost sm", phone.current && "icon"]}
+          class="ghost sm tool"
           aria-label="See the agent's browser"
-          title={phone.current ? "Browser" : undefined}
+          title="Browser"
           onclick={() => openLiveView(chat.id, chat.home, false)}
         >
           <Icon name="eye" size={16} />
-          {#if !phone.current}Browser{/if}
+          <span>Browser</span>
         </button>
       {/if}
       {#if chat && home?.kind === "cloud"}
         <button
           type="button"
-          class={["ghost sm", phone.current && "icon"]}
+          class="ghost sm tool"
           aria-label="Desktop"
-          title={phone.current ? "Desktop" : undefined}
+          title="Desktop"
           onclick={(e) => void openDesktopView(home.id, e.currentTarget)}
         >
           <Icon name="monitor" size={16} />
-          {#if !phone.current}Desktop{/if}
+          <span>Desktop</span>
         </button>
       {/if}
       {#if chat}
         <Menu label="Chat actions">
-          {#if phone.current && home}
+          {#if home}
             <p class="menu-where">
               <Icon name={homeIcon(home)} size={16} /> Runs on {home.name}
             </p>
@@ -992,6 +985,7 @@ $effect.pre(() => {
   }
 
   .chat-head {
+    container: chat-head / inline-size;
     display: flex;
     gap: var(--space-2);
     align-items: center;
@@ -1063,7 +1057,7 @@ $effect.pre(() => {
     margin-left: auto;
   }
 
-  /* The chat's home, atop its menu on a phone: a line, not an action. */
+  /* The chat's home, atop its menu in a narrow chat: a line, not an action. */
   .menu-where {
     display: flex;
     gap: var(--space-2);
@@ -1072,6 +1066,28 @@ $effect.pre(() => {
     padding: 0 var(--space-3);
     color: var(--text-muted);
     font-size: var(--fs-sm);
+  }
+
+  /* Below 40rem including the header's padding, move the home to the
+     menu and leave the title room beside the icons. */
+  @container chat-head (width < 38rem) {
+    .where.movable,
+    .tool span {
+      display: none;
+    }
+
+    button.tool {
+      width: 2rem;
+      padding: 0;
+      border-radius: var(--radius);
+    }
+  }
+
+  @container chat-head (width >= 38rem) {
+    .menu-where,
+    .menu-where + hr {
+      display: none;
+    }
   }
 
   .body {
