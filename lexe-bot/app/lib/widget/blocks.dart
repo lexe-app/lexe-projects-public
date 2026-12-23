@@ -3224,14 +3224,23 @@ class ApprovalCard extends StatelessWidget {
               ),
             ),
           // What the call will do, as its tool says, laid out: a section
-          // of its own after why, else under the question.
+          // of its own after why, else under the question, whose heading its
+          // name goes on with.
           if (preview != null)
             Padding(
               padding: EdgeInsets.only(
-                top: this.approval.why != null ? Space.s300 : Space.s100,
+                top: switch (this.approval.why) {
+                  _? => Space.s300,
+                  null when named => 0,
+                  null => Space.s100,
+                },
                 left: 26,
               ),
-              child: _Preview(preview: preview, named: named),
+              child: _Preview(
+                preview: preview,
+                named: named,
+                heads: this.approval.why == null,
+              ),
             ),
           const SizedBox(height: Space.s200),
           _Disclosure(
@@ -3268,12 +3277,21 @@ class ApprovalCard extends StatelessWidget {
 /// a column of its own and a change shown from one side to the other; and
 /// each note, apart, in lavender, which stands apart from the card's amber.
 class _Preview extends StatelessWidget {
-  const _Preview({required this.preview, this.named = true});
+  const _Preview({
+    required this.preview,
+    required this.named,
+    required this.heads,
+  });
 
   final PreviewView preview;
 
   /// Whether it shows its first line, what the call acts on.
   final bool named;
+
+  /// Whether that line goes on with the question's heading, right above it,
+  /// so that its detail, as a subtitle, sits farther from the name than the
+  /// name from the question.
+  final bool heads;
 
   @override
   Widget build(BuildContext context) {
@@ -3365,6 +3383,7 @@ class _Preview extends StatelessWidget {
         if (this.named)
           Column(
             crossAxisAlignment: CrossAxisAlignment.start,
+            spacing: this.heads ? Space.s100 : 0,
             children: [
               Text(
                 this.preview.name,

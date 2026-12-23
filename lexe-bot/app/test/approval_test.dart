@@ -235,6 +235,27 @@ void main() {
     expect(when.color, isNot(row.color));
   });
 
+  testWidgets("heads the card with the question and the name as one", (
+    tester,
+  ) async {
+    // The gaps from the line above the name to it, and from it to its detail.
+    Future<(double, double)> gaps({String? why}) async {
+      await pumpCard(tester, why: why, preview: moves);
+      final name = find.text(moves.name);
+      final above = find.textContaining(why ?? "Allow:");
+      final detail = find.text(moves.detail!);
+      return (
+        tester.getTopLeft(name).dy - tester.getBottomLeft(above).dy,
+        tester.getTopLeft(detail).dy - tester.getBottomLeft(name).dy,
+      );
+    }
+
+    // The detail, a subtitle, sits farther from the name than the name from
+    // the question; why parts the two, so that the name heads a section.
+    expect(await gaps(), (0, Space.s100));
+    expect(await gaps(why: unsandboxed), (Space.s300, 0));
+  });
+
   testWidgets("lines up its labels, and a plain row across both columns", (
     tester,
   ) async {

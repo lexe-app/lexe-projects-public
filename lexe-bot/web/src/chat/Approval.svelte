@@ -234,6 +234,16 @@ function alwaysAllow() {
     color: var(--text-muted);
   }
 
+  /* Right under the question, the name reads as its heading's second line,
+   * and the detail as a subtitle, a little farther from the name. */
+  header + .preview:has(.name) {
+    margin-top: calc(-1 * var(--space-3));
+  }
+
+  header + .preview .when {
+    margin-top: 2px;
+  }
+
   /* Labels in a column of their own, as a tool's input shows its
    * arguments, up to a share of the width past which a label wraps; a gap
    * between rows so that a wrapped row doesn't read as two. */
