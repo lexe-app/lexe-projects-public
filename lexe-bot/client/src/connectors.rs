@@ -580,11 +580,14 @@ pub(crate) mod test {
 
     use super::*;
     use crate::{
-        blocks::test::{Log, asks, chat, device, home, id, started},
+        blocks::test::{
+            Log, asks, chat, device, home, id, other_device, started,
+        },
         connections::ConnectFlow,
         view::{
             ApprovalState, BlockContent, ConnectState, ConnectionProvider,
-            Grant, OfferState, PreviewRow, PreviewSubject,
+            Grant, OfferState, OutputPart, PreviewRow, PreviewSubject,
+            ToolStatus,
         },
     };
 
@@ -743,14 +746,20 @@ pub(crate) mod test {
             self.node_at(node, 0, approval, Some(re));
         }
 
-        /// Writes the result of `call`, saying `text`, as node `node`.
-        fn result_text(&mut self, call: NodeId, node: NodeId, text: &str) {
+        /// Writes the result of `call` as `node`.
+        fn result_text(
+            &mut self,
+            call: NodeId,
+            node: NodeId,
+            text: &str,
+            is_error: bool,
+        ) {
             let result = Payload::ToolResult {
                 call: format!("call_{call}"),
                 output: vec![Part::Text {
                     text: text.to_owned(),
                 }],
-                is_error: false,
+                is_error,
             };
             self.node_at(node, 0, result, None);
         }
@@ -762,6 +771,28 @@ pub(crate) mod test {
             let block = blocks.into_iter().find(|block| block.key == key);
             block.expect("A block").content
         }
+    }
+
+    #[track_caller]
+    fn assert_step(
+        log: &mut Log,
+        call: NodeId,
+        status: ToolStatus,
+        text: Option<&str>,
+    ) {
+        let content = log.card(None, call);
+        let BlockContent::ToolCall {
+            status: shown,
+            output,
+            ..
+        } = content
+        else {
+            panic!("An ordinary step: {content:?}");
+        };
+        let expected = text.map(|text| OutputPart::Text {
+            text: text.to_owned(),
+        });
+        assert_eq!((shown, output.as_slice()), (status, expected.as_slice()));
     }
 
     /// A home's connectors show by name, with the service each connects,
@@ -1276,21 +1307,6 @@ pub(crate) mod test {
         let input = json!({ "service": "hey", "why": why });
         let gated = Some(Gate::Approval);
 
-        // A client that shows no connectors shows a plain approval.
-        let mut log = started();
-        log.offers_connectors(Some(vec![hey()]));
-        let offer = "offer_connector";
-        log.connector_call(id(4), offer, input.clone(), gated, None);
-        assert!(matches!(
-            log.card(None, id(4)),
-            BlockContent::ToolCall { .. }
-        ));
-        let key = Some(format!("{}-approval", id(4)));
-        assert!(matches!(
-            log.card(key, id(4)),
-            BlockContent::Approval { always: false, .. }
-        ));
-
         let mut log = showing();
         log.offers_connectors(Some(vec![hey()]));
         log.connector_call(
@@ -1342,23 +1358,186 @@ pub(crate) mod test {
         declined.answer_call(id(4), false, id(5));
         assert_eq!(state_of(&mut declined, id(4)), OfferState::Declined);
 
-        log.answer_call(id(4), true, id(5));
+        let call = id(4);
+        let request = Request::Approve {
+            call,
+            allow: true,
+            sig: None,
+        };
+        let re = log.write(home().into(), asks(Some(chat()), request));
+        let approval_key = format!("{call}-approval");
+        let answering = log.state.blocks(chat(), 0).into_iter().any(|block| {
+            block.key == approval_key
+                && matches!(
+                    block.content,
+                    BlockContent::Approval {
+                        state: ApprovalState::Answering { allow: true },
+                        ..
+                    }
+                )
+        });
+        log.node_at(
+            id(5),
+            0,
+            Payload::Approval {
+                call,
+                allow: true,
+                sig: None,
+            },
+            Some(re),
+        );
         let connected = |name: &str| OfferState::Connected {
             address: name.to_owned(),
         };
-        assert_eq!(state_of(&mut log, id(4)), connected("HEY"));
-        log.result_text(id(4), id(6), r#"{"connected":"My HEY","tools":2}"#);
+        assert_step(&mut log, id(4), ToolStatus::Running, None);
+        assert!(answering);
+        log.result_text(
+            id(4),
+            id(6),
+            r#"{"connected":"My HEY","tools":2}"#,
+            false,
+        );
         assert_eq!(state_of(&mut log, id(4)), connected("My HEY"));
 
-        // One that went ahead at once shows only once its result says what
-        // connected it.
-        log.connector_call(id(7), "offer_connector", input, None, None);
+        log.connector_call(id(7), "offer_connector", input.clone(), None, None);
+        assert_step(&mut log, id(7), ToolStatus::Running, None);
+        log.result_text(
+            id(7),
+            id(8),
+            r#"{"connected":"HEY","tools":2}"#,
+            false,
+        );
+        assert_eq!(state_of(&mut log, id(7)), connected("HEY"));
+
+        log.connector_call(id(9), "offer_connector", input, gated, None);
+        let moved_on =
+            "Not run: the user sent a message instead of approving it.";
+        log.result_text(id(9), id(10), moved_on, true);
+        assert_eq!(state_of(&mut log, id(9)), OfferState::MovedOn);
+    }
+
+    #[test]
+    fn an_allow_on_an_older_device_exposes_the_offer_error() {
+        let mut log = started();
+        log.offers_connectors(Some(vec![hey()]));
+        let call = id(4);
+        let offer = "offer_connector";
+        let input = json!({ "service": "hey", "why": "To look for a reply" });
+        let gated = Some(Gate::Approval);
+        log.connector_call(call, offer, input.clone(), gated, None);
+        let approval = Some(format!("{call}-approval"));
+        assert_step(&mut log, call, ToolStatus::Waiting, None);
+        assert!(matches!(
+            log.card(approval.clone(), call),
+            BlockContent::Approval {
+                state: ApprovalState::Asked { signed: false },
+                always: false,
+                ..
+            }
+        ));
+
+        let request = Request::Approve {
+            call,
+            allow: true,
+            sig: None,
+        };
+        let re = log.write(other_device(), asks(Some(chat()), request));
+        log.node_at(
+            id(5),
+            0,
+            Payload::Approval {
+                call,
+                allow: true,
+                sig: None,
+            },
+            Some(re),
+        );
+        let why =
+            "Nothing was connected. Allow alone does not connect a service.";
+        log.result_text(call, id(6), why, true);
+        for shows_connectors in [false, true] {
+            log.state.shows_connectors = shows_connectors;
+            assert_step(&mut log, call, ToolStatus::Failed, Some(why));
+            assert!(matches!(
+                log.card(approval.clone(), call),
+                BlockContent::Approval {
+                    state: ApprovalState::Answered { allow: true, .. },
+                    always: false,
+                    ..
+                }
+            ));
+        }
+
+        log.connector_call(id(7), offer, input, gated, None);
         assert!(matches!(
             log.card(None, id(7)),
-            BlockContent::ToolCall { .. }
+            BlockContent::ConnectorOffer {
+                state: OfferState::Waiting,
+                ..
+            }
         ));
-        log.result_text(id(7), id(8), r#"{"connected":"HEY","tools":2}"#);
-        assert_eq!(state_of(&mut log, id(7)), connected("HEY"));
+    }
+
+    #[test]
+    fn an_offer_needs_a_successful_result_with_a_name() {
+        let input = json!({ "service": "hey", "why": "To look for a reply" });
+        let note =
+            r#"{"note":"No open app can show the Connect card right now."}"#;
+        let cases = [
+            (note, false),
+            ("not JSON", false),
+            (r#"{"connected":17}"#, false),
+            (r#"{"connected":" "}"#, false),
+            (r#"{"connected":"HEY"}"#, true),
+        ];
+        for gate in [None, Some(Gate::Approval)] {
+            for (text, is_error) in cases {
+                let mut log = showing();
+                let call = id(4);
+                log.connector_call(
+                    call,
+                    "offer_connector",
+                    input.clone(),
+                    gate,
+                    None,
+                );
+                if gate.is_some() {
+                    log.answer_call(call, true, id(5));
+                }
+                log.result_text(call, id(6), text, is_error);
+                let status = if is_error {
+                    ToolStatus::Failed
+                } else {
+                    ToolStatus::Done
+                };
+                assert_step(&mut log, call, status, Some(text));
+            }
+        }
+
+        let mut log = showing();
+        log.connector_call(id(4), "offer_connector", input, None, None);
+        let retry = "Nothing connects it yet, so offer it again";
+        log.result_text(id(4), id(5), retry, true);
+        assert_step(&mut log, id(4), ToolStatus::Failed, Some(retry));
+    }
+
+    #[test]
+    fn a_connector_offer_shows_a_tool_list_error_after_sign_in() {
+        let mut log = showing();
+        let call = id(4);
+        let input = json!({ "service": "hey", "why": "To look for a reply" });
+        log.connector_call(
+            call,
+            "offer_connector",
+            input,
+            Some(Gate::Approval),
+            None,
+        );
+        log.keep_connector(hey_connector());
+        log.answer_call(call, true, id(5));
+        let why = "The server refused the request (error -32603)";
+        log.result_text(call, id(6), why, true);
+        assert_step(&mut log, call, ToolStatus::Failed, Some(why));
     }
 
     /// An offer to sign in again names the connector its approval bound,

@@ -4165,15 +4165,6 @@ impl Ctx {
         };
         self.write_locked(&mut world, home.into(), body);
 
-        // An offer of the service it connects, or to sign in to it again.
-        let fits = |input: &str| {
-            let offer = serde_json::from_str::<Value>(input).ok();
-            let named = |field| offer.as_ref()?.get(field)?.as_str();
-            match named("again") {
-                Some(again) => again.eq_ignore_ascii_case(&settling.name),
-                None => named("service") == settling.listed.as_deref(),
-            }
-        };
         let model = &world.home(home).model;
         let offers = model
             .chats()
@@ -4181,7 +4172,8 @@ impl Ctx {
             .filter_map(|chat| Some((chat.id, model.awaited(&chat.id)?)))
             .filter(|(_, call)| match &call.payload {
                 Payload::ToolCall { name, input, .. } =>
-                    name == OFFER_CONNECTOR && fits(input),
+                    name == OFFER_CONNECTOR
+                        && script::connector_fits_offer(input, &settling),
                 _ => false,
             })
             .map(|(chat, call)| (chat, call.id))
@@ -5665,11 +5657,37 @@ impl Ctx {
         );
 
         let denied = "The user denied this call.";
+        let unconnected =
+            "Nothing was connected. Allow alone does not connect a service.";
+        let connected;
         let (output, is_error, reply) = match (name.as_str(), allow) {
             (OFFER_CONNECTION, true) =>
                 (script::ALREADY_CONNECTED, false, script::CONNECTED_REPLY),
             (OFFER_CONNECTION, false) =>
                 ("The user said not now.", true, script::NOT_NOW_REPLY),
+            (OFFER_CONNECTOR, true) => {
+                connected = self.with_model(home, |model| {
+                    let connector = model
+                        .connectors()
+                        .filter(|c| {
+                            c.home == home
+                                && c.state == ConnectorState::Connected
+                                && script::connector_fits_offer(&input, c)
+                        })
+                        .max_by_key(|c| model.connector_connected_at(&c.id))?;
+                    Some(
+                        json!({
+                            "connected": connector.name,
+                            "tools": connector.tools.len(),
+                        })
+                        .to_string(),
+                    )
+                });
+                match connected.as_deref() {
+                    Some(output) => (output, false, script::CONNECTED_REPLY),
+                    None => (unconnected, true, script::NOT_NOW_REPLY),
+                }
+            }
             (script::UPDATE_EVENT, true) =>
                 (script::EVENT_CHANGED, false, script::EVENT_CHANGED_REPLY),
             (script::UPDATE_EVENT, false) =>
@@ -8742,6 +8760,7 @@ mod script {
     use serde_json::{Map, Value, json};
 
     use super::EMAIL;
+    use crate::connectors::helpers;
 
     /// The model the fake agent claims to be.
     pub(super) const MODEL: &str = "deepseek-v4.1-flash";
@@ -9753,6 +9772,20 @@ Ask me any time to change it.";
 
     pub(super) const CONNECTOR_WHY: &str =
         "To look for Hatch's reply in your HEY mail";
+
+    pub(super) fn connector_fits_offer(
+        input: &str,
+        connector: &Connector,
+    ) -> bool {
+        let Some(offer) = helpers::offered(input) else {
+            return false;
+        };
+        match offer.again {
+            Some(again) => again.eq_ignore_ascii_case(&connector.name),
+            None =>
+                offer.service.is_some() && offer.service == connector.listed,
+        }
+    }
 
     pub(super) const CONNECTOR_SEND_ASK: &str =
         "Thank Hatch for the invoice, from my HEY address";
@@ -11771,6 +11804,38 @@ mod test {
         let adds =
             "user@example.com is connected for calendar. This adds mail.";
         assert_eq!(card, Some((Some(script::OFFER_ADDS_WHY), Some(adds))));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn connects_hey_from_an_offer() {
+        let client = client(Scenario::ConnectorOfferWaiting);
+        let mut ui = Ui::new(&client);
+        ui.until("ready", ready).await;
+        let chat = ui.mirror.chats.iter().find(|c| c.title == "Hatch's reply");
+        let chat = chat.expect("Seeded").id.clone();
+        client.dispatch(Intent::OpenChat { chat: Some(chat) });
+        let shows = |m: &Mirror, expected: &OfferState| {
+            has(m, |block| {
+                matches!(
+                    block,
+                    BlockContent::ConnectorOffer { state, .. } if state == expected
+                )
+            })
+        };
+        ui.until("the offer", |m| shows(m, &OfferState::Waiting))
+            .await;
+        let home = cloud_connect(&ui.mirror).expect("Seeded").id.clone();
+        client.dispatch(Intent::ConnectConnector {
+            home,
+            target: view::ConnectTarget::Listed {
+                key: "hey".to_owned(),
+            },
+            token: None,
+        });
+        let address = "HEY".to_owned();
+        let connected = OfferState::Connected { address };
+        ui.until("the offer connected", |m| shows(m, &connected))
+            .await;
     }
 
     /// "Not now" declines an offer, and the turn goes on without it.

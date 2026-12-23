@@ -738,9 +738,8 @@ impl Renderer<'_> {
         })
     }
 
-    /// An `offer_connector` call's card, as an `offer_connection` call's:
-    /// none if it names nothing this device knows, or if it went ahead
-    /// without one, as when its home refused it.
+    /// An `offer_connector` call's card. An allowed or ungated call shows
+    /// as a plain step until a successful result names the connector.
     fn connector_offer(
         &self,
         node: &Node,
@@ -751,23 +750,23 @@ impl Renderer<'_> {
     ) -> Option<BlockContent> {
         let offer = connectors::helpers::offered(input)?;
         let home = self.state.chat_home(&self.chat)?;
-        let offered = self.state.connector_offered(home, node, &offer)?;
-        // The home allows an offer once a connector settles it, which its
-        // result names, as does that of one that went ahead at once.
-        let named = result.and_then(connected_to);
         let state = match (allowed, result.is_some(), gate) {
             (Some(false), ..) => OfferState::Declined,
-            (Some(true), ..) => OfferState::Connected {
-                address: named.unwrap_or_else(|| offered.name.clone()),
-            },
-            (None, _, None) => OfferState::Connected { address: named? },
+            (Some(true), ..) | (None, _, None) => {
+                let address = result
+                    .and_then(connected_to)
+                    .filter(|name| !name.trim().is_empty())?;
+                OfferState::Connected { address }
+            }
             (None, true, Some(_)) => OfferState::MovedOn,
             (None, false, Some(_)) =>
                 match self.state.answering(&self.chat, node.id) {
                     Some(false) => OfferState::Declined,
-                    _ => OfferState::Waiting,
+                    Some(true) => return None,
+                    None => OfferState::Waiting,
                 },
         };
+        let offered = self.state.connector_offered(home, node, &offer)?;
         let service = offered.service;
         Some(BlockContent::ConnectorOffer {
             call: node.id.to_string(),
