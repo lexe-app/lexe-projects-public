@@ -6,7 +6,8 @@ import { forgetPictures } from "./chat/pictures";
 import { handBack } from "./credits/walletTab";
 import { resetDevice } from "./lib/actions";
 import { live, withdrawAll } from "./lib/announce.svelte";
-import { makeClient, UnknownScenario } from "./lib/client";
+import { clientKind, makeClient, UnknownScenario } from "./lib/client";
+import { appName } from "./lib/deployment";
 import { LOCAL_TZ } from "./lib/format";
 import { TurnNotices } from "./lib/notices.svelte";
 import { navigate, parseRoute, router } from "./lib/router.svelte";
@@ -35,6 +36,7 @@ import Locked from "./session/Locked.svelte";
 import Notice from "./session/Notice.svelte";
 import Scenarios from "./session/Scenarios.svelte";
 import SignedOut from "./session/SignedOut.svelte";
+import DeploymentTag from "./ui/DeploymentTag.svelte";
 import Ghost from "./ui/Ghost.svelte";
 import Spinner from "./ui/Spinner.svelte";
 import Toaster from "./ui/Toaster.svelte";
@@ -278,7 +280,8 @@ $effect(() => {
           : null;
   const unseen = notices.unseen.size;
   const count = unseen ? `(${unseen}) ` : "";
-  document.title = count + (title ? `${title} · lexe.bot` : "lexe.bot");
+  const name = appName(clientKind);
+  document.title = count + (title ? `${title} · ${name}` : name);
 });
 </script>
 
@@ -299,7 +302,7 @@ $effect(() => {
   {/key}
 {:else if handedBack}
   <main class="splash" id="main">
-    <span class="wordmark"><Ghost />lexe.bot</span>
+    <span class="wordmark"><Ghost />lexe.bot<DeploymentTag /></span>
     <p>
       Your wallet is connecting in your other lexe.bot tab, so you can close
       this tab.
@@ -313,7 +316,7 @@ $effect(() => {
   <Scenarios name={loadError.scenario} />
 {:else if loadError}
   <main class="splash" id="main">
-    <span class="wordmark"><Ghost />lexe.bot</span>
+    <span class="wordmark"><Ghost />lexe.bot<DeploymentTag /></span>
     <p role="alert">lexe.bot couldn't start in this browser.</p>
     <button type="button" onclick={() => location.reload()}>Try again</button>
   </main>
@@ -354,7 +357,7 @@ $effect(() => {
 {:else if !session || session.kind === "starting"}
   <!-- On the return page, through the hand-back and the load alike. -->
   <main class="splash" id="main" aria-busy="true">
-    <span class="wordmark"><Ghost />lexe.bot</span>
+    <span class="wordmark"><Ghost />lexe.bot<DeploymentTag /></span>
     <p class="muted">
       <Spinner size={14} />
       {walletReturn === null ? "Loading" : "Connecting your wallet"}
@@ -415,7 +418,7 @@ $effect(() => {
   }
 
   .splash .wordmark {
-    font-size: 2rem;
+    --wordmark-size: 2rem;
   }
 
   .splash p {

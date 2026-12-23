@@ -1,6 +1,7 @@
 <script lang="ts">
 import type { Snippet } from "svelte";
 import ClientBadge from "../ui/ClientBadge.svelte";
+import DeploymentTag from "../ui/DeploymentTag.svelte";
 import Ghost from "../ui/Ghost.svelte";
 
 /**
@@ -13,7 +14,7 @@ let { children }: { children: Snippet } = $props();
 <main class="auth" id="main">
   <div class="column">
     <p class="brand">
-      <span class="wordmark"><Ghost />lexe.bot</span>
+      <span class="wordmark"><Ghost />lexe.bot<DeploymentTag /></span>
       <span class="tagline">
         An AI agent with its own computer. Only you can see your data.
       </span>
@@ -58,7 +59,7 @@ let { children }: { children: Snippet } = $props();
   }
 
   .wordmark {
-    font-size: 2rem;
+    --wordmark-size: 2rem;
   }
 
   .tagline {

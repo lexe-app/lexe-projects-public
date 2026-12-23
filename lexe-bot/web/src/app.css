@@ -291,13 +291,20 @@ pre,
 
 /* The wordmark, in the landing pages' logo face. */
 .wordmark {
+  --wordmark-size: 1.25rem;
   color: var(--text-strong);
   font-family: var(--font-logo);
-  font-size: 1.25rem;
+  font-size: var(--wordmark-size);
   font-style: italic;
   font-weight: 700;
   letter-spacing: -0.05em;
   text-decoration: none;
+}
+
+/* The longer tagged mark is just under 8em wide. */
+.wordmark:has(.deployment-tag) {
+  font-size: min(var(--wordmark-size), var(--wordmark-width, 80vw) / 8);
+  white-space: nowrap;
 }
 
 /* The ghost before the name (ui/Ghost.svelte), in the kit's proportions: the

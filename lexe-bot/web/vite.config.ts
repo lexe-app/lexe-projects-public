@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
 import { loadEnv, type Plugin, searchForWorkspaceRoot } from "vite";
 import { defineConfig } from "vitest/config";
+import { appName } from "./src/lib/deployment.ts";
 
 // In a dev stack, lexe.bot's backend, whose API the page reaches at its own
 // origin, as it does when the backend serves it. The dev stack sets it.
@@ -27,14 +28,16 @@ function checkClient(env: Record<string, string>) {
   }
 }
 
-/**
- * A staging build's icons: public-staging/'s files over public/'s, so that a
- * staging tab, and the icon a wallet shows for it, stand apart from prod's.
- */
-function stagingIcons(client: string): Plugin {
+/** Match the initial tab title and icons to the client before it mounts. */
+function deployment(client: string | undefined): Plugin {
   return {
-    name: "staging-icons",
-    apply: "build",
+    name: "deployment",
+    transformIndexHtml(html) {
+      return html.replace(
+        "<title>lexe.bot</title>",
+        `<title>${appName(client)}</title>`,
+      );
+    },
     writeBundle({ dir }) {
       if (client !== "staging" || !dir) return;
       for (const file of readdirSync("public-staging")) {
@@ -78,7 +81,7 @@ export default defineConfig(({ command, mode }) => {
   const env = loadEnv(mode, process.cwd(), "VITE_LEXE_BOT_");
   if (command === "build") checkClient(env);
   return {
-    plugins: [svelte(), stagingIcons(env.VITE_LEXE_BOT_CLIENT), frameKit()],
+    plugins: [svelte(), deployment(env.VITE_LEXE_BOT_CLIENT), frameKit()],
     build: {
       outDir: "out",
       // No asset becomes a `data:` URL, which the backend's content security

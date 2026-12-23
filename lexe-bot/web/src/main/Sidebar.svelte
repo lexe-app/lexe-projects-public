@@ -30,6 +30,7 @@ import { hostFailed } from "../settings/verification";
 import AccountNumber from "../ui/AccountNumber.svelte";
 import BotGhost from "../ui/BotGhost.svelte";
 import ClientBadge from "../ui/ClientBadge.svelte";
+import DeploymentTag from "../ui/DeploymentTag.svelte";
 import Ghost from "../ui/Ghost.svelte";
 import Icon from "../ui/Icon.svelte";
 import Menu from "../ui/Menu.svelte";
@@ -243,7 +244,7 @@ function wake(home: HomeView, button: HTMLElement) {
 <nav class="sidebar" aria-label="Chats and homes" bind:this={root}>
   <div class="head">
     <a class="wordmark" href="/" onclick={(e) => follow(e, "/")}>
-      <Ghost />lexe.bot
+      <Ghost />lexe.bot<DeploymentTag />
     </a>
     {#if onclose}
       <button
@@ -741,6 +742,16 @@ function wake(home: HomeView, button: HTMLElement) {
     justify-content: space-between;
     height: 2.5rem;
     padding: 0 var(--space-2);
+  }
+
+  .head:has(:global(.deployment-tag)) {
+    container-type: inline-size;
+    flex: none;
+  }
+
+  /* Leave a quarter of the header for Close. */
+  .head .wordmark {
+    --wordmark-width: 75cqi;
   }
 
   .nav {
