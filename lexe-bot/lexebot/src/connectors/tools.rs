@@ -806,6 +806,70 @@ mod test {
 
     use super::*;
 
+    fn tool(name: &str, read_only: bool) -> ConnectorTool {
+        ConnectorTool {
+            name: name.to_owned(),
+            title: None,
+            read_only,
+            hash: [1; 32],
+            always_asks: None,
+        }
+    }
+
+    /// Moves that can change access and writes that can notify people
+    /// follow the send setting. Agents that can book time always ask.
+    #[test]
+    fn listed_writes_in_auto() {
+        let signed = Some(Gate::SignedApproval);
+        let asks = Some(Gate::Approval);
+        // Expected gates with send set to ask, then auto.
+        let cases = [
+            ("ticktick", "move_task", signed, None),
+            ("clickup", "clickup_move_task", signed, None),
+            ("clickup", "clickup_add_task_to_list", signed, None),
+            ("clickup", "clickup_remove_task_from_list", signed, None),
+            ("clickup", "clickup_create_document", signed, None),
+            ("evernote", "move_notes", signed, None),
+            ("evernote", "move_notebook", signed, None),
+            ("fireflies", "fireflies_move_meeting", signed, None),
+            ("notion", "notion-create-pages", signed, None),
+            ("notion", "notion-update-page", signed, None),
+            ("trello", "trelloWriteCard", signed, None),
+            ("trello", "trelloWriteList", signed, None),
+            ("clickup", "clickup_ask_brain", signed, asks),
+            ("notion", "notion-spawn-session", signed, asks),
+            ("notion", "notion-send-message-to-session", signed, asks),
+            ("hey", "update_draft", None, None),
+            ("ticktick", "update_task", None, None),
+            ("clickup", "clickup_update_document_page", None, None),
+            ("evernote", "edit_note", None, None),
+            ("fireflies", "fireflies_update_meeting_title", None, None),
+            ("granola", "update_summary", None, None),
+        ];
+        for (key, name, ask, auto) in cases {
+            let listed = Listed::find(key).unwrap();
+            let tool = tool(name, false);
+            for (send, expected) in
+                [(SendMode::Ask, ask), (SendMode::Auto, auto)]
+            {
+                for allowed in [false, true] {
+                    let found = helpers::gate(
+                        Mode::Auto,
+                        send,
+                        Some(listed),
+                        None,
+                        &tool,
+                        allowed,
+                    );
+                    assert_eq!(
+                        found, expected,
+                        "{key} {name} {send:?} {allowed}"
+                    );
+                }
+            }
+        }
+    }
+
     /// A call asks as the gate's table says: a tool that reaches other
     /// people, or may change something while neither the service's
     /// sending tools nor its other tools name it, follows the account's
@@ -830,13 +894,6 @@ mod test {
             sends: Some(&["send_email", "send_money"]),
             others: &["write", "find"],
             token_at: None,
-        };
-        let tool = |name: &str, read_only| ConnectorTool {
-            name: name.to_owned(),
-            title: None,
-            read_only,
-            hash: [1; 32],
-            always_asks: None,
         };
         let (read, write) = (tool("read", true), tool("write", false));
         let (pay, send) = (tool("pay", true), tool("send_email", false));

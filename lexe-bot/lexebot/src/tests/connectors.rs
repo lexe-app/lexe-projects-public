@@ -2029,14 +2029,10 @@ async fn a_changed_tool_is_refused() {
     running.stop().await;
 }
 
-/// A connector added by an address at a listed service's host, whatever its
-/// path, case or port, is held to that service's rules: a tool that the
-/// list has always ask, or that may change something while the service's
-/// sending tools are unread, asks whatever the user allows, and one that
-/// reaches other people, or may change something while the service names
-/// it neither a sending tool nor another tool, takes a signed approval.
-/// Its read-only tools ask until allowed, as only the listed service's are
-/// trusted. An address at another host is held to none.
+/// A connector added by address inherits the host's rules regardless of
+/// path, case or port. Even when allowed, sends and unknown writes need
+/// a signature, and Stripe's internal transfers need approval. A read
+/// asks until allowed. An unrelated host inherits no rules.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_address_at_a_listed_host_keeps_its_rules() {
     let mut world = World::new(HomeKind::Cloud).await;
@@ -2049,8 +2045,8 @@ async fn an_address_at_a_listed_host_keeps_its_rules() {
     };
     let tools = vec![
         tool("send_money", false),
-        tool("create_refund", false),
-        tool("list_customers", true),
+        tool("transfer_money", false),
+        tool("stripe_api_read", true),
         tool("send_draft", false),
     ];
     let servers = [
@@ -2078,7 +2074,7 @@ async fn an_address_at_a_listed_host_keeps_its_rules() {
         gates.map(Iterator::collect::<Vec<_>>)
     };
     let (asks, signed) = (Some(Gate::Approval), Some(Gate::SignedApproval));
-    let stripe = [asks, asks, asks, asks];
+    let stripe = [signed, asks, asks, signed];
     let hey = [signed, signed, asks, signed];
     assert_eq!(gates(), [stripe, stripe, stripe, hey, [asks; 4]]);
 
@@ -2089,7 +2085,7 @@ async fn an_address_at_a_listed_host_keeps_its_rules() {
             .write(&world.backend, allowing(connector, true));
     }
     world.read_by(&running).await;
-    let stripe = [asks, asks, None, asks];
+    let stripe = [signed, asks, None, signed];
     let hey = [signed, signed, None, signed];
     assert_eq!(gates(), [stripe, stripe, stripe, hey, [None; 4]]);
     world.assert_clean().await;
