@@ -277,7 +277,8 @@ impl World {
         self.device.write(&self.backend, body)
     }
 
-    /// Appends `requests` to the log at once, in order.
+    /// Appends `requests` to the log at once, in order, though a home that is
+    /// running may act on the first before it reads the next.
     fn requests(
         &mut self,
         requests: Vec<(Option<ChatId>, Request)>,

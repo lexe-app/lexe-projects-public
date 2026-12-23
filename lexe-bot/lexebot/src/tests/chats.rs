@@ -1401,28 +1401,18 @@ async fn a_named_stop_ends_a_turn_at_its_gate() {
 /// A message sent while its device held the user's stop, read with the
 /// request the stop named and with no stop from a session, is word of the
 /// stop: the named turn stops as it begins, with no step of the model, and
-/// the message runs alone after it.
+/// the message runs alone after it. Both are in the log before the home
+/// starts, which reads the log to its end before it begins a turn.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_send_after_a_stop_stops_the_turn_it_names() {
     let mut world = World::new(HomeKind::Cloud).await;
-    // Either reply may go to the last turn, as a turn stopped as it begins
-    // may take a script.
-    let scripts = vec![vec![say("Reply")], vec![say("Reply")]];
-    let (running, _) = world.start(scripts).await;
     let c = chat_id();
+    let new = world.new_chat(c, "hi");
+    let more = world.request(Some(c), after_stop("and this", new));
 
-    let request = Request::NewChat {
-        chat: c,
-        text: "hi".to_owned(),
-        attachments: Vec::new(),
-        model: None,
-        tz: None,
-    };
-    let body = world.asks(None, request);
-    let (new, first) = world.device.seal(body);
-    let body = world.asks(Some(c), after_stop("and this", new));
-    let (more, second) = world.device.seal(body);
-    world.backend.append(vec![first, second]);
+    // The stopped turn takes the first script, and plays none of it.
+    let scripts = vec![vec![say("Never")], vec![say("Reply")]];
+    let (running, _) = world.start(scripts).await;
     world.answered(new).await;
     world.answered(more).await;
     assert_eq!(outcome(&world, new), Some(Outcome::Stopped));
