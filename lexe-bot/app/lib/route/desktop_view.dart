@@ -43,6 +43,11 @@ Future<void> openDesktopView(
   ),
 );
 
+/// The least width at which the head is one row, and at which the lines of
+/// its state are beside the state, not below it.
+const double _oneRowWidth = 1120;
+const double _besideWidth = 640;
+
 /// The view of home `home`'s desktop, as `open` opens it: view only, until
 /// the person takes control. Close and Back close it, and it is hidden while
 /// the app is or while another page covers it. Its screen is a [LiveStage],
@@ -220,104 +225,6 @@ class _DesktopViewPageState extends State<DesktopViewPage> {
   @override
   Widget build(BuildContext context) {
     final p = LxPalette.of(context);
-    final home = this.widget.store.home(this.widget.home);
-    final doing = this.closed != null
-        ? "Closed"
-        : this.controlling
-        ? "You have control"
-        : "View only";
-    final small = Fonts.fontUI.copyWith(
-      fontSize: Fonts.size200,
-      color: p.fgSecondary,
-    );
-    Widget line(String words, TextStyle style) => Padding(
-      padding: const EdgeInsets.fromLTRB(Space.s400, 0, Space.s400, Space.s200),
-      child: Text(words, style: style),
-    );
-
-    final head = Padding(
-      padding: const EdgeInsets.all(Space.s200),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            children: [
-              IconButton(
-                tooltip: "Close",
-                onPressed: () => Navigator.of(context).pop(),
-                icon: const Icon(LxIcons.close),
-              ),
-              const SizedBox(width: Space.s200),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      "Desktop",
-                      style: Fonts.fontUI.copyWith(
-                        fontSize: Fonts.size250,
-                        fontVariations: [Fonts.weightMedium],
-                      ),
-                    ),
-                    if (home != null)
-                      Text(
-                        home.name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: small,
-                      ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(
-              Space.s200,
-              Space.s200,
-              Space.s200,
-              0,
-            ),
-            child: Row(
-              children: [
-                Icon(
-                  this.controlling ? LxIcons.pointer : LxIcons.visibility,
-                  size: 16,
-                  color: p.fgSecondary,
-                ),
-                const SizedBox(width: Space.s100),
-                Expanded(
-                  child: Semantics(
-                    liveRegion: true,
-                    child: Text(doing, style: small),
-                  ),
-                ),
-                if (this.controlling && !isDesktop) ...[
-                  OutlinedButton.icon(
-                    onPressed: this.keys.raise,
-                    style: smallButton,
-                    icon: const Icon(LxIcons.keyboard, size: 16),
-                    label: const Text("Keyboard"),
-                  ),
-                  const SizedBox(width: Space.s200),
-                ],
-                // Only while there is a desktop to control.
-                if (this.controlling ||
-                    (this.step == DesktopStep.open && this.closed == null))
-                  FilledButton(
-                    focusNode: this.controlButton,
-                    onPressed: () => this.control(!this.controlling),
-                    style: smallButton,
-                    child: Text(
-                      this.controlling ? "Stop controlling" : "Take control",
-                    ),
-                  ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
 
     return Scaffold(
       backgroundColor: p.background,
@@ -329,25 +236,9 @@ class _DesktopViewPageState extends State<DesktopViewPage> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              head,
-              if (this.controlling) ...[
-                line(
-                  "Your agent's browser waits while you have control.",
-                  Fonts.fontUI.copyWith(fontSize: Fonts.size200),
-                ),
-                line(
-                  isDesktop
-                      ? "What you type goes to the desktop, including "
-                            "Escape. Press $leaveKeys to come back here."
-                      // A phone has no Escape key to leave the desktop by.
-                      : "What you type goes to the desktop, including Escape.",
-                  small,
-                ),
-              ] else if (this.lapsed)
-                line(
-                  "Control ended after 2 minutes without input.",
-                  Fonts.fontUI.copyWith(fontSize: Fonts.size200),
-                ),
+              LayoutBuilder(
+                builder: (context, box) => this.head(context, box.maxWidth),
+              ),
               Expanded(
                 child: ColoredBox(
                   color: p.sunken,
@@ -373,6 +264,223 @@ class _DesktopViewPageState extends State<DesktopViewPage> {
         ),
       ),
     );
+  }
+
+  /// The head, `width` wide: the title, the state and what it means, and the
+  /// buttons. Each place is as large as the largest of what it shows by turns
+  /// ([IndexedStack]), so that the screen below never moves.
+  Widget head(BuildContext context, double width) {
+    final p = LxPalette.of(context);
+    final home = this.widget.store.home(this.widget.home);
+    final words = Fonts.fontUI.copyWith(fontSize: Fonts.size200);
+    final muted = words.copyWith(color: p.fgSecondary);
+    final oneRow = width >= _oneRowWidth;
+    final beside = width >= _besideWidth;
+
+    final title = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          "Desktop",
+          style: Fonts.fontUI.copyWith(
+            fontSize: Fonts.size250,
+            fontVariations: [Fonts.weightMedium],
+          ),
+        ),
+        if (home != null)
+          Text(
+            home.name,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: muted,
+          ),
+      ],
+    );
+
+    Widget doing(IconData icon, String name) => Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(icon, size: 16),
+        const SizedBox(width: Space.s100),
+        Flexible(
+          child: Text(
+            name,
+            style: words.copyWith(fontVariations: [Fonts.weightMedium]),
+          ),
+        ),
+      ],
+    );
+    final state = Semantics(
+      liveRegion: true,
+      child: IndexedStack(
+        alignment: AlignmentDirectional.centerStart,
+        index: this.closed != null
+            ? 2
+            : this.controlling
+            ? 1
+            : 0,
+        children: [
+          doing(LxIcons.visibility, "View only"),
+          doing(LxIcons.pointer, "You have control"),
+          doing(LxIcons.visibility, "Closed"),
+        ],
+      ),
+    );
+
+    final lines = IndexedStack(
+      alignment: beside
+          ? AlignmentDirectional.centerStart
+          : AlignmentDirectional.topStart,
+      index: this.controlling
+          ? 0
+          : this.lapsed
+          ? 1
+          : null,
+      children: [
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              "Your agent's browser waits while you have control.",
+              style: words,
+            ),
+            Text(
+              isDesktop
+                  ? "What you type goes to the desktop, including "
+                        "Escape. Press $leaveKeys to come back here."
+                  // A phone has no Escape key to leave the desktop by.
+                  : "What you type goes to the desktop, including Escape.",
+              style: muted,
+            ),
+          ],
+        ),
+        Text("Control ended after 2 minutes without input.", style: words),
+      ],
+    );
+
+    final keyboard = [
+      if (!isDesktop) ...[
+        const SizedBox(width: Space.s200),
+        IndexedStack(
+          index: this.controlling ? 0 : null,
+          children: [
+            OutlinedButton.icon(
+              onPressed: this.keys.raise,
+              style: smallButton,
+              icon: const Icon(LxIcons.keyboard, size: 16),
+              label: const Text("Keyboard"),
+            ),
+          ],
+        ),
+      ],
+    ];
+
+    return Padding(
+      padding: const EdgeInsets.all(Space.s200),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              IconButton(
+                tooltip: "Close",
+                onPressed: () => Navigator.of(context).pop(),
+                icon: const Icon(LxIcons.close),
+              ),
+              const SizedBox(width: Space.s200),
+              if (oneRow) ...[
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 160),
+                  child: title,
+                ),
+                const SizedBox(width: Space.s500),
+                state,
+                const SizedBox(width: Space.s400),
+                Expanded(child: lines),
+                ...keyboard,
+              ] else
+                Expanded(child: title),
+              const SizedBox(width: Space.s200),
+              // Only while there is a desktop to control.
+              if (this.controlling ||
+                  (this.step == DesktopStep.open && this.closed == null))
+                ConstrainedBox(
+                  // Leaves room for the title, however large the text.
+                  constraints: BoxConstraints(maxWidth: width * 0.6),
+                  child: this.controlSwitch(),
+                ),
+              const SizedBox(width: Space.s200),
+            ],
+          ),
+          if (!oneRow)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(
+                Space.s200,
+                Space.s200,
+                Space.s200,
+                0,
+              ),
+              child: beside
+                  ? Row(
+                      children: [
+                        state,
+                        const SizedBox(width: Space.s400),
+                        Expanded(child: lines),
+                        ...keyboard,
+                      ],
+                    )
+                  : Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(child: state),
+                            ...keyboard,
+                          ],
+                        ),
+                        const SizedBox(height: Space.s100),
+                        lines,
+                      ],
+                    ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  /// The button that takes control, outlined, or gives it up, filled: as wide
+  /// either way.
+  Widget controlSwitch() {
+    final label = IndexedStack(
+      alignment: Alignment.center,
+      index: this.controlling ? 1 : 0,
+      children: const [
+        Text("Take control", textAlign: TextAlign.center),
+        Text("Stop controlling", textAlign: TextAlign.center),
+      ],
+    );
+    void onPressed() => this.control(!this.controlling);
+    return this.controlling
+        ? FilledButton(
+            focusNode: this.controlButton,
+            onPressed: onPressed,
+            style: smallButton,
+            child: label,
+          )
+        : OutlinedButton(
+            focusNode: this.controlButton,
+            onPressed: onPressed,
+            // The view's main action: a stronger outline than the theme's.
+            style: smallButton.copyWith(
+              side: WidgetStatePropertyAll(
+                BorderSide(
+                  color: LxPalette.of(this.context).fgTertiary,
+                  width: 1.5,
+                ),
+              ),
+            ),
+            child: label,
+          );
   }
 
   /// What shows in the screen's place, if anything: why the view closed, or

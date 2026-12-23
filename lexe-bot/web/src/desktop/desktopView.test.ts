@@ -143,6 +143,12 @@ afterEach(() => {
 
 const MIN = 60_000;
 
+const WAITS = "Your agent's browser waits while you have control.";
+const HINT =
+  "What you type goes to the desktop, including Escape. Press " +
+  "Ctrl+Alt+Esc to come back here.";
+const LAPSED = "Control ended after 2 minutes without input.";
+
 /** Lets the dialog take what the view told. */
 async function settle() {
   await new Promise((resolve) => setTimeout(resolve, 0));
@@ -182,6 +188,13 @@ function open(opener?: HTMLElement) {
   const closed = (cause: DesktopClosed, why: string) =>
     tell({ kind: "closed", cause, why });
   const status = () => dialog.querySelector('[role="status"]')?.textContent;
+  /** The paragraphs that show, without those that only hold their place. */
+  const lines = () => {
+    const held = [...dialog.querySelectorAll("p.space, .space p")];
+    return [...dialog.querySelectorAll("p")]
+      .filter((p) => !held.includes(p))
+      .map((p) => p.textContent?.replace(/\s+/g, " ").trim());
+  };
   return {
     ...shown,
     dialog,
@@ -192,6 +205,7 @@ function open(opener?: HTMLElement) {
     step,
     closed,
     status: () => status()?.trim(),
+    lines,
     closes: () => closes,
   };
 }
@@ -259,32 +273,63 @@ describe("DesktopView", () => {
   });
 
   it("takes the control, in which Escape goes to the desktop", async () => {
-    const waits = "Your agent's browser waits while you have control.";
     const shown = open();
     await settle();
     await shown.step("open");
     const [screen] = shown.screens;
     expect(pressEscape(shown.dialog)).toBe(true);
-    expect(shown.lines()).not.toContain(waits);
+    expect(shown.lines()).not.toContain(WAITS);
 
     shown.click("Take control");
     expect(screen.viewOnly).toBe(false);
     expect(screen.focused).toBe(1);
     expect(shown.status()).toBe("You have control");
-    expect(shown.lines()).toContain(waits);
-    expect(shown.lines()).toContain(
-      "What you type goes to the desktop, including Escape. Press " +
-        "Ctrl+Alt+Esc to come back here.",
-    );
+    expect(shown.lines()).toContain(WAITS);
+    expect(shown.lines()).toContain(HINT);
     expect(pressEscape(shown.dialog)).toBe(false);
     expect(shown.desktop().controls).toEqual([true]);
 
     shown.click("Stop controlling");
     expect(screen.viewOnly).toBe(true);
     expect(shown.status()).toBe("View only");
-    expect(shown.lines()).not.toContain(waits);
+    expect(shown.lines()).not.toContain(WAITS);
     expect(pressEscape(shown.dialog)).toBe(true);
     expect(shown.desktop().controls).toEqual([true, false]);
+  });
+
+  it("holds the place of what a state doesn't show", async () => {
+    const shown = await inControl();
+    const all = [WAITS, HINT, LAPSED];
+    /** Which of the lines show, all of them in the page. */
+    const showing = () => {
+      for (const line of all) {
+        expect(shown.target.textContent?.replace(/\s+/g, " ")).toContain(line);
+      }
+      return all.filter((line) => shown.lines().includes(line));
+    };
+    /** The look of the control button, named `name`. */
+    const button = (name: string) => {
+      const { classList } = shown.control(name);
+      expect(classList).toContain("sm");
+      return classList.contains("secondary") ? "outlined" : "filled";
+    };
+    /** The words whose width the status and the button hold. */
+    const widest = () =>
+      [...shown.dialog.querySelectorAll<HTMLElement>("header .sized")].map(
+        (e) => e.dataset.widest,
+      );
+    const held = ["You have control", "Stop controlling"];
+
+    expect(showing()).toEqual([WAITS, HINT]);
+    expect(button("Stop controlling")).toBe("filled");
+    expect(widest()).toEqual(held);
+    shown.wait(2 * MIN);
+    expect(showing()).toEqual([LAPSED]);
+    expect(button("Take control")).toBe("outlined");
+    expect(widest()).toEqual(held);
+    shown.click("Take control");
+    shown.click("Stop controlling");
+    expect(showing()).toEqual([]);
   });
 
   it("in control, brings the focus to the head on the leave keys", async () => {
@@ -336,7 +381,6 @@ describe("DesktopView", () => {
   });
 
   it("gives control back after 2 minutes without input", async () => {
-    const lapsed = "Control ended after 2 minutes without input.";
     const shown = await inControl();
     shown.wait(2 * MIN - 1);
     expect(shown.status()).toBe("You have control");
@@ -345,12 +389,12 @@ describe("DesktopView", () => {
     expect(shown.status()).toBe("View only");
     expect(shown.desktop().controls).toEqual([true, false]);
     expect(shown.screens[0].viewOnly).toBe(true);
-    expect(shown.lines()).toContain(lapsed);
+    expect(shown.lines()).toContain(LAPSED);
     expect(pressEscape(shown.dialog)).toBe(true);
 
     shown.click("Take control");
     expect(shown.status()).toBe("You have control");
-    expect(shown.lines()).not.toContain(lapsed);
+    expect(shown.lines()).not.toContain(LAPSED);
   });
 
   it("keeps control 2 minutes past each input", async () => {
@@ -386,7 +430,7 @@ describe("DesktopView", () => {
       const told = [...shown.desktop().controls];
       shown.wait(2 * MIN);
       expect(shown.desktop().controls).toEqual(told);
-      expect(shown.text()).not.toContain("Control ended");
+      expect(shown.lines()).not.toContain(LAPSED);
     }
   });
 

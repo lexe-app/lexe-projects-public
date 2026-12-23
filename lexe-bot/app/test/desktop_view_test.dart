@@ -38,6 +38,7 @@ import 'package:lexe_bot/live_view.dart' show codeKeyDown, keysSentinel;
 import 'package:lexe_bot/route/chat.dart' show ChatHeader;
 import 'package:lexe_bot/route/desktop_view.dart' show DesktopViewPage;
 import 'package:lexe_bot/style.dart' show LxTheme;
+import 'package:lexe_bot/widget/live_stage.dart' show LiveStage;
 
 import 'fixtures.dart';
 
@@ -88,11 +89,12 @@ final frame = FrameDesktopScreenEvent(
 StepDesktopScreenEvent step(DesktopStep step) =>
     StepDesktopScreenEvent(step: step);
 
-/// The page over the views that `opened` gathers, each scripted, at 640 by
-/// 800, whose frames decode to a test image.
+/// The page over the views that `opened` gathers, each scripted, at `size`,
+/// whose frames decode to a test image.
 Future<List<ScriptedDesktop>> pumpDesktop(
   WidgetTester tester, {
   TestStore? store,
+  Size size = const Size(640, 800),
 }) async {
   final image = (await tester.runAsync(
     () => createTestImage(width: 4, height: 2),
@@ -100,7 +102,7 @@ Future<List<ScriptedDesktop>> pumpDesktop(
   addTearDown(image.dispose);
   final opened = <ScriptedDesktop>[];
   final t = store ?? (TestStore()..signIn());
-  tester.view.physicalSize = const Size(640, 800);
+  tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
   await tester.pumpWidget(
@@ -320,12 +322,24 @@ void main() {
       );
       expect(find.text("Take control"), findsOne);
 
+      // The focus stays on the button as it changes.
+      await tester.tap(find.text("Take control"));
+      await tester.pump();
+      stop.focusNode!.requestFocus();
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pump();
+      expect(find.text("Take control"), findsOne);
+      expect(stop.focusNode!.hasPrimaryFocus, isTrue);
+
       await tester.tap(find.text("Take control"));
       await tester.pump();
       await tester.tap(find.text("Stop controlling"));
       await tester.pump();
       expect(view.calls.where((call) => call.startsWith("control")), [
         "control true",
+        "control true",
+        "control false",
         "control true",
         "control false",
       ]);
@@ -336,6 +350,73 @@ void main() {
     },
     variant: TargetPlatformVariant.only(TargetPlatform.macOS),
   );
+
+  // A desktop's sizes, a phone's (portrait, landscape and narrow), and a
+  // tablet's.
+  for (final (platform, size) in [
+    (TargetPlatform.macOS, const Size(1280, 820)),
+    (TargetPlatform.macOS, const Size(900, 700)),
+    (TargetPlatform.iOS, const Size(390, 844)),
+    (TargetPlatform.iOS, const Size(844, 390)),
+    (TargetPlatform.android, const Size(320, 640)),
+    (TargetPlatform.iOS, const Size(1194, 834)),
+  ]) {
+    testWidgets(
+      "control moves nothing at ${size.width} by ${size.height}",
+      (tester) async {
+        final waits = find.text(
+          "Your agent's browser waits while you have control.",
+        );
+        final typed = find.textContaining("What you type goes to the desktop");
+        final lapsed = find.text(
+          "Control ended after 2 minutes without input.",
+        );
+        final keyboard = find.text("Keyboard");
+        final take = find.widgetWithText(OutlinedButton, "Take control");
+        final stop = find.widgetWithText(FilledButton, "Stop controlling");
+        final phone = platform != TargetPlatform.macOS;
+        final [view] = await pumpDesktop(tester, size: size);
+        await tell(tester, view, step(DesktopStep.open));
+        await tell(tester, view, frame);
+        final stage = tester.getRect(find.byType(LiveStage));
+        final button = tester.getRect(take);
+
+        void watching({required bool lapse}) {
+          expect(take, findsOne);
+          expect(stop, findsNothing);
+          expect(waits, findsNothing);
+          expect(typed, findsNothing);
+          expect(lapsed, lapse ? findsOne : findsNothing);
+          expect(keyboard, findsNothing);
+          expect(tester.getRect(find.byType(LiveStage)), stage);
+          expect(tester.getRect(take), button);
+        }
+
+        Future<void> takeControl() async {
+          await tester.tap(take);
+          await tester.pump();
+          expect(take, findsNothing);
+          expect(stop, findsOne);
+          expect(waits, findsOne);
+          expect(typed, findsOne);
+          expect(lapsed, findsNothing);
+          expect(keyboard, phone ? findsOne : findsNothing);
+          expect(tester.getRect(find.byType(LiveStage)), stage);
+          expect(tester.getRect(stop), button);
+        }
+
+        watching(lapse: false);
+        await takeControl();
+        await tester.tap(stop);
+        await tester.pump();
+        watching(lapse: false);
+        await takeControl();
+        await tell(tester, view, const ControlLapsedDesktopScreenEvent());
+        watching(lapse: true);
+      },
+      variant: TargetPlatformVariant.only(platform),
+    );
+  }
 
   testWidgets("a phone's keyboard types text", (tester) async {
     final [view] = await pumpDesktop(tester);

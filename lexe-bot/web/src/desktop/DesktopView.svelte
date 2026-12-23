@@ -262,6 +262,8 @@ function end() {
 />
 <svelte:document onvisibilitychange={() => view?.setHidden(document.hidden)} />
 
+<!-- The head's layout is the same in every state, so that the screen below it
+never moves: what a state doesn't show still holds its place. -->
 <dialog
   bind:this={dialog}
   class="desktop"
@@ -279,20 +281,38 @@ function end() {
       <p class="title">Desktop</p>
       {#if homeView}<p class="home">{homeView.name}</p>{/if}
     </div>
-    <p class="doing" role="status">
-      <Icon name={controlling ? "pointer" : "eye"} size={14} />
-      {doing}
-    </p>
+    <div class="state">
+      <p class="doing" role="status">
+        <Icon name={controlling ? "pointer" : "eye"} size={14} />
+        <span class="sized" data-widest="You have control">{doing}</span>
+      </p>
+      <div class="lines">
+        <div class:space={!controlling}>
+          <p>Your agent's browser waits while you have control.</p>
+          <p class="hint">
+            What you type goes to the desktop, including Escape.
+            <span class="leave">
+              Press <kbd>{LEAVE_KEYS}</kbd> to come back here.
+            </span>
+          </p>
+        </div>
+        <p class:space={!lapsed}>
+          Control ended after 2 minutes without input.
+        </p>
+      </div>
+    </div>
     <div class="buttons">
       <!-- Only while there is a desktop to control. -->
       {#if controlling || (step === "open" && !closed)}
         <button
           type="button"
-          class="sm"
+          class={["sm", !controlling && "secondary"]}
           bind:this={controlButton}
           onclick={() => control(!controlling)}
         >
-          {controlling ? "Stop controlling" : "Take control"}
+          <span class="sized" data-widest="Stop controlling">
+            {controlling ? "Stop controlling" : "Take control"}
+          </span>
         </button>
       {/if}
       <button
@@ -305,17 +325,6 @@ function end() {
       </button>
     </div>
   </header>
-  {#if controlling}
-    <p class="line">Your agent's browser waits while you have control.</p>
-    <p class="line hint">
-      What you type goes to the desktop, including Escape.
-      <span class="leave">
-        Press <kbd>{LEAVE_KEYS}</kbd> to come back here.
-      </span>
-    </p>
-  {:else if lapsed}
-    <p class="line">Control ended after 2 minutes without input.</p>
-  {/if}
 
   <div class="stage">
     <div class="screen" class:view-only={!controlling} bind:this={target}></div>
@@ -380,7 +389,6 @@ function end() {
   }
 
   .what {
-    flex: 1;
     min-width: 0;
   }
 
@@ -397,33 +405,63 @@ function end() {
   }
 
   .home,
-  .doing {
+  .hint {
     color: var(--text-muted);
+  }
+
+  .home,
+  .state {
     font-size: var(--fs-xs);
+  }
+
+  .state {
+    display: flex;
+    flex: 1;
+    gap: var(--space-4);
+    align-items: center;
+    padding-left: var(--space-4);
+  }
+
+  .state p {
+    margin: 0;
   }
 
   .doing {
     display: inline-flex;
     gap: var(--space-1);
     align-items: center;
-    margin: 0;
+    font-weight: var(--fw-label);
+    white-space: nowrap;
+  }
+
+  /* All in one cell, which is as large as the largest of them. */
+  .lines,
+  .sized {
+    display: grid;
+    align-items: center;
+  }
+
+  .lines > *,
+  .sized::after {
+    grid-area: 1 / 1;
+  }
+
+  .space {
+    visibility: hidden;
+  }
+
+  /* As wide as its widest words, whichever it shows. */
+  .sized::after {
+    height: 0;
+    overflow: hidden;
+    visibility: hidden;
+    content: attr(data-widest);
   }
 
   .buttons {
     display: flex;
     gap: var(--space-2);
     align-items: center;
-  }
-
-  .line {
-    margin: 0;
-    padding: var(--space-2) var(--space-4);
-    border-bottom: 1px solid var(--border);
-  }
-
-  .hint {
-    color: var(--text-muted);
-    font-size: var(--fs-xs);
   }
 
   .stage {
@@ -480,7 +518,31 @@ function end() {
     }
   }
 
+  /* Too narrow for the state and its lines beside the title. A phone's hint is
+     shorter, so it fits sooner. */
+  @media (max-width: 1023px) and (pointer: fine), (max-width: 799px) {
+    .what {
+      flex: 1;
+    }
+
+    .state {
+      flex: 1 0 100%;
+      order: 1;
+      padding-left: 0;
+    }
+  }
+
   @media (max-width: 639px) {
+    .state {
+      flex-direction: column;
+      gap: var(--space-1);
+      align-items: start;
+    }
+
+    .lines {
+      align-items: start;
+    }
+
     .desktop {
       width: 100vw;
       height: 100dvh;
