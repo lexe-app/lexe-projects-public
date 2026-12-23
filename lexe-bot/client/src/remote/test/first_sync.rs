@@ -172,7 +172,7 @@ async fn listed_until_live(
 /// A first sync lists none of the chats it reads until it has read the
 /// whole log, so never one that the log deletes later; then it lists every
 /// other.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_first_sync_never_lists_a_chat_it_deletes() {
     let filled = Filled::new(20).await;
     // Five records a read, so that the sync takes many.
@@ -189,7 +189,7 @@ async fn a_first_sync_never_lists_a_chat_it_deletes() {
 /// the delete further on, goes on after a restart: it lists no chat until
 /// the sync ends, then every chat but that one. Once it has ended, a
 /// restart lists them at once.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_first_sync_cut_short_goes_on_after_a_restart() {
     let filled = Filled::new(20).await;
     // The sign-up's records and two chats, the deleted one first.
@@ -220,7 +220,7 @@ async fn a_first_sync_cut_short_goes_on_after_a_restart() {
 
 /// A first sync cut short says it read as far as it kept, across a restart
 /// too, and the whole log once it reads on.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_first_sync_states_what_it_kept() {
     let filled = Filled::new(20).await;
     let (platform, writer) = (&filled.platform, &filled.writer);
@@ -240,7 +240,7 @@ async fn a_first_sync_states_what_it_kept() {
 
 /// A replica with entries and no mark, as one kept before the mark existed,
 /// counts as whole, so a restart lists its chats at once.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_replica_kept_before_the_mark_lists_its_chats_at_once() {
     let filled = Filled::new(20).await;
     let first_page = filled.before + 6;
@@ -269,7 +269,7 @@ async fn a_replica_kept_before_the_mark_lists_its_chats_at_once() {
 /// A first sync opens no chat that its list hides, and shows no routine's
 /// run waiting in one. Once it ends, the chat opens and the run shows, and
 /// a chat that the log deleted is no such chat.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_first_sync_opens_no_chat_it_hides() {
     let filled = Filled::new(20).await;
     let (waits_in, _) = {
@@ -333,7 +333,7 @@ async fn a_first_sync_opens_no_chat_it_hides() {
 
 /// A chat this device makes while its first sync reads the log is listed
 /// at once, alone, and with every other chat once the sync ends.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_chat_made_during_a_first_sync_is_listed_at_once() {
     let filled = Filled::new(20).await;
     // The first page holds the sign-up's records and two chats.
