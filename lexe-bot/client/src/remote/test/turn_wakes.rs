@@ -168,7 +168,7 @@ async fn slept(platform: &TestPlatform, watch: &mut Watch, home: HomeId) {
 /// A home whose computer goes to sleep under a send of the user's that it
 /// hasn't answered is woken for the send, with no act of the user's. Asleep
 /// again under the same send, it stays asleep.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_home_asleep_under_a_send_is_woken_once() {
     let (client, platform, mut watch, home) = online().await;
     sent(&client, &platform, home, "Hi", 1).await;
@@ -187,7 +187,7 @@ async fn a_home_asleep_under_a_send_is_woken_once() {
 /// A wake refused for want of credit stands until the account may spend
 /// more, and so a home asleep under a newer send isn't woken for it, which
 /// the server would refuse too.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_refused_wake_blocks_the_wake_for_a_send() {
     let (client, platform, mut watch, home) = online().await;
     sent(&client, &platform, home, "Hi", 1).await;
@@ -213,7 +213,7 @@ async fn a_refused_wake_blocks_the_wake_for_a_send() {
 /// The user's stop stays held once its home's session takes it, the chat
 /// showing it stopping: it goes once each session, as the session opens,
 /// until the home answers its request, which lets it go.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_held_stop_goes_once_a_session_until_its_turn_ends() {
     let (client, platform, mut watch, home) = online().await;
     sent(&client, &platform, home, "Hi", 1).await;
@@ -255,7 +255,7 @@ async fn a_held_stop_goes_once_a_session_until_its_turn_ends() {
 /// chat on a home asleep, it is held naming the second. A session that
 /// opens while the outbox has both takes no stop, and the stop goes,
 /// naming the second, once the log has them.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_stop_names_the_chats_newest_request() {
     let (client, platform, mut watch, home) = online().await;
     slept(&platform, &mut watch, home).await;
@@ -288,7 +288,7 @@ async fn a_stop_names_the_chats_newest_request() {
 /// another device's message reaches the log before it: held while the
 /// outbox has its request, the stop keeps that name, and goes naming it
 /// once the log has the request.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_held_stop_keeps_its_name_past_another_devices_message() {
     let (client, platform, mut watch, home) = online().await;
     sent(&client, &platform, home, "Hi", 1).await;
@@ -338,7 +338,7 @@ async fn a_held_stop_keeps_its_name_past_another_devices_message() {
 
 /// A second press, after another message of the user's, moves the held
 /// stop to that newer request.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_second_stop_names_the_newer_request() {
     let (client, platform, mut watch, home) = online().await;
     sent(&client, &platform, home, "Hi", 1).await;
@@ -367,7 +367,7 @@ async fn a_second_stop_names_the_newer_request() {
 /// A home that doesn't say it stops through a named request reads a stop
 /// as one of the turn open, which a later session's would stop too: so its
 /// session takes the held stop once, and the device holds it no longer.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_older_home_takes_a_held_stop_once() {
     let (client, platform, mut watch, home) = online().await;
     sent(&client, &platform, home, "Hi", 1).await;
@@ -390,7 +390,7 @@ async fn an_older_home_takes_a_held_stop_once() {
 /// A stop pressed while the outbox has the chat's newest request stops the
 /// turn that the log has at once, unheld, and the held stop goes, naming
 /// the newest, once the log has it.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_stop_ahead_of_its_request_stops_the_logged_turn_at_once() {
     let (client, platform, mut watch, home) = online().await;
     sent(&client, &platform, home, "Hi", 1).await;
@@ -418,7 +418,7 @@ async fn a_stop_ahead_of_its_request_stops_the_logged_turn_at_once() {
 /// A message sent while the user's stop of its chat is held names the
 /// stop's request, as word of the stop for a home that missed it; one sent
 /// once the stop is let go names none.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_send_while_a_stop_is_held_names_its_request() {
     let (client, platform, mut watch, home) = online().await;
     sent(&client, &platform, home, "Hi", 1).await;
@@ -439,7 +439,7 @@ async fn a_send_while_a_stop_is_held_names_its_request() {
 }
 
 /// A stop of a chat with no request unanswered names none.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_stop_of_an_idle_chat_names_no_request() {
     let (client, platform, mut watch, home) = online().await;
     sent(&client, &platform, home, "Hi", 1).await;
@@ -458,7 +458,7 @@ async fn a_stop_of_an_idle_chat_names_no_request() {
 
 /// A held stop whose request the log refuses is let go: the chat shows it
 /// stopping no more, and the home's session takes no stop.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_held_stop_of_a_refused_request_is_let_go() {
     let (client, platform, mut watch, home) = online().await;
     slept(&platform, &mut watch, home).await;
@@ -500,7 +500,7 @@ async fn a_held_stop_of_a_refused_request_is_let_go() {
 
 /// A held stop whose request its home's retiring cancels is let go: the
 /// chat shows it stopping no more.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_held_stop_of_a_retired_homes_request_is_let_go() {
     let (client, platform, mut watch, home) = online().await;
     sent(&client, &platform, home, "Hi", 1).await;
@@ -526,7 +526,7 @@ async fn a_held_stop_of_a_retired_homes_request_is_let_go() {
 /// showing it stopping though the home's session is open, until the log
 /// has the request: the session then takes it once, naming the turn, and
 /// it stays held.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_held_stop_waits_for_its_request_to_be_logged() {
     let (client, platform, mut watch, home) = online().await;
     platform.servers().hold_appends = true;
@@ -553,7 +553,7 @@ async fn a_held_stop_waits_for_its_request_to_be_logged() {
 
 /// A held stop ends with its turn, as when another device's stop ended it:
 /// the chat shows idle, and the home's next session takes no stop.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_held_stop_ends_with_its_turn() {
     let (client, platform, mut watch, home) = online().await;
     sent(&client, &platform, home, "Hi", 1).await;
@@ -576,7 +576,7 @@ async fn a_held_stop_ends_with_its_turn() {
 /// A held stop outlives the app: started again, the device shows the chat
 /// stopping, and the home's session takes the stop as it opens, naming the
 /// turn.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_held_stop_outlives_a_restart() {
     let (client, platform, mut watch, home) = online().await;
     sent(&client, &platform, home, "Hi", 1).await;
