@@ -54,7 +54,7 @@ fn ready(keep: bool) -> impl Fn(&Watch) -> bool {
 /// by it: across a restart while on; forgotten at once when switched off,
 /// as the session goes on, so the next start is locked; kept at once when
 /// switched on again while unlocked.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn keeps_the_seed_while_chosen() {
     let (client, platform, mut watch) = browser_client();
     watch.until("start", Watch::started).await;
@@ -95,7 +95,7 @@ async fn keeps_the_seed_while_chosen() {
 
 /// Switched off, a browser forgets the seed before it keeps the choice: a
 /// delete that fails says why, and leaves the choice on and the seed kept.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_failed_switch_off_keeps_the_choice() {
     let (client, platform, mut watch) = browser_client();
     sign_up(&client, &mut watch).await;
@@ -112,7 +112,7 @@ async fn a_failed_switch_off_keeps_the_choice() {
 /// A start that finds the choice off beside a kept seed, as a switch cut
 /// short between its writes would leave them, forgets the seed unread and
 /// is locked.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_start_with_the_choice_off_forgets_the_seed() {
     let (client, platform, mut watch) = browser_client();
     sign_up(&client, &mut watch).await;
@@ -134,7 +134,7 @@ async fn a_start_with_the_choice_off_forgets_the_seed() {
 
 /// Locked, a browser forgets the seed, whatever its choice, and the next
 /// start is locked; unlocking keeps the seed again, as chosen.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn forgets_the_seed_on_lock() {
     let (client, platform, mut watch) = browser_client();
     sign_up(&client, &mut watch).await;
@@ -153,7 +153,7 @@ async fn forgets_the_seed_on_lock() {
 
 /// The choice is the browser's, not the account's: signing out forgets the
 /// seed with the account, and keeps the choice.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn keeps_the_choice_past_sign_out() {
     let (client, platform, mut watch) = browser_client();
     sign_up(&client, &mut watch).await;
@@ -185,7 +185,7 @@ async fn keeps_the_choice_past_sign_out() {
 /// A browser that kept the seed of an account since reset elsewhere opens
 /// it, and forgets it all once lexe.bot refuses its stale key, as a device
 /// does.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn forgets_a_stale_seed() {
     const AT: u64 = 1_795_000_000;
     let (client, platform, mut watch) = browser_client();
@@ -209,7 +209,7 @@ async fn forgets_a_stale_seed() {
 
 /// A sign-out whose clear fails leaves the kept seed and the account open,
 /// saying why, as a reload opens it: never signed out over a kept seed.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_failed_sign_out_keeps_the_account_open() {
     let (client, platform, mut watch) = browser_client();
     sign_up(&client, &mut watch).await;
@@ -225,7 +225,7 @@ async fn a_failed_sign_out_keeps_the_account_open() {
 
 /// A tab that takes the account over opens it unlocked, by the kept seed,
 /// and the tab that lets it go keeps the seed: letting go is no lock.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_tab_letting_go_keeps_the_seed() {
     let (first, platform, mut watch) = browser_client();
     sign_up(&first, &mut watch).await;
@@ -258,7 +258,7 @@ async fn a_tab_letting_go_keeps_the_seed() {
 /// A browser kept unlocked through a password change on another device is
 /// signed out at its first token once it starts again, and forgets the
 /// seed it kept, so the next start is signed out too.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_change_elsewhere_forgets_the_kept_seed() {
     let (client, platform, mut watch) = browser_client();
     sign_up(&client, &mut watch).await;
