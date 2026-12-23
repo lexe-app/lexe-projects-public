@@ -789,7 +789,24 @@ const PAGES = {
     path: "/",
     show: connectorAllowed,
   },
+  debug: { scenario: "signed_in", path: "/settings", show: debug },
 };
+
+/**
+ * Settings' foot, whose version line's five clicks open the Debug page, and
+ * the opening that its first entry shows again.
+ */
+async function debug({ page, shot }) {
+  const line = page.locator(".version");
+  await line.scrollIntoViewIfNeeded();
+  await shot("foot");
+  for (let i = 0; i < 5; i++) await line.click();
+  await page.getByRole("heading", { name: "Debug" }).waitFor();
+  await shot("page");
+  await page.getByRole("button", { name: "Show the first chat again" }).click();
+  await page.locator(".opening").waitFor();
+  await shot("opening");
+}
 
 /** Reads the credit history's next page, from the end of its first. */
 async function loadMore({ page, shot }) {

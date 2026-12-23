@@ -15,7 +15,7 @@ import { signOut } from "../lib/actions";
 import { checkPassword } from "../lib/client";
 import { device, type Theme } from "../lib/device.svelte";
 import { canNotify } from "../lib/notices.svelte";
-import { followLink } from "../lib/router.svelte";
+import { followLink, navigate } from "../lib/router.svelte";
 import { dispatch, setSettings, views } from "../lib/views.svelte";
 import HaltNotice from "../main/HaltNotice.svelte";
 import {
@@ -42,6 +42,7 @@ import AboutYou from "./AboutYou.svelte";
 import { ABOUT_TITLE } from "./about";
 import { depositLines, depositWake } from "./deposit";
 import EmailDialog from "./EmailDialog.svelte";
+import { fiveClicks } from "./fiveClicks";
 import HomeMemory from "./HomeMemory.svelte";
 import HomeSecrets from "./HomeSecrets.svelte";
 import NotifySetting from "./NotifySetting.svelte";
@@ -213,6 +214,8 @@ function wake(home: HomeView, next: HTMLElement | null | undefined) {
   dispatch({ kind: "wake", home: home.id });
   next?.focus();
 }
+
+const versionClicked = fiveClicks(() => navigate("/debug"));
 </script>
 
 <div class="settings" bind:this={page}>
@@ -847,6 +850,21 @@ function wake(home: HomeView, next: HTMLElement | null | undefined) {
           Delete account
         </button>
       </section>
+
+      {#if views.settings}
+        <!-- Five clicks open the Debug page, which stays hidden, so this is
+             no control. -->
+        <!-- svelte-ignore a11y_click_events_have_key_events -->
+        <!-- svelte-ignore a11y_no_static_element_interactions -->
+        <!-- biome-ignore lint/a11y/useKeyWithClickEvents: as above. -->
+        <!-- biome-ignore lint/a11y/noStaticElementInteractions: as above. -->
+        <div
+          class="version muted small"
+          onclick={(e) => versionClicked(e.timeStamp)}
+        >
+          {views.settings.version}
+        </div>
+      {/if}
     </div>
   </div>
 </div>
@@ -1129,7 +1147,8 @@ function wake(home: HomeView, next: HTMLElement | null | undefined) {
     align-items: flex-start;
   }
 
-  .add {
+  .add,
+  .version {
     align-self: flex-start;
   }
 

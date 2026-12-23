@@ -14,6 +14,7 @@ import PageDialog from "../files/PageDialog.svelte";
 import { navigate, type Route } from "../lib/router.svelte";
 import { dispatch, views } from "../lib/views.svelte";
 import RoutinesPage from "../routines/RoutinesPage.svelte";
+import DebugPage from "../settings/DebugPage.svelte";
 import DeleteAccount from "../settings/DeleteAccount.svelte";
 import SettingsPage from "../settings/SettingsPage.svelte";
 import Icon from "../ui/Icon.svelte";
@@ -188,6 +189,8 @@ function back() {
         <ChatPage routed={route.chat} {menuButton} />
       {:else if route.page === "add"}
         <AddComputer {account} {menuButton} />
+      {:else if route.page === "debug"}
+        <DebugPage {menuButton} />
       {:else}
         <div class="not-found">
           <h1>Nothing here</h1>

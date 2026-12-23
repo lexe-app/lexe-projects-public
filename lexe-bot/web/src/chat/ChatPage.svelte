@@ -4,7 +4,7 @@ import type { HomeView } from "../../wasm/lexe_bot_wasm.js";
 import { makeBot } from "../bots/makeBot";
 import { newBot, sendMessage } from "../bots/newBot.svelte";
 import ConnectLine from "../connections/ConnectLine.svelte";
-import { needsPlan, standing } from "../credits/out";
+import { type FreeOut, freeLimitFor, needsPlan, standing } from "../credits/out";
 import PlanWelcome from "../credits/PlanWelcome.svelte";
 import { places } from "../credits/places.svelte";
 import { freeTimeLine } from "../credits/plan";
@@ -27,7 +27,7 @@ import {
   versionPlace,
 } from "../lib/blocks";
 import { now } from "../lib/clock.svelte";
-import { timed, waited } from "../lib/format";
+import { waited } from "../lib/format";
 import {
   botPath,
   followLink,
@@ -87,17 +87,6 @@ let {
   /** The drawer's button, on a phone. */
   menuButton?: Snippet;
 } = $props();
-
-/**
- * On the free tier, what stands in the chat box's place while the day's free
- * credits are spent or paused, or the account is below zero: why, and the
- * controls for what those words offer, an email address and the plan.
- */
-interface FreeOut {
-  why: string;
-  email: boolean;
-  plan: boolean;
-}
 
 /** What the agent is doing, after the blocks: a label, and more on it. */
 interface Status {
@@ -182,25 +171,7 @@ const freeTime = $derived(
     ? null
     : freeTimeLine(credits, views.chats.length),
 );
-/**
- * The free tier's limit, in a new chat's welcome or an open chat's box. With
- * no words for it, the box stays, and the core refuses a send. Cloud's spent
- * computer stops no chat on another home.
- */
-const freeOut = $derived.by((): FreeOut | null => {
-  if (at !== "free_out" || !credits) return null;
-  if (credits.why_out === "computer_spent" && home?.kind !== "cloud") {
-    return null;
-  }
-  const lead = credits.free?.lead;
-  const why = lead ? timed(lead) : credits.why_out_message;
-  if (!why) return null;
-  return {
-    why,
-    email: credits.why_out === "door",
-    plan: credits.free?.offers_plan ?? false,
-  };
-});
+const freeOut = $derived(freeLimitFor(credits, home?.kind));
 /**
  * The composer waits for the account's standing, and for a chat the address
  * names to open. It gives way to the plan, to a halted home's notice, and

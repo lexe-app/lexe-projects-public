@@ -40,6 +40,7 @@ describe("parseRoute", () => {
     expect(parseRoute("/waitlist/leave")).toEqual({ page: "waitlist_leave" });
     expect(parseRoute("/code")).toEqual({ page: "code" });
     expect(parseRoute("/add")).toEqual({ page: "add" });
+    expect(parseRoute("/debug")).toEqual({ page: "debug" });
   });
 
   it("ignores a trailing slash", () => {

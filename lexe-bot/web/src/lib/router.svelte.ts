@@ -56,6 +56,8 @@ export type Route =
   | { page: "add" }
   /** A long chat of generated blocks, for measuring the list. */
   | { page: "harness" }
+  /** Entries for testing, which five clicks on Settings' version open. */
+  | { page: "debug" }
   | { page: "not_found" };
 
 const PAGES: Record<string, Route> = {
@@ -78,6 +80,7 @@ const PAGES: Record<string, Route> = {
   "/connect/nwc/return": { page: "wallet_return" },
   "/add": { page: "add" },
   "/harness": { page: "harness" },
+  "/debug": { page: "debug" },
 };
 
 /**
