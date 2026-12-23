@@ -4,6 +4,7 @@ import type {
   BlockContent,
   ChatView,
   MdBlock,
+  SessionView,
 } from "../../wasm/lexe_bot_wasm.js";
 import { filesPath, router } from "../lib/router.svelte";
 import { views } from "../lib/views.svelte";
@@ -54,6 +55,7 @@ function show(content: BlockContent) {
 
 afterEach(() => {
   views.chat = null;
+  views.session = null;
   expanded.clear();
 });
 
@@ -111,5 +113,47 @@ describe("a file's link in a chat", () => {
     const link = control("trip.md");
     set({ block: { key: "ab12", at: 0, content: streamed("a b") } });
     expect(control("trip.md")).toBe(link);
+  });
+
+  it("opens a page over the chat, but in Files with a modifier", () => {
+    views.chat = notes;
+    views.session = { kind: "ready" } as SessionView;
+    router.path = "/chat/c";
+    const page = "~/notes/deck.html";
+    const reply: BlockContent = {
+      kind: "assistant",
+      node: "n",
+      markdown: [
+        {
+          kind: "paragraph",
+          inlines: [{ kind: "file", path: page, folder: false, inlines: [] }],
+        },
+      ],
+      streaming: false,
+      model: "m",
+      branches: null,
+    };
+    const { control } = show(reply);
+    const link = control(page);
+    expect(link.getAttribute("href")).toBe(filesPath("h", "~/notes", page));
+    const dialog = () => document.querySelector("dialog.page-dialog");
+
+    for (const press of [
+      { ctrlKey: true },
+      { metaKey: true },
+      { shiftKey: true },
+      { altKey: true },
+      { button: 1 },
+    ]) {
+      const click = new MouseEvent("click", { cancelable: true, ...press });
+      link.dispatchEvent(click);
+      expect(click.defaultPrevented, JSON.stringify(press)).toBe(false);
+      expect(dialog()).toBeNull();
+    }
+    expect(router.path).toBe("/chat/c");
+
+    link.click();
+    expect(dialog()?.getAttribute("aria-label")).toBe("Page deck.html");
+    expect(router.path).toBe("/chat/c");
   });
 });

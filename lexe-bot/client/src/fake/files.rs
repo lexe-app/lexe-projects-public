@@ -585,19 +585,28 @@ impl Tree {
 
     /// A tree of `seed`, and the folders that hold it.
     fn seeded(seed: Vec<(&'static str, Content)>) -> Self {
-        let mut entries = BTreeMap::new();
+        let mut tree = Self::default();
         for (path, content) in seed {
-            let mut folder = parent(path);
-            while !folder.is_empty() {
-                entries.entry(folder.to_owned()).or_insert(Content::Folder);
-                folder = parent(folder);
-            }
-            entries.insert(path.to_owned(), content);
+            tree.put(path, content);
         }
-        Self {
-            entries,
-            ..Self::default()
+        tree
+    }
+
+    /// Writes `data` to the file at `path`, as the agent's tools do.
+    pub(super) fn write_file(&mut self, path: &str, data: Vec<u8>) {
+        self.put(&resolve(path), Content::File(data.into()));
+    }
+
+    /// Puts `content` at `path`, a resolved one, and makes the folders that
+    /// hold it.
+    fn put(&mut self, path: &str, content: Content) {
+        let mut folder = parent(path);
+        while !folder.is_empty() {
+            let entry = self.entries.entry(folder.to_owned());
+            entry.or_insert(Content::Folder);
+            folder = parent(folder);
         }
+        self.entries.insert(path.to_owned(), content);
     }
 
     /// The render-cost scenes' files, in `render-cost`: `lines.txt` and

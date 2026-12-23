@@ -54,12 +54,14 @@ function misleads(url: string, parsed: URL): boolean {
   return /^[^/?#]*[@\\]/.test(rest);
 }
 
-/** How links to files on the chat's computer open, in Files. */
+/** How links to files on the chat's computer open. */
 export interface FileLinks {
   /** The app's address for the file, or the `folder`, at `path`. */
   href(path: string, folder: boolean): string;
-  /** Follows click `e` on a link to `href`. */
-  follow(e: MouseEvent, href: string): void;
+  /** Follows click `e` on a link to the file, or the `folder`, at `path`. */
+  follow(e: MouseEvent, path: string, folder: boolean): void;
+  /** Whether the file at `path` opens as a page. */
+  page(path: string): boolean;
 }
 
 /** How inlines are drawn: see `renderMarkdown`. */
@@ -679,9 +681,9 @@ function renderInline(
 }
 
 /**
- * A link that opens the file, or the `folder`, at `path` in Files, with its
- * icon, for its label to go in. The path only ever goes through `files`, and
- * is no address of its own.
+ * A link that opens the file, or the `folder`, at `path` as `files` does,
+ * with an icon of a folder, a page or another file, for its label to go in.
+ * The path only ever goes through `files`, and is no address of its own.
  */
 function fileLink(
   doc: Document,
@@ -692,10 +694,11 @@ function fileLink(
   const link = doc.createElement("a");
   const href = files.href(path, folder);
   link.href = href;
-  link.addEventListener("click", (e) => files.follow(e, href));
+  link.addEventListener("click", (e) => files.follow(e, path, folder));
   const icon = doc.createElement("span");
   icon.className = "file-icon";
-  icon.append(iconElement(doc, folder ? "folder" : "file", 14));
+  const kind = folder ? "folder" : files.page(path) ? "page" : "file";
+  icon.append(iconElement(doc, kind, 14));
   link.append(icon);
   return link;
 }

@@ -592,6 +592,7 @@ describe("a link to a file on the computer", () => {
           link("~/notes", true, "notes"),
           link("/", true, "all"),
           link("~/b.md", false, ""),
+          link("~/site/index.html", false, "site"),
         ),
       ],
       links,
@@ -602,6 +603,7 @@ describe("a link to a file on the computer", () => {
       filesPath("h", "~/notes"),
       filesPath("h", "/"),
       filesPath("h", "~", "~/b.md"),
+      filesPath("h", "~/site", "~/site/index.html"),
     ]);
     // Without a label, as an image's may be, it shows its path.
     expect(all.map((a) => a.textContent)).toEqual([
@@ -609,11 +611,13 @@ describe("a link to a file on the computer", () => {
       "notes",
       "all",
       "~/b.md",
+      "site",
     ]);
+    // A file, a folder and a page each have an icon of their own.
     const icons = all.map((a) => a.querySelector("svg")?.innerHTML);
     expect(icons[0]).toBeTruthy();
-    expect(icons[1]).toBeTruthy();
-    expect(icons[1]).not.toBe(icons[0]);
+    expect(new Set([icons[0], icons[1], icons[4]]).size).toBe(3);
+    expect(icons[3]).toBe(icons[0]);
     expect(all.some((a) => a.hasAttribute("target"))).toBe(false);
   });
 

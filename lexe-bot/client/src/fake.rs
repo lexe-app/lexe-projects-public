@@ -72,6 +72,10 @@
 //!   just "Done" or "I couldn't" then gets a `browser_read`, which waits while
 //!   this device holds the tab's control, then a reply. A live view shows each
 //!   tab, as `browser.rs` says.
+//! - A message with "slides" in it gets a `write_file` call that writes a page
+//!   to `./artifacts/plan.html` on its home's computer, then a reply linking
+//!   the page as `~/artifacts/plan.html`. "Cloud" answers a read of either as
+//!   `artifacts/plan.html`, as a cloud home does.
 //! - A flow that connects a wallet is approved a few seconds after it opens,
 //!   and a pasted `nostr+walletconnect` string connects. The wallet pays each
 //!   charge at once.
@@ -4693,6 +4697,8 @@ impl Ctx {
             self.after_hand_over(home, chat, done).await
         } else if let Some(size) = script::shirt_size(text) {
             self.say(home, chat, &format!("{size} it is.")).await
+        } else if words.contains("slides") {
+            self.make_slides(home, chat).await
         } else if words.contains("to-do") {
             self.add_todo(home, chat).await
         } else if let Some(kind) = script::wants(&words) {
@@ -5497,6 +5503,28 @@ impl Ctx {
         self.assistant(home, chat, None, script::TODO_ADDED_REPLY)
             .await?;
         Ok(Some(Outcome::Done))
+    }
+
+    /// Writes a page of slides to `home`'s computer, and links it.
+    async fn make_slides(
+        &self,
+        home: HomeId,
+        chat: ChatId,
+    ) -> Result<Option<Outcome>, Stopped> {
+        let input = script::slides_call();
+        let call = self
+            .tool_call(home, chat, "write_file", &input, None)
+            .await?;
+        self.run(home, chat, RunState::Tool);
+        let slides = script::SLIDES.as_bytes().to_vec();
+        self.lock()
+            .home(home)
+            .files
+            .write_file(script::SLIDES_PATH, slides);
+        let wrote = script::wrote_slides();
+        self.tool_result(home, chat, &call, &wrote, false).await?;
+        self.run(home, chat, RunState::Thinking);
+        self.say(home, chat, script::SLIDES_REPLY).await
     }
 
     /// A reply, a shell command, and a call that waits for approval.
@@ -9112,6 +9140,29 @@ Saved to [summary.md](~/notes/summary.md), in [notes](~/notes/). \
 Ask me any time to change it.";
 
     pub(super) const DENIED_REPLY: &str = "Okay, I won't write the file.";
+
+    /// Where the agent writes its page of slides. Its reply spells the same
+    /// file from the home folder.
+    pub(super) const SLIDES_PATH: &str = "./artifacts/plan.html";
+
+    pub(super) const SLIDES: &str = "\
+<!doctype html>
+<title>Lisbon in March</title>
+<h1>Lisbon in March</h1>
+<p>Flights first, then the rest of the plan.</p>
+";
+
+    pub(super) const SLIDES_REPLY: &str =
+        "Here are [your slides](~/artifacts/plan.html).";
+
+    pub(super) fn slides_call() -> String {
+        json!({ "path": SLIDES_PATH, "content": SLIDES }).to_string()
+    }
+
+    pub(super) fn wrote_slides() -> String {
+        let len = SLIDES.len();
+        format!("Wrote {len} bytes to {SLIDES_PATH}")
+    }
 
     /// What a home writes as the result of a call that a message moved
     /// past.

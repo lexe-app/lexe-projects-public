@@ -1,7 +1,8 @@
 <script lang="ts">
 import { tick } from "svelte";
 import type { BlockContent } from "../../wasm/lexe_bot_wasm.js";
-import { parentPath, writtenFile } from "../files/files";
+import { parentPath, shownAs, writtenFile } from "../files/files";
+import { viewPage } from "../files/openPage";
 import type { Answer } from "../lib/blocks";
 import { now } from "../lib/clock.svelte";
 import { plural, waited, when } from "../lib/format";
@@ -115,11 +116,15 @@ const empty = $derived(
 const hidden = $derived(
   found.length ? plural(found.length, "result") : plural(lines.length, "line"),
 );
-/** Where Files shows the file a finished write or edit wrote. */
+/**
+ * The file a finished write or edit wrote, on the chat's home, and where Files
+ * shows it.
+ */
 const written = $derived.by(() => {
   const path = writtenFile(content.name, content.status, content.input);
   const home = views.chat?.home;
-  return path && home ? filesPath(home, parentPath(path), path) : null;
+  if (!path || !home) return null;
+  return { home, path, href: filesPath(home, parentPath(path), path) };
 });
 /**
  * The chat's home, whose browser a working call uses, if it may be watched.
@@ -293,13 +298,20 @@ async function showAbout(e: MouseEvent) {
     <div class="files"><MessageFiles {files} align="start" /></div>
   {/if}
   {#if written}
-    <!-- Files offers the way back to this call. -->
+    {@const { home, path, href } = written}
+    <!-- A page opens over the chat, and Files offers the way back to this
+    call. -->
     <a
       class="open"
-      href={written}
-      onclick={(e) => followLink(e, written, chatPath(chat, key))}
+      {href}
+      onclick={(e) =>
+        viewPage(e, home, path) || followLink(e, href, chatPath(chat, key))}
     >
-      <Icon name="folder" size={14} /> Open in Files
+      {#if shownAs(path)?.kind === "page"}
+        <Icon name="page" size={14} /> View page
+      {:else}
+        <Icon name="folder" size={14} /> Open in Files
+      {/if}
     </a>
   {/if}
   {#if watchHome}
