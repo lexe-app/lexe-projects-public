@@ -6,7 +6,7 @@ use super::*;
 /// can't read yet as `Unread` and one of an outcome this version doesn't
 /// know as `Unknown`, and the account is read after them, so the credit
 /// they added shows.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn sends_purchases_in_calls_of_ten() {
     let (client, platform, mut watch) = signed_up().await;
     let balance = platform.servers().balance_micro;
@@ -41,7 +41,7 @@ async fn sends_purchases_in_calls_of_ten() {
 
 /// A refused call fails them all, as does an answer for other than what
 /// was sent; and a locked device sends none.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_failed_call_fails_them_all() {
     let (client, platform, _watch) = signed_up().await;
     let sent = vec!["credited:1".to_owned()];
