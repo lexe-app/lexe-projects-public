@@ -1,15 +1,14 @@
-# lexe.bot's crates in the public workspace (`..`), and lexe.cloud's browser
-# driver, which `lexebot` drives its browser with; the web client, `web/`; and
-# the app, `app/`. Recipes run in this directory.
+# These recipes run in this directory and cover the lexe.bot crates,
+# the lexe.cloud browser driver used by `lexebot`, the web client in web/
+# and the Flutter app in app/.
 
 # The Flutter app and its Rust side: `just app <recipe>`.
 mod app
 
-# The recipes check these crates alone, so that lexe.cloud's others never fail
-# them.
+# Limit the Cargo checks to the crates used by lexe.bot.
 crates := "-p lexe-bot-agent -p lexe-bot-client -p lexe-bot-core -p lexe-bot-wasm -p lexe-cloud-browser -p lexebot"
 
-# Local Rust CI for AIs to quickly check their work.
+# Run local Rust CI for lexe.bot, including wasm and app-rs checks.
 ai-rust-ci:
     just cargo-check
     just cargo-fmt-check
@@ -38,8 +37,9 @@ cargo-fmt-check:
 cargo-test *args:
     RUST_LOG="${RUST_LOG:-off}" cargo test {{ crates }} {{ args }}
 
-# Fails if the web's or the app's build has the client's `tape`, whose tap
-# streams a signed-in account's chats to the demo's recorder.
+# The client's `tape` feature streams a signed-in account's chats to the demo recorder.
+
+[doc("Fail if a web or Flutter release build enables the client's tape feature")]
 release-features:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -47,19 +47,18 @@ release-features:
     wasm=$(features -p lexe-bot-wasm)
     app=$(cd app-rs && features -p lexe-bot-app-rs)
     if grep 'lexe-bot-client feature "tape"' <<< "$wasm$app"; then
-        echo "A release build has the client's tape" >&2
+        echo "A release build enables the lexe-bot-client tape feature." >&2
         exit 1
     fi
 
-# Check and lint what the web client runs, built for browsers, and the
-# client's tests and benchmarks there, which `wasm-test` runs.
+# Lint the browser build and the wasm tests and benchmarks that `wasm-test` runs.
 wasm-check:
     just _wasm clippy "-p lexe-bot-core -p lexe-bot-client -p lexe-bot-wasm -- --deny=warnings"
     just _wasm clippy "-p lexe-bot-client --tests -- --deny=warnings"
 
-# Build the clients' core for browsers into `out_dir`: the wasm module, and the
-# JS bindings and TypeScript types that `wasm-bindgen` makes for it. The CLI
-# must be the `wasm-bindgen` version that `../Cargo.toml` pins.
+# Use the wasm-bindgen CLI version pinned in ../Cargo.toml.
+
+[doc("Build the browser wasm module, JavaScript bindings and TypeScript types into `out_dir`")]
 wasm-build out_dir: (_wasm "build" "--release -p lexe-bot-wasm")
     #!/usr/bin/env bash
     set -euo pipefail
@@ -67,19 +66,21 @@ wasm-build out_dir: (_wasm "build" "--release -p lexe-bot-wasm")
     nix shell "$nixpkgs#wasm-bindgen-cli_0_2_126" -c wasm-bindgen \
         --target web --out-dir "{{ out_dir }}" \
         "${CARGO_TARGET_DIR:-../target}/wasm32-unknown-unknown/release/lexe_bot_wasm.wasm"
-    # Smaller, with the features the Rust toolchain emits for wasm32.
+    # Shrink the module with the wasm32 features emitted by the Rust toolchain.
     module="{{ out_dir }}/lexe_bot_wasm_bg.wasm"
     nix shell "$nixpkgs#binaryen" -c wasm-opt -Os \
         --enable-bulk-memory --enable-multivalue --enable-mutable-globals \
         --enable-nontrapping-float-to-int --enable-reference-types \
         --enable-sign-ext "$module" -o "$module"
 
-# Build the wasm, then drive the fake through a chat and a file from Node.
+# Build the wasm module and test a fake chat and file from Node.
 wasm-smoke: (wasm-build "../target/wasm-smoke")
     node wasm/smoke.mjs ../target/wasm-smoke
 
-# Run the client's wasm32 tests in Node. With `WASM_BINDGEN_USE_BROWSER=1` and
-# `NO_HEADLESS=1`, the runner serves them to a browser instead.
+# Set `WASM_BINDGEN_USE_BROWSER=1` and `NO_HEADLESS=1` to run the tests in
+# a browser.
+
+[doc("Run the client's wasm32 tests in Node by default")]
 wasm-test *args:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -88,22 +89,24 @@ wasm-test *args:
     CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER="$cli/bin/wasm-bindgen-test-runner" \
         just _wasm test "-p lexe-bot-client {{ args }}"
 
-# Time reading a replica of 100,000 records, as an account opens, in release.
-# In a browser, as above, it also reads them from IndexedDB and takes them
-# live, with the longest the page waited meanwhile.
+# In a browser, the benchmark also measures IndexedDB reads and live
+# updates, including the longest pause on the page.
+
+[doc("Time reading 100,000 replica records at account open in a release build")]
 wasm-bench:
     just wasm-test --release --lib -- --include-ignored --nocapture \
         reads_a_long_replica
 
-# Runs `cargo <command>` for wasm32. The tools come from the nixpkgs that
-# public/lexe-cloud's flake pins.
+# Use the tools from the nixpkgs revision pinned by public/lexe-cloud's flake.
+
+[doc("Run a Cargo command for wasm32")]
 _wasm command args:
     #!/usr/bin/env bash
     set -euo pipefail
     rustup target add wasm32-unknown-unknown >/dev/null
     nixpkgs="github:NixOS/nixpkgs/$(jq -r .nodes.nixpkgs.locked.rev ../lexe-cloud/flake.lock)"
-    # ring's C, for wasm32: a clang that targets it, and an archiver that
-    # indexes wasm objects, which macOS's `ar` doesn't.
+    # ring needs Clang to compile C for wasm32 and an archiver that indexes
+    # wasm objects. macOS ar lacks wasm indexing.
     clang=$(nix build --no-link --print-out-paths "$nixpkgs#llvmPackages.clang-unwrapped")
     bintools=$(nix build --no-link --print-out-paths "$nixpkgs#llvmPackages.bintools-unwrapped")
     CC_wasm32_unknown_unknown="$clang/bin/clang" \
@@ -112,7 +115,7 @@ _wasm command args:
 
 # --- Web client --- #
 
-# Run the web client on the fake client under Vite, on :5173.
+# Serve the fake web client through Vite on port 5173.
 web-dev: web-install web-wasm
     cd web && npm run dev
 
@@ -120,24 +123,21 @@ web-dev: web-install web-wasm
 web-install:
     cd web && npm install --no-fund --no-audit
 
-# Build the web client to web/out/, running `client` (web/src/lib/client.ts):
-# `fake`, `staging` or `prod`.
+# Build into web/out/ with `client` set to `fake`, `staging` or `prod`.
 web-build client="fake": web-install web-wasm
     cd web && VITE_LEXE_BOT_CLIENT={{ client }} npm run build
 
 # Build the clients' core for browsers into web/wasm/.
 web-wasm: (wasm-build "web/wasm")
 
-# Where `web-shots` leaves its screenshots: `LEXE_BOT_WEB_SCREENSHOTS`, else
-# `screenshots` in web/.
+# `web-shots` writes to `LEXE_BOT_WEB_SCREENSHOTS` or web/screenshots/ by default.
 web_screenshots := env("LEXE_BOT_WEB_SCREENSHOTS", "screenshots")
 
-# Screenshot each of the fake's scenarios (web/src/lib/client.ts), and pages
-# past their first such as the credit page, or only those `names`
-# (web/scripts/shots.mjs), in Chromium and WebKit, on a desktop and a phone,
-# light and dark, with a report of what has focus in each. Installing
-# Playwright's browsers leaves other versions' in place.
-[doc("Screenshot the web client on the fake, or only its pages `names`")]
+# Chromium and WebKit capture desktop and phone layouts in light and dark
+# themes and report which element has focus. See web/scripts/shots.mjs
+# for page names. Playwright leaves other installed browser versions in place.
+
+[doc("Capture screenshots of the fake web client. Pass `names` to select scenarios or pages.")]
 web-shots *names: web-install web-wasm
     cd web && PLAYWRIGHT_SKIP_BROWSER_GC=1 npx playwright install chromium webkit
     cd web && node scripts/shots.mjs "{{ web_screenshots }}" {{ names }}
