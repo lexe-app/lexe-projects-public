@@ -10,7 +10,7 @@ const AT: u64 = 1_700_000_000_000;
 /// The run's message keeps naming its routine once an edit made a second
 /// version of it, the person's, which names none, and the two versions
 /// switch back and forth.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_edited_runs_message_keeps_its_routine() {
     let (client, platform, mut watch) = signed_up().await;
     let home = *platform.servers().homes.keys().next().unwrap();
