@@ -293,6 +293,7 @@ void main() {
               padding: const EdgeInsets.all(16),
               child: ConnectLine(
                 home: openingIn().first,
+                settings: null,
                 line: opening.connect!,
                 opening: drawn,
                 model: () => null,

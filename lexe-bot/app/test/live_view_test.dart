@@ -884,6 +884,7 @@ BlockActions actions(TestStore t, {List<String>? sent, List<bool>? opened}) =>
       blocks: t.store.blocks,
       models: t.store.models,
       homes: t.store.homes,
+      settings: t.store.settings,
       modelName: t.store.modelName,
       chat: "a",
       run: RunView.idle,

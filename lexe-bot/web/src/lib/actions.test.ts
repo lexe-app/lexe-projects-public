@@ -40,6 +40,7 @@ function settings(deposit: DepositView): SettingsView {
       mode: "ask",
       label: "",
       detail: "",
+      mail: "",
       confirm: { title: "", body: "", action: "" },
     },
     memory: true,

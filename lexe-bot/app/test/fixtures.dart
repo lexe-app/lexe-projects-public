@@ -352,6 +352,7 @@ const SendView sendAsk = SendView(
   mode: SendMode.ask,
   label: "",
   detail: "",
+  mail: "",
   confirm: ConfirmView(title: "", body: "", action: ""),
 );
 

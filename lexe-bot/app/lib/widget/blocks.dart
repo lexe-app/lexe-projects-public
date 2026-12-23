@@ -139,6 +139,7 @@ class BlockActions {
     required this.blocks,
     required this.models,
     required this.homes,
+    required this.settings,
     required this.modelName,
     required this.chat,
     this.chatModel,
@@ -176,6 +177,10 @@ class BlockActions {
 
   /// The homes, whose `connect` an offer's card shows.
   final ValueListenable<List<HomeView>> homes;
+
+  /// The account's settings, which say what an offer of mail allows; none
+  /// until they come.
+  final ValueListenable<rs.SettingsView?> settings;
 
   /// A model's name for the user, or the default's for none.
   final String Function(String? model) modelName;
@@ -374,10 +379,14 @@ class BlockView extends StatelessWidget {
     final EffectBlockContent effect => _Effect(effect: effect),
     final OfferBlockContent offer => ValueListenableBuilder(
       valueListenable: this.actions.homes,
-      builder: (context, homes, _) => OfferCard(
-        offer: offer,
-        home: homes.where((home) => home.id == offer.home).firstOrNull,
-        actions: this.actions,
+      builder: (context, homes, _) => ValueListenableBuilder(
+        valueListenable: this.actions.settings,
+        builder: (context, settings, _) => OfferCard(
+          offer: offer,
+          home: homes.where((home) => home.id == offer.home).firstOrNull,
+          settings: settings,
+          actions: this.actions,
+        ),
       ),
     ),
     final FolderRequestBlockContent request => FolderRequestCard(
@@ -3612,6 +3621,7 @@ class OfferCard extends StatelessWidget {
     super.key,
     required this.offer,
     required this.home,
+    required this.settings,
     required this.actions,
   });
 
@@ -3619,6 +3629,9 @@ class OfferCard extends StatelessWidget {
 
   /// The home whose `connect` it shows, if the client knows it.
   final HomeView? home;
+
+  /// The account's settings, once they come.
+  final rs.SettingsView? settings;
   final BlockActions actions;
 
   @override
@@ -3637,7 +3650,8 @@ class OfferCard extends StatelessWidget {
       },
       title: offerTitle(offer.grant),
       reasons: [offer.why, offer.adds].nonNulls.toList(),
-      does: offerLine(offer.grant),
+      does: offerLine(offer.grant, this.settings),
+      settings: this.settings,
       actions: this.actions,
       buttons: (open) => [
         for (final ConnectableProvider(:provider, :grants)
@@ -3707,9 +3721,9 @@ class ConnectorOfferCard extends StatelessWidget {
 
 /// The card of the agent's offer, by call `call`, to connect something to
 /// `home`: its `icon` and `title`, the agent's `reasons` and what
-/// connecting `does`; "Not now" and the `buttons` that open a step before
-/// the sign-in, in their place, which starts the home's flow, or that
-/// flow; then how `state` says it ended, a quiet line.
+/// connecting `does`, once known; "Not now" and the `buttons` that open a
+/// step before the sign-in, in their place, which starts the home's flow, or
+/// that flow; then how `state` says it ended, a quiet line.
 class _OfferFrame extends StatefulWidget {
   const _OfferFrame({
     required this.call,
@@ -3720,6 +3734,7 @@ class _OfferFrame extends StatefulWidget {
     required this.title,
     required this.reasons,
     required this.does,
+    this.settings,
     required this.actions,
     required this.buttons,
   });
@@ -3733,7 +3748,10 @@ class _OfferFrame extends StatefulWidget {
   final IconData icon;
   final String title;
   final List<String> reasons;
-  final String does;
+  final String? does;
+
+  /// As [ConnectSteps.settings]; none for a service, whose step has no mail.
+  final rs.SettingsView? settings;
   final BlockActions actions;
 
   /// The buttons that each open their step, by `open`.
@@ -3797,6 +3815,7 @@ class _OfferFrameState extends State<_OfferFrame> {
       ...widget.buttons(this.show),
     ];
     final step = this.step;
+    final does = widget.does;
 
     return Container(
       decoration: BoxDecoration(
@@ -3829,10 +3848,10 @@ class _OfferFrameState extends State<_OfferFrame> {
               child: Text(reason, style: secondary),
             ),
           // The step repeats it.
-          if (step == null)
+          if (step == null && does != null)
             Padding(
               padding: const EdgeInsets.only(top: Space.s100, left: 26),
-              child: Text(widget.does, style: secondary),
+              child: Text(does, style: secondary),
             ),
           if (flow != null)
             Padding(
@@ -3855,6 +3874,7 @@ class _OfferFrameState extends State<_OfferFrame> {
                 child: ConnectSteps(
                   home: widget.home,
                   view: widget.view,
+                  settings: widget.settings,
                   step: step,
                   show: this.show,
                   dispatch: dispatch,

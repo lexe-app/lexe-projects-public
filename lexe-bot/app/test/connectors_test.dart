@@ -182,6 +182,7 @@ Future<List<Intent>> show(
           children: [
             HomeConnections(
               home: home,
+              settings: null,
               dispatch: sent.add,
               connect: connect == null
                   ? null
@@ -239,6 +240,7 @@ BlockActions actionsOf(ClientStore store) => BlockActions(
   blocks: store.blocks,
   models: store.models,
   homes: store.homes,
+  settings: store.settings,
   modelName: store.modelName,
   chat: "a",
   run: RunView.idle,
@@ -681,6 +683,7 @@ void main() {
                 children: [
                   HomeConnections(
                     home: cloud(),
+                    settings: store.settings.value,
                     dispatch: store.dispatch,
                     connect: store.connect,
                   ),

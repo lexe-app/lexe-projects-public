@@ -1,7 +1,7 @@
 <script lang="ts">
 import type { BlockContent } from "../../wasm/lexe_bot_wasm.js";
 import { views } from "../lib/views.svelte";
-import { connectable, OFFERS, providerName } from "./connections";
+import { connectable, OFFERS, offerLine, providerName } from "./connections";
 import OfferFrame from "./OfferFrame.svelte";
 
 /**
@@ -44,7 +44,7 @@ const providers = $derived(
   icon={offer.icon}
   title={offer.title}
   reasons={[content.why, content.adds]}
-  does={offer.does}
+  does={offerLine(content.grant, views.settings)}
 >
   {#snippet buttons(open)}
     {#each providers as provider (provider)}

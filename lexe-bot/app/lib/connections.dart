@@ -19,6 +19,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         OpenConnectState,
         ReadyConnectableView,
         RejectedConnectState,
+        SettingsView,
         StartingConnectState,
         UnavailableConnectableView;
 
@@ -74,11 +75,11 @@ String offerTitle(Grant grant) => switch (grant) {
   Grant.files => "Connect your files",
 };
 
-/// What the agent can do with `grant` once it is connected.
-String offerLine(Grant grant) => switch (grant) {
-  Grant.mail =>
-    "The agent can read your mail and write drafts, and always asks before "
-        "it sends any mail.",
+/// What the agent may do with `grant` once it is connected. Of mail,
+/// `settings` say it, as their send setting decides whether the agent asks
+/// before it sends any; null until they come.
+String? offerLine(Grant grant, SettingsView? settings) => switch (grant) {
+  Grant.mail => settings?.send.mail,
   Grant.calendar =>
     "The agent can read and change the events in your calendar.",
   Grant.files =>

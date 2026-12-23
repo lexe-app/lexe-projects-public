@@ -9,7 +9,8 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         Grant,
         HomeView,
         Intent,
-        OpeningNewChatView;
+        OpeningNewChatView,
+        SettingsView;
 import 'package:flutter/material.dart' hide Intent;
 import 'package:lexe_bot/cfg.dart' as cfg;
 import 'package:lexe_bot/connections.dart'
@@ -113,6 +114,7 @@ class ConnectLine extends StatefulWidget {
   const ConnectLine({
     super.key,
     required this.home,
+    required this.settings,
     required this.line,
     required this.opening,
     required this.model,
@@ -120,6 +122,9 @@ class ConnectLine extends StatefulWidget {
   });
 
   final HomeView home;
+
+  /// As [ConnectSteps.settings].
+  final SettingsView? settings;
   final String line;
   final DrawnOpening opening;
   final ValueGetter<String?> model;
@@ -200,6 +205,7 @@ class _ConnectLineState extends State<ConnectLine> {
           else
             ConnectSteps(
               home: home.id,
+              settings: this.widget.settings,
               providers: mail,
               step: this.step,
               show: this.show,

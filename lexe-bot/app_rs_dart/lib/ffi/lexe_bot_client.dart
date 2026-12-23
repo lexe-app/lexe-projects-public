@@ -10353,11 +10353,13 @@ class SendView {
   final SendMode mode;
   final String label;
   final String detail;
+  final String mail;
   final ConfirmView confirm;
   const SendView({
     required this.mode,
     required this.label,
     required this.detail,
+    required this.mail,
     required this.confirm,
   });
   @override
@@ -10367,9 +10369,10 @@ class SendView {
           mode == other.mode &&
           label == other.label &&
           detail == other.detail &&
+          mail == other.mail &&
           confirm == other.confirm;
   @override
-  get hashCode => (mode, label, detail, confirm).hashCode;
+  get hashCode => (mode, label, detail, mail, confirm).hashCode;
 }
 
 class FfiConverterSendView {
@@ -10394,13 +10397,24 @@ class FfiConverterSendView {
     );
     final detail = detail_lifted.value;
     new_offset += detail_lifted.bytesRead;
+    final mail_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final mail = mail_lifted.value;
+    new_offset += mail_lifted.bytesRead;
     final confirm_lifted = FfiConverterConfirmView.read(
       Uint8List.view(buf.buffer, new_offset),
     );
     final confirm = confirm_lifted.value;
     new_offset += confirm_lifted.bytesRead;
     return LiftRetVal(
-      SendView(mode: mode, label: label, detail: detail, confirm: confirm),
+      SendView(
+        mode: mode,
+        label: label,
+        detail: detail,
+        mail: mail,
+        confirm: confirm,
+      ),
       new_offset - buf.offsetInBytes,
     );
   }
@@ -10410,6 +10424,7 @@ class FfiConverterSendView {
         FfiConverterSendMode.allocationSize(value.mode) +
         FfiConverterString.allocationSize(value.label) +
         FfiConverterString.allocationSize(value.detail) +
+        FfiConverterString.allocationSize(value.mail) +
         FfiConverterConfirmView.allocationSize(value.confirm) +
         0;
     final buf = Uint8List(total_length);
@@ -10431,6 +10446,10 @@ class FfiConverterSendView {
       value.detail,
       Uint8List.view(buf.buffer, new_offset),
     );
+    new_offset += FfiConverterString.write(
+      value.mail,
+      Uint8List.view(buf.buffer, new_offset),
+    );
     new_offset += FfiConverterConfirmView.write(
       value.confirm,
       Uint8List.view(buf.buffer, new_offset),
@@ -10442,6 +10461,7 @@ class FfiConverterSendView {
     return FfiConverterSendMode.allocationSize(value.mode) +
         FfiConverterString.allocationSize(value.label) +
         FfiConverterString.allocationSize(value.detail) +
+        FfiConverterString.allocationSize(value.mail) +
         FfiConverterConfirmView.allocationSize(value.confirm) +
         0;
   }

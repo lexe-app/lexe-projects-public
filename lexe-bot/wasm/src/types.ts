@@ -3036,6 +3036,13 @@ export type SendView = { mode: SendMode, label: string,
  */
 detail: string, 
 /**
+ * What the agent may do with the user's mail once it is connected, set
+ * to `mode`, which a UI shows where it offers to connect mail. Where a
+ * send may go unasked, it says so, and where the user has the agent
+ * ask.
+ */
+mail: string, 
+/**
  * What a UI asks before it turns it on, as for an act that can't be
  * undone. Turning it off asks nothing.
  */

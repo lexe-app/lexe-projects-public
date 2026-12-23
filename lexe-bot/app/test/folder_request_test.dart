@@ -59,6 +59,7 @@ Future<List<rs.Intent>> pumpCard(
             blocks: t.store.blocks,
             models: t.store.models,
             homes: t.store.homes,
+            settings: t.store.settings,
             modelName: t.store.modelName,
             chat: "a",
             run: RunView.waitingApproval,

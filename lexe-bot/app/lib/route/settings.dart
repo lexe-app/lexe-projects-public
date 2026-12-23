@@ -318,6 +318,7 @@ class _SettingsPageState extends State<SettingsPage> {
                             if (showsConnections(home))
                               HomeConnections(
                                 home: home,
+                                settings: store.settings.value,
                                 dispatch: store.dispatch,
                                 connect: store.connect,
                               ),

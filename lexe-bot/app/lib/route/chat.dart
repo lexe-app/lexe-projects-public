@@ -231,6 +231,7 @@ class _ChatPaneState extends State<ChatPane> {
                           blocks: store.blocks,
                           models: store.models,
                           homes: store.homes,
+                          settings: store.settings,
                           modelName: store.modelName,
                           chat: chat.id,
                           chatModel: chat.model,
@@ -1244,6 +1245,7 @@ class _NewChatWelcomeState extends State<NewChatWelcome> {
                   ConnectLine(
                     key: ValueKey(drawn),
                     home: home,
+                    settings: store.settings.value,
                     line: connect,
                     opening: drawn,
                     model: () => store.newChatModel.value,

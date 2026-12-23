@@ -23,6 +23,7 @@ function settings(deposit: DepositView, earlier: number[] = []): SettingsView {
       mode: "ask",
       label: "",
       detail: "",
+      mail: "",
       confirm: { title: "", body: "", action: "" },
     },
     memory: true,

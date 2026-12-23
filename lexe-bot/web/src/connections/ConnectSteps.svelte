@@ -21,6 +21,7 @@ import {
   grantsPrompt,
   NEW_ACCOUNT,
   OFFERS,
+  offerLine,
   PRIVACY_POLICY,
   providerName,
   stepTitle,
@@ -189,7 +190,8 @@ function cancel(opener: string) {
         <fieldset class="box">
           {#if prompt}<legend class="row prompt">{prompt}</legend>{/if}
           {#each shown.grants as grant (grant)}
-            {@const offer = OFFERS[grant]}
+            {@const { icon } = OFFERS[grant]}
+            {@const does = offerLine(grant, views.settings)}
             {@const label = grantLabel(shown.provider, grant)}
             {#if chooses(shown)}
               <label class="row grant">
@@ -198,18 +200,20 @@ function cancel(opener: string) {
                   class="tick"
                   checked={grants.includes(grant)}
                   aria-labelledby="{id}-{grant}"
-                  aria-describedby="{id}-{grant}-does"
+                  aria-describedby={does ? `${id}-${grant}-does` : undefined}
                   onchange={(e) => tick(shown, grant, e.currentTarget.checked)}
                 />
-                <Icon name={offer.icon} size={16} />
+                <Icon name={icon} size={16} />
                 <span class="name" id="{id}-{grant}">{label}</span>
-                <span class="does" id="{id}-{grant}-does">{offer.does}</span>
+                {#if does}
+                  <span class="does" id="{id}-{grant}-does">{does}</span>
+                {/if}
               </label>
             {:else}
               <div class="row grant">
-                <Icon name={offer.icon} size={16} />
+                <Icon name={icon} size={16} />
                 <span class="name">{label}</span>
-                <span class="does">{offer.does}</span>
+                {#if does}<span class="does">{does}</span>{/if}
               </div>
             {/if}
           {/each}

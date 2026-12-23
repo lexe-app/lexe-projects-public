@@ -8,6 +8,7 @@ import type {
   Grant,
   HomeView,
   OfferState,
+  SettingsView,
   Update,
 } from "../../wasm/lexe_bot_wasm.js";
 import { connect, views } from "../lib/views.svelte";
@@ -26,13 +27,30 @@ connect({
   },
   dispatch: (intent: Record<string, unknown>) => sent.push(intent),
 } as unknown as Client);
+
+/**
+ * What the agent may do with mail where the send setting asks, and in `auto`
+ * mode where it doesn't, as the core writes them.
+ */
+const ASKS =
+  "The agent can read your mail and write drafts, and always asks before it " +
+  "sends any mail.";
+const SENDS =
+  "The agent can read your mail and write drafts, and sends mail without " +
+  'asking you first. To have it ask, change "Before the agent sends mail or ' +
+  'invites people" in Settings.';
+/** The settings, whose send setting says `mail` of connected mail. */
+const settings = (mail: string) => ({ send: { mail } }) as SettingsView;
+
 // `signIn`'s tests cover the link, so here the browser blocks each tab.
 beforeEach(() => {
+  views.settings = settings(ASKS);
   vi.spyOn(window, "open").mockReturnValue(null);
 });
 afterEach(() => {
   sent.length = 0;
   views.homes = [];
+  views.settings = null;
   vi.restoreAllMocks();
 });
 
@@ -92,10 +110,7 @@ function card(home: HomeView | null, content = offer()) {
 describe("an offer to connect, waiting", () => {
   it("says what it offers, with a button per provider", () => {
     const { lines, buttons, click } = card(cloud(READY));
-    expect(lines()).toEqual([
-      "The agent can read your mail and write drafts, and always asks before " +
-        "it sends any mail.",
-    ]);
+    expect(lines()).toEqual([ASKS]);
     expect(buttons()).toEqual([
       "Not now",
       "Continue with Google",
@@ -117,12 +132,25 @@ describe("an offer to connect, waiting", () => {
     const why = "To look for the Hatch order in ada@example.com";
     const adds = "ada@example.com is connected for calendar. This adds mail.";
     const { lines } = card(cloud(READY), { ...offer(), why, adds });
-    expect(lines()).toEqual([
-      why,
-      adds,
-      "The agent can read your mail and write drafts, and always asks before " +
-        "it sends any mail.",
-    ]);
+    expect(lines()).toEqual([why, adds, ASKS]);
+  });
+
+  it("says of mail what the send setting allows, as it changes", () => {
+    views.settings = settings(SENDS);
+    const { lines } = card(cloud(READY));
+    expect(lines()).toEqual([SENDS]);
+    update({ kind: "settings", settings: settings(ASKS) });
+    flushSync();
+    expect(lines()).toEqual([ASKS]);
+  });
+
+  it("says nothing of mail until the settings come", () => {
+    views.settings = null;
+    const { lines } = card(cloud(READY));
+    expect(lines()).toEqual([]);
+    update({ kind: "settings", settings: settings(SENDS) });
+    flushSync();
+    expect(lines()).toEqual([SENDS]);
   });
 
   it("shows the provider it names alone", () => {
@@ -216,6 +244,24 @@ describe("the step before an offer's sign-in", () => {
     expect(window.open).not.toHaveBeenCalled();
   });
 
+  it("says of mail what the send setting allows, once it is known", () => {
+    views.settings = null;
+    const { target, click } = card(cloud(READY));
+    click("Continue with Google");
+    /** The words of the one row, under "Mail". */
+    const does = () => {
+      const row = target.querySelector(".grant")!;
+      expect(row.querySelector(".name")?.textContent).toBe("Mail");
+      return row.querySelector(".does")?.textContent;
+    };
+    expect(does()).toBeUndefined();
+    for (const line of [SENDS, ASKS]) {
+      update({ kind: "settings", settings: settings(line) });
+      flushSync();
+      expect(does()).toBe(line);
+    }
+  });
+
   it("starts the flow on Agree and continue, whose click opens the tab", () => {
     const { buttons, click } = card(cloud(READY));
     click("Continue with Microsoft");
@@ -241,10 +287,7 @@ describe("the step before an offer's sign-in", () => {
     click("Continue with Microsoft");
     expect(document.activeElement?.classList).toContain("connect");
     click("Cancel");
-    expect(lines()).toEqual([
-      "The agent can read your mail and write drafts, and always asks before " +
-        "it sends any mail.",
-    ]);
+    expect(lines()).toEqual([ASKS]);
     expect(buttons()).toEqual([
       "Not now",
       "Continue with Google",

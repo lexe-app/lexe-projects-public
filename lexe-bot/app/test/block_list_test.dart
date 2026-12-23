@@ -74,6 +74,7 @@ Future<TestStore> pumpList(
             blocks: t.store.blocks,
             models: t.store.models,
             homes: t.store.homes,
+            settings: t.store.settings,
             modelName: t.store.modelName,
             chat: "a",
             run: run,

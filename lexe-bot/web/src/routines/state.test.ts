@@ -78,6 +78,7 @@ const ask: SettingsView = {
     mode: "ask",
     label: "",
     detail: "",
+    mail: "",
     confirm: { title: "", body: "", action: "" },
   },
   memory: true,

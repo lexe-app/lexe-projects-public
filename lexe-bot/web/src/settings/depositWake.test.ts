@@ -46,6 +46,7 @@ const neverOpened: SettingsView = {
     mode: "ask",
     label: "",
     detail: "",
+    mail: "",
     confirm: { title: "", body: "", action: "" },
   },
   memory: true,

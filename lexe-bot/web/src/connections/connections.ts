@@ -12,6 +12,7 @@ import type {
   Grant,
   HomeView,
   Secret,
+  SettingsView,
 } from "../../wasm/lexe_bot_wasm.js";
 import { listed, sentence } from "../lib/format";
 import type { ConfirmOptions } from "../ui/confirm";
@@ -29,34 +30,43 @@ export function providerName(provider: ConnectionProvider): string {
   }
 }
 
-/**
- * What an offer of a grant is called, what it lets the agent do, and its
- * icon.
- */
+/** What an offer of a grant is called, and its icon. */
 export const OFFERS = {
   mail: {
     title: "Connect your mail",
-    does:
-      "The agent can read your mail and write drafts, and always asks " +
-      "before it sends any mail.",
     icon: "mail",
   },
   calendar: {
     title: "Connect your calendar",
-    does: "The agent can read and change the events in your calendar.",
     icon: "calendar",
   },
   files: {
     title: "Connect your files",
-    does:
-      "The agent can find and read your files, and add new files, but " +
-      "never changes or deletes a file.",
     icon: "folder",
   },
-} as const satisfies Record<
-  Grant,
-  { title: string; does: string; icon: string }
->;
+} as const satisfies Record<Grant, { title: string; icon: string }>;
+
+/**
+ * What the agent may do with `grant` once it is connected. Of mail,
+ * `settings` say it, as their send setting decides whether the agent asks
+ * before it sends any; null until they are read.
+ */
+export function offerLine(
+  grant: Grant,
+  settings: SettingsView | null,
+): string | null {
+  switch (grant) {
+    case "mail":
+      return settings?.send.mail ?? null;
+    case "calendar":
+      return "The agent can read and change the events in your calendar.";
+    case "files":
+      return (
+        "The agent can find and read your files, and add new files, but " +
+        "never changes or deletes a file."
+      );
+  }
+}
 
 /**
  * lexe.bot's privacy policy, which the step before a sign-in links to, as

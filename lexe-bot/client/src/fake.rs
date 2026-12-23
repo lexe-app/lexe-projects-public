@@ -483,7 +483,8 @@ pub enum Scenario {
     /// connected to it.
     MailConnected,
     /// As `MailConnected`, in `auto` mode with mail and invites sent
-    /// without asking, and a chat where the agent sent a mail unasked.
+    /// without asking, a chat where the agent sent a mail unasked, and one
+    /// waiting at its offer to connect the user's work mail too.
     SendAuto,
     /// Signed in, with the cloud home awake and the user's mail and files
     /// at Google and files at Dropbox connected to it, and a chat where the
@@ -845,6 +846,15 @@ impl Client {
                 world.connect(cloud, now - day * 1000, google, mail, state);
                 if scenario == Scenario::SendAuto {
                     world.sends_unasked(cloud, now);
+                    // One more account, as mail is connected already.
+                    let input = json!({
+                        "kind": Grant::Mail,
+                        "another": true,
+                        "why": script::OFFER_WORK_WHY,
+                    });
+                    let ask = script::OFFER_WORK_ASK;
+                    let reply = script::OFFER_WORK_REPLY;
+                    world.offer_waits(cloud, now, ask, reply, input);
                 }
             }
             Scenario::FilesConnected => {
@@ -882,7 +892,11 @@ impl Client {
             }
             Scenario::OfferWaiting => {
                 let cloud = world.wake_cloud();
-                world.offer_waits(cloud, now);
+                let why = script::offer_why(Grant::Mail);
+                let input = json!({ "kind": Grant::Mail, "why": why });
+                let ask = script::OFFER_ASK;
+                let reply = script::OFFER_MAIL_REPLY;
+                world.offer_waits(cloud, now, ask, reply, input);
             }
             Scenario::OfferAdding => {
                 let cloud = world.wake_cloud();
@@ -7210,15 +7224,22 @@ impl World {
         self.write(home.into(), at, body);
     }
 
-    /// A chat on `home`, from a few minutes before `now`, waiting at the
-    /// agent's offer to connect the user's mail.
-    fn offer_waits(&mut self, home: HomeId, now: u64) {
+    /// A chat on `home`, from a few minutes before `now`, where the user
+    /// said `ask` and the agent `reply`, waiting at the agent's offer to
+    /// connect the user's mail, called with `input`.
+    fn offer_waits(
+        &mut self,
+        home: HomeId,
+        now: u64,
+        ask: &str,
+        reply: &str,
+        input: Value,
+    ) {
         let device = self.device.writer;
         let mut seed = Seeder::new(self, home, now - 5 * 60 * 1000);
-        seed.new_chat(device, script::OFFER_ASK, "Acme's invoice");
-        seed.assistant(None, script::OFFER_MAIL_REPLY);
-        let why = script::offer_why(Grant::Mail);
-        let input = json!({ "kind": Grant::Mail, "why": why }).to_string();
+        seed.new_chat(device, ask, "Acme's invoice");
+        seed.assistant(None, reply);
+        let input = input.to_string();
         seed.tool_call(OFFER_CONNECTION, &input, Some(Gate::Approval), None);
     }
 
@@ -9803,6 +9824,15 @@ Ask me any time to change it.";
 
     pub(super) const OFFER_MAIL_REPLY: &str =
         "I can't see your mail yet. Connect it, and I'll look.";
+
+    pub(super) const OFFER_WORK_ASK: &str =
+        "Find the invoice Acme sent to my work address";
+
+    pub(super) const OFFER_WORK_REPLY: &str =
+        "I can't see your work mail yet. Connect it, and I'll look.";
+
+    pub(super) const OFFER_WORK_WHY: &str =
+        "To find Acme's invoice in your work mail";
 
     pub(super) const CONNECTOR_ASK: &str = "Did Hatch reply about the invoice?";
 

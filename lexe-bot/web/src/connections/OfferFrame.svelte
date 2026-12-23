@@ -11,9 +11,9 @@ import HomeFlow from "./HomeFlow.svelte";
 
 /**
  * The card of the agent's offer, by call `call`, to connect something to
- * `home`: its `title`, the agent's `reasons` and what connecting `does`;
- * "Not now" and the `buttons` that open a step before the sign-in, which
- * starts the home's flow; then how `offer` says it ended.
+ * `home`: its `title`, the agent's `reasons` and what connecting `does`,
+ * once known; "Not now" and the `buttons` that open a step before the
+ * sign-in, which starts the home's flow; then how `offer` says it ended.
  */
 let {
   chat,
@@ -33,7 +33,7 @@ let {
   icon: IconName;
   title: string;
   reasons: (string | null)[];
-  does: string;
+  does: string | null;
   /** Each opens its step, by `open`. */
   buttons: Snippet<[open: (step: Step) => void]>;
 } = $props();
@@ -59,7 +59,7 @@ function notNow() {
       {#if reason}<p class="reason">{reason}</p>{/if}
     {/each}
     <!-- The step repeats it. -->
-    {#if !step}<p class="does">{does}</p>{/if}
+    {#if !step && does}<p class="does">{does}</p>{/if}
     <HomeFlow {home} flow={shown?.connect.flow ?? null}>
       {#snippet choices(focus)}
         {#if step}

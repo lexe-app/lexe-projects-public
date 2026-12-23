@@ -7,6 +7,7 @@ const until = (check: () => void) =>
   vi.waitFor(check, { timeout: 10_000, interval: 10 });
 const words = (e: Element) => e.textContent?.replace(/\s+/g, " ").trim();
 const PROVIDERS = ["Continue with Google", "Continue with Microsoft"];
+/** What the agent may do with mail, where the send setting asks. */
 const MAIL =
   "The agent can read your mail and write drafts, and always asks before it " +
   "sends any mail.";
@@ -63,8 +64,8 @@ async function start(scenario: FakeScenario) {
   const flow = () =>
     views.homes.find((home) => home.name === "Cloud")?.connect.flow?.state.kind;
   /**
-   * Opens the chat that `offer_waiting` or `offer_adding` leaves at its
-   * offer.
+   * Opens the chat that `offer_waiting`, `offer_adding` or `send_auto`
+   * leaves at its offer.
    */
   const openAcme = async () => {
     const acme = () => views.chats.find((c) => c.title === "Acme's invoice");
@@ -105,6 +106,31 @@ describe("the agent's offer to connect, on the fake", () => {
       lines: ["Connected user@example.com"],
       buttons: [],
     });
+  });
+
+  it("says what the settings let it do with mail, as they change", {
+    timeout: 30_000,
+  }, async () => {
+    const { views, card, openAcme } = await start("send_auto");
+    const { setSettings } = await import("../lib/views.svelte");
+    await openAcme();
+    expect(card().lines).toEqual([
+      "To find Acme's invoice in your work mail",
+      "The agent can read your mail and write drafts, and sends mail without " +
+        'asking you first. To have it ask, change "Before the agent sends ' +
+        'mail or invites people" in Settings.',
+    ]);
+    setSettings(views.settings!, { mode: "ask" });
+    await until(() => expect(views.settings?.mode).toBe("ask"));
+    expect(card().lines.at(-1)).toBe(
+      "The agent can read your mail and write drafts. It asks before it " +
+        "sends mail in a chat, but not in a routine that goes ahead without " +
+        'asking. To have it always ask, change "Before the agent sends mail ' +
+        'or invites people" in Settings.',
+    );
+    setSettings(views.settings!, { send: "ask" });
+    await until(() => expect(views.settings?.send.mode).toBe("ask"));
+    expect(card().lines.at(-1)).toBe(MAIL);
   });
 
   it("says why it asks, and what it adds to a connected account", {

@@ -669,6 +669,11 @@ pub struct SendView {
     pub label: String,
     /// What it does, set to `mode`.
     pub detail: String,
+    /// What the agent may do with the user's mail once it is connected, set
+    /// to `mode`, which a UI shows where it offers to connect mail. Where a
+    /// send may go unasked, it says so, and where the user has the agent
+    /// ask.
+    pub mail: String,
     /// What a UI asks before it turns it on, as for an act that can't be
     /// undone. Turning it off asks nothing.
     pub confirm: ConfirmView,
@@ -703,6 +708,7 @@ impl SendView {
     /// The setting at `mode`, in the words that are true beside the
     /// approval mode `approval`.
     pub(crate) fn new(mode: SendMode, approval: ApprovalMode) -> Self {
+        let label = "Before the agent sends mail or invites people";
         let detail = match (mode, approval) {
             (SendMode::Ask, _) =>
                 "The agent asks before it sends a mail or invites people to \
@@ -717,10 +723,25 @@ impl SendView {
                 "The agent sends mail from your address and invites people \
                  to events without showing you first.",
         };
+        let can = "The agent can read your mail and write drafts";
+        let mail = match (mode, approval) {
+            (SendMode::Ask, _) =>
+                format!("{can}, and always asks before it sends any mail."),
+            (SendMode::Auto, ApprovalMode::Ask) => format!(
+                "{can}. It asks before it sends mail in a chat, but not in \
+                 a routine that goes ahead without asking. To have it always \
+                 ask, change \"{label}\" in Settings."
+            ),
+            (SendMode::Auto, ApprovalMode::Auto) => format!(
+                "{can}, and sends mail without asking you first. To have it \
+                 ask, change \"{label}\" in Settings."
+            ),
+        };
         Self {
             mode,
-            label: "Before the agent sends mail or invites people".to_owned(),
+            label: label.to_owned(),
             detail: detail.to_owned(),
+            mail,
             confirm: ConfirmView {
                 title: "Send without asking?".to_owned(),
                 body: "The agent will send mail from your address and invite \
@@ -4148,6 +4169,27 @@ mod test {
 
         let everywhere = detail(SendMode::Auto, ApprovalMode::Auto);
         assert!(everywhere.starts_with("The agent sends mail from your"));
+    }
+
+    /// Where the agent offers to connect mail, only a setting that asks says
+    /// that it always does. Each other says that a send may go unasked, and
+    /// names the setting that has it ask.
+    #[test]
+    fn a_send_setting_says_what_connecting_mail_allows() {
+        let always = "always asks";
+        let unasked = "without asking";
+        for approval in [ApprovalMode::Ask, ApprovalMode::Auto] {
+            let asks = SendView::new(SendMode::Ask, approval).mail;
+            assert!(asks.contains(always), "{asks}");
+            assert!(!asks.contains(unasked), "{asks}");
+
+            let SendView { label, mail, .. } =
+                SendView::new(SendMode::Auto, approval);
+            assert!(!mail.contains(always), "{mail}");
+            assert!(mail.contains(unasked), "{mail}");
+            let setting = format!("change \"{label}\" in Settings.");
+            assert!(mail.ends_with(&setting), "{mail}");
+        }
     }
 
     fn costs(models: Vec<ModelInfo>) -> Vec<Option<f64>> {

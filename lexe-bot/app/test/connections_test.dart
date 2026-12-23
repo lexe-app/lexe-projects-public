@@ -8,6 +8,7 @@ import 'dart:async' show ZoneSpecification, runZoned;
 
 import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
     show
+        ApprovalMode,
         ApproveIntent,
         Block,
         BrokenConnectionState,
@@ -39,6 +40,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         Intent,
         MemoryView,
         MovedOnOfferState,
+        NoCloudHomeDepositView,
         OfferBlockContent,
         OfferState,
         OpenChatIntent,
@@ -48,6 +50,10 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         RejectedConnectState,
         RunView,
         SendIntent,
+        SendMode,
+        SendView,
+        SetSettingsIntent,
+        SettingsView,
         StartingConnectState,
         UnavailableConnectableView,
         UnknownConnectionState,
@@ -80,7 +86,8 @@ import 'package:url_launcher_platform_interface/url_launcher_platform_interface.
     show UrlLauncherPlatform;
 
 import 'fake.dart';
-import 'fixtures.dart' show RecordingLauncher, TestStore, homes;
+import 'fixtures.dart'
+    show RecordingLauncher, TestStore, aboutNothing, homes, sendAsk, unverified;
 
 const google = ConnectionProvider.google;
 const microsoft = ConnectionProvider.microsoft;
@@ -121,6 +128,38 @@ HomeView cloud(
     secrets: const HomeSecretsView(kept: [], setsUses: false),
   );
 }
+
+/// What the agent may do with mail where the send setting asks, and in
+/// `auto` mode where it doesn't, as the client writes them.
+const String asksLine =
+    "The agent can read your mail and write drafts, and always asks before it "
+    "sends any mail.";
+const String sendsLine =
+    "The agent can read your mail and write drafts, and sends mail without "
+    "asking you first. To have it ask, change \"Before the agent sends mail "
+    "or invites people\" in Settings.";
+
+/// The settings, whose send setting is at `mode` and says `mail` of
+/// connected mail.
+SettingsView settingsAt(SendMode mode, String mail) => SettingsView(
+  modelFixed: false,
+  mode: ApprovalMode.auto,
+  send: SendView(
+    mode: mode,
+    label: sendAsk.label,
+    detail: sendAsk.detail,
+    mail: mail,
+    confirm: sendAsk.confirm,
+  ),
+  memory: true,
+  about: aboutNothing,
+  deposit: const NoCloudHomeDepositView(),
+  earlierDeposits: const [],
+  verification: unverified,
+  version: "lexe.bot 0.1.2",
+);
+final SettingsView asking = settingsAt(SendMode.ask, asksLine);
+final SettingsView sending = settingsAt(SendMode.auto, sendsLine);
 
 /// A flow that connects mail at Google, in `state`.
 HomeConnectView flowIn(ConnectState state) => HomeConnectView(
@@ -167,6 +206,7 @@ BlockActions actionsOf(ClientStore store) => BlockActions(
   blocks: store.blocks,
   models: store.models,
   homes: store.homes,
+  settings: store.settings,
   modelName: store.modelName,
   chat: "a",
   run: RunView.idle,
@@ -308,7 +348,8 @@ void main() {
 
   group("the offer's card", () {
     /// Shows an offer in `state`, naming `provider`, with the lines `why`
-    /// and `adds`, and the cloud home's `connect`.
+    /// and `adds`, and the cloud home's `connect`, once the settings came,
+    /// which ask before a send.
     Future<TestStore> show(
       WidgetTester tester, {
       OfferState state = const WaitingOfferState(),
@@ -322,6 +363,7 @@ void main() {
     }) async {
       final t = TestStore()..signIn();
       t.store.homes.value = [cloud(connect), homes.last];
+      t.store.settings.value = asking;
       final block = ValueNotifier(
         offerBlock(
           state: state,
@@ -346,13 +388,7 @@ void main() {
     ) async {
       final t = await show(tester);
       expect(find.text("Connect your mail"), findsOneWidget);
-      expect(
-        find.text(
-          "The agent can read your mail and write drafts, and always asks "
-          "before it sends any mail.",
-        ),
-        findsOneWidget,
-      );
+      expect(find.text(asksLine), findsOneWidget);
       expect(find.text("Continue with Microsoft"), findsOneWidget);
 
       await tap(tester, "Continue with Google");
@@ -374,17 +410,36 @@ void main() {
       const why = "To look for the Hatch order in ada@example.com";
       const adds = "ada@example.com is connected for calendar. This adds mail.";
       await show(tester, why: why, adds: adds);
-      final lines = [
-        "Connect your mail",
-        why,
-        adds,
-        "The agent can read your mail and write drafts, and always asks "
-            "before it sends any mail.",
-      ];
+      final lines = ["Connect your mail", why, adds, asksLine];
       final tops = [
         for (final line in lines) tester.getTopLeft(find.text(line)).dy,
       ];
       expect(tops, [...tops]..sort());
+    });
+
+    testWidgets("says of mail what the send setting allows, as it changes, "
+        "and nothing until the settings come", (tester) async {
+      final t = await show(tester);
+      final settings = t.store.settings;
+      Future<void> says(SettingsView? now, String? line) async {
+        settings.value = now;
+        await tester.pump();
+        for (final each in [asksLine, sendsLine]) {
+          expect(find.text(each), each == line ? findsOneWidget : findsNothing);
+        }
+      }
+
+      Future<void> saysEach() async {
+        await says(null, null);
+        await says(sending, sendsLine);
+        await says(asking, asksLine);
+      }
+
+      await saysEach();
+      // The step's row under "Mail", in the card's line's place.
+      await tap(tester, "Continue with Google");
+      expect(find.text("Mail"), findsOneWidget);
+      await saysEach();
     });
 
     testWidgets("offers the provider it names alone", (tester) async {
@@ -457,7 +512,7 @@ void main() {
       expect(find.byType(Checkbox), findsNothing);
       expect(find.text("What your agent can use"), findsNothing);
       // The card's own line gives way to the step's, which says it first.
-      for (final line in [offerLine(Grant.mail), ...disclosed.map(lineText)]) {
+      for (final line in [asksLine, ...disclosed.map(lineText)]) {
         expect(find.text(line), findsOneWidget);
       }
       expect(find.text("Not now"), findsNothing);
@@ -724,8 +779,8 @@ void main() {
       return block;
     }
 
-    /// The id of the chat that offer_waiting and offer_adding seed,
-    /// "Acme's invoice".
+    /// The id of the chat that offer_waiting, offer_adding and send_auto
+    /// seed, "Acme's invoice".
     Future<String> acmeChat(WidgetTester tester, ClientStore store) async {
       final id = await tester.runAsync(() async {
         await until(() => store.chats.value.isNotEmpty);
@@ -753,6 +808,48 @@ void main() {
       await tester.tap(find.text("Agree and continue"));
       await waitFor(tester, () => offerIs<ConnectedOfferState>(block));
       expect(find.text("Connected user@example.com"), findsOneWidget);
+    });
+
+    testWidgets("send_auto: the offer's line follows both settings", (
+      tester,
+    ) async {
+      final store = await startOn(tester, "send_auto");
+      final chat = await acmeChat(tester, store);
+      await chatOffer(tester, store, OpenChatIntent(chat: chat));
+      const why = "To find Acme's invoice in your work mail";
+      expect(find.text(why), findsOneWidget);
+      expect(find.text(sendsLine), findsOneWidget);
+
+      Future<void> set(ApprovalMode mode, SendMode send) async {
+        final now = store.settings.value!;
+        store.dispatch(
+          SetSettingsIntent(
+            model: now.model,
+            modelFixed: now.modelFixed,
+            mode: mode,
+            send: send,
+            memory: now.memory,
+          ),
+        );
+        await waitFor(tester, () {
+          final now = store.settings.value!;
+          return now.mode == mode && now.send.mode == send;
+        });
+      }
+
+      await set(ApprovalMode.ask, SendMode.auto);
+      expect(find.text(sendsLine), findsNothing);
+      expect(
+        find.text(
+          "The agent can read your mail and write drafts. It asks before it "
+          "sends mail in a chat, but not in a routine that goes ahead without "
+          "asking. To have it always ask, change \"Before the agent sends mail "
+          "or invites people\" in Settings.",
+        ),
+        findsOneWidget,
+      );
+      await set(ApprovalMode.ask, SendMode.ask);
+      expect(find.text(asksLine), findsOneWidget);
     });
 
     testWidgets("offer_adding: why, and what it adds", (tester) async {
@@ -882,8 +979,13 @@ void main() {
       revokeAt: revokeAt,
     );
 
-    /// Shows `home`'s connections, and gives what they send.
-    Future<List<Intent>> show(WidgetTester tester, HomeView home) async {
+    /// Shows `home`'s connections, beside `settings`, else those that ask
+    /// before a send, and gives what they send.
+    Future<List<Intent>> show(
+      WidgetTester tester,
+      HomeView home, {
+      SettingsView? settings,
+    }) async {
       tallView(tester);
       final sent = <Intent>[];
       await tester.pumpWidget(
@@ -891,7 +993,13 @@ void main() {
           theme: LxTheme.light(),
           home: Scaffold(
             body: ListView(
-              children: [HomeConnections(home: home, dispatch: sent.add)],
+              children: [
+                HomeConnections(
+                  home: home,
+                  settings: settings ?? asking,
+                  dispatch: sent.add,
+                ),
+              ],
             ),
           ),
         ),
@@ -1025,8 +1133,8 @@ void main() {
         "Calendar": null,
       });
       for (final line in [
-        offerLine(Grant.mail),
-        offerLine(Grant.calendar),
+        asksLine,
+        offerLine(Grant.calendar, null)!,
         ...disclosed.map(lineText),
       ]) {
         expect(find.text(line), findsOneWidget);
@@ -1264,9 +1372,9 @@ void main() {
       expect(connectAt(google), findsNothing);
 
       for (final line in [
-        offerLine(Grant.mail),
-        offerLine(Grant.calendar),
-        offerLine(Grant.files),
+        asksLine,
+        offerLine(Grant.calendar, null)!,
+        offerLine(Grant.files, null)!,
         ...disclosed.map(lineText),
       ]) {
         expect(find.text(line), findsOneWidget);
@@ -1280,6 +1388,15 @@ void main() {
       expect(tester.getRect(find.text(newAccount)), heading);
       expect(boxOf(tester, "Google"), box);
       expect(sent, isEmpty);
+    });
+
+    testWidgets("the step says of mail what the send setting allows", (
+      tester,
+    ) async {
+      await show(tester, cloud(ready), settings: sending);
+      await open(tester, google);
+      expect(find.text(sendsLine), findsOneWidget);
+      expect(find.text(asksLine), findsNothing);
     });
 
     testWidgets("an older home's step: mail and calendar, and no Drive", (
@@ -1407,6 +1524,7 @@ void main() {
                 children: [
                   HomeConnections(
                     home: cloudOf(store),
+                    settings: store.settings.value,
                     dispatch: store.dispatch,
                   ),
                 ],

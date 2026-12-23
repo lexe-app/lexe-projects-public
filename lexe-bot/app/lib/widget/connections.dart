@@ -34,6 +34,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         RejectedConnectState,
         RemoveConnectorIntent,
         RemovedConnectorStateView,
+        SettingsView,
         SignInConnectorStateView,
         StartingConnectState,
         UnknownConnectionState;
@@ -186,6 +187,7 @@ class ConnectSteps extends StatelessWidget {
     super.key,
     required this.home,
     this.view,
+    required this.settings,
     this.providers = const [],
     this.services,
     required this.step,
@@ -203,6 +205,10 @@ class ConnectSteps extends StatelessWidget {
   /// The home as the client shows it, which says where a service's token is
   /// made, if it knows the home.
   final HomeView? view;
+
+  /// The account's settings, which say what a provider's mail allows, once
+  /// they come.
+  final SettingsView? settings;
   final List<ConnectableProvider> providers;
 
   /// The services to list, null where the home connects none.
@@ -318,6 +324,7 @@ class ConnectSteps extends StatelessWidget {
             _GrantRow(
               provider: step.provider,
               grant: grant,
+              line: offerLine(grant, this.settings),
               ticked: tick == null ? null : asking.contains(grant),
               tick: tick == null ? null : (on) => tick(step, grant, on),
             ),
@@ -548,17 +555,21 @@ class _StepState extends State<_Step> {
 }
 
 /// A grant in a step's box: its tick where the user chooses, its icon and
-/// name, and what the agent can do with it. The whole row ticks.
+/// name, and what the agent may do with it, once known. The whole row ticks.
 class _GrantRow extends StatelessWidget {
   const _GrantRow({
     required this.provider,
     required this.grant,
+    required this.line,
     required this.ticked,
     required this.tick,
   });
 
   final ConnectionProvider provider;
   final Grant grant;
+
+  /// What the agent may do with it, once known.
+  final String? line;
 
   /// Whether it is ticked, or null where the user has no choice.
   final bool? ticked;
@@ -573,6 +584,7 @@ class _GrantRow extends StatelessWidget {
     final p = LxPalette.of(context);
     final ticked = this.ticked;
     final tick = this.tick;
+    final line = this.line;
     final icon = switch (this.grant) {
       Grant.mail => LxIcons.mail,
       Grant.calendar => LxIcons.calendar,
@@ -606,15 +618,16 @@ class _GrantRow extends StatelessWidget {
           ],
         ),
         // Under the name.
-        Padding(
-          padding: EdgeInsets.only(
-            left:
-                (ticked != null ? tickSize + Space.s200 : 0) +
-                iconSize +
-                Space.s200,
+        if (line != null)
+          Padding(
+            padding: EdgeInsets.only(
+              left:
+                  (ticked != null ? tickSize + Space.s200 : 0) +
+                  iconSize +
+                  Space.s200,
+            ),
+            child: Text(line, style: _lineStyle(p)),
           ),
-          child: Text(offerLine(this.grant), style: _lineStyle(p)),
-        ),
       ],
     );
     if (ticked == null || tick == null) return row;
@@ -919,11 +932,15 @@ class HomeConnections extends StatefulWidget {
   const HomeConnections({
     super.key,
     required this.home,
+    required this.settings,
     required this.dispatch,
     this.connect,
   });
 
   final HomeView home;
+
+  /// As [ConnectSteps.settings].
+  final SettingsView? settings;
   final ValueChanged<Intent> dispatch;
 
   /// As [ConnectSteps.connect].
@@ -1043,6 +1060,7 @@ class _HomeConnectionsState extends State<HomeConnections> {
               child: ConnectSteps(
                 home: home.id,
                 view: home,
+                settings: this.widget.settings,
                 providers: providers ?? const [],
                 services: listed,
                 step: this.step,

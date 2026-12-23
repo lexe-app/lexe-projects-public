@@ -113,7 +113,8 @@ export const FAKE_SCENARIOS: Record<FakeScenario, string> = {
   invoice_expires: "Signed in, where each invoice expires unpaid",
   connections_none: "Signed in, with nothing connected to the cloud home",
   mail_connected: "Signed in, with your mail at Google connected",
-  send_auto: "Signed in, with mail sent without asking",
+  send_auto:
+    "Signed in, with mail sent without asking, and an offer to connect mail",
   files_connected:
     "Signed in, with files at Dropbox and Google connected, and a chat " +
     "that moved one between them",
