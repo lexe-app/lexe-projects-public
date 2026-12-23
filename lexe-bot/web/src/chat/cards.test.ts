@@ -7,11 +7,13 @@ import type {
   Client,
   OrderStage,
   OrderView,
+  PlaceCardView,
   ProductView,
 } from "../../wasm/lexe_bot_wasm.js";
 import { connect } from "../lib/views.svelte";
 import { render } from "../test/mount.svelte";
 import OrderCard from "./OrderCard.svelte";
+import PlacesCard from "./PlacesCard.svelte";
 import ProductsCard from "./ProductsCard.svelte";
 
 /** Each picture asked of the core, which the test answers. */
@@ -176,6 +178,147 @@ describe("a row of products", () => {
     const many = Array.from({ length: 8 }, (_, n) => product(`${n}`, false));
     const { target } = render(ProductsCard, { content: products(...many) });
     expect(target.querySelectorAll(".product").length).toBe(6);
+  });
+});
+
+const place = (
+  name: string,
+  more: Partial<PlaceCardView> = {},
+): PlaceCardView => ({
+  name,
+  kind: null,
+  address: null,
+  rating: null,
+  hours: null,
+  note: null,
+  link: null,
+  picture: null,
+  ...more,
+});
+const places = (
+  ...places: PlaceCardView[]
+): Extract<BlockContent, { kind: "places" }> => ({
+  kind: "places",
+  call: "c3",
+  places,
+});
+
+/** Each card: its picture's state, its words, and each link's name and
+ * address. */
+function placeCards(target: HTMLElement) {
+  return [...target.querySelectorAll(".place")].map((card) => {
+    const img = card.querySelector(".box img");
+    return {
+      picture: img ? img.getAttribute("src") : "quiet",
+      words: [...card.querySelectorAll(".text > span")].map((e) => [
+        e.className.replace(/ ?svelte-\w+/, ""),
+        e.textContent?.replace(/\s+/g, " ").trim(),
+      ]),
+      links: [...card.querySelectorAll("a")].map((a) => [
+        a.textContent,
+        a.getAttribute("aria-label"),
+        a.getAttribute("href"),
+      ]),
+    };
+  });
+}
+
+describe("a row of places", () => {
+  it("shows each card's values, with its picture once drawn", async () => {
+    next += 1;
+    const picture = {
+      hash: `hash-${next}`,
+      name: null,
+      media_type: "image/png",
+      size: 9,
+    };
+    const content = places(
+      place("Harbor Park Courts", {
+        kind: "Tennis courts",
+        address: "12 Quay Street, Bayview",
+        rating: { score: "4.6", by: "Rate It", count: 1204 },
+        hours: "Lights until 10 PM",
+        note: "Six lit courts",
+        link: "https://www.rate.example/places/1",
+        picture,
+      }),
+      place("Elm Courts", {
+        rating: { score: "4.0", by: "Rate It", count: null },
+      }),
+      place("Cedar Courts"),
+    );
+    const { target } = render(PlacesCard, { content });
+    await settle();
+    const map =
+      "https://www.google.com/maps/search/?api=1&query=" +
+      "Harbor%20Park%20Courts%2C%2012%20Quay%20Street%2C%20Bayview";
+    expect(placeCards(target)).toEqual([
+      {
+        picture: "quiet",
+        words: [
+          ["name", "Harbor Park Courts"],
+          ["kind", "Tennis courts"],
+          ["rating", "★ 4.6 (1,204) · Rate It"],
+          ["hours", "Lights until 10 PM"],
+          ["address", "12 Quay Street, Bayview"],
+          ["note", "Six lit courts"],
+        ],
+        links: [
+          [
+            "rate.example",
+            "Harbor Park Courts on rate.example",
+            "https://www.rate.example/places/1",
+          ],
+          ["Map", "Harbor Park Courts on a map", map],
+        ],
+      },
+      {
+        picture: "quiet",
+        words: [
+          ["name", "Elm Courts"],
+          ["rating", "★ 4.0 · Rate It"],
+        ],
+        links: [],
+      },
+      { picture: "quiet", words: [["name", "Cedar Courts"]], links: [] },
+    ]);
+    // The star is drawn, and the words read without it.
+    const star = target.querySelector(".rating [aria-hidden]");
+    expect(star?.textContent).toBe("★");
+
+    expect(asked.map((a) => a.hash)).toEqual([picture.hash]);
+    asked[0].answer(new Uint8Array([1]));
+    await settle();
+    expect(placeCards(target)[0].picture).toBe("blob:test/1");
+    expect(target.querySelector("img")?.getAttribute("alt")).toBe("");
+  });
+
+  it("opens its links as a reply's link does", () => {
+    const content = places(
+      place("Harbor Park Courts", {
+        address: "12 Quay Street",
+        link: "https://rate.example/places/1",
+      }),
+      place("Bad Courts", { link: "javascript:alert(1)" }),
+    );
+    const { target } = render(PlacesCard, { content });
+    const links = target.querySelectorAll("a");
+    expect(links.length).toBe(2);
+    for (const link of links) {
+      expect(link.getAttribute("target")).toBe("_blank");
+      expect(link.getAttribute("rel")).toBe("noopener noreferrer nofollow");
+    }
+    // A link the markdown rule refuses isn't one, and with no address there
+    // is no map.
+    const bad = target.querySelectorAll(".place")[1];
+    expect(bad.textContent).toContain("Bad Courts");
+    expect(bad.querySelector("a")).toBeNull();
+  });
+
+  it("draws at most 6", () => {
+    const many = Array.from({ length: 8 }, (_, n) => place(`${n}`));
+    const { target } = render(PlacesCard, { content: places(...many) });
+    expect(target.querySelectorAll(".place").length).toBe(6);
   });
 });
 

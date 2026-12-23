@@ -74,4 +74,66 @@ describe("cards, on the fake", () => {
       "1Z999AA10123456784",
     );
   });
+
+  it("shows places with their pictures, and a bare one", {
+    timeout: 60_000,
+  }, async () => {
+    vi.resetModules();
+    const { views, dispatch } = await startFake("signed_in");
+    const { flushSync, mount, unmount } = await import("svelte");
+    const PlacesCard = (await import("./PlacesCard.svelte")).default;
+    await until(() => expect(views.session?.kind).toBe("ready"));
+    URL.createObjectURL = () => "blob:test";
+    URL.revokeObjectURL = () => {};
+
+    /** The last card of places, once it has `count` of them. */
+    const shown = async (text: string, count: number) => {
+      dispatch({ kind: "send", chat: null, text, model: null });
+      let found: Extract<BlockContent, { kind: "places" }> | undefined;
+      await until(() => {
+        found = views.blocks.items
+          .map(({ content }) => content)
+          .findLast((content) => content.kind === "places");
+        expect(found?.places.length).toBe(count);
+      });
+      return found!;
+    };
+    const target = document.body.appendChild(document.createElement("div"));
+    const cards = () =>
+      [...target.querySelectorAll(".place")].map((place) => [
+        place.querySelector(".name")?.textContent,
+        place.querySelector("img") ? "drawn" : "quiet",
+        place.querySelectorAll("a").length,
+      ]);
+
+    let card = mount(PlacesCard, {
+      target,
+      props: { content: await shown("Find places to play tennis", 6) },
+    });
+    // Each has a picture from the fake's blobs, its page and a map.
+    await until(() => {
+      flushSync();
+      expect(cards()).toEqual([
+        ["Harbor Park Courts", "drawn", 2],
+        ["Elm Hollow Tennis Center", "drawn", 2],
+        ["Marina Green Courts", "drawn", 2],
+        ["Lakeside Racquet Club", "drawn", 2],
+        ["Cedar School Courts", "drawn", 2],
+        [
+          "Northshore Community Park and Recreation Center Tennis Courts",
+          "drawn",
+          2,
+        ],
+      ]);
+    });
+    unmount(card);
+
+    card = mount(PlacesCard, {
+      target,
+      props: { content: await shown("Bare places, please", 1) },
+    });
+    unmountCard = () => unmount(card);
+    flushSync();
+    expect(cards()).toEqual([["Harbor Park Courts", "quiet", 0]]);
+  });
 });

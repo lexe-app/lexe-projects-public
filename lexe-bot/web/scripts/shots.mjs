@@ -759,6 +759,7 @@ const PAGES = {
   question: { scenario: "signed_in", path: "/", show: question },
   pictures: { scenario: "signed_in", path: "/", show: pictures },
   products: { scenario: "signed_in", path: "/", show: products },
+  places: { scenario: "signed_in", path: "/", show: places },
   order: { scenario: "signed_in", path: "/", show: order },
   export: { scenario: "signed_in", path: "/", show: exportChat },
   steps: { scenario: "signed_in", path: "/", show: steps },
@@ -1490,6 +1491,26 @@ async function products({ page, shot }) {
   await page.getByRole("button", { name: "Send" }).waitFor();
   await card.evaluate((row) => row.scrollIntoView({ block: "start" }));
   await shot("shown");
+}
+
+/** The fake's six tennis courts, once their pictures are drawn, then a bare
+ * place, a name alone. */
+async function places({ page, shot }) {
+  const messages = page.getByRole("region", { name: "Messages" });
+  await send(page, "Find places to play tennis");
+  await page.waitForFunction(
+    () => document.querySelectorAll(".places img").length === 6,
+  );
+  await page.getByRole("button", { name: "Send" }).waitFor();
+  const card = messages.getByRole("list", { name: "Places" });
+  await card.evaluate((row) => row.scrollIntoView({ block: "start" }));
+  await shot("full");
+  await send(page, "Bare places, please");
+  const bare = messages.getByRole("list", { name: "Places" }).nth(1);
+  await bare.waitFor();
+  await page.getByRole("button", { name: "Send" }).waitFor();
+  await bare.scrollIntoViewIfNeeded();
+  await shot("bare");
 }
 
 /** The fake's order, out for delivery, then delayed. */

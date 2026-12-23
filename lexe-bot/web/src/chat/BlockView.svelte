@@ -18,6 +18,7 @@ import Markdown from "./Markdown.svelte";
 import MessageFiles from "./MessageFiles.svelte";
 import OrderCard from "./OrderCard.svelte";
 import PicturesCard from "./PicturesCard.svelte";
+import PlacesCard from "./PlacesCard.svelte";
 import ProductsCard from "./ProductsCard.svelte";
 import { confirmPastEffects } from "./past";
 import QuestionCard from "./QuestionCard.svelte";
@@ -180,6 +181,8 @@ function goOn() {
     <PicturesCard {content} />
   {:else if content.kind === "products"}
     <ProductsCard {content} />
+  {:else if content.kind === "places"}
+    <PlacesCard {content} />
   {:else if content.kind === "order"}
     <OrderCard {content} />
   {:else if content.kind === "summary"}
