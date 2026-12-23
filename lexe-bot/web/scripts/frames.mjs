@@ -1,10 +1,9 @@
-// What `render-cost.mjs` and `draw-cost.mjs` share: a probe of the page's
-// frames, and a measurement of the window from an act until the page shows
-// what was watched for and is idle again.
+// `render-cost.mjs` and `draw-cost.mjs` use this probe to time an action
+// until the expected content appears and the page is idle again.
 //
-// The UI's thread is held while no frame comes: a probe records each
-// animation frame's time, and a gap of over 50 ms counts as held. Chromium
-// also reports long tasks, long animation frames and its own metrics.
+// The probe records each animation frame and counts gaps over 50 ms as time
+// the UI thread was blocked. Chromium also reports long tasks, long
+// animation frames and its performance counters.
 
 import { appendFile } from "node:fs/promises";
 import { loadavg } from "node:os";
@@ -12,16 +11,17 @@ import { preview } from "vite";
 
 /** A gap between frames longer than this holds the thread, in ms. */
 export const HELD = 50;
-/** How long the page must stay without a held gap to be idle, in ms. */
+/** Time without a long frame gap for the page to count as idle, in ms. */
 const QUIET = 1500;
-/** How long what is watched for may take to show, by default, in ms. */
+/** Default timeout for the content to appear and the page to go idle, in ms. */
 const DEADLINE = 240_000;
 
 /**
- * Runs in the page before its scripts: the frame probe. What it watches for
- * is a reply whose last line starts `sentinel`, else at least `count`
- * elements that `selector` matches, else none that `gone` does, else the
- * next frame; and when each of `marks`' selectors first matches.
+ * Install the probe before the page's own scripts run. In priority order,
+ * look for a reply whose last line starts with `sentinel`, at least `count`
+ * elements matching `selector` (one by default), or no element matching
+ * `gone`. With no condition, watch for the next frame.
+ * Also record when each selector in `marks` first matches.
  */
 export function probe() {
   const rc = {
@@ -35,8 +35,9 @@ export function probe() {
   };
   window.__rc = rc;
   /**
-   * The last line of message `md`: its last paragraph's, before any notes,
-   * or the last of the code that holds what is past the parser's bounds.
+   * Look for the sentinel in the final paragraph before any footnotes.
+   * If the parser left the end of the message in a code block, use its
+   * last line.
    */
   rc.lastLine = (md) => {
     let last = md.lastElementChild;
@@ -46,7 +47,7 @@ export function probe() {
     if (last?.className === "footnotes") last = last.previousElementSibling;
     return last?.tagName === "P" ? last.firstChild?.nodeValue : null;
   };
-  /** The message whose last line is the sentinel. */
+  /** Find the first message whose last line starts with the sentinel. */
   rc.reply = () => {
     const sentinel = rc.watch?.sentinel;
     if (!sentinel) return null;
@@ -62,15 +63,15 @@ export function probe() {
     if (gone) return document.querySelector(gone) === null;
     return true;
   };
-  // Each frame's callback by the clock, not by its vsync-aligned stamp,
-  // which hides part of a late frame.
+  // The vsync-aligned timestamp hides part of a late frame, so read the
+  // clock when the callback runs.
   const frame = () => {
     const now = performance.now();
     rc.frames.push(now);
     if (rc.watch && rc.seen === null && shows()) {
       rc.seen = now;
     } else if (rc.seen !== null && rc.shown === null) {
-      // The frame that drew it has ended by the next one's callback.
+      // At this callback, the frame that drew the expected content has ended.
       rc.shown = now;
     }
     for (const [name, selector] of Object.entries(rc.watch?.marks ?? {})) {
@@ -87,7 +88,7 @@ export function probe() {
         for (const e of list.getEntries()) record(e);
       }).observe({ type });
     } catch {
-      // Not in this browser.
+      // This browser may lack the requested performance entry type.
     }
   };
   observe("longtask", (e) => rc.tasks.push([e.startTime, e.duration]));
@@ -101,7 +102,7 @@ export function probe() {
   );
 }
 
-/** Starts a window: clears what the probe kept, and watches for `watch`. */
+/** Reset the probe and start watching for the conditions in `watch`. */
 function startWindow(watch) {
   const rc = window.__rc;
   rc.frames = [];
@@ -114,7 +115,7 @@ function startWindow(watch) {
   return performance.now();
 }
 
-/** Chromium's own counters, if `cdp` is Chromium's. */
+/** Read performance counters if a Chromium DevTools session is available. */
 async function metrics(cdp) {
   if (!cdp) return null;
   const { metrics } = await cdp.send("Performance.getMetrics");
@@ -135,7 +136,7 @@ async function metrics(cdp) {
 const later = (ms, value) =>
   new Promise((resolve) => setTimeout(() => resolve(value), ms).unref());
 
-/** Waits until the page is idle with the watched shown, or `deadline`. */
+/** Wait up to `deadline` for the expected content and an idle page. */
 async function untilIdle(page, deadline) {
   const end = Date.now() + deadline;
   for (;;) {
@@ -161,7 +162,7 @@ async function untilIdle(page, deadline) {
           },
           [QUIET, HELD],
         )
-        // One that loses the race may reject once the page closes.
+        // If the deadline wins, the evaluation may reject when the page closes.
         .catch(() => false),
       later(left, "late"),
     ]);
@@ -172,8 +173,8 @@ async function untilIdle(page, deadline) {
 }
 
 /**
- * Measures one window: `act` starts it; it ends idle with `watch` shown, or
- * at `deadline` with what was held until then.
+ * Time `act` until the condition in `watch` is met and the page is idle.
+ * On timeout, return the measurements the page can still report.
  */
 export async function measure(page, cdp, watch, act, deadline = DEADLINE) {
   const before = await metrics(cdp);
@@ -219,7 +220,7 @@ export async function measure(page, cdp, watch, act, deadline = DEADLINE) {
       [start, HELD],
     )
     .catch(() => null);
-  // A page still held past the deadline may not answer.
+  // A page still blocked after the deadline may never return measurements.
   const report = await Promise.race([reported, later(60_000, null)]);
   if (!report) return { load, timedOut: true };
   const after = await metrics(cdp);
@@ -255,7 +256,7 @@ export function go(path) {
   dispatchEvent(new PopStateEvent("popstate"));
 }
 
-/** Serves the build in `build`: its address, and how to stop it. */
+/** Serve the build and return its URL and a function to stop the server. */
 export async function serve(build) {
   const server = await preview({
     configFile: false,
@@ -268,8 +269,8 @@ export async function serve(build) {
 }
 
 /**
- * Appends `row`, whose `result` a measurement gave, to `<out>/results.jsonl`,
- * and prints it on a line, with what `label` names it by.
+ * Append `row` to `<out>/results.jsonl` and print a one-line summary with
+ * the fields in `label`.
  */
 export async function record(out, row, label) {
   await appendFile(`${out}/results.jsonl`, `${JSON.stringify(row)}\n`);

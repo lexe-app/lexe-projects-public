@@ -1,6 +1,5 @@
-// The web client's release build, but with the fake starting in the scenario
-// that `?fake=<name>` names, as under Vite's dev server: for
-// `scripts/render-cost.mjs`, which measures what drawing a reply costs.
+// Build the web client in release mode for `scripts/render-cost.mjs`.
+// Let `?fake=<name>` select the fake client's scenario as it does in dev mode.
 
 import { type ConfigEnv, mergeConfig, type Plugin } from "vite";
 import base from "../vite.config";
@@ -12,7 +11,8 @@ const scenarios: Plugin = {
   enforce: "pre",
   transform(code, id) {
     if (!id.endsWith("/src/lib/client.ts")) return;
-    if (!code.includes(GATE)) throw new Error("client.ts has no DEV gate");
+    if (!code.includes(GATE))
+      throw new Error("Expected a DEV check in client.ts");
     return code.replace(GATE, "");
   },
 };

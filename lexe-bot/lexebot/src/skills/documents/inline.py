@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
-"""Inline the house kit into a filled template, so the file opens whole with no network.
+"""Inline the house kit into a filled template so the page opens offline.
 
     python3 inline.py <filled.html> <out.html>
 
-Puts house.css in place of its <link>, and chart.js and deck.js in place of their <script src>, and writes
-<out.html> only if no slot is left unfilled, each chart's data is JSON naming a kind chart.js draws, and
-nothing would be loaded from elsewhere; else it names each, writes nothing and exits 1. The check is for a
-file that opens whole offline. It is no security boundary: the page that shows the file is."""
+Replaces the house.css link and the chart.js and deck.js script tags with
+the contents of those files. The output requires every slot to be filled,
+every chart to have JSON data and a supported kind, and the page to load
+everything from within the file. On validation failure, the script lists
+each problem, writes nothing and exits with status 1.
+
+The check is only for offline use. The viewer provides the security boundary.
+"""
 import html.parser
 import json
 import pathlib
@@ -33,12 +37,12 @@ REQUEST = re.compile(
     r"\b(?:fetch|EventSource|WebSocket|XMLHttpRequest|Worker|SharedWorker|sendBeacon|importScripts)\s*\("
     r"|\bimport\b\s*[(\"'{*\w$]|\bfrom\s*[\"']"
 )
-# A script's string literals and comments, emptied so that prose in its strings reads as no code.
+# Strip string contents and comments before checking JavaScript for requests.
 LITERAL = re.compile(r"""(["'`])(?:\\.|(?!\1).)*\1|//[^\n]*|/\*.*?\*/""", re.S)
 
 
 class Check(html.parser.HTMLParser):
-    """Names what a page would load from elsewhere, and each chart that can't be drawn."""
+    """Report external loads and charts with missing or invalid data or kinds."""
 
     def __init__(self):
         super().__init__()
@@ -104,7 +108,7 @@ class Check(html.parser.HTMLParser):
         if chart and not chart["data"]:
             self.problems.append(f'{chart["name"]}: it has no data; write its JSON in a <script type="application/json"> inside it')
 
-    # A data block: data, whose chart is the figure it is in. One in no chart's figure is the page's own.
+    # Use only the first JSON block in the innermost open chart figure.
     def data_block(self):
         chart = next((f for f in reversed(self.figures) if f), None)
         if not chart or chart["data"]:
@@ -146,8 +150,8 @@ def main():
     # The kit goes in whole, so it must not close its own element early.
     problems = [f"{name} contains {end}, which would end it early" for name, end in ends.items() if end in kit[name].lower()]
 
-    # The page is checked without the kit's references, which the kit replaces; their line breaks stay, so
-    # that a problem's line is the page's.
+    # The kit replaces these references. Keep their line breaks so diagnostics
+    # still point to the original lines.
     def breaks(m):
         return "\n" * m[0].count("\n")
 
@@ -156,7 +160,7 @@ def main():
     check.close()
     problems += check.problems + [f"a slot not filled: {s}" for s in SLOT.findall(page)]
     if problems:
-        print(f"Nothing written to {out}. Fix each of these and run again:")
+        print(f"Nothing written to {out}. Fix the problems below and run the command again.")
         for p in problems:
             print(f"  {p}")
         sys.exit(1)

@@ -1,16 +1,15 @@
-// Measures what drawing the fake's render-cost texts costs (`render-cost:<name>`
-// in lexe_bot_client::fake), in a release build that `render-cost.config.ts`
-// makes. Run by hand, after `just web-wasm` in `..`:
+// Measures how long the fake client's `render-cost:<name>` replies take to
+// render in a release build. Run `just web-wasm` in the parent directory first.
 //
 //   VITE_LEXE_BOT_CLIENT=fake npx vite build \
 //     --config scripts/render-cost.config.ts --outDir <build>
 //   node scripts/render-cost.mjs <out> <build> <mode> [name...]
 //
-// where `mode` is `whole` (answered whole, then the chat opened again) or
-// `streamed` (in 200 pieces). Appends a line of JSON per measurement to
-// `<out>/results.jsonl`. RC_BROWSERS and RC_SIZES pick browsers and sizes.
+// `whole` measures the full reply and then reopening the chat. `streamed`
+// measures the reply in 200 pieces. Each measurement appends one JSON line
+// to `<out>/results.jsonl`. RC_BROWSERS and RC_SIZES select browsers and sizes.
 //
-// The probe and the measurement are `frames.mjs`'.
+// `frames.mjs` measures render times.
 
 import { mkdir } from "node:fs/promises";
 import { loadavg } from "node:os";
@@ -97,7 +96,7 @@ try {
         try {
           await page.goto(`${url}?fake=signed_in`);
           await page.locator(".splash").waitFor({ state: "detached" });
-          // KaTeX's and the highlighter's chunks, styles and fonts.
+          // Load KaTeX and the highlighter, including their styles and fonts.
           await send(page, "render-cost:warm");
           await page.locator(".math.drawn").first().waitFor();
           await page.locator(".tok-keyword").first().waitFor();

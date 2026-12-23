@@ -1,6 +1,5 @@
-// Drives the fake client through one chat and a file's upload and download
-// from Node, to check that the module `just wasm-build` makes works:
-// `just wasm-smoke`.
+// `just wasm-smoke` checks the module built by `just wasm-build`. From Node,
+// it uses the fake client to run one chat and to upload and download a file.
 
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -11,7 +10,7 @@ const bindings = pathToFileURL(join(dir, "lexe_bot_wasm.js")).href;
 const { initSync, Client, maxAttachmentBytes } = await import(bindings);
 initSync({ module: readFileSync(join(dir, "lexe_bot_wasm_bg.wasm")) });
 
-// What the UI would hold: the latest of each view, and the open chat's blocks.
+// Keep the latest update for each view and the blocks for the open chat.
 const views = { blocks: new Map() };
 const waiters = [];
 const client = Client.fakeForTests("signed_in");
@@ -29,10 +28,13 @@ client.subscribe((update) => {
   for (const waiter of waiters.splice(0)) waiter();
 });
 
-/** Resolves with `found()` once it is truthy, after any update. */
+/** Check `found()` now and after each update until it returns a truthy value. */
 function until(what, found, ms = 30_000) {
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`No ${what}`)), ms);
+    const timer = setTimeout(
+      () => reject(new Error(`Timed out waiting for ${what}`)),
+      ms,
+    );
     const check = () => {
       const value = found();
       if (value) {
@@ -50,7 +52,10 @@ const blocks = () => [...views.blocks.values()];
 const text = (markdown) => JSON.stringify(markdown);
 
 await until("session", () => views.session?.session.kind === "ready");
-console.log("Signed in; chats:", views.chats.chats.map((c) => c.title));
+console.log(
+  "Signed in. Chats:",
+  views.chats.chats.map((c) => c.title),
+);
 
 client.dispatch({ kind: "send", chat: null, text: "Look at my notes" });
 const chat = await until("chat", () => views.chat?.chat);
@@ -61,7 +66,7 @@ const approval = await until("approval", () =>
     (b) => b.content.kind === "approval" && b.content.state.kind === "asked",
   ),
 );
-console.log("Asked to approve", approval.content.name);
+console.log("Approval requested for", approval.content.name);
 client.dispatch({
   kind: "approve",
   chat: chat.id,
@@ -81,8 +86,8 @@ await until("idle", () => views.chat?.chat?.run === "idle");
 const kinds = blocks().map((b) => b.content.kind);
 console.log("Chat:", kinds.join(", "));
 
-// The largest file crosses as bytes each way. Sealing it holds the thread,
-// as it would a page's.
+// Send and receive the largest supported file as bytes. Sealing the file
+// blocks this thread, just as it blocks the main thread in the browser.
 const data = new Uint8Array(maxAttachmentBytes()).fill(7);
 const sealing = performance.now();
 const file = await client.attach("large.bin", "", data);

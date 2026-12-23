@@ -1,9 +1,12 @@
-// Screenshots each of the fake's scenarios (src/lib/client.ts), and the
-// pages past their first, under Vite's dev server, in Chromium and WebKit, on
-// a desktop and a phone, light and dark: `node scripts/shots.mjs <out>
-// [name...]` writes `<out>/<browser>/<size>-<theme>/<name>-<step>.png`, of
-// each scenario or page, or only those named, and lists each with what has
-// focus and whether the page scrolls sideways.
+// Usage: node scripts/shots.mjs <out> [name...]
+//
+// Deletes <out> and everything in it before taking screenshots. Use a
+// dedicated directory. Omit names to capture all fake client scenarios
+// and pages under Vite's dev server.
+// Runs Chromium and WebKit at desktop and phone sizes in light and dark mode.
+// Images go to <out>/<browser>/<size>-<theme>/<name>-<number>-<step>.png.
+// <out>/report.txt lists the focused element for each image and flags
+// pages that scroll horizontally.
 
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { crc32, deflateSync } from "node:zlib";
@@ -25,9 +28,8 @@ const THEMES = ["light", "dark"];
 const PASSWORD = "violet quartz harbor ninety";
 
 /**
- * What each scenario shows, past its first screen: `shot(step)` saves the
- * page as it is, or `shot(step, tab)` another tab. A phone's drawer holds
- * the homes and the sync state.
+ * Steps to capture after each scenario's first screenshot.
+ * Use `shot(step)` for the current page or `shot(step, tab)` for another tab.
  */
 const SCENARIOS = {
   signed_out: async () => {},
@@ -185,8 +187,8 @@ const SCENARIOS = {
 };
 
 /**
- * Pages past a scenario's first: each from its scenario, at its path, and
- * its `splash`, where it says more than "Loading".
+ * Additional pages to capture, with their scenario and path.
+ * Set `splash` to capture a loading screen that shows specific text.
  */
 const PAGES = {
   credits: { scenario: "signed_in", path: "/credits", show: loadMore },
@@ -1821,7 +1823,7 @@ const [out, ...names] = process.argv.slice(2);
 if (!out) throw new Error("Usage: node scripts/shots.mjs <out> [name...]");
 await rm(out, { recursive: true, force: true });
 
-/** Each scenario at its first page, then each page past one. */
+/** First capture the scenarios, then the additional pages. */
 const SHOTS = [
   ...Object.entries(SCENARIOS).map(([name, show]) => ({
     name,
@@ -1838,7 +1840,7 @@ const url = server.resolvedUrls.local[0];
 const report = [];
 let failures = 0;
 
-/** Shoots one of `SHOTS` in a fresh context of `browser`, into `dir`. */
+/** Capture a scenario or page in a fresh browser context and write it to `dir`. */
 async function shoot({ browser, dir, size, options, theme, shown }) {
   const { name, scenario, path, show, splash } = shown;
   const context = await browser.newContext({
@@ -1851,7 +1853,7 @@ async function shoot({ browser, dir, size, options, theme, shown }) {
   page.on("pageerror", (e) => errors.push(e.message));
   let n = 0;
   const shot = async (step, tab = page) => {
-    // The last change's style, and its fonts, settled.
+    // Give styles and fonts time to settle before taking the screenshot.
     await tab.waitForTimeout(100);
     await tab.evaluate(() => document.fonts.ready);
     const file = `${dir}/${name}-${++n}-${step}.png`;

@@ -1,14 +1,11 @@
-// Measures what the rest of a chat costs to draw, beyond a reply's text: a
-// command's output as it streams, a long result in one line, a long chat, a
-// person's long message, a large file, many chats, a large folder. Each
-// scene plays a `render-cost:` scene of lexe_bot_client::fake in the build
-// that `render-cost.mjs` measures (see there), at a desktop's size:
+// Measures rendering on a desktop viewport for streaming command output,
+// long results and chats, large messages, files and folders, and a long chat
+// list. Use the same release build as `render-cost.mjs`.
 //
 //   node scripts/draw-cost.mjs <out> <build> [scene...]
 //
 // Appends a line of JSON per measurement to `<out>/results.jsonl`.
-// RC_BROWSERS picks the browsers. The probe and the measurement are
-// `frames.mjs`'.
+// RC_BROWSERS selects the browsers. `frames.mjs` measures render times.
 
 import { mkdir } from "node:fs/promises";
 import { loadavg } from "node:os";
@@ -50,7 +47,7 @@ for (const size of ["100k", "1m", "5m"]) {
 
 for (const size of ["1m", "5m"]) {
   for (const all of [false, true]) {
-    // The same, opened as soon as it shows; with all its lines, if `all`.
+    // Open command output as soon as it appears. Show all lines if `all`.
     SCENES[`output-${size}-${all ? "all" : "open"}`] = async ({ phase }) => {
       const name = `output-${size}`;
       const marks = { open: ".tool pre.output", done: ".tool .pill.ok" };
@@ -58,7 +55,7 @@ for (const size of ["1m", "5m"]) {
         await send(page, `render-cost:${name}`);
         await page.locator(".tool button.toggle[aria-expanded=false]").click();
         if (!all) return;
-        // Its label changes with each chunk, which a click would wait out.
+        // Each chunk changes the label, so a normal click would wait for it.
         await page.locator(".tool button.more").waitFor();
         await page.evaluate(() =>
           document.querySelector(".tool button.more").click(),
@@ -69,8 +66,8 @@ for (const size of ["1m", "5m"]) {
 }
 
 for (const size of ["50k", "150k", "250k", "400k"]) {
-  // A result in one line: drawn as it comes, closed, and as the chat opens
-  // again, closed and open.
+  // Measure a one-line result as it streams and when reopening the chat
+  // with the result collapsed and expanded.
   SCENES[`result-${size}`] = async ({ name, page, phase, reopen }) => {
     const sentinel = end(name);
     const toggle = page.locator(".tool button.toggle").last();
@@ -85,7 +82,7 @@ for (const size of ["50k", "150k", "250k", "400k"]) {
     await phase("closed", { gone: ".tool pre.output" }, () => toggle.click());
   };
   if (size === "250k") continue;
-  // The same, with a reply after it that scrolls it out of view.
+  // Measure a one-line result followed by a reply that scrolls it out of view.
   SCENES[`result-${size}-above`] = async ({ name, page, phase, reopen }) => {
     const sentinel = end(name);
     await phase("arrived", { sentinel }, (page) =>
@@ -250,7 +247,7 @@ SCENES["dir-1000"] = async ({ page, phase }) => {
 
 const scenes = names.length ? names : Object.keys(SCENES);
 for (const name of scenes) {
-  if (!SCENES[name]) throw new Error(`No scene ${name}`);
+  if (!SCENES[name]) throw new Error(`Unknown scene ${name}`);
 }
 
 await mkdir(out, { recursive: true });
@@ -278,7 +275,7 @@ try {
           { browser: browserName, scene: name, phase, result, errors },
           [browserName, name],
         );
-      // A phase past its deadline ends the scene.
+      // Stop the scene if a phase times out.
       const phase = async (label, watch, act, deadline) => {
         const result = await measure(
           page,
@@ -290,7 +287,7 @@ try {
         await row(label, result);
         if (result.timedOut) throw new Error(`${label}: timed out`);
       };
-      // The chat opened again, from the chats' page.
+      // Return to the chat list before reopening the chat.
       const reopen = async (label, watch) => {
         const chat = await page.evaluate(() => location.pathname);
         if (!chat.startsWith("/chat/")) throw new Error(`At ${chat}`);
@@ -301,7 +298,7 @@ try {
       try {
         await page.goto(`${server.url}?fake=connections_none`);
         await page.locator(".splash").waitFor({ state: "detached" });
-        // KaTeX's and the highlighter's chunks, styles and fonts.
+        // Load KaTeX and the highlighter, including their styles and fonts.
         await send(page, "render-cost:warm");
         await page.locator(".math.drawn").first().waitFor();
         await page.locator(".tok-keyword").first().waitFor();
