@@ -296,9 +296,8 @@ pub enum Scenario {
     /// asleep, nothing connected and no name, so that a new chat on the
     /// cloud home starts from the opening.
     FirstChat,
-    /// As [`Scenario::FirstChat`], where the cloud home's next wake would
-    /// start it without its computer, as the free tier's does, so that the
-    /// opening is a free account's.
+    /// As [`Scenario::FirstChat`] on the free tier, with the day's credits
+    /// left and a cloud home that wakes without its computer.
     FirstChatFree,
     /// Signed out, where a sign-up needs an invite: one without fails with
     /// an `invite` error, while one with any invite goes on, and its code
@@ -736,7 +735,8 @@ impl Client {
             | Scenario::PlanAppleThenCard
             | Scenario::PlanAppleRetrying =>
                 world.apple_scenario(scenario, now),
-            Scenario::FreeDayLeft
+            Scenario::FirstChatFree
+            | Scenario::FreeDayLeft
             | Scenario::FreeDaySpent
             | Scenario::FreeDoor
             | Scenario::FreeTrial
@@ -13038,6 +13038,7 @@ mod test {
     #[tokio::test(start_paused = true)]
     async fn shows_each_free_day() {
         let cases = [
+            (Scenario::FirstChatFree, "62 free credits left today", None),
             (Scenario::FreeDayLeft, "62 free credits left today", None),
             (
                 Scenario::FreeDaySpent,
@@ -13075,9 +13076,11 @@ mod test {
     #[tokio::test]
     async fn runs_one_model_on_the_free_tier() {
         let plan = Some("With a plan".to_owned());
-        for (scenario, free) in
-            [(Scenario::FreeDayLeft, true), (Scenario::SignedIn, false)]
-        {
+        for (scenario, free) in [
+            (Scenario::FirstChatFree, true),
+            (Scenario::FreeDayLeft, true),
+            (Scenario::SignedIn, false),
+        ] {
             let client = client(scenario);
             let mut ui = Ui::new(&client);
             let shown = |m: &Mirror| {

@@ -90,6 +90,27 @@ async fn a_free_account_starts_from_its_opening() {
     };
     assert!(paragraphs[0].starts_with("I can search the web"));
     assert_eq!(tasks[0], "Plan a long weekend in Lisbon for two");
+
+    client.dispatch(from_opening(&ui.mirror, &tasks[0]));
+    // The Lisbon task asks for a "long" weekend, so the fake gives its
+    // long reply. The turn ends when the day's credits are charged.
+    ui.until("the free turn's charge", |m| {
+        let free = m.credits.as_ref().and_then(|c| c.free.as_ref());
+        free.is_some_and(|f| f.line == "31 free credits left today")
+    })
+    .await;
+    let cloud = cloud_connect(&ui.mirror).expect("Seeded");
+    assert_eq!(
+        cloud.state,
+        HomeState::Online {
+            computer: ComputerView::Absent
+        }
+    );
+    assert!(!cloud.files.changes_files);
+    assert_eq!(
+        ui.mirror.chat.as_ref().unwrap().model.as_deref(),
+        Some(script::MODEL)
+    );
 }
 
 /// The connect line connects mail, then starts the first chat with its
