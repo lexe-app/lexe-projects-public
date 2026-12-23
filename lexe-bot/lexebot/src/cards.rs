@@ -12,12 +12,12 @@ use std::{
 
 use async_trait::async_trait;
 use lexe_bot_agent::{
-    computer::{Computer, ComputerError},
+    computer::ComputerError,
     tools::{Tool, ToolContext, ToolError, args},
 };
 use lexe_bot_core::{
     ids::NodeId,
-    log::{BlobRef, Gate, Mode, RecordRef},
+    log::{Gate, Mode, RecordRef},
     order::Order,
     pictures::{NotShown, Shown},
     products::Products,
@@ -128,33 +128,49 @@ impl ShowProducts {
         }
         links.extend(products.0.iter().map(|p| p.link.clone()));
     }
+}
 
-    /// Shows `pictures`, each a product's place and its picture's address,
-    /// as [`Keeper::show_all`] does. An unavailable computer would fail the
-    /// turn, so instead it shows none, and each product shows without its
-    /// picture.
-    async fn show<'a>(
-        &self,
-        computer: impl Future<Output = Result<&'a dyn Computer, ToolError>>,
-        pictures: &[(usize, &str)],
-    ) -> Result<(Shown, Vec<BlobRef>), ToolError> {
-        let shown = self.keeper.show_all(computer, pictures.iter().copied());
-        match shown.await {
-            Err(ToolError::Computer(ComputerError::Unavailable)) => {
-                let why = Unshown::Unavailable.to_string();
-                let not_shown = pictures.iter().map(|&(picture, _)| NotShown {
-                    picture,
-                    why: why.clone(),
-                });
-                let shown = Shown {
-                    shown: Vec::new(),
-                    not_shown: not_shown.collect(),
-                };
-                Ok((shown, Vec::new()))
-            }
-            shown => shown,
-        }
+/// Attach the pictures to the call, numbered by card from 1. Even if
+/// the computer is unavailable, the cards still show without pictures.
+async fn show_pictures<'a>(
+    keeper: &Keeper,
+    cx: &mut ToolContext<'_>,
+    pictures: impl Iterator<Item = Option<&'a str>>,
+) -> Result<Shown, ToolError> {
+    let pictures = pictures
+        .zip(1..)
+        .filter_map(|(url, n)| Some((n, url?)))
+        .collect::<Vec<_>>();
+
+    // Cards without pictures fetch nothing, so need no computer.
+    if pictures.is_empty() {
+        return Ok(Shown::default());
     }
+    let shown = keeper.show_all(cx.computer(), pictures.iter().copied());
+    let (mut shown, blobs) = match shown.await {
+        Err(ToolError::Computer(ComputerError::Unavailable)) => {
+            let why = Unshown::Unavailable.to_string();
+            let not_shown = pictures.iter().map(|&(picture, _)| NotShown {
+                picture,
+                why: why.clone(),
+            });
+            let shown = Shown {
+                shown: Vec::new(),
+                not_shown: not_shown.collect(),
+            };
+            (shown, Vec::new())
+        }
+        shown => shown?,
+    };
+    // A picture's failure reads as the card's, so say the card shows.
+    for not_shown in &mut shown.not_shown {
+        let why = &not_shown.why;
+        not_shown.why = format!("The card shows without it: {why}");
+    }
+    for blob in blobs {
+        cx.give(blob);
+    }
+    Ok(shown)
 }
 
 impl ShowOrder {
@@ -268,25 +284,8 @@ impl Tool for ShowProducts {
         })?;
         let (chat, message) = (cx.chat(), cx.message());
         self.check_once(chat, message, &products)?;
-        let pictures = products.0.iter().zip(1..).filter_map(|(p, n)| {
-            let url = p.picture.as_deref()?;
-            Some((n, url))
-        });
-        let pictures = pictures.collect::<Vec<_>>();
-
-        // Products without pictures fetch nothing, so need no computer.
-        let (mut shown, blobs) = match pictures.is_empty() {
-            true => (Shown::default(), Vec::new()),
-            false => self.show(cx.computer(), &pictures).await?,
-        };
-        // A picture's failure reads as the card's, so say the card shows.
-        for not_shown in &mut shown.not_shown {
-            let why = &not_shown.why;
-            not_shown.why = format!("The card shows without it: {why}");
-        }
-        for blob in blobs {
-            cx.give(blob);
-        }
+        let pictures = products.0.iter().map(|p| p.picture.as_deref());
+        let shown = show_pictures(&self.keeper, cx, pictures).await?;
         self.shown_once(chat, message, &products);
         Ok(serde_json::to_string(&shown).expect("Serializes"))
     }
