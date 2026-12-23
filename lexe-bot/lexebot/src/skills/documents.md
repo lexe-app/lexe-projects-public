@@ -87,9 +87,21 @@ when the user asks for one.
 
 Only when the user asks:
 
-- PDF: print the file with the computer's browser, headless, as in
-  `--headless --no-pdf-header-footer --print-to-pdf=<file>.pdf
-  <file>.html`. A deck prints a slide a page.
+- For PDF, try once. Use `brave` if `command -v brave` finds it.
+  Otherwise on a Mac, use the first of Brave Browser, Google
+  Chrome, Microsoft Edge or Chromium you find at
+  `/Applications/<app>.app/Contents/MacOS/<app>`.
+  Use `mktemp -d` for `<profile>`. Set `shell`'s `timeout` to 30
+  seconds and run `"<browser>" --headless
+  --user-data-dir="<profile>" --no-pdf-header-footer
+  --print-to-pdf="<file>.pdf" "file://<file>.html"` with absolute
+  paths. In a separate call, remove the profile even on timeout.
+  Never use `--no-sandbox`, the open browser or its DevTools port.
+  Never stop, kill or restart anything. Don't search for other
+  tools or install anything. Link the PDF only if the print made
+  a nonempty file. If there's no browser or no such PDF, link the
+  HTML and say that opening it and printing to PDF gives the same
+  page. A deck prints a slide a page.
 - PowerPoint: build it with python-pptx from the same figures, a
   slide for each of the deck's, its charts as the program's own.
 
