@@ -44,7 +44,7 @@ fn disk(w: &Watch, of: HomeId) -> Option<DiskView> {
 
 /// A status's measure shows, and stays as the home sleeps and wakes, with
 /// no measure yet, halted. Started over, the home shows none.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn keeps_a_disk_through_sleep_until_a_start_over() {
     let (client, platform, mut watch) = signed_up_with_credit().await;
     let cloud = *platform.servers().homes.keys().next().unwrap();
@@ -83,7 +83,7 @@ async fn keeps_a_disk_through_sleep_until_a_start_over() {
 
 /// A machine home's disk is its user's own, so it shows none, even from a
 /// status that says one.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn shows_no_disk_for_a_machine_home() {
     let (client, platform, mut watch) = signed_up().await;
     let laptop = machine_home(&platform, &Writer::of(&client), "Laptop", false);
