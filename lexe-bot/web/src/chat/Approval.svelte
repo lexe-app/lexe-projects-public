@@ -1,6 +1,6 @@
 <script lang="ts">
 import { untrack } from "svelte";
-import type { BlockContent } from "../../wasm/lexe_bot_wasm.js";
+import type { BlockContent, PreviewRow } from "../../wasm/lexe_bot_wasm.js";
 import { dispatch } from "../lib/views.svelte";
 import Icon from "../ui/Icon.svelte";
 import Spinner from "../ui/Spinner.svelte";
@@ -12,8 +12,9 @@ import { titleText } from "./tool";
 /**
  * The agent asks to run a tool: what the call will do, as its tool says,
  * laid out as a small record, and its input; Allow or Deny, and for a
- * connector's tool Always allow, then the answer. A connector's call is
- * titled by its preview's first line, and keeps its input under Details.
+ * connector's tool Always allow, then the answer. An event shows as its
+ * calendar entry. A connector's call is titled by its preview's first line.
+ * Both keep the input under Details.
  */
 let {
   chat,
@@ -29,6 +30,8 @@ const state = $derived(content.state);
  * call acts on, in place of the question's detail.
  */
 const preview = $derived(state.kind === "answered" ? null : content.preview);
+/** Whether the card shows an event, as its calendar entry. */
+const event = $derived(preview !== null && preview.subject !== "other");
 /** Whether the preview's first line shows, which a connector's title is. */
 const named = $derived(!content.calls_connector);
 /**
@@ -72,7 +75,32 @@ function alwaysAllow() {
   </header>
   {#if state.kind !== "answered"}
     {#if content.why}<p class="why">{content.why}</p>{/if}
-    {#if preview && (named || preview.rows.length + preview.notes.length > 0)}
+    {#if preview && event}
+      {@const adds = preview.subject === "added_event"}
+      <div class="record">
+        <div class="card event">
+          <span class="calendar"><Icon name="calendar" size={18} /></span>
+          <div class="about">
+            <p class="name">{preview.name}</p>
+            {#if preview.detail}<p class="when">{preview.detail}</p>{/if}
+            {#if adds && preview.rows.length > 0}
+              {@render rows(preview.rows)}
+            {/if}
+          </div>
+        </div>
+        {#if !adds && preview.rows.length > 0}
+          <div>
+            {#if preview.subject === "changed_event"}
+              <p class="caption">Changes</p>
+            {/if}
+            <div class="card ruled">{@render rows(preview.rows)}</div>
+          </div>
+        {/if}
+        {#each preview.notes as note}
+          <PreviewNote {note} />
+        {/each}
+      </div>
+    {:else if preview && (named || preview.rows.length + preview.notes.length > 0)}
       <div class="preview">
         {#if named}
           <div class="summary">
@@ -81,41 +109,15 @@ function alwaysAllow() {
           </div>
         {/if}
         {#if preview.rows.length > 0}
-          <div class="rows">
-            {#each preview.rows as row}
-              {#if row.kind === "text"}
-                <p class="text">{row.text}</p>
-              {:else}
-                <p class="entry">
-                  <span class="label"
-                    >{row.label}<span class="sr-only">:</span></span
-                  >
-                  {#if row.from === null}
-                    <span class="to">{row.to}</span>
-                  {:else}
-                    <span class="change">
-                      <span class="from"
-                        ><span class="sr-only">{"from "}</span>{row.from}</span
-                      >
-                      <span class="to">
-                        <span class="arrow"
-                          ><Icon name="arrow-right" size={14} /></span
-                        ><span class="sr-only">{"to "}</span>{row.to}
-                      </span>
-                    </span>
-                  {/if}
-                </p>
-              {/if}
-            {/each}
-          </div>
+          {@render rows(preview.rows)}
         {/if}
         {#each preview.notes as note}
           <PreviewNote {note} />
         {/each}
       </div>
     {/if}
-    {#if content.calls_connector}
-      <Disclosure key="{content.call}-details" open={detailed}>
+    {#if content.calls_connector || event}
+      <Disclosure key="{content.call}-details" open={!event && detailed}>
         {#snippet summary()}Details{/snippet}
         {@render input()}
       </Disclosure>
@@ -146,6 +148,36 @@ function alwaysAllow() {
     </p>
   {/if}
 </section>
+
+{#snippet rows(list: PreviewRow[])}
+  <div class="rows">
+    {#each list as row}
+      {#if row.kind === "text"}
+        <p class="text">{row.text}</p>
+      {:else}
+        <p class="entry">
+          <span class="label"
+            >{row.label}<span class="sr-only">:</span></span
+          >
+          {#if row.from === null}
+            <span class="to">{row.to}</span>
+          {:else}
+            <span class="change">
+              <span class="from"
+                ><span class="sr-only">{"from "}</span>{row.from}</span
+              >
+              <span class="to">
+                <span class="arrow"
+                  ><Icon name="arrow-right" size={14} /></span
+                ><span class="sr-only">{"to "}</span>{row.to}
+              </span>
+            </span>
+          {/if}
+        </p>
+      {/if}
+    {/each}
+  </div>
+{/snippet}
 
 {#snippet input()}
   <div class="input"><ToolInput input={content.input} /></div>
@@ -294,6 +326,84 @@ function alwaysAllow() {
     align-items: center;
     height: 1lh;
     color: var(--text-muted);
+  }
+
+  /* An event as its calendar entry, in a card of its own on the approval's
+   * tinted ground, then what the call does to it, then each note. As wide as
+   * the approval, as a phone has no room for an indent and a card's padding. */
+  .record {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-4);
+    color: var(--text-strong);
+    font-size: var(--fs-sm);
+    overflow-wrap: anywhere;
+  }
+
+  /* The notes' icons and text in line with the event's. */
+  .record > :global(.callout) {
+    gap: calc(var(--space-3) + 2px);
+    padding-inline: var(--space-3);
+  }
+
+  .record .rows {
+    column-gap: var(--space-3);
+  }
+
+  .card {
+    overflow: hidden;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius);
+    background: var(--surface);
+  }
+
+  .event {
+    display: flex;
+    gap: var(--space-3);
+    padding: var(--space-3);
+  }
+
+  /* As tall as the name's line, which it stands beside. */
+  .calendar {
+    display: flex;
+    flex: none;
+    align-items: center;
+    height: calc(1.4 * var(--fs-base));
+    color: var(--text-muted);
+  }
+
+  .about {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .about .rows {
+    margin-top: var(--space-2);
+  }
+
+  /* What the call does to the event, in a second card, a line between each
+   * two rows. */
+  .caption {
+    margin-bottom: var(--space-1);
+    padding-left: calc(var(--space-3) + 1px);
+    color: var(--text-muted);
+    font-size: var(--fs-xs);
+    font-weight: var(--fw-label);
+  }
+
+  .ruled .rows {
+    row-gap: 0;
+  }
+
+  .ruled :is(.entry, .text) {
+    padding: var(--space-2) var(--space-3);
+  }
+
+  .ruled :is(.entry, .text) + :is(.entry, .text) {
+    border-top: 1px solid var(--border);
   }
 
   .input {

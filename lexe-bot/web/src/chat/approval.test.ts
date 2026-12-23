@@ -229,6 +229,91 @@ describe("an approval's card", () => {
     expect(question()?.replace(/\s+/g, " ")).toBe("Allowed: Running ls");
   });
 
+  /** The approval of a call that `preview` lays out, of an event. */
+  const ofEvent = (preview: Partial<PreviewView>): Asks => ({
+    ...approval(ASKED, null, { ...PREVIEW, ...preview }),
+    title: { action: "Changing an event", detail: null },
+  });
+
+  it("shows a changed event, then its changes in a card of their own", () => {
+    const { target, lines } = render(Approval, {
+      chat: "c",
+      content: ofEvent({ subject: "changed_event" }),
+    });
+    expect(lines()).toEqual([
+      "“Project sync”",
+      "Fri, Dec 18, 2026, 3:00 PM",
+      "Changes",
+      `Time: from ${FROM} to ${TO}`,
+      "Invites: dee@example.com",
+      "Changes how the event repeats",
+      NOTE,
+    ]);
+    const [entry, changes, ...more] = target.querySelectorAll(".card");
+    expect(more).toEqual([]);
+    expect(entry.textContent).toContain("“Project sync”");
+    expect(entry.querySelector(".rows")).toBe(null);
+    expect(changes.querySelectorAll(".entry, .text").length).toBe(3);
+  });
+
+  it("shows a deleted event, then what else it does, without a label", () => {
+    const text = "Deletes every occurrence";
+    const { target, lines, set } = render(Approval, {
+      chat: "c",
+      content: ofEvent({
+        subject: "deleted_event",
+        rows: [{ kind: "text", text }],
+        notes: [],
+      }),
+    });
+    const event = ["“Project sync”", "Fri, Dec 18, 2026, 3:00 PM"];
+    expect(lines()).toEqual([...event, text]);
+    expect(target.querySelectorAll(".card").length).toBe(2);
+
+    // No second card where there is nothing more to say.
+    set({
+      content: ofEvent({ subject: "deleted_event", rows: [], notes: [] }),
+    });
+    expect(lines()).toEqual(event);
+    expect(target.querySelectorAll(".card").length).toBe(1);
+  });
+
+  it("shows an added event with its rows in its own card", () => {
+    const place = "Harbor Room, 4th floor";
+    const { target, lines } = render(Approval, {
+      chat: "c",
+      content: ofEvent({
+        subject: "added_event",
+        rows: [{ kind: "field", label: "Place", from: null, to: place }],
+      }),
+    });
+    expect(lines()).toEqual([
+      "“Project sync”",
+      "Fri, Dec 18, 2026, 3:00 PM",
+      `Place: ${place}`,
+      NOTE,
+    ]);
+    const [entry, ...more] = target.querySelectorAll(".card");
+    expect(more).toEqual([]);
+    expect(entry.textContent).toContain(place);
+  });
+
+  it("keeps an event's input under Details, closed at first", () => {
+    const { target, click, set } = render(Approval, {
+      chat: "c",
+      content: ofEvent({ subject: "changed_event" }),
+    });
+    const input = () => target.querySelector(".input");
+    expect(input()).toBe(null);
+    click("Details");
+    expect(input()).not.toBe(null);
+
+    // An older home says nothing of the call, whose input then shows.
+    set({ content: { ...approval(ASKED, null), name: "update_event" } });
+    expect(target.querySelector(".card, [aria-expanded]")).toBe(null);
+    expect(input()).not.toBe(null);
+  });
+
   it("shows an older home's sentences, its first line strong", () => {
     const moved = {
       subject: "other" as const,
