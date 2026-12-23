@@ -876,6 +876,7 @@ impl Tool for BrowserHandOver {
             "properties": {
                 "task": {
                     "type": "string",
+                    "maxLength": HandOver::MAX_TASK_CHARS,
                     "description": "What the user should do, as plain text \
                                     of at most 80 characters, as \"Sign in \
                                     to example.com\".",

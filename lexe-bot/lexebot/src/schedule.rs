@@ -554,7 +554,9 @@ impl Tool for CreateRoutine {
                 "cron": {
                     "type": "string",
                     "description": "Repeats: minute hour day-of-month month \
-                                    day-of-week, e.g. \"0 9 * * 1-5\".",
+                                    day-of-week, in numbers only, e.g. \
+                                    \"0 9 * * 1-5\". Names such as MON and \
+                                    forms such as @daily aren't read.",
                 },
                 "tz": {
                     "type": "string",

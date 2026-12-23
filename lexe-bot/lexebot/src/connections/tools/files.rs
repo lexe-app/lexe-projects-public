@@ -358,7 +358,10 @@ impl Tool for ReadFile {
         "Read one of the user's cloud files as text: a text file as it is, \
          a Google Doc as Markdown, a Google Sheet's first sheet as CSV, and \
          Google Slides as plain text. Of any other file it gives the kind \
-         and size, to save with save_cloud_file instead."
+         and size, to save with save_cloud_file instead. It reads files of \
+         at most 1 MiB, and a search or a list gives a file's `size` in \
+         bytes where the service tells it. Save a larger file to the \
+         computer with `save_cloud_file`."
     }
 
     fn schema(&self) -> Value {
@@ -642,13 +645,14 @@ impl Tool for UploadFile {
 
     fn description(&self) -> &str {
         "Upload a file on the computer to the user's cloud files, at Google \
-         Drive, Dropbox or OneDrive, as a new file of at most 20 MiB. \
-         OneDrive takes it in lexe.bot's own folder alone, so give no \
-         `folder` there. It never replaces a file: where the folder has one \
-         of that name already, Dropbox and OneDrive refuse and Google Drive \
-         keeps both. With `convert`, Google Drive makes a Google Doc, Sheet \
-         or Slides of it, which the user can edit there. Returns the new \
-         file's id, name and folder."
+         Drive, Dropbox or OneDrive, as a new file of at most 20 MiB. Only \
+         at Dropbox can the file go into a folder you name. At Google Drive \
+         it goes to the top folder, and at OneDrive to lexe.bot's own \
+         folder: a `folder` given there is refused. It never replaces a \
+         file: where the folder has one of that name already, Dropbox and \
+         OneDrive refuse and Google Drive keeps both. With `convert`, Google \
+         Drive makes a Google Doc, Sheet or Slides of it, which the user can \
+         edit there. Returns the new file's id, name and folder."
     }
 
     fn schema(&self) -> Value {
@@ -663,9 +667,9 @@ impl Tool for UploadFile {
                 },
                 "folder": {
                     "type": "string",
-                    "description": "The id of the folder to add it to, the \
-                                    top folder if omitted; OneDrive takes \
-                                    none.",
+                    "description": "Dropbox only: the `id` of a folder, from \
+                                    a search or a list. The top folder if \
+                                    omitted.",
                 },
                 "name": {
                     "type": "string",
