@@ -43,6 +43,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         PendingSendBlockContent,
         PicturesBlockContent,
         PlacesBlockContent,
+        PreviewSubject,
         PreviewView,
         ProductsBlockContent,
         QuestionBlockContent,
@@ -3090,9 +3091,10 @@ String formatBytes(int bytes) {
 
 /// The agent asks to run a call, why where the client says, and what the call
 /// will do where its tool says: Allow or Deny, and Always allow where the
-/// client offers it, then what was answered. A connector's call is titled by
-/// its preview's first line, and shows its input at first where it offers no
-/// Always allow or its preview doesn't show the whole input.
+/// client offers it, then what was answered. An event shows as its calendar
+/// entry. A connector's call is titled by its preview's first line, and shows
+/// its input at first where it offers no Always allow or its preview doesn't
+/// show the whole input.
 class ApprovalCard extends StatelessWidget {
   const ApprovalCard({
     super.key,
@@ -3132,6 +3134,8 @@ class ApprovalCard extends StatelessWidget {
         preview,
       _ => null,
     };
+    // Whether the card shows an event, as its calendar entry.
+    final event = preview != null && preview.subject != PreviewSubject.other;
 
     final footer = switch (state) {
       AskedApprovalState() => Wrap(
@@ -3229,7 +3233,12 @@ class ApprovalCard extends StatelessWidget {
           // What the call will do, as its tool says, laid out: a section
           // of its own after why, else under the question, whose heading its
           // name goes on with.
-          if (preview != null)
+          if (preview != null && event)
+            Padding(
+              padding: const EdgeInsets.only(top: Space.s300),
+              child: _EventPreview(preview: preview),
+            )
+          else if (preview != null)
             Padding(
               padding: EdgeInsets.only(
                 top: switch (this.approval.why) {
@@ -3250,7 +3259,8 @@ class ApprovalCard extends StatelessWidget {
             open:
                 !named && (!this.approval.always || !this.approval.showsInput),
             header: Padding(
-              padding: const EdgeInsets.only(left: 26),
+              // In line with the event's card, or with the question.
+              padding: EdgeInsets.only(left: event ? 0 : 26),
               child: Text(
                 "Details",
                 style: Fonts.fontUI.copyWith(
@@ -3338,6 +3348,63 @@ class _Preview extends StatelessWidget {
       height: 1.4,
     );
     final quiet = body.copyWith(color: p.fgSecondary);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      spacing: Space.s300,
+      children: [
+        if (this.named)
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            spacing: this.heads ? Space.s100 : 0,
+            children: [
+              Text(
+                this.preview.name,
+                style: body.copyWith(
+                  fontSize: Fonts.size300,
+                  fontVariations: [Fonts.weightSemiBold],
+                ),
+              ),
+              if (this.preview.detail case final detail?)
+                Text(detail, style: quiet),
+            ],
+          ),
+        if (this.preview.rows.isNotEmpty) _PreviewRows(rows: this.preview.rows),
+        for (final note in this.preview.notes)
+          Callout(
+            note: note,
+            color: p.notice,
+            icon: LxIcons.mail,
+            alert: false,
+          ),
+      ],
+    );
+  }
+}
+
+/// A preview's rows: a label in a column of its own, as wide as the widest,
+/// and what it is set to, or a change from one side to the other.
+class _PreviewRows extends StatelessWidget {
+  const _PreviewRows({required this.rows, this.gap = Space.s400, this.line});
+
+  final List<rs.PreviewRow> rows;
+
+  /// Between a label and its value.
+  final double gap;
+
+  /// The colour of a line between each two rows, from edge to edge of a
+  /// card that they fill; without one, a gap parts them.
+  final Color? line;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    final body = Fonts.fontUI.copyWith(
+      color: p.foreground,
+      fontSize: Fonts.size200,
+      height: 1.4,
+    );
+    final quiet = body.copyWith(color: p.fgSecondary);
     final strong = body.copyWith(fontVariations: [Fonts.weightMedium]);
     final labelStyle = quiet.copyWith(fontVariations: [Fonts.weightMedium]);
 
@@ -3357,7 +3424,7 @@ class _Preview extends StatelessWidget {
       }
     }
 
-    final rows = this.preview.rows;
+    final rows = this.rows;
     final widest = [
       for (final row in rows)
         if (row case FieldPreviewRow(:final label)) labelWidth(label),
@@ -3405,52 +3472,152 @@ class _Preview extends StatelessWidget {
               width: labels,
               child: Text(label, style: labelStyle),
             ),
-            const SizedBox(width: Space.s400),
+            SizedBox(width: this.gap),
             Expanded(child: value),
           ],
         ),
       );
     }
 
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        // Up to a share of the width, past which a label wraps.
+        final labels = min(widest, constraints.maxWidth * 0.4);
+        final shown = [
+          for (final row in rows)
+            switch (row) {
+              FieldPreviewRow(:final label, :final from, :final to) => field(
+                label,
+                from,
+                to,
+                labels,
+              ),
+              TextPreviewRow(:final text) => Text(text, style: body),
+            },
+        ];
+        final line = this.line;
+        if (line == null) {
+          // A gap between rows, so that a wrapped row doesn't read as two.
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            spacing: Space.s200,
+            children: shown,
+          );
+        }
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            for (final (nth, row) in shown.indexed) ...[
+              if (nth > 0) Divider(height: 1, thickness: 1, color: line),
+              Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: Space.s300,
+                  vertical: Space.s200,
+                ),
+                child: row,
+              ),
+            ],
+          ],
+        );
+      },
+    );
+  }
+}
+
+/// What a call will do to an event: the event as its calendar entry, in a
+/// card of its own, with its rows if it is new; else what the call does to
+/// it, in a second card; then each note.
+class _EventPreview extends StatelessWidget {
+  const _EventPreview({required this.preview});
+
+  final PreviewView preview;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    final body = Fonts.fontUI.copyWith(
+      color: p.foreground,
+      fontSize: Fonts.size200,
+      height: 1.4,
+    );
+    final quiet = body.copyWith(color: p.fgSecondary);
+    final title = body.copyWith(
+      fontSize: Fonts.size300,
+      fontVariations: [Fonts.weightSemiBold],
+    );
+    final PreviewView(:subject, :name, :detail, :rows) = this.preview;
+    final adds = subject == PreviewSubject.addedEvent;
+    // Seen on the approval's ground and on the cards', in either theme.
+    final line = p.fgTertiary.withValues(alpha: 0.4);
+
+    Widget card(Widget child) => Container(
+      decoration: BoxDecoration(
+        color: p.sunken,
+        borderRadius: BorderRadius.circular(LxRadius.r300),
+        border: Border.all(color: line),
+      ),
+      child: child,
+    );
+
+    final event = Padding(
+      padding: const EdgeInsets.all(Space.s300),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // As tall as the name's line, which it stands beside.
+          SizedBox(
+            height: MediaQuery.textScalerOf(
+              context,
+            ).scale(title.fontSize! * title.height!),
+            child: Icon(LxIcons.calendar, size: 18, color: p.fgSecondary),
+          ),
+          const SizedBox(width: Space.s200),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(name, style: title),
+                if (detail != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 2),
+                    child: Text(detail, style: quiet),
+                  ),
+                if (adds && rows.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(top: Space.s300),
+                    child: _PreviewRows(rows: rows, gap: Space.s300),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
-      spacing: Space.s300,
+      spacing: Space.s400,
       children: [
-        if (this.named)
+        card(event),
+        if (!adds && rows.isNotEmpty)
           Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            spacing: this.heads ? Space.s100 : 0,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            spacing: Space.s100,
             children: [
-              Text(
-                this.preview.name,
-                style: body.copyWith(
-                  fontSize: Fonts.size300,
-                  fontVariations: [Fonts.weightSemiBold],
+              if (subject == PreviewSubject.changedEvent)
+                Padding(
+                  // In line with the labels, past the card's border.
+                  padding: const EdgeInsets.only(left: Space.s300 + 1),
+                  child: Text(
+                    "Changes",
+                    style: quiet.copyWith(
+                      fontSize: Fonts.size100,
+                      fontVariations: [Fonts.weightMedium],
+                    ),
+                  ),
                 ),
-              ),
-              if (this.preview.detail case final detail?)
-                Text(detail, style: quiet),
+              card(_PreviewRows(rows: rows, gap: Space.s300, line: line)),
             ],
-          ),
-        // A gap between rows, so that a wrapped row doesn't read as two.
-        if (rows.isNotEmpty)
-          LayoutBuilder(
-            builder: (context, constraints) {
-              // Up to a share of the width, past which a label wraps.
-              final labels = min(widest, constraints.maxWidth * 0.4);
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                spacing: Space.s200,
-                children: [
-                  for (final row in rows)
-                    switch (row) {
-                      FieldPreviewRow(:final label, :final from, :final to) =>
-                        field(label, from, to, labels),
-                      TextPreviewRow(:final text) => Text(text, style: body),
-                    },
-                ],
-              );
-            },
           ),
         for (final note in this.preview.notes)
           Callout(

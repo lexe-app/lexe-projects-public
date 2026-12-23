@@ -16,6 +16,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         NoteList,
         OpenChatIntent,
         PreviewNote,
+        PreviewRow,
         PreviewSubject,
         PreviewView,
         RunView,
@@ -377,6 +378,75 @@ void main() {
       );
       expect(tester.widget<Text>(shown).maxLines, isNull);
     }
+  });
+
+  /// The card [text] is in, of the event's and of what the call does to it.
+  Finder cardOf(String text) => find
+      .ancestor(of: find.text(text), matching: find.byType(DecoratedBox))
+      .first;
+
+  /// [moves], as the preview of a call that `subject` says, with `rows`.
+  PreviewView ofEvent(PreviewSubject subject, List<PreviewRow> rows) =>
+      PreviewView(
+        subject: subject,
+        name: moves.name,
+        detail: moves.detail,
+        rows: rows,
+        notes: moves.notes,
+      );
+
+  testWidgets("shows a changed event, then its changes in their own card", (
+    tester,
+  ) async {
+    final preview = ofEvent(PreviewSubject.changedEvent, moves.rows);
+    for (final width in [800.0, 390.0]) {
+      await pumpCard(tester, preview: preview, width: width);
+      expect(tester.takeException(), isNull);
+      expect(find.byIcon(LxIcons.calendar), findsOne);
+      final entry = tester.getRect(cardOf(moves.name));
+      final changes = tester.getRect(cardOf("Time"));
+      final label = tester.getRect(find.text("Changes"));
+      expect(tester.getRect(cardOf(moves.detail!)), entry);
+      expect(tester.getRect(cardOf("Changes how the event repeats")), changes);
+      expect(label.top, greaterThanOrEqualTo(entry.bottom));
+      expect(changes.top, greaterThanOrEqualTo(label.bottom));
+      expect(
+        tester.getRect(find.text(note)).top,
+        greaterThanOrEqualTo(changes.bottom),
+      );
+      expect(changes.width, entry.width);
+    }
+  });
+
+  testWidgets("shows a deleted event, then what else it does, unlabelled", (
+    tester,
+  ) async {
+    const every = "Deletes every occurrence";
+    const deleted = PreviewSubject.deletedEvent;
+    await pumpCard(
+      tester,
+      preview: ofEvent(deleted, const [TextPreviewRow(text: every)]),
+    );
+    expect(
+      tester.getRect(cardOf(every)).top,
+      greaterThan(tester.getRect(cardOf(moves.name)).bottom),
+    );
+    expect(find.text("Changes"), findsNothing);
+  });
+
+  testWidgets("shows an added event with its rows in its own card", (
+    tester,
+  ) async {
+    const place = "Harbor Room, 4th floor";
+    const added = PreviewSubject.addedEvent;
+    await pumpCard(
+      tester,
+      preview: ofEvent(added, const [
+        FieldPreviewRow(label: "Place", to: place),
+      ]),
+    );
+    expect(tester.getRect(cardOf(place)), tester.getRect(cardOf(moves.name)));
+    expect(find.text("Changes"), findsNothing);
   });
 
   testWidgets("shows an older home's sentences, its first line strong", (
