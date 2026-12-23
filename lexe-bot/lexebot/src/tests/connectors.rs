@@ -1721,9 +1721,8 @@ async fn an_offer_to_sign_in_again_goes_on_once_signed_in() {
     running.stop().await;
 }
 
-/// An offer that shows no card says why: it names no listed service, or
-/// nothing to offer, or a service that is connected already, or no
-/// connector to sign in to again, or gives no `why`.
+/// An offer that shows no card reports an existing connection or explains
+/// what's wrong with the request.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_offer_says_why_it_shows_no_card() {
     let mut world = World::new(HomeKind::Cloud).await;
@@ -1758,8 +1757,9 @@ async fn an_offer_says_why_it_shows_no_card() {
         json!({ "service": "hey", "why": why }),
         json!({ "again": "Nobody", "why": why }),
         json!({ "service": "hey" }),
+        json!({ "service": "hey", "why": [] }),
     ];
-    let ids = ["o1", "o2", "o3", "o4", "o5"];
+    let ids = ["o1", "o2", "o3", "o4", "o5", "o6"];
     let inputs = offers.map(|offer| offer.to_string());
     let calls = ids
         .iter()
@@ -1794,6 +1794,7 @@ async fn an_offer_says_why_it_shows_no_card() {
         format!("result o3: {connected}"),
         "error o4: No connector is named Nobody: there are HEY".to_owned(),
         format!("error o5: {}", offer::why(None).unwrap_err()),
+        "error o6: Give `why` as a text.".to_owned(),
     ];
     for outcome in outcomes {
         assert!(path.contains(&outcome), "{outcome}\n{path:#?}");
@@ -1802,11 +1803,9 @@ async fn an_offer_says_why_it_shows_no_card() {
     running.stop().await;
 }
 
-/// An offer shows its card while a session that says it shows connectors
-/// is open: with no device, or with older devices alone, the agent is told
-/// to have the user open lexe.bot on the web, and with a newer device among
-/// older ones the card asks, until the newer one's session ends. An Allow
-/// where the card doesn't show connects nothing, as the result says.
+/// With no capable session, an offer gives advice without counting as a
+/// failed step. A capable session among older ones makes new offers wait,
+/// and an offer that already waited still needs an answer after it leaves.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_offer_waits_for_an_app_that_shows_it() {
     let mut world = World::new(HomeKind::Cloud).await;
@@ -1817,9 +1816,9 @@ async fn an_offer_waits_for_an_app_that_shows_it() {
         Reply::calls("", &[("o2", "offer_connector", offer)]),
         Reply::text("Web"),
         Reply::calls("", &[("o3", "offer_connector", offer)]),
-        Reply::text("Later"),
-        Reply::calls("", &[("o4", "offer_connector", offer)]),
         Reply::text("Nothing"),
+        Reply::calls("", &[("o4", "offer_connector", offer)]),
+        Reply::text("Later"),
         Reply::calls("", &[("o5", "offer_connector", offer)]),
         Reply::text("Web"),
     ];
@@ -1828,24 +1827,29 @@ async fn an_offer_waits_for_an_app_that_shows_it() {
     let status = |message: &ToClient| {
         matches!(message, ToClient::Status { .. }).then_some(())
     };
-    let refused = |id: &str| {
-        format!(
-            "error {id}: The user's app here can't show this card, so ask \
-             them to open lexe.bot on the web"
-        )
+    let advice = "Suggest updating the app or opening lexe.bot on the web. \
+                  The user can ask to connect the service there. Wait for \
+                  their request before offering it again.";
+    let expect_unshown = async |world: &World, chat, id: &str| {
+        let path = path_until(world, chat, "assistant: Web").await;
+        let note = format!(
+            "Nothing was connected. No open app can show the Connect card \
+             right now. {advice}"
+        );
+        let output = json!({ "note": note });
+        let expected = [format!("call {id}"), format!("result {id}: {output}")];
+        assert_eq!(path[2..path.len() - 1], expected);
     };
 
     let chat = chat_id();
     world.new_chat(chat, "Find the invoice");
-    let path = path_until(&world, chat, "assistant: Web").await;
-    assert!(path.contains(&refused("o1")), "{path:#?}");
+    expect_unshown(&world, chat, "o1").await;
 
     let mut old = RelayClient::connect(&world, device_key()).await;
     old.message(status).await;
     let chat = chat_id();
     world.new_chat(chat, "Find the invoice");
-    let path = path_until(&world, chat, "assistant: Web").await;
-    assert!(path.contains(&refused("o2")), "{path:#?}");
+    expect_unshown(&world, chat, "o2").await;
 
     let mut also_old = RelayClient::connect(&world, device_key()).await;
     also_old.message(status).await;
@@ -1855,24 +1859,25 @@ async fn an_offer_waits_for_an_app_that_shows_it() {
     };
     let mut new = RelayClient::connect_with(&world, device_key(), shows).await;
     new.message(status).await;
+
+    // The older client can answer the gate as a plain approval.
     let chat = chat_id();
     world.new_chat(chat, "Find the invoice");
     path_until(&world, chat, "call o3 (gated)").await;
-    world.approve(chat, head(&world.model(), &chat).unwrap(), false);
-    path_until(&world, chat, "assistant: Later").await;
-
-    // An Allow from a device that shows no card, such as the older one's.
-    let chat = chat_id();
-    world.new_chat(chat, "Find the invoice");
-    path_until(&world, chat, "call o4 (gated)").await;
     world.approve(chat, head(&world.model(), &chat).unwrap(), true);
     let path = path_until(&world, chat, "assistant: Nothing").await;
-    let nothing = "error o4: Nothing was connected. If the user answered \
-                   where this card can't show, ask them to open lexe.bot on \
-                   the web";
-    assert!(path.iter().any(|line| line == nothing), "{path:#?}");
+    let nothing = format!(
+        "error o3: Nothing was connected. Allow alone does not connect a \
+         service. {advice}"
+    );
+    assert_eq!(path[3..5], ["allowed", &nothing]);
+    assert!(world.model().connectors().next().is_none());
 
-    // Once the newer device's session ends, no device shows the card.
+    // Disconnecting the only capable device leaves an open offer pending.
+    let pending = chat_id();
+    world.new_chat(pending, "Find the invoice");
+    path_until(&world, pending, "call o4 (gated)").await;
+    let call = head(&world.model(), &pending).unwrap();
     drop(new);
     let ended = async {
         while running.home.connectors.can_show() {
@@ -1882,10 +1887,14 @@ async fn an_offer_waits_for_an_app_that_shows_it() {
     tokio::time::timeout(PATIENCE, ended)
         .await
         .expect("Its session ended");
+    assert_eq!(head(&world.model(), &pending), Some(call));
+    world.approve(pending, call, false);
+    let path = path_until(&world, pending, "assistant: Later").await;
+    assert_eq!(path[3], "denied");
+
     let chat = chat_id();
     world.new_chat(chat, "Find the invoice");
-    let path = path_until(&world, chat, "assistant: Web").await;
-    assert!(path.contains(&refused("o5")), "{path:#?}");
+    expect_unshown(&world, chat, "o5").await;
     world.assert_clean().await;
     running.stop().await;
 }

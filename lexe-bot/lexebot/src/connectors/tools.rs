@@ -49,8 +49,8 @@ const GUIDELINES: &[&str] = &[
     "When the user asks for anything in a service that offer_connector \
      lists, and no connector reaches it, offer it with offer_connector \
      right away, before your browser: first say in a line what you found \
-     and why you ask, then call offer_connector. The turn ends at its card, \
-     where the user says yes or no.",
+     and why you ask, then call offer_connector. If a card appears, the \
+     turn waits for the user's choice.",
     UNLISTED,
 ];
 
@@ -59,10 +59,12 @@ const UNLISTED: &str = "You add no connector from an address you read: the \
     user adds a service that offer_connector doesn't list by its server's \
     address, under Settings, Connections.";
 
-/// What the agent is told of an offer while no device of the user's that
-/// shows connectors is connected.
-const UNSHOWN: &str = "The user's app here can't show this card, so ask \
-    them to open lexe.bot on the web";
+const UNSHOWN: &str = "Nothing was connected. No open app can show the \
+    Connect card right now.";
+
+const OFFER_ELSEWHERE: &str = "Suggest updating the app or opening lexe.bot \
+    on the web. The user can ask to connect the service there. Wait for \
+    their request before offering it again.";
 
 /// A `why` of an offer's, as the tool's schema gives one.
 const EXAMPLE: &str = "To add the Hatch order to your TickTick";
@@ -161,10 +163,8 @@ impl OfferConnector {
         (connector.state == ConnectorState::Connected).then_some(connector)
     }
 
-    /// Says which connector gives what `input` offers: once approved, with
-    /// what the call `bound`, the one connected since its card showed, and
-    /// its tools as its server lists them now; else the one that gave it
-    /// already.
+    /// Reports the connection or, if no session can show an ungated offer,
+    /// tells the agent how the user can continue.
     async fn offer(
         &self,
         input: Value,
@@ -179,11 +179,13 @@ impl OfferConnector {
             let connected =
                 self.connected(&offer).filter(|_| offer.again.is_none());
             let Some(connector) = connected else {
-                let why = match self.0.can_show() {
-                    true => "Nothing connects it yet, so offer it again",
-                    false => UNSHOWN,
-                };
-                return Err(why.to_owned());
+                if self.0.can_show() {
+                    return Err(
+                        "Nothing connects it yet, so offer it again".to_owned()
+                    );
+                }
+                let note = format!("{UNSHOWN} {OFFER_ELSEWHERE}");
+                return Ok(json!({ "note": note }).to_string());
             };
             let answer = json!({
                 "connected": connector.name,
@@ -211,10 +213,12 @@ impl OfferConnector {
                 settling.max_by_key(|c| model.connector_connected_at(&c.id));
             latest.cloned()
         });
-        let connector = connector.ok_or(
-            "Nothing was connected. If the user answered where this card \
-             can't show, ask them to open lexe.bot on the web",
-        )?;
+        let connector = connector.ok_or_else(|| {
+            format!(
+                "Nothing was connected. Allow alone does not connect a \
+                 service. {OFFER_ELSEWHERE}"
+            )
+        })?;
         let list = self.0.tools(&connector).await?;
         let answer = json!({
             "connected": connector.name,
