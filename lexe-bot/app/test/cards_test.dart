@@ -452,7 +452,8 @@ void main() {
     // The fake starts outside the test's fake clock, which would hold its
     // replies.
     final started = await tester.runAsync(() async {
-      final store = startFake("signed_in");
+      // Start awake so boot time stays out of the streamed reply's budget.
+      final store = startFake("connections_none");
       await until(() => store.session.value is ReadySessionView);
 
       // The last card of places, once it has `count` of them.
