@@ -269,7 +269,7 @@ fn shown(w: &Watch, id: &str) -> Vec<(bool, RunView)> {
 /// A new chat that its home took shows thinking, not waiting for the home,
 /// open and in the list, under the answer it streams, before the log has
 /// the chat and after. Its title is its home's throughout.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn shows_a_new_chat_taken_before_the_log_has_it() {
     let mut new = NewChat::new().await;
     new.take().await;
@@ -293,7 +293,7 @@ async fn shows_a_new_chat_taken_before_the_log_has_it() {
 
 /// A new chat that its home took waits for its home again, with nothing of
 /// what streamed, once the home's session ends before the log has the chat.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_new_chat_waits_again_once_its_home_goes() {
     let mut new = NewChat::new().await;
     new.take().await;
@@ -307,7 +307,7 @@ async fn a_new_chat_waits_again_once_its_home_goes() {
 /// then before it had the turn's end, never shows waiting for its home
 /// again, open or in the list: its run shows idle until the log catches
 /// up.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_new_chat_stays_taken_once_its_run_ends() {
     let mut new = NewChat::new().await;
     new.take().await;
@@ -340,7 +340,7 @@ async fn a_new_chat_stays_taken_once_its_run_ends() {
 /// never waiting for its home, from its send until the log has it, though
 /// the home hasn't reported it: in a chat of the log's and in a new one.
 /// Once the session ends before the home took it, it waits again.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_sent_turn_works_until_its_session_ends() {
     for new in [false, true] {
         let (client, platform, mut watch) = signed_up().await;
