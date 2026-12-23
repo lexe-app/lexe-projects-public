@@ -94,6 +94,8 @@ let changingPassword = $state(false);
 let changePasswordButton = $state<HTMLButtonElement>();
 /** "While you're away", where focus goes from the wake in it. */
 let awayBlock = $state<HTMLElement>();
+/** "Ask me first", of sending mail and invites. */
+let askToSend = $state<HTMLInputElement>();
 
 const mismatch = $derived(
   checked && confirm !== password ? "The passwords don't match." : "",
@@ -137,15 +139,12 @@ async function closePasswordForm() {
   changePasswordButton?.focus();
 }
 
-/** Turns sending without asking off, or on once the user confirms. */
-async function setSend(settings: SettingsView, input: HTMLInputElement) {
-  // The switch shows the setting, so the tap is undone until the setting
-  // moves it.
-  const on = settings.send.mode === "auto";
-  input.checked = on;
-  if (on) return setSettings(settings, { send: "ask" });
-
-  const { title, body, action } = settings.send.confirm;
+/** Has sending go ahead without asking, once the user confirms. */
+async function sendUnasked({ send }: SettingsView) {
+  // The radios show the setting, so "Ask me first" stays chosen until the
+  // setting moves.
+  if (askToSend) askToSend.checked = true;
+  const { title, body, action } = send.confirm;
   if (!(await confirmDialog({ title, body, confirmLabel: action }))) return;
   // The others may have changed while it asked, so keep them as they are now.
   if (views.settings) setSettings(views.settings, { send: "auto" });
@@ -499,17 +498,30 @@ function wake(home: HomeView, next: HTMLElement | null | undefined) {
                   <p class="hint asking">{line}</p>
                 {/each}
               {/if}
-              <label class="check send">
+            </fieldset>
+            <!-- A mail sent can't be taken back, so going ahead asks first. -->
+            <fieldset class="choice" aria-describedby="send-hint">
+              <legend>{settings.send.label}</legend>
+              <label class="radio">
                 <input
-                  type="checkbox"
-                  checked={settings.send.mode === "auto"}
-                  onchange={(e) => setSend(settings, e.currentTarget)}
+                  type="radio"
+                  name="send"
+                  checked={settings.send.mode === "ask"}
+                  onchange={() => setSettings(settings, { send: "ask" })}
+                  bind:this={askToSend}
                 />
-                <span>
-                  {settings.send.label}
-                  <span class="hint">{settings.send.detail}</span>
-                </span>
+                Ask me first
               </label>
+              <label class="radio">
+                <input
+                  type="radio"
+                  name="send"
+                  checked={settings.send.mode === "auto"}
+                  onchange={() => sendUnasked(settings)}
+                />
+                Go ahead without asking
+              </label>
+              <p class="hint" id="send-hint">{settings.send.detail}</p>
             </fieldset>
             <!-- What lexe.cloud holds of the cloud home, which nothing here
               changes. -->
@@ -1094,10 +1106,6 @@ function wake(home: HomeView, next: HTMLElement | null | undefined) {
   .check .hint {
     display: block;
     font-weight: 400;
-  }
-
-  .send {
-    margin-top: var(--space-2);
   }
 
   .deposit button {

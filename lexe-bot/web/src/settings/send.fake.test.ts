@@ -19,6 +19,21 @@ const until = (check: () => void) =>
 const words = (e: Element | null | undefined) =>
   e?.textContent?.replace(/\s+/g, " ").trim();
 
+const ASK = "Ask me first";
+const GO_AHEAD = "Go ahead without asking";
+/** The approval mode's setting. */
+const modeGroup = (target: Element) =>
+  [...target.querySelectorAll("fieldset")].find(
+    (group) =>
+      words(group.querySelector("legend")) ===
+      "Before the agent changes things",
+  )!;
+/** `group`'s radio that says `option`. */
+const radio = (group: Element, option: string) =>
+  [...group.querySelectorAll("label.radio")]
+    .find((label) => words(label) === option)!
+    .querySelector("input")!;
+
 let unmountApp = () => {};
 afterEach(() => {
   unmountApp();
@@ -28,7 +43,7 @@ afterEach(() => {
 
 /**
  * Settings on the fake's `scenario`, once its send setting shows as `send`:
- * the row, its dialog, and the settings intents sent from then on.
+ * its radios, their dialog, and the settings intents sent from then on.
  */
 async function start(scenario: FakeScenario, send: SendMode) {
   vi.resetModules();
@@ -42,12 +57,19 @@ async function start(scenario: FakeScenario, send: SendMode) {
   const app = mount(App, { target });
   unmountApp = () => unmount(app);
 
-  const row = () => target.querySelector<HTMLLabelElement>("label.send")!;
-  const box = () => row().querySelector("input")!;
+  /** The setting under the approval mode's. */
+  const group = () => modeGroup(target).nextElementSibling!;
+  /** The option that is chosen, by its words. */
+  const chosen = () => {
+    const checked = group().querySelectorAll("input:checked");
+    expect(checked).toHaveLength(1);
+    return words(checked[0].closest("label"));
+  };
+  const hint = () => words(group().querySelector(".hint"));
   await until(() => {
     flushSync();
     expect(views.settings?.send.mode).toBe(send);
-    expect(box().checked).toBe(send === "auto");
+    expect(chosen()).toBe(send === "ask" ? ASK : GO_AHEAD);
   });
 
   const intents = vi.spyOn(Client.prototype, "dispatch");
@@ -62,9 +84,9 @@ async function start(scenario: FakeScenario, send: SendMode) {
     return { kind: "set_settings", ...kept } satisfies Intent;
   };
   const dialog = () => document.querySelector("dialog");
-  /** Presses the switch; the dialog it opens, if any. */
-  const press = () => {
-    box().click();
+  /** Chooses `option`; the dialog it opens, if any. */
+  const press = (option: string) => {
+    radio(group(), option).click();
     flushSync();
     return dialog();
   };
@@ -81,8 +103,9 @@ async function start(scenario: FakeScenario, send: SendMode) {
     dispatch,
     target,
     flushSync,
-    row,
-    box,
+    group,
+    chosen,
+    hint,
     sent,
     shown,
     press,
@@ -92,27 +115,34 @@ async function start(scenario: FakeScenario, send: SendMode) {
 }
 
 describe("sending without asking, in Settings on the fake", () => {
-  it("is a switch under the approval mode, in the view's words", {
+  it("is asked under the approval mode, as it is, in the view's words", {
     timeout: 30_000,
   }, async () => {
-    const { views, row, box } = await start("mail_connected", "ask");
-    const group = row().closest("fieldset")!;
-    expect(words(group.querySelector("legend"))).toBe(
-      "Before the agent changes things",
-    );
-    expect(group.lastElementChild).toBe(row());
-    expect(box().type).toBe("checkbox");
-    expect(box().disabled).toBe(false);
+    const { views, target, group } = await start("mail_connected", "ask");
     const { label, detail } = views.settings!.send;
-    expect(words(row())).toBe(`${label} ${detail}`);
-    expect(words(row().querySelector(".hint"))).toBe(detail);
+    expect(group().tagName).toBe("FIELDSET");
+    expect([...group().children].map(words)).toEqual([
+      label,
+      ASK,
+      GO_AHEAD,
+      detail,
+    ]);
+    expect(words(group().querySelector("legend"))).toBe(label);
+    const options = (group: Element) =>
+      [...group.querySelectorAll("label.radio")].map(words);
+    expect(options(group())).toEqual(options(modeGroup(target)));
+    const inputs = [...group().querySelectorAll("input")];
+    expect(inputs.map((input) => input.type)).toEqual(["radio", "radio"]);
+    expect(inputs.some((input) => input.disabled)).toBe(false);
+    const hint = group().querySelector(".hint")!;
+    expect(group().getAttribute("aria-describedby")).toBe(hint.id);
     expect(document.querySelector("dialog")).toBeNull();
   });
 
   it("asks first, and Cancel, a click outside or Back write nothing", {
     timeout: 30_000,
   }, async () => {
-    const { views, box, sent, press, button, settle } = await start(
+    const { views, chosen, sent, press, button, settle } = await start(
       "mail_connected",
       "ask",
     );
@@ -120,9 +150,9 @@ describe("sending without asking, in Settings on the fake", () => {
 
     // The dialog: the view's words, the act in the destructive style, and
     // Cancel focused.
-    let dialog = press()!;
+    let dialog = press(GO_AHEAD)!;
     expect(dialog.open).toBe(true);
-    expect(box().checked).toBe(false);
+    expect(chosen()).toBe(ASK);
     expect(words(dialog.querySelector("h2"))).toBe(confirm.title);
     expect(words(dialog.querySelector("p"))).toBe(confirm.body);
     const buttons = [...dialog.querySelectorAll("button")].map(words);
@@ -135,44 +165,41 @@ describe("sending without asking, in Settings on the fake", () => {
     expect(document.querySelector("dialog")).toBeNull();
 
     // A click on the backdrop targets the dialog itself.
-    dialog = press()!;
+    dialog = press(GO_AHEAD)!;
     dialog.click();
     await settle();
     expect(document.querySelector("dialog")).toBeNull();
 
-    press();
+    press(GO_AHEAD);
     window.dispatchEvent(new PopStateEvent("popstate"));
     await settle();
     expect(document.querySelector("dialog")).toBeNull();
 
     expect(sent()).toEqual([]);
     expect(views.settings?.send.mode).toBe("ask");
-    expect(box().checked).toBe(false);
+    expect(chosen()).toBe(ASK);
   });
 
-  it("turns on once confirmed, the rest as shown", {
+  it("goes ahead once confirmed, the rest as shown", {
     timeout: 30_000,
   }, async () => {
-    const { views, row, box, sent, shown, press, button, settle } = await start(
-      "mail_connected",
-      "ask",
-    );
+    const { views, chosen, hint, sent, shown, press, button, settle } =
+      await start("mail_connected", "ask");
     const before = shown();
     const asking = views.settings!.send.detail;
-    press();
+    press(GO_AHEAD);
     button(views.settings!.send.confirm.action).click();
     await settle();
     expect(sent()).toEqual([{ ...before, send: "auto" }]);
-    await until(() => expect(box().checked).toBe(true));
-    const detail = words(row().querySelector(".hint"));
-    expect(detail).toBe(views.settings!.send.detail);
-    expect(detail).not.toBe(asking);
+    await until(() => expect(chosen()).toBe(GO_AHEAD));
+    expect(hint()).toBe(views.settings!.send.detail);
+    expect(hint()).not.toBe(asking);
   });
 
   it("keeps what changed while it asked", { timeout: 30_000 }, async () => {
-    const { views, dispatch, box, sent, shown, press, button, settle } =
+    const { views, dispatch, chosen, sent, shown, press, button, settle } =
       await start("mail_connected", "ask");
-    press();
+    press(GO_AHEAD);
     // Meanwhile, the memory turns over.
     const memory = !views.settings!.memory;
     dispatch({ ...shown(), memory });
@@ -180,53 +207,45 @@ describe("sending without asking, in Settings on the fake", () => {
     button(views.settings!.send.confirm.action).click();
     await settle();
     expect(sent().at(-1)).toEqual({ ...shown(), send: "auto", memory });
-    await until(() => expect(box().checked).toBe(true));
+    await until(() => expect(chosen()).toBe(GO_AHEAD));
   });
 
-  it("turns off at once, asking nothing", { timeout: 30_000 }, async () => {
-    const { views, row, box, sent, shown, press } = await start(
+  it("asks again at once, with no dialog", { timeout: 30_000 }, async () => {
+    const { views, chosen, hint, sent, shown, press } = await start(
       "send_auto",
       "auto",
     );
     const before = shown();
-    expect(words(row().querySelector(".hint"))).toBe(
-      views.settings!.send.detail,
-    );
-    expect(press()).toBeNull();
+    expect(hint()).toBe(views.settings!.send.detail);
+    expect(press(ASK)).toBeNull();
     expect(sent()).toEqual([{ ...before, send: "ask" }]);
     await until(() => expect(views.settings?.send.mode).toBe("ask"));
-    expect(box().checked).toBe(false);
-    expect(words(row().querySelector(".hint"))).toBe(
-      views.settings!.send.detail,
-    );
+    expect(chosen()).toBe(ASK);
+    expect(hint()).toBe(views.settings!.send.detail);
   });
 });
 
-describe("the other agent settings, with sending on", () => {
-  it("keep it on as the mode changes, and it shows in either", {
+describe("the other agent settings, with sending going ahead", () => {
+  it("leave it so as the mode changes, and it shows in either", {
     timeout: 30_000,
   }, async () => {
-    const { views, target, flushSync, box, sent, shown } = await start(
+    const { views, target, flushSync, chosen, sent, shown } = await start(
       "send_auto",
       "auto",
     );
     const before = shown();
     expect(before.mode).toBe("auto");
-    const ask = [...target.querySelectorAll("label.radio")].find(
-      (label) => words(label) === "Ask me first",
-    )!;
-    ask.querySelector("input")!.click();
+    radio(modeGroup(target), ASK).click();
     flushSync();
     expect(sent()).toEqual([{ ...before, mode: "ask" }]);
     expect(sent()[0]).toMatchObject({ send: "auto" });
 
     await until(() => expect(views.settings?.mode).toBe("ask"));
     flushSync();
-    expect(box().checked).toBe(true);
-    expect(box().disabled).toBe(false);
+    expect(chosen()).toBe(GO_AHEAD);
   });
 
-  it("keep it on as the model changes", { timeout: 30_000 }, async () => {
+  it("leave it so as the model changes", { timeout: 30_000 }, async () => {
     const { views, target, flushSync, sent, shown } = await start(
       "send_auto",
       "auto",
@@ -254,7 +273,7 @@ describe("the other agent settings, with sending on", () => {
     expect(sent()[0]).toMatchObject({ send: "auto" });
   });
 
-  it("keep it on as the memory changes", { timeout: 30_000 }, async () => {
+  it("leave it so as the memory changes", { timeout: 30_000 }, async () => {
     const { target, flushSync, sent, shown } = await start("send_auto", "auto");
     const before = shown();
     const memory = [...target.querySelectorAll("label.check")].find((label) =>

@@ -463,16 +463,17 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await t.back();
     await t.openSettings();
     await h.untilThat("send on", () => send()?.mode == SendMode.auto);
-    final row = find.text(send()!.label);
-    await t.scrollSettingsTo(row);
-    await Scrollable.ensureVisible(row.evaluate().first, alignment: 0.5);
+    final title = find.text(send()!.label);
+    await t.scrollSettingsTo(title);
+    await Scrollable.ensureVisible(title.evaluate().first, alignment: 0.5);
     await h.shoot("102-send-auto-on");
 
-    // Off at once, and on again once its question is confirmed.
-    await h.tap(row);
+    // Off at once, and on again once its question is confirmed. Its choices
+    // are the last of their words: the first are the approval mode's.
+    await h.tap(find.text("Ask me first").last);
     await h.untilThat("send off", () => send()!.mode == SendMode.ask);
     await h.shoot("102-send-auto-off");
-    await h.tap(row);
+    await h.tap(find.text("Go ahead without asking").last);
     await h.until(find.byType(AlertDialog));
     await h.shoot("102-send-auto-confirm");
     await h.tap(find.widgetWithText(FilledButton, send()!.confirm.action));
@@ -1506,7 +1507,8 @@ Future<void> whileAway(Tour t) async {
   await ready(t);
   await t.back();
   await t.openSettings();
-  await t.scrollSettingsTo(find.text("Ask me first"));
+  // The last thing over it: how sending asks.
+  await t.scrollSettingsTo(find.text("Ask me first").last);
 }
 
 /// Opens Settings at the homes, once one says `line`.

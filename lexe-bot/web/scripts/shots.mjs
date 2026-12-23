@@ -296,7 +296,10 @@ const PAGES = {
     path: "/settings",
     show: async (ctx) => {
       await sandbox(ctx, /without a sandbox, so it asks/);
-      await ctx.page.getByLabel("Go ahead without asking").check();
+      await ctx.page
+        .getByRole("group", { name: "Before the agent changes things" })
+        .getByLabel("Go ahead without asking")
+        .check();
       const asking = ctx.page.getByText(/still ask/);
       await asking.scrollIntoViewIfNeeded();
       await ctx.shot("auto");

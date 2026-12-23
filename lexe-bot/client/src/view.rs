@@ -660,7 +660,7 @@ impl SendView {
         };
         Self {
             mode,
-            label: "Send mail and invites without asking".to_owned(),
+            label: "Before the agent sends mail or invites people".to_owned(),
             detail: detail.to_owned(),
             confirm: ConfirmView {
                 title: "Send without asking?".to_owned(),

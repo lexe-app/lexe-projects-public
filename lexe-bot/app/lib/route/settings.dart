@@ -522,6 +522,26 @@ class _PartHeading extends StatelessWidget {
   }
 }
 
+/// What a part's choices do, under them, with room before what follows.
+class _PartHint extends StatelessWidget {
+  const _PartHint(this.hint);
+
+  final String hint;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.fromLTRB(Space.s400, 0, Space.s400, Space.s300),
+    child: Text(
+      this.hint,
+      style: Fonts.fontUI.copyWith(
+        color: LxPalette.of(context).fgSecondary,
+        fontSize: Fonts.size200,
+        height: 1.35,
+      ),
+    ),
+  );
+}
+
 /// Where the menu of sections goes: `child`, which it lists as `name` by
 /// `icon`.
 class _Place extends StatefulWidget {
@@ -784,7 +804,6 @@ class _FileCacheSetting extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final p = LxPalette.of(context);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -802,23 +821,10 @@ class _FileCacheSetting extends StatelessWidget {
             ],
           ),
         ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(
-            Space.s400,
-            0,
-            Space.s400,
-            Space.s300,
-          ),
-          child: Text(
-            "Files you open on Cloud stay on this device, so that they open "
-            "while Cloud sleeps. When the copies run out of room, the files "
-            "opened longest ago are removed first.",
-            style: Fonts.fontUI.copyWith(
-              color: p.fgSecondary,
-              fontSize: Fonts.size200,
-              height: 1.35,
-            ),
-          ),
+        const _PartHint(
+          "Files you open on Cloud stay on this device, so that they open "
+          "while Cloud sleeps. When the copies run out of room, the files "
+          "opened longest ago are removed first.",
         ),
       ],
     );
@@ -1392,6 +1398,7 @@ class _AgentSettings extends StatelessWidget {
         // "Last used"'s row, and its name on the closed menu.
         const lastUsed = Text("Last used");
         return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             // The menu under its label, where a model's long name fits.
             ListTile(
@@ -1470,14 +1477,12 @@ class _AgentSettings extends StatelessWidget {
             ),
             // Before the agent changes things, it asks or goes ahead, but a
             // machine home without a sandbox still asks for some tools.
+            const _PartHeading("Before the agent changes things"),
             RadioGroup<ApprovalMode>(
               groupValue: settings.mode,
               onChanged: (mode) => store.setSettings(mode: mode),
               child: Column(
                 children: [
-                  const ListTile(
-                    title: Text("Before the agent changes things"),
-                  ),
                   const LxRadioTile(
                     value: ApprovalMode.ask,
                     title: Text("Ask me first"),
@@ -1502,16 +1507,12 @@ class _AgentSettings extends StatelessWidget {
                 ],
               ),
             ),
-            // A mail sent can't be taken back, so turning it on asks first.
-            SwitchListTile.adaptive(
-              title: Text(send.label),
-              subtitle: Text(
-                send.detail,
-                style: TextStyle(color: p.fgSecondary),
-              ),
-              value: send.mode == SendMode.auto,
-              onChanged: (on) async {
-                if (on) {
+            // A mail sent can't be taken back, so going ahead asks first.
+            _PartHeading(send.label),
+            RadioGroup<SendMode>(
+              groupValue: send.mode,
+              onChanged: (mode) async {
+                if (mode == SendMode.auto) {
                   final confirm = send.confirm;
                   final sure = await confirmForGood(
                     context,
@@ -1521,9 +1522,19 @@ class _AgentSettings extends StatelessWidget {
                   );
                   if (!sure) return;
                 }
-                store.setSettings(send: on ? SendMode.auto : SendMode.ask);
+                store.setSettings(send: mode);
               },
+              child: const Column(
+                children: [
+                  LxRadioTile(value: SendMode.ask, title: Text("Ask me first")),
+                  LxRadioTile(
+                    value: SendMode.auto,
+                    title: Text("Go ahead without asking"),
+                  ),
+                ],
+              ),
             ),
+            _PartHint(send.detail),
             // What lexe.cloud holds of the cloud home, which nothing here
             // changes.
             if (away.isNotEmpty)
