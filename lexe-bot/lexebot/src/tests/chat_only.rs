@@ -226,6 +226,7 @@ async fn a_start_without_a_computer_offers_no_computer_tool() {
         "read_page",
         "show_pictures",
         "show_products",
+        "show_places",
         "show_order",
         "search_mail",
         "remember",

@@ -1,4 +1,4 @@
-//! `show_products` and `show_order` over a fake curl on a
+//! `show_products`, `show_places` and `show_order` over a fake curl on a
 //! [`MemoryComputer`] and the fake backend.
 
 use image::{ImageFormat, ImageReader};
@@ -30,15 +30,19 @@ fn input(pictures: &[Option<&str>]) -> Value {
     json!({ "products": products.collect::<Vec<_>>() })
 }
 
-/// The products of `input` paired with the blobs of a call's result, as a
-/// client pairs them: whether each has a picture.
-fn pictured(input: &Value, said: &str, blobs: &[BlobRef]) -> Vec<bool> {
-    let products = Products::from_value(input.clone()).unwrap();
+/// The call result as a client reads it.
+fn output(said: &str, blobs: &[BlobRef]) -> Vec<Part> {
     let text = Part::Text {
         text: said.to_owned(),
     };
-    let blobs = blobs.iter().map(|blob| Part::Blob { blob: blob.clone() });
-    let output = [text].into_iter().chain(blobs).collect::<Vec<_>>();
+    let blobs = blobs.iter().cloned().map(|blob| Part::Blob { blob });
+    [text].into_iter().chain(blobs).collect()
+}
+
+/// Whether the client sees a picture for each product.
+fn pictured(input: &Value, said: &str, blobs: &[BlobRef]) -> Vec<bool> {
+    let products = Products::from_value(input.clone()).unwrap();
+    let output = output(said, blobs);
     let paired = products.pair(&output).expect("Pairs");
     paired.iter().map(|(_, blob)| blob.is_some()).collect()
 }
@@ -175,6 +179,52 @@ async fn shows_without_pictures(computer: &MemoryComputer) {
     assert_eq!(world.fake.blob_puts(), 0);
 }
 
+fn places_input(pictures: &[Option<&str>]) -> Value {
+    let places = pictures.iter().zip(1..).map(|(picture, n)| {
+        json!({
+            "name": format!("Place {n}"),
+            "address": format!("{n} Quay Street"),
+            "rating": { "score": 4.5, "by": "Rate It" },
+            "picture": picture,
+        })
+    });
+    json!({ "places": places.collect::<Vec<_>>() })
+}
+
+/// Missing pictures leave the other cards' positions intact.
+#[tokio::test]
+async fn places_pair_with_their_pictures() {
+    let world = World::new().await;
+    let tool = ShowPlaces {
+        keeper: world.keeper.clone(),
+    };
+    let input = places_input(&[
+        Some("https://cdn.example/1.png"),
+        None,
+        Some("https://cdn.example/3.png"),
+    ]);
+    let places = Places::from_value(input.clone()).unwrap();
+    let pictured = |said: &str, blobs: &[BlobRef]| {
+        let output = output(said, blobs);
+        let paired = places.pair(&output).expect("Pairs");
+        paired.iter().map(|(_, b)| b.is_some()).collect::<Vec<_>>()
+    };
+
+    let computer = pictures_computer();
+    let (result, blobs) =
+        World::run(&tool, &computer, input.clone(), false).await;
+    let said = result.unwrap();
+    assert_eq!(said, r#"{"shown":[1,3]}"#);
+    assert_eq!(blobs.len(), 2);
+    assert_eq!(pictured(&said, &blobs), [true, false, true]);
+
+    let away = MemoryComputer::new(ComputerState::Absent);
+    let (result, blobs) = World::run(&tool, &away, input, false).await;
+    let said = result.unwrap();
+    assert!(said.contains("The card shows without it: the computer"));
+    assert_eq!(pictured(&said, &blobs), [false, false, false]);
+}
+
 /// Runs `tool` with `input` in chat `chat`, after the user's message `n`:
 /// its result, or why it failed.
 async fn run_in(
@@ -247,9 +297,7 @@ async fn both_work_in_a_routines_run() {
     assert!(blobs.is_empty());
 }
 
-/// An order is shown as its input says, with nothing fetched; an input the
-/// tool wouldn't take fails, saying why; and a bad product's input fails
-/// before anything is fetched.
+/// Orders need no fetch. Reject invalid cards before fetching pictures.
 #[tokio::test]
 async fn a_bad_input_fails_before_anything_runs() {
     let world = World::new().await;
@@ -283,26 +331,43 @@ async fn a_bad_input_fails_before_anything_runs() {
     };
     assert!(why.starts_with("Product 1's link isn't"), "{why}");
     assert!(blobs.is_empty() && computer.execs().is_empty());
+
+    let tool = ShowPlaces {
+        keeper: world.keeper.clone(),
+    };
+    let mut unrated = places_input(&[Some("https://cdn.example/1.png")]);
+    unrated["places"][0]["rating"]["by"] = json!(" ");
+    let (result, blobs) = World::run(&tool, &computer, unrated, false).await;
+    let Err(ToolError::Failed(why)) = result else {
+        panic!("{result:?}");
+    };
+    assert!(
+        why.starts_with("Place 1's rating doesn't say whose"),
+        "{why}"
+    );
+    assert!(blobs.is_empty() && computer.execs().is_empty());
 }
 
-/// The tools are declared: neither waits for approval in any mode or ends
-/// the turn, only `show_products` runs a program, and the model is told
-/// where a card's values come from, not to repeat them, to say which
-/// product it would take, to show a set of products once and not list them
-/// again, and that the user can't answer on a card.
+/// Check the tools and the instructions the model receives.
 #[tokio::test]
 async fn the_tools_are_declared() {
     let world = World::new().await;
-    let [products, order] = tools(world.keeper.clone());
+    let [products, places, order] = tools(world.keeper.clone());
     assert_eq!(products.name(), "show_products");
+    assert_eq!(places.name(), "show_places");
     assert_eq!(order.name(), "show_order");
     let any = json!({ "shop": "Mug Shop", "stage": "shipped" });
     for mode in [Mode::Ask, Mode::Auto, Mode::Unknown] {
         assert_eq!(products.gate(mode, &input(&[None])), None);
+        assert_eq!(places.gate(mode, &places_input(&[None])), None);
         assert_eq!(order.gate(mode, &any), None);
     }
-    assert!(products.runs_programs() && !order.runs_programs());
-    assert!(!products.ends_turn() && !order.ends_turn());
+    assert!(products.runs_programs() && places.runs_programs());
+    assert!(!order.runs_programs());
+    for tool in [&products, &places, &order] {
+        let name = tool.name();
+        assert!(!tool.ends_turn(), "{name}");
+    }
 
     let guidelines = products.guidelines().join("\n");
     for words in [
@@ -318,4 +383,17 @@ async fn the_tools_are_declared() {
     }
     assert!(products.description().contains("you don't see"));
     assert!(order.description().contains("for news of it, call again"));
+
+    let guidelines = places.guidelines().join("\n");
+    for words in [
+        "when the user asks for places to go",
+        "Read a page for each place before you show it",
+        "Write your reply first so it stands without the cards",
+        "from a page read in this chat, never from memory",
+        "Leave out any value no page showed",
+        "For each rating, name the site or guide that gave it",
+    ] {
+        assert!(guidelines.contains(words), "{words}");
+    }
+    assert!(places.description().contains("An address adds a map link"));
 }

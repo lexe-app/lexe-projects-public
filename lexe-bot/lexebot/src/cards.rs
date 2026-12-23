@@ -1,9 +1,6 @@
-//! Cards the agent shows the user: products, by `show_products`, each with
-//! its picture, which a [`Keeper`] keeps as it keeps `show_pictures`' own;
-//! and an order, by `show_order`, as it stood when the call was made. The
-//! core cleans each input ([`Products`], [`Order`]), and a client reads a
-//! call as the tool does. A product shows once for each message of the
-//! user's.
+//! Tools for showing products, places and orders as cards. The tools and
+//! clients use the same input types ([`Products`], [`Places`], [`Order`]).
+//! A [`Keeper`] fetches pictures for both products and places.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -20,6 +17,7 @@ use lexe_bot_core::{
     log::{Gate, Mode, RecordRef},
     order::Order,
     pictures::{NotShown, Shown},
+    places::Places,
     products::Products,
 };
 use serde_json::{Value, json};
@@ -29,10 +27,13 @@ use crate::pictures::{Keeper, Unshown};
 #[cfg(test)]
 mod test;
 
-/// `show_products`, which keeps its pictures with `keeper`, and
-/// `show_order`.
-pub fn tools(keeper: Arc<Keeper>) -> [Arc<dyn Tool>; 2] {
-    [Arc::new(ShowProducts::new(keeper)), Arc::new(ShowOrder)]
+/// The tools that show cards.
+pub fn tools(keeper: Arc<Keeper>) -> [Arc<dyn Tool>; 3] {
+    [
+        Arc::new(ShowProducts::new(keeper.clone())),
+        Arc::new(ShowPlaces { keeper }),
+        Arc::new(ShowOrder),
+    ]
 }
 
 /// Shows the user products, each a card with its picture.
@@ -41,6 +42,11 @@ pub(crate) struct ShowProducts {
     /// The links of the products shown in each chat, by its root node,
     /// since the user's message kept with them.
     shown: Mutex<HashMap<NodeId, (Option<RecordRef>, HashSet<String>)>>,
+}
+
+/// Shows the user places to go, each a card with its picture.
+struct ShowPlaces {
+    keeper: Arc<Keeper>,
 }
 
 /// Shows the user an order: where it stands, and what it holds.
@@ -173,6 +179,24 @@ async fn show_pictures<'a>(
     Ok(shown)
 }
 
+impl ShowPlaces {
+    const DESCRIPTION: &str = "Show the user 1 to 6 places as cards under \
+        your reply. Each card shows the name and can include the kind of \
+        place, rating, hours, address, picture, source page and a note on \
+        why it fits. An address adds a map link. You don't see the \
+        pictures. The result numbers pictures by card from 1 and says \
+        which were shown and why any failed. The cards still show \
+        without pictures.";
+    const GUIDELINES: &[&str] = &[
+        "Use show_places when the user asks for places to go. Read a page \
+         for each place before you show it. Write your reply first so it \
+         stands without the cards. Say which places you recommend and why.",
+        "Take every value from a page read in this chat, never from \
+         memory. Leave out any value no page showed. For each rating, \
+         name the site or guide that gave it.",
+    ];
+}
+
 impl ShowOrder {
     /// What the model reads of a call that showed its card.
     const SHOWN: &str = "The user sees the order's card.";
@@ -287,6 +311,139 @@ impl Tool for ShowProducts {
         let pictures = products.0.iter().map(|p| p.picture.as_deref());
         let shown = show_pictures(&self.keeper, cx, pictures).await?;
         self.shown_once(chat, message, &products);
+        Ok(serde_json::to_string(&shown).expect("Serializes"))
+    }
+}
+
+#[async_trait]
+impl Tool for ShowPlaces {
+    fn name(&self) -> &str {
+        Places::TOOL
+    }
+
+    fn description(&self) -> &str {
+        Self::DESCRIPTION
+    }
+
+    fn schema(&self) -> Value {
+        let label = |max: usize, description: &str| {
+            json!({
+                "type": "string",
+                "maxLength": max,
+                "description": description,
+            })
+        };
+        let address = |description: &str| {
+            json!({
+                "type": "string",
+                "format": "uri",
+                "description": description,
+            })
+        };
+        json!({
+            "type": "object",
+            "properties": {
+                "places": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": Places::MAX_PLACES,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "name": label(
+                                Places::MAX_NAME_CHARS,
+                                "Its name, as its page gives it.",
+                            ),
+                            "kind": label(
+                                Places::MAX_KIND_CHARS,
+                                "What kind of place it is, in a few words, \
+                                 as \"Tennis courts\".",
+                            ),
+                            "address": label(
+                                Places::MAX_ADDRESS_CHARS,
+                                "Its street address, as its page gives it.",
+                            ),
+                            "rating": {
+                                "type": "object",
+                                "properties": {
+                                    "score": {
+                                        "type": "number",
+                                        "minimum": 0,
+                                        "maximum": Places::MAX_SCORE,
+                                        "description": "Out of 5, to one \
+                                                        decimal.",
+                                    },
+                                    "by": label(
+                                        Places::MAX_BY_CHARS,
+                                        "Whose rating it is: the site or \
+                                         guide that gave it.",
+                                    ),
+                                    "count": {
+                                        "type": "integer",
+                                        "minimum": 0,
+                                        "maximum": u32::MAX,
+                                        "description": "Number of ratings.",
+                                    },
+                                },
+                                "required": ["score", "by"],
+                                "description": "Its rating, as a page \
+                                                shows it.",
+                            },
+                            "hours": label(
+                                Places::MAX_HOURS_CHARS,
+                                "Its hours, as its page says them.",
+                            ),
+                            "note": label(
+                                Places::MAX_NOTE_CHARS,
+                                "Why it fits what the user asked.",
+                            ),
+                            "link": address(
+                                "The http or https page its values came \
+                                 from, which its card opens.",
+                            ),
+                            "picture": address(
+                                "Its picture's http or https address, from \
+                                 its page (read_page's `picture`).",
+                            ),
+                        },
+                        "required": ["name"],
+                    },
+                },
+            },
+            "required": ["places"],
+        })
+    }
+
+    fn snippet(&self) -> Option<&str> {
+        Some("Show the user places as cards")
+    }
+
+    fn guidelines(&self) -> &[&str] {
+        Self::GUIDELINES
+    }
+
+    fn gate(&self, _: Mode, _: &Value) -> Option<Gate> {
+        None
+    }
+
+    fn needs_computer(&self) -> bool {
+        self.keeper.on_computer()
+    }
+
+    fn runs_programs(&self) -> bool {
+        self.keeper.on_computer()
+    }
+
+    async fn run(
+        &self,
+        input: Value,
+        cx: &mut ToolContext<'_>,
+    ) -> Result<String, ToolError> {
+        let places = Places::from_value(input.clone()).map_err(|why| {
+            ToolError::Failed(args::refusal(self, &input, why))
+        })?;
+        let pictures = places.0.iter().map(|p| p.picture.as_deref());
+        let shown = show_pictures(&self.keeper, cx, pictures).await?;
         Ok(serde_json::to_string(&shown).expect("Serializes"))
     }
 }
