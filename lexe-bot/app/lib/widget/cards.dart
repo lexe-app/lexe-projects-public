@@ -1,5 +1,6 @@
-// The cards of products and of an order that the agent showed. A product's
-// picture is drawn from bytes the store downloaded, as a picture is.
+// The cards of products, of places and of an order that the agent showed. A
+// product's or place's picture is drawn from bytes the store downloaded, as a
+// picture is.
 
 import 'dart:async' show unawaited;
 import 'dart:math' as math;
@@ -11,18 +12,27 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         OrderBlockContent,
         OrderStage,
         OrderView,
+        PlaceCardView,
+        PlacesBlockContent,
         ProductView,
-        ProductsBlockContent;
+        ProductsBlockContent,
+        RatingView;
+import 'package:collection/collection.dart' show IterableExtension;
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show PlatformException;
+import 'package:intl/intl.dart' show NumberFormat;
 import 'package:lexe_bot/style.dart' show Fonts, LxPalette, LxRadius, Space;
 import 'package:lexe_bot/widget/markdown.dart' show openLink, pageLink;
 import 'package:lexe_bot/widget/pictures.dart' show LoadPicture, fitted;
+import 'package:url_launcher/url_launcher.dart' as url_launcher;
 
 /// The most cards, and the most items of an order, drawn, as the core
 /// gives.
 const int _max = 6;
 
-/// A product card's width, in logical pixels, unless two to a row is less.
+/// A product or place card's width, in logical pixels, unless two to a row
+/// is less.
 const double _width = 176;
 
 /// The products the agent showed, in a wrapping row of cards of one size,
@@ -204,6 +214,202 @@ class _PictureBoxState extends State<_PictureBox> {
             ),
     );
   }
+}
+
+/// Place cards share a height within each row so their links line up.
+class PlaceCards extends StatelessWidget {
+  const PlaceCards({super.key, required this.places, required this.load});
+
+  final PlacesBlockContent places;
+  final LoadPicture load;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) {
+      const gap = Space.s300;
+      final available = constraints.maxWidth;
+      final width = math.min(_width, (available - gap) / 2);
+      final perRow = ((available + gap) / (_width + gap))
+          .clamp(2, _max)
+          .floor();
+      final places = this.places.places.take(_max);
+
+      return Semantics(
+        container: true,
+        label: "Places",
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          spacing: gap,
+          children: [
+            for (final row in places.slices(perRow))
+              IntrinsicHeight(
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  spacing: gap,
+                  children: [
+                    for (final place in row)
+                      _PlaceCard(place: place, width: width, load: this.load),
+                  ],
+                ),
+              ),
+          ],
+        ),
+      );
+    },
+  );
+}
+
+/// A place with separate links to its source and a map.
+class _PlaceCard extends StatelessWidget {
+  const _PlaceCard({
+    required this.place,
+    required this.width,
+    required this.load,
+  });
+
+  final PlaceCardView place;
+  final double width;
+  final LoadPicture load;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = LxPalette.of(context);
+    final place = this.place;
+    final small = Fonts.fontUI.copyWith(fontSize: Fonts.size200, height: 1.35);
+    final plain = small.copyWith(color: p.foreground);
+    final quiet = small.copyWith(color: p.fgSecondary);
+
+    final page = place.link == null ? null : pageLink(place.link!);
+    final host = page == null ? null : _host(page);
+    final address = place.address;
+    final hasLinks = host != null || address != null;
+    final rating = place.rating == null ? null : _rating(place.rating!);
+
+    Widget link(String text, String label, VoidCallback open) => Semantics(
+      container: true,
+      link: true,
+      label: label,
+      onTap: open,
+      excludeSemantics: true,
+      child: InkWell(
+        onTap: open,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: Space.s200),
+          child: Text(
+            text,
+            style: quiet.copyWith(decoration: TextDecoration.underline),
+          ),
+        ),
+      ),
+    );
+
+    final card = Container(
+      width: this.width,
+      clipBehavior: Clip.antiAlias,
+      decoration: BoxDecoration(
+        color: p.surface,
+        borderRadius: BorderRadius.circular(LxRadius.r300),
+        border: Border.all(color: p.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _PictureBox(file: place.picture, width: this.width, load: this.load),
+          Padding(
+            padding: EdgeInsets.fromLTRB(
+              Space.s300,
+              Space.s300,
+              Space.s300,
+              hasLinks ? 0 : Space.s300,
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              spacing: Space.s100,
+              children: [
+                Text(
+                  place.name,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: plain,
+                ),
+                if (place.kind case final kind?) Text(kind, style: quiet),
+                if (rating != null)
+                  Text("★ $rating", semanticsLabel: rating, style: plain),
+                if (place.hours case final hours?) Text(hours, style: plain),
+                if (address != null) Text(address, style: quiet),
+                if (place.note case final note?) Text(note, style: plain),
+              ],
+            ),
+          ),
+          if (hasLinks) ...[
+            const Spacer(),
+            Padding(
+              padding: const EdgeInsets.only(
+                left: Space.s300,
+                right: Space.s300,
+                bottom: Space.s100,
+              ),
+              child: Wrap(
+                spacing: Space.s300,
+                children: [
+                  if (host != null)
+                    link(
+                      host,
+                      "${place.name} on $host",
+                      () => unawaited(openLink(page!)),
+                    ),
+                  if (address != null)
+                    link(
+                      "Map",
+                      "${place.name} on a map",
+                      () => unawaited(_openMap(place.name, address)),
+                    ),
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+    return Semantics(container: true, child: card);
+  }
+}
+
+/// A page's host, without a leading "www.".
+String _host(String page) =>
+    Uri.parse(page).host.replaceFirst(RegExp(r"^www\."), "");
+
+/// For example, "4.6 (1,204) · Rate It" or "4.6 · Rate It".
+String _rating(RatingView rating) {
+  final count = rating.count == null
+      ? ""
+      : " (${NumberFormat.decimalPattern("en").format(rating.count)})";
+  return "${rating.score}$count · ${rating.by}";
+}
+
+/// Opens Apple Maps' address on iOS and macOS. Android tries a `geo:`
+/// address first, then uses the same web search as other platforms.
+Future<void> _openMap(String name, String address) async {
+  final query = Uri.encodeComponent("$name, $address");
+  switch (defaultTargetPlatform) {
+    case TargetPlatform.iOS || TargetPlatform.macOS:
+      return openLink("https://maps.apple.com/?q=$query");
+    case TargetPlatform.android:
+      try {
+        final opened = await url_launcher.launchUrl(
+          Uri.parse("geo:0,0?q=$query"),
+          mode: url_launcher.LaunchMode.externalApplication,
+        );
+        if (opened) return;
+      } on PlatformException {
+        // Android throws ACTIVITY_NOT_FOUND when no app handles geo:.
+      }
+    case _:
+      break;
+  }
+  await openLink("https://www.google.com/maps/search/?api=1&query=$query");
 }
 
 /// The steps an order goes through, in order, each with its word.

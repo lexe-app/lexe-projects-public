@@ -96,7 +96,8 @@ import 'package:lexe_bot/style.dart'
     show Fonts, LxIcons, LxPalette, LxRadius, Space;
 import 'package:lexe_bot/tool_calls.dart'
     show FoundPages, ReadPage, WebResult, failureText, webResult, whyFailed;
-import 'package:lexe_bot/widget/cards.dart' show OrderCard, ProductsCard;
+import 'package:lexe_bot/widget/cards.dart'
+    show OrderCard, PlaceCards, ProductsCard;
 import 'package:lexe_bot/widget/components.dart'
     show
         ErrorLine,
@@ -400,8 +401,10 @@ class BlockView extends StatelessWidget {
       load: this.actions.picture,
     ),
     final OrderBlockContent order => OrderCard(order: order),
-    // TODO(ai): Remove once the app draws place cards.
-    PlacesBlockContent() => const SizedBox.shrink(),
+    final PlacesBlockContent places => PlaceCards(
+      places: places,
+      load: this.actions.picture,
+    ),
     final ConnectorOfferBlockContent offer => ValueListenableBuilder(
       valueListenable: this.actions.homes,
       builder: (context, homes, _) => ConnectorOfferCard(

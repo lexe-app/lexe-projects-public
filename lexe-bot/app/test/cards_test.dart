@@ -1,7 +1,9 @@
-// The cards of products and of an order: each product's picture
-// downloaded through the core's check and drawn from its bytes in a box of
-// one size, quiet while it comes or where there is none; each card one link
-// named by its product; and an order's steps, marked and in words.
+// The cards of products, of places and of an order: each product's or
+// place's picture downloaded through the core's check and drawn from its
+// bytes in a box of one size, quiet while it comes or where there is none;
+// each product card one link named by its product; a place's values, its
+// page and its map by the person's system; and an order's steps, marked and
+// in words.
 
 import 'dart:async' show Completer;
 import 'dart:typed_data' show Uint8List;
@@ -12,14 +14,20 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         OrderBlockContent,
         OrderStage,
         OrderView,
+        PlaceCardView,
+        PlacesBlockContent,
         ProductView,
         ProductsBlockContent,
+        RatingView,
         ReadySessionView,
         SendIntent;
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, debugDefaultTargetPlatformOverride;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/style.dart' show LxTheme;
-import 'package:lexe_bot/widget/cards.dart' show OrderCard, ProductsCard;
+import 'package:lexe_bot/widget/cards.dart'
+    show OrderCard, PlaceCards, ProductsCard;
 import 'package:lexe_bot/widget/pictures.dart' show LoadPicture;
 import 'package:url_launcher_platform_interface/url_launcher_platform_interface.dart'
     show UrlLauncherPlatform;
@@ -42,14 +50,7 @@ ProductView product(
   price: price,
   shop: shop,
   note: note,
-  picture: hash == null
-      ? null
-      : AttachmentView(
-          hash: hash,
-          name: "$hash.png",
-          mediaType: "image/png",
-          size: png.length,
-        ),
+  picture: hash == null ? null : picture(hash),
 );
 
 Widget app(Widget card, {double width = 800}) => MaterialApp(
@@ -72,6 +73,45 @@ Future<void> pumpProducts(
     ProductsCard(
       products: ProductsBlockContent(call: "n-call", products: products),
       load: load,
+    ),
+    width: width,
+  ),
+);
+
+/// A picture of hash `hash`.
+AttachmentView picture(String hash) => AttachmentView(
+  hash: hash,
+  name: "$hash.png",
+  mediaType: "image/png",
+  size: png.length,
+);
+
+/// A place with every value a page could give, with a picture of hash
+/// `hash` if one is given.
+PlaceCardView harbor({String? hash}) => PlaceCardView(
+  name: "Harbor Park Courts",
+  kind: "Tennis courts",
+  address: "12 Quay Street, Bayview",
+  rating: RatingView(score: "4.6", by: "Rate It", count: 1204),
+  hours: "Lights until 10 PM",
+  note: "Six lit courts, free to play",
+  link: "https://www.rate.example/harbor-park",
+  picture: hash == null ? null : picture(hash),
+);
+
+/// The card of `places`, whose pictures `load` gives, `width` wide.
+Future<void> pumpPlaces(
+  WidgetTester tester,
+  LoadPicture load,
+  List<PlaceCardView> places, {
+  double width = 800,
+}) => tester.pumpWidget(
+  app(
+    SingleChildScrollView(
+      child: PlaceCards(
+        places: PlacesBlockContent(call: "n-call", places: places),
+        load: load,
+      ),
     ),
     width: width,
   ),
@@ -211,6 +251,240 @@ void main() {
     // The third has no picture; the others draw from the fake's blobs.
     await drawUntil(tester, () => find.byType(Image).evaluate().length == 3);
     expect(find.text(products[2].name), findsOneWidget);
+  });
+
+  testWidgets("a place shows each value a page gave; a bare one its name", (
+    tester,
+  ) async {
+    final t = TestStore()..answerDownload = (_) async => png;
+    final semantics = tester.ensureSemantics();
+    await pumpPlaces(tester, t.store.picture, [
+      harbor(hash: "a"),
+      const PlaceCardView(name: "Cedar School Courts"),
+    ]);
+    await tester.pump();
+    // Only a place with a picture downloads one; each box is there.
+    expect(t.downloaded, ["a"]);
+    expect(boxes(176), findsNWidgets(2));
+    expect(find.byType(Image), findsOneWidget);
+    for (final words in [
+      "Harbor Park Courts",
+      "Tennis courts",
+      "★ 4.6 (1,204) · Rate It",
+      "Lights until 10 PM",
+      "12 Quay Street, Bayview",
+      "Six lit courts, free to play",
+      "rate.example",
+      "Map",
+      "Cedar School Courts",
+    ]) {
+      expect(find.text(words), findsOneWidget);
+    }
+    // The bare one has no links; the links are named by their place.
+    expect(find.byType(InkWell), findsNWidgets(2));
+    expect(
+      tester.getSemantics(find.bySemanticsLabel("Harbor Park Courts on a map")),
+      matchesSemantics(
+        label: "Harbor Park Courts on a map",
+        isLink: true,
+        hasTapAction: true,
+      ),
+    );
+    expect(
+      find.bySemanticsLabel("Harbor Park Courts on rate.example"),
+      findsOneWidget,
+    );
+    // The card reads as one node, its rating without the star.
+    final rating = r"^Harbor Park Courts\n.*\n4\.6 \(1,204\) · Rate It\n";
+    expect(find.bySemanticsLabel(RegExp(rating, dotAll: true)), findsOneWidget);
+    expect(find.bySemanticsLabel(RegExp("★")), findsNothing);
+    semantics.dispose();
+  });
+
+  for (final (place, label, link) in [
+    (
+      const PlaceCardView(
+        name: "Cedar",
+        address: "12 Quay Street",
+        link: "javascript:alert(1)",
+      ),
+      "Cedar\n12 Quay Street",
+      "Cedar on a map",
+    ),
+    (
+      const PlaceCardView(name: "Cedar", link: "https://rate.example"),
+      "Cedar",
+      "Cedar on rate.example",
+    ),
+  ]) {
+    testWidgets("only the link is tappable for $link", (tester) async {
+      final semantics = tester.ensureSemantics();
+      await pumpPlaces(tester, TestStore().store.picture, [place]);
+      expect(find.byType(InkWell), findsOneWidget);
+      expect(
+        tester.getSemantics(find.bySemanticsLabel(label)),
+        isSemantics(label: label, isLink: false, hasTapAction: false),
+      );
+      expect(
+        tester.getSemantics(find.bySemanticsLabel(link)),
+        matchesSemantics(label: link, isLink: true, hasTapAction: true),
+      );
+      expect(
+        tester.getSize(find.byType(InkWell)).height,
+        greaterThanOrEqualTo(32),
+      );
+      semantics.dispose();
+    });
+  }
+
+  testWidgets("a rating can omit the count", (tester) async {
+    await pumpPlaces(tester, TestStore().store.picture, [
+      const PlaceCardView(
+        name: "Cedar",
+        rating: RatingView(score: "4.0", by: "Rate It"),
+      ),
+    ]);
+    expect(find.text("★ 4.0 · Rate It"), findsOneWidget);
+  });
+
+  testWidgets("a long unbroken name takes at most two lines", (tester) async {
+    final name = "Cedar" * 20;
+    await pumpPlaces(tester, TestStore().store.picture, [
+      PlaceCardView(name: name),
+      const PlaceCardView(name: "Bay"),
+    ], width: 300);
+    final long = find.text(name);
+    expect(tester.widget<Text>(long).overflow, TextOverflow.ellipsis);
+    expect(
+      tester.getSize(long).height,
+      2 * tester.getSize(find.text("Bay")).height,
+    );
+  });
+
+  testWidgets("a row's cards and links line up", (tester) async {
+    await pumpPlaces(tester, TestStore().store.picture, [
+      harbor(),
+      const PlaceCardView(
+        name: "Cedar",
+        address: "1 Bay",
+        link: "https://www.rate.example/cedar",
+      ),
+    ], width: 300);
+    final cards = find.byWidgetPredicate(
+      (w) =>
+          w is Container &&
+          w.constraints == const BoxConstraints.tightFor(width: 144),
+    );
+    expect(cards, findsNWidgets(2));
+    final first = tester.getRect(cards.first);
+    final last = tester.getRect(cards.last);
+    expect(last.top, first.top);
+    expect(last.height, first.height);
+    for (final text in ["rate.example", "Map"]) {
+      final links = find.text(text);
+      expect(
+        tester.getTopLeft(links.first).dy,
+        tester.getTopLeft(links.last).dy,
+      );
+    }
+  });
+
+  testWidgets("a place opens its page and encodes one query on every map", (
+    tester,
+  ) async {
+    final was = UrlLauncherPlatform.instance;
+    addTearDown(() => UrlLauncherPlatform.instance = was);
+    const place = PlaceCardView(
+      name: "Café & Bay (#1?) 50%",
+      address: "2 Quay & Río (#3?) 4%",
+      link: "https://www.rate.example/harbor-park",
+    );
+    const query =
+        "Caf%C3%A9%20%26%20Bay%20(%231%3F)%2050%25%2C%20"
+        "2%20Quay%20%26%20R%C3%ADo%20(%233%3F)%204%25";
+    const web = "https://www.google.com/maps/search/?api=1&query=$query";
+    await pumpPlaces(tester, TestStore().store.picture, [place]);
+
+    Future<List<String>> press(
+      String words,
+      TargetPlatform platform, {
+      List<String> refused = const [],
+    }) async {
+      final launcher = RecordingLauncher(refused: refused);
+      UrlLauncherPlatform.instance = launcher;
+      debugDefaultTargetPlatformOverride = platform;
+      try {
+        await tester.tap(find.text(words));
+        await tester.pump();
+      } finally {
+        debugDefaultTargetPlatformOverride = null;
+      }
+      return launcher.opened;
+    }
+
+    expect(await press("rate.example", TargetPlatform.android), [place.link]);
+    for (final platform in [TargetPlatform.iOS, TargetPlatform.macOS]) {
+      expect(await press("Map", platform), [
+        "https://maps.apple.com/?q=$query",
+      ]);
+    }
+    expect(await press("Map", TargetPlatform.android), ["geo:0,0?q=$query"]);
+    expect(await press("Map", TargetPlatform.android, refused: ["geo"]), [
+      "geo:0,0?q=$query",
+      web,
+    ]);
+    expect(await press("Map", TargetPlatform.linux), [web]);
+    expect(await press("Map", TargetPlatform.windows), [web]);
+  });
+
+  testWidgets("two places to a row on a phone, and at most 6", (tester) async {
+    final t = TestStore();
+    await pumpPlaces(tester, t.store.picture, [
+      for (var n = 0; n < 8; n++) PlaceCardView(name: "$n"),
+    ], width: 300);
+    final side = (300 - 12) / 2;
+    expect(boxes(side), findsNWidgets(6));
+  });
+
+  testWidgets("on the fake, places show with their pictures, and a bare one", (
+    tester,
+  ) async {
+    // The fake starts outside the test's fake clock, which would hold its
+    // replies.
+    final started = await tester.runAsync(() async {
+      final store = startFake("signed_in");
+      await until(() => store.session.value is ReadySessionView);
+
+      // The last card of places, once it has `count` of them.
+      Future<List<PlaceCardView>> shown(String text, int count) async {
+        List<PlaceCardView>? last() => [
+          for (final key in store.blocks.keys)
+            if (store.blocks[key].value.content
+                case final PlacesBlockContent places)
+              places.places,
+        ].lastOrNull;
+        store.dispatch(SendIntent(text: text));
+        await until(() => last()?.length == count);
+        return last()!;
+      }
+
+      final full = await shown("Find places to play tennis", 6);
+      final bare = await shown("Bare places, please", 1);
+      return (store, full, bare);
+    });
+    final (store, full, bare) = started!;
+
+    // Each has a picture from the fake's blobs, its page and a map.
+    await pumpPlaces(tester, store.picture, full);
+    expect(boxes(176), findsNWidgets(6));
+    await drawUntil(tester, () => find.byType(Image).evaluate().length == 6);
+    expect(find.text("Map"), findsNWidgets(6));
+
+    await pumpPlaces(tester, store.picture, bare);
+    expect(boxes(176), findsOneWidget);
+    expect(find.text(bare.single.name), findsOneWidget);
+    expect(find.byType(Image), findsNothing);
+    expect(find.byType(InkWell), findsNothing);
   });
 
   testWidgets("an order's steps are marked, and said in words", (tester) async {

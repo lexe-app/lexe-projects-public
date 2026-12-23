@@ -63,7 +63,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         UserBlockContent,
         VerificationView,
         ViewingIntent;
-import 'package:flutter/services.dart' show SystemChannels;
+import 'package:flutter/services.dart' show PlatformException, SystemChannels;
 import 'package:flutter_test/flutter_test.dart' show WidgetTester;
 import 'package:lexe_bot/desktop_view.dart' show OpenDesktopView;
 import 'package:lexe_bot/live_view.dart' show OpenLiveView;
@@ -520,6 +520,11 @@ Block replyBlock(String key, String text, {bool streaming = false}) => Block(
 /// Stands in for `url_launcher`'s platform: records each link the app would
 /// open, and opens none.
 class RecordingLauncher extends UrlLauncherPlatform {
+  RecordingLauncher({this.refused = const []});
+
+  /// The schemes no app takes, whose links don't open.
+  final List<String> refused;
+
   final List<String> opened = [];
 
   @override
@@ -528,6 +533,12 @@ class RecordingLauncher extends UrlLauncherPlatform {
   @override
   Future<bool> launchUrl(String url, LaunchOptions options) async {
     this.opened.add(url);
+    if (this.refused.contains(Uri.parse(url).scheme)) {
+      throw PlatformException(
+        code: "ACTIVITY_NOT_FOUND",
+        message: "No Activity found to handle intent { $url }",
+      );
+    }
     return true;
   }
 }
