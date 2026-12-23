@@ -1298,7 +1298,10 @@ async fn a_press_that_pays_says_what_it_settles() {
     let refused = [
         (unsaid, "What it settles is empty."),
         (press(" \n "), "What it settles is empty."),
-        (press(&long), "What it settles is over 300 characters."),
+        (
+            press(&long),
+            "What it settles has 301 characters, and may have at most 300.",
+        ),
     ];
     for (input, why) in refused {
         let refusal = rig.call("browser_click", input).await.unwrap_err();

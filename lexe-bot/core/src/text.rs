@@ -33,8 +33,11 @@ pub fn checked_label(
 ) -> Result<String, String> {
     let label =
         label(text, usize::MAX).ok_or_else(|| format!("{what} is empty."))?;
-    match label.chars().count() > max {
-        true => Err(format!("{what} is over {max} characters.")),
+    let chars = label.chars().count();
+    match chars > max {
+        true => Err(format!(
+            "{what} has {chars} characters, and may have at most {max}."
+        )),
         false => Ok(label),
     }
 }

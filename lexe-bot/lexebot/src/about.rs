@@ -275,7 +275,8 @@ mod test {
         assert_eq!(name(" Robert \n"), Ok(Some("Robert".to_owned())));
         assert_eq!(name("  "), Ok(None));
         let long = "a".repeat(About::MAX_NAME_CHARS + 1);
-        assert_eq!(name(&long), Err("The name is over 60 characters.".into()));
+        let too_long = "The name has 61 characters, and may have at most 60.";
+        assert_eq!(name(&long), Err(too_long.into()));
         assert_eq!(name("\u{200B}"), Err("The name is empty.".into()));
 
         let berlin = Ok(Some("Europe/Berlin".to_owned()));

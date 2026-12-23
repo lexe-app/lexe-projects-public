@@ -84,7 +84,7 @@ mod test {
     fn a_task_out_of_bounds_is_refused() {
         let long = "語".repeat(HandOver::MAX_TASK_CHARS);
         assert!(parse(&long).is_ok());
-        let refused = "The task is over 80 characters.";
+        let refused = "The task has 81 characters, and may have at most 80.";
         assert_eq!(parse(&format!("{long}a")), Err(refused.to_owned()));
         assert_eq!(parse(" \u{200F}"), Err("The task is empty.".to_owned()));
         let refused = HandOver::parse("{}").unwrap_err();
