@@ -2,7 +2,7 @@
 
 /**
  * Stroke paths on a 24px grid, drawn in `currentColor`. Some icons are from
- * Lucide: `bell`, `card`, `check`, `chevron-down`, `plug`, `plus`, `wallet`,
+ * Lucide: `card`, `check`, `chevron-down`, `plug`, `plus`, `wallet`,
  * `wrap-text` and `x`, under the license in `Lucide-LICENSE.txt`.
  */
 export const PATHS = {
@@ -11,7 +11,6 @@ export const PATHS = {
   "arrow-down": '<path d="M12 5v14M6 13l6 6 6-6"/>',
   "arrow-right": '<path d="M5 12h14M13 6l6 6-6 6"/>',
   "arrow-up": '<path d="M12 19V5M6 11l6-6 6 6"/>',
-  bell: '<path d="M10.268 21a2 2 0 0 0 3.464 0"/><path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326"/>',
   bookmark: '<path d="M6.5 3.5h11v17L12 16.5l-5.5 4Z"/>',
   bot: '<rect x="4" y="8" width="16" height="12" rx="2.5"/><path d="M12 8V4.5M9 13v2M15 13v2"/>',
   branch:
@@ -41,8 +40,6 @@ export const PATHS = {
     '<path d="M3.5 6.5a2 2 0 0 1 2-2h4l2 2.5h7a2 2 0 0 1 2 2v8.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2Z"/><path d="M12 11v5M9.5 13.5h5"/>',
   house:
     '<path d="m3.5 11 8.5-7.5 8.5 7.5"/><path d="M5.5 9.5V19A1.5 1.5 0 0 0 7 20.5h10a1.5 1.5 0 0 0 1.5-1.5V9.5"/>',
-  "id-card":
-    '<rect x="2.5" y="5" width="19" height="14" rx="2"/><circle cx="8.5" cy="12" r="2"/><path d="M14.5 10h3M14.5 14h3"/>',
   key: '<circle cx="8" cy="15" r="4"/><path d="m10.8 12.2 9.2-9.2"/><path d="m16 7 3 3"/><path d="m18.5 4.5 2 2"/>',
   keyboard:
     '<rect x="2.5" y="5.5" width="19" height="13" rx="2"/><path d="M6.5 9.5h.01M10.5 9.5h.01M14.5 9.5h.01M18 9.5h.01M8.5 12.5h.01M12.5 12.5h.01M16 12.5h.01M7.5 15.5h9"/>',
@@ -51,8 +48,6 @@ export const PATHS = {
   lock: '<path d="M7.5 10.5V8a4.5 4.5 0 0 1 9 0v2.5M6.5 10.5h11a1.5 1.5 0 0 1 1.5 1.5v7a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 5 19v-7a1.5 1.5 0 0 1 1.5-1.5ZM12 14.5v2"/>',
   "lock-open":
     '<path d="M7.5 10.5 6.65 8.15a4.5 4.5 0 0 1 8.45-3.08l.86 2.35M6.5 10.5h11a1.5 1.5 0 0 1 1.5 1.5v7a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 5 19v-7a1.5 1.5 0 0 1 1.5-1.5ZM12 14.5v2"/>',
-  "log-in":
-    '<path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3"/><path d="m11 7 5 5-5 5"/><path d="M16 12H5"/>',
   "log-out":
     '<path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3"/><path d="m10 17-5-5 5-5"/><path d="M5 12h11"/>',
   mail: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3.5 7 8.5 6 8.5-6"/>',

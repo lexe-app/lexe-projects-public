@@ -1,100 +1,35 @@
 /** The sections of Settings, as its nav lists them, and which is in view. */
 
 import type { HomeView } from "../../wasm/lexe_bot_wasm.js";
-import { homeIcon } from "../main/homes";
 import type { IconName } from "../ui/icons";
 
-/**
- * An entry of the nav: the id of the heading it focuses, or of a section
- * without one, its icon and words, and the entries under it: Homes' for each
- * home, and another section's for each of its cards, where they have titles.
- */
-export type Entry = {
-  id: string;
-  icon: IconName;
-  label: string;
-  under?: Entry[];
-};
+/** An entry of the nav: its section's heading's id, its icon and words. */
+export type Entry = { id: string; icon: IconName; label: string };
 
 /** The id of Settings' button that adds an email, which a link focuses. */
 export const ADD_EMAIL = "add-email";
 
-/** The id of `home`'s name in Settings, for the nav's entry for it. */
+/** The id of `home`'s name in Settings, for the sidebar's link to it. */
 export function homeTitle(home: HomeView): string {
   return `home-${home.id}-title`;
 }
 
-/** Which of the sections and cards that come and go the page shows. */
-export type Shown = {
-  /** About you, Agent and Verification, once the account's settings come. */
-  settings: boolean;
-  /** "While you're away", in Agent, while it has a line. */
-  away: boolean;
-  /** Notifications, where the browser has them. */
-  notifications: boolean;
-};
-
-/** The nav's entries, in the page's order. */
-export function entries(shown: Shown, homes: HomeView[]): Entry[] {
-  const homeEntries = homes.map((home) => ({
-    id: homeTitle(home),
-    icon: homeIcon(home),
-    label: home.name,
-  }));
-  const only = (when: boolean, ...list: Entry[]) => (when ? list : []);
+/**
+ * The nav's entries, in the page's order. Agent and Verification come once
+ * the account's `settings` do.
+ */
+export function entries(settings: boolean): Entry[] {
+  const only = (when: boolean, entry: Entry) => (when ? [entry] : []);
   return [
-    {
-      id: "sign-in-title",
-      icon: "log-in",
-      label: "Sign-in",
-      under: [
-        { id: "account-title", icon: "id-card", label: "Account number" },
-        { id: "email-title", icon: "mail", label: "Email" },
-        { id: "password-title", icon: "lock", label: "Password" },
-        { id: "recovery-title", icon: "key", label: "Recovery code" },
-      ],
-    },
-    ...only(
-      shown.settings,
-      { id: "about-title", icon: "user", label: "About you" },
-      {
-        id: "agent-title",
-        icon: "bot",
-        label: "Agent",
-        under: [
-          { id: "model-title", icon: "zap", label: "Model for new chats" },
-          { id: "approvals-title", icon: "check", label: "Approvals" },
-          ...only(shown.away, {
-            id: "away-title",
-            icon: "clock",
-            label: "While you're away",
-          }),
-          { id: "memory-title", icon: "bookmark", label: "Memory" },
-        ],
-      },
-    ),
-    { id: "homes-title", icon: "house", label: "Homes", under: homeEntries },
-    ...only(shown.settings, {
+    { id: "account-title", icon: "user", label: "Account" },
+    ...only(settings, { id: "agent-title", icon: "bot", label: "Agent" }),
+    { id: "homes-title", icon: "house", label: "Homes" },
+    { id: "device-title", icon: "monitor", label: "This device" },
+    ...only(settings, {
       id: "verification-title",
       icon: "shield-check",
       label: "Verification",
     }),
-    {
-      id: "device-title",
-      icon: "monitor",
-      label: "This device",
-      under: [
-        { id: "appearance-title", icon: "eye", label: "Appearance" },
-        ...only(shown.notifications, {
-          id: "notifications-title",
-          icon: "bell",
-          label: "Notifications",
-        }),
-        { id: "copies-title", icon: "file", label: "Copies of files" },
-        { id: "lock-title", icon: "log-out", label: "Lock and sign out" },
-      ],
-    },
-    { id: "delete-account", icon: "trash", label: "Delete account" },
   ];
 }
 

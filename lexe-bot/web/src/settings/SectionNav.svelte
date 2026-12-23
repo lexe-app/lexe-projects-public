@@ -1,45 +1,36 @@
 <script lang="ts">
 import { on } from "svelte/events";
 import { prefersReducedMotion } from "svelte/motion";
-import { canNotify } from "../lib/notices.svelte";
 import { views } from "../lib/views.svelte";
 import Icon from "../ui/Icon.svelte";
-import { depositLines } from "./deposit";
 import { type Entry, entries, inView, keepPin, type Pin } from "./sections";
 
 /**
- * Settings' sections, with their cards and the homes under them, each a
- * button that goes to it, with the one in view of `scroller`, the page's
- * scrolling box, marked. The page shows it where it has the width.
+ * Settings' sections, each a button that goes to it, with the one in view of
+ * `scroller`, the page's scrolling box, marked. The page shows it where it
+ * has the width.
  */
 let { scroller }: { scroller: HTMLElement } = $props();
 
 let nav: HTMLElement;
-const list = $derived.by(() => {
-  const { settings, homes } = views;
-  const away = !!settings && depositLines(settings, null).length > 0;
-  const notifications = canNotify();
-  return entries({ settings: !!settings, away, notifications }, homes);
-});
-/** Each entry, those under it after it, in the page's order. */
-const flat = $derived(list.flatMap((entry) => [entry, ...(entry.under ?? [])]));
+const list = $derived(entries(!!views.settings));
 /** The entry in view, as the page last stood. */
 let seen = $state<string>();
 /** The entry the user last went to, in view until they scroll. */
 let pin = $state<Pin | null>(null);
 const current = $derived(
-  pin && flat.some((entry) => entry.id === pin?.id) ? pin.id : seen,
+  pin && list.some((entry) => entry.id === pin?.id) ? pin.id : seen,
 );
 
-/** The section or card that `id` heads, or the home it names. */
+/** The section that `id` heads. */
 function place(id: string) {
-  return document.getElementById(id)?.closest("section, li");
+  return document.getElementById(id)?.closest("section");
 }
 
 /** Notes the entry in view. */
 function measure() {
   const top = scroller.getBoundingClientRect().top;
-  const tops = flat.map(
+  const tops = list.map(
     (entry) => (place(entry.id)?.getBoundingClientRect().top ?? Infinity) - top,
   );
   const view = {
@@ -47,11 +38,11 @@ function measure() {
     height: scroller.clientHeight,
     content: scroller.scrollHeight,
   };
-  seen = flat[inView(tops, view)]?.id;
+  seen = list[inView(tops, view)]?.id;
 }
 
-// As the entries change, with a home added or removed, or the sections that
-// come with the account's settings.
+// As the entries change, with the sections that come with the account's
+// settings.
 $effect(measure);
 
 // As the page scrolls or changes size. A wheel or a touch is the user's own
@@ -121,29 +112,18 @@ function go(entry: Entry) {
   <ul>
     {#each list as entry (entry.id)}
       <li>
-        {@render button(entry)}
-        {#if entry.under?.length}
-          <ul class="under">
-            {#each entry.under as under (under.id)}
-              <li>{@render button(under)}</li>
-            {/each}
-          </ul>
-        {/if}
+        <button
+          type="button"
+          aria-current={entry.id === current ? "location" : undefined}
+          onclick={() => go(entry)}
+        >
+          <Icon name={entry.icon} />
+          <span>{entry.label}</span>
+        </button>
       </li>
     {/each}
   </ul>
 </nav>
-
-{#snippet button(entry: Entry)}
-  <button
-    type="button"
-    aria-current={entry.id === current ? "location" : undefined}
-    onclick={() => go(entry)}
-  >
-    <Icon name={entry.icon} />
-    <span>{entry.label}</span>
-  </button>
-{/snippet}
 
 <style>
   /* How far each end of the nav is cut: 0 with nothing past it, rising to 1
@@ -244,10 +224,6 @@ function go(entry: Entry) {
     list-style: none;
   }
 
-  .under {
-    margin-top: 2px;
-  }
-
   button {
     display: flex;
     align-items: center;
@@ -272,10 +248,6 @@ function go(entry: Entry) {
     line-height: 2rem;
     text-overflow: ellipsis;
     white-space: nowrap;
-  }
-
-  .under button {
-    padding-left: var(--space-6);
   }
 
   button:hover {

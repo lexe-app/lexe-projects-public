@@ -21,7 +21,7 @@ import {
  * What the user set about themselves, which every home's agent goes by: a
  * name, saved as the user leaves its field or presses Enter, and a time
  * zone, picked by country, then, where its clocks differ, by place, and
- * saved as it is picked. Settings gives it its section, title and intro.
+ * saved as it is picked. Settings gives it its card, title and intro.
  */
 let { about }: { about: AboutView } = $props();
 

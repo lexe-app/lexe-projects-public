@@ -32,7 +32,7 @@ afterEach(() => vi.restoreAllMocks());
 
 /**
  * The app on the fake, signed in, at `path`, once the account's settings
- * have come: About you's section and its controls, and the intents sent
+ * have come: About you's card and its controls, and the intents sent
  * since.
  */
 async function start(path = "/settings") {
@@ -108,7 +108,7 @@ describe("About you, in Settings on the fake", () => {
 
   it("starts with neither set", { timeout: 30_000 }, async () => {
     const { section, field, radio, select, lines } = await start();
-    expect(words(section()?.querySelector("h2"))).toBe("About you");
+    expect(words(section()?.querySelector("h3"))).toBe("About you");
     expect(lines()).toEqual([
       "Your agent uses this name and time zone in every chat. You can also " +
         "tell your agent to change the name or time zone.",
@@ -122,15 +122,15 @@ describe("About you, in Settings on the fake", () => {
     expect(select()).toBeNull();
   });
 
-  it("is introduced over its card, as Homes and Verification are", {
+  it("is introduced in its card, where Homes and Verification are over theirs", {
     timeout: 30_000,
   }, async () => {
-    await start();
+    const { section } = await start();
     const intros = ["about-title", "homes-title", "verification-title"].map(
       (id) => document.getElementById(id)?.nextElementSibling,
     );
     expect(intros.map((intro) => intro?.closest(".card"))).toEqual([
-      null,
+      section(),
       null,
       null,
     ]);

@@ -1,97 +1,37 @@
 import { describe, expect, it } from "vitest";
 import type { HomeView } from "../../wasm/lexe_bot_wasm.js";
-import { entries, inView, keepPin, type Shown } from "./sections";
-
-const homes = [
-  { id: "cloud", kind: "cloud", name: "Cloud" },
-  { id: "laptop", kind: "machine", name: "Work laptop" },
-] as HomeView[];
-
-const all: Shown = { settings: true, away: true, notifications: true };
-const none: Shown = { settings: false, away: false, notifications: false };
+import { entries, homeTitle, inView, keepPin } from "./sections";
 
 describe("the nav's entries", () => {
-  const labels = (shown: Shown, of: HomeView[]) =>
-    entries(shown, of).map((entry) => [
-      entry.label,
-      entry.under?.map((under) => under.label),
-    ]);
-  const signIn = ["Account number", "Email", "Password", "Recovery code"];
+  const listed = (settings: boolean) =>
+    entries(settings).map(({ id, icon, label }) => [label, icon, id]);
 
-  it("are the sections in the page's order, each with its cards or homes under it", () => {
-    expect(labels(all, homes)).toEqual([
-      ["Sign-in", signIn],
-      ["About you", undefined],
-      [
-        "Agent",
-        ["Model for new chats", "Approvals", "While you're away", "Memory"],
-      ],
-      ["Homes", ["Cloud", "Work laptop"]],
-      ["Verification", undefined],
-      [
-        "This device",
-        ["Appearance", "Notifications", "Copies of files", "Lock and sign out"],
-      ],
-      ["Delete account", undefined],
+  it("are the five sections, in the page's order", () => {
+    expect(listed(true)).toEqual([
+      ["Account", "user", "account-title"],
+      ["Agent", "bot", "agent-title"],
+      ["Homes", "house", "homes-title"],
+      ["This device", "monitor", "device-title"],
+      ["Verification", "shield-check", "verification-title"],
     ]);
   });
 
-  it("are without About you, Agent and Verification until the settings come", () => {
-    expect(labels({ ...all, settings: false }, [])).toEqual([
-      ["Sign-in", signIn],
-      ["Homes", []],
-      [
-        "This device",
-        ["Appearance", "Notifications", "Copies of files", "Lock and sign out"],
-      ],
-      ["Delete account", undefined],
+  it("are without Agent and Verification until the settings come", () => {
+    expect(listed(false).map(([label]) => label)).toEqual([
+      "Account",
+      "Homes",
+      "This device",
     ]);
   });
+});
 
-  it("are without the cards that don't show", () => {
-    const under = (shown: Shown, section: string) =>
-      new Map(labels(shown, []) as [string, string[]][]).get(section);
-    expect(under({ ...all, away: false }, "Agent")).toEqual([
-      "Model for new chats",
-      "Approvals",
-      "Memory",
-    ]);
-    expect(under({ ...all, notifications: false }, "This device")).toEqual([
-      "Appearance",
-      "Copies of files",
-      "Lock and sign out",
-    ]);
-  });
-
-  it("show Sign-in's and its cards' icons, and a home's by its kind", () => {
-    const icons = entries(none, homes).map((entry) => [
-      entry.icon,
-      entry.under?.map((under) => under.icon),
-    ]);
-    expect(icons.slice(0, 2)).toEqual([
-      ["log-in", ["id-card", "mail", "lock", "key"]],
-      ["house", ["cloud", "laptop"]],
-    ]);
-  });
-
-  it("go to each card of Sign-in by the id of its title", () => {
-    const [signIn] = entries(all, homes);
-    expect(signIn.id).toBe("sign-in-title");
-    expect(signIn.under?.map((card) => card.id)).toEqual([
-      "account-title",
-      "email-title",
-      "password-title",
-      "recovery-title",
-    ]);
-  });
-
-  it("go to each home by its id, which a rename keeps", () => {
-    const renamed = [{ id: "laptop", name: "Desk" }] as HomeView[];
-    const [before, after] = [homes, renamed].map(
-      (of) => entries(all, of).find((entry) => entry.label === "Homes")!.under!,
+describe("a home's name", () => {
+  it("has the home's id, which a rename keeps", () => {
+    const [before, after] = ["Work laptop", "Desk"].map((name) =>
+      homeTitle({ id: "laptop", name } as HomeView),
     );
-    expect(before[1].id).toBe(after[0].id);
-    expect(after[0].label).toBe("Desk");
+    expect(before).toBe("home-laptop-title");
+    expect(after).toBe(before);
   });
 });
 

@@ -30,11 +30,12 @@ const words = (e: Element | null | undefined) =>
   e?.textContent?.replace(/\s+/g, " ").trim();
 
 describe("Settings' Account number", () => {
-  it("is a card under Sign-in, with the email's after it", () => {
+  it("is the first card under Account, with the email's after it", () => {
     const { target } = render(SettingsPage, { account, ondelete: () => {} });
-    const card = target.querySelector("[aria-labelledby=account-title]")!;
+    const card = target.querySelector("[aria-labelledby=number-title]")!;
     const section = card.closest("section:not(.card)");
-    expect(section?.querySelector("h2")?.id).toBe("sign-in-title");
+    expect(section?.querySelector("h2")?.id).toBe("account-title");
+    expect(card.previousElementSibling).toBeNull();
     const parts = (card: Element | null) => [...card!.children].map(words);
     expect(parts(card)).toEqual(["Account number", "1234567894"]);
     expect(parts(card.nextElementSibling)).toEqual([

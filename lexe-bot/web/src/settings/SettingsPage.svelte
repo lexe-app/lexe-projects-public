@@ -56,10 +56,11 @@ import Verification from "./Verification.svelte";
 import { INTRO as VERIFICATION_INTRO } from "./verification";
 
 /**
- * The account's sign-in (its number, email, password and recovery code),
- * its homes and pairing, locking, signing out, and deleting the account,
- * which `ondelete` asks for. Each section's title, with what it says of the
- * section, stands over its card, or its cards, which hold their own titles.
+ * The account (its number, email, password and recovery code, what the user
+ * set about themselves, and deleting it, which `ondelete` asks for), its
+ * agent, its homes and pairing, this device, with locking and signing out,
+ * and Verification. Each section's title, with what it says of the section,
+ * stands over its card, or its cards, which hold their own titles.
  */
 let {
   account,
@@ -227,18 +228,18 @@ const versionClicked = fiveClicks(() => navigate("/debug"));
   <div class="body">
     {#if page}<SectionNav scroller={page} />{/if}
     <div class="sections">
-      <section aria-labelledby="sign-in-title">
-        <h2 id="sign-in-title" tabindex="-1">Sign-in</h2>
+      <section aria-labelledby="account-title">
+        <h2 id="account-title" tabindex="-1">Account</h2>
         <div class="cards">
-          <section class="card" aria-labelledby="account-title">
-            <h3 id="account-title" tabindex="-1">Account number</h3>
+          <section class="card" aria-labelledby="number-title">
+            <h3 id="number-title">Account number</h3>
             <p class="value mono">
               <AccountNumber number={account.number} />
             </p>
           </section>
 
           <section class="card" aria-labelledby="email-title">
-            <h3 id="email-title" tabindex="-1">Email</h3>
+            <h3 id="email-title">Email</h3>
             <div class="line email">
               <div class="line-head">
                 <p class={["value", !account.email && "muted"]}>
@@ -306,7 +307,7 @@ const versionClicked = fiveClicks(() => navigate("/debug"));
           </section>
 
           <section class="card" aria-labelledby="password-title">
-            <h3 id="password-title" tabindex="-1">Password</h3>
+            <h3 id="password-title">Password</h3>
             {#if !changingPassword}
               <div class="row">
                 <button
@@ -387,7 +388,7 @@ const versionClicked = fiveClicks(() => navigate("/debug"));
           </section>
 
           <section class="card" aria-labelledby="recovery-title">
-            <h3 id="recovery-title" tabindex="-1">Recovery code</h3>
+            <h3 id="recovery-title">Recovery code</h3>
             {#if codeTaken === "maybe"}
               <p class="refused" role="status">
                 <Icon name="alert" size={14} />
@@ -434,31 +435,35 @@ const versionClicked = fiveClicks(() => navigate("/debug"));
               />
             {/if}
           </section>
+
+          {#if views.settings}
+            <section class="card" aria-labelledby={ABOUT_TITLE}>
+              <h3 id={ABOUT_TITLE} tabindex="-1">About you</h3>
+              <p class="muted small">
+                Your agent uses this name and time zone in every chat. You can
+                also tell your agent to change the name or time zone.
+              </p>
+              <AboutYou about={views.settings.about} />
+            </section>
+          {/if}
         </div>
+
+        <section class="delete" aria-label="Delete account">
+          <button type="button" class="secondary" onclick={ondelete}>
+            Delete account
+          </button>
+        </section>
       </section>
 
       {#if views.settings}
         {@const settings = views.settings}
         {@const toWake = depositWake(settings, views.homes, views.credits)}
         {@const deposit = depositLines(settings, toWake)}
-        <section aria-labelledby={ABOUT_TITLE}>
-          <div class="section-head">
-            <h2 id={ABOUT_TITLE} tabindex="-1">About you</h2>
-            <p class="muted small">
-              Your agent uses this name and time zone in every chat. You can
-              also tell your agent to change the name or time zone.
-            </p>
-          </div>
-          <div class="card">
-            <AboutYou about={settings.about} />
-          </div>
-        </section>
-
         <section aria-labelledby="agent-title">
           <h2 id="agent-title" tabindex="-1">Agent</h2>
           <div class="cards">
             <section class="card" aria-labelledby="model-title">
-              <h3 id="model-title" tabindex="-1">Model for new chats</h3>
+              <h3 id="model-title">Model for new chats</h3>
               <ModelPicker
                 field
                 models={views.models}
@@ -474,7 +479,7 @@ const versionClicked = fiveClicks(() => navigate("/debug"));
             </section>
 
             <section class="card" aria-labelledby="approvals-title">
-              <h3 id="approvals-title" tabindex="-1">Approvals</h3>
+              <h3 id="approvals-title">Approvals</h3>
               <div class="apart">
                 <fieldset class="choice">
                   <legend>Before the agent changes things</legend>
@@ -539,7 +544,7 @@ const versionClicked = fiveClicks(() => navigate("/debug"));
                 tabindex="-1"
                 bind:this={awayBlock}
               >
-                <h3 id="away-title" tabindex="-1">While you're away</h3>
+                <h3 id="away-title">While you're away</h3>
                 <div class="choice">
                   {#each deposit as line (line)}
                     <p class="hint">{line}</p>
@@ -558,7 +563,7 @@ const versionClicked = fiveClicks(() => navigate("/debug"));
             {/if}
 
             <section class="card" aria-labelledby="memory-title">
-              <h3 id="memory-title" tabindex="-1">Memory</h3>
+              <h3 id="memory-title">Memory</h3>
               <label class="check">
                 <input
                   type="checkbox"
@@ -732,18 +737,6 @@ const versionClicked = fiveClicks(() => navigate("/debug"));
         {/if}
       </section>
 
-      {#if views.settings}
-        <section aria-labelledby="verification-title">
-          <div class="section-head">
-            <h2 id="verification-title" tabindex="-1">Verification</h2>
-            <p class="muted small">{VERIFICATION_INTRO}</p>
-          </div>
-          <div class="card">
-            <Verification verification={views.settings.verification} />
-          </div>
-        </section>
-      {/if}
-
       <section aria-labelledby="device-title">
         <div class="section-head">
           <h2 id="device-title" tabindex="-1">This device</h2>
@@ -752,7 +745,7 @@ const versionClicked = fiveClicks(() => navigate("/debug"));
         </div>
         <div class="cards">
           <section class="card" aria-labelledby="appearance-title">
-            <h3 id="appearance-title" tabindex="-1">Appearance</h3>
+            <h3 id="appearance-title">Appearance</h3>
             <fieldset class="choice" aria-labelledby="appearance-title">
               {#each THEMES as [theme, label] (theme)}
                 <label class="radio">
@@ -770,13 +763,13 @@ const versionClicked = fiveClicks(() => navigate("/debug"));
 
           {#if canNotify()}
             <section class="card" aria-labelledby="notifications-title">
-              <h3 id="notifications-title" tabindex="-1">Notifications</h3>
+              <h3 id="notifications-title">Notifications</h3>
               <NotifySetting />
             </section>
           {/if}
 
           <section class="card" aria-labelledby="copies-title">
-            <h3 id="copies-title" tabindex="-1">Copies of files</h3>
+            <h3 id="copies-title">Copies of files</h3>
             <fieldset
               class="choice"
               aria-labelledby="copies-title"
@@ -802,7 +795,7 @@ const versionClicked = fiveClicks(() => navigate("/debug"));
           </section>
 
           <section class="card" aria-labelledby="lock-title">
-            <h3 id="lock-title" tabindex="-1">Lock and sign out</h3>
+            <h3 id="lock-title">Lock and sign out</h3>
             <div class="apart">
               {#if account.keep_unlocked !== null}
                 <KeepUnlocked
@@ -840,18 +833,17 @@ const versionClicked = fiveClicks(() => navigate("/debug"));
         </div>
       </section>
 
-      <section
-        class="delete"
-        id="delete-account"
-        tabindex="-1"
-        aria-label="Delete account"
-      >
-        <button type="button" class="secondary" onclick={ondelete}>
-          Delete account
-        </button>
-      </section>
-
       {#if views.settings}
+        <section aria-labelledby="verification-title">
+          <div class="section-head">
+            <h2 id="verification-title" tabindex="-1">Verification</h2>
+            <p class="muted small">{VERIFICATION_INTRO}</p>
+          </div>
+          <div class="card">
+            <Verification verification={views.settings.verification} />
+          </div>
+        </section>
+
         <!-- Five clicks open the Debug page, which stays hidden, so this is
              no control. -->
         <!-- svelte-ignore a11y_click_events_have_key_events -->
@@ -1139,12 +1131,14 @@ const versionClicked = fiveClicks(() => navigate("/debug"));
     font-weight: var(--fw-label);
   }
 
-  .delete button {
-    color: var(--bad);
+  /* Further from the cards than they are from each other. */
+  .delete {
+    display: flex;
+    margin-top: var(--space-3);
   }
 
-  .delete {
-    align-items: flex-start;
+  .delete button {
+    color: var(--bad);
   }
 
   .add,
