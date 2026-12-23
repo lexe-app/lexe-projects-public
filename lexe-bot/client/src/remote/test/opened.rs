@@ -10,7 +10,7 @@ use super::*;
 /// A new chat that wakes its home shows the wake until the home greets its
 /// session, then the run the greeting reports: never an online home that
 /// it waits for, with nothing reported.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_chat_goes_from_the_wake_to_its_run() {
     let (client, platform, mut watch) = signed_up().await;
     let home = *platform.servers().homes.keys().next().unwrap();
@@ -73,7 +73,7 @@ async fn a_chat_goes_from_the_wake_to_its_run() {
 
 /// A home shows online from its session's first message, a status or not,
 /// and as it showed until then.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_home_shows_online_from_its_first_message() {
     let (client, platform, mut watch) = signed_up().await;
     let home = *platform.servers().homes.keys().next().unwrap();
