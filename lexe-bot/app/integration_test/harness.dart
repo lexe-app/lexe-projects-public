@@ -132,7 +132,9 @@ class Harness {
     Finder finder, {
     Duration timeout = const Duration(seconds: 40),
   }) => this.untilThat(
-    "$finder",
+    // What it looks for: "$finder" also prints what it last found, and throws
+    // if that has left the tree.
+    finder.describeMatch(Plurality.many),
     () => finder.evaluate().isNotEmpty,
     timeout: timeout,
   );
@@ -142,7 +144,7 @@ class Harness {
     Finder finder, {
     Duration timeout = const Duration(seconds: 40),
   }) => this.untilThat(
-    "$finder to go",
+    "${finder.describeMatch(Plurality.many)} to go",
     () => finder.evaluate().isEmpty,
     timeout: timeout,
   );
