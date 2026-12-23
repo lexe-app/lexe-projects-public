@@ -11,4 +11,4 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 curl -fsSL "$GCS_BUCKET/$VERSION/manifest.json" \
   -o "$SCRIPT_DIR/manifest.json"
 
-echo "Updated manifest.json to v$VERSION"
+echo "Downloaded manifest.json for Claude Code v$VERSION"

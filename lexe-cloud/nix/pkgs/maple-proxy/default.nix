@@ -10,8 +10,8 @@
 # the one component that decides whether a connection is verified, so its
 # provenance should be as good as the enclave's. The proxy lives in the
 # Maple monorepo and patches `maple-sdk` to the in-tree crate, so the
-# checkout needs both `proxy/` and `sdk/rust/`. Pinned to a Maple release
-# tag. Update with `./update.sh`.
+# checkout needs both `proxy/` and `sdk/rust/`. Run `./update.sh` to update
+# the Maple version and hashes in `source.json`.
 {
   fetchFromGitHub,
   lib,
@@ -36,11 +36,10 @@ rustPlatform.buildRustPackage {
   };
   sourceRoot = "source/proxy";
 
-  # As tinfoil-proxy's: the proxy here serves programs, never a browser, so
-  # it refuses, before anything else, any request with `Origin` or
-  # `Sec-Fetch-Site`, or whose Host is not its port on loopback. And it
-  # reads no `.env` from its working directory or above, which could give it
-  # a default key.
+  # Like tinfoil-proxy, this proxy serves local programs. It first rejects
+  # any request with `Origin` or `Sec-Fetch-Site`, or whose `Host` does
+  # not name its port on loopback. The patch also stops it from reading
+  # a default key from `.env` in the working directory or its parents.
   patches = [ ./refuse-web-pages.patch ];
 
   passthru.updateScript = ./update.sh;

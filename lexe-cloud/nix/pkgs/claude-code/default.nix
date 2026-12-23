@@ -2,7 +2,7 @@
 # 2026-10-27). Marked unfree here, so the flake's
 # allowUnfreePredicate has to admit it.
 #
-# Update with `./update.sh`.
+# Run `./update.sh` to download the latest release manifest.
 {
   lib,
   stdenvNoCC,
@@ -40,8 +40,7 @@ stdenv.mkDerivation (finalAttrs: {
 
   dontUnpack = true;
   dontBuild = true;
-  # Otherwise the bun runtime is executed instead
-  # of the binary.
+  # Stripping the binary would make it run the Bun runtime directly.
   dontStrip = true;
 
   strictDeps = true;

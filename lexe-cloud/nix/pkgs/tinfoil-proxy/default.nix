@@ -9,9 +9,9 @@
 #
 # Built from source rather than the upstream release binary: the proxy is
 # the one component that decides whether a connection is verified, so its
-# provenance should be as good as the enclave's. Pinned to the commit of a
-# release tag, as a tag can be moved.
-# Update with `./update.sh`.
+# provenance should be as good as the enclave's. Tags can move, so the
+# package pins the release commit. Run `./update.sh` to update the version,
+# commit and hashes in `source.json`.
 {
   buildGo127Module,
   fetchFromGitHub,
@@ -59,7 +59,7 @@ buildGoModule {
   ldflags = [
     "-s"
     "-w"
-    # The version `--version` reports; unset, "devel".
+    # Without this flag, `--version` reports "devel".
     "-X main.buildVersion=v${source.version}"
   ];
 

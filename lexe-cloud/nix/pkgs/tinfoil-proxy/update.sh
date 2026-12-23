@@ -14,24 +14,23 @@ tag="$(curl -fsSL \
   "https://api.github.com/repos/$OWNER/$REPO/releases/latest" \
   | jq -r '.tag_name')"
 version="${tag#v}"
-echo "Latest version: $version" >&2
+echo "Latest Tinfoil Proxy release: $version" >&2
 
-# The tag's commit, which the build fetches, as a tag can be moved. The
-# commits endpoint dereferences an annotated tag.
+# Tags can move, so fetch the source by commit. GitHub's commits endpoint
+# resolves annotated tags to their commits.
 rev="$(curl -fsSL \
   "https://api.github.com/repos/$OWNER/$REPO/commits/$tag" \
   | jq -r '.sha')"
 echo "Commit: $rev" >&2
 
-# Source hash: NAR hash of the unpacked commit tarball, which is
-# exactly what fetchFromGitHub produces.
+# fetchFromGitHub uses the NAR hash of the unpacked commit tarball.
 hash="$(nix hash convert --hash-algo sha256 --to sri \
   "$(nix-prefetch-url --unpack \
     "https://github.com/$OWNER/$REPO/archive/$rev.tar.gz")")"
 
-# Vendor hash: write a placeholder, let the build fail on the mismatch,
-# and take the hash it reports. The build is expected to fail, so
-# capture its output before parsing rather than piping under pipefail.
+# Write a placeholder vendorHash and read the actual hash from Nix's
+# mismatch error. Capture the build output first so pipefail does not
+# stop the script before awk can read the hash.
 write_source() {
   jq -n --arg version "$version" --arg rev "$rev" --arg hash "$hash" \
     --arg vendor "$1" \
@@ -39,9 +38,10 @@ write_source() {
     > "$SOURCE_FILE"
 }
 write_source "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
-echo "Computing vendorHash..." >&2
-# Built for this machine from the flake's nixpkgs, as the vendor hash is
-# the same on every system and the flake packages Linux's alone.
+echo "Building with a placeholder to find vendorHash" >&2
+# The vendor hash is the same on every system. The flake exposes only
+# Linux packages, so call the package for this machine with the flake's
+# nixpkgs.
 flake="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 pkgs="(builtins.getFlake \"path:$flake\").inputs.nixpkgs.legacyPackages"
 build_log="$(nix build --impure --no-link --expr \
