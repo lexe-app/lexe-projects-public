@@ -10127,12 +10127,12 @@ mod test {
             CreditEntryView, CreditHistoryView, CreditKind, CreditsView,
             DeletionState, DepositView, DrawnFrom, ErrorView, ExportParts,
             HomeUpdate, HomeView, MissedView, ModelView, NotKeptReason,
-            NwcWallet, OfferState, OrderStage, OrderView, PayMethod, PayWith,
-            PaymentState, PaymentView, PictureView, PlanStanding, PortalView,
-            PreviewRow, PreviewView, ProductView, RoutineView, RunView,
-            SandboxView, ScheduleView, SearchView, SendMode, SendView,
-            SessionView, SettingsView, ToolStatus, TurnOutcome, WaitingView,
-            WalletKind, WalletStanding, WhyOut,
+            NoteList, NwcWallet, OfferState, OrderStage, OrderView, PayMethod,
+            PayWith, PaymentState, PaymentView, PictureView, PlanStanding,
+            PortalView, PreviewNote, PreviewRow, PreviewView, ProductView,
+            RoutineView, RunView, SandboxView, ScheduleView, SearchView,
+            SendMode, SendView, SessionView, SettingsView, ToolStatus,
+            TurnOutcome, WaitingView, WalletKind, WalletStanding, WhyOut,
         },
     };
 
@@ -11291,11 +11291,17 @@ mod test {
                     to: "dee@example.com".to_owned(),
                 },
             ],
-            notes: vec![
-                "Emails the 3 guests: amy@example.com, bo@example.com, \
-                 dee@example.com"
+            notes: vec![PreviewNote {
+                text: "Emails the 3 guests: amy@example.com, \
+                       bo@example.com, dee@example.com"
                     .to_owned(),
-            ],
+                list: Some(NoteList {
+                    lead: "Emails the 3 guests:".to_owned(),
+                    items: ["amy", "bo", "dee"]
+                        .map(|name| format!("{name}@example.com"))
+                        .to_vec(),
+                }),
+            }],
         };
         assert_eq!(preview, Some(moves));
 

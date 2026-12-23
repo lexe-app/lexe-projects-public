@@ -1961,9 +1961,31 @@ pub struct PreviewView {
     pub detail: Option<String>,
     /// What the call does, a line each, in the tool's order.
     pub rows: Vec<PreviewRow>,
-    /// What the user should know before answering, as whom the call
-    /// emails.
-    pub notes: Vec<String>,
+    /// What the user should know before answering, a note each.
+    pub notes: Vec<PreviewNote>,
+}
+
+/// What the user should know before answering, as whom the call emails.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct PreviewNote {
+    /// The note, whole, as its tool wrote it.
+    pub text: String,
+    /// What it lists, if it ends in a list.
+    pub list: Option<NoteList>,
+}
+
+/// The list that a note ends in.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "ts", derive(TS))]
+pub struct NoteList {
+    /// What leads the entries, with its colon: "Emails the 8 guests:".
+    pub lead: String,
+    /// The entries, the last of which may say how many more there are:
+    /// "and 5 more".
+    pub items: Vec<String>,
 }
 
 /// A line of what a call does, tagged by its `kind`.

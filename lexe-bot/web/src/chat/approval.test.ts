@@ -29,7 +29,15 @@ const PREVIEW: PreviewView = {
     { kind: "field", label: "Invites", from: null, to: "dee@example.com" },
     { kind: "text", text: "Changes how the event repeats" },
   ],
-  notes: [NOTE],
+  notes: [
+    {
+      text: NOTE,
+      list: {
+        lead: "Emails the 3 guests:",
+        items: ["amy@example.com", "bo@example.com", "dee@example.com"],
+      },
+    },
+  ],
 };
 
 /**

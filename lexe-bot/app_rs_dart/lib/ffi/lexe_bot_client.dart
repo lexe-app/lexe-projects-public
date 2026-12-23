@@ -7999,6 +7999,73 @@ class FfiConverterNewBotView {
   }
 }
 
+class NoteList {
+  final String lead;
+  final List<String> items;
+  const NoteList({required this.lead, required this.items});
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is NoteList &&
+          lead == other.lead &&
+          _uniffiDeepEquals(items, other.items);
+  @override
+  get hashCode => (lead, _uniffiDeepHash(items)).hashCode;
+}
+
+class FfiConverterNoteList {
+  static NoteList lift(RustBuffer buf) {
+    return FfiConverterNoteList.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<NoteList> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final lead_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final lead = lead_lifted.value;
+    new_offset += lead_lifted.bytesRead;
+    final items_lifted = FfiConverterSequenceString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final items = items_lifted.value;
+    new_offset += items_lifted.bytesRead;
+    return LiftRetVal(
+      NoteList(lead: lead, items: items),
+      new_offset - buf.offsetInBytes,
+    );
+  }
+
+  static RustBuffer lower(NoteList value) {
+    final total_length =
+        FfiConverterString.allocationSize(value.lead) +
+        FfiConverterSequenceString.allocationSize(value.items) +
+        0;
+    final buf = Uint8List(total_length);
+    write(value, buf);
+    return toRustBuffer(buf);
+  }
+
+  static int write(NoteList value, Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    new_offset += FfiConverterString.write(
+      value.lead,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterSequenceString.write(
+      value.items,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset - buf.offsetInBytes;
+  }
+
+  static int allocationSize(NoteList value) {
+    return FfiConverterString.allocationSize(value.lead) +
+        FfiConverterSequenceString.allocationSize(value.items) +
+        0;
+  }
+}
+
 class OfferView {
   final String planPrice;
   final String allowance;
@@ -8985,11 +9052,76 @@ class FfiConverterPlanView {
   }
 }
 
+class PreviewNote {
+  final String text;
+  final NoteList? list;
+  const PreviewNote({required this.text, this.list});
+  @override
+  operator ==(other) =>
+      identical(this, other) ||
+      other is PreviewNote && text == other.text && list == other.list;
+  @override
+  get hashCode => (text, list).hashCode;
+}
+
+class FfiConverterPreviewNote {
+  static PreviewNote lift(RustBuffer buf) {
+    return FfiConverterPreviewNote.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<PreviewNote> read(Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    final text_lifted = FfiConverterString.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final text = text_lifted.value;
+    new_offset += text_lifted.bytesRead;
+    final list_lifted = FfiConverterOptionalNoteList.read(
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    final list = list_lifted.value;
+    new_offset += list_lifted.bytesRead;
+    return LiftRetVal(
+      PreviewNote(text: text, list: list),
+      new_offset - buf.offsetInBytes,
+    );
+  }
+
+  static RustBuffer lower(PreviewNote value) {
+    final total_length =
+        FfiConverterString.allocationSize(value.text) +
+        FfiConverterOptionalNoteList.allocationSize(value.list) +
+        0;
+    final buf = Uint8List(total_length);
+    write(value, buf);
+    return toRustBuffer(buf);
+  }
+
+  static int write(PreviewNote value, Uint8List buf) {
+    int new_offset = buf.offsetInBytes;
+    new_offset += FfiConverterString.write(
+      value.text,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    new_offset += FfiConverterOptionalNoteList.write(
+      value.list,
+      Uint8List.view(buf.buffer, new_offset),
+    );
+    return new_offset - buf.offsetInBytes;
+  }
+
+  static int allocationSize(PreviewNote value) {
+    return FfiConverterString.allocationSize(value.text) +
+        FfiConverterOptionalNoteList.allocationSize(value.list) +
+        0;
+  }
+}
+
 class PreviewView {
   final String name;
   final String? detail;
   final List<PreviewRow> rows;
-  final List<String> notes;
+  final List<PreviewNote> notes;
   const PreviewView({
     required this.name,
     this.detail,
@@ -9031,7 +9163,7 @@ class FfiConverterPreviewView {
     );
     final rows = rows_lifted.value;
     new_offset += rows_lifted.bytesRead;
-    final notes_lifted = FfiConverterSequenceString.read(
+    final notes_lifted = FfiConverterSequencePreviewNote.read(
       Uint8List.view(buf.buffer, new_offset),
     );
     final notes = notes_lifted.value;
@@ -9047,7 +9179,7 @@ class FfiConverterPreviewView {
         FfiConverterString.allocationSize(value.name) +
         FfiConverterOptionalString.allocationSize(value.detail) +
         FfiConverterSequencePreviewRow.allocationSize(value.rows) +
-        FfiConverterSequenceString.allocationSize(value.notes) +
+        FfiConverterSequencePreviewNote.allocationSize(value.notes) +
         0;
     final buf = Uint8List(total_length);
     write(value, buf);
@@ -9068,7 +9200,7 @@ class FfiConverterPreviewView {
       value.rows,
       Uint8List.view(buf.buffer, new_offset),
     );
-    new_offset += FfiConverterSequenceString.write(
+    new_offset += FfiConverterSequencePreviewNote.write(
       value.notes,
       Uint8List.view(buf.buffer, new_offset),
     );
@@ -9079,7 +9211,7 @@ class FfiConverterPreviewView {
     return FfiConverterString.allocationSize(value.name) +
         FfiConverterOptionalString.allocationSize(value.detail) +
         FfiConverterSequencePreviewRow.allocationSize(value.rows) +
-        FfiConverterSequenceString.allocationSize(value.notes) +
+        FfiConverterSequencePreviewNote.allocationSize(value.notes) +
         0;
   }
 }
@@ -36134,6 +36266,52 @@ class FfiConverterOptionalNewer {
   }
 }
 
+class FfiConverterOptionalNoteList {
+  static NoteList? lift(RustBuffer buf) {
+    return FfiConverterOptionalNoteList.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<NoteList?> read(Uint8List buf) {
+    if (ByteData.view(buf.buffer, buf.offsetInBytes).getInt8(0) == 0) {
+      return LiftRetVal(null, 1);
+    }
+    final result = FfiConverterNoteList.read(
+      Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
+    );
+    return LiftRetVal<NoteList?>(result.value, result.bytesRead + 1);
+  }
+
+  static int allocationSize([NoteList? value]) {
+    if (value == null) {
+      return 1;
+    }
+    return FfiConverterNoteList.allocationSize(value) + 1;
+  }
+
+  static RustBuffer lower(NoteList? value) {
+    if (value == null) {
+      return toRustBuffer(Uint8List.fromList([0]));
+    }
+    final length = FfiConverterOptionalNoteList.allocationSize(value);
+    final buf = Uint8List(length);
+    FfiConverterOptionalNoteList.write(value, buf);
+    return toRustBuffer(buf);
+  }
+
+  static int write(NoteList? value, Uint8List buf) {
+    if (value == null) {
+      buf[0] = 0;
+      return 1;
+    }
+    buf[0] = 1;
+    return FfiConverterNoteList.write(
+          value,
+          Uint8List.view(buf.buffer, buf.offsetInBytes + 1),
+        ) +
+        1;
+  }
+}
+
 class FfiConverterOptionalNwcWallet {
   static NwcWallet? lift(RustBuffer buf) {
     return FfiConverterOptionalNwcWallet.read(buf.asUint8List()).value;
@@ -38906,6 +39084,51 @@ class FfiConverterSequencePlaceView {
   }
 
   static RustBuffer lower(List<PlaceView> value) {
+    final buf = Uint8List(allocationSize(value));
+    write(value, buf);
+    return toRustBuffer(buf);
+  }
+}
+
+class FfiConverterSequencePreviewNote {
+  static List<PreviewNote> lift(RustBuffer buf) {
+    return FfiConverterSequencePreviewNote.read(buf.asUint8List()).value;
+  }
+
+  static LiftRetVal<List<PreviewNote>> read(Uint8List buf) {
+    List<PreviewNote> res = [];
+    final length = buf.buffer.asByteData(buf.offsetInBytes).getInt32(0);
+    int offset = buf.offsetInBytes + 4;
+    for (var i = 0; i < length; i++) {
+      final ret = FfiConverterPreviewNote.read(
+        Uint8List.view(buf.buffer, offset),
+      );
+      offset += ret.bytesRead;
+      res.add(ret.value);
+    }
+    return LiftRetVal(res, offset - buf.offsetInBytes);
+  }
+
+  static int write(List<PreviewNote> value, Uint8List buf) {
+    buf.buffer.asByteData(buf.offsetInBytes).setInt32(0, value.length);
+    int offset = buf.offsetInBytes + 4;
+    for (var i = 0; i < value.length; i++) {
+      offset += FfiConverterPreviewNote.write(
+        value[i],
+        Uint8List.view(buf.buffer, offset),
+      );
+    }
+    return offset - buf.offsetInBytes;
+  }
+
+  static int allocationSize(List<PreviewNote> value) {
+    return value
+            .map((l) => FfiConverterPreviewNote.allocationSize(l))
+            .fold(0, (a, b) => a + b) +
+        4;
+  }
+
+  static RustBuffer lower(List<PreviewNote> value) {
     final buf = Uint8List(allocationSize(value));
     write(value, buf);
     return toRustBuffer(buf);

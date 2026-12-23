@@ -5,7 +5,8 @@
 //! 1. Which event: its title, then ` · ` and when it starts.
 //! 2. Whom the call emails, if anyone: `Note: ` and a sentence. It comes second
 //!    so that an older app, which keeps a preview's first four lines, never
-//!    drops it.
+//!    drops it. Two guests or more end it as a list that a client can lay out:
+//!    after `: `, apart by `, `, with ` and N more` past the first few.
 //! 3. What the call does, a line each: `Label: value` for what it sets, as
 //!    `Time: <as it is> → <as it will be>`, and a sentence for the rest. A
 //!    delete of an event that doesn't repeat has none, as the card's title says

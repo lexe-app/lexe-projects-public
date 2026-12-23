@@ -2246,6 +2246,20 @@ export type NextComputer = "with_plan" | "when_used";
 export type NotKeptReason = { "kind": "never_opened" } | { "kind": "failed", error: ErrorView, } | { "kind": "waiting" };
 
 /**
+ * The list that a note ends in.
+ */
+export type NoteList = { 
+/**
+ * What leads the entries, with its colon: "Emails the 8 guests:".
+ */
+lead: string, 
+/**
+ * The entries, the last of which may say how many more there are:
+ * "and 5 more".
+ */
+items: Array<string>, };
+
+/**
  * The NWC wallets the user may pick, each of which a UI connects the one
  * way it can, by `connect_wallet`:
  * - Alby Hub and Coinos by `nwc`: the user approves on the wallet's page,
@@ -2536,6 +2550,19 @@ apple: AppleRenewal | null, };
 export type PortalView = { "kind": "starting" } | { "kind": "ready", url: string, } | { "kind": "failed", error: ErrorView, };
 
 /**
+ * What the user should know before answering, as whom the call emails.
+ */
+export type PreviewNote = { 
+/**
+ * The note, whole, as its tool wrote it.
+ */
+text: string, 
+/**
+ * What it lists, if it ends in a list.
+ */
+list: NoteList | null, };
+
+/**
  * A line of what a call does, tagged by its `kind`.
  */
 export type PreviewRow = { "kind": "field", label: string, from: string | null, to: string, } | { "kind": "text", text: string, };
@@ -2559,10 +2586,9 @@ detail: string | null,
  */
 rows: Array<PreviewRow>, 
 /**
- * What the user should know before answering, as whom the call
- * emails.
+ * What the user should know before answering, a note each.
  */
-notes: Array<string>, };
+notes: Array<PreviewNote>, };
 
 /**
  * A price in credits, in a table's two units.

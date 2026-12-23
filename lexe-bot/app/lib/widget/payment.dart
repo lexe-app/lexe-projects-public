@@ -15,6 +15,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         PayMethod,
         PaymentView,
         PortalView,
+        PreviewNote,
         ReadyPaymentState,
         ReadyPortalView,
         StartingPaymentState,
@@ -196,14 +197,71 @@ class Beside extends StatelessWidget {
   );
 }
 
+/// A call's `note`: whole, if it fits on one line or lists nothing, else what
+/// leads its list, then each entry on a line of its own, indented.
+class _Note extends StatelessWidget {
+  const _Note({required this.note, required this.style});
+
+  final PreviewNote note;
+  final TextStyle style;
+
+  /// Whether the note, as a [Text] lays it out in `context`, takes one line
+  /// `width` wide.
+  bool _fits(BuildContext context, double width) {
+    final painter = TextPainter(
+      text: TextSpan(
+        text: this.note.text,
+        style: DefaultTextStyle.of(context).style
+            .merge(this.style)
+            .merge(
+              MediaQuery.boldTextOf(context)
+                  ? const TextStyle(fontWeight: FontWeight.bold)
+                  : null,
+            ),
+      ),
+      textDirection: Directionality.of(context),
+      textScaler: MediaQuery.textScalerOf(context),
+    )..layout(maxWidth: width);
+    try {
+      return painter.computeLineMetrics().length == 1;
+    } finally {
+      painter.dispose();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final whole = Balanced(child: Text(this.note.text, style: this.style));
+    final list = this.note.list;
+    if (list == null) return whole;
+    return LayoutBuilder(
+      builder: (context, constraints) =>
+          this._fits(context, constraints.maxWidth)
+          ? whole
+          : Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(list.lead, style: this.style),
+                for (final item in list.items)
+                  Padding(
+                    padding: const EdgeInsets.only(left: Space.s400),
+                    child: Text(item, style: this.style),
+                  ),
+              ],
+            ),
+    );
+  }
+}
+
 /// What went wrong, in the error color, or what stands in the way, in the
 /// warning color, or a note in a color and with an icon of its own: its
-/// `title`, its `lines`, and what may be done under them.
+/// `title`, its `lines`, its `note`, and what may be done under them.
 class Callout extends StatelessWidget {
   const Callout({
     super.key,
     this.title,
     this.lines = const [],
+    this.note,
     this.after,
     this.children = const [],
     this.bad = true,
@@ -214,6 +272,10 @@ class Callout extends StatelessWidget {
 
   final String? title;
   final List<String> lines;
+
+  /// A line that may end in a list, which shows an entry to a line where the
+  /// whole doesn't fit on one.
+  final PreviewNote? note;
 
   /// What follows, apart from the lines.
   final String? after;
@@ -287,6 +349,8 @@ class Callout extends StatelessWidget {
                     ),
                   for (final line in this.lines)
                     Balanced(child: Text(line, style: text)),
+                  if (this.note case final note?)
+                    _Note(note: note, style: text),
                   if (this.after case final after?) ...[
                     if (this.lines.isNotEmpty) const SizedBox.shrink(),
                     Balanced(child: Text(after, style: text)),

@@ -1,17 +1,19 @@
 //! What a call will do, as its tool said, laid out by the forms of its lines:
 //! the first says what the call acts on, its name and, after its last ` · `,
-//! a detail; a line `Note: sentence` is a note; a line `Label: value` is a
-//! field, and a change from one side to the other if its value holds one
-//! ` → `; any other line is plain text. A tool starts each line with its own
-//! words, and what a stranger wrote sits inside one, so that it can't move a
-//! split at the first `: ` or at the last ` · `. A connector's call breaks
-//! that rule, as its lines after the first are arguments, whose keys the
-//! model chose, so [`read_plain`] reads them as plain text. A press that pays
-//! breaks it on every line, as the model wrote what it presses and what it
-//! settles, so [`read_as_written`] splits none. Once split, each part keeps a
-//! range of times on one line, as [`tied`] ties it.
+//! a detail; a line `Note: sentence` is a note, which ends in a list if its
+//! own first `: ` leads two words or more, apart by `, `, and maybe how
+//! many more there are, as ` and 5 more`; a line `Label: value` is a field, and
+//! a change from one side to the other if its value holds one ` → `; any other
+//! line is plain text. A tool starts each line with its own words, and what a
+//! stranger wrote sits inside one, so that it can't move a split at the first
+//! `: ` or at the last ` · `. A connector's call breaks that rule, as its lines
+//! after the first are arguments, whose keys the model chose, so [`read_plain`]
+//! reads them as plain text. A press that pays breaks it on every line, as the
+//! model wrote what it presses and what it settles, so [`read_as_written`]
+//! splits none. Once split, each part keeps a range of times on one line, as
+//! [`tied`] ties it.
 
-use crate::view::{PreviewRow, PreviewView};
+use crate::view::{NoteList, PreviewNote, PreviewRow, PreviewView};
 
 /// The most characters of a field's label.
 const MAX_LABEL_CHARS: usize = 20;
@@ -29,7 +31,7 @@ pub(crate) fn read(lines: Vec<String>) -> Option<PreviewView> {
     let mut notes = Vec::new();
     for line in lines {
         match line.split_once(": ") {
-            Some(("Note", note)) => notes.push(tied(note)),
+            Some(("Note", note)) => notes.push(read_note(note)),
             Some((label, value)) if is_label(label) =>
                 rows.push(field(label, value)),
             _ => rows.push(PreviewRow::Text { text: tied(&line) }),
@@ -107,6 +109,44 @@ fn field(label: &str, value: &str) -> PreviewRow {
     }
 }
 
+/// The note `text`, and the list it ends in, if any.
+fn read_note(text: &str) -> PreviewNote {
+    PreviewNote {
+        text: tied(text),
+        list: note_list(text),
+    }
+}
+
+/// The list that the note `text` ends in: after its first `: `, two entries
+/// or more, apart by `, `, each one word, and maybe ` and N more`. `None` if
+/// it ends in none.
+fn note_list(text: &str) -> Option<NoteList> {
+    let (lead, listed) = text.split_once(": ")?;
+    let (entries, more) = match listed.rsplit_once(" and ") {
+        Some((entries, more)) if is_more(more) => (entries, Some(more)),
+        _ => (listed, None),
+    };
+    let is_word =
+        |entry: &str| !entry.is_empty() && !entry.contains(char::is_whitespace);
+    let mut items = entries.split(", ").map(str::to_owned).collect::<Vec<_>>();
+    if items.len() < 2 || !items.iter().all(|entry| is_word(entry)) {
+        return None;
+    }
+
+    items.extend(more.map(|more| format!("and {more}")));
+    Some(NoteList {
+        lead: tied(&format!("{lead}:")),
+        items,
+    })
+}
+
+/// Whether `text` says how many more entries a list has: `5 more`.
+fn is_more(text: &str) -> bool {
+    text.strip_suffix(" more").is_some_and(|count| {
+        !count.is_empty() && count.bytes().all(|b| b.is_ascii_digit())
+    })
+}
+
 /// `text` with the spaces that a line mustn't break at made no-break: on
 /// either side of an en dash that stands alone, and between a clock's time
 /// and its AM or PM, so that `3:00 – 3:30 PM` stays on one line. A line may
@@ -164,7 +204,16 @@ mod test {
             name: nb(name),
             detail: detail.map(nb),
             rows,
-            notes: notes.iter().copied().map(nb).collect(),
+            notes: notes.iter().copied().map(note).collect(),
+        }
+    }
+
+    /// The note `text`, with the list that it ends in, if any, which
+    /// [`a_notes_list_is_read`] tests.
+    fn note(text: &str) -> PreviewNote {
+        PreviewNote {
+            text: nb(text),
+            list: note_list(text),
         }
     }
 
@@ -338,6 +387,54 @@ mod test {
             &[],
         );
         assert_eq!(shown(lines), Some(laid_out));
+    }
+
+    /// A note ends in a list if words apart by commas, two or more, follow
+    /// its first `: `, and maybe how many more there are; else in none.
+    #[test]
+    fn a_notes_list_is_read() {
+        let lists: [(&str, &str, &[&str]); 2] = [
+            (
+                "Emails the 2 guests: amy@example.com, bo@example.com",
+                "Emails the 2 guests:",
+                &["amy@example.com", "bo@example.com"],
+            ),
+            (
+                "Emails the 8 guests: a@x.example, b@x.example, c@x.example \
+                 and 5 more",
+                "Emails the 8 guests:",
+                &["a@x.example", "b@x.example", "c@x.example", "and 5 more"],
+            ),
+        ];
+        for (text, lead, items) in lists {
+            let list = NoteList {
+                lead: lead.to_owned(),
+                items: items.iter().copied().map(str::to_owned).collect(),
+            };
+            let note = PreviewNote {
+                text: text.to_owned(),
+                list: Some(list),
+            };
+            assert_eq!(read_note(text), note);
+        }
+
+        let sentences = [
+            "Emails the guest, bo@example.com",
+            "Emails your answer to the organizer, amy@example.com",
+            "Charges: once a month, on the 1st",
+            "Emails the 1 guests: amy@example.com",
+            "Emails the 6 guests: amy@example.com and 5 more",
+            "Emails the 2 guests: amy@example.com, ",
+            "Emails the guests: a@x.example, b@x.example and more",
+            "Emails the guests: a@x.example, b@x.example and some more",
+        ];
+        for text in sentences {
+            let note = PreviewNote {
+                text: text.to_owned(),
+                list: None,
+            };
+            assert_eq!(read_note(text), note);
+        }
     }
 
     /// A press's preview read as written keeps each line as it is: a note,

@@ -13,7 +13,9 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         BlocksUpdate,
         ChatSummary,
         FieldPreviewRow,
+        NoteList,
         OpenChatIntent,
+        PreviewNote,
         PreviewView,
         RunView,
         TextPreviewRow,
@@ -53,7 +55,7 @@ const PreviewView moves = PreviewView(
     FieldPreviewRow(label: "Invites", to: "dee@example.com"),
     TextPreviewRow(text: "Changes how the event repeats"),
   ],
-  notes: [note],
+  notes: [PreviewNote(text: note)],
 );
 
 /// What an older home says of a move, in sentences: a name and plain rows.
@@ -610,7 +612,15 @@ void main() {
         ),
         FieldPreviewRow(label: "Invites", to: "dee@example.com"),
       ],
-      notes: [note],
+      notes: [
+        PreviewNote(
+          text: note,
+          list: NoteList(
+            lead: "Emails the 3 guests:",
+            items: ["amy@example.com", "bo@example.com", "dee@example.com"],
+          ),
+        ),
+      ],
     );
     expect(asked(store)!.preview, shown);
   });

@@ -5,6 +5,7 @@ import { dispatch } from "../lib/views.svelte";
 import Icon from "../ui/Icon.svelte";
 import Spinner from "../ui/Spinner.svelte";
 import Disclosure from "./Disclosure.svelte";
+import PreviewNote from "./PreviewNote.svelte";
 import ToolInput from "./ToolInput.svelte";
 import { titleText } from "./tool";
 
@@ -109,10 +110,7 @@ function alwaysAllow() {
           </div>
         {/if}
         {#each preview.notes as note}
-          <p class="callout notice" role="note">
-            <Icon name="mail" size={16} />
-            {note}
-          </p>
+          <PreviewNote {note} />
         {/each}
       </div>
     {/if}

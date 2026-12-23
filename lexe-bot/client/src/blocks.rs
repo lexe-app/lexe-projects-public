@@ -1422,8 +1422,9 @@ pub(crate) mod test {
         keys::{Device, Keys},
         update::Update,
         view::{
-            self, ErrorKind, ErrorView, HomeState, OrderStage, PreviewRow,
-            PreviewView, RoutineRef, RunView, TurnOutcome, WakeStep,
+            self, ErrorKind, ErrorView, HomeState, OrderStage, PreviewNote,
+            PreviewRow, PreviewView, RoutineRef, RunView, TurnOutcome,
+            WakeStep,
         },
     };
 
@@ -3613,7 +3614,10 @@ pub(crate) mod test {
             rows: vec![PreviewRow::Text {
                 text: "Deletes the event".to_owned(),
             }],
-            notes: vec!["Emails the guest, bo@example.com".to_owned()],
+            notes: vec![PreviewNote {
+                text: "Emails the guest, bo@example.com".to_owned(),
+                list: None,
+            }],
         };
         assert_eq!(said, Some(laid_out));
         let (call, said) = shown(None);
