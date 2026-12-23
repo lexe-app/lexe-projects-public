@@ -106,6 +106,45 @@ impl Client {
         Self::fake_on(WebPlatform::new(), scenario)
     }
 
+    /// Play the demo from the page's tapes directory. Local previews
+    /// can supply their own story list as JSON.
+    #[cfg(target_arch = "wasm32")]
+    pub fn demo(
+        base: String,
+        stories: Option<String>,
+    ) -> Result<Client, JsError> {
+        use std::sync::Arc;
+
+        use lexe_bot_client::{fake::demo, platform::web::WebPlatform};
+
+        let stories = match stories {
+            Some(json) => serde_json::from_str(&json)?,
+            None => demo::stories(),
+        };
+        // Use Web Locks where available, with a stand-in for tests on
+        // versions of Node that lack them.
+        #[allow(clippy::arc_with_non_send_sync)]
+        let platform = Arc::new(WebPlatform::with_test_lease());
+        Ok(Self(client::Client::demo_from(
+            platform,
+            demo::Source::Web(base),
+            stories,
+        )))
+    }
+
+    /// Control the playing story in the demo.
+    #[wasm_bindgen(js_name = demoAction)]
+    pub fn demo_action(
+        &self,
+        #[wasm_bindgen(
+            unchecked_param_type = r#""pause" | "resume" | "skip" | "next""#
+        )]
+        action: &str,
+    ) -> Result<(), JsError> {
+        self.0.demo(serde_json::from_value(action.into())?);
+        Ok(())
+    }
+
     /// [`Client::fake`] for tests in Node, which has no Web Locks: every
     /// such client gets the account, as no browser's may.
     #[cfg(target_arch = "wasm32")]

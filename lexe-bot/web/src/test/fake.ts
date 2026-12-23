@@ -9,7 +9,7 @@ import type { FakeScenario } from "../../wasm/lexe_bot_wasm.js";
 // Node's, which the app's types leave out. Tests run in `web/`.
 const fs = "node:fs";
 const { readFileSync } = await import(/* @vite-ignore */ fs);
-const wasm = readFileSync("wasm/lexe_bot_wasm_bg.wasm");
+export const wasm = readFileSync("wasm/lexe_bot_wasm_bg.wasm");
 
 /** Starts the fake in `scenario`; the views and dispatch it drives. */
 export async function startFake(scenario: FakeScenario) {

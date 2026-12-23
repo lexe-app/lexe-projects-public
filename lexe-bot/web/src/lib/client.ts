@@ -1,13 +1,8 @@
 /**
- * Makes the client the app runs on: the one place that chooses it, from the
- * build's environment (`.env` files or the shell, as Vite reads them):
- *
- * - `VITE_LEXE_BOT_CLIENT`: `fake`, an in-memory account with a scripted
- *   agent; `dev`, a dev stack's; or `staging` or `prod`, that deployment's
- *   servers. A build must name one (`vite.config.ts`); under Vite's dev
- *   server it is `fake` unless named, and starts in the scenario that
- *   `?fake=<name>` names.
- * - For `dev`: `VITE_LEXE_BOT_CLOUD_URL`, lexe.cloud's backend.
+ * `VITE_LEXE_BOT_CLIENT` selects the scripted fake, the recorded demo or
+ * a deployment (`dev`, `staging` or `prod`). Builds must name a client.
+ * Vite's dev server defaults to the fake and reads its scenario from
+ * `?fake=<name>`. A dev stack also sets `VITE_LEXE_BOT_CLOUD_URL`.
  *
  * For `dev`, lexe.bot's backend is this page's origin: it serves the built
  * page, and Vite's dev server proxies `/v1` to it. For a deployment, it is
@@ -24,17 +19,20 @@ import type {
   ZoneView,
 } from "../../wasm/lexe_bot_wasm.js";
 
-/** Which servers the client talks to: none for the fake, or a stack's. */
-export type ClientKind = "fake" | "dev" | "staging" | "prod";
+/** The fake and demo each run an in-memory account. */
+export type ClientKind = "fake" | "demo" | "dev" | "staging" | "prod";
 
 const env = import.meta.env;
 
 const named = env.VITE_LEXE_BOT_CLIENT;
 export const clientKind: ClientKind =
-  named === "dev" || named === "staging" || named === "prod" ? named : "fake";
+  named === "demo" || named === "dev" || named === "staging" || named === "prod"
+    ? named
+    : "fake";
 
 /** What the page shows a person it runs, or null for prod's client. */
 export const CLIENT_LABELS: Record<ClientKind, string | null> = {
+  demo: "Demo: a recorded chat",
   fake: "Demo: a pretend account",
   dev: "Dev: a stack on this machine",
   staging: "Staging",
@@ -247,7 +245,19 @@ export async function makeClient(): Promise<Client> {
   trashNote = wasm.trashNote;
   console.info(`lexe.bot runs the ${clientKind} client`);
   const device = deviceName(navigator.userAgent);
+  const demo = async () => {
+    const base = `${location.origin}/tapes`;
+    const manifest = import.meta.env.LEXE_BOT_DEMO_MANIFEST;
+    if (!manifest) {
+      return wasm.Client.demo(base, import.meta.env.LEXE_BOT_DEMO_STORIES);
+    }
+    const list = await fetch(manifest);
+    if (!list.ok) throw new Error("Could not load demo stories.json");
+    return wasm.Client.demo(base, await list.text());
+  };
   switch (clientKind) {
+    case "demo":
+      return demo();
     case "dev":
       return wasm.Client.dev(
         location.origin,
@@ -260,6 +270,7 @@ export async function makeClient(): Promise<Client> {
       return wasm.Client.prod(device);
     case "fake": {
       const scenario = fakeScenario();
+      if (scenario === "demo") return demo();
       const client = wasm.Client.fake(scenario);
       if (scenario === "wallet_waits") {
         endWallet = (end) => client.endWallet(end);

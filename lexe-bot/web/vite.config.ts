@@ -3,13 +3,14 @@ import { join } from "node:path";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
 import { loadEnv, type Plugin, searchForWorkspaceRoot } from "vite";
 import { defineConfig } from "vitest/config";
+import { demoTapes } from "./demo.ts";
 import { appName } from "./src/lib/deployment.ts";
 
 // In a dev stack, lexe.bot's backend, whose API the page reaches at its own
 // origin, as it does when the backend serves it. The dev stack sets it.
 const backend = process.env.LEXE_BOT_DEV_BACKEND;
 
-const CLIENTS = ["fake", "dev", "staging", "prod"];
+const CLIENTS = ["fake", "demo", "dev", "staging", "prod"];
 
 /**
  * Require an explicit client for every build so a deployment never runs
@@ -80,7 +81,13 @@ export default defineConfig(({ command, mode }) => {
   const env = loadEnv(mode, process.cwd(), "VITE_LEXE_BOT_");
   if (command === "build") checkClient(env);
   return {
-    plugins: [svelte(), deployment(env.VITE_LEXE_BOT_CLIENT), frameKit()],
+    plugins: [
+      svelte(),
+      deployment(env.VITE_LEXE_BOT_CLIENT),
+      frameKit(),
+      !process.env.VITEST &&
+        demoTapes(command === "build", env.VITE_LEXE_BOT_CLIENT),
+    ],
     build: {
       outDir: "out",
       // Keep assets as separate files. The backend's content security
@@ -98,7 +105,7 @@ export default defineConfig(({ command, mode }) => {
     // Use the browser version of Svelte so tests can mount components.
     resolve: process.env.VITEST ? { conditions: ["browser"] } : undefined,
     test: {
-      include: ["src/**/*.test.ts"],
+      include: ["src/**/*.test.ts", "scripts/demo.test.ts"],
       setupFiles: ["src/test/language.ts"],
     },
   };

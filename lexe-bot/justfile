@@ -123,9 +123,19 @@ web-dev: web-install web-wasm
 web-install:
     cd web && npm install --no-fund --no-audit
 
-# Build into web/out/ with `client` set to `fake`, `staging` or `prod`.
+# Build into web/out/ with `client` set to `fake`, `demo`, `staging` or `prod`.
+# Set LEXE_BOT_DEMO_LOCAL=1 to preview the dev server's tapes in a demo build.
+# For offline builds, LEXE_BOT_BROTLI can name a local brotli executable.
 web-build client="fake": web-install web-wasm
-    cd web && VITE_LEXE_BOT_CLIENT={{ client }} npm run build
+    #!/usr/bin/env bash
+    set -euo pipefail
+    (cd web && /usr/bin/env VITE_LEXE_BOT_CLIENT={{ client }} npm run build)
+    if [[ "{{ client }}" == demo ]]; then
+        nixpkgs="github:NixOS/nixpkgs/$(jq -r .nodes.nixpkgs.locked.rev ../lexe-cloud/flake.lock)"
+        brotli=${LEXE_BOT_BROTLI:-$(nix build --no-link --print-out-paths "$nixpkgs#brotli")/bin/brotli}
+        find web/out -type f \( -name '*.lbdt' -o -name '*.js' -o -name '*.wasm' -o -name '*.css' -o -name '*.html' \) \
+            -exec "$brotli" -k {} +
+    fi
 
 # Build the clients' core for browsers into web/wasm/.
 web-wasm: (wasm-build "web/wasm")

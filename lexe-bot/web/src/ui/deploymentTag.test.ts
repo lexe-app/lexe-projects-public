@@ -29,6 +29,7 @@ describe("the wordmark's tag", () => {
   it("names a test deployment, and nothing else", () => {
     const tags: Record<ClientKind, string | null> = {
       fake: null,
+      demo: null,
       dev: "Dev",
       staging: "Staging",
       prod: null,

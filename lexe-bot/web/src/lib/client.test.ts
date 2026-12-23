@@ -14,6 +14,7 @@ const wasm = vi.hoisted(() => ({
   zoneView: () => null,
   trashNote: () => "",
   Client: {
+    demo: vi.fn((_base: string, _stories?: string) => "demo"),
     dev: vi.fn(() => "dev"),
     staging: vi.fn(() => "staging"),
     prod: vi.fn(() => "prod"),
@@ -30,7 +31,7 @@ async function made(build: { dev: boolean; client?: string }, search: string) {
   vi.resetModules();
   vi.stubEnv("DEV", build.dev);
   if (build.client) vi.stubEnv("VITE_LEXE_BOT_CLIENT", build.client);
-  vi.stubGlobal("location", { origin: "https://app.lexe.bot", search });
+  vi.stubGlobal("location", { origin: "http://127.0.0.1", search });
   vi.spyOn(console, "info").mockImplementation(() => {});
   const { makeClient } = await import("./client");
   return makeClient();
@@ -44,10 +45,29 @@ describe("makeClient", () => {
   });
 
   it("runs the client the build names, whatever the page asks", async () => {
-    for (const client of ["staging", "prod"]) {
+    for (const client of ["demo", "staging", "prod"]) {
       const build = { dev: false, client };
       expect(await made(build, "?fake=signed_in")).toBe(client);
     }
+    expect(wasm.Client.fake).not.toHaveBeenCalled();
+  });
+
+  it("never reads the scenario in a demo build", async () => {
+    vi.resetModules();
+    vi.stubEnv("DEV", false);
+    vi.stubEnv("VITE_LEXE_BOT_CLIENT", "demo");
+    vi.stubGlobal("location", {
+      origin: "http://127.0.0.1",
+      get search() {
+        throw new Error("Read the query string");
+      },
+    });
+    const { makeClient } = await import("./client");
+    expect(await makeClient()).toBe("demo");
+    expect(wasm.Client.demo).toHaveBeenCalledWith(
+      "http://127.0.0.1/tapes",
+      undefined,
+    );
     expect(wasm.Client.fake).not.toHaveBeenCalled();
   });
 
@@ -56,6 +76,41 @@ describe("makeClient", () => {
     expect(await made({ dev: true }, "?signed-in")).toBe("fake signed_in");
     const offline = "?fake=sync_offline";
     expect(await made({ dev: true }, offline)).toBe("fake sync_offline");
+  });
+
+  it("uses the built stories even when DEV is true", async () => {
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    const build = { dev: true, client: "demo" };
+    const base = "http://127.0.0.1/tapes";
+    expect(await made(build, "?fake=signed_in")).toBe("demo");
+    expect(wasm.Client.demo).toHaveBeenLastCalledWith(base, undefined);
+    vi.stubEnv("LEXE_BOT_DEMO_STORIES", "[]");
+    expect(await made(build, "")).toBe("demo");
+    expect(wasm.Client.demo).toHaveBeenLastCalledWith(base, "[]");
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("reads the local story list only for the served demo", async () => {
+    vi.stubEnv("LEXE_BOT_DEMO_MANIFEST", "/tapes/stories.json");
+    const fetch = vi.fn(async () => new Response("[]"));
+    vi.stubGlobal("fetch", fetch);
+    expect(await made({ dev: true }, "?fake=signed_in")).toBe("fake signed_in");
+    expect(fetch).not.toHaveBeenCalled();
+    expect(await made({ dev: true }, "?fake=demo")).toBe("demo");
+    const base = "http://127.0.0.1/tapes";
+    expect(fetch).toHaveBeenCalledWith("/tapes/stories.json");
+    expect(wasm.Client.demo).toHaveBeenCalledWith(base, "[]");
+  });
+
+  it("keeps a broken story list out of other fake scenarios", async () => {
+    vi.stubEnv("LEXE_BOT_DEMO_MANIFEST", "/tapes/stories.json");
+    vi.stubGlobal("fetch", async () => new Response(null, { status: 500 }));
+    await expect(made({ dev: true }, "?fake=demo")).rejects.toThrow(
+      "Could not load demo stories.json",
+    );
+    expect(wasm.Client.demo).not.toHaveBeenCalled();
+    expect(await made({ dev: true }, "")).toBe("fake signed_out");
   });
 
   it("starts a built fake signed out, whatever the page asks", async () => {
