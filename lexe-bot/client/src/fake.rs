@@ -15257,7 +15257,7 @@ mod test {
             model_fixed: true,
             new_chat_model: Some("glm-5.3".to_owned()),
             mode: ApprovalMode::Ask,
-            send: SendView::new(SendMode::Ask),
+            send: SendView::new(SendMode::Ask, ApprovalMode::Ask),
             memory: false,
             about: settings.about,
             deposit: DepositView::NotKept {

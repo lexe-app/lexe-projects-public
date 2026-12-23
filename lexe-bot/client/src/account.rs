@@ -3910,13 +3910,14 @@ impl AccountState {
         let settings = self.settings();
         let model = settings.and_then(|s| s.model.as_ref());
         let mode = settings.map_or(Mode::default(), |s| *s.mode);
+        let mode = helpers::approval_mode(mode);
         let send = settings.map_or(LogSendMode::default(), |s| *s.send);
         SettingsView {
             model: model.map(|model| model.0.clone()),
             model_fixed: settings.is_some_and(|s| s.model_fixed),
             new_chat_model: self.turn_model(None),
-            mode: helpers::approval_mode(mode),
-            send: SendView::new(helpers::send_mode(send)),
+            mode,
+            send: SendView::new(helpers::send_mode(send), mode),
             memory: settings.is_none_or(|s| s.memory),
             about: self.about_view(),
             deposit,

@@ -697,12 +697,20 @@ pub struct ConfirmView {
 }
 
 impl SendView {
-    pub(crate) fn new(mode: SendMode) -> Self {
-        let detail = match mode {
-            SendMode::Ask =>
+    /// The setting at `mode`, in the words that are true beside the
+    /// approval mode `approval`.
+    pub(crate) fn new(mode: SendMode, approval: ApprovalMode) -> Self {
+        let detail = match (mode, approval) {
+            (SendMode::Ask, _) =>
                 "The agent asks before it sends a mail or invites people to \
                  an event, even when it asks before nothing else.",
-            SendMode::Auto =>
+            // A chat asks before every change, so only a routine sends
+            // unasked.
+            (SendMode::Auto, ApprovalMode::Ask) =>
+                "The agent still asks in a chat, as it asks before every \
+                 change. A routine that goes ahead without asking sends mail \
+                 and invites people without showing you first.",
+            (SendMode::Auto, ApprovalMode::Auto) =>
                 "The agent sends mail from your address and invites people \
                  to events without showing you first.",
         };
@@ -4057,6 +4065,23 @@ mod test {
             free: false,
             level: PrivacyLevel::Tee,
         }
+    }
+
+    /// Sends go unasked in a chat only while changes do, so beside an
+    /// approval mode that asks, the setting speaks of routines alone.
+    #[test]
+    fn a_send_setting_says_where_it_sends_unasked() {
+        let detail = |mode, approval| SendView::new(mode, approval).detail;
+        let asks = detail(SendMode::Ask, ApprovalMode::Ask);
+        assert_eq!(asks, detail(SendMode::Ask, ApprovalMode::Auto));
+        assert!(asks.starts_with("The agent asks before it sends a mail"));
+
+        let routines = detail(SendMode::Auto, ApprovalMode::Ask);
+        assert!(routines.starts_with("The agent still asks in a chat"));
+        assert!(routines.contains("A routine that goes ahead"));
+
+        let everywhere = detail(SendMode::Auto, ApprovalMode::Auto);
+        assert!(everywhere.starts_with("The agent sends mail from your"));
     }
 
     fn costs(models: Vec<ModelInfo>) -> Vec<Option<f64>> {
