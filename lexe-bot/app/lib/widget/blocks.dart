@@ -3138,8 +3138,8 @@ class ApprovalCard extends StatelessWidget {
         children: [
           OutlinedButton(
             onPressed: () => this.answer(false),
-            style: smallButton,
-            child: const Text("Deny"),
+            style: _answerButton,
+            child: const _Answer(icon: LxIcons.close, word: "Deny"),
           ),
           if (this.approval.always)
             OutlinedButton(
@@ -3149,8 +3149,8 @@ class ApprovalCard extends StatelessWidget {
             ),
           FilledButton(
             onPressed: () => this.answer(true),
-            style: smallButton,
-            child: const Text("Allow"),
+            style: _answerButton,
+            child: const _Answer(icon: LxIcons.check, word: "Allow"),
           ),
         ],
       ),
@@ -3270,6 +3270,39 @@ class ApprovalCard extends StatelessWidget {
       ),
     );
   }
+}
+
+/// Deny's and Allow's button: less room before the symbol than after the word,
+/// as the symbol's own box has some, so that the two look centered.
+final ButtonStyle _answerButton = smallButton.copyWith(
+  padding: const WidgetStatePropertyAll(
+    EdgeInsets.only(left: 13, right: Space.s400),
+  ),
+);
+
+/// What Deny's or Allow's button shows: the answer's `word`, after a symbol, as
+/// decoration. Nearer than a button's own icon would be, so that three
+/// buttons fit on a phone's line; and at least as wide as Allow's, so that
+/// Deny's button is no narrower.
+class _Answer extends StatelessWidget {
+  const _Answer({required this.icon, required this.word});
+
+  final IconData icon;
+  final String word;
+
+  @override
+  Widget build(BuildContext context) => ConstrainedBox(
+    constraints: const BoxConstraints(minWidth: 57),
+    child: Row(
+      mainAxisAlignment: MainAxisAlignment.center,
+      mainAxisSize: MainAxisSize.min,
+      spacing: Space.s100,
+      children: [
+        Icon(this.icon, size: 16),
+        Flexible(child: Text(this.word)),
+      ],
+    ),
+  );
 }
 
 /// What a call will do, as its tool said, as a small record: what it acts

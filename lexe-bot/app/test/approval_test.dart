@@ -69,15 +69,17 @@ const PreviewView moved = PreviewView(
 );
 
 /// The card of an approval of `shell` in `state`, with `why`, saying what the
-/// call will do as `preview` lays it out, `width` wide.
+/// call will do as `preview` lays it out, `width` wide, and offering Always
+/// allow if `always`.
 Future<void> pumpCard(
   WidgetTester tester, {
   String? why,
   PreviewView? preview,
   ApprovalState state = const AskedApprovalState(signed: false),
+  bool always = false,
   double width = 800,
 }) async {
-  tester.view.physicalSize = Size(width, 900) * tester.view.devicePixelRatio;
+  tester.view.physicalSize = Size(width, 1200) * tester.view.devicePixelRatio;
   addTearDown(tester.view.resetPhysicalSize);
   final t = TestStore()..signIn();
   await tester.pumpWidget(
@@ -93,7 +95,7 @@ Future<void> pumpCard(
             preview: preview,
             state: state,
             why: why,
-            always: false,
+            always: always,
             callsConnector: false,
             showsInput: false,
             alwaysAsks: false,
@@ -440,6 +442,34 @@ void main() {
     for (final line in said) {
       expect(find.text(line), findsOne);
     }
+  });
+
+  testWidgets("marks Deny and Allow with a symbol, which isn't read out", (
+    tester,
+  ) async {
+    final semantics = tester.ensureSemantics();
+    for (final width in [800.0, 320.0]) {
+      await pumpCard(tester, always: true, width: width);
+      expect(tester.takeException(), isNull);
+      for (final (type, word, icon) in [
+        (OutlinedButton, "Deny", LxIcons.close),
+        (FilledButton, "Allow", LxIcons.check),
+      ]) {
+        final button = find.widgetWithText(type, word);
+        final symbol = find.descendant(of: button, matching: find.byIcon(icon));
+        expect(
+          tester.getTopRight(symbol).dx,
+          lessThan(tester.getTopLeft(find.text(word)).dx),
+        );
+        expect(find.bySemanticsLabel(word), findsOne);
+      }
+      final always = find.widgetWithText(OutlinedButton, "Always allow");
+      expect(
+        find.descendant(of: always, matching: find.byType(Icon)),
+        findsNothing,
+      );
+    }
+    semantics.dispose();
   });
 
   testWidgets("stands in for its call's row until it is answered", (

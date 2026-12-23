@@ -1,5 +1,6 @@
-// A routine's row and a chat's header on a phone 402 wide, in the app's
-// font. Apart from the other tests, as the app's font, once loaded, stays.
+// A routine's row and a chat's header on a phone 402 wide, and an approval's
+// buttons on narrower ones, in the app's font. Apart from the other tests, as
+// the app's font, once loaded, stays.
 
 import 'dart:ui' show BoxHeightStyle;
 
@@ -18,8 +19,9 @@ import 'package:flutter/services.dart' show FontLoader, rootBundle;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/route/chat.dart' show ChatHeader;
 import 'package:lexe_bot/route/routines.dart' show RoutinesPage;
-import 'package:lexe_bot/style.dart' show Fonts, LxIcons, LxTheme;
+import 'package:lexe_bot/style.dart' show Fonts, LxIcons, LxTheme, Space;
 
+import 'approval_test.dart' show pumpCard;
 import 'fixtures.dart';
 
 /// A phone 402 wide, as a 6.3-inch iPhone, in the app's font.
@@ -179,5 +181,20 @@ void main() {
     expect(find.byTooltip("Desktop"), findsOne);
     expect(find.bySemanticsLabel("See the agent's browser"), findsOne);
     expect(paragraph(tester, "Weekend in Porto").didExceedMaxLines, isFalse);
+  });
+
+  testWidgets("an approval's three buttons share a line, Deny's as wide as "
+      "Allow's", (tester) async {
+    await phone(tester);
+    Rect button(Type type, String word) =>
+        tester.getRect(find.widgetWithText(type, word));
+    for (final width in [390.0, 375.0]) {
+      await pumpCard(tester, always: true, width: width - 2 * Space.s400);
+      final deny = button(OutlinedButton, "Deny");
+      final always = button(OutlinedButton, "Always allow");
+      final allow = button(FilledButton, "Allow");
+      expect({deny.top, always.top, allow.top}, hasLength(1));
+      expect(deny.width, allow.width);
+    }
   });
 }
