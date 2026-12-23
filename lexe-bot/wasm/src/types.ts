@@ -956,9 +956,9 @@ export type ConnectorToolView = { name: string,
  */
 title: string | null, 
 /**
- * Whether a call of it asks the user first: unless it is a listed
- * service's tool whose server says it changes nothing, or the user
- * allowed it always.
+ * Whether a call of it asks the user first: unless the user allowed it
+ * always, or it is a listed service's tool and the mode is `auto` or
+ * its server says it changes nothing.
  */
 asks: boolean, 
 /**

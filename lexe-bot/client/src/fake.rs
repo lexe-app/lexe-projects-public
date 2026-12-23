@@ -87,8 +87,8 @@
 //!   `remove_connector` is answered at once: a listed service's revoked, an
 //!   address's not. HEY is a service whose tools that send are read: a message
 //!   that names a to-do calls its tool that adds one, where HEY is connected,
-//!   which asks unless the user allowed it always, as it is now; its tool that
-//!   sends asks every time.
+//!   which asks in `ask` unless the user allowed it always, as it is now; its
+//!   tool that sends asks every time.
 //! - "Cloud"'s computer holds a few files, which its sessions list and read
 //!   (`files`); "Work laptop" shows none. This device keeps copies of those it
 //!   opens, in memory, until it signs out, and "Cloud" says which of them
@@ -497,9 +497,9 @@ pub enum Scenario {
     /// Signed in, with the cloud home awake and a chat on it waiting at the
     /// agent's offer to connect HEY.
     ConnectorOfferWaiting,
-    /// Signed in, with the cloud home awake, HEY connected to it, and a chat
-    /// on it waiting at the agent's call of HEY's tool that sends an email,
-    /// which asks every time.
+    /// Signed in, with approvals on `ask`, the cloud home awake, HEY
+    /// connected to it, and a chat on it waiting at the agent's call of
+    /// HEY's tool that sends an email, which asks every time.
     ConnectorCallWaiting,
     /// Signed in, with the cloud home awake, the user's calendar at Google
     /// connected to it, and a chat on it waiting at the agent's change of
@@ -5455,8 +5455,8 @@ impl Ctx {
     }
 
     /// Adds a to-do at HEY, if `home` has HEY connected, by a call of its
-    /// tool that asks, unless the user allowed it always as it is now, as a
-    /// home's gate has it. A home without HEY looks at the notes.
+    /// tool that asks in `ask`, unless the user allowed it always as it is
+    /// now, as a home's gate has it. A home without HEY looks at the notes.
     async fn add_todo(
         &self,
         home: HomeId,
@@ -5474,19 +5474,20 @@ impl Ctx {
             let mut allowed = allow.into_iter().flat_map(|allow| &allow.tools);
             let allowed =
                 allowed.any(|a| a.name == tool.name && a.hash == tool.hash);
-            Some((hey.clone(), tool.clone(), allowed))
+            let mode = model.settings().map_or(Mode::default(), |s| *s.mode);
+            Some((hey.clone(), tool.clone(), mode == Mode::Auto || allowed))
         });
-        let Some((hey, tool, allowed)) = found else {
+        let Some((hey, tool, unasked)) = found else {
             return self.look_at_notes(home, chat).await;
         };
 
         self.assistant(home, chat, None, script::TODO_REPLY).await?;
         let arguments = json!({ "title": script::TODO_TITLE });
-        let gate = (!allowed).then_some(Gate::Approval);
+        let gate = (!unasked).then_some(Gate::Approval);
         let call = self
             .connector_call(home, chat, &hey, &tool, arguments, gate)
             .await?;
-        if !allowed {
+        if !unasked {
             return Ok(None);
         }
         self.run(home, chat, RunState::Tool);
@@ -6412,17 +6413,7 @@ impl World {
         let cloud = self.homes.values().find(|h| h.kind == HomeKind::Cloud);
         let cloud = cloud.expect("Seeded").id;
         let at = now - 60 * 60 * 1000;
-        let settings = Settings {
-            model: None,
-            model_fixed: false,
-            mode: Mode::Ask.into(),
-            send: Default::default(),
-            unattended: true,
-            wallet_budget: None,
-            memory: true,
-            rest: Map::new(),
-        };
-        self.write(self.device.writer, at, Body::Settings(settings));
+        self.write_modes(at, Mode::Ask, SendMode::Ask);
         let routine = Routine {
             id: self.next_id(),
             home: cloud,
@@ -7166,19 +7157,21 @@ impl World {
         seed.tool_call(OFFER_CONNECTOR, &input, Some(Gate::Approval), None);
     }
 
-    /// A chat on `home`, from a few minutes before `now`, waiting at the
-    /// agent's call of `hey`'s tool that sends an email, which asks every
-    /// time, as a home binds it.
+    /// Approvals on `ask`, and a chat on `home`, from a few minutes before
+    /// `now`, waiting at the agent's call of `hey`'s tool that sends an
+    /// email, which asks every time, as a home binds it.
     fn connector_call_waits(
         &mut self,
         home: HomeId,
         now: u64,
         hey: &Connector,
     ) {
+        let at = now - 5 * 60 * 1000;
+        self.write_modes(at, Mode::Ask, SendMode::Ask);
         let device = self.device.writer;
         let tool = hey.tools.iter().find(|t| t.name == script::SEND_MAIL);
         let tool = tool.expect("Seeded");
-        let mut seed = Seeder::new(self, home, now - 5 * 60 * 1000);
+        let mut seed = Seeder::new(self, home, at);
         seed.new_chat(device, script::CONNECTOR_SEND_ASK, "Thanking Hatch");
         seed.assistant(None, script::CONNECTOR_SEND_REPLY);
         let arguments = json!({
@@ -7326,17 +7319,7 @@ impl World {
     /// before `now` where the agent sent a mail without asking.
     fn sends_unasked(&mut self, home: HomeId, now: u64) {
         let at = now - 5 * 60 * 1000;
-        let settings = Settings {
-            model: None,
-            model_fixed: false,
-            mode: Mode::Auto.into(),
-            send: SendMode::Auto.into(),
-            unattended: true,
-            wallet_budget: None,
-            memory: true,
-            rest: Map::new(),
-        };
-        self.write(self.device.writer, at, Body::Settings(settings));
+        self.write_modes(at, Mode::Auto, SendMode::Auto);
         let device = self.device.writer;
         let mut seed = Seeder::new(self, home, at);
         seed.new_chat(device, script::LATE_ASK, "Running late");
@@ -7358,6 +7341,21 @@ impl World {
         });
         seed.assistant(None, script::LATE_REPLY);
         seed.ack(Outcome::Done);
+    }
+
+    /// Writes settings at `at` with approvals on `mode` and `send`.
+    fn write_modes(&mut self, at: u64, mode: Mode, send: SendMode) {
+        let settings = Settings {
+            model: None,
+            model_fixed: false,
+            mode: mode.into(),
+            send: send.into(),
+            unattended: true,
+            wallet_budget: None,
+            memory: true,
+            rest: Map::new(),
+        };
+        self.write(self.device.writer, at, Body::Settings(settings));
     }
 
     /// Halts `home`, as [`Scenario::HomeHalted`] has it, with a chat from a

@@ -8,8 +8,8 @@ use std::collections::BTreeSet;
 use lexe_bot_core::{
     ids::{ChatId, ConnectorId, HomeId},
     log::{
-        AllowedTool, Connector, ConnectorState, ConnectorTool, Gate, Node,
-        Payload, Request, ToolAllow,
+        AllowedTool, Connector, ConnectorState, ConnectorTool, Gate, Mode,
+        Node, Payload, Request, ToolAllow,
     },
     session::{
         ConnectionsState, ConnectorTarget, ListedConnector, SecretValue,
@@ -255,14 +255,17 @@ impl AccountState {
             let mut tools = allow.into_iter().flat_map(|allow| &allow.tools);
             tools.any(|allowed| helpers::allows(allowed, tool))
         };
+        let mode = self.settings().map_or(Mode::default(), |s| *s.mode);
         // A server may list a name twice, whose first the home calls.
         let mut named = BTreeSet::new();
         let tools = connector.tools.iter();
         let tools = tools.filter(|tool| named.insert(&tool.name));
         let tools = tools.map(|tool| {
-            // As the home, which believes only a listed service's hints and
-            // says which tools ask whatever the user allows.
-            let trusted = connector.listed.is_some() && tool.read_only;
+            // As the home, which runs a listed service's tool unasked in
+            // `auto`, and in `ask` if its server says it changes nothing,
+            // but for those it says ask whatever the user allows.
+            let trusted = connector.listed.is_some()
+                && (mode == Mode::Auto || tool.read_only);
             let always_asks = tool.always_asks == Some(true);
             let always_allowed = !trusted && !always_asks && allowed(tool);
             ConnectorToolView {
@@ -813,13 +816,22 @@ pub(crate) mod test {
         assert_eq!(shown(&log).len(), 2);
     }
 
-    /// A tool asks unless it is a listed service's that reads, or the user
-    /// allowed it always as it is now, and a removal shows while it waits
-    /// for the home. A name its server lists twice shows once, as the
-    /// first, which the home calls.
+    /// Has `log`'s account in `mode`.
+    fn set_mode(log: &mut Log, mode: Mode) {
+        let settings =
+            log.state
+                .new_settings(None, false, mode, Default::default(), true);
+        log.write(device(), Body::Settings(settings));
+    }
+
+    /// In `ask`, a tool asks unless it is a listed service's that reads, or
+    /// the user allowed it always as it is now, and a removal shows while
+    /// it waits for the home. A name its server lists twice shows once, as
+    /// the first, which the home calls.
     #[test]
     fn a_tool_asks_unless_it_reads_or_is_allowed() {
         let mut log = started();
+        set_mode(&mut log, Mode::Ask);
         let mut hey = hey_connector();
         hey.tools.push(ConnectorTool {
             hash: [9; 32],
@@ -894,11 +906,12 @@ pub(crate) mod test {
     }
 
     /// A tool its home says asks every time shows so, and as not allowed
-    /// always though the user allowed it; one from a home before it said
-    /// shows as it did.
+    /// always though the user allowed it; in `ask`, one from a home before
+    /// it said shows as it did.
     #[test]
     fn a_tool_its_home_says_always_asks_shows_so() {
         let mut log = started();
+        set_mode(&mut log, Mode::Ask);
         let mut hey = hey_connector();
         hey.tools[1].always_asks = Some(true);
         log.keep_connector(hey.clone());
@@ -922,6 +935,46 @@ pub(crate) mod test {
         hey.tools[1].always_asks = None;
         log.keep_connector(hey);
         assert_eq!(shown(&log), (false, true, false));
+    }
+
+    /// In `auto`, a listed service's tool asks only if its home says it
+    /// asks every time, and none shows as allowed always, as none would ask
+    /// anyway; an added server's tool asks in both modes, a read included.
+    #[test]
+    fn a_listed_services_tool_asks_only_in_ask() {
+        let mut log = started();
+        let mut hey = hey_connector();
+        hey.tools.push(ConnectorTool {
+            always_asks: Some(true),
+            ..tool("send_draft", false)
+        });
+        log.keep_connector(hey.clone());
+        let tasks = connector(2, "Tasks", "https://tasks.example/mcp", None);
+        log.keep_connector(tasks);
+        let allow = ToolAllow {
+            home: home(),
+            connector: hey.id,
+            tools: vec![AllowedTool {
+                name: "send".to_owned(),
+                hash: tool("send", false).hash,
+            }],
+            rest: Map::new(),
+        };
+        log.write(device(), Body::ToolAllow(allow));
+
+        // Each tool's `asks` and `always_allowed`, HEY's then Tasks'.
+        let shown = |log: &Log| {
+            let views = log.state.connector_views(home());
+            let tools = views.iter().flat_map(|view| &view.tools);
+            tools
+                .map(|t| (t.asks, t.always_allowed))
+                .collect::<Vec<_>>()
+        };
+        let (asking, allowed, quiet) =
+            ((true, false), (false, true), (false, false));
+        assert_eq!(shown(&log), [quiet, quiet, asking, asking, asking]);
+        set_mode(&mut log, Mode::Ask);
+        assert_eq!(shown(&log), [quiet, allowed, asking, asking, asking]);
     }
 
     /// A connector connects by a flow, as a connection does: its name shows

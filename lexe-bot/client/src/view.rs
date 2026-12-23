@@ -2588,9 +2588,9 @@ pub struct ConnectorToolView {
     pub name: String,
     /// One line, as the server gives it.
     pub title: Option<String>,
-    /// Whether a call of it asks the user first: unless it is a listed
-    /// service's tool whose server says it changes nothing, or the user
-    /// allowed it always.
+    /// Whether a call of it asks the user first: unless the user allowed it
+    /// always, or it is a listed service's tool and the mode is `auto` or
+    /// its server says it changes nothing.
     pub asks: bool,
     /// Whether the user allowed it always, as it is now, so that it asks
     /// no more until `ask_again`: never one that would not ask anyway.
