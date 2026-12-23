@@ -1,15 +1,14 @@
-# The shared confidential host: slots, each a NixOS container
-# (systemd-nspawn) declared under `lexe-cloud.tenantSlots.<slot>`. Each slot
-# gets its own user namespace (container root is an unprivileged 65536-wide
-# host uid range), a private veth with NAT, an egress policy that lets it
-# reach the internet and nothing else, ceilings on its bandwidth and on its
-# new connections, and cgroup limits. hostd (hostd.nix) puts a provisioned
-# container in a free slot: it opens the container's instance volume, LUKS2, as
-# the container's root and starts the container, which boots as far as it
-# does without its home while hostd waits for the data disk. It then opens
-# that, LUKS2 too, at /run/lexe-cloud/homes/<slot>, and brings it into the
-# container at /home/agent. Nothing starts a slot at boot. What runs inside
-# comes from `lexe-cloud.tenantModule`.
+# `lexe-cloud.tenantSlots.<slot>` declares a NixOS container managed by
+# systemd-nspawn. Each slot has its own user namespace backed by 65536
+# unprivileged host UIDs, a private veth with NAT, internet-only egress,
+# bandwidth and connection rate limits, and cgroup limits.
+#
+# Slots stay stopped at host boot. To start a provisioned container in a
+# free slot, hostd opens the LUKS2 instance volume as the container root.
+# The container starts without its home while hostd waits for the data
+# disk. hostd opens the LUKS2 data disk at /run/lexe-cloud/homes/<slot>
+# and mounts it inside the container at /home/agent.
+# `lexe-cloud.tenantModule` configures the container.
 #
 # A container service, `lexe-cloud.tenantServices.<name>`, is a program that
 # hostd runs for one container, on the host and outside it: the
@@ -84,13 +83,13 @@ let
   gateway = slot: "${subnet slot}.1";
   tenantAddress = slot: "${subnet slot}.2";
 
-  # Each slot's veth and the address the host serves it DNS on.
+  # Each slot's veth and the host address that answers DNS for the slot.
   dnsListeners = lib.concatStringsSep ", " (
     lib.mapAttrsToList (name: s: ''"ve-${name}" . ${gateway s}'') cfg.tenantSlots
   );
 
-  # Each slot's ceiling on new connections, on its veth: each rule's `limit`
-  # is a token bucket of its own.
+  # Limit new connections on each slot's veth. Each rule has its own
+  # token bucket.
   connectionLimits = lib.concatStringsSep "\n" (
     lib.mapAttrsToList (
       name: s:
@@ -134,12 +133,12 @@ let
       bandwidth = mkOption {
         type = types.ints.positive;
         default = 20;
-        description = "Ceiling on the slot's traffic each way, in Mbit/s; its desktop's streams to hostd are exempt.";
+        description = "Maximum traffic in each direction, in Mbit/s. Desktop streams to hostd are exempt.";
       };
       connectionRate = mkOption {
         type = types.ints.positive;
         default = 50;
-        description = "Ceiling on the new connections a second the slot opens to the internet, after a burst of 4 seconds' worth; those beyond it are dropped.";
+        description = "Limit on new internet connections per second for this slot. The host allows four seconds' worth of new connections in a burst and drops excess packets.";
       };
     };
   };
@@ -149,7 +148,7 @@ let
       command = mkOption {
         type = types.str;
         example = "\${pkgs.lexebot}/bin/lexebot";
-        description = "The service's command line, its unit's ExecStart.";
+        description = "Command line that lexe-cloud-scope runs for the service.";
       };
       memory = mkOption {
         type = types.str;
@@ -249,7 +248,7 @@ in
     externalInterface = mkOption {
       type = types.str;
       default = "eth0";
-      description = "Interface container traffic is masqueraded out of.";
+      description = "Outbound interface for masqueraded container traffic.";
     };
   };
 
@@ -326,7 +325,7 @@ in
       ++ map (call: "--system-call-filter=~${call}") deniedCalls;
       config = {
         imports = [ cfg.tenantModule ];
-        # Reuse the host's package set, and with it its unfree allowlist.
+        # Reuse the host's package set and its unfree allowlist.
         nixpkgs.pkgs = pkgs;
         # Its Nix talks to the host's daemon, which an image has none of.
         nix.daemon.enable = config.nix.daemon.enable;

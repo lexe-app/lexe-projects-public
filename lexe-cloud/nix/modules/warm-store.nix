@@ -1,33 +1,25 @@
-# Reads into the page cache, once the host is up, what a container's start
-# reads from the store, so that a host's first desktop starts as fast as
-# its later ones. A start reads its programs and libraries, thousands of
-# small files (units, configuration, themes, caches) and the directories
-# it looks them up in, in small reads that each wait on the OS disk; read
-# ahead of it, several at a time, the same take a fraction of the time.
-# Nothing waits for it: it starts once hostd answers and prints what it
-# read to the serial console.
+# Once hostd accepts connections, read the files a desktop needs at startup
+# into the page cache. This speeds up the first desktop on a new host.
+# The service reports what it read on the serial console. No other service
+# waits for it to finish.
 #
-# A start may run beside it, on a host booted for a wake, and nothing
-# holds the warm-up back for it: the OS disk's I/O scheduler, `none`,
-# ignores the unit's idle I/O class. So it reads in two passes. First the
-# programs and libraries of the container's packages: big files, read
-# several at once, which a start beside them does not feel. Then the rest
-# of what a start reads: small files and directories, read two at a time,
-# so that a start beside them, whose own reads are small, is not starved.
+# A desktop may start during the warm-up. The OS disk's `none` scheduler
+# ignores the unit's idle I/O class, so read in two passes. Read programs
+# and libraries in parallel first. In tests, those reads had no noticeable
+# effect on a desktop starting at the same time. Then use just two readers
+# for the remaining files and directories to leave room for the desktop's
+# small reads.
 #
-# Beside the first pass, one reader reads what the browser's first start
-# reads, hundreds of MB that on a new host it would otherwise wait half a
-# minute for, so that it opens within seconds even when clicked as soon as
-# the desktop is drawn. A desktop starting beside it pays for those MB: on
-# an OS disk that gave 45 MB/s it was drawn about 10 seconds later, on
-# faster ones a few seconds at most. Read first or after the first pass,
-# they cost it as much or more.
+# A separate reader loads Brave's files during the first pass. Otherwise
+# the browser can take half a minute to open at first launch. On a disk
+# that delivered 45 MB/s, reading those files delayed a concurrent desktop
+# start by about 10 seconds. Faster disks added at most a few seconds.
+# Reading Brave's files before or after the first pass cost as much or more.
 #
-# What a start reads was measured, and is named here by kind, in the
-# closure of what a start runs: the container's system, the host's container
-# services and what hostd runs to start a container. The closure is cut at
-# the container's applications, which a start doesn't run, so that what only
-# they use is left out.
+# We measured which files a desktop reads at startup. Look for those kinds
+# of files in the closure of the container system, the host's container
+# services and the tools hostd uses to start a container. Skip dependencies
+# used only by applications that do not run at startup.
 {
   config,
   lib,
@@ -165,7 +157,7 @@ let
       '';
 in
 {
-  # A host whose container has no browser, as a test's may, warms nothing.
+  # Skip the warm-up when the container has no browser, as in some tests.
   systemd.services.lexe-cloud-warm-store = lib.mkIf (tenants != [ ] && browser != null) {
     description = "Read what a container's start reads from the store";
     wantedBy = [ "multi-user.target" ];

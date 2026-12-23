@@ -2,9 +2,8 @@
 # public Cargo workspace (`../workspace-src.nix`).
 { callPackage, rustPlatform }:
 let
-  # The members it compiles, its tests too, as they run in the build, which
-  # `cargo tree -p lexe-cloud-hostd --offline -e normal,build,dev` lists with
-  # their paths.
+  # `cargo tree -p lexe-cloud-hostd --offline -e normal,build,dev` lists
+  # the workspace crates used by the daemon and by the tests run at build time.
   src = callPackage ../workspace-src.nix {
     crates = [
       "lexe-cloud/attest"

@@ -1,5 +1,5 @@
-# lexe.cloud's own packages. The flake exposes them as `packages`, and the
-# modules import this file with their own `pkgs`, so they need no overlay.
+# The flake exposes these as `packages`. Modules import this file with
+# their own `pkgs`, so they need no overlay.
 { pkgs }:
 {
   lexebot = pkgs.callPackage ./lexebot { };

@@ -1,7 +1,6 @@
-# lexe.bot's home: `lexebot`, built from `../lexe-bot`, as the container service
-# `lexe-bot` on the host (`lexebot run`) and as each container's tool server
-# (`lexebot computer`), and the proxies on the host that its model calls and
-# web searches leave through.
+# The host runs `lexebot run` as the `lexe-bot` container service and
+# runs proxies for model calls and web searches. Each container runs
+# `lexebot computer` as its tool server.
 { lib, pkgs, ... }:
 let
   lexePkgs = import ../pkgs { inherit pkgs; };
@@ -107,10 +106,10 @@ in
   # And starts once that proxy has, so its first turn after boot finds it.
   systemd.services."lexe-cloud-service-lexe-bot@".wants = [ "lexe-bot-provider-proxy.service" ];
   systemd.services."lexe-cloud-service-lexe-bot@".after = [ "lexe-bot-provider-proxy.service" ];
-  # Its web searches go through the search proxy, which it doesn't wait for:
-  # a slow search enclave must never hold up a home's start. A search made
-  # before the proxy listens waits for it, up to the search's time limit,
-  # and says search is down for now if it never does.
+  # A slow search enclave must not delay a home's startup. The home
+  # starts without waiting for the search proxy. A search can wait for
+  # the proxy to listen up to the search deadline. If the proxy still
+  # has not started listening, the search reports it is unavailable.
   systemd.services."lexe-cloud-service-lexe-bot@".environment.LEXE_BOT_SEARCH_URL =
     "http://${proxyAddress}:${toString searchPort}/mcp";
 
@@ -158,8 +157,8 @@ in
     }
   ];
 
-  # With no wait for its port: nothing is ordered after it, so a wait would
-  # only hold up the boot on a slow enclave.
+  # No unit is ordered after the search proxy, so waiting for its port
+  # would only delay boot when the enclave is slow.
   systemd.services.lexe-bot-search-proxy = tinfoilProxy {
     description = "lexe.bot's search proxy (tinfoil-proxy)";
     port = searchPort;

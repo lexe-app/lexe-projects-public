@@ -58,10 +58,9 @@ let
     }
   );
 
-  # The image's `ccr`, nixpkgs' as built, under the guard however it is
-  # started: the preload goes in through `NODE_OPTIONS`, which what it
-  # starts, such as `ccr code`'s server, inherits. Named as nixpkgs' is, for
-  # `warm-store.nix`.
+  # Wrap nixpkgs' `ccr` so it loads the guard through `NODE_OPTIONS`.
+  # Child processes such as the server that `ccr code` starts also inherit
+  # the preload. Keep the package name for `warm-store.nix`.
   router = pkgs.symlinkJoin {
     name = "claude-code-router-${pkgs.claude-code-router.version}";
     paths = [ pkgs.claude-code-router ];
@@ -72,8 +71,8 @@ let
     '';
   };
 
-  # Without the Tinfoil key the router would serve unauthenticated, so
-  # idle instead.
+  # Without a Tinfoil key the router would accept unauthenticated
+  # requests, so exit before starting it.
   routerStart = pkgs.writeShellApplication {
     name = "claude-code-router-start";
     runtimeInputs = [ router ];
@@ -174,7 +173,8 @@ in
     };
   };
 
-  # The router idles without a key, so start it once one is dropped in.
+  # Retry startup when the environment file changes, for example when
+  # the user adds the missing Tinfoil key.
   systemd.paths.claude-code-router = {
     wantedBy = [ "multi-user.target" ];
     pathConfig.PathModified = envFile;

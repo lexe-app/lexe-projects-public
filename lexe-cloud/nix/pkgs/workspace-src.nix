@@ -6,11 +6,11 @@
 # the Nix files, leaves the package as it was, and a release's image moves
 # only with what it runs.
 #
-# Cargo won't load a member with no target, or without the file of a target
-# its manifest names without a path. So a package runs `stubs` before Cargo
-# (`postPatch = src.stubs`), which makes those files for each member taken
-# as its manifest. A stub refuses to compile, so a `crates` that misses a
-# crate the package compiles fails its build.
+# Cargo needs each member to have a target and expects a file for each
+# target whose manifest omits the path. Use `postPatch = src.stubs` to
+# create those files for members included by manifest only. Each stub
+# fails to compile, so leaving a required crate out of `crates` fails the
+# package build.
 {
   lib,
   # By default, every member.

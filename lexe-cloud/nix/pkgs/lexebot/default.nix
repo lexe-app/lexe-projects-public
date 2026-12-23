@@ -1,11 +1,10 @@
-# `lexebot`, lexe.bot's home daemon, from its crates of the public Cargo
-# workspace (`../workspace-src.nix`). One binary: the image runs it as the
-# container service `lexe-bot` (`lexebot run`) and as each container's tool
-# server (`lexebot computer`).
+# Build `lexebot` from the public Cargo workspace (`../workspace-src.nix`).
+# The image uses the same binary for the `lexe-bot` container service
+# (`lexebot run`) and each container's tool server (`lexebot computer`).
 #
-# Beside it is `tinfoil-proxy`, the image's own derivation, which a machine
-# home runs to check the model's enclave, with its licences, source and
-# patch.
+# Install the image's `tinfoil-proxy` alongside it. A machine home runs
+# the proxy to verify the model enclave. The package includes the proxy's
+# licences, source information and patch.
 {
   callPackage,
   lib,

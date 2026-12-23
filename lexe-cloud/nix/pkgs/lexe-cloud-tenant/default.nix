@@ -1,6 +1,6 @@
-# `lexe-cloud-tenant`: operator verbs for the slots declared in
-# `lexe-cloud.tenantSlots` (see ../../modules/host.nix), replacing
-# proto/tenant.sh. hostd starts and stops the containers in them.
+# `lexe-cloud-tenant` inspects and runs commands in the slots declared in
+# `lexe-cloud.tenantSlots` (../../modules/host.nix). hostd starts and stops
+# the containers.
 {
   coreutils,
   systemd,

@@ -223,12 +223,10 @@
 
       checks.${system} = {
         lexe-cloud-host = lexe-cloud-host.config.system.build.toplevel;
-        # A host with a sample container service: its template unit is confined,
-        # each slot's instance reaches its own container and runs as a user of
-        # its own, a service-only slot's reaches none, and hostd learns of
-        # them. Its units are built, and two container slots' and two
-        # service-only slots' instances run on a VM
-        # (`nix/tests/tenant-service.nix`).
+        # Check the generated units and hostd configuration for a sample
+        # container service. The VM test runs two container slots and two
+        # service-only slots to check which containers each instance can
+        # reach and how systemd isolates the instances.
         tenant-service =
           let
             host = lib.nixosSystem {
@@ -390,13 +388,12 @@
         tenant-boot = pkgs.testers.runNixOSTest (
           import ./nix/tests/tenant-boot.nix { hostModules = hostModules "staging"; }
         );
-        # What a container reaches through its host, as `egress-probes.sh`
-        # probes it, on VMs (`nix/tests/tenant-egress.nix`).
+        # Run `egress-probes.sh` against containers on a VM with simulated
+        # internet and cloud endpoints.
         tenant-egress = pkgs.testers.runNixOSTest (
           import ./nix/tests/tenant-egress.nix { hostModules = hostModules "staging"; }
         );
-        # What a container may ask of its host's kernel, and what it sees of
-        # the container beside it, on a VM (`nix/tests/tenant-isolation.nix`).
+        # Check kernel restrictions and isolation between containers on a VM.
         tenant-isolation = pkgs.testers.runNixOSTest (
           import ./nix/tests/tenant-isolation.nix { hostModules = hostModules "staging"; }
         );

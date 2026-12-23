@@ -1,10 +1,9 @@
-# What a NixOS guest needs to boot and get networking on an Azure Gen2 VM,
-# whatever its disk layout: base-disk.nix for a host switched in place onto
-# Lexe's Azure base image, image.nix for the measured image. Mirrored from
-# the Lexe monorepo's nix/nixosModules/profiles/{azure-base,common}.nix,
-# keeping only what boot, networking and the Azure agent need. nixpkgs'
-# own virtualisation/azure-common.nix is not used: it turns on cloud-init,
-# which Lexe's image replaced with waagent alone.
+# Boot, networking and Azure agent settings for a NixOS guest on an Azure
+# Gen2 VM. Both base-disk.nix (in-place upgrades) and image.nix (measured
+# images) use these settings. They come from the Lexe monorepo's
+# nix/nixosModules/profiles/{azure-base,common}.nix. nixpkgs'
+# virtualisation/azure-common.nix enables cloud-init, so use this module
+# for the images that run only waagent.
 { lib, ... }:
 {
   boot.kernelParams = [
@@ -52,8 +51,8 @@
   networking.useNetworkd = true;
   networking.usePredictableInterfaceNames = false;
   networking.hostName = lib.mkDefault "";
-  # Accelerated Networking adds a VF that shares eth0's MAC; leave it to the
-  # synthetic interface.
+  # Accelerated Networking adds a VF that shares eth0's MAC. Let the
+  # synthetic interface manage the VF.
   systemd.network.networks."99-azure-unmanaged-devices" = {
     matchConfig.Driver = [
       "mana"

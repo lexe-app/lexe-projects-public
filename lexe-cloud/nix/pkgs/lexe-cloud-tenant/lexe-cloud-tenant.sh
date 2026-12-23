@@ -1,11 +1,11 @@
 # Usage: lexe-cloud-tenant <status|ip|run|vnc> <slot> [args...]
 #
 #   run <slot> [systemd-run options] <cmd...>
-#       Runs <cmd> inside the slot's container, as root unless given
-#       `--uid=agent`.
+#       Run <cmd> in the slot's container. The command runs as root by
+#       default. Use `--uid=agent` to run as the desktop user.
 #
-# hostd starts and stops containers; `lexe-cloud status` shows which slot a
-# container is in. Run as root on the host.
+# Run this helper as root on the host. Use `lexe-cloud status` to find the
+# container's slot. hostd starts and stops containers.
 
 usage="usage: lexe-cloud-tenant <status|ip|run|vnc> <slot> [args...]"
 cmd=${1:?$usage}
@@ -32,14 +32,14 @@ ip)
   tenant_ip
   ;;
 run)
-  # The container's PID 1 has no system profile on its PATH, which is
-  # where systemd would look up <cmd>.
+  # The container's systemd starts without the system profile on PATH,
+  # so set the command search path and the command's PATH.
   path=/run/wrappers/bin:/run/current-system/sw/bin
   exec systemd-run -q -M "$name" --wait --pipe --collect \
     --property=ExecSearchPath=$path --setenv=PATH=$path "$@"
   ;;
 vnc)
-  # The desktop's VNC server, which only the host reaches.
+  # Print the address of the desktop's VNC server. Only the host can reach it.
   echo "$(tenant_ip):5901"
   ;;
 *)

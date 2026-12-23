@@ -3,10 +3,9 @@
 # (`lexe-cloud browser serve`, `../../modules/tenant.nix`).
 { callPackage, rustPlatform }:
 let
-  # The members it compiles, which
-  # `cargo tree -p lexe-cloud-client --offline -e normal,build` lists with
-  # their paths; and what the CLI compiles in: the policies of lexe.cloud's
-  # own sites' release logs, and its skill.
+  # `cargo tree -p lexe-cloud-client --offline -e normal,build` lists the
+  # workspace crates the CLI compiles. The build also embeds the release
+  # log policies for lexe.cloud and the browser skill.
   src = callPackage ../workspace-src.nix {
     crates = [
       "lexe-cloud/attest"

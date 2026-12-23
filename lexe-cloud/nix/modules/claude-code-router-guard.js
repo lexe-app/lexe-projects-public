@@ -1,13 +1,13 @@
-// Preloaded through NODE_OPTIONS by the image's `ccr` (`lexe-bot.nix`):
-// refuses, before the router or any hook of its sees it, every request a
-// web page could make, as the profile's proxies do (their
-// `refuse-web-pages.patch`): one with `Origin` or `Sec-Fetch-Site`, or whose
-// `Host` is not this server's port on loopback.
+// The image's `ccr` wrapper loads this guard through NODE_OPTIONS
+// (`lexe-bot.nix`). Before the router or its hooks see a request, the guard
+// rejects it if it carries `Origin` or `Sec-Fetch-Site`, or if `Host` does
+// not name this server's port on loopback. The proxies apply the same
+// checks in their `refuse-web-pages.patch` files.
 "use strict";
 const http = require("node:http");
 
-// Only in the router's own processes, such as the server `ccr code` starts:
-// NODE_OPTIONS also reaches `ccr code`'s Claude Code and what it runs.
+// Claude Code and its child processes inherit NODE_OPTIONS from
+// `ccr code` too, so apply the guard only in router processes.
 if (process.argv[1]?.endsWith("/lib/claude-code-router/dist/cli.js")) {
   const emit = http.Server.prototype.emit;
   http.Server.prototype.emit = function (event, req, res) {

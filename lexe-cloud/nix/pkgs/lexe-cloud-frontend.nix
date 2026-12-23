@@ -1,13 +1,13 @@
-# The website (`../../frontend`), built with the browser's verifier and the
-# landing page prerendered, as `just frontend-build` builds it to its out/.
-# The control plane serves these files as they are.
+# Build the website in `../../frontend` with its browser verifier and
+# prerendered landing page, as `just frontend-build` does for `out/`.
+# The control plane serves the resulting files directly.
 {
   buildNpmPackage,
   lexe-cloud-wasm,
   lib,
-  # The environment's release log policy, which the site trusts hosts by.
+  # The site uses this release log policy to decide which hosts to trust.
   logPolicy,
-  # Where the source is published, which `/transparency` links, or null.
+  # The source URL linked from `/transparency`, or null.
   sourceUrl,
 }:
 let

@@ -1,6 +1,5 @@
-# The lexe.cloud host and its slots: the system a host switched in
-# place runs, and the one the measured image is built from. The log its KMS
-# trusts is its environment's, which the flake sets.
+# Both in-place upgrades and measured images use this host and slot
+# configuration. The flake sets which release log the KMS trusts.
 { config, ... }:
 {
   networking.hostName = "lexe-cloud-host";

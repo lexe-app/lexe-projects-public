@@ -1,12 +1,13 @@
-# lexe-cloud-hostd, the host's daemon. It serves the attestation document
-# on its own TLS endpoint (port 7443, open to all) from the vTPM, through
-# tpm2-tools, and Azure's IMDS; the AK certificate's intermediates are
-# vendored, not fetched. On provision it opens a container's data disk (an
-# attached Azure disk) and instance volume and starts the container in one of
-# the host's slots (host.nix), with its container service if it asks for one.
-# Also writes /etc/lexe-cloud/release.json, the release the document claims,
-# and, with a KMS, /etc/lexe-cloud/key-service.json, the policy it
-# releases cached keys to other hosts by.
+# The host daemon serves its attestation document over TLS on port 7443,
+# which is open to all. It reads the vTPM through tpm2-tools, queries Azure
+# IMDS and uses the AK intermediate certificates bundled in the image.
+# To provision a container, hostd claims a slot and starts the requested
+# service, if any. It boots the container from its instance volume while
+# waiting for the Azure data disk, then mounts it as the home directory.
+#
+# /etc/lexe-cloud/release.json names the release in the attestation
+# document. With a KMS, /etc/lexe-cloud/key-service.json holds the policy
+# hostd applies when releasing cached keys to other hosts.
 {
   config,
   lib,
@@ -97,7 +98,7 @@ in
         tpm2-tools
         util-linux
       ];
-      # It reads the release and KMS files only at start.
+      # hostd reads the release and KMS files only at startup.
       restartTriggers = [
         config.environment.etc.${releaseFile}.source
       ]

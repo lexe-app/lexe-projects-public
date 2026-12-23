@@ -1,14 +1,14 @@
-# The NixOS system inside each container, replacing proto's
-# debootstrapped Ubuntu base: the `agent` user (uid 1000, password-less
-# sudo, home on the container's LUKS volume), an Xfce desktop on TigerVNC's
-# Xvnc on port 5901 with Brave as its browser, its sound as Opus on port
-# 5902, the browser service on port 5903, and a basic toolbox. From
-# outside the container, only the host reaches the three ports: hostd serves
-# them to the container's owner, end to end encrypted (hostd/src/desktop.rs,
-# hostd/src/audio.rs, hostd/src/browser.rs).
-# The agent installs its own toolchains (rustup, nvm, ...): nix-ld runs
-# their generic Linux binaries, and only a host switched in place has a
-# nix-daemon, for `nix shell` / `nix profile`.
+# Each container runs NixOS with the `agent` user (UID 1000, passwordless
+# sudo and a home on the container's LUKS volume), Brave and a basic
+# toolbox. Xvnc serves the Xfce desktop on port 5901. Opus audio uses
+# port 5902 and the browser service uses port 5903. Only the host can
+# reach the three ports from outside the container. hostd serves them
+# to the container's owner with end-to-end encryption
+# (hostd/src/desktop.rs, hostd/src/audio.rs, hostd/src/browser.rs).
+#
+# The agent installs its own toolchains, such as rustup or nvm. nix-ld
+# runs their generic Linux binaries. Only a host switched in place runs
+# the Nix daemon needed for `nix shell` and `nix profile`.
 {
   config,
   lib,
@@ -38,9 +38,9 @@ let
       "--password-store=basic"
     ];
   };
-  # The desktop's launcher runs `brave` from PATH rather than a store path,
-  # so that it outlives the release that put it in the home. Xfce shows a
-  # busy pointer from its double-click until a Brave window appears.
+  # The launcher persists in the home across releases, so run `brave`
+  # from PATH. Xfce shows a busy pointer from the double-click until a
+  # Brave window appears.
   braveLauncher = pkgs.makeDesktopItem {
     name = "brave";
     desktopName = "Brave";
@@ -253,8 +253,8 @@ in
     audioPort
     browserPort
   ];
-  # The firewall's start, as at a restart of its unit, rebuilds its chain
-  # without VNC's rule: it puts the rule back while the desktop runs.
+  # When the firewall starts or restarts, it rebuilds the chain and
+  # restores the VNC rule if the desktop is running.
   networking.firewall.extraCommands = ''
     if ${lib.getExe' config.systemd.package "systemctl"} is-active --quiet lexe-cloud-desktop.service; then
       ${iptables} -I ${vncRule}

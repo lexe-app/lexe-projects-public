@@ -1,11 +1,12 @@
-"""Predict what an Azure confidential VM measures when it boots a UKI.
+"""Predict boot measurements for a UKI on an Azure confidential VM.
 
 Usage: lexe-cloud-measure <uki.efi>
 
-Prints JSON with the UKI's SHA-256 and Authenticode hash, and the vTPM
-PCR 4, 9 and 11 (SHA-256 bank) of an Azure CVM that boots the UKI from the
-ESP's removable-media path, with no boot loader or shim and Secure Boot
-off, read after systemd's `ready` boot phase:
+Prints the UKI's SHA-256 and Authenticode hashes and the vTPM values for
+PCRs 4, 9 and 11 in the SHA-256 bank as JSON. The predictions assume the
+VM boots the UKI from the ESP's removable-media path, without a boot
+loader or shim and with Secure Boot off. They reflect the values after
+systemd's `ready` boot phase.
 
 - PCR 4: the firmware's "Calling EFI Application from Boot Option" action
   and separator, then the UKI's Authenticode hash.
@@ -15,9 +16,10 @@ off, read after systemd's `ready` boot phase:
 - PCR 11: systemd-stub's name and contents of each UKI section, then
   systemd-pcrphase's boot phases.
 
-Follows systemd-stub 262 (src/boot/stub.c, cpio.c) and Linux's EFI stub,
-from an ESP that keeps the stub from adding a boot secret (`image.nix`).
-UKI sections that would change any of this are refused, not modelled.
+The predictions follow systemd-stub 262 (src/boot/stub.c, cpio.c) and
+Linux's EFI stub. The ESP prevents the stub from adding a boot secret
+(`image.nix`). The script rejects UKI sections that would change the
+measurements.
 """
 
 import hashlib
@@ -25,8 +27,8 @@ import json
 import struct
 import sys
 
-# The sections systemd-stub measures into PCR 11, in its order
-# (src/fundamental/uki.c), that this script supports.
+# Supported sections in the order systemd-stub measures them into PCR 11
+# (src/fundamental/uki.c).
 MEASURED_SECTIONS = [".linux", ".osrel", ".cmdline", ".initrd", ".uname",
                      ".sbat"]
 # Sections that add initrds, PCR 11 events or boot profiles.
@@ -97,9 +99,8 @@ def authenticode(uki):
 
 
 def loaded_sections(uki):
-    """Each section's contents as loaded in memory, which is what
-    systemd-stub measures and passes on: the virtual size, zero-filled
-    past the raw data."""
+    """Return each section as systemd-stub loads it in memory for measurement
+    and use at boot. Truncate or zero-pad the raw data to the virtual size."""
     out = {}
     for name, (vsize, rsize, rptr) in pe_layout(uki)[4].items():
         data = uki[rptr:rptr + min(vsize, rsize)]
@@ -120,15 +121,15 @@ def cpio_entry(inode, mode, name, contents=b""):
 
 
 def osrel_cpio(osrel):
-    """The cpio systemd-stub wraps `.osrel` in (pack_cpio_literal)."""
+    """Build the cpio archive systemd-stub makes for `.osrel`."""
     return (cpio_entry(1, 0o040555, b".extra")
             + cpio_entry(2, 0o100444, b".extra/os-release", osrel)
             + CPIO_TRAILER)
 
 
 def stub_cmdline(section):
-    """The command line systemd-stub passes on (mangle_stub_cmdline):
-    control characters become spaces, outer whitespace is dropped."""
+    """Clean the command line as systemd-stub does in mangle_stub_cmdline.
+    Replace control characters with spaces, then trim spaces at both ends."""
     text = section.split(b"\0", 1)[0].decode()
     text = "".join(" " if ord(c) <= 0x20 or ord(c) == 0x7F else c
                    for c in text)

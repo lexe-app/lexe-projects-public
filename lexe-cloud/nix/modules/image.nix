@@ -137,9 +137,9 @@ in
   # into space added to the disk later, so VMs get a larger OS disk than
   # the image.
   boot.initrd.systemd.repart.enable = true;
-  # repart finds the disk through the store's verity device, so it must run
-  # after /sysusr/usr is mounted. Upstream orders it after this target,
-  # which NixOS's initrd leaves out.
+  # repart finds the disk through the store's verity device, so it must
+  # wait until /sysusr/usr is mounted. Upstream orders repart after
+  # initrd-usr-fs.target, but the NixOS initrd omits that target.
   boot.initrd.systemd.additionalUpstreamUnits = [ "initrd-usr-fs.target" ];
   # No `Format=`: repart only makes and grows the partition.
   systemd.repart.partitions."30-var" = {
@@ -184,10 +184,10 @@ in
       "${config.boot.initrd.systemd.package}/bin/udevadm trigger --action=change --settle /dev/mapper/var"
     ];
   };
-  # cryptsetup's generator has systemd wait for the mapping without end,
-  # as it would for a passphrase. Past this bound, a boot whose /var has
-  # not come says so on the console and fails, which azure.nix's
-  # `boot.panic_on_fail` turns into a reboot.
+  # The cryptsetup generator makes systemd wait indefinitely for the
+  # mapping, as it would for a passphrase. Set a timeout so a boot still
+  # waiting for /var reports the failure on the console and reboots
+  # under `boot.panic_on_fail` in azure.nix.
   fileSystems."/var" = {
     device = "/dev/mapper/var";
     fsType = "ext4";
@@ -218,9 +218,8 @@ in
   # sends, as root.
   services.waagent.settings.Extensions.Enabled = false;
 
-  # Print the live measurements to the serial console, which Azure's boot
-  # diagnostics log shows without a login. This is how a host without SSH
-  # is compared with its manifest.
+  # Print live measurements to the serial console so operators can compare
+  # the Azure boot diagnostics log with the manifest without a host login.
   systemd.services.lexe-cloud-measurements = {
     description = "Print the UKI's SHA-256 and PCR 4, 9 and 11";
     wantedBy = [ "multi-user.target" ];
