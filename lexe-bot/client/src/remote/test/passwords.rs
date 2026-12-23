@@ -37,7 +37,7 @@ async fn probe_ended(
 /// the change ended its token, has it mint one, whose answer says the
 /// change, and whose end it then asks for. The device that changed the
 /// password goes on, without a new sign-in.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_change_signs_out_the_other_devices() {
     let (client, platform, mut watch) = signed_up().await;
     let number = *platform.servers().accounts.keys().next().unwrap();
@@ -100,7 +100,7 @@ async fn a_change_signs_out_the_other_devices() {
 /// spared: its sockets, which the change closed, open again with it, as
 /// lexe.bot counts a socket at the generation it opens at. So it mints
 /// none, ends none, and goes on.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_change_keeps_the_token_it_spared() {
     let (client, platform, mut watch) = signed_up().await;
     let number = *platform.servers().accounts.keys().next().unwrap();
@@ -150,7 +150,7 @@ async fn a_change_keeps_the_token_it_spared() {
 /// end the token that mint returned, and no other, apart: it signs out with
 /// the notice at once, whether lexe.bot answers the end or not, and a token
 /// whose end goes unanswered runs out by itself.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_mint_that_signs_out_ends_its_token() {
     for answers in [true, false] {
         let (client, platform, mut watch) = signed_up().await;
@@ -195,7 +195,7 @@ async fn a_mint_that_signs_out_ends_its_token() {
 /// A change the device can't keep still went through: the form says so,
 /// the failure shows once, and the session goes on at the new generation.
 /// The next start, with the old record, signs out with the notice.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_change_the_device_cant_keep_went_through() {
     let (client, platform, mut watch) = signed_up().await;
     watch.until("live", live).await;
@@ -225,7 +225,7 @@ async fn a_change_the_device_cant_keep_went_through() {
 /// A lock asked during a change runs once the change lands: the change is
 /// kept and said to have worked, with nothing failing, and the new
 /// password unlocks.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_lock_during_a_change_keeps_the_change() {
     let (client, platform, mut watch) = signed_up().await;
     client.dispatch(Intent::ChangePassword {
@@ -255,7 +255,7 @@ async fn a_lock_during_a_change_keeps_the_change() {
 /// the device, which then goes on as if the answer had come: it keeps the
 /// new password and generation, and stays in. The token it minted to
 /// confirm it is ended.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_change_whose_answer_was_lost_is_confirmed() {
     let (client, platform, mut watch) = signed_up().await;
     let number = *platform.servers().accounts.keys().next().unwrap();
@@ -277,7 +277,7 @@ async fn a_change_whose_answer_was_lost_is_confirmed() {
 /// change sent, as when one still in flight lands between the two reads, is
 /// not kept: the device says it failed, and the old password still opens
 /// what it keeps.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_change_confirmed_at_the_kept_generation_is_not_kept() {
     let (client, platform, mut watch) = signed_up().await;
     let number = *platform.servers().accounts.keys().next().unwrap();
@@ -302,7 +302,7 @@ async fn a_change_confirmed_at_the_kept_generation_is_not_kept() {
 /// A change that never landed, its outcome unknown to the device, changes
 /// nothing: the device says it failed, and the old password still opens
 /// the account. The token it minted to check is ended.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_change_that_never_landed_changes_nothing() {
     let (client, platform, mut watch) = signed_up().await;
     let number = *platform.servers().accounts.keys().next().unwrap();
@@ -342,7 +342,7 @@ async fn relock(client: &Client, watch: &mut Watch, password: &str) {
 /// Of two changes close together, the first to reach lexe.bot ends the
 /// other device's token, so that one is signed out, and the first's device
 /// stays in with its password.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn two_changes_close_together() {
     let (first, platform, mut first_watch) = signed_up().await;
     let number = *platform.servers().accounts.keys().next().unwrap();
@@ -368,7 +368,7 @@ async fn two_changes_close_together() {
 /// A device locked through the change, then unlocked with the old
 /// password, which still opens what it keeps, is signed out at its first
 /// token: what it wrote while lexe.bot refused it never reaches the log.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_device_unlocked_with_the_old_password_sends_nothing() {
     let (client, platform, mut watch) = signed_up().await;
     let number = *platform.servers().accounts.keys().next().unwrap();
@@ -411,7 +411,7 @@ async fn a_device_unlocked_with_the_old_password_sends_nothing() {
 
 /// A reset starts the count again, so a change on the device that reset
 /// the account, after a change before the reset, leaves it in.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_reset_between_two_changes() {
     let (owner, platform) = client();
     let mut owner_watch = Watch::new(&owner);
@@ -446,7 +446,7 @@ async fn a_reset_between_two_changes() {
 
 /// A server from before the count says none, which reads as 0: a change
 /// goes through, and signs no device out.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_older_server_counts_nothing() {
     let (client, platform, mut watch) = signed_up().await;
     platform.servers().old_server = true;
