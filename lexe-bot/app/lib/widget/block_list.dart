@@ -34,12 +34,11 @@ import 'package:lexe_bot/widget/blocks.dart'
 /// the screen, so the list's physics move the scroll offset by as much, in
 /// the same frame.
 ///
-/// They do so too as the on-screen keyboard opens or closes, which moves the
-/// view's bottom edge: the chat stays where it is on the screen, and the
-/// keyboard covers its end, or uncovers it. Where the list can't scroll that
-/// far, the chat moves with the edge instead: a chat shorter than the view
-/// rises with the keyboard, its first block no further than the top of the
-/// view, and a list at the bottom comes down as the keyboard closes.
+/// They do so too for a view scrolled up as the on-screen keyboard opens or
+/// closes, which moves the view's bottom edge: the chat stays where it is on
+/// the screen, and the keyboard covers its end, or uncovers it. A view at the
+/// bottom moves with that edge instead, as it follows the last block, and so
+/// does a scrolled-up view once the closing keyboard has brought it there.
 ///
 /// It can also go to a block, as a search hit opens its message, or a switch
 /// of versions shows the message they hang from: see
@@ -172,10 +171,10 @@ class BlockListViewState extends State<BlockListView>
     super.dispose();
   }
 
-  /// If the keyboard moved, has the list's next layout, in this frame, hold
-  /// the chat still on the screen, also under another page, where the list is
-  /// still laid out. It reads the view itself, as a [Scaffold] hides from its
-  /// body the keyboard it made room for.
+  /// If the keyboard moved, has the list's next layout, in this frame, hold a
+  /// scrolled-up chat still on the screen, also under another page, where the
+  /// list is still laid out. It reads the view itself, as a [Scaffold] hides
+  /// from its body the keyboard it made room for.
   void lookAtKeyboard() {
     final keyboard = View.of(this.context).viewInsets.bottom;
     if (keyboard == this.keyboard) return;
@@ -781,8 +780,8 @@ class ScrollAnchor {
 }
 
 /// The platform's physics, which also hold a scrolled-up view still while the
-/// blocks below it change, and any view while the keyboard moves its bottom
-/// edge, as [BlockListView] describes.
+/// blocks below it change, and while the keyboard moves its bottom edge, as
+/// [BlockListView] describes.
 class AnchoredScrollPhysics extends ScrollPhysics {
   const AnchoredScrollPhysics({required this.anchor, super.parent});
 
@@ -808,13 +807,16 @@ class AnchoredScrollPhysics extends ScrollPhysics {
       isScrolling: isScrolling,
       velocity: velocity,
     );
-    // What the keyboard took of the view, or gave back.
-    final covered = this.anchor.takeKeyboardMoved()
+    final atBottom = oldPosition.pixels <= 0.5;
+    // What the keyboard took of a scrolled-up view, or gave back. At the
+    // bottom, the list moves with the keyboard.
+    final keyboardMoved = this.anchor.takeKeyboardMoved();
+    final covered = keyboardMoved && !atBottom
         ? oldPosition.viewportDimension - newPosition.viewportDimension
         : 0.0;
     // At the bottom, the list follows the last block, unless a block holds
     // still by its top.
-    final follows = oldPosition.pixels <= 0.5 && !this.anchor.holds;
+    final follows = atBottom && !this.anchor.holds;
     final shift = covered + (follows ? 0.0 : this.anchor.takeShift());
     if (shift == 0.0) return pixels;
     return (newPosition.pixels + shift).clamp(

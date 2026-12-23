@@ -979,117 +979,160 @@ void main() {
         tester.getRect(find.byType(Composer)).bottom;
     Matcher all(double value) => everyElement(closeTo(value, 0.5));
 
-    for (final (where, up, message) in [
-      ("at the bottom", 0.0, "Message 59"),
-      ("scrolled up", 400.0, "Message 54"),
-    ]) {
-      testWidgets("moves the input box and not the chat $where", (
-        tester,
-      ) async {
+    /// How far the input box rises as the keyboard opens.
+    const risen = 300.0 - safeArea;
+
+    final button = find.byTooltip("Scroll to the bottom");
+    final newest = find.byType(AssistantMessage);
+
+    /// The size of the button to the bottom, 0 while it doesn't show.
+    double buttonScale(WidgetTester tester) => tester
+        .widget<AnimatedScale>(
+          find.ancestor(of: button, matching: find.byType(AnimatedScale)),
+        )
+        .scale;
+
+    /// Brings the list to `offset` from its bottom.
+    Future<void> scrollTo(WidgetTester tester, double offset) async {
+      position(tester).jumpTo(offset);
+      await settle(tester);
+      expect(position(tester).pixels, offset);
+    }
+
+    testWidgets("moves the chat with the input box at the bottom", (
+      tester,
+    ) async {
+      await pumpPhone(tester);
+      final input = inputBottom(tester);
+      double offset() => position(tester).pixels;
+      double read() {
+        expect(offset(), 0.0);
+        expect(buttonScale(tester), 0.0);
+        return inputBottom(tester) - tester.getRect(newest).bottom;
+      }
+
+      final gap = read();
+      expect(await slide(tester, opening, read), all(gap));
+      expect(inputBottom(tester), closeTo(input - risen, 0.5));
+      expect(await slide(tester, closing, read), all(gap));
+      expect(inputBottom(tester), closeTo(input, 0.5));
+    });
+
+    for (final (up, message) in [(400.0, "Message 54"), (8.0, "Message 59")]) {
+      testWidgets("moves the input box and not the chat scrolled up "
+          "${up.round()}", (tester) async {
         await pumpPhone(tester);
-        if (up > 0.0) await scrollUp(tester, up);
-        final offset = position(tester).pixels;
+        await scrollTo(tester, up);
         final top = topOf(tester, message);
         final input = inputBottom(tester);
         expect(top, inInclusiveRange(list(tester).top, list(tester).center.dy));
 
         double read() => topOf(tester, message);
         expect(await slide(tester, opening, read), all(top));
-        const risen = 300.0 - safeArea;
         expect(inputBottom(tester), closeTo(input - risen, 0.5));
-        expect(position(tester).pixels, closeTo(offset + risen, 0.5));
+        expect(position(tester).pixels, closeTo(up + risen, 0.5));
 
         expect(await slide(tester, closing, read), all(top));
         expect(inputBottom(tester), closeTo(input, 0.5));
-        expect(position(tester).pixels, closeTo(offset, 0.5));
+        expect(position(tester).pixels, closeTo(up, 0.5));
       });
     }
 
-    testWidgets("brings the newest message down with the input box as it "
-        "closes", (tester) async {
+    testWidgets("brings the chat down once it closes as far as the list was "
+        "scrolled up", (tester) async {
       await pumpPhone(tester);
-      double gap() =>
-          list(tester).bottom -
-          tester.getRect(find.byType(AssistantMessage)).bottom;
-      final before = gap();
-      await slide(tester, opening, gap);
-      position(tester).jumpTo(0.0);
-      await settle(tester);
-      expect(gap(), closeTo(before, 0.5));
-      expect(await slide(tester, closing, gap), all(before));
+      double read() => topOf(tester, "Message 59");
+      await slide(tester, opening, read);
+      await scrollTo(tester, 100);
+      final top = read();
+      final input = inputBottom(tester);
+
+      /// How far the input box came down past the 100.
+      double past() =>
+          (inputBottom(tester) - input - 100.0).clamp(0.0, double.infinity);
+      expect(await slide(tester, closing, () => read() - past()), all(top));
+      expect(read() - top, closeTo(risen - 100.0, 0.5));
       expect(position(tester).pixels, 0.0);
     });
 
     for (final (chat, count) in [("fits above it", 3), ("doesn't", 7)]) {
-      testWidgets("keeps the first message of a short chat in view, where "
-          "the chat $chat", (tester) async {
+      testWidgets("moves a short chat with the input box, where the chat "
+          "$chat", (tester) async {
         await pumpPhone(
           tester,
           blocks: [
             for (var i = 0; i < count; i++) userBlock("u$i", "Message $i"),
           ],
         );
-        double read() => topOf(tester, "Message 0");
-        // Where the first message is with the list scrolled to its top.
-        double least() => list(tester).top + Space.s400;
-        final top = read();
-        expect(top, greaterThan(least()));
-        final tops = await slide(tester, opening, read);
-        expect(tops, everyElement(greaterThan(least())));
-        final fits = position(tester).maxScrollExtent == 0.0;
-        expect(fits, count == 3);
-        // It moves as little as it can: with the input box, or to the top.
-        expect(
-          top - tops.last,
-          fits ? closeTo(300.0 - safeArea, 0.5) : lessThan(300.0 - safeArea),
-        );
-        expect(position(tester).pixels, position(tester).maxScrollExtent);
-        final back = await slide(tester, closing, read);
-        expect(back.last, closeTo(top, 0.5));
+        final first = find.text("Message 0");
+        final top = topOf(tester, "Message 0");
+        double read() =>
+            inputBottom(tester) - topOf(tester, "Message ${count - 1}");
+        final gap = read();
+        expect(position(tester).maxScrollExtent, 0.0);
+        expect(await slide(tester, opening, read), all(gap));
+        expect(position(tester).pixels, 0.0);
+
+        if (count == 3) {
+          expect(position(tester).maxScrollExtent, 0.0);
+          expect(topOf(tester, "Message 0"), closeTo(top - risen, 0.5));
+        } else {
+          // The first message left the view, and the list scrolls to it.
+          expect(first, findsNothing);
+          await scrollTo(tester, position(tester).maxScrollExtent);
+          expect(topOf(tester, "Message 0"), greaterThan(list(tester).top));
+        }
+
+        await slide(tester, closing, () => topOf(tester, "Message 0"));
+        expect(read(), closeTo(gap, 0.5));
+        expect(topOf(tester, "Message 0"), closeTo(top, 0.5));
       });
     }
 
-    testWidgets("is all that moves the offset at the bottom", (tester) async {
+    testWidgets("leaves the offset at the bottom alone, as does all else that "
+        "changes the view's height", (tester) async {
       await pumpPhone(tester);
       final height = list(tester).height;
-      final field = find.byType(TextField);
+      double offset() => position(tester).pixels;
 
-      // The input box grows, then the window shrinks.
-      await tester.enterText(field, "One\nTwo\nThree");
+      // The input box grows, the window shrinks, then the keyboard moves.
+      await tester.enterText(find.byType(TextField), "One\nTwo\nThree");
       await settle(tester);
       expect(list(tester).height, lessThan(height));
-      expect(position(tester).pixels, 0.0);
+      expect(offset(), 0.0);
       tester.view.physicalSize =
           const Size(390, 700) * tester.view.devicePixelRatio;
       await settle(tester);
-      expect(position(tester).pixels, 0.0);
-
-      // A keyboard no taller than the safe area leaves the list's height as
-      // it is, and what changes it next isn't the keyboard.
-      final shrunk = list(tester).height;
-      setKeyboard(tester, 20);
-      await tester.pump();
-      expect(list(tester).height, shrunk);
-      await tester.enterText(field, "One\nTwo\nThree\nFour\nFive");
-      await settle(tester);
-      expect(list(tester).height, lessThan(shrunk));
-      expect(position(tester).pixels, 0.0);
+      expect(offset(), 0.0);
+      expect(await slide(tester, opening, offset), everyElement(0.0));
+      expect(await slide(tester, closing, offset), everyElement(0.0));
     });
 
-    testWidgets("covers the newest messages, which a button scrolls to", (
-      tester,
-    ) async {
+    testWidgets("no taller than the safe area, doesn't count for what changes "
+        "the view's height next", (tester) async {
       await pumpPhone(tester);
-      final button = find.byTooltip("Scroll to the bottom");
-      double scale() => tester
-          .widget<AnimatedScale>(
-            find.ancestor(of: button, matching: find.byType(AnimatedScale)),
-          )
-          .scale;
+      await scrollTo(tester, 400);
+      final height = list(tester).height;
+      setKeyboard(tester, 20);
+      await tester.pump();
+      expect(list(tester).height, height);
+
+      // The input box grows, which leaves the offset as it is.
+      await tester.enterText(find.byType(TextField), "One\nTwo\nThree");
+      await settle(tester);
+      expect(list(tester).height, lessThan(height));
+      expect(position(tester).pixels, 400.0);
+    });
+
+    testWidgets("covers the newest messages of a chat scrolled up, which a "
+        "button scrolls to", (tester) async {
+      await pumpPhone(tester);
+      await scrollTo(tester, 100);
+      double scale() => buttonScale(tester);
       expect(scale(), 0.0);
       expect((await slide(tester, opening, scale)).last, 1.0);
-      final newest = find.byType(AssistantMessage);
-      expect(tester.getRect(newest).bottom, greaterThan(list(tester).bottom));
+      expect(position(tester).pixels, closeTo(100.0 + risen, 0.5));
+      expect(newest, findsNothing);
 
       await tester.tap(button);
       await settle(tester);
@@ -1097,9 +1140,10 @@ void main() {
       expect(position(tester).pixels, 0.0);
       expect(tester.getRect(newest).bottom, lessThan(list(tester).bottom));
       expect(scale(), 0.0);
+      await slide(tester, closing, scale);
 
       // Closed with the newest messages covered, it leaves no button.
-      await slide(tester, closing, scale);
+      await scrollTo(tester, 100);
       expect((await slide(tester, opening, scale)).last, 1.0);
       expect((await slide(tester, closing, scale)).last, 0.0);
     });
@@ -1108,23 +1152,23 @@ void main() {
         "still above it", (tester) async {
       final t = await pumpPhone(tester, run: RunView.thinking);
       double read() => topOf(tester, "Message 59");
-      final top = read();
       await slide(tester, opening, read);
-      grow(t, 8);
-      await settle(tester);
-      expect(read(), closeTo(top, 0.5));
 
-      position(tester).jumpTo(0.0);
-      await settle(tester);
-      final bottom = tester.getRect(find.byType(AssistantMessage)).bottom;
+      await scrollTo(tester, 250);
+      final top = read();
+      for (final lines in [6, 8]) {
+        grow(t, lines);
+        await tester.pump();
+        expect(read(), closeTo(top, 0.5));
+      }
+
+      await scrollTo(tester, 0);
+      final bottom = tester.getRect(newest).bottom;
       for (final lines in [10, 14, 20]) {
         grow(t, lines);
         await tester.pump();
         expect(position(tester).pixels, 0.0);
-        expect(
-          tester.getRect(find.byType(AssistantMessage)).bottom,
-          closeTo(bottom, 0.5),
-        );
+        expect(tester.getRect(newest).bottom, closeTo(bottom, 0.5));
       }
     });
 
@@ -1150,30 +1194,33 @@ void main() {
       expect(bottom(), lessThanOrEqualTo(list(tester).bottom));
     });
 
-    testWidgets("leaves a block the user opened held by its top", (
+    /// A tool call whose output is of `lines` lines.
+    Block call(int lines) => Block(
+      key: "call",
+      content: ToolCallBlockContent(
+        node: "n-call",
+        name: "shell",
+        title: const ToolTitle(action: "Ran", detail: "ls ~/notes"),
+        input: '{"command": "ls ~/notes"}',
+        status: ToolStatus.done,
+        output: [TextOutputPart(text: List.filled(lines, "a.md").join("\n"))],
+        effects: const [],
+        watch: false,
+      ),
+    );
+
+    /// [call] with 40 messages above it and `below` under it.
+    List<Block> callAbove(int below) => [
+      for (var i = 0; i < 40; i++) userBlock("u$i", "Message $i"),
+      call(1),
+      for (var i = 40; i < 40 + below; i++) userBlock("u$i", "Message $i"),
+    ];
+
+    testWidgets("leaves a block held by its top in place scrolled up", (
       tester,
     ) async {
-      Block call(int lines) => Block(
-        key: "call",
-        content: ToolCallBlockContent(
-          node: "n-call",
-          name: "shell",
-          title: const ToolTitle(action: "Ran", detail: "ls ~/notes"),
-          input: '{"command": "ls ~/notes"}',
-          status: ToolStatus.done,
-          output: [TextOutputPart(text: List.filled(lines, "a.md").join("\n"))],
-          effects: const [],
-          watch: false,
-        ),
-      );
-      final t = await pumpPhone(
-        tester,
-        blocks: [
-          for (var i = 0; i < 40; i++) userBlock("u$i", "Message $i"),
-          call(1),
-          for (var i = 40; i < 44; i++) userBlock("u$i", "Message $i"),
-        ],
-      );
+      final t = await pumpPhone(tester, blocks: callAbove(8));
+      await scrollTo(tester, 300);
       await tester.tap(find.text("1 step"));
       await tester.pumpAndSettle();
       await tester.tap(find.byType(ToolCallCard));
@@ -1186,6 +1233,25 @@ void main() {
       t.apply(BlocksUpdate(chat: "a", blocks: [call(6)]));
       await settle(tester);
       expect(read(), closeTo(top, 0.5));
+      expect(await slide(tester, closing, read), all(top));
+    });
+
+    testWidgets("moves a block held by its top with the input box at the "
+        "bottom", (tester) async {
+      await pumpPhone(tester, blocks: callAbove(4));
+      // Opened, then closed, which leaves the list at the bottom.
+      for (var i = 0; i < 2; i++) {
+        await tester.tap(find.text("1 step"));
+        await tester.pumpAndSettle();
+      }
+      double read() {
+        expect(position(tester).pixels, 0.0);
+        return inputBottom(tester) - topOf(tester, "1 step");
+      }
+
+      final gap = read();
+      expect(await slide(tester, opening, read), all(gap));
+      expect(await slide(tester, closing, read), all(gap));
     });
 
     testWidgets("open on a page over the chat, leaves the chat where it was", (
