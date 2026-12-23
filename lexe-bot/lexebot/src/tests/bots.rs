@@ -54,6 +54,7 @@ async fn set_bot_names_and_ends_a_bot() {
     let chat = chat_id();
     world.new_chat(chat, "Hello");
     world.path_is(chat, &["user: Hello", "assistant: Hi"]).await;
+    ended(&world, chat).await;
 
     let sky = Ghost::new(GhostColor::Sky, GhostShape::Tall);
     let made = set_bot(&mut world, chat, Some("Shopper"), Some(sky.clone()));
@@ -112,6 +113,7 @@ async fn set_bot_on_a_requested_chat_waits() {
     world
         .path_is(chat, &["user: Watch the prices", "assistant: On it"])
         .await;
+    ended(&world, chat).await;
     let model = world.model();
     assert_eq!(model.chat(&chat).unwrap().title, "Shopper");
     assert_eq!(model.bot(&chat).map(|bot| &bot.ghost), Some(&lime));
@@ -622,14 +624,15 @@ fn after<'a>(shown: &'a [String], start: &str) -> &'a str {
     found.unwrap_or_else(|| panic!("No {start:?} in {shown:?}"))
 }
 
-/// Waits until `chat`'s path ends with the assistant's `last` words, and
-/// returns it.
+/// Waits until `chat`'s path ends with the assistant's `last` words and the
+/// chat's turn has ended, and returns the path. A stop before the turn's
+/// ack leaves the turn for the next start to end.
 async fn answered_with(world: &World, chat: ChatId, last: &str) -> Vec<String> {
     let last = format!("assistant: {last}");
     world
         .until(&last, |model| {
             let shown = path(model, &chat);
-            (*shown.last()? == last).then_some(shown)
+            (!model.running(&chat) && *shown.last()? == last).then_some(shown)
         })
         .await
 }
@@ -714,7 +717,6 @@ async fn end_bot_is_refused_unattended() {
     let re = world.request(None, Request::RunRoutine { routine: daily.id });
     world.answered(re).await;
     answered_with(&world, bot, "Still a bot").await;
-    ended(&world, bot).await;
     assert!(world.model().bot(&bot).is_some());
 
     world.send(bot, "Make this a chat again");
@@ -807,7 +809,6 @@ async fn a_runs_message_names_its_routine() {
     let re = world.request(None, Request::RunRoutine { routine: daily.id });
     world.answered(re).await;
     answered_with(&world, bot, "Checked").await;
-    ended(&world, bot).await;
 
     let deleted = Routine {
         deleted: true,
