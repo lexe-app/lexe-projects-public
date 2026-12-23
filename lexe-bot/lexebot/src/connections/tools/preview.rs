@@ -42,7 +42,7 @@ use crate::connections::{
     mail::Address,
 };
 
-/// The most characters of a title, a place or a description shown.
+/// The most characters of a title or a place shown.
 const MAX_CHARS: usize = 80;
 /// How many addresses a list shows before it says how many more.
 const MAX_ADDRESSES: usize = 3;
@@ -65,14 +65,14 @@ pub(super) fn create(planned: &PlannedCreate, user: Option<&Zone>) -> String {
     let told = shown(planned.invited().map(Address::address));
     // A guest is always told of the event they are invited to.
     let emailed = emails(!told.is_empty(), true, &told);
-    let given = |label: &str, text: &Option<String>| {
-        let text = text.as_deref().and_then(side)?;
-        Some(format!("{label}: {text}"))
-    };
+    let place = location.as_deref().and_then(side);
+    let description = description.as_deref().and_then(one_line);
+    // The description is last, as it alone can be long enough for the cap on
+    // a whole preview to cut it.
     let has = [
         repeats(span, user),
-        given("Place", location),
-        given("Description", description),
+        place.map(|place| format!("Place: {place}")),
+        description.map(|description| format!("Description: {description}")),
     ];
     let which = named(title, &When::span(span, user).to_string());
     card(which, emailed, has.into_iter().flatten())
@@ -313,11 +313,16 @@ fn short(day: Weekday) -> &'static str {
     }
 }
 
-/// A title, a place or a description, `text`, as a side of a field: made one
-/// line, cut at [`MAX_CHARS`], with each `→` made `->`, so that the field
-/// holds one ` → ` at most. `None` if nothing is left.
+/// A title or a place, `text`, as a side of a field: made [`one_line`], cut
+/// at [`MAX_CHARS`]. `None` if nothing is left.
 fn side(text: &str) -> Option<String> {
-    text::cut_label(&text.replace('→', "->"), MAX_CHARS)
+    text::cut_label(&one_line(text)?, MAX_CHARS)
+}
+
+/// `text`, whole, made one line, with each `→` made `->`, so that a field
+/// holds one ` → ` at most. `None` if nothing is left.
+fn one_line(text: &str) -> Option<String> {
+    text::label(&text.replace('→', "->"), usize::MAX)
 }
 
 /// A change of the field `label` from `from` to `to`, a missing side as
@@ -818,8 +823,8 @@ mod test {
                 format!(
                     "“Run” · Fri, Dec 18, 2026, 9:00 – 10:00 AM\n\
                      Note: Emails the guest, bo@example.com\n\
-                     Description: {}…",
-                    "d".repeat(79),
+                     Description: {}",
+                    "d".repeat(100),
                 ),
             ),
             (
@@ -854,6 +859,32 @@ mod test {
             assert_eq!(shown, expected);
             assert_eq!(text::preview(&shown).join("\n"), shown);
         }
+    }
+
+    /// A description too long for a preview is cut at its end, and nothing
+    /// else of the card is.
+    #[test]
+    fn a_long_description_is_all_that_a_preview_cuts() {
+        let card = creating("Lunch", afternoon(None), berlin(), |event| {
+            event.attendees = vec![Address::parse(BO).unwrap()];
+            event.location = Some("Harbor Room".to_owned());
+            event.description = Some("d".repeat(3_000));
+        });
+        let lines = text::preview(&card);
+        let [rest @ .., description] = &lines[..] else {
+            panic!("No lines");
+        };
+        assert_eq!(
+            rest,
+            [
+                "“Lunch” · Fri, Dec 18, 2026, 3:00 – 4:00 PM",
+                "Note: Emails the guest, bo@example.com",
+                "Place: Harbor Room",
+            ],
+        );
+        assert!(description.starts_with("Description: ddd"));
+        assert!(description.ends_with("d…"));
+        assert_eq!(lines.join("\n").chars().count(), text::PREVIEW_CHARS);
     }
 
     /// The card of a new event that repeats says how, naming the event's

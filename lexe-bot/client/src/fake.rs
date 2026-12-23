@@ -9999,7 +9999,7 @@ Ask me any time to change it.";
 Note: Emails the 2 guests: amy@example.com, bo@example.com
 Repeats: every 2 weeks on Thu, until Thu, Mar 25, 2027
 Place: Harbor Room, 4th floor
-Description: Agenda, the budget for the first half, and who owns each launch. Bring last qua…",
+Description: Agenda, the budget for the first half, and who owns each launch. Bring last quarter's numbers and one risk you want to raise.",
                 output: r#"{"account":"user@example.com","created":{"id":"evt-planning-offsite"}}"#,
                 done: "Added the planning offsite, and invited Amy and Bo.",
                 kept: "Okay, I won't add the planning offsite.",

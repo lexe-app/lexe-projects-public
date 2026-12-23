@@ -24,6 +24,7 @@ import 'package:app_rs_dart/ffi/lexe_bot_client.dart'
         ToolStatus,
         ToolTitle;
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexe_bot/store.dart' show ClientStore;
 import 'package:lexe_bot/style.dart' show Fonts, LxIcons, LxTheme, Space;
@@ -75,15 +76,16 @@ const PreviewView moved = PreviewView(
 );
 
 /// The card of an approval of `shell` in `state`, with `why`, saying what the
-/// call will do as `preview` lays it out, `width` wide.
+/// call will do as `preview` lays it out, on a page `width` by `height`.
 Future<void> pumpCard(
   WidgetTester tester, {
   String? why,
   PreviewView? preview,
   ApprovalState state = const AskedApprovalState(signed: false),
   double width = 800,
+  double height = 900,
 }) async {
-  tester.view.physicalSize = Size(width, 900) * tester.view.devicePixelRatio;
+  tester.view.physicalSize = Size(width, height) * tester.view.devicePixelRatio;
   addTearDown(tester.view.resetPhysicalSize);
   final t = TestStore()..signIn();
   await tester.pumpWidget(
@@ -445,6 +447,35 @@ void main() {
     );
     expect(tester.getRect(cardOf(place)), tester.getRect(cardOf(moves.name)));
     expect(find.text("Changes"), findsNothing);
+  });
+
+  testWidgets("wraps a new event's long description beside its label", (
+    tester,
+  ) async {
+    final description = List.filled(12, "Bring last quarter's data").join(" ");
+    await pumpCard(
+      tester,
+      preview: ofEvent(PreviewSubject.addedEvent, [
+        const FieldPreviewRow(label: "Place", to: "Harbor Room, 4th floor"),
+        FieldPreviewRow(label: "Description", to: description),
+      ]),
+      width: 390,
+      // Room for the whole card, which the app's list scrolls.
+      height: 2000,
+    );
+    expect(tester.takeException(), isNull);
+    final value = find.text(description);
+    final shown = tester.renderObject<RenderParagraph>(
+      find.descendant(of: value, matching: find.byType(RichText)),
+    );
+    expect(shown.didExceedMaxLines, isFalse);
+    // Over several lines, all of them past the label.
+    final line = tester.getSize(find.text("Harbor Room, 4th floor")).height;
+    expect(tester.getSize(value).height, greaterThan(line * 4));
+    expect(
+      tester.getTopLeft(value).dx,
+      greaterThan(tester.getTopRight(find.text("Description")).dx),
+    );
   });
 
   testWidgets("shows an older home's sentences, its first line strong", (
