@@ -81,19 +81,12 @@ impl Products {
 
     /// Each product with its picture's blob if a call's result, `output`,
     /// shows it; or none unless the result pairs its blobs with the
-    /// products' pictures ([`Shown::pair`]).
+    /// products' pictures ([`Shown::pair_cards`]).
     pub fn pair<'a>(
         &'a self,
         output: &'a [Part],
     ) -> Option<Vec<(&'a Product, Option<&'a BlobRef>)>> {
-        let pictured =
-            |at: usize| self.0.get(at).is_some_and(|p| p.picture.is_some());
-        let mut paired = Shown::pair(output, pictured)?.into_iter().peekable();
-        let products = self.0.iter().enumerate().map(|(at, product)| {
-            let blob = paired.next_if(|(shown, _)| *shown == at);
-            (product, blob.map(|(_, blob)| blob))
-        });
-        Some(products.collect())
+        Shown::pair_cards(&self.0, output, |p| p.picture.is_some())
     }
 }
 

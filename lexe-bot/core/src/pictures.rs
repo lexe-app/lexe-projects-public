@@ -150,6 +150,24 @@ impl Shown {
         });
         paired.collect()
     }
+
+    /// Each of a call's `cards`, in order, with its picture's blob if the
+    /// call's result, `output`, shows it; or none unless the result pairs
+    /// its blobs with pictures of the cards that `pictured` says have one
+    /// ([`Self::pair`]).
+    pub fn pair_cards<'a, T>(
+        cards: &'a [T],
+        output: &'a [Part],
+        pictured: impl Fn(&T) -> bool,
+    ) -> Option<Vec<(&'a T, Option<&'a BlobRef>)>> {
+        let pictured = |at: usize| cards.get(at).is_some_and(&pictured);
+        let mut paired = Self::pair(output, pictured)?.into_iter().peekable();
+        let cards = cards.iter().enumerate().map(|(at, card)| {
+            let blob = paired.next_if(|(shown, _)| *shown == at);
+            (card, blob.map(|(_, blob)| blob))
+        });
+        Some(cards.collect())
+    }
 }
 
 impl Picture {
