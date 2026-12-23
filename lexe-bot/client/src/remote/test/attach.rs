@@ -20,7 +20,7 @@ const SETTLE: Duration = Duration::from_millis(500);
 /// A link opened while the account doesn't follow the log is held: the
 /// device asks the mailbox nothing until the account does, then reads what
 /// the computer asks.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn opens_a_link_once_the_account_follows_the_log() {
     let (client, platform, mut watch) = unlocked_behind().await;
     let link = computer(&platform, HomeId::from_rng(&mut SysRng::new()));
@@ -40,7 +40,7 @@ async fn opens_a_link_once_the_account_follows_the_log() {
 }
 
 /// A held link is dropped on lock: the next unlock opens nothing.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn drops_a_held_link_on_lock() {
     let (client, platform, mut watch) = unlocked_behind().await;
     let link = computer(&platform, HomeId::from_rng(&mut SysRng::new()));
@@ -60,16 +60,14 @@ async fn drops_a_held_link_on_lock() {
 }
 
 /// A link held for as long as a flow lasts ends as run out.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_held_link_runs_out() {
     let (client, platform, mut watch) = unlocked_behind().await;
     let link = computer(&platform, HomeId::from_rng(&mut SysRng::new()));
     client.dispatch(Intent::OpenAttach { link });
     watch.until("opening", opening).await;
 
-    tokio::time::pause();
     tokio::time::sleep(Duration::from_secs(AttachFlow::LIFE_SECS)).await;
-    tokio::time::resume();
     watch
         .until("run out", |w| attach(w) == Some(&AttachState::Expired))
         .await;
@@ -80,7 +78,7 @@ async fn a_held_link_runs_out() {
 /// machine home, retired or not, is refused as a link that isn't valid
 /// before it shows. The device writes it no reply, and neither registers
 /// nor records it.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn refuses_a_computer_naming_a_home_of_the_account() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -123,7 +121,7 @@ async fn refuses_a_computer_naming_a_home_of_the_account() {
 /// the log doesn't show, gets as far as the backend, which refuses to add
 /// it. So it ends as a link that isn't valid, and the device writes no
 /// record. The home keeps its name.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn ends_as_not_valid_when_the_backend_has_the_home() {
     let (client, platform, mut watch) = signed_up_writes_sent().await;
 
@@ -162,7 +160,7 @@ async fn ends_as_not_valid_when_the_backend_has_the_home() {
 
 /// A computer added is sent its home's keys and not `A`, and registered
 /// with its home key.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn adds_a_computer_with_its_keys_alone() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -210,7 +208,7 @@ async fn adds_a_computer_with_its_keys_alone() {
 /// A computer whose `lexebot` asks for `A`, as one older than its home's
 /// keys does, is refused before it shows, with what to do about it. The
 /// device writes it no reply, and neither registers nor records it.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn refuses_a_computer_whose_lexebot_is_too_old() {
     let (client, platform, mut watch) = signed_up_writes_sent().await;
 
