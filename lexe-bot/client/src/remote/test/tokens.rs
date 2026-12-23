@@ -32,7 +32,7 @@ fn live(w: &Watch) -> bool {
 
 /// A sign-in by email ends the token it reads the account with, whether
 /// the read fails or it signs in, and the session goes on with its own.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_sign_in_by_email_ends_its_token() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -59,7 +59,7 @@ async fn a_sign_in_by_email_ends_its_token() {
 /// A recovery ends the token it reads the account and sets the password
 /// with, whether the read fails or it recovers, and the session goes on
 /// with its own.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_recovery_ends_its_token() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -86,7 +86,7 @@ async fn a_recovery_ends_its_token() {
 /// A sign-up whose answer was lost, sent again, ends the token it asks for
 /// the account it made with, whether that read fails or finds it, and the
 /// session goes on with its own.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_sign_up_sent_again_ends_its_token() {
     let (client, platform) = client();
     platform.servers().lose_signup_answer = true;
