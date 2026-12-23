@@ -521,6 +521,16 @@ pub enum Scenario {
     /// an event, whose approval says which event, what the change does and
     /// whom it emails.
     EventChangeWaiting,
+    /// As [`Scenario::EventChangeWaiting`], but waiting at the agent's add
+    /// of an event that repeats, with a place, two guests and a description
+    /// too long for its line.
+    EventAddWaiting,
+    /// As [`Scenario::EventChangeWaiting`], but the change moves the event
+    /// within its day and emails none of its guests.
+    EventChangeSilentWaiting,
+    /// As [`Scenario::EventChangeWaiting`], but waiting at the agent's
+    /// delete of an event that repeats, with all its occurrences.
+    EventDeleteWaiting,
     /// Signed in, with the cloud home awake, where each flow that connects
     /// the user's mail or calendar fails a few seconds after it opens, as
     /// the user said no at the provider.
@@ -900,13 +910,23 @@ impl Client {
                 let hey = world.connect_connector(cloud, at, "hey", None);
                 world.connector_call_waits(cloud, now, &hey);
             }
-            Scenario::EventChangeWaiting => {
+            Scenario::EventChangeWaiting
+            | Scenario::EventAddWaiting
+            | Scenario::EventChangeSilentWaiting
+            | Scenario::EventDeleteWaiting => {
                 let cloud = world.wake_cloud();
                 let google = ConnectionProvider::Google;
                 let state = ConnectionState::Connected;
                 let calendar = vec![Grant::Calendar];
                 world.connect(cloud, now - day * 1000, google, calendar, state);
-                world.event_change_waits(cloud, now);
+                let call = match scenario {
+                    Scenario::EventAddWaiting => script::EventCall::add(),
+                    Scenario::EventChangeSilentWaiting =>
+                        script::EventCall::change_silent(),
+                    Scenario::EventDeleteWaiting => script::EventCall::delete(),
+                    _ => script::EventCall::change(),
+                };
+                world.event_call_waits(cloud, now, call);
             }
             Scenario::BrowserHandOver | Scenario::BrowserElsewhere => {
                 let cloud = world.wake_cloud();
@@ -2391,6 +2411,9 @@ impl Ctx {
             | Scenario::ConnectorOfferWaiting
             | Scenario::ConnectorCallWaiting
             | Scenario::EventChangeWaiting
+            | Scenario::EventAddWaiting
+            | Scenario::EventChangeSilentWaiting
+            | Scenario::EventDeleteWaiting
             | Scenario::ConnectionFails
             | Scenario::ConnectionExpires
             | Scenario::HomeHalted
@@ -2583,6 +2606,9 @@ impl Ctx {
             | Scenario::ConnectorOfferWaiting
             | Scenario::ConnectorCallWaiting
             | Scenario::EventChangeWaiting
+            | Scenario::EventAddWaiting
+            | Scenario::EventChangeSilentWaiting
+            | Scenario::EventDeleteWaiting
             | Scenario::ConnectionFails
             | Scenario::ConnectionExpires
             | Scenario::HomeHalted
@@ -5688,10 +5714,18 @@ impl Ctx {
                     None => (unconnected, true, script::NOT_NOW_REPLY),
                 }
             }
-            (script::UPDATE_EVENT, true) =>
-                (script::EVENT_CHANGED, false, script::EVENT_CHANGED_REPLY),
-            (script::UPDATE_EVENT, false) =>
-                (denied, true, script::EVENT_KEPT_REPLY),
+            (
+                script::CREATE_EVENT
+                | script::UPDATE_EVENT
+                | script::DELETE_EVENT,
+                allow,
+            ) => {
+                let call = script::EventCall::of(&name, &input);
+                match allow {
+                    true => (call.output, false, call.done),
+                    false => (denied, true, call.kept),
+                }
+            }
             (script::CALL_CONNECTOR_TOOL, true) => {
                 let (output, reply) = script::connector_result(&input);
                 (output, false, reply)
@@ -7350,20 +7384,25 @@ impl World {
     }
 
     /// A chat on `home` from a few minutes before `now`, waiting at the
-    /// agent's move of an event, whose node says what the move will do, as
-    /// [`Scenario::EventChangeWaiting`] has it.
-    fn event_change_waits(&mut self, home: HomeId, now: u64) {
+    /// agent's `call` on an event, whose node says what the call will do, as
+    /// [`Scenario::EventChangeWaiting`] and those like it have it.
+    fn event_call_waits(
+        &mut self,
+        home: HomeId,
+        now: u64,
+        call: script::EventCall,
+    ) {
         let device = self.device.writer;
         let mut seed = Seeder::new(self, home, now - 5 * 60 * 1000);
-        seed.new_chat(device, script::EVENT_ASK, "Project sync");
-        seed.assistant(None, script::EVENT_REPLY);
+        seed.new_chat(device, call.ask, call.title);
+        seed.assistant(None, call.reply);
         seed.node(Payload::ToolCall {
             call: "call_event".to_owned(),
-            name: script::UPDATE_EVENT.to_owned(),
-            input: script::event_change(),
+            name: call.tool.to_owned(),
+            input: call.input,
             gate: Some(Gate::Approval),
             reason: None,
-            preview: Some(script::EVENT_PREVIEW.to_owned()),
+            preview: Some(call.preview.to_owned()),
         });
     }
 
@@ -9892,42 +9931,159 @@ Ask me any time to change it.";
     pub(super) const LATE_REPLY: &str =
         "Sent Sam a note that you're ten minutes late.";
 
+    pub(super) const CREATE_EVENT: &str = "create_event";
+
     pub(super) const UPDATE_EVENT: &str = "update_event";
 
-    pub(super) const EVENT_ASK: &str =
-        "Move the project sync to Monday, same time, and invite Dee";
+    pub(super) const DELETE_EVENT: &str = "delete_event";
 
-    pub(super) const EVENT_REPLY: &str =
-        "I'll move it to Monday at 3:00 PM and invite Dee.";
-
-    /// The move that [`EVENT_ASK`] asks for.
-    pub(super) fn event_change() -> String {
-        let guests = ["amy@example.com", "bo@example.com", "dee@example.com"];
-        json!({
-            "id": "evt-project-sync",
-            "notify": true,
-            "start": "2026-12-21T15:00",
-            "end": "2026-12-21T15:30",
-            "attendees": guests,
-        })
-        .to_string()
+    /// A chat's call on an event of the user's calendar, which asks first.
+    pub(super) struct EventCall {
+        /// The chat's title.
+        pub(super) title: &'static str,
+        /// The message that gets the call.
+        pub(super) ask: &'static str,
+        /// What the agent says before the call.
+        pub(super) reply: &'static str,
+        pub(super) tool: &'static str,
+        pub(super) input: String,
+        /// What a home says the call will do.
+        pub(super) preview: &'static str,
+        /// The call's result, once allowed.
+        pub(super) output: &'static str,
+        /// The agent's reply to that result.
+        pub(super) done: &'static str,
+        /// The agent's reply to a call denied.
+        pub(super) kept: &'static str,
     }
 
-    /// What a home says [`event_change`] will do.
-    pub(super) const EVENT_PREVIEW: &str = "\
+    impl EventCall {
+        /// The call of `tool` with `input`, or else [`Self::change`].
+        pub(super) fn of(tool: &str, input: &str) -> Self {
+            [Self::add(), Self::change_silent(), Self::delete()]
+                .into_iter()
+                .find(|call| call.tool == tool && call.input == input)
+                .unwrap_or_else(Self::change)
+        }
+
+        /// Adds an event that repeats, with each row that a new event's
+        /// preview may have.
+        pub(super) fn add() -> Self {
+            let description = "Agenda, the budget for the first half, and who \
+                               owns each launch. Bring last quarter's numbers \
+                               and one risk you want to raise.";
+            let input = json!({
+                "title": "Planning offsite",
+                "start": "2027-01-14T09:00",
+                "end": "2027-01-14T12:30",
+                "tz": "Pacific/Honolulu",
+                "location": "Harbor Room, 4th floor",
+                "description": description,
+                "attendees": ["amy@example.com", "bo@example.com"],
+                "repeat": {
+                    "every": "week",
+                    "interval": 2,
+                    "until": "2027-03-25",
+                },
+            });
+            Self {
+                title: "Planning offsite",
+                ask: "Add a planning offsite every other Thursday from \
+                      January 14 until March 25, 9 to 12:30, in the Harbor \
+                      Room, and invite Amy and Bo",
+                reply: "I'll add it and invite them both.",
+                tool: CREATE_EVENT,
+                input: input.to_string(),
+                preview: "\
+“Planning offsite” · Thu, Jan 14, 2027, 9:00 AM – 12:30 PM
+Note: Emails the 2 guests: amy@example.com, bo@example.com
+Repeats: every 2 weeks on Thu, until Thu, Mar 25, 2027
+Place: Harbor Room, 4th floor
+Description: Agenda, the budget for the first half, and who owns each launch. Bring last qua…",
+                output: r#"{"account":"user@example.com","created":{"id":"evt-planning-offsite"}}"#,
+                done: "Added the planning offsite, and invited Amy and Bo.",
+                kept: "Okay, I won't add the planning offsite.",
+            }
+        }
+
+        /// Moves an event to another day and invites a guest.
+        pub(super) fn change() -> Self {
+            let guests =
+                ["amy@example.com", "bo@example.com", "dee@example.com"];
+            let input = json!({
+                "id": "evt-project-sync",
+                "notify": true,
+                "start": "2026-12-21T15:00",
+                "end": "2026-12-21T15:30",
+                "attendees": guests,
+            });
+            Self {
+                title: "Project sync",
+                ask: "Move the project sync to Monday, same time, and invite \
+                      Dee",
+                reply: "I'll move it to Monday at 3:00 PM and invite Dee.",
+                tool: UPDATE_EVENT,
+                input: input.to_string(),
+                preview: "\
 “Project sync” · Fri, Dec 18, 2026, 3:00 PM
 Note: Emails the 3 guests: amy@example.com, bo@example.com, dee@example.com
 Time: Fri, Dec 18, 2026, 3:00 – 3:30 PM → Mon, Dec 21, 2026, 3:00 – 3:30 PM
-Invites: dee@example.com";
+Invites: dee@example.com",
+                output: EVENT_CHANGED,
+                done: "Moved the project sync to Monday at 3:00 PM, and \
+                       invited Dee.",
+                kept: "Okay, the project sync stays on Friday.",
+            }
+        }
 
-    pub(super) const EVENT_CHANGED: &str =
+        /// Moves an event within its day and emails none of its guests.
+        pub(super) fn change_silent() -> Self {
+            let input = json!({
+                "id": "evt-project-sync",
+                "notify": false,
+                "start": "2026-12-18T16:00",
+                "end": "2026-12-18T16:30",
+            });
+            Self {
+                title: "Project sync, quietly",
+                ask: "Move the project sync an hour later today, without \
+                      telling anyone",
+                reply: "I'll move it to 4:00 PM and email nobody.",
+                tool: UPDATE_EVENT,
+                input: input.to_string(),
+                preview: "\
+“Project sync” · Fri, Dec 18, 2026, 3:00 PM
+Time: Fri, Dec 18, 2026, 3:00 – 3:30 PM → 4:00 – 4:30 PM
+Doesn't email the 3 guests",
+                output: EVENT_CHANGED,
+                done: "Moved the project sync to 4:00 PM, and emailed nobody.",
+                kept: "Okay, the project sync stays at 3:00 PM.",
+            }
+        }
+
+        /// Deletes an event that repeats, with all its occurrences.
+        pub(super) fn delete() -> Self {
+            let input = json!({ "id": "evt-weekly-standup", "notify": true });
+            Self {
+                title: "Weekly standup",
+                ask: "Cancel the weekly standup for good",
+                reply: "I'll delete the whole series and tell the three \
+                        guests.",
+                tool: DELETE_EVENT,
+                input: input.to_string(),
+                preview: "\
+“Weekly standup” · a repeating event, first on Mon, Oct 5, 2026, 9:30 AM
+Note: Emails the 3 guests: amy@example.com, bo@example.com, cy@example.com
+Deletes every occurrence",
+                output: r#"{"account":"user@example.com","deleted":"evt-weekly-standup"}"#,
+                done: "Deleted the weekly standup, and told its three guests.",
+                kept: "Okay, the weekly standup stays.",
+            }
+        }
+    }
+
+    const EVENT_CHANGED: &str =
         r#"{"account":"user@example.com","changed":{"id":"evt-project-sync"}}"#;
-
-    pub(super) const EVENT_CHANGED_REPLY: &str =
-        "Moved the project sync to Monday at 3:00 PM, and invited Dee.";
-
-    pub(super) const EVENT_KEPT_REPLY: &str =
-        "Okay, the project sync stays on Friday.";
 
     /// A message that gets a press that pays, in the agent's browser.
     pub(super) const ORDER_ASK: &str =
@@ -11637,26 +11793,36 @@ mod test {
         ui.until("the order placed", placed).await;
     }
 
+    /// Opens the chat titled `title`, waiting at the agent's call on an
+    /// event; returns the call and its preview.
+    async fn open_event_call(
+        client: &Client,
+        ui: &mut Ui,
+        title: &str,
+    ) -> (String, PreviewView) {
+        ui.until("ready", ready).await;
+        let chat = ui.mirror.chats.iter().find(|c| c.title == title);
+        let chat = chat.expect("Seeded").id.clone();
+        client.dispatch(Intent::OpenChat { chat: Some(chat) });
+        let approval = |m: &Mirror| {
+            m.blocks.iter().find_map(|block| match &block.content {
+                BlockContent::Approval { call, preview, .. } =>
+                    Some((call.clone(), preview.clone()?)),
+                _ => None,
+            })
+        };
+        ui.until("the approval", |m| approval(m).is_some()).await;
+        approval(&ui.mirror).unwrap()
+    }
+
     /// The seeded change of an event asks first, and its approval says what
     /// the change does, laid out. Approved, it is made.
     #[tokio::test(start_paused = true)]
     async fn an_event_change_says_what_it_does() {
         let client = client(Scenario::EventChangeWaiting);
         let mut ui = Ui::new(&client);
-        ui.until("ready", ready).await;
-        let sync = |c: &&ChatSummary| c.title == "Project sync";
-        let chat = ui.mirror.chats.iter().find(sync);
-        let chat = chat.expect("Seeded").id.clone();
-        client.dispatch(Intent::OpenChat { chat: Some(chat) });
-        let approval = |m: &Mirror| {
-            m.blocks.iter().find_map(|block| match &block.content {
-                BlockContent::Approval { call, preview, .. } =>
-                    Some((call.clone(), preview.clone())),
-                _ => None,
-            })
-        };
-        ui.until("the approval", |m| approval(m).is_some()).await;
-        let (call, preview) = approval(&ui.mirror).unwrap();
+        let (call, preview) =
+            open_event_call(&client, &mut ui, "Project sync").await;
         let moves = PreviewView {
             subject: PreviewSubject::ChangedEvent,
             name: "“Project sync”".to_owned(),
@@ -11692,7 +11858,7 @@ mod test {
                 }),
             }],
         };
-        assert_eq!(preview, Some(moves));
+        assert_eq!(preview, moves);
 
         client.dispatch(Intent::Approve {
             chat: ui.mirror.chat.as_ref().expect("Open").id.clone(),
@@ -11703,6 +11869,65 @@ mod test {
             has(m, |block| finished_with(block, "Moved the project sync"))
         };
         ui.until("the change made", changed).await;
+    }
+
+    /// The other seeded calls on an event ask first too, each with a preview
+    /// laid out as what it does: its rows, then whom it emails. Approved,
+    /// each is made.
+    #[tokio::test(start_paused = true)]
+    async fn each_event_call_says_what_it_does() {
+        let cases = [
+            (
+                Scenario::EventAddWaiting,
+                "Planning offsite",
+                PreviewSubject::AddedEvent,
+                vec!["Repeats", "Place", "Description"],
+                Some("Emails the 2 guests: amy@example.com, bo@example.com"),
+                "Added the planning offsite",
+            ),
+            (
+                Scenario::EventChangeSilentWaiting,
+                "Project sync, quietly",
+                PreviewSubject::ChangedEvent,
+                vec!["Time", "Doesn't email the 3 guests"],
+                None,
+                "Moved the project sync to 4:00 PM",
+            ),
+            (
+                Scenario::EventDeleteWaiting,
+                "Weekly standup",
+                PreviewSubject::DeletedEvent,
+                vec!["Deletes every occurrence"],
+                Some(
+                    "Emails the 3 guests: amy@example.com, bo@example.com, \
+                     cy@example.com",
+                ),
+                "Deleted the weekly standup",
+            ),
+        ];
+        for (scenario, title, subject, rows, note, done) in cases {
+            let client = client(scenario);
+            let mut ui = Ui::new(&client);
+            let (call, preview) =
+                open_event_call(&client, &mut ui, title).await;
+            assert_eq!(preview.subject, subject);
+            // Each field by its label, each sentence whole.
+            let shown = preview.rows.iter().map(|row| match row {
+                PreviewRow::Field { label, .. } => label.as_str(),
+                PreviewRow::Text { text } => text.as_str(),
+            });
+            assert_eq!(shown.collect::<Vec<_>>(), rows);
+            let notes = preview.notes.iter().map(|note| note.text.as_str());
+            assert_eq!(notes.collect::<Vec<_>>(), Vec::from_iter(note));
+
+            client.dispatch(Intent::Approve {
+                chat: ui.mirror.chat.as_ref().expect("Open").id.clone(),
+                call,
+                allow: true,
+            });
+            let made = |m: &Mirror| has(m, |block| finished_with(block, done));
+            ui.until("the call made", made).await;
+        }
     }
 
     /// Opens the chat waiting at the agent's offer, in
@@ -12561,6 +12786,12 @@ mod test {
             ("connector_offer_waiting", Scenario::ConnectorOfferWaiting),
             ("connector_call_waiting", Scenario::ConnectorCallWaiting),
             ("event_change_waiting", Scenario::EventChangeWaiting),
+            ("event_add_waiting", Scenario::EventAddWaiting),
+            (
+                "event_change_silent_waiting",
+                Scenario::EventChangeSilentWaiting,
+            ),
+            ("event_delete_waiting", Scenario::EventDeleteWaiting),
             ("connection_fails", Scenario::ConnectionFails),
             ("connection_expires", Scenario::ConnectionExpires),
             ("home_halted", Scenario::HomeHalted),

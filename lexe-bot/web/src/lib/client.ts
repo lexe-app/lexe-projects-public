@@ -132,6 +132,13 @@ export const FAKE_SCENARIOS: Record<FakeScenario, string> = {
     "Signed in, with a chat waiting at a HEY tool's call that sends mail",
   event_change_waiting:
     "Signed in, with a chat waiting at a change of an event in your calendar",
+  event_add_waiting:
+    "Signed in, with a chat waiting at a new event for your calendar",
+  event_change_silent_waiting:
+    "Signed in, with a chat waiting at a change of an event that emails no " +
+    "guest",
+  event_delete_waiting:
+    "Signed in, with a chat waiting at a delete of a repeating event",
   connection_fails: "Signed in, where each flow that connects mail fails",
   connection_expires: "Signed in, where each flow that connects mail expires",
   home_halted: "Signed in, with the cloud home halted",
