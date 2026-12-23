@@ -35,7 +35,7 @@ fn restart(
 
 /// A new account hasn't consented. Its consent is kept, and read again at
 /// the next start; another device it signs in on hasn't consented.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn keeps_the_consent_across_a_restart() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -55,7 +55,7 @@ async fn keeps_the_consent_across_a_restart() {
 }
 
 /// A lock keeps the consent, through a restart while locked.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_lock_keeps_the_consent() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -83,7 +83,7 @@ async fn a_lock_keeps_the_consent() {
 
 /// A sign-out forgets the consent with the account, so that signing in
 /// again on the device asks for it anew.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_sign_out_forgets_the_consent() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -109,7 +109,7 @@ async fn a_sign_out_forgets_the_consent() {
 
 /// A consent that can't be kept stays unset, saying why, and can be given
 /// again.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_failed_store_leaves_the_consent_unset() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
