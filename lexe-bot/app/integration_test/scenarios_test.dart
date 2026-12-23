@@ -424,7 +424,7 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
   "disk_third_used": (t) async {
     await shootDisk(t, "100-disk-third-used");
     await t.openSettings();
-    await t.scrollSettingsTo(within<SettingsPage>(find.text("HOMES")));
+    await t.scrollSettingsTo(within<SettingsPage>(find.text("Homes")));
     await t.h.shoot("100-disk-third-used-settings");
   },
   "disk_almost_full": (t) async {
@@ -1087,7 +1087,7 @@ final Map<String, Future<void> Function(Tour t)> scenarios = {
     await homesWith(t, "runs programs without a sandbox");
     await h.shoot("70-sandbox-off");
     await t.scrollSettingsTo(
-      within<SettingsPage>(find.text("AGENT")),
+      within<SettingsPage>(find.text("Agent")),
       up: true,
     );
     await h.tap(find.text("Go ahead without asking"));
@@ -1516,7 +1516,7 @@ Future<void> homesWith(Tour t, String line) async {
   await ready(t);
   await t.back();
   await t.openSettings();
-  await t.scrollSettingsTo(within<SettingsPage>(find.text("HOMES")));
+  await t.scrollSettingsTo(within<SettingsPage>(find.text("Homes")));
   await t.h.until(t.text(line));
 }
 
@@ -1639,7 +1639,7 @@ Future<void> shootConnections(
   await t.back();
   await t.openSettings();
   // Under the homes' label, the cloud home's connections come first.
-  await t.scrollSettingsTo(within<SettingsPage>(find.text("HOMES")));
+  await t.scrollSettingsTo(within<SettingsPage>(find.text("Homes")));
   final section = within<SettingsPage>(find.text("Connections"));
   await h.until(section);
   await Scrollable.ensureVisible(
@@ -1697,7 +1697,7 @@ Future<void> enterCode(Tour t, String button) async {
 
 /// Scrolls Settings back up to the account's email, as its form closed.
 Future<void> settingsEmail(Tour t) =>
-    t.scrollSettingsTo(find.text("SIGN-IN"), up: true);
+    t.scrollSettingsTo(find.text("Sign-in"), up: true);
 
 /// Sends a code to new@example.com from the email's open form.
 Future<void> sendEmailCode(Tour t) async {

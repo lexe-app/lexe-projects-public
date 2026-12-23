@@ -68,7 +68,6 @@ import 'package:lexe_bot/widget/components.dart'
         PasswordField,
         PasswordVerdict,
         ScrollableSinglePageBody,
-        SectionLabel,
         Spinner,
         announce,
         bareAccountNumber,
@@ -207,7 +206,11 @@ class _SettingsPageState extends State<SettingsPage> {
             lazy: false,
             body: [
               const _Heading("Sign-in", LxIcons.login),
-              const _PartHeading("Account number", LxIcons.account),
+              const _PartHeading(
+                "Account number",
+                icon: LxIcons.account,
+                first: true,
+              ),
               ListTile(
                 title: const Text("Account number"),
                 subtitle: AccountNumber(account.number),
@@ -222,7 +225,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 ),
               ),
               EmailSetting(store: store, account: account),
-              const _PartHeading("Password", LxIcons.lock),
+              const _PartHeading("Password", icon: LxIcons.lock),
               Padding(
                 padding: const EdgeInsets.fromLTRB(
                   Space.s400,
@@ -235,22 +238,33 @@ class _SettingsPageState extends State<SettingsPage> {
                   changing: account.changingPassword,
                 ),
               ),
-              const _PartHeading("Recovery code", LxIcons.key),
+              const _PartHeading("Recovery code", icon: LxIcons.key),
               RecoveryCodeSetting(store: store, account: account),
               ValueListenableBuilder(
                 valueListenable: store.settings,
                 builder: (context, settings, _) => settings == null
                     ? const SizedBox.shrink()
-                    : AboutYou(
-                        heading: const _Heading("About you", LxIcons.person),
-                        about: settings.about,
-                        dispatch: store.dispatch,
-                        deviceZone: app_rs.localTimeZone(),
-                        reveal: this.widget.about,
+                    : Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          const _Rule(),
+                          AboutYou(
+                            heading: const _Heading(
+                              "About you",
+                              LxIcons.person,
+                            ),
+                            about: settings.about,
+                            dispatch: store.dispatch,
+                            deviceZone: app_rs.localTimeZone(),
+                            reveal: this.widget.about,
+                          ),
+                        ],
                       ),
               ),
+              const _Rule(),
               const _Heading("Agent", LxIcons.agent),
               _AgentSettings(store: store, onChat: this.widget.onChat),
+              const _Rule(),
               const _Heading("Homes", LxIcons.home),
               // What the page says of all the homes, as About you's intro.
               Padding(
@@ -356,7 +370,7 @@ class _SettingsPageState extends State<SettingsPage> {
               ),
               // Verification, a section of its own that its tile names, apart
               // from the homes.
-              Divider(height: Space.s600, color: p.border),
+              const _Rule(),
               _Place(
                 name: "Verification",
                 icon: LxIcons.shield,
@@ -367,8 +381,9 @@ class _SettingsPageState extends State<SettingsPage> {
                   onTap: () => openVerification(context, store),
                 ),
               ),
+              const _Rule(),
               const _Heading("This device", LxIcons.monitor),
-              const _PartHeading("Appearance"),
+              const _PartHeading("Appearance", first: true),
               const _AppearanceSetting(),
               const _PartHeading("Copies of files"),
               _FileCacheSetting(
@@ -376,8 +391,9 @@ class _SettingsPageState extends State<SettingsPage> {
                 dispatch: store.dispatch,
               ),
               // Share feedback, on a phone, which has no left bar for it, and
-              // Lock and Sign out, apart from the choices above.
-              const SizedBox(height: Space.s300),
+              // Lock and Sign out, apart from the choices above, which are
+              // the device's own.
+              const _Rule(),
               if (store.sendFeedback case final send? when !inDialog)
                 ListTile(
                   leading: const Icon(LxIcons.feedback),
@@ -405,7 +421,7 @@ class _SettingsPageState extends State<SettingsPage> {
               // Apple requires deleting the account to be findable in the
               // app, so it stays here, last and apart from the rest, not
               // behind a menu.
-              Divider(height: Space.s600, color: p.border),
+              const _Rule(),
               _Place(
                 name: "Delete account",
                 icon: LxIcons.delete,
@@ -427,8 +443,22 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 }
 
+/// The rule between two of the page's sections, from edge to edge of their
+/// text.
+class _Rule extends StatelessWidget {
+  const _Rule();
+
+  @override
+  Widget build(BuildContext context) => Divider(
+    height: Space.s600,
+    indent: Space.s400,
+    endIndent: Space.s400,
+    color: LxPalette.of(context).border,
+  );
+}
+
 /// The heading of the section `name`, which the menu of sections lists by
-/// `icon`.
+/// `icon`: the strongest text of its section, above its parts' titles.
 class _Heading extends StatelessWidget {
   const _Heading(this.name, this.icon);
 
@@ -441,7 +471,20 @@ class _Heading extends StatelessWidget {
     icon: this.icon,
     child: Semantics(
       header: true,
-      child: SectionLabel(this.name.toUpperCase()),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(
+          horizontal: Space.s400,
+          vertical: Space.s200,
+        ),
+        child: Text(
+          this.name,
+          style: Fonts.fontUI.copyWith(
+            color: LxPalette.of(context).foreground,
+            fontSize: Fonts.size400,
+            fontVariations: [Fonts.weightSemiBold],
+          ),
+        ),
+      ),
     ),
   );
 }
@@ -449,21 +492,24 @@ class _Heading extends StatelessWidget {
 /// The title of a part of a section, as Sign-in's "Password", which the
 /// menu of sections lists under the section by `icon`, if given.
 class _PartHeading extends StatelessWidget {
-  const _PartHeading(this.name, [this.icon]);
+  const _PartHeading(this.name, {this.icon, this.first = false});
 
   final String name;
   final IconData? icon;
+
+  /// First in its section, whose name above it already sets it off.
+  final bool first;
 
   @override
   Widget build(BuildContext context) {
     final heading = Semantics(
       header: true,
       // Nearer to what it names than to what is above it, past a tile's own
-      // padding.
+      // padding, or past the space under the section's name.
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(
+        padding: EdgeInsets.fromLTRB(
           Space.s400,
-          Space.s450,
+          this.first ? Space.s200 : Space.s450,
           Space.s400,
           0,
         ),
@@ -757,7 +803,12 @@ class _FileCacheSetting extends StatelessWidget {
           ),
         ),
         Padding(
-          padding: const EdgeInsets.fromLTRB(Space.s400, 0, Space.s400, 0),
+          padding: const EdgeInsets.fromLTRB(
+            Space.s400,
+            0,
+            Space.s400,
+            Space.s300,
+          ),
           child: Text(
             "Files you open on Cloud stay on this device, so that they open "
             "while Cloud sleeps. When the copies run out of room, the files "

@@ -149,7 +149,7 @@ void main() {
         ),
       ),
     );
-    expect(find.text("ABOUT YOU"), findsNothing);
+    expect(find.text("About you"), findsNothing);
 
     t.apply(
       const SettingsUpdate(
@@ -166,7 +166,7 @@ void main() {
       ),
     );
     await tester.pump();
-    expect(find.text("ABOUT YOU"), findsOne);
+    expect(find.text("About you"), findsOne);
     expect(
       find.text(
         "Your agent uses this name and time zone in every chat. You can also "

@@ -113,6 +113,14 @@ double viewTop(WidgetTester tester) =>
 /// The tile of the home named `name`.
 Finder tile(String name) => find.widgetWithText(HomeTile, name);
 
+/// What makes `title` a heading to a screen reader.
+Finder headerOf(Finder title) => find.ancestor(
+  of: title,
+  matching: find.byWidgetPredicate(
+    (widget) => widget is Semantics && (widget.properties.header ?? false),
+  ),
+);
+
 /// Whether the focus is the one `finder`'s widget is in: a button's own, or
 /// a place's around it.
 bool hasFocus(WidgetTester tester, Finder finder) =>
@@ -215,17 +223,16 @@ void main() {
     await tester.tapAt(Offset.zero);
     await tester.pumpAndSettle();
 
-    // The page's headings, the sections' in capitals and the parts' not, are
-    // in the same order.
+    // The page's headings are in the same order.
     final headings = [
-      "SIGN-IN",
+      "Sign-in",
       "Account number",
       "Password",
       "Recovery code",
-      "ABOUT YOU",
-      "AGENT",
-      "HOMES",
-      "THIS DEVICE",
+      "About you",
+      "Agent",
+      "Homes",
+      "This device",
       "Appearance",
     ];
     final tops = [
@@ -235,12 +242,58 @@ void main() {
     expect(tops, [...tops]..sort());
   });
 
+  testWidgets("each section but the first has a rule before it, and its name "
+      "is a header, larger than its parts' titles", (tester) async {
+    await pumpSettings(tester);
+    double top(Finder finder) => tester.getTopLeft(finder).dy;
+    double size(String title) =>
+        tester.widget<Text>(find.text(title).first).style!.fontSize!;
+    final named = ["Sign-in", "About you", "Agent", "Homes", "This device"];
+    for (final name in named) {
+      expect(headerOf(find.text(name)), findsOne, reason: name);
+      expect(size(name), greaterThan(size("Password")), reason: name);
+    }
+
+    // The sections, those of one tile, which names them, too.
+    final sections = [
+      ...named.take(4),
+      "Verification",
+      "This device",
+      "Lock",
+      "Delete account",
+    ];
+    final tops = [for (final name in sections) top(find.text(name))];
+    final rules = [
+      for (var i = 0; i < sections.length - 1; i++)
+        top(find.byType(Divider).at(i)),
+    ];
+    expect(find.byType(Divider), findsExactly(rules.length));
+    for (final (i, rule) in rules.indexed) {
+      expect(rule, greaterThan(tops[i]), reason: sections[i + 1]);
+      expect(rule, lessThan(tops[i + 1]), reason: sections[i + 1]);
+    }
+  });
+
+  testWidgets("a section's first part is nearer to the section's name than a "
+      "later part is to what is above it", (tester) async {
+    await pumpSettings(tester);
+    double gap(Finder above, String part) =>
+        tester.getTopLeft(find.text(part).first).dy -
+        tester.getBottomLeft(above).dy;
+    final later = gap(
+      find.widgetWithText(OutlinedButton, "Change password"),
+      "Recovery code",
+    );
+    expect(gap(find.text("Sign-in"), "Account number"), lessThan(later));
+    expect(gap(find.text("This device"), "Appearance"), lessThan(later));
+  });
+
   testWidgets("Sign-in has the account's number and email, its password, and "
       "its recovery code, each under its title, and no credit", (tester) async {
     await pumpSettings(tester);
     double top(Finder finder) => tester.getTopLeft(finder).dy;
     final order = [
-      find.text("SIGN-IN"),
+      find.text("Sign-in"),
       find.text("Account number").first,
       find.text("Account number").last,
       find.text("Email"),
@@ -248,7 +301,7 @@ void main() {
       find.widgetWithText(OutlinedButton, "Change password"),
       find.text("Recovery code"),
       find.widgetWithText(OutlinedButton, "Replace recovery code"),
-      find.text("ABOUT YOU"),
+      find.text("About you"),
     ];
     final tops = [for (final finder in order) top(finder)];
     expect(tops, [...tops]..sort());
@@ -338,12 +391,7 @@ void main() {
     await tester.pumpAndSettle();
 
     final title = find.text("Recovery code");
-    final heading = find.ancestor(
-      of: title,
-      matching: find.byWidgetPredicate(
-        (widget) => widget is Semantics && (widget.properties.header ?? false),
-      ),
-    );
+    final heading = headerOf(title);
     expect(position(tester).pixels, greaterThan(0));
     expect(tester.getTopLeft(heading).dy, viewTop(tester));
     expect(hasFocus(tester, title), isTrue);
