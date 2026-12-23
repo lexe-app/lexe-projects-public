@@ -1,10 +1,10 @@
 <script lang="ts">
-import { untrack } from "svelte";
 import type { BlockContent, PreviewRow } from "../../wasm/lexe_bot_wasm.js";
 import { dispatch } from "../lib/views.svelte";
 import Icon from "../ui/Icon.svelte";
 import Spinner from "../ui/Spinner.svelte";
-import Disclosure from "./Disclosure.svelte";
+import DisclosureToggle from "./DisclosureToggle.svelte";
+import { expanded } from "./expanded.svelte";
 import PreviewNote from "./PreviewNote.svelte";
 import ToolInput from "./ToolInput.svelte";
 import { titleText } from "./tool";
@@ -14,7 +14,8 @@ import { titleText } from "./tool";
  * laid out as a small record, and its input; Allow or Deny, and for a
  * connector's tool Always allow, then the answer. An event shows as its
  * calendar entry. A connector's call is titled by its preview's first line.
- * Both keep the input under Details.
+ * Both show the input only once the user opens Details, which shares the
+ * buttons' row, under the input.
  */
 let {
   chat,
@@ -34,12 +35,11 @@ const preview = $derived(state.kind === "answered" ? null : content.preview);
 const event = $derived(preview !== null && preview.subject !== "other");
 /** Whether the preview's first line shows, which a connector's title is. */
 const named = $derived(!content.calls_connector);
-/**
- * Whether a connector's call shows its input at first: where the card offers
- * no Always allow, or its preview doesn't show the whole input, as the card
- * first shows, so that it doesn't open as the user answers.
- */
-const detailed = untrack(() => !content.always || !content.shows_input);
+/** Whether the input shows only under Details. */
+const hasDetails = $derived(content.calls_connector || event);
+const inputId = $props.id();
+const detailsKey = $derived(`${content.call}-details`);
+const detailsShown = $derived(expanded.get(detailsKey) ?? false);
 
 function answer(allow: boolean) {
   dispatch({ kind: "approve", chat, call: content.call, allow });
@@ -116,34 +116,49 @@ function alwaysAllow() {
         {/each}
       </div>
     {/if}
-    {#if content.calls_connector || event}
-      <Disclosure key="{content.call}-details" open={!event && detailed}>
-        {#snippet summary()}Details{/snippet}
-        {@render input()}
-      </Disclosure>
-    {:else}
-      {@render input()}
+    {#if !hasDetails || detailsShown}
+      <div id={inputId} class="input"><ToolInput input={content.input} /></div>
     {/if}
-  {/if}
-  {#if state.kind === "asked"}
-    <div class="buttons">
-      <button type="button" class="secondary sm" onclick={() => answer(false)}>
-        Deny
-      </button>
-      {#if content.always}
-        <button type="button" class="secondary sm" onclick={alwaysAllow}>
-          Always allow
-        </button>
+    <div class="answer">
+      {#if hasDetails}
+        <DisclosureToggle
+          key={detailsKey}
+          shown={detailsShown}
+          controls={inputId}
+          up
+        >
+          Details
+        </DisclosureToggle>
       {/if}
-      <button type="button" class="sm" onclick={() => answer(true)}>
-        Allow
-      </button>
+      {#if state.kind === "asked"}
+        <div class="buttons">
+          <button
+            type="button"
+            class="secondary sm"
+            onclick={() => answer(false)}
+          >
+            Deny
+          </button>
+          {#if content.always}
+            <button
+              type="button"
+              class="secondary sm always"
+              onclick={alwaysAllow}
+            >
+              Always allow
+            </button>
+          {/if}
+          <button type="button" class="sm" onclick={() => answer(true)}>
+            Allow
+          </button>
+        </div>
+      {:else}
+        <p class="note" role="status">
+          <Spinner size={12} />
+          {state.allow ? "Allowing…" : "Denying…"}
+        </p>
+      {/if}
     </div>
-  {:else if state.kind === "answering"}
-    <p class="note" role="status">
-      <Spinner size={12} />
-      {state.allow ? "Allowing…" : "Denying…"}
-    </p>
   {/if}
 </section>
 
@@ -175,10 +190,6 @@ function alwaysAllow() {
       {/if}
     {/each}
   </div>
-{/snippet}
-
-{#snippet input()}
-  <div class="input"><ToolInput input={content.input} /></div>
 {/snippet}
 
 <style>
@@ -423,15 +434,34 @@ function alwaysAllow() {
     font-size: var(--fs-sm);
   }
 
-  /* Three of them wrap on a narrow phone. */
+  /* Details at the left, and at the right the buttons, or the note while
+   * the card answers. The buttons narrow to their words to fit beside
+   * Details, and go under it where even so they don't. */
+  .answer {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-3);
+    align-items: center;
+    justify-content: space-between;
+  }
+
   .buttons {
     display: flex;
+    flex: 1 0 auto;
+    max-width: 100%;
     flex-wrap: wrap;
     gap: var(--space-2);
     justify-content: flex-end;
   }
 
+  /* From its word's width up to one width for both, where there is room. */
   .buttons button {
-    min-width: 5.5rem;
+    flex: 1 0 auto;
+    max-width: 5.5rem;
+  }
+
+  .buttons .always {
+    flex-grow: 0;
+    max-width: none;
   }
 </style>

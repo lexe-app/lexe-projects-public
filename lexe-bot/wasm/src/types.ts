@@ -351,8 +351,9 @@ preview: PreviewView | null,
 /**
  * Whether it calls a connector's tool, which `title` names as the
  * first line of `preview` does: a UI shows the preview's other
- * lines, each plain text, then `input` under Details, open at first
- * unless `always` and `shows_input`.
+ * lines, each plain text, then `input` under Details. The web has
+ * Details closed at first; the app has it open unless `always` and
+ * `shows_input`.
  */
 calls_connector: boolean, 
 /**

@@ -91,6 +91,32 @@ const connectorCall = (
   always,
 });
 
+/**
+ * Expects a card's Details to be closed at first, to show the input above
+ * the row it shares with the buttons on a click, and to hide it on another.
+ */
+function expectToggles(
+  target: HTMLElement,
+  control: (name: string) => HTMLElement,
+  click: (name: string) => void,
+) {
+  const input = () => target.querySelector(".input");
+  const expanded = () => control("Details").getAttribute("aria-expanded");
+  expect(expanded()).toBe("false");
+  expect(input()).toBe(null);
+
+  click("Details");
+  expect(expanded()).toBe("true");
+  expect(input()?.id).toBe(control("Details").getAttribute("aria-controls"));
+  const row = control("Details").parentElement;
+  expect(row?.contains(control("Allow"))).toBe(true);
+  expect(input()?.nextElementSibling).toBe(row);
+
+  click("Details");
+  expect(expanded()).toBe("false");
+  expect(input()).toBe(null);
+}
+
 afterEach(() => vi.useRealTimers());
 
 describe("an approval's card", () => {
@@ -280,14 +306,12 @@ describe("an approval's card", () => {
   });
 
   it("keeps an event's input under Details, closed at first", () => {
-    const { target, click, set } = render(Approval, {
+    const { target, control, click, set } = render(Approval, {
       chat: "c",
       content: ofEvent({ subject: "changed_event" }),
     });
     const input = () => target.querySelector(".input");
-    expect(input()).toBe(null);
-    click("Details");
-    expect(input()).not.toBe(null);
+    expectToggles(target, control, click);
 
     // An older home says nothing of the call, whose input then shows.
     set({ content: { ...approval(ASKED, null), name: "update_event" } });
@@ -368,25 +392,22 @@ describe("an approval's card", () => {
     expect(input()).not.toBe(null);
   });
 
-  it("shows a connector's input at first without Always allow", () => {
-    const { target, control, lines } = render(Approval, {
-      chat: "c",
-      content: connectorCall("c3", ASKED, false),
-    });
-    expect(control("Details").getAttribute("aria-expanded")).toBe("true");
-    expect(target.querySelector(".input")).not.toBe(null);
-    expect(lines()[0]).toBe("title: Milk");
-    expect(target.querySelector(".summary")).toBe(null);
-  });
-
-  it("shows a connector's input at first where its lines show part", () => {
-    const { target, control, text } = render(Approval, {
-      chat: "c",
-      content: { ...connectorCall("c4", ASKED, true), shows_input: false },
-    });
-    expect(control("Details").getAttribute("aria-expanded")).toBe("true");
-    expect(target.querySelector(".input")).not.toBe(null);
-    expect(text()).toContain("Deny Always allow Allow");
+  it("keeps any connector's input closed at first, until a click", () => {
+    const cases = [
+      { call: "c3", always: true, shows_input: true },
+      { call: "c4", always: true, shows_input: false },
+      { call: "c5", always: false, shows_input: true },
+      { call: "c6", always: false, shows_input: false },
+    ];
+    for (const { call, always, shows_input } of cases) {
+      const { target, control, click, lines } = render(Approval, {
+        chat: "c",
+        content: { ...connectorCall(call, ASKED, always), shows_input },
+      });
+      expect(lines()).toEqual(["title: Milk"]);
+      expect(target.querySelector(".summary")).toBe(null);
+      expectToggles(target, control, click);
+    }
   });
 
   it("shows each line as the text it is", () => {
