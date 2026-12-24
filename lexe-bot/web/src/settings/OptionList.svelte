@@ -3,8 +3,8 @@ import Icon from "../ui/Icon.svelte";
 
 /**
  * The options of a setting of which one is chosen, as radios without their
- * circles: a box of rows, where the chosen one is on the card's surface, with
- * a check, and the others recede. The `fieldset` around it names the setting
+ * circles: a box of rows, where the chosen one has a fill of its own and a
+ * check, and the others recede. The `fieldset` around it names the setting
  * and holds its hints.
  */
 let {
@@ -95,7 +95,7 @@ function pick(option: T) {
   }
 
   .option:has(input:checked) {
-    background-color: var(--surface);
+    background-color: var(--option-bg-chosen);
     color: var(--text);
   }
 

@@ -18,8 +18,11 @@
   --surface: var(--lx-grey-1000);
   --surface-2: var(--lx-grey-925);
   --surface-3: var(--lx-grey-875);
-  /* A setting's options that aren't chosen: their fill, darker than the chosen
-   * one's `--surface` in both themes, and their words. */
+  /* A setting's options: the chosen one's fill, which contrasts most with
+   * the words; the others' fill, at rest and under a pointer; and the others'
+   * words. The chosen fill is the lightest in the light theme and the darkest
+   * in the dark one. */
+  --option-bg-chosen: var(--surface);
   --option-bg: var(--lx-grey-875);
   --option-bg-hover: var(--lx-grey-900);
   --option-text: var(--lx-grey-400);
@@ -129,8 +132,9 @@
   --surface: var(--lx-grey-200);
   --surface-2: var(--lx-grey-225);
   --surface-3: var(--lx-grey-300);
-  --option-bg: var(--lx-grey-100);
-  --option-bg-hover: var(--lx-grey-150);
+  --option-bg-chosen: var(--lx-grey-100);
+  --option-bg: var(--surface);
+  --option-bg-hover: var(--lx-grey-175);
   --option-text: var(--lx-grey-700);
   --border: var(--lx-clear-w-100);
   --border-strong: var(--lx-clear-w-200);
