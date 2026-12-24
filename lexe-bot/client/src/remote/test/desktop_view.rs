@@ -365,7 +365,7 @@ impl Opened {
 /// for the container, signed with the user key and bound to the screen
 /// alone; under it, the host's greeting arrives opened, and so does what
 /// the view sends.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn opens_the_screen_under_a_session_bound_to_it() {
     let opened = Opened::new().await;
     opened.open().await;
@@ -384,7 +384,7 @@ async fn opens_the_screen_under_a_session_bound_to_it() {
 
 /// A message from the host that fails to open, or any text from it, closes
 /// the view as tampered, and no new session is asked for.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_tampered_stream_closes_the_view_for_good() {
     let forgeries = [
         SocketMessage::Binary(vec![7; 40]),
@@ -409,7 +409,7 @@ async fn a_tampered_stream_closes_the_view_for_good() {
 /// A host that fails its check, or whose session another key signed,
 /// isn't trusted, and one that signed for no stream is too old: the view
 /// closes before any stream opens.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_host_that_fails_a_check_is_refused() {
     let cases = [
         (Signing::Bound, true, DesktopClosed::Untrusted),
@@ -435,7 +435,7 @@ async fn a_host_that_fails_a_check_is_refused() {
 /// A stream that drops opens again under a new session, which opens once;
 /// a session the host refuses to open, as one gone late, fails the first
 /// open at once, and drops the view once the waits run out.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn each_stream_opens_under_a_new_session() {
     let opened = Opened::new().await;
     opened.open().await;
@@ -472,7 +472,7 @@ async fn each_stream_opens_under_a_new_session() {
 /// Input is reported once a keepalive has passed since the stream opened,
 /// or since the last report: input before then waits for it, and is
 /// reported once.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn reports_input_at_most_once_a_keepalive() {
     let opened = Opened::new().await;
     opened.open().await;
@@ -506,7 +506,7 @@ async fn reports_input_at_most_once_a_keepalive() {
 /// again with each report of their input while in control, so at most once
 /// a keepalive. It hears of their give back at once, and nothing while they
 /// only watch.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn tells_the_home_of_control_with_the_reports() {
     let opened = Opened::new().await;
     opened.open().await;
@@ -538,7 +538,7 @@ async fn tells_the_home_of_control_with_the_reports() {
 /// A view in control that the person closes, or lets go of, gives control
 /// back. A view that locks can't tell the home, whose session ends with
 /// the unlock, which ends the take there.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_view_gives_control_back_as_it_ends() {
     for close in [true, false] {
         let opened = Opened::new().await;
@@ -568,7 +568,7 @@ async fn a_view_gives_control_back_as_it_ends() {
 }
 
 /// A hidden view holds what arrives, and hands it on in order once shown.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_hidden_view_holds_the_stream() {
     let opened = Opened::new().await;
     opened.open().await;
@@ -595,6 +595,8 @@ async fn a_hidden_view_holds_the_stream() {
 /// back to back: once the account locks, signs out, or lets the lease go to
 /// another client, the next event says closed, and the view lets the stream
 /// go both ways, its keys with it.
+// On real time: its screen never rests, and a paused clock moves only while
+// every task waits, so the test's own waits would hardly get a turn.
 #[tokio::test]
 async fn a_busy_view_ends_with_the_unlock() {
     type End = fn(&Opened);
@@ -642,7 +644,7 @@ async fn a_busy_view_ends_with_the_unlock() {
 /// A view closes, saying why, as the person closes it, letting its stream
 /// go; as the desktop sleeps; as the account locks; and at once for a home
 /// that isn't a cloud home, or isn't known.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_view_closes_for_each_cause() {
     let opened = Opened::new().await;
     opened.open().await;
@@ -687,34 +689,30 @@ async fn a_view_closes_for_each_cause() {
 /// A view opened on a home online whose computer isn't ready, as it starts
 /// or before the home's first status, shows the wake and asks nothing of the
 /// host until the computer is ready. Then it opens the screen.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn waits_for_the_computer_to_open_the_screen() {
     for computer in [ComputerState::Starting, ComputerState::Absent] {
         let opened = Opened::on(computer, |_| ()).await;
-        tokio::time::pause();
         assert_eq!(opened.next().await, step(DesktopStep::Waking));
         tokio::time::sleep(WAKE_BOUND / 2).await;
         assert_eq!(opened.relayed(), 0, "{computer:?}");
 
         opened.computer(ComputerState::Ready);
         opened.open().await;
-        tokio::time::resume();
     }
 }
 
 /// The wait for the computer ends at the wake's bound, if the computer is
 /// never ready; at once if it fails, saying so as the home's row does; and
 /// at once if the account locks. None asks anything of the host.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_wait_ends_at_the_bound_or_a_failure_or_a_lock() {
     let opened = Opened::on(ComputerState::Starting, |_| ()).await;
-    tokio::time::pause();
     let began = tokio::time::Instant::now();
     let why = opened.closed(DesktopClosed::Failed).await;
     assert_eq!(why, "The desktop didn't wake. Try again.");
     assert!(began.elapsed() >= WAKE_BOUND - LOOK_EVERY * 5);
     assert_eq!(opened.relayed(), 0);
-    tokio::time::resume();
 
     let opened = Opened::on(ComputerState::Starting, |_| ()).await;
     opened.computer(ComputerState::Failed);
@@ -733,7 +731,7 @@ async fn the_wait_ends_at_the_bound_or_a_failure_or_a_lock() {
 /// after the computer is ready. A view tries a refused first open again,
 /// whether it waited for the computer or found it ready, until the host
 /// admits one.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn tries_a_refused_first_open_again() {
     let refused = |s: &mut Servers| s.screen.refusals = 3;
     let opened = Opened::on(ComputerState::Starting, refused).await;
@@ -748,10 +746,9 @@ async fn tries_a_refused_first_open_again() {
 
 /// A refusal that never ends closes the view with the host's words once the
 /// host should have admitted a session, asking at most once a look.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_refusal_that_never_ends_closes_the_view() {
     let opened = Opened::with(|s| s.screen.refusals = usize::MAX).await;
-    tokio::time::pause();
     let began = tokio::time::Instant::now();
     assert_eq!(opened.closed(DesktopClosed::Failed).await, NOT_OWNER);
     assert!(began.elapsed() >= ADMITS_WITHIN - LOOK_EVERY * 5);
@@ -766,10 +763,9 @@ async fn a_refusal_that_never_ends_closes_the_view() {
 /// A home that read online with its computer ready, as one whose desktop
 /// just slept may, and whose host refuses the session, is woken once it
 /// reads asleep, and the screen opens once the desktop is up again.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn wakes_a_refused_home_that_turns_asleep() {
     let opened = Opened::with(|s| s.screen.refusals = usize::MAX).await;
-    tokio::time::pause();
     let home = *opened.platform.servers().homes.keys().next().unwrap();
     while opened.next().await != step(DesktopStep::Connecting) {}
     let refused = async || opened.screen(|s| !s.asked.is_empty());
@@ -794,7 +790,7 @@ async fn wakes_a_refused_home_that_turns_asleep() {
 
 /// Any failure of a first open but the host's refusal closes the view at
 /// once, whether it waited for the computer or found it ready.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn closes_on_another_failure_of_a_first_open() {
     let late = |s: &mut Servers| s.screen.late = true;
     let opened = Opened::on(ComputerState::Starting, late).await;
@@ -812,7 +808,7 @@ async fn closes_on_another_failure_of_a_first_open() {
 /// A view of a home that shows no wake can help closes at once, before any
 /// step, and asks for no wake: asleep while the account is out of credit,
 /// or with no computer.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn closes_at_once_on_a_home_no_wake_can_help() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -840,7 +836,7 @@ async fn closes_at_once_on_a_home_no_wake_can_help() {
 /// A home whose wake the server refuses for want of credit, which the
 /// client last read as there, closes the view as soon as it shows so,
 /// asking nothing of the host.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn closes_once_the_home_shows_no_wake_can_help() {
     let (client, platform, _watch) = signed_up().await;
     let home = *platform.servers().homes.keys().next().unwrap();
