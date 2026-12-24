@@ -395,7 +395,7 @@ class _DesktopViewPageState extends State<DesktopViewPage> {
                 ),
                 const SizedBox(width: Space.s500),
                 state,
-                const SizedBox(width: Space.s400),
+                const SizedBox(width: Space.s600),
                 Expanded(child: lines),
                 ...keyboard,
               ] else
@@ -424,7 +424,7 @@ class _DesktopViewPageState extends State<DesktopViewPage> {
                   ? Row(
                       children: [
                         state,
-                        const SizedBox(width: Space.s400),
+                        const SizedBox(width: Space.s600),
                         Expanded(child: lines),
                         ...keyboard,
                       ],
