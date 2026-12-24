@@ -60,7 +60,7 @@ fn listings(received: &Mutex<Vec<ToHome>>) -> Vec<(u64, Option<FileAfter>)> {
 /// wakes nothing. An answer to another request changes nothing. A file the
 /// home never answers for fails, as from a home too old to know the
 /// request.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn asks_once_open_and_fails_unanswered() {
     let (client, platform, mut watch) = signed_up().await;
     let cloud = *platform.servers().homes.keys().next().unwrap();
@@ -120,7 +120,7 @@ async fn asks_once_open_and_fails_unanswered() {
 
 /// A listing marks what a person didn't put there: a name that begins with
 /// `.` in any folder, and `lost+found` at the home's root alone.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn marks_hidden_entries() {
     let (client, platform, mut watch) = signed_up().await;
     let cloud = *platform.servers().homes.keys().next().unwrap();
@@ -185,7 +185,7 @@ async fn marks_hidden_entries() {
 /// it may change: as the home answers, and while it loads or if it fails, as
 /// the folder it replaced implies. An answer that says neither, as an older
 /// home's, reads as a cloud home's.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn shows_the_shared_folder_that_holds_a_folder() {
     let (client, platform, mut watch) = signed_up().await;
     let home = *platform.servers().homes.keys().next().unwrap();
@@ -383,7 +383,7 @@ async fn until_whole(
 /// A folder of more than a message lists shows nothing new until its last
 /// part is in, then all of it, in order: each part asked for after the last
 /// entry of the part before.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn shows_a_folder_once_all_its_parts_are_in() {
     let (client, platform, mut watch) = signed_up().await;
     let names = file_names(2345);
@@ -401,7 +401,7 @@ async fn shows_a_folder_once_all_its_parts_are_in() {
 
 /// A folder of more than a client shows, 10,000 entries, shows that many,
 /// and that it holds more, from ten parts and no eleventh.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn stops_at_the_most_a_folder_shows() {
     let (client, platform, mut watch) = signed_up().await;
     let most = 10 * MAX_FILE_ENTRIES;
@@ -420,7 +420,7 @@ async fn stops_at_the_most_a_folder_shows() {
 /// A home older than `after` lists from the start whatever is asked, and
 /// echoes none: the folder shows its first part, and that it holds more,
 /// once the second part says so, with no entry twice.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn shows_an_older_homes_first_part() {
     let (client, platform, mut watch) = signed_up().await;
     let names = file_names(2345);
@@ -438,7 +438,7 @@ async fn shows_an_older_homes_first_part() {
 
 /// A folder listed again while its parts gather starts over, and a late
 /// answer to the request before changes nothing.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_relist_starts_the_parts_over() {
     let (client, platform, mut watch) = signed_up().await;
     let cloud = *platform.servers().homes.keys().next().unwrap();
@@ -467,7 +467,7 @@ async fn a_relist_starts_the_parts_over() {
 
 /// A part that fails fails the folder, which shows nothing of the parts
 /// before.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_failed_part_fails_the_folder() {
     let (client, platform, mut watch) = signed_up().await;
     let cloud = *platform.servers().homes.keys().next().unwrap();
@@ -813,7 +813,7 @@ pub(super) fn bytes(len: usize) -> Vec<u8> {
 
 /// A file over two ranges long downloads in three, each with the file's
 /// size; one that isn't there fails.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn downloads_a_file_by_ranges() {
     let (client, platform, mut watch) = signed_up().await;
     let disk = Arc::new(Mutex::new(Disk::default()));
@@ -851,7 +851,7 @@ async fn downloads_a_file_by_ranges() {
 /// A file uploads in three pieces, which become the file at the last. An
 /// upload that fails midway leaves nothing, and says why; one onto a file
 /// that is there fails unless it may replace it.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn uploads_a_file_in_pieces() {
     let (client, platform, mut watch) = signed_up().await;
     let disk = Arc::new(Mutex::new(Disk::default()));
@@ -899,7 +899,7 @@ async fn uploads_a_file_in_pieces() {
 }
 
 /// A cancelled upload is told to the home, which drops it.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn cancels_an_upload() {
     let (client, platform, mut watch) = signed_up().await;
     let disk = Arc::new(Mutex::new(Disk::default()));
@@ -927,7 +927,7 @@ async fn cancels_an_upload() {
 
 /// A folder is made, a file renamed and a folder removed, each as the home
 /// says; and each fails as the home says.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn makes_renames_and_removes() {
     let (client, platform, mut watch) = signed_up().await;
     let disk = Arc::new(Mutex::new(Disk::default()));
@@ -965,7 +965,7 @@ async fn makes_renames_and_removes() {
 /// or all, each as the home says; the Trash lists newest first, and what is
 /// in the home folder alone goes there. A home whose status doesn't say it
 /// has a Trash is asked none of this.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn moves_files_to_the_trash_and_back() {
     let (client, platform, mut watch) = signed_up().await;
     let disk = Arc::new(Mutex::new(Disk::default()));
@@ -1059,7 +1059,7 @@ async fn moves_files_to_the_trash_and_back() {
 /// doesn't say it takes calls, as one too old to know them; a call the home
 /// never answers fails after a while, and one in flight fails as the session
 /// ends.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn fails_where_no_answer_can_come() {
     let (client, platform, mut watch) = signed_up().await;
     let cloud = *platform.servers().homes.keys().next().unwrap();
