@@ -123,6 +123,7 @@ fn end_stopped(
     let ack = Body::Ack {
         re,
         outcome: Outcome::Stopped,
+        cut: false,
     };
     for body in [began, ack] {
         writer.write(&mut platform.servers(), home.into(), body);

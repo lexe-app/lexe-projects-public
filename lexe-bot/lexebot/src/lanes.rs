@@ -557,8 +557,12 @@ impl ChatLane {
 
         let Ok(end) = end else {
             let message = Self::PANICKED.to_owned();
-            return self.end_turn(Outcome::Failed { message }).await;
+            return self.end_turn(Outcome::Failed { message }, false).await;
         };
+        let cut = matches!(
+            end,
+            Ok(TurnEnd::Cut) | Err(HarnessError::Unanswered { cut: true })
+        );
         let outcome = match end {
             Ok(TurnEnd::Approval { .. }) => {
                 let waiting = RunState::WaitingApproval;
@@ -578,7 +582,7 @@ impl ChatLane {
                 }
                 return Ok(());
             }
-            Ok(TurnEnd::Done) => Outcome::Done,
+            Ok(TurnEnd::Done | TurnEnd::Cut) => Outcome::Done,
             Ok(TurnEnd::Stopped) => Outcome::Stopped,
             Err(HarnessError::NoCredit) => Outcome::NoCredit,
             Err(error @ HarnessError::Steps(steps)) => {
@@ -593,7 +597,7 @@ impl ChatLane {
             }
         };
         let done = outcome == Outcome::Done;
-        self.end_turn(outcome).await?;
+        self.end_turn(outcome, cut).await?;
         if done {
             title::retitle(&home, chat, &opener);
         }
@@ -601,9 +605,13 @@ impl ChatLane {
     }
 
     /// Ends the chat's open turn with `outcome`, answering every request
-    /// that joined it.
-    async fn end_turn(&self, outcome: Outcome) -> Result<(), AppendError> {
-        self.home.answer(self.acks(&outcome)).await?;
+    /// that joined it. `cut` if it stopped at the model's token limit.
+    async fn end_turn(
+        &self,
+        outcome: Outcome,
+        cut: bool,
+    ) -> Result<(), AppendError> {
+        self.home.answer(self.acks(&outcome, cut)).await?;
         let error = match outcome {
             Outcome::Failed { message } => Some(message),
             Outcome::NoCredit => Some(HarnessError::NoCredit.to_string()),
@@ -619,7 +627,7 @@ impl ChatLane {
     /// head stopped, waiting for nothing: its acks go to the writer, and no
     /// lane runs the turn again until the log shows them.
     async fn end_stopped(&self, opener: RecordRef) -> Result<(), AppendError> {
-        let Answers { bodies, answered } = self.acks(&Outcome::Stopped);
+        let Answers { bodies, answered } = self.acks(&Outcome::Stopped, false);
         self.home.stopped_turns.lock().unwrap().insert(opener);
         self.home.log.hand(bodies).await?;
         for (re, outcome) in answered {
@@ -630,8 +638,8 @@ impl ChatLane {
     }
 
     /// The acks that end the chat's open turn with `outcome`, answering
-    /// every request that joined it.
-    fn acks(&self, outcome: &Outcome) -> Answers {
+    /// every request that joined it. Each says whether the turn was `cut`.
+    fn acks(&self, outcome: &Outcome, cut: bool) -> Answers {
         let joined = self
             .home
             .log
@@ -641,6 +649,7 @@ impl ChatLane {
             .map(|re| Body::Ack {
                 re: *re,
                 outcome: outcome.clone(),
+                cut,
             })
             .collect();
         let answered = joined.iter().map(|re| (*re, outcome.clone())).collect();
@@ -1024,6 +1033,7 @@ mod helpers {
                 let body = Body::Ack {
                     re,
                     outcome: outcome.clone(),
+                    cut: false,
                 };
                 (body, (re, outcome))
             })

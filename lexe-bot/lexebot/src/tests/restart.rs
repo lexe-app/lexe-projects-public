@@ -70,7 +70,7 @@ fn normalized(records: &[Record], home: &HomeId) -> Vec<String> {
                 }
                 Body::Head { head, .. } =>
                     format!("head {:?}", head.as_ref().map(&mut number)),
-                Body::Ack { re, outcome } =>
+                Body::Ack { re, outcome, .. } =>
                     format!("ack {} {outcome:?}", re.n),
                 Body::Chat { title, .. } => format!("chat {title}"),
                 Body::Prompt(_) => "prompt".to_owned(),

@@ -3938,7 +3938,15 @@ impl Writer {
                 parent = Some(node.id);
                 self.write(servers, home.into(), Body::Node(node));
             }
-            self.write(servers, home.into(), Body::Ack { re, outcome });
+            self.write(
+                servers,
+                home.into(),
+                Body::Ack {
+                    re,
+                    outcome,
+                    cut: false,
+                },
+            );
         }
     }
 }
@@ -8180,6 +8188,7 @@ async fn running_a_routine_by_hand_wakes_its_home() {
         let ack = Body::Ack {
             re: asked.re,
             outcome: Outcome::Done,
+            cut: false,
         };
         writer.write(&mut platform.servers(), home.into(), ack);
         watch.until("run", |w| running(w) == [false, false]).await;
@@ -8209,7 +8218,11 @@ async fn running_a_routine_by_hand_wakes_its_home() {
             .next()
             .unwrap()
             .re;
-        let ack = Body::Ack { re, outcome };
+        let ack = Body::Ack {
+            re,
+            outcome,
+            cut: false,
+        };
         writer.write(&mut platform.servers(), home.into(), ack);
         watch.until("the error", |w| w.errors.len() > errors).await;
         assert_eq!(watch.errors[errors].message, error);

@@ -6,7 +6,7 @@ use lexe_bot_agent::{
     harness::{
         Control, Harness, HarnessError, Turn, TurnControl, TurnEnd, TurnSink,
     },
-    test_utils::{NOT_APPROVED, ScriptedHarness, Step},
+    test_utils::{NOT_APPROVED, ScriptedHarness, Step, endpoint::Reply},
 };
 use lexe_bot_core::{
     ids::{Effort, ModelId, WriterId},
@@ -259,7 +259,7 @@ async fn a_chats_life() {
     let acks = test_utils::records(&world.backend, &world.account)
         .into_iter()
         .filter_map(|record| match record.body {
-            Body::Ack { re, outcome } => Some((re, outcome)),
+            Body::Ack { re, outcome, .. } => Some((re, outcome)),
             _ => None,
         })
         .collect::<Vec<_>>();
@@ -421,7 +421,7 @@ async fn a_message_moves_on_from_a_gate() {
     let acks = test_utils::records(&world.backend, &world.account)
         .into_iter()
         .filter_map(|record| match record.body {
-            Body::Ack { re, outcome } => Some((re, outcome)),
+            Body::Ack { re, outcome, .. } => Some((re, outcome)),
             _ => None,
         })
         .collect::<Vec<_>>();
@@ -886,7 +886,7 @@ async fn a_stop_reaches_a_turn_waiting_for_the_log() {
     let stopped = acks.iter().any(|record| {
         matches!(
             &record.body,
-            Body::Ack { re, outcome: Outcome::Stopped } if *re == new
+            Body::Ack { re, outcome: Outcome::Stopped, .. } if *re == new
         )
     });
     assert!(stopped);
@@ -963,7 +963,7 @@ async fn a_stopped_turn_finishes_its_closing_nodes() {
     let stopped = records.iter().any(|record| {
         matches!(
             &record.body,
-            Body::Ack { re, outcome: Outcome::Stopped } if *re == new
+            Body::Ack { re, outcome: Outcome::Stopped, .. } if *re == new
         )
     });
     assert!(stopped);
@@ -1589,7 +1589,7 @@ async fn requests_while_an_append_is_held() {
     let stopped = records.iter().any(|record| {
         matches!(
             &record.body,
-            Body::Ack { re, outcome: Outcome::Stopped } if *re == new
+            Body::Ack { re, outcome: Outcome::Stopped, .. } if *re == new
         )
     });
     assert!(stopped);
@@ -1659,7 +1659,7 @@ async fn changes_during_a_turn_and_other_chats_messages() {
         records.iter().any(|record| {
             matches!(
                 &record.body,
-                Body::Ack { re, outcome: Outcome::Failed { .. } }
+                Body::Ack { re, outcome: Outcome::Failed { .. }, .. }
                     if *re == request
             )
         })
@@ -1736,6 +1736,77 @@ async fn send_busy(world: &mut World, chat: ChatId, text: &str) -> RecordRef {
         })
         .await;
     send
+}
+
+/// The ack of a turn that ended on a response cut off at its token limit
+/// says so, whether the turn failed, as one cut while thinking its first
+/// response does, or is done. A response cut in a call is asked again, so its
+/// turn's ack doesn't say so, nor does that of a turn that wasn't cut.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cut_turn_is_acked_cut() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let endpoint = ScriptedEndpoint::start([]).await;
+    let running = world.start_agent(&endpoint).await;
+    let unanswered = Outcome::Failed {
+        message: HarnessError::Unanswered { cut: true }.to_string(),
+    };
+    let cut = |reply: Reply| reply.ended_for("length");
+    let calls = [("c1", "read", r#"{"path": "a.txt"}"#)];
+    let cases = [
+        // Cut while thinking, in its text, and while thinking after a call.
+        (vec![cut(Reply::reasoned("Hmm", ""))], unanswered, true),
+        (vec![cut(Reply::text("Half"))], Outcome::Done, true),
+        (
+            vec![Reply::calls("", &calls), cut(Reply::reasoned("Hmm", ""))],
+            Outcome::Done,
+            true,
+        ),
+        // Cut in a call, and not cut.
+        (
+            vec![cut(Reply::calls("", &calls)), Reply::text("Done")],
+            Outcome::Done,
+            false,
+        ),
+        (vec![Reply::text("Done")], Outcome::Done, false),
+    ];
+    for (replies, outcome, cut) in cases {
+        let script = format!("{replies:?}");
+        endpoint.push(replies);
+        let new = world.new_chat(chat_id(), "hi");
+        world.answered(new).await;
+        assert_eq!(acked(&world, new), Some((outcome, cut)), "{script}");
+        assert_eq!(endpoint.replies_left(), 0, "{script}");
+    }
+    world.assert_clean().await;
+    running.stop().await;
+}
+
+/// A home that stops once a turn's cut reply is stored, but not its ack,
+/// acks the turn as cut when it starts again, without asking the model.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cut_turn_is_acked_cut_after_a_restart() {
+    let mut world = World::new(HomeKind::Cloud).await;
+    let half = Reply::text("Half").ended_for("length");
+    let endpoint = ScriptedEndpoint::start([half]).await;
+    let running = world.start_agent(&endpoint).await;
+    world.prompt_saved(&running).await;
+
+    // The log holds what follows the chat, the message and the reply.
+    world.backend.hold_after(world.backend.appended() + 3);
+    let c = chat_id();
+    let new = world.new_chat(c, "hi");
+    world.backend.wait_held().await;
+    world.path_is(c, &["user: hi", "assistant: Half"]).await;
+    running.stop().await;
+    world.backend.drop_held();
+    assert_eq!(acked(&world, new), None);
+
+    let running = world.start_agent(&endpoint).await;
+    world.answered(new).await;
+    assert_eq!(acked(&world, new), Some((Outcome::Done, true)));
+    assert_eq!(endpoint.requests().len(), 1);
+    world.assert_clean().await;
+    running.stop().await;
 }
 
 /// A scripted harness that counts the runs of a turn that have returned.
@@ -1863,9 +1934,19 @@ fn noted(running: &Running) -> Vec<(ChatId, RecordRef)> {
 
 /// The outcome the home acked request `re` with, if it did.
 fn outcome(world: &World, re: RecordRef) -> Option<Outcome> {
+    acked(world, re).map(|(outcome, _)| outcome)
+}
+
+/// The outcome the home acked request `re` with, and whether the ack says
+/// that the turn was cut off, if it did.
+fn acked(world: &World, re: RecordRef) -> Option<(Outcome, bool)> {
     let records = test_utils::records(&world.backend, &world.account);
     records.into_iter().find_map(|record| match record.body {
-        Body::Ack { re: acked, outcome } if acked == re => Some(outcome),
+        Body::Ack {
+            re: acked,
+            outcome,
+            cut,
+        } if acked == re => Some((outcome, cut)),
         _ => None,
     })
 }

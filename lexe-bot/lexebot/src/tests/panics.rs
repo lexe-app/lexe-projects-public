@@ -170,7 +170,7 @@ mod helpers {
         test_utils::records(&world.backend, &world.account)
             .into_iter()
             .filter_map(|record| match record.body {
-                Body::Ack { re, outcome } => Some((re, outcome)),
+                Body::Ack { re, outcome, .. } => Some((re, outcome)),
                 _ => None,
             })
             .collect()

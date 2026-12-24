@@ -191,7 +191,7 @@ async fn a_routine_fires_and_leaves_its_alarm() {
         .any(|record| {
             matches!(
                 record.body,
-                Body::Ack { re, outcome: Outcome::Failed { .. } }
+                Body::Ack { re, outcome: Outcome::Failed { .. }, .. }
                     if re == requests[2]
             )
         });

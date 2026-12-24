@@ -601,6 +601,7 @@ mod test {
             body: Body::Ack {
                 re,
                 outcome: Outcome::Done,
+                cut: false,
             },
         })
     }

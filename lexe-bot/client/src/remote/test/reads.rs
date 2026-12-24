@@ -245,6 +245,7 @@ impl Unseen {
         let ack = Body::Ack {
             re: re.expect("Asked"),
             outcome: Outcome::Stopped,
+            cut: false,
         };
         writer.write(&mut platform.servers(), home.into(), ack);
     }

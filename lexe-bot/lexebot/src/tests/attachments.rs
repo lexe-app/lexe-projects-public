@@ -428,6 +428,7 @@ pub(super) mod helpers {
             Body::Ack {
                 re: of,
                 outcome: Outcome::Failed { message },
+                ..
             } if of == re => Some(message),
             _ => None,
         })

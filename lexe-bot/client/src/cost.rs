@@ -313,7 +313,14 @@ mod test {
     }
 
     fn end(log: &mut Log, re: RecordRef, outcome: Outcome) {
-        log.write(home().into(), Body::Ack { re, outcome });
+        log.write(
+            home().into(),
+            Body::Ack {
+                re,
+                outcome,
+                cut: false,
+            },
+        );
     }
 
     /// Logs a call of `model` for node `node` that used [`USAGE`], as its

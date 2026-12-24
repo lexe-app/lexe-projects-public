@@ -3364,7 +3364,11 @@ mod test {
                     let re = self.turns.remove(0);
                     self.pending.retain(|pending| *pending != re);
                     let outcome = Outcome::Done;
-                    let body = Body::Ack { re, outcome };
+                    let body = Body::Ack {
+                        re,
+                        outcome,
+                        cut: false,
+                    };
                     self.update(|log, _| log.write(home().into(), body));
                 }
                 _ => self.delta(rng),
@@ -3745,6 +3749,7 @@ mod test {
         let ack = Body::Ack {
             re,
             outcome: Outcome::Done,
+            cut: false,
         };
         harness.update(|log, _| log.write(home().into(), ack));
         assert_eq!(figure(&harness).as_deref(), Some("2 credits"));

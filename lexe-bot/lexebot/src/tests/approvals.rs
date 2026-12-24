@@ -145,7 +145,8 @@ async fn signed_approvals() {
         records.iter().any(|record| {
             matches!(
                 &record.body,
-                Body::Ack { re, outcome: Outcome::Failed { .. } } if *re == request
+                Body::Ack { re, outcome: Outcome::Failed { .. }, .. }
+                    if *re == request
             )
         })
     };

@@ -375,6 +375,7 @@ impl Answers {
                 let body = Body::Ack {
                     re,
                     outcome: outcome.clone(),
+                    cut: false,
                 };
                 (body, (re, outcome))
             })
@@ -1083,6 +1084,7 @@ mod helpers {
                 let ack = Body::Ack {
                     re: pending.re,
                     outcome: Outcome::Done,
+                    cut: false,
                 };
                 return Some(Answers::done(pending.re, vec![body, ack]));
             }

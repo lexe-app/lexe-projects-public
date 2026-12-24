@@ -159,6 +159,20 @@ impl Reply {
         Self::Held(partial(first), vec![rest, finish("stop"), usage(100, 10)])
     }
 
+    /// The same, with `reason` as its finish reason: `length` for a response
+    /// cut off at its token limit.
+    pub fn ended_for(self, reason: &str) -> Self {
+        let Self::Stream(mut chunks) = self else {
+            return self;
+        };
+        for chunk in &mut chunks {
+            if chunk["choices"][0]["finish_reason"].is_string() {
+                chunk["choices"][0]["finish_reason"] = json!(reason);
+            }
+        }
+        Self::Stream(chunks)
+    }
+
     /// The same, with its usage set: `input` tokens in, `output` out.
     pub fn with_usage(self, input: u64, output: u64) -> Self {
         let Self::Stream(mut chunks) = self else {

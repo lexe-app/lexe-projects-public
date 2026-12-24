@@ -4558,7 +4558,11 @@ impl Ctx {
                 message: "That routine isn't on this home".to_owned(),
             },
         };
-        bodies.push(Body::Ack { re, outcome });
+        bodies.push(Body::Ack {
+            re,
+            outcome,
+            cut: false,
+        });
         self.write_all_locked(&mut world, home.into(), bodies);
     }
 
@@ -4604,7 +4608,11 @@ impl Ctx {
             },
             None => Outcome::Done,
         };
-        bodies.push(Body::Ack { re, outcome });
+        bodies.push(Body::Ack {
+            re,
+            outcome,
+            cut: false,
+        });
         self.write_all_locked(&mut world, home.into(), bodies);
     }
 
@@ -4657,7 +4665,11 @@ impl Ctx {
             }
         }
         let outcome = Outcome::Done;
-        bodies.push(Body::Ack { re, outcome });
+        bodies.push(Body::Ack {
+            re,
+            outcome,
+            cut: false,
+        });
         self.write_all_locked(&mut world, home.into(), bodies);
     }
 
@@ -4786,7 +4798,11 @@ impl Ctx {
             self.write_locked(
                 &mut world,
                 home.into(),
-                Body::Ack { re, outcome },
+                Body::Ack {
+                    re,
+                    outcome,
+                    cut: false,
+                },
             );
         }
         drop(world);
@@ -5800,7 +5816,14 @@ impl Ctx {
         let Some((provider_call, name, input)) = waiting else {
             let message = "This call no longer waits for an answer".to_owned();
             let outcome = Outcome::Failed { message };
-            return self.write(home, Body::Ack { re, outcome });
+            return self.write(
+                home,
+                Body::Ack {
+                    re,
+                    outcome,
+                    cut: false,
+                },
+            );
         };
         let approval = Payload::Approval { call, allow, sig };
         self.node(
@@ -8930,7 +8953,14 @@ impl<'a> Seeder<'a> {
 
     fn ack(&mut self, outcome: Outcome) {
         let re = self.turn.take().expect("A turn to end");
-        self.write(self.home.into(), Body::Ack { re, outcome });
+        self.write(
+            self.home.into(),
+            Body::Ack {
+                re,
+                outcome,
+                cut: false,
+            },
+        );
     }
 
     fn node(&mut self, payload: Payload) -> NodeId {

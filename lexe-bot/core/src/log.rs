@@ -270,7 +270,14 @@ pub enum Body {
     BotOrder { bots: Vec<ChatId> },
     /// From a home: ends a turn whose request it names, or answers or
     /// refuses any other request.
-    Ack { re: RecordRef, outcome: Outcome },
+    Ack {
+        re: RecordRef,
+        outcome: Outcome,
+        /// Whether the turn it ends stopped at the model's limit on output
+        /// tokens, so that what the turn shows is cut off.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        cut: bool,
+    },
     /// From the routine's home: a routine as it is now. The latest for an
     /// id wins.
     Routine {
@@ -2240,11 +2247,25 @@ mod test {
                     outcome: Outcome::Failed {
                         message: "No such model".to_owned(),
                     },
+                    cut: false,
                 },
                 json!({
                     "kind": "ack",
                     "re": { "writer": "01".repeat(16), "n": 5 },
                     "outcome": { "kind": "failed", "message": "No such model" },
+                }),
+            ),
+            (
+                Body::Ack {
+                    re: re(),
+                    outcome: Outcome::Done,
+                    cut: true,
+                },
+                json!({
+                    "kind": "ack",
+                    "re": { "writer": "01".repeat(16), "n": 5 },
+                    "outcome": { "kind": "done" },
+                    "cut": true,
                 }),
             ),
             (
@@ -3324,6 +3345,70 @@ mod test {
         let read = serde_json::from_value::<Body>(older.clone()).unwrap();
         assert!(matches!(read, Body::Chat { effort: None, .. }));
         assert_eq!(serde_json::to_value(read).unwrap(), older);
+    }
+
+    /// The ack of a turn that isn't cut off is, byte for byte, the one a
+    /// home from before `cut` writes, and a cut one's is that with a field
+    /// more, which a reader from before it skips.
+    #[test]
+    fn an_older_reader_skips_an_acks_cut() {
+        /// [`Body`] before `cut`, in part.
+        #[derive(Debug, PartialEq, Deserialize)]
+        #[serde(tag = "kind", rename_all = "snake_case")]
+        enum Older {
+            Ack {
+                re: RecordRef,
+                outcome: Outcome,
+            },
+            #[serde(other)]
+            Unknown,
+        }
+        const RE: &str =
+            r#"{"writer":"01010101010101010101010101010101","n":5}"#;
+        let failed = Outcome::Failed {
+            message: "No answer".to_owned(),
+        };
+        let cases = [
+            (Outcome::Done, r#"{"kind":"done"}"#),
+            (failed, r#"{"kind":"failed","message":"No answer"}"#),
+        ];
+        for (outcome, ended) in cases {
+            let older =
+                format!(r#"{{"kind":"ack","re":{RE},"outcome":{ended}}}"#);
+            let with_cut = format!(
+                r#"{{"kind":"ack","re":{RE},"outcome":{ended},"cut":true}}"#
+            );
+            for (cut, expected) in [(false, older), (true, with_cut)] {
+                let ack = Body::Ack {
+                    re: re(),
+                    outcome: outcome.clone(),
+                    cut,
+                };
+                let json = serde_json::to_string(&ack).unwrap();
+                assert_eq!(json, expected);
+                let read = serde_json::from_str::<Older>(&json).unwrap();
+                let outcome = outcome.clone();
+                assert_eq!(read, Older::Ack { re: re(), outcome });
+            }
+        }
+    }
+
+    /// An ack from a home from before `cut`, which says nothing of it, reads
+    /// as one of a turn that isn't cut off.
+    #[test]
+    fn an_older_homes_ack_reads_as_not_cut() {
+        let older = json!({
+            "kind": "ack",
+            "re": { "writer": "01".repeat(16), "n": 5 },
+            "outcome": { "kind": "done" },
+        });
+        let read = serde_json::from_value::<Body>(older).unwrap();
+        let expected = Body::Ack {
+            re: re(),
+            outcome: Outcome::Done,
+            cut: false,
+        };
+        assert_eq!(read, expected);
     }
 
     /// A reader from before `bot_order` takes the record as a kind it

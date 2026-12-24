@@ -414,6 +414,7 @@ impl World {
             .map(|re| Body::Ack {
                 re,
                 outcome: outcome.clone(),
+                cut: false,
             })
             .collect();
         self.write_as_home(acks);

@@ -677,6 +677,7 @@ mod test {
             let ack = Body::Ack {
                 re,
                 outcome: Outcome::Done,
+                cut: false,
             };
             self.write(home().into(), ack);
         }
@@ -714,7 +715,14 @@ mod test {
 
         /// Ends turn `re` with `outcome`, as its home.
         fn ended(&mut self, re: RecordRef, outcome: Outcome) {
-            self.write(home().into(), Body::Ack { re, outcome });
+            self.write(
+                home().into(),
+                Body::Ack {
+                    re,
+                    outcome,
+                    cut: false,
+                },
+            );
         }
     }
 

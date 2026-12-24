@@ -65,7 +65,8 @@ pub trait Harness: Send + Sync {
     /// A path that ends in the model's reply, as when `lexebot` restarts after
     /// storing the reply and before answering the turn's request, is read
     /// by the harness's own entry on the reply. If the reply made no tool
-    /// calls, the turn is done, and `run` returns [`TurnEnd::Done`] without
+    /// calls, the turn is done, and `run` returns [`TurnEnd::Done`], or
+    /// [`TurnEnd::Cut`] if the reply was cut off at its token limit, without
     /// calling the model. So is a path whose reply's calls have all run, one
     /// of which ended the turn
     /// ([`Tool::ends_turn`](crate::tools::Tool::ends_turn)), as its result's
@@ -135,6 +136,11 @@ pub enum TurnEnd {
     /// The model answered and stopped, or a call ended the turn, as a
     /// question to the user does.
     Done,
+    /// The turn is done, but its last response stopped at its token limit
+    /// and made no call, so what the turn shows is cut off. A turn whose
+    /// first response is cut off before any text fails instead, with
+    /// [`HarnessError::Unanswered`].
+    Cut,
     /// [`TurnControl`] stopped it.
     Stopped,
     /// Tool call `call`, the turn's last node, waits for approval. The

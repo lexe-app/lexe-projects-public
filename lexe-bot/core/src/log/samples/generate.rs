@@ -3834,7 +3834,11 @@ fn head(chat: ChatId, head: Option<NodeId>, re: Option<RecordRef>) -> Body {
 }
 
 fn ack(re: RecordRef, outcome: Outcome) -> Body {
-    Body::Ack { re, outcome }
+    Body::Ack {
+        re,
+        outcome,
+        cut: false,
+    }
 }
 
 fn failed(message: &str) -> Outcome {

@@ -194,6 +194,7 @@ impl NewChat {
         let ack = Body::Ack {
             re: self.re,
             outcome: Outcome::Done,
+            cut: false,
         };
         writer.write(&mut servers, self.home.into(), ack);
     }

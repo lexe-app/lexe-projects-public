@@ -1731,6 +1731,7 @@ pub(crate) mod test {
             Body::Ack {
                 re,
                 outcome: Outcome::Done,
+                cut: false,
             },
         );
         log
@@ -3166,6 +3167,7 @@ pub(crate) mod test {
         let ack = |re| Body::Ack {
             re,
             outcome: Outcome::Done,
+            cut: false,
         };
         log.write(home().into(), ack(re));
         assert!(!summary(&log).pending);
@@ -4516,6 +4518,7 @@ pub(crate) mod test {
             outcome: Outcome::Failed {
                 message: "Down".to_owned(),
             },
+            cut: false,
         };
         let live = |log: &Log| {
             log.state
@@ -5071,7 +5074,14 @@ pub(crate) mod test {
 
     /// Ends turn `re` as its home.
     fn ack(log: &mut Log, re: RecordRef, outcome: Outcome) {
-        log.write(home().into(), Body::Ack { re, outcome });
+        log.write(
+            home().into(),
+            Body::Ack {
+                re,
+                outcome,
+                cut: false,
+            },
+        );
     }
 
     fn failed(message: &str) -> Outcome {
@@ -5365,6 +5375,7 @@ pub(crate) mod test {
                 outcome: Outcome::Failed {
                     message: "No credit".to_owned(),
                 },
+                cut: false,
             },
         );
         let blocks = log.blocks();
@@ -5740,7 +5751,14 @@ pub(crate) mod test {
                 log.write(home().into(), Body::Node(node));
             }
             let outcome = Outcome::Done;
-            log.write(home().into(), Body::Ack { re, outcome });
+            log.write(
+                home().into(),
+                Body::Ack {
+                    re,
+                    outcome,
+                    cut: false,
+                },
+            );
         }
         chat
     }

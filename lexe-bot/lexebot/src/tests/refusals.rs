@@ -17,7 +17,9 @@ use crate::test_utils::Device;
 pub(super) fn ack(world: &World, re: RecordRef) -> Option<Outcome> {
     let records = test_utils::records(&world.backend, &world.account);
     let acks = records.into_iter().filter_map(|record| match record.body {
-        Body::Ack { re: of, outcome } if of == re => Some(outcome),
+        Body::Ack {
+            re: of, outcome, ..
+        } if of == re => Some(outcome),
         _ => None,
     });
     let acks = acks.collect::<Vec<_>>();

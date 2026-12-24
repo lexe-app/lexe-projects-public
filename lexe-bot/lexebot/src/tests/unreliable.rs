@@ -217,7 +217,7 @@ async fn an_append_the_log_never_shows() {
     let stopped = records.iter().any(|record| {
         matches!(
             &record.body,
-            Body::Ack { re, outcome: Outcome::Stopped } if *re == new
+            Body::Ack { re, outcome: Outcome::Stopped, .. } if *re == new
         )
     });
     assert!(stopped);

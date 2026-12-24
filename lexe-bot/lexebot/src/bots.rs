@@ -265,6 +265,7 @@ pub fn set(
     bodies.push(Body::Ack {
         re,
         outcome: Outcome::Done,
+        cut: false,
     });
     Answers::done(re, bodies)
 }

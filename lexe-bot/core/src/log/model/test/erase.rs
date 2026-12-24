@@ -650,6 +650,7 @@ fn a_husk_of_a_known_list_is_wholly_known() {
             Body::Ack {
                 re: asked,
                 outcome: failed,
+                cut: false,
             },
             "/body/was",
             "outcome",
@@ -691,7 +692,7 @@ fn a_husk_of_a_known_list_is_wholly_known() {
         SignedRecord::parse(sig, json).unwrap()
     };
     for (why, body, at_path, field, value) in cases {
-        for v in [1, 2, 3, 4, 5, HUSK_VERSION] {
+        for v in [1, 2, 3, 4, 5, 6, HUSK_VERSION] {
             let mut json = husk_of(&log, body.clone());
             json["body"]["v"] = json!(v);
             json.pointer_mut(at_path).unwrap()[field] = value.clone();
@@ -872,7 +873,14 @@ fn what_a_log_owes() {
     let outcome = Outcome::Failed {
         message: "No credit".to_owned(),
     };
-    let (early, ..) = log.write(home(), Body::Ack { re, outcome });
+    let (early, ..) = log.write(
+        home(),
+        Body::Ack {
+            re,
+            outcome,
+            cut: false,
+        },
+    );
     let (sent, ..) = log.write(device(), send(a));
 
     log.ok(device(), Body::Delete { chat: a });

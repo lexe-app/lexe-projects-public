@@ -6862,7 +6862,14 @@ mod test {
         };
         log.write(home().into(), bot);
         let outcome = Outcome::Done;
-        log.write(home().into(), Body::Ack { re, outcome });
+        log.write(
+            home().into(),
+            Body::Ack {
+                re,
+                outcome,
+                cut: false,
+            },
+        );
         let (title, bot) = shown(&log);
         let bot = bot.expect("A bot");
         assert_eq!(title, "Shopper");
@@ -6979,7 +6986,14 @@ mod test {
 
         let message = "No".to_owned();
         let outcome = Outcome::Failed { message };
-        log.write(home().into(), Body::Ack { re, outcome });
+        log.write(
+            home().into(),
+            Body::Ack {
+                re,
+                outcome,
+                cut: false,
+            },
+        );
         assert_eq!(routines_shown(&log), 2);
     }
 

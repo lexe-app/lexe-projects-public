@@ -450,6 +450,11 @@ pub(super) fn answered(items: &[Item]) -> bool {
     }
 }
 
+/// Whether the path's last response was [cut off](Item::cut_off).
+pub(super) fn ends_cut(items: &[Item]) -> bool {
+    helpers::last_response(items).is_some_and(|at| items[at].cut_off())
+}
+
 /// Whether a call of the path's last response ends the turn, as its
 /// result says.
 pub(super) fn ends_turn(items: &[Item]) -> bool {

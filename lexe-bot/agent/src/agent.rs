@@ -49,6 +49,10 @@
 //!   no calls, whatever it thought, it is stored, and the turn fails with
 //!   [`HarnessError::Unanswered`]. After an earlier response, such a one ends
 //!   the turn as done.
+//! - A turn that ends on a response that was cut off at its token limit and
+//!   made no call ends with [`TurnEnd::Cut`] in place of [`TurnEnd::Done`]. It
+//!   is read from the path, so a turn run again after a restart ends so too,
+//!   also one that first failed with [`HarnessError::Unanswered`].
 //! - After a response that was cut off at its token limit and made no call, the
 //!   model reads a note that says so, with the response's thinking, if it has
 //!   any, so that it goes on from there. The note is made from the response's
@@ -607,7 +611,10 @@ impl Run<'_> {
         loop {
             // What arrives during the step that answers stays in `ctl`.
             if history::answered(&self.items) {
-                return Ok(TurnEnd::Done);
+                return Ok(match history::ends_cut(&self.items) {
+                    true => TurnEnd::Cut,
+                    false => TurnEnd::Done,
+                });
             }
             if let Some(end) = self.take_controls().await? {
                 return Ok(end);

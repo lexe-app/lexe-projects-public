@@ -278,7 +278,9 @@ impl World {
     fn outcome(&self, re: RecordRef) -> Option<Outcome> {
         let records = test_utils::records(&self.backend, &self.account);
         records.into_iter().find_map(|record| match record.body {
-            Body::Ack { re: acked, outcome } if acked == re => Some(outcome),
+            Body::Ack {
+                re: acked, outcome, ..
+            } if acked == re => Some(outcome),
             _ => None,
         })
     }

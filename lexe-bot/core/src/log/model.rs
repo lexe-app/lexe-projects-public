@@ -2240,6 +2240,7 @@ mod test {
         Body::Ack {
             re,
             outcome: Outcome::Done,
+            cut: false,
         }
     }
 
@@ -2652,6 +2653,7 @@ mod test {
                 outcome: Outcome::Failed {
                     message: "No such model".to_owned(),
                 },
+                cut: false,
             },
         );
         assert_eq!(pending(&log.model, home()), []);
@@ -3381,7 +3383,14 @@ mod test {
             let outcome = Outcome::Failed {
                 message: "Not paired".to_owned(),
             };
-            let (_, _, result) = log.write(home(), Body::Ack { re, outcome });
+            let (_, _, result) = log.write(
+                home(),
+                Body::Ack {
+                    re,
+                    outcome,
+                    cut: false,
+                },
+            );
             let answered = result.unwrap().answered.expect("It answers");
             assert_eq!(answered.re, re);
         };
@@ -3978,6 +3987,7 @@ mod test {
             outcome: Outcome::Failed {
                 message: "No".to_owned(),
             },
+            cut: false,
         };
 
         let c = chat(2);
@@ -4320,6 +4330,7 @@ mod test {
             outcome: Outcome::Failed {
                 message: "Update lexebot".to_owned(),
             },
+            cut: false,
         };
         log.ok(home(), refusal);
         assert_eq!(pending(&log.model, home()), []);
@@ -5599,7 +5610,14 @@ mod test {
                     let outcome = Outcome::Failed {
                         message: self.mark(),
                     };
-                    log.ok(home(), Body::Ack { re, outcome });
+                    log.ok(
+                        home(),
+                        Body::Ack {
+                            re,
+                            outcome,
+                            cut: false,
+                        },
+                    );
                 }
             }
         }
@@ -5715,7 +5733,14 @@ mod test {
                                     message: self.mark(),
                                 },
                             };
-                            log.ok(home(), Body::Ack { re, outcome });
+                            log.ok(
+                                home(),
+                                Body::Ack {
+                                    re,
+                                    outcome,
+                                    cut: false,
+                                },
+                            );
                             self.open.remove(&re);
                             return true;
                         }
@@ -5772,7 +5797,14 @@ mod test {
                         let outcome = Outcome::Failed {
                             message: self.mark(),
                         };
-                        log.ok(home(), Body::Ack { re, outcome });
+                        log.ok(
+                            home(),
+                            Body::Ack {
+                                re,
+                                outcome,
+                                cut: false,
+                            },
+                        );
                     }
                     self.open.remove(&re);
                 }

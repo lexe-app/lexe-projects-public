@@ -1033,6 +1033,7 @@ mod helpers {
                 let acks = asks.iter().map(|&re| Body::Ack {
                     re,
                     outcome: Outcome::Done,
+                    cut: false,
                 });
                 let bodies =
                     iter::once(request).chain(acks).collect::<Vec<_>>();
