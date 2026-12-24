@@ -91,7 +91,7 @@ export class Flood {
 
 /**
  * Hands `frame` the page `text`, once, when the frame page says from an
- * opaque origin that it is ready. Then focuses the frame, so that the page's
+ * opaque origin that it is ready. On opening, focuses it so that the page's
  * keys work at once, and gives `told` each message from the frame that the
  * client takes, a count of scripts once. Gives what stops listening.
  */
@@ -99,6 +99,7 @@ export function handOver(
   frame: HTMLIFrameElement,
   text: string,
   told: (message: FrameMessage) => void,
+  opening = true,
 ): () => void {
   const flood = new Flood();
   let handed = false;
@@ -124,7 +125,7 @@ export function handOver(
     handed = true;
     window.postMessage(text, "*");
     // The person may already be writing a follow-up.
-    if (frame.closest("dialog")?.contains(document.activeElement))
+    if (opening && frame.closest("dialog")?.contains(document.activeElement))
       frame.focus();
   };
   addEventListener("message", listen);

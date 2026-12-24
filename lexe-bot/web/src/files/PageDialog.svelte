@@ -39,7 +39,7 @@ $effect.pre(() => {
   if (!opened) return;
   const opener = document.activeElement;
   if (opened.chat) {
-    dispatch({ kind: "read_file", home: opened.home, path: opened.path });
+    dispatch({ kind: "open_page", home: opened.home, path: opened.path });
   }
   return () => {
     if (opened.chat) dispatch({ kind: "close_file", home: opened.home });
@@ -89,6 +89,7 @@ function leavePage() {
       }}
     >
       <PageView
+        chat={page.chat}
         home={page.home}
         path={page.path}
         onclose={() => history.back()}

@@ -1,10 +1,11 @@
 <script lang="ts">
+import { untrack } from "svelte";
 import { filesPath, followLink } from "../lib/router.svelte";
 import { dispatch, views } from "../lib/views.svelte";
 import Icon from "../ui/Icon.svelte";
 import Spinner from "../ui/Spinner.svelte";
 import { download } from "./download";
-import { baseName, copyNotice, formatSize, parentPath } from "./files";
+import { baseName, copyNotice, formatSize, parentPath, unreachable } from "./files";
 import { type FrameMessage, handOver, pageName } from "./page";
 
 /**
@@ -14,6 +15,7 @@ import { type FrameMessage, handOver, pageName } from "./page";
  * page's own scripts. Full size is offered beside a chat.
  */
 let {
+  chat = null,
   home,
   path,
   onclose,
@@ -21,6 +23,7 @@ let {
   full = false,
   ontoggle,
 }: {
+  chat?: string | null;
   home: string;
   path: string;
   onclose: () => void;
@@ -36,18 +39,28 @@ let {
 const SETTLE = 1000;
 
 const homeView = $derived(views.homes.find((h) => h.id === home));
-const file = $derived(
-  homeView?.files.file?.asked_path === path ? homeView.files.file : null,
-);
+// Files can still be showing the same path when a chat opens it.
+const file = $derived.by(() => {
+  const shown = homeView?.files.file;
+  return shown?.asked_path === path && (shown.page_chat ?? null) === chat
+    ? shown
+    : null;
+});
 const contents = $derived(file?.state ?? { kind: "loading" as const });
 const name = $derived(file?.name ?? baseName(path));
 const shownName = $derived(pageName(name));
 const text = $derived(contents.kind === "text" ? contents.text : null);
-const notice = $derived(
-  homeView && file?.copy
-    ? copyNotice(homeView, views.credits, file.copy.matched_at)
-    : null,
-);
+const notice = $derived.by(() => {
+  if (!homeView) return null;
+  if (file?.copy) return copyNotice(homeView, views.credits, file.copy.matched_at);
+  return chat ? unreachable(homeView, views.credits) : null;
+});
+const problem = $derived.by(() => {
+  if (!chat || !file || text === null) return null;
+  if (file.newer === "gone") return "This file is no longer there.";
+  if (file.refresh_error) return file.refresh_error;
+  return file.newer === "changed" ? "This file has changed." : null;
+});
 
 let source = $state(false);
 /** The last link the page asked to open, and whether Open opens it yet. */
@@ -55,6 +68,41 @@ let link = $state<string | null>(null);
 let settled = $state(false);
 /** How many of the page's own scripts the frame removed. */
 let scripts = $state(0);
+
+// Escape reaches the pane only while focus is inside it. Move focus
+// before removing a control that has it.
+let close: HTMLButtonElement;
+let approval = $state<HTMLDivElement>();
+let warning = $state<HTMLDivElement>();
+let failure = $state<HTMLDivElement>();
+
+function beforeRemoval(row?: HTMLElement) {
+  if (row?.contains(document.activeElement)) close.focus({ preventScroll: true });
+}
+
+$effect.pre(() => {
+  if (!problem) beforeRemoval(warning);
+  if (contents.kind !== "failed") beforeRemoval(failure);
+});
+
+let updated = $state(false);
+let readable = false;
+let frame: HTMLIFrameElement | undefined;
+let replacementFocus: boolean | undefined;
+$effect.pre(() => {
+  const replacement = !!chat && readable && text !== null;
+  // Capture focus before the keyed iframe disappears.
+  if (replacement && frame) replacementFocus = document.activeElement === frame;
+  readable = text !== null;
+  untrack(() => beforeRemoval(approval));
+  link = null;
+  settled = false;
+  scripts = 0;
+  updated = replacement;
+  if (!replacement) return;
+  const timer = setTimeout(() => (updated = false), 2500);
+  return () => clearTimeout(timer);
+});
 
 $effect(() => {
   if (!link) return;
@@ -64,7 +112,20 @@ $effect(() => {
 });
 
 function read() {
-  dispatch({ kind: "read_file", home, path });
+  dispatch({ kind: chat ? "open_page" : "read_file", home, path });
+}
+
+function mountFrame(node: HTMLIFrameElement, html: string) {
+  // A replacement must leave focus on any other control, even one
+  // inside the viewer. Opening the viewer still focuses the frame.
+  frame = node;
+  if (replacementFocus) node.focus({ preventScroll: true });
+  const stop = handOver(node, html, told, replacementFocus === undefined);
+  replacementFocus = undefined;
+  return () => {
+    frame = undefined;
+    stop();
+  };
 }
 
 function told(message: FrameMessage) {
@@ -80,6 +141,7 @@ function told(message: FrameMessage) {
       <p class="name">Page <bdi>{shownName}</bdi></p>
       <p class="note">Made by your agent. Its own scripts are off here.</p>
     </div>
+    {#if updated}<span class="note" role="status">Updated</span>{/if}
     <div class="buttons">
       {#if text !== null}
         <button
@@ -105,6 +167,7 @@ function told(message: FrameMessage) {
       <button
         type="button"
         class="ghost icon sm"
+        bind:this={close}
         aria-label="Close"
         onclick={onclose}
       >
@@ -113,7 +176,7 @@ function told(message: FrameMessage) {
     </div>
   </header>
   {#if link}
-    <div class="line link">
+    <div class="line link" bind:this={approval}>
       {#key link}
         <!-- Keyboard users can scroll the full address before opening it. -->
         <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
@@ -136,7 +199,18 @@ function told(message: FrameMessage) {
       This page's own scripts are off here. Download it to open it with them.
     </p>
   {/if}
-  {#if notice}<p class="line note">{notice}</p>{/if}
+  {#if notice}
+    <p class="line note" role="status">{notice}</p>
+  {/if}
+
+  {#if problem}
+    <div class="line link" role="status" bind:this={warning}>
+      <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+      <!-- biome-ignore lint/a11y/noNoninteractiveTabindex: a long error scrolls like an address. -->
+      <p class="message" tabindex="0">{problem} Showing the last readable version.</p>
+      <button type="button" class="secondary sm" onclick={read}>Try again</button>
+    </div>
+  {/if}
 
   <div class="stage">
     {#if text !== null && source}
@@ -153,13 +227,13 @@ function told(message: FrameMessage) {
           sandbox="allow-scripts"
           referrerpolicy="no-referrer"
           src="/frame.html"
-          {@attach (frame) => handOver(frame, text, told)}
+          {@attach (node) => mountFrame(node, text)}
         ></iframe>
       {/key}
     {:else if contents.kind === "loading"}
       <p class="none" aria-busy="true"><Spinner size={16} /> Loading</p>
     {:else if contents.kind === "failed"}
-      <div class="callout bad" role="alert">
+      <div class="callout bad" role="alert" bind:this={failure}>
         <Icon name="alert" size={16} />
         <p>{contents.why}</p>
         <button type="button" class="secondary sm" onclick={read}>
@@ -246,7 +320,8 @@ function told(message: FrameMessage) {
     align-items: center;
   }
 
-  .address {
+  .address,
+  .message {
     flex: 1;
     min-width: 0;
     max-height: min(6lh, 20dvh);

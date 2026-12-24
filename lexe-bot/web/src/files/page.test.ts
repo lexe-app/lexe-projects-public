@@ -7,6 +7,7 @@ import { flushSync } from "svelte";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   ChatView,
+  FileView,
   HomeView,
   SessionView,
 } from "../../wasm/lexe_bot_wasm.js";
@@ -244,6 +245,183 @@ describe("the page's viewer", () => {
     },
   } as unknown as HomeView;
 
+  function follow(
+    path: string,
+    chat: string | null = "ab",
+    initial: Partial<FileView> = {},
+  ) {
+    const send = vi.spyOn(client, "dispatch");
+    const file = { ...page.files.file!, asked_path: path, page_chat: chat };
+    const home = {
+      ...page,
+      name: "Cloud",
+      kind: path.startsWith("~/lexebot/") ? "machine" : "cloud",
+      state: { kind: "online" },
+    } as HomeView;
+    function show(change: Partial<FileView> = {}, on = home) {
+      views.homes = [
+        { ...on, files: { ...page.files, file: { ...file, ...change } } },
+      ];
+      flushSync();
+    }
+    show(initial);
+    const viewer = render(PageView, { home: "h", path, chat, onclose() {} });
+    const frame = () => viewer.target.querySelector("iframe");
+    return { ...viewer, frame, show, send, home, file };
+  }
+
+  it.each(["~/deck.html", "./deck.html", "~/lexebot/artifacts/deck.html"])(
+    "keeps identical text for %s without starting another read",
+    (path) => {
+      const { send, frame, show, text } = follow(path);
+      const original = frame();
+      expect(original).toBeTruthy();
+      show({ newer: "changed" });
+      expect(text()).toContain("This file has changed.");
+      show({ refresh_error: "Try a manual refresh." });
+      expect(text()).toContain("Try a manual refresh.");
+      show();
+      expect(frame()).toBe(original);
+      expect(text()).not.toContain("Updated");
+      expect(text()).not.toContain("Try a manual refresh.");
+      expect(send).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    { kind: "binary", size: 1, data: "/w==" },
+    { kind: "too_large", size: 9, limit: 8 },
+  ] as const)("ignores other reads before a $kind answer", (state) => {
+    const { frame, show, text, home } = follow("~/deck.html", "ab", {
+      page_chat: null,
+    });
+    function loading() {
+      expect(frame()).toBeNull();
+      expect(text()).toContain("Loading");
+      expect(text()).not.toContain("Download");
+    }
+    loading();
+    show({ page_chat: "cd" });
+    loading();
+    show({ asked_path: "./deck.html" });
+    loading();
+    show({}, { ...home, id: "other" });
+    loading();
+    show({ state: { kind: "loading" } });
+    loading();
+    show({ state });
+    expect(text()).toContain("Open in Files");
+    expect(text()).not.toContain("Download");
+    expect(frame()).toBeNull();
+  });
+
+  it("resets the link and scripts and marks only changed text briefly", () => {
+    vi.useFakeTimers();
+    const { send, frame, show, text, file } = follow("~/deck.html");
+    const original = frame()!;
+    const { post } = standIn(original);
+    post({ kind: "ready" });
+    post({ kind: "link", url: "https://example.org/" });
+    post({ kind: "scripts", count: 1 });
+    show();
+    expect(text()).toContain("This page links to");
+    expect(text()).toContain("Download it");
+    if (file.state.kind !== "text") throw Error("Expected a text file");
+    const changed = { ...file.state, text: "<p>New</p>" };
+    show({ state: changed });
+    expect(frame()).toBeTruthy();
+    expect(frame()).not.toBe(original);
+    expect(text()).toContain("Updated");
+    expect(text()).not.toContain("This page links to");
+    expect(text()).not.toContain("Download it");
+    post({ kind: "link", url: "https://example.org/late" });
+    vi.advanceTimersByTime(3000);
+    flushSync();
+    show({ state: changed });
+    expect(text()).not.toContain("Updated");
+    expect(text()).not.toContain("This page links to");
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it("keeps the copy through sleep, removal and failed manual retries", () => {
+    const { send, frame, show, text, click, home } = follow("~/deck.html");
+    const original = frame();
+    show(
+      { copy: { matched_at: 1 } },
+      {
+        ...home,
+        state: { kind: "asleep" },
+      },
+    );
+    expect(text()).toContain("Cloud is asleep.");
+    expect(text()).toContain("This is your copy");
+    show({ newer: "gone" });
+    expect(text()).toContain("This file is no longer there.");
+    expect(send).not.toHaveBeenCalled();
+    click("Try again");
+    show();
+    // Another Gone can supersede the pending read without a refresh error.
+    show({ newer: "gone" });
+    expect(text()).toContain("This file is no longer there.");
+    expect(frame()).toBe(original);
+    click("Try again");
+    show({ refresh_error: "File missing." });
+    expect(text()).toContain("File missing.");
+    expect(frame()).toBe(original);
+    click("Try again");
+    show({ refresh_error: "This file is now too large to show." });
+    expect(text()).toContain("too large");
+    expect(frame()).toBe(original);
+    show();
+    expect(text()).not.toContain("too large");
+    expect(send).toHaveBeenCalledTimes(3);
+    expect(send).toHaveBeenCalledWith({
+      kind: "open_page",
+      home: "h",
+      path: "~/deck.html",
+    });
+  });
+
+  it("shows an offline home through a queued retry and reconnect", () => {
+    const path = "~/lexebot/artifacts/deck.html";
+    const { send, frame, show, text, click, home } = follow(path);
+    const original = frame();
+    const offline = {
+      ...home,
+      name: "Laptop",
+      state: { kind: "offline" as const },
+    };
+    show({ refresh_error: "The connection broke." }, offline);
+    expect(text()).toContain("The connection broke.");
+    expect(text()).toContain("Laptop is offline.");
+    click("Try again");
+    show({}, offline);
+    expect(text()).toContain("Laptop is offline.");
+    expect(text()).not.toContain("The connection broke.");
+    expect(frame()).toBe(original);
+    show({}, { ...offline, state: { kind: "connecting" } });
+    expect(text()).toContain("Connecting to Laptop");
+    show();
+    expect(text()).not.toContain("Connecting to Laptop");
+    expect(frame()).toBe(original);
+    expect(send).toHaveBeenCalledExactlyOnceWith({
+      kind: "open_page",
+      home: "h",
+      path,
+    });
+  });
+
+  it("leaves the choice to refresh in Files", () => {
+    const { send, show, frame, text } = follow("deck.html", null, {
+      page_chat: "ab",
+    });
+    expect(frame()).toBeNull();
+    show({ newer: "changed" });
+    expect(frame()).toBeTruthy();
+    expect(text()).not.toContain("Try again");
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it("opens a link the page asks for only once it has shown a second", () => {
     vi.useFakeTimers();
     views.homes = [page];
@@ -392,9 +570,11 @@ describe("a page beside its chat", () => {
     views.homes = [
       {
         id: "h",
+        state: { kind: "online" },
         files: {
           file: {
             asked_path: path,
+            page_chat: chat.id,
             path,
             name: "deck.html",
             state: { kind: "text", text: "Hello" },
@@ -425,6 +605,98 @@ describe("a page beside its chat", () => {
     const { target } = show(width);
     expect(!!target.querySelector(".page-dialog.pane")).toBe(pane);
   });
+
+  it.each(["frame", "draft", "button"])(
+    "keeps focus on the %s through replacement and handover",
+    (where) => {
+      const send = vi.spyOn(client, "dispatch");
+      const { target, control } = show();
+      expect(send).toHaveBeenCalledExactlyOnceWith({
+        kind: "open_page",
+        home: "h",
+        path,
+      });
+      const frame = target.querySelector("iframe")!;
+      const draft = target.appendChild(document.createElement("textarea"));
+      const button = control("Source");
+      const home = views.homes[0];
+      const file = home.files.file!;
+      views.homes = [
+        { ...home, files: { ...home.files, file: { ...file, newer: "gone" } } },
+      ];
+      flushSync();
+      const focused =
+        where === "frame" ? frame : where === "draft" ? draft : button;
+      focused.focus();
+      expect(document.activeElement).toBe(focused);
+      if (file.state.kind !== "text") throw Error("Expected text");
+      const next = { ...file, state: { ...file.state, text: "New" } };
+      views.homes = [{ ...home, files: { ...home.files, file: next } }];
+      flushSync();
+      const replacement = target.querySelector("iframe")!;
+      expect(replacement).not.toBe(frame);
+      standIn(replacement).post({ kind: "ready" });
+      expect(document.activeElement).toBe(
+        where === "frame" ? replacement : focused,
+      );
+    },
+  );
+
+  it.each(["address", "Open", "status", "retry", "failed open"])(
+    "keeps Escape working when the focused %s disappears",
+    (where) => {
+      vi.useFakeTimers();
+      const { target, control } = show();
+      const composer = target.appendChild(document.createElement("div"));
+      composer.className = "composer";
+      const box = composer.appendChild(document.createElement("textarea"));
+      const home = views.homes[0];
+      const file = home.files.file!;
+      if (file.state.kind !== "text") throw Error("Expected text");
+      const update = (change: Partial<FileView>) => {
+        views.homes = [
+          { ...home, files: { ...home.files, file: { ...file, ...change } } },
+        ];
+        flushSync();
+      };
+      if (where === "address" || where === "Open") {
+        const { post } = standIn(target.querySelector("iframe")!);
+        post({ kind: "ready" });
+        post({ kind: "link", url: "https://example.org/" });
+        vi.advanceTimersByTime(1000);
+        flushSync();
+        const focused =
+          where === "Open"
+            ? control("Open")
+            : target.querySelector<HTMLElement>(".address")!;
+        focused.focus();
+        expect(document.activeElement).toBe(focused);
+        update({ state: { ...file.state, text: "Changed" } });
+      } else {
+        const failed = where === "failed open";
+        update(
+          failed
+            ? { state: { kind: "failed", why: "Missing" } }
+            : { newer: "gone" },
+        );
+        const focused =
+          where === "status"
+            ? target.querySelector<HTMLElement>(".message")!
+            : control("Try again");
+        focused.focus();
+        expect(document.activeElement).toBe(focused);
+        if (where !== "status") focused.click();
+        update(failed ? { state: { kind: "loading" } } : {});
+      }
+      expect(document.activeElement).toBe(
+        target.querySelector('[aria-label="Close"]'),
+      );
+      document.activeElement!.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+      );
+      expect(document.activeElement).toBe(box);
+    },
+  );
 
   it("keeps the frame through Full size, Escape and a resize", () => {
     const { target, click, resize } = show(390);
