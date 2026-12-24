@@ -8882,7 +8882,7 @@ async fn shows_the_accounts_credit() {
 /// A connected wallet shows as the server says it, and follows it: one
 /// that pays, one whose renewal of the plan failed and is tried again, and
 /// one revoked; and the plan says what pays for it.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn shows_the_connected_wallet() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -9018,7 +9018,7 @@ async fn signed_up_with_credit() -> (Client, Arc<TestPlatform>, Watch) {
 
 /// A LexeConnect flow opens at its link, then connects once the server
 /// says so, and the wallet shows; ended, it is read no more.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn connects_by_lexe_connect() {
     let (client, platform, mut watch) = signed_up_with_credit().await;
     client.dispatch(connect_by(ConnectHow::Lexe));
@@ -9046,7 +9046,7 @@ async fn connects_by_lexe_connect() {
 /// Alby names its parts, which completes the flow: the one shown, or one
 /// this page didn't start, as when the wallet's page returns to a new one.
 /// A query without an approval fails at once.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn completes_a_flow_a_wallets_page_returned() {
     let (client, platform, mut watch) = signed_up_with_credit().await;
     client.dispatch(connect_by(ConnectHow::Nwc {
@@ -9117,7 +9117,7 @@ async fn completes_a_flow_a_wallets_page_returned() {
 /// A flow ends as the server says: refused, with why, or expired; one the
 /// server forgot fails, and one it still has as pending past its end, by
 /// this device's clock, expires. A failed read changes nothing.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn ends_a_flow_as_the_server_says() {
     let (client, platform, mut watch) = signed_up_with_credit().await;
     let ends = [
@@ -9170,7 +9170,7 @@ async fn ends_a_flow_as_the_server_says() {
 
 /// A device follows one flow at a time: a new one stops the reads of the
 /// one before, as dismissing it does.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn follows_one_flow_at_a_time() {
     let (client, platform, mut watch) = signed_up_with_credit().await;
     let reads = |id: &str| platform.servers().flows[id].reads;
@@ -9203,7 +9203,7 @@ async fn follows_one_flow_at_a_time() {
 /// A pasted connection string goes to the server, and stays nowhere on the
 /// device: not in a view, an error, what it stores, or an intent's `Debug`.
 /// A refusal shows the server's words.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn pastes_a_connection_string_and_keeps_it_nowhere() {
     const SECRET: &str = "71a8c14c1407c113601079c4302dab36";
     let uri = format!(
@@ -9252,7 +9252,7 @@ async fn pastes_a_connection_string_and_keeps_it_nowhere() {
 /// the code's parse: no intent's or update's `Debug` shows them, nor does a
 /// request or a stored value. Only the view of a new code shows it, for the
 /// user to write down.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn keeps_passwords_and_the_code_nowhere() {
     const CHANGED: &str = "a second long and unusual passphrase";
     const RECOVERED: &str = "a third long and unusual passphrase";
@@ -9358,7 +9358,7 @@ fn holds(bytes: &[u8], secret: &str) -> bool {
 
 /// Removing deletes the wallet, which then shows gone; a wallet gone
 /// already is no error, and a failure shows once.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn removes_the_wallet() {
     let (client, platform, mut watch) = signed_up_with_credit().await;
     {
@@ -9387,7 +9387,7 @@ async fn removes_the_wallet() {
 
 /// Out of credit, waking the cloud home is refused for it, and a turn
 /// ends for want of it; the balance follows each.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn runs_out_of_credit() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -9451,7 +9451,7 @@ async fn runs_out_of_credit() {
 /// shows. Once a read finds the account may spend more, the home shows
 /// asleep again, and once it may spend at all, the home that focus wakes is
 /// woken, focus or not.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn focus_doesnt_wake_a_home_out_of_credit() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -9496,7 +9496,7 @@ async fn focus_doesnt_wake_a_home_out_of_credit() {
 }
 
 /// Focus wakes the cloud home while the credit's first read is under way.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_slow_credit_read_doesnt_hold_the_wake() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -9510,7 +9510,7 @@ async fn a_slow_credit_read_doesnt_hold_the_wake() {
 /// A wake that the server refuses for want of credit, before the credit's
 /// first read, shows as the credit does, never as a failure, and says why
 /// once the read is answered.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_wake_refused_before_the_credit_read_shows_the_credit() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -9536,7 +9536,7 @@ async fn a_wake_refused_before_the_credit_read_shows_the_credit() {
 
 /// A wake asks lexe.cloud for its token beside lexe.bot's wake, which a
 /// slow token doesn't hold.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_slow_cloud_token_doesnt_hold_the_wake() {
     let (client, platform, _watch) = signed_up().await;
     let home = *platform.servers().homes.keys().next().unwrap();
@@ -9606,7 +9606,7 @@ fn out_of_credit(out: bool) -> impl Fn(&Watch) -> bool {
 
 /// An unlock shows the credit the device kept before a read of it is
 /// answered. A read that differs replaces it, and is kept in its place.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn shows_the_kept_credit_until_a_read() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -9640,7 +9640,7 @@ async fn shows_the_kept_credit_until_a_read() {
 /// The history's first page, finding the credit changed before a read of
 /// the account does, keeps it. The read of the account, which then finds
 /// the same, changes nothing, and the next unlock shows the change.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn keeps_the_credit_the_history_found_first() {
     let (client, platform, mut watch) = signed_up().await;
     kept_until(&platform, "kept", |_| true).await;
@@ -9669,7 +9669,7 @@ async fn keeps_the_credit_the_history_found_first() {
 
 /// A kept credit of another account, as a failed clear may leave, or one
 /// that doesn't parse, shows nothing before the first read.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn ignores_a_kept_credit_of_another_account() {
     let (client, platform, mut watch) = signed_up().await;
     kept_until(&platform, "kept", |_| true).await;
@@ -9705,7 +9705,7 @@ async fn ignores_a_kept_credit_of_another_account() {
 
 /// Signing out and deleting the account each forget the kept credit, with
 /// everything else the device keeps.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn forgets_the_kept_credit_with_the_account() {
     let (client, platform, mut watch) = signed_up().await;
     kept_until(&platform, "kept", |_| true).await;
@@ -9726,7 +9726,7 @@ async fn forgets_the_kept_credit_with_the_account() {
 
 /// A kept credit that may spend holds no wake: focus and a send wake the
 /// home before this session's read, once, and the read wakes nothing more.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_kept_credit_that_may_spend_wakes_before_the_read() {
     let (client, platform, mut watch) = signed_up().await;
     kept_until(&platform, "kept", |k| k.spendable_micro > 0).await;
@@ -9756,7 +9756,7 @@ async fn a_kept_credit_that_may_spend_wakes_before_the_read() {
 /// This session's first read, finding the account may spend where the kept
 /// credit found it couldn't, wakes the home that focus wakes, once, as a
 /// read after a payment does, whether or not focus asked first.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_read_that_may_spend_after_a_kept_one_that_couldnt_wakes() {
     for focus in [false, true] {
         let (client, platform) = client();
@@ -9790,7 +9790,7 @@ async fn a_read_that_may_spend_after_a_kept_one_that_couldnt_wakes() {
 /// A cloud home refused for want of credit, but not the one focus wakes,
 /// shows asleep again once a read finds the account may spend more. Then it
 /// is woken, as the read before found the account couldn't spend.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn shows_a_refused_home_asleep_once_paid() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -9829,7 +9829,7 @@ async fn shows_a_refused_home_asleep_once_paid() {
 
 /// A checkout's page opens, and once it is paid, a check reads it at once,
 /// then the account and the open history are read again.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn pays_for_the_plan() {
     let (client, platform, mut watch) = signed_up().await;
     client.dispatch(Intent::OpenCredits);
@@ -9870,7 +9870,7 @@ async fn pays_for_the_plan() {
             },
         );
     }
-    let checked = Instant::now();
+    let checked = tokio::time::Instant::now();
     client.dispatch(Intent::CheckPayment);
     let paid = PaymentState::Paid {
         paid_until: Some(period.to),
@@ -9899,7 +9899,7 @@ async fn pays_for_the_plan() {
 
 /// A payment is read on a timer, and shows how Stripe settled it: failed,
 /// or its page closed unpaid.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn shows_a_failed_or_expired_payment() {
     let (client, platform, mut watch) = signed_up().await;
     let failed =
@@ -9916,7 +9916,7 @@ async fn shows_a_failed_or_expired_payment() {
 }
 
 /// A payment still pending past its page's close shows expired, unread.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn expires_a_payment_past_its_page() {
     let (client, platform, mut watch) = signed_up().await;
     platform.servers().page_secs = Some(0);
@@ -9932,7 +9932,7 @@ async fn expires_a_payment_past_its_page() {
 
 /// A read refused for the server's limit leaves the payment ready, and the
 /// next waits out the limit, whatever the checks.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn waits_out_the_payment_limit() {
     let (client, platform, mut watch) = signed_up().await;
     client.dispatch(Intent::PayPlan { by: PayWith::Card });
@@ -9959,7 +9959,7 @@ async fn waits_out_the_payment_limit() {
 }
 
 /// Checks sent together read the payment once.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn reads_a_payment_once_for_many_checks() {
     let (client, platform, mut watch) = signed_up().await;
     client.dispatch(Intent::PayPlan { by: PayWith::Card });
@@ -9975,7 +9975,7 @@ async fn reads_a_payment_once_for_many_checks() {
 
 /// A dismissed payment is no longer read, and a check then reads the
 /// account instead, as when back from the portal.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn stops_reading_a_dismissed_payment() {
     let (client, platform, mut watch) = signed_up().await;
     client.dispatch(Intent::PayPlan { by: PayWith::Card });
@@ -9993,7 +9993,7 @@ async fn stops_reading_a_dismissed_payment() {
 
 /// A top-up without an active plan, or out of the offer's range, fails at
 /// once, with nothing sent.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn refuses_a_top_up_it_cant_send() {
     let (client, platform, mut watch) = signed_up().await;
     let failed = |message: &'static str| {
@@ -10085,7 +10085,7 @@ async fn kept_top_up(platform: &TestPlatform) -> Option<TopUpRequest> {
 /// The wallet pays for the plan, which then renews, and for a top-up,
 /// each charge answered paid; the credit is read again each time, and the
 /// top-up's key is kept only until its answer.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn pays_by_the_connected_wallet() {
     let (client, platform, mut watch) = signed_up_with_wallet(None).await;
     client.dispatch(Intent::PayPlan {
@@ -10140,7 +10140,7 @@ async fn pays_by_the_connected_wallet() {
 
 /// A charge whose answer is lost is asked again as it was, which charges
 /// once; another top-up has a key of its own.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn asks_a_lost_charge_again() {
     let plan = Some(active_plan(true));
     let (client, platform, mut watch) = signed_up_with_wallet(plan).await;
@@ -10162,7 +10162,7 @@ async fn asks_a_lost_charge_again() {
 /// A charge none of whose asks is answered shows unconfirmed, at the price
 /// asked, and its key is kept across a restart. Asked again, it charges
 /// nothing more, and the key goes once it is answered.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn keeps_an_unconfirmed_charge_across_a_restart() {
     let plan = Some(active_plan(true));
     let (client, platform, mut watch) = signed_up_with_wallet(plan).await;
@@ -10198,7 +10198,7 @@ async fn keeps_an_unconfirmed_charge_across_a_restart() {
 /// Dismissed before a read of the credit since it was last asked, an
 /// unconfirmed charge stays, saying the credit can't be checked; after
 /// one, it goes, and its key too.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn dismisses_an_unconfirmed_charge_once_the_credit_is_read() {
     let plan = Some(active_plan(true));
     let (client, platform, mut watch) = signed_up_with_wallet(plan).await;
@@ -10231,7 +10231,7 @@ async fn dismisses_an_unconfirmed_charge_once_the_credit_is_read() {
 /// was deleted leaves, is dropped once another account unlocks on the
 /// device: it shows no payment, so nothing is asked again under the other
 /// account.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn drops_a_top_up_kept_for_another_account() {
     let (client, platform) = client();
     {
@@ -10292,7 +10292,7 @@ async fn drops_a_top_up_kept_for_another_account() {
 /// A charge the wallet hasn't paid within the server's wait shows
 /// charging until it is. Dismissed meanwhile, a new top-up waits on it, as
 /// the server's refusal names it.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn follows_the_charge_a_refusal_names() {
     let plan = Some(active_plan(true));
     let (client, platform, mut watch) = signed_up_with_wallet(plan).await;
@@ -10324,7 +10324,7 @@ async fn follows_the_charge_a_refusal_names() {
 }
 
 /// A charge the wallet refused shows failed, with the wallet's words.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn shows_a_refused_charge() {
     let plan = Some(active_plan(true));
     let (client, platform, mut watch) = signed_up_with_wallet(plan).await;
@@ -10377,7 +10377,7 @@ fn invoice(w: &Watch) -> Option<(&str, u64)> {
 
 /// A top-up by invoice shows the invoice, which is read until it is paid.
 /// Asked again for as much, with 2 minutes left, it is the same one.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn tops_up_by_invoice() {
     let (client, platform, mut watch) = signed_up_to_top_up().await;
     top_up_by_invoice(&client, 2_500);
@@ -10418,7 +10418,7 @@ async fn tops_up_by_invoice() {
 /// An invoice shows expired once it expires, by this device's clock, but is
 /// read on through the grace: one the server then says was paid in time
 /// shows paid.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn reads_an_expired_invoice_through_the_grace() {
     for late_paid in [false, true] {
         let (client, platform, mut watch) = signed_up_to_top_up().await;
@@ -10428,10 +10428,9 @@ async fn reads_an_expired_invoice_through_the_grace() {
         let (_, expires_at) = invoice(&watch).unwrap();
 
         // Past its expiry, which a check reads at once.
-        let expiry = UNIX_EPOCH + Duration::from_secs(expires_at);
-        let past = expiry + Duration::from_millis(100);
-        let wait = past.duration_since(SystemTime::now()).unwrap_or_default();
-        tokio::time::sleep(wait).await;
+        let past = expires_at * 1000 + 100;
+        let wait = past.saturating_sub(platform.now_ms());
+        tokio::time::sleep(Duration::from_millis(wait)).await;
         if late_paid {
             platform.servers().payments[0].state = WireState::Paid;
         }
@@ -10452,7 +10451,7 @@ async fn reads_an_expired_invoice_through_the_grace() {
 
 /// With 3 invoices unpaid, a top-up by invoice fails, in the server's
 /// words.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn refuses_a_fourth_unpaid_invoice() {
     let (client, platform, mut watch) = signed_up_to_top_up().await;
     for cents in [1_000, 2_000, 3_000] {
@@ -10476,7 +10475,7 @@ async fn refuses_a_fourth_unpaid_invoice() {
 
 /// The Customer Portal's page opens for an account with a plan, and fails
 /// for one without.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn opens_the_portal() {
     let (client, platform, mut watch) = signed_up().await;
     let portal = |w: &Watch| w.credits.as_ref()?.portal.clone();
@@ -10496,7 +10495,7 @@ async fn opens_the_portal() {
 
 /// The plan's renewal stops and resumes by its card, and resuming a plan
 /// that nothing can renew is refused as `nothing_to_resume`.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn stops_and_resumes_the_renewal() {
     let (client, platform, mut watch) = signed_up().await;
     let renews = |w: &Watch| match w.credits.as_ref()?.plan.as_ref()?.standing {
@@ -10524,7 +10523,7 @@ async fn stops_and_resumes_the_renewal() {
 /// While the plan has lapsed, focus asks no wake. Once it is paid, the cloud
 /// home is woken, once, though no wake was refused, and whether focus is on
 /// it or on a machine home.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn wakes_once_the_plan_is_paid() {
     for on_laptop in [false, true] {
         let (client, platform) = client();
@@ -10596,7 +10595,7 @@ async fn wakes_once_the_plan_is_paid() {
 
 /// The credit history reads a page at a time, sending back the opaque
 /// `next` as the server gave it, and keeps the first page's balance.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn reads_the_credit_history() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -10637,7 +10636,7 @@ async fn reads_the_credit_history() {
 
 /// A signup needs the invite the server asks for, and waits out another
 /// signup for the same cloud home.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn signs_up_with_an_invite() {
     let (client, platform) = client();
     platform.servers().invite = Some("Let me in".to_owned());
@@ -10666,7 +10665,7 @@ async fn signs_up_with_an_invite() {
 /// A sign-up the server refused for a bad invite is forgotten, while one it
 /// may yet make, as when another for the same home is under way, is kept,
 /// and finished by the next with the same password.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn keeps_a_sign_up_the_server_may_yet_make() {
     let (client, platform) = client();
     platform.servers().invite = Some("Let me in".to_owned());
@@ -10708,7 +10707,7 @@ async fn keeps_a_sign_up_the_server_may_yet_make() {
     assert_eq!(platform.servers().accounts.len(), 1);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn recovers() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -10771,7 +10770,7 @@ async fn recovers() {
 /// one whose send failed stays shown, to send again; one cancelled is never
 /// sent. Once taken, the old code finds nothing, and the new one the
 /// account.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn replaces_the_recovery_code() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -10854,7 +10853,7 @@ async fn replaces_the_recovery_code() {
 /// error, may have gone through. So the code stays shown, in words that say
 /// lexe.bot may have taken it, as every later failure's are. Sent again,
 /// it is the same request, which lexe.bot takes again; Cancel drops it.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_send_without_an_answer_may_have_replaced_the_code() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -10936,7 +10935,7 @@ async fn a_send_without_an_answer_may_have_replaced_the_code() {
 
 /// An account with no recovery code, as one made before codes could be
 /// replaced, says so, and a replacement makes its first.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn makes_a_first_recovery_code() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -11148,7 +11147,7 @@ async fn kept_email(platform: &TestPlatform) -> Option<String> {
 
 /// An email that isn't one fails on the device, before any request: at
 /// sign-up, as a sign-in's name, and as the account's.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn checks_an_email_before_sending_it() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -11186,7 +11185,7 @@ async fn checks_an_email_before_sending_it() {
 
 /// A number whose check digit shows a typo fails on the device, before any
 /// request, with words that say so.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn checks_a_number_before_sending_it() {
     let typo = Some(ErrorView::new(
         ErrorKind::AccountNumber,
@@ -11210,7 +11209,7 @@ async fn checks_a_number_before_sending_it() {
 /// An address that the device takes but lexe.bot refuses shows under the
 /// field it was typed in: at sign-up, as a sign-in's name, and as the
 /// account's.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn shows_a_refused_email_under_its_field() {
     const MALFORMED: &str = "jöe@example.com";
     let refused = |kind| {
@@ -11259,7 +11258,7 @@ async fn shows_a_refused_email_under_its_field() {
 /// until it is entered. A wrong code, or one whose flow ended, awaits
 /// another, and `resend_code` mails a new one; the right one, as typed,
 /// makes the account with the address.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn signs_up_with_a_mailed_code() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -11326,7 +11325,7 @@ async fn signs_up_with_a_mailed_code() {
 /// lexe.bot checks a sign-up's invite before it mails a code: on the first
 /// ask, whose refusal keeps nothing, and on each code mailed again, whose
 /// refusal ends the sign-up.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn refuses_a_sign_up_for_its_invite_before_mailing() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -11364,7 +11363,7 @@ async fn refuses_a_sign_up_for_its_invite_before_mailing() {
 
 /// Each refused `resend_code` ends with an update that shows it, even one
 /// the same as the last: the error clears while the code is asked for.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn shows_each_refused_resend() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -11387,7 +11386,7 @@ async fn shows_each_refused_resend() {
 /// entered is refused for good, saying so. One whose invite stopped
 /// passing since the code was mailed is refused once it is entered, and
 /// goes again from the form, with a new code.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn refuses_a_sign_up_by_email() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -11455,7 +11454,7 @@ async fn refuses_a_sign_up_by_email() {
 /// A sign-up with an email whose answer was lost after it went through is
 /// finished with its password and no new code: lexe.bot answers for the
 /// account key before it looks at a code, whose flow is spent.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn finishes_a_sign_up_by_email_whose_answer_was_lost() {
     let (client, platform) = client();
     platform.servers().lose_signup_answer = true;
@@ -11502,7 +11501,7 @@ async fn finishes_a_sign_up_by_email_whose_answer_was_lost() {
 /// the password. A wrong code awaits another, the right one signs in to
 /// the account, whose number lexe.bot tells, and a password lexe.bot no
 /// longer takes is refused. By number, a sign-in takes no code.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn signs_in_by_email_with_a_mailed_code() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -11568,7 +11567,7 @@ async fn signs_in_by_email_with_a_mailed_code() {
 
 /// A sign-in by number takes no code, whether or not the account has an
 /// email.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn signs_in_by_number_with_no_code() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -11586,7 +11585,7 @@ async fn signs_in_by_number_with_no_code() {
 
 /// A sign-in's code whose flow ended takes no code, until `resend_code`
 /// mails a new one, which lexe.bot sends only for the password.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn mails_a_sign_in_code_again() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -11613,7 +11612,7 @@ async fn mails_a_sign_in_code_again() {
 /// dropped when the code is given up on, at a sign-out, by another task
 /// and at the task's end: a code entered after any of them sends nothing.
 /// It is never kept, nor in a view.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn drops_the_stretched_password() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -11709,7 +11708,7 @@ async fn drops_the_stretched_password() {
 /// the account's password. A wrong code or password awaits another, an
 /// address taken meanwhile is refused, and so is the account's own. A
 /// removal with a wrong password is refused.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn sets_and_removes_the_email() {
     let (client, platform, mut watch) = signed_up().await;
     let change = |w: &Watch| match &w.session {
@@ -11804,7 +11803,7 @@ async fn sets_and_removes_the_email() {
 /// A new email's code whose flow ended is refused until `resend_email_code`
 /// mails another. A refused resend shows on the code step, and the last
 /// error clears while a code is asked for.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn mails_an_email_code_again() {
     let (client, platform, mut watch) = signed_up().await;
     let awaiting = |kind: Option<ErrorKind>| {
@@ -11850,7 +11849,7 @@ async fn mails_an_email_code_again() {
 /// Each resend names the flow it holds, which mails another code in it, so
 /// that the code mailed before still works: a sign-up's, a sign-in's and a
 /// new email's.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn resends_in_the_same_flow() {
     const OTHER: &str = "other@example.com";
     let (client, platform) = client();
@@ -11918,7 +11917,7 @@ async fn resends_in_the_same_flow() {
 /// password again, and nothing goes without it. With the password, a wrong code
 /// awaits another, as a live step does, and the code mailed before the reload
 /// makes the account, after a resend too.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn resumes_a_sign_up_code_step() {
     const INVITE: &str = "Let me in";
     let (client, platform) = client();
@@ -11989,7 +11988,7 @@ async fn resumes_a_sign_up_code_step() {
 /// again, and the right one mails another code, which moves the step's
 /// `mailed_at` on, in the same flow. The step comes back only while signed
 /// out.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn resumes_a_sign_in_code_step() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -12054,7 +12053,7 @@ async fn resumes_a_sign_in_code_step() {
 /// A sign-in's code step taken up again, entered with a wrong password, is
 /// asked for the password again; with the right one, a code whose flow
 /// ended is refused as on a live step, until a new code is mailed.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn resumes_a_sign_in_whose_flow_ended() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -12091,7 +12090,7 @@ async fn resumes_a_sign_in_whose_flow_ended() {
 
 /// An email that another device sets is kept here too once this device
 /// reads the account, so that its next unlock shows it.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn keeps_an_email_set_elsewhere() {
     let (_client, platform, mut watch) = signed_up().await;
     let number = *platform.servers().accounts.keys().next().unwrap();
@@ -12126,7 +12125,7 @@ async fn keeps_an_email_set_elsewhere() {
 /// An email that the mail provider refuses is `email_refused` once the
 /// account is read. Setting a new email clears that at once, with no read,
 /// and so does removing it.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn shows_an_email_the_mail_provider_refuses() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -12178,7 +12177,7 @@ async fn shows_an_email_the_mail_provider_refuses() {
 }
 
 /// Waking the cloud home provisions its host with the `lexe-bot` service.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn wakes_and_provisions_the_cloud_home() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -12259,7 +12258,7 @@ async fn wakes_and_provisions_the_cloud_home() {
 /// so while the server lists the home asleep, until a wake; one refused
 /// with another 503 that isn't tried again says only what is true of all
 /// of them.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn shows_why_a_wake_failed() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -12310,7 +12309,7 @@ async fn shows_why_a_wake_failed() {
 /// meanings, so a wake it refuses shows its own words: its `AccountFrozen`
 /// (105) is no bad login, nor its `NoKeyHost` (113) lexe.bot's sign-up
 /// under way. A code that a later lexe.cloud adds shows its words too.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn reads_lexe_clouds_codes_as_its_own() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -12361,7 +12360,7 @@ async fn reads_lexe_clouds_codes_as_its_own() {
 
 /// A panic in a task of the client's fails the session, saying why, rather
 /// than leave it waiting for ever.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn fails_the_session_on_a_panic() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -12385,7 +12384,7 @@ async fn fails_the_session_on_a_panic() {
 /// comes before the log does, opens the session of a cloud home it lists as
 /// connected once the log has it, with no second read; likewise after an
 /// unlock, whose replica already names the home.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn acts_on_the_first_answer_about_the_homes() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -12486,7 +12485,7 @@ async fn acts_on_the_first_answer_about_the_homes() {
 /// A cloud home this client woke shows that it starts, never that it
 /// sleeps, while the relay says its `lexebot` isn't up yet, and its session
 /// opens soon after `lexebot` connects.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn waits_for_a_woken_home_to_start() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -12532,7 +12531,7 @@ async fn waits_for_a_woken_home_to_start() {
             answer: None,
         },
     );
-    let connected = std::time::Instant::now();
+    let connected = tokio::time::Instant::now();
     let online = |w: &Watch| matches!(state(w), Some(HomeState::Online { .. }));
     watch.until("online", |w| saw(w, online(w))).await;
     assert!(connected.elapsed() < Duration::from_secs(1));
@@ -12541,7 +12540,7 @@ async fn waits_for_a_woken_home_to_start() {
 }
 
 /// Sessions with homes that are up, and pairing with a machine home.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn opens_sessions_and_pairs() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -12681,7 +12680,7 @@ async fn opens_sessions_and_pairs() {
 /// A chat's whole life across two devices, against a home that answers in
 /// the log: each device's message shows at once, then as the home wrote
 /// it, on both.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn syncs_a_chat_across_devices() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -12752,7 +12751,7 @@ async fn syncs_a_chat_across_devices() {
 
 /// A server whose log goes back on what this device read is refused for
 /// good, and the replica keeps all it had.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn refuses_a_log_that_shrinks() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -12777,7 +12776,7 @@ async fn refuses_a_log_that_shrinks() {
 /// A server that reorders this device's records is refused, and stays so
 /// across a restart, even once it sends nothing amiss: the replica keeps
 /// none of what made it refuse, and nothing more is sent.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn stays_refused_across_a_restart() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -12830,7 +12829,7 @@ async fn stays_refused_across_a_restart() {
 /// A client reads the log on from what its model read of the replica, so
 /// that it skips none of the entries that a dropped client's task appended
 /// to the replica in between.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn reads_on_from_what_the_model_read() {
     let (client, platform, watch) = signed_up().await;
     let home = *platform.servers().homes.keys().next().unwrap();
@@ -12888,7 +12887,7 @@ async fn reads_on_from_what_the_model_read() {
 
 /// A refusal that a later build kept, of a kind this one doesn't know,
 /// loads as `other`: the log stays refused, and nothing stops.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn reads_a_refusal_a_later_build_kept() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -12936,7 +12935,7 @@ fn reconnects_wait_at_random() {
 /// Every sample log of the core's reads, through this client's sync, to
 /// the summary beside it, and again from the replica, which kept only the
 /// hashes of the records that were dropped or not counted.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn reads_the_sample_logs() {
     for sample in Sample::all() {
         let (client, platform) = client();
@@ -13005,7 +13004,7 @@ async fn sample_summary(client: &Client, sample: &Sample) -> Value {
 
 /// What this device wrote while the server took no appends survives a
 /// restart, and is appended once it does.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn keeps_the_outbox_across_a_restart() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -13046,7 +13045,7 @@ async fn keeps_the_outbox_across_a_restart() {
 /// An old build that meets a replica a newer build stamped drops it and
 /// reads the log again from the start. What the device hadn't sent is kept
 /// and appended once, and its records the log had are taken as checked.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn rebuilds_a_replica_a_newer_build_stamped() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -13107,7 +13106,7 @@ async fn rebuilds_a_replica_a_newer_build_stamped() {
 
 /// A rebuilt replica holds the server to the old one's last entry: a log
 /// that went back on it meanwhile is refused, as it would have been.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn holds_a_rebuild_to_the_old_replicas_end() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -13150,7 +13149,7 @@ async fn holds_a_rebuild_to_the_old_replicas_end() {
 /// A rebuilt replica holds the server to the entries before the old one's
 /// last too: a log that changed one of them meanwhile is refused, in the
 /// words a log that changed the last one gets.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_rebuild_refuses_a_changed_prefix() {
     let mut refusals = Vec::new();
     // The old replica's last entry, then one before it.
@@ -13205,7 +13204,7 @@ async fn rebuilds(device: &TestPlatform) {
 
 /// A client dropped while it unlocks keeps nothing after: the replica it
 /// was to rebuild, which the next client reads, stays as it was.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_dropped_unlock_keeps_nothing() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -13242,7 +13241,7 @@ async fn a_dropped_unlock_keeps_nothing() {
 /// An account kept that doesn't read, as a later build may write it, fails
 /// the client, which offers a reset; `reset_device` then forgets all that
 /// the device kept and signs out. Before that, a reset does nothing.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn resets_a_device_it_cant_read() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -13273,7 +13272,7 @@ async fn resets_a_device_it_cant_read() {
 
 /// A store that a newer build laid out fails the client as unreadable, and
 /// never crashes it; a reset lays it out anew, and signs out.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn resets_a_store_a_newer_build_laid_out() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("lexe-bot.sqlite");
@@ -13304,7 +13303,7 @@ async fn resets_a_store_a_newer_build_laid_out() {
 
 /// A reset sent while the device's load waits on an old tab does nothing:
 /// the load then opens the account it kept.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn ignores_a_reset_while_it_loads() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
