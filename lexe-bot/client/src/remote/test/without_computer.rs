@@ -25,7 +25,7 @@ async fn provisioned_without_computer(platform: &TestPlatform, n: usize) {
 /// A wake asks for the start without the computer, and the device gives
 /// the host it runs on the home's service and the secret the desktop's
 /// would get; its `lexebot` then comes online.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_home_woken_without_its_computer_runs_there() {
     let (client, platform, mut watch, home) = picked().await;
     let _heard = lexebot_heard(&platform, &client, home);
@@ -57,7 +57,7 @@ async fn a_home_woken_without_its_computer_runs_there() {
 
 /// A device whose config doesn't say it may never asks for the start
 /// without the computer, so its home wakes on its desktop.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn only_a_device_that_may_asks_for_it() {
     let (client, platform, _watch) = signed_up().await;
     platform.servers().picks_without_computer = true;
@@ -79,7 +79,7 @@ async fn only_a_device_that_may_asks_for_it() {
 
 /// A device whose config doesn't say it may shows a home that another
 /// device woke without its computer as its desktop reads: asleep.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn only_a_device_that_may_shows_the_wake() {
     let (client, platform, mut watch) = signed_up().await;
     let home = cloud_home(&platform).await;
@@ -99,7 +99,7 @@ async fn only_a_device_that_may_shows_the_wake() {
 
 /// A home already running without its computer, as another device
 /// started it, is joined: its host is given nothing again.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_wake_joins_a_home_running_without_its_computer() {
     let (client, platform, mut watch, home) = picked().await;
     platform.servers().service_only = Some(FakeServiceOnly {
@@ -116,7 +116,7 @@ async fn a_wake_joins_a_home_running_without_its_computer() {
 
 /// A home still waking without its computer by the wake's answer is read
 /// until it is awake, and only then provisioned.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_home_waking_without_its_computer_is_read_until_awake() {
     let (client, platform, _watch, home) = picked().await;
     platform.servers().place_after = Some(3);
@@ -134,10 +134,9 @@ async fn a_home_waking_without_its_computer_is_read_until_awake() {
 
 /// A home awake without its computer, whose desktop reads asleep, is not
 /// taken for one whose computer went to sleep while its session opens.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_home_without_its_computer_starts_while_its_desktop_sleeps() {
     let (client, platform, mut watch, home) = picked().await;
-    tokio::time::pause();
     client.dispatch(Intent::Wake {
         home: home.to_string(),
     });
@@ -159,13 +158,12 @@ async fn a_home_without_its_computer_starts_while_its_desktop_sleeps() {
     lexebot_up(&platform, &client, home);
     let up = |state: &HomeState| matches!(state, HomeState::Online { .. });
     let shown = shown_until(&mut watch, home, up).await;
-    tokio::time::resume();
     assert!(!shown.iter().any(|s| failed(s) || asleep(s)), "{shown:?}");
 }
 
 /// A service that fails to start without its computer fails the home's
 /// start, with the host's words.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_failed_start_without_its_computer_says_why() {
     let (client, platform, mut watch, home) = picked().await;
     platform.servers().fail_service = Some("No lexebot here".to_owned());
