@@ -13,7 +13,7 @@ use crate::view::AttachState;
 
 /// What is asked while the cloud home's registration waits runs: a link
 /// held until the log is followed runs out, and the credit history loads.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn runs_what_is_asked_while_the_cloud_home_registers() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -27,9 +27,7 @@ async fn runs_what_is_asked_while_the_cloud_home_registers() {
     let link = computer(&platform, HomeId::from_rng(&mut SysRng::new()));
     client.dispatch(Intent::OpenAttach { link });
     watch.until("opening", opening).await;
-    tokio::time::pause();
     tokio::time::sleep(Duration::from_secs(AttachFlow::LIFE_SECS)).await;
-    tokio::time::resume();
     watch
         .until("run out", |w| attach(w) == Some(&AttachState::Expired))
         .await;
@@ -44,7 +42,7 @@ async fn runs_what_is_asked_while_the_cloud_home_registers() {
 
 /// A registration that fails shows why, and leaves the account ready, so
 /// what was asked while it waited runs.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_failed_registration_leaves_the_account_ready() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -66,7 +64,7 @@ async fn a_failed_registration_leaves_the_account_ready() {
 /// token at once. One ask gets it for them all, as each spends the budget
 /// of tokens that lexe.bot keeps for the account key, which the account's
 /// other devices share.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn asks_once_for_a_new_accounts_token() {
     let (client, platform) = client();
     let mut watch = Watch::new(&client);
@@ -92,7 +90,7 @@ fn history_read(w: &Watch) -> bool {
 /// The sign-in to lexe.cloud, and the grant that sign-up hands lexe.bot,
 /// are signed for the site of lexe.cloud's URL, which the fake lexe.cloud
 /// answers to alone.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn lexe_clouds_requests_name_the_site_of_its_url() {
     let config = Config {
         cloud_url: "http://Cloud.Test:8080".to_owned(),
